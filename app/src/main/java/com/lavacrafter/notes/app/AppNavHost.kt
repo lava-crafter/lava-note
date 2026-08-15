@@ -33,6 +33,7 @@ internal fun AppNavHost(
             HomeRoute(
                 windowWidthSizeClass = windowWidthSizeClass,
                 viewModel = libraryViewModel,
+                pdfImportCoordinator = appContainer.libraryPdfImportCoordinator,
                 workspaceViewModel = workspaceViewModel,
                 onNavigateToWorkspace = { workspaceId ->
                     workspaceViewModel.activateWorkspace(workspaceId)

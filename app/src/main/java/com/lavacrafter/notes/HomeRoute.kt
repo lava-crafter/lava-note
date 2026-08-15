@@ -25,6 +25,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -33,6 +35,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -44,8 +48,19 @@ import com.lavacrafter.notes.workspace.WorkspaceViewModel
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
+import com.lavacrafter.notes.data.LibraryContentMode
+import com.lavacrafter.notes.library.LibraryPdfImportCoordinator
+import com.lavacrafter.notes.library.ui.LibraryContent
+import com.lavacrafter.notes.library.ui.LibraryEntryKind
+import com.lavacrafter.notes.library.ui.LibraryEntryUiModel
+import com.lavacrafter.notes.library.ui.LibrarySort
+import com.lavacrafter.notes.library.ui.LibraryToolbar
+import com.lavacrafter.notes.library.ui.filteredAndSorted
+import com.lavacrafter.notes.ui.design.component.LavaContextAction
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -54,16 +69,20 @@ fun HomeRoute(
     onNavigateToSettings: () -> Unit,
     windowWidthSizeClass: WindowWidthSizeClass,
     viewModel: LibraryViewModel,
+    pdfImportCoordinator: LibraryPdfImportCoordinator,
     workspaceViewModel: WorkspaceViewModel,
     onNavigateToWorkspace: (WorkspaceId) -> Unit,
 ) {
     val folders by viewModel.folders.collectAsState()
     val notes by viewModel.notes.collectAsState()
     val selectedFolderId by viewModel.selectedFolderId.collectAsState()
+    val contentMode by viewModel.contentMode.collectAsState()
     val duplicatingFolderIds by viewModel.duplicatingFolderIds.collectAsState()
     val workspaceManager by workspaceViewModel.managerState.collectAsState()
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     var noteForOptions by remember { mutableStateOf<NoteEntity?>(null) }
+    var noteForFolderPicker by remember { mutableStateOf<NoteEntity?>(null) }
     var noteForRename by remember { mutableStateOf<NoteEntity?>(null) }
     var showCreateNoteDialog by remember { mutableStateOf(false) }
     var showFolderPicker by remember { mutableStateOf(false) }
@@ -74,6 +93,53 @@ fun HomeRoute(
     var folderForAppearance by remember { mutableStateOf<FolderEntity?>(null) }
     var folderForMove by remember { mutableStateOf<FolderEntity?>(null) }
     var folderForDelete by remember { mutableStateOf<FolderEntity?>(null) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var sort by remember { mutableStateOf(LibrarySort.NAME) }
+    var importingNoteIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    val pdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                val summary = pdfImportCoordinator.importPdfs(
+                    targetFolderId = selectedFolderId?.takeIf { it >= 0L },
+                    uris = uris,
+                    onNoteCreated = { noteId ->
+                        withContext(Dispatchers.Main.immediate) {
+                            importingNoteIds = importingNoteIds + noteId
+                        }
+                    },
+                    onNoteFinished = { noteId ->
+                        withContext(Dispatchers.Main.immediate) {
+                            importingNoteIds = importingNoteIds - noteId
+                        }
+                    },
+                )
+                snackbarHostState.showSnackbar("${summary.importedCount} imported, ${summary.failedCount} failed")
+            }
+        }
+    }
+
+    fun noteContextActions(note: NoteEntity): List<LavaContextAction> = if (note.deletedAt == null) {
+        listOf(
+            LavaContextAction("rename", "Rename", { noteForRename = note }),
+            LavaContextAction("duplicate", "Duplicate", { viewModel.duplicateNote(note) }),
+            LavaContextAction("move", "Move", { noteForFolderPicker = note; folderPickerMode = PickerMode.Move; showFolderPicker = true }),
+            LavaContextAction("copy", "Copy to folder", { noteForFolderPicker = note; folderPickerMode = PickerMode.Copy; showFolderPicker = true }),
+            LavaContextAction("trash", "Move to Trash", { viewModel.deleteNote(note) }, destructive = true),
+        )
+    } else {
+        listOf(
+            LavaContextAction("restore", "Restore", { viewModel.restoreNote(note) }),
+            LavaContextAction("delete", "Delete permanently", { viewModel.deleteNote(note) }, destructive = true),
+        )
+    }
+    fun folderContextActions(folder: FolderEntity): List<LavaContextAction> = listOf(
+        LavaContextAction("rename", "Rename", { folderForRename = folder }),
+        LavaContextAction("appearance", "Change icon and color", { folderForAppearance = folder }),
+        LavaContextAction("move", "Move", { folderForMove = folder }),
+        LavaContextAction("duplicate", "Duplicate", { viewModel.duplicateFolder(folder.id) }, enabled = folder.id !in duplicatingFolderIds),
+        LavaContextAction("delete", "Delete", { folderForDelete = folder }, destructive = true),
+    )
 
     HomeSidebar(
         folders = folders,
@@ -87,32 +153,35 @@ fun HomeRoute(
         Scaffold(
             modifier = Modifier.automationTag(AutomationTags.homeRoot),
             topBar = {
-                LargeTopAppBar(
-                    title = { Text(homeTitle(selectedFolderId, folders)) },
-                    navigationIcon = {
-                        IconButton(
-                            onClick = onToggleSidebar,
-                            modifier = Modifier.automationTag(AutomationTags.homeToggleSidebar),
-                        ) {
-                            Icon(
-                                Icons.Default.Menu,
-                                contentDescription = stringResource(R.string.home_toggle_sidebar),
-                            )
-                        }
-                    },
-                    colors = TopAppBarDefaults.largeTopAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                    ),
-                )
-            },
-            floatingActionButton = {
-                FloatingActionButton(
-                    onClick = { showCreateNoteDialog = true },
-                    modifier = Modifier.automationTag(AutomationTags.homeNewNote),
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = stringResource(R.string.home_new_note))
+                Column {
+                    LargeTopAppBar(
+                        title = { Text(homeTitle(selectedFolderId, folders)) },
+                        navigationIcon = {
+                            IconButton(
+                                onClick = onToggleSidebar,
+                                modifier = Modifier.automationTag(AutomationTags.homeToggleSidebar),
+                            ) {
+                                Icon(Icons.Default.Menu, contentDescription = stringResource(R.string.home_toggle_sidebar))
+                            }
+                        },
+                        colors = TopAppBarDefaults.largeTopAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+                    )
+                    LibraryToolbar(
+                        title = homeTitle(selectedFolderId, folders),
+                        query = searchQuery,
+                        onQueryChange = { searchQuery = it },
+                        mode = contentMode,
+                        onModeChange = viewModel::setContentMode,
+                        sort = sort,
+                        onSortChange = { sort = it },
+                        onNewNote = { showCreateNoteDialog = true },
+                        onImportPdf = { pdfPicker.launch(arrayOf("application/pdf")) },
+                        onNewFolder = { showCreateFolderDialog = true },
+                        createEnabled = selectedFolderId?.let { it >= 0L } ?: true,
+                    )
                 }
             },
+            snackbarHost = { SnackbarHost(snackbarHostState) },
         ) { padding ->
             Box(
                 modifier = Modifier
@@ -192,40 +261,30 @@ fun HomeRoute(
                     }
                     val selectedFolder = selectedFolderId
                     val childFolders = folders
-                        .filter { selectedFolder != null && selectedFolder >= 0L && it.parentId == selectedFolder }
-                        .sortedBy { it.name.lowercase() }
-                    if (childFolders.isNotEmpty()) {
-                        Text(
-                            stringResource(R.string.home_folders),
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.padding(16.dp, 12.dp, 16.dp, 4.dp),
-                        )
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                        ) {
-                            items(childFolders, key = { it.id }) { folder ->
-                                Card(
-                                    modifier = Modifier
-                                        .padding(end = 8.dp)
-                                        .automationTag(AutomationTags.homeFolderCard(folder.id))
-                                        .combinedClickable(
-                                            onClick = { viewModel.selectFolder(folder.id) },
-                                            onLongClick = { folderForOptions = folder },
-                                        ),
-                                ) {
-                                    Text(folder.name, modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp), maxLines = 1)
-                                }
+                        .filter { folder ->
+                            when {
+                                selectedFolder == null -> folder.parentId == null
+                                selectedFolder >= 0L -> folder.parentId == selectedFolder
+                                else -> false
                             }
                         }
-                    }
-                    NoteGrid(
-                        notes = notes,
-                        onNoteClick = { note ->
-                            if (note.deletedAt == null) onNavigateToCanvas(note.id)
-                        },
-                        onNoteLongClick = { noteForOptions = it },
-                        modifier = Modifier.weight(1f),
-                    )
+                    val entries = (
+                        childFolders.map { folder ->
+                            LibraryEntryUiModel(
+                                id = "folder:${folder.id}", kind = LibraryEntryKind.FOLDER, title = folder.name,
+                                createdAt = null, secondaryInfo = "Folder", folder = folder,
+                                contextActions = folderContextActions(folder), onOpen = { viewModel.selectFolder(folder.id) },
+                            )
+                        } + notes.filterNot { it.id in importingNoteIds }.map { note ->
+                            LibraryEntryUiModel(
+                                id = "note:${note.id}", kind = LibraryEntryKind.NOTE, title = note.title,
+                                createdAt = note.createdAt, secondaryInfo = null, note = note,
+                                contextActions = noteContextActions(note),
+                                onOpen = { if (note.deletedAt == null) onNavigateToCanvas(note.id) },
+                            )
+                        }
+                    ).filteredAndSorted(searchQuery, sort)
+                    LibraryContent(mode = contentMode, entries = entries, modifier = Modifier.weight(1f))
                     if (selectedFolderId == TRASH_FOLDER_ID) TrashRetentionNotice()
                 }
             }
@@ -318,8 +377,8 @@ fun HomeRoute(
             onRename = { noteForRename = note; noteForOptions = null },
             onDelete = { viewModel.deleteNote(note); noteForOptions = null },
             onRestore = { viewModel.restoreNote(note); noteForOptions = null },
-            onMove = { folderPickerMode = PickerMode.Move; showFolderPicker = true },
-            onCopy = { folderPickerMode = PickerMode.Copy; showFolderPicker = true },
+            onMove = { noteForFolderPicker = note; noteForOptions = null; folderPickerMode = PickerMode.Move; showFolderPicker = true },
+            onCopy = { noteForFolderPicker = note; noteForOptions = null; folderPickerMode = PickerMode.Copy; showFolderPicker = true },
         )
     }
 
@@ -339,6 +398,16 @@ fun HomeRoute(
         )
     }
 
+    if (showCreateFolderDialog) {
+        NewFolderNameDialog(
+            onDismiss = { showCreateFolderDialog = false },
+            onConfirm = { name ->
+                viewModel.addFolder(name, selectedFolderId?.takeIf { it >= 0L })
+                showCreateFolderDialog = false
+            },
+        )
+    }
+
     noteForRename?.let { note ->
         NoteNameDialog(
             title = stringResource(R.string.home_rename_note),
@@ -350,10 +419,10 @@ fun HomeRoute(
     }
 
     if (showFolderPicker) {
-        noteForOptions?.let { note ->
+        noteForFolderPicker?.let { note ->
             FolderPickerDialog(
                 folders = folders,
-                onDismiss = { showFolderPicker = false; noteForOptions = null },
+                onDismiss = { showFolderPicker = false; noteForFolderPicker = null },
                 onFolderSelected = { targetFolderId ->
                     if (folderPickerMode == PickerMode.Move) {
                         viewModel.moveNote(note, targetFolderId)
@@ -361,7 +430,7 @@ fun HomeRoute(
                         viewModel.copyNoteToFolder(note, targetFolderId)
                     }
                     showFolderPicker = false
-                    noteForOptions = null
+                    noteForFolderPicker = null
                 },
             )
         }
@@ -389,5 +458,5 @@ private fun homeTitle(selectedFolderId: Long?, folders: List<com.lavacrafter.not
         ?: stringResource(R.string.home_folder_fallback)
 }
 
-private const val RECENT_FOLDER_ID = -1L
-private const val TRASH_FOLDER_ID = -2L
+internal const val RECENT_FOLDER_ID = -1L
+internal const val TRASH_FOLDER_ID = -2L

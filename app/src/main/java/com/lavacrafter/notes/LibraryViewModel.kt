@@ -3,6 +3,9 @@ package com.lavacrafter.notes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.data.LibraryContentMode
+import com.lavacrafter.notes.data.LibraryLocationKey
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_COLOR
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_NAME
@@ -19,6 +22,7 @@ import kotlinx.coroutines.launch
 
 class LibraryViewModel(
     private val repository: LibraryRepository,
+    private val appPreferences: AppPreferences,
 ) : ViewModel() {
     val folders: StateFlow<List<FolderEntity>> = repository.folders
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -34,8 +38,20 @@ class LibraryViewModel(
         .flatMapLatest(repository::notesForSelection)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val contentMode: StateFlow<LibraryContentMode> = _selectedFolderId
+        .flatMapLatest { selectedFolderId ->
+            appPreferences.libraryContentMode(selectedFolderId.toLibraryLocationKey())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryContentMode.GRID)
+
     fun selectFolder(folderId: Long?) {
         _selectedFolderId.value = folderId
+    }
+
+    fun setContentMode(mode: LibraryContentMode) {
+        val location = _selectedFolderId.value.toLibraryLocationKey()
+        viewModelScope.launch { appPreferences.setLibraryContentMode(location, mode) }
     }
 
     fun addFolder(
@@ -110,6 +126,13 @@ class LibraryViewModel(
     fun copyNoteToFolder(note: NoteEntity, targetFolderId: Long?) {
         viewModelScope.launch { repository.copyNoteToFolder(note, targetFolderId) }
     }
+}
+
+private fun Long?.toLibraryLocationKey(): LibraryLocationKey = when (this) {
+    null -> LibraryLocationKey.All
+    RECENT_FOLDER_ID -> LibraryLocationKey.Recent
+    TRASH_FOLDER_ID -> LibraryLocationKey.Trash
+    else -> LibraryLocationKey.Folder(requireNotNull(this))
 }
 
 internal fun selectedFolderAfterDeletion(

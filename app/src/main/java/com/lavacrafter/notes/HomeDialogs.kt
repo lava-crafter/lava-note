@@ -233,6 +233,38 @@ fun FolderNameDialog(
 }
 
 @Composable
+fun NewFolderNameDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var folderName by remember { mutableStateOf("") }
+    val trimmedName = folderName.trim()
+    val nameCodePoints = trimmedName.folderNameCodePointCount()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("New folder") },
+        text = {
+            OutlinedTextField(
+                value = folderName,
+                onValueChange = { folderName = it },
+                label = { Text(stringResource(R.string.home_folder_name)) },
+                supportingText = { Text("$nameCodePoints / $MAX_FOLDER_NAME_CODE_POINTS") },
+                isError = nameCodePoints > MAX_FOLDER_NAME_CODE_POINTS,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(trimmedName) },
+                enabled = trimmedName.isNotBlank() && nameCodePoints <= MAX_FOLDER_NAME_CODE_POINTS,
+            ) { Text("Create") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
+    )
+}
+
+@Composable
 fun FolderAppearanceDialog(
     folder: FolderEntity,
     onDismiss: () -> Unit,

@@ -36,8 +36,7 @@ fun HomeSidebar(
     onSettingsClick: () -> Unit,
     content: @Composable (onToggleSidebar: () -> Unit) -> Unit,
 ) {
-    val isCompact = windowWidthSizeClass == WindowWidthSizeClass.Compact
-    if (isCompact) {
+    if (windowWidthSizeClass == WindowWidthSizeClass.Compact) {
         val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
         val scope = rememberCoroutineScope()
         val drawerWidth = (LocalConfiguration.current.screenWidthDp.dp * 0.9f).coerceAtMost(320.dp)
@@ -70,11 +69,12 @@ fun HomeSidebar(
             content { scope.launch { drawerState.open() } }
         }
     } else {
-        var isExpanded by remember { mutableStateOf(true) }
+        val isMedium = windowWidthSizeClass == WindowWidthSizeClass.Medium
+        var isExpanded by remember(isMedium) { mutableStateOf(!isMedium) }
         PermanentNavigationDrawer(
             drawerContent = {
                 PermanentDrawerSheet(
-                    modifier = Modifier.width(if (isExpanded) 300.dp else 80.dp)
+                    modifier = Modifier.width(if (isExpanded) 300.dp else if (isMedium) 96.dp else 80.dp)
                         .border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)),
                     drawerContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                 ) {
