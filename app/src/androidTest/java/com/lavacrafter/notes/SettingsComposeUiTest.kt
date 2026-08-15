@@ -8,9 +8,16 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.automation.AutomationTags
+import com.lavacrafter.notes.app.AppContainer
+import com.lavacrafter.notes.data.ToolbarDockPolicy
+import com.lavacrafter.notes.data.UiShapeProfile
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 
@@ -58,5 +65,48 @@ class SettingsComposeUiTest {
         composeRule.onNodeWithTag(AutomationTags.settingsExportBackup).assertIsEnabled()
         composeRule.onNodeWithTag(AutomationTags.settingsImportBackup).assertIsEnabled()
         composeRule.onNodeWithText("Exported 1 notes and 0 folders.").assertIsDisplayed()
+    }
+
+    @Test
+    fun adaptiveSettingsPersistShapeAndToolbarDockPolicy() {
+        val container = AppContainer(composeRule.activity.applicationContext)
+        val preferences = container.appPreferences
+        runBlocking {
+            preferences.setUiShapeProfile(UiShapeProfile.EXPRESSIVE)
+            preferences.setToolbarDockPolicy(ToolbarDockPolicy.DISABLED)
+            preferences.setStylusOnly(false)
+        }
+        val settingsViewModel = SettingsViewModel(preferences)
+        val backupViewModel = container.viewModelFactory.create(BackupViewModel::class.java)
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                SettingsMainScreen(
+                    onNavigateBack = {},
+                    onNavigateToToolbarCustomization = {},
+                    viewModel = settingsViewModel,
+                    backupViewModel = backupViewModel,
+                    windowWidthSizeClass = WindowWidthSizeClass.Expanded,
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag(AutomationTags.settingsCategoryDisplay).performClick()
+        composeRule.onNodeWithText("Square").performClick()
+        composeRule.waitUntil(5_000) {
+            runBlocking { preferences.uiShapeProfile.first() == UiShapeProfile.SQUARE }
+        }
+        composeRule.onNodeWithTag(AutomationTags.settingsDarkMode).performClick()
+        composeRule.waitUntil(5_000) {
+            runBlocking {
+                preferences.isDarkMode.first() && !preferences.isStylusOnly.first()
+            }
+        }
+
+        composeRule.onNodeWithTag(AutomationTags.settingsCategoryToolbar).performClick()
+        composeRule.onNodeWithTag(AutomationTags.settingsToolbarDocking).performClick()
+        composeRule.waitUntil(5_000) {
+            runBlocking { preferences.toolbarDockPolicy.first() == ToolbarDockPolicy.AUTO_EDGE }
+        }
     }
 }

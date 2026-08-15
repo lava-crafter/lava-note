@@ -53,6 +53,7 @@ internal fun AppNavHost(
                 onNavigateBack = navController::popBackStack,
                 viewModel = settingsViewModel,
                 backupViewModel = backupViewModel,
+                windowWidthSizeClass = windowWidthSizeClass,
             )
         }
         composable(WORKSPACE_ROUTE) {

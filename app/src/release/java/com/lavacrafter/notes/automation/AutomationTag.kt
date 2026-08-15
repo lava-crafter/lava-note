@@ -19,6 +19,9 @@ internal object AutomationTags {
     inline val settingsPostStrokeCorrection: String? get() = null
     inline val settingsStrokePrediction: String? get() = null
     inline val settingsDarkMode: String? get() = null
+    inline val settingsUiShape: String? get() = null
+    inline val settingsToolbarDocking: String? get() = null
+    inline val settingsToolbarReset: String? get() = null
     inline val settingsLanguage: String? get() = null
     inline val settingsPaperStyle: String? get() = null
     inline val settingsAccentColor: String? get() = null
@@ -26,6 +29,11 @@ internal object AutomationTags {
     inline val settingsCustomizeToolbar: String? get() = null
     inline val settingsExportBackup: String? get() = null
     inline val settingsImportBackup: String? get() = null
+    inline val settingsCategoryInput: String? get() = null
+    inline val settingsCategoryDisplay: String? get() = null
+    inline val settingsCategoryCanvas: String? get() = null
+    inline val settingsCategoryToolbar: String? get() = null
+    inline val settingsCategoryBackup: String? get() = null
     inline val canvasToolbar: String? get() = null
     inline val canvasActionPen: String? get() = null
     inline val canvasActionHighlighter: String? get() = null

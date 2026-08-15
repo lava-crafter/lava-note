@@ -16,14 +16,9 @@ limitations under the License.
 */
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -31,13 +26,17 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsViewModel
+import com.lavacrafter.notes.automation.AutomationTags
+import com.lavacrafter.notes.automation.automationTag
+import com.lavacrafter.notes.ui.design.component.LavaSelectableIconButton
+import com.lavacrafter.notes.ui.design.component.LavaSegment
+import com.lavacrafter.notes.ui.design.component.LavaSegmentedSelector
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -47,13 +46,17 @@ fun FloatingToolbarSettingsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val config = uiState.toolbarConfig
+    var showResetConfirmation by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.toolbar_customize_title)) },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
+                    IconButton(
+                        onClick = onNavigateBack,
+                        modifier = Modifier.automationTag(AutomationTags.settingsBack),
+                    ) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.common_back),
@@ -106,7 +109,7 @@ fun FloatingToolbarSettingsScreen(
                 item {
                     ToolbarOrientationSection(
                         orientation = config.orientation,
-                        onOrientationChange = { viewModel.setToolbarOrientation(it) }
+                        onOrientationChange = { viewModel.setToolbarOrientation(it) },
                     )
                     Spacer(modifier = Modifier.height(24.dp))
                     Text(
@@ -147,19 +150,20 @@ fun FloatingToolbarSettingsScreen(
                         ToolbarAction.entries.filterNot { it in config.visibleActions }.forEach { action ->
                             Box(
                                 modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.surface)
-                                    .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
-                                    .clickable { viewModel.setToolbarActionVisible(action, true) }
-                                    .padding(8.dp),
+                                    .padding(2.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = getToolbarActionIcon(action),
+                                LavaSelectableIconButton(
+                                    selected = false,
+                                    onClick = { viewModel.setToolbarActionVisible(action, true) },
                                     contentDescription = toolbarActionLabel(action),
-                                    modifier = Modifier.size(24.dp),
-                                    tint = MaterialTheme.colorScheme.onSurface
-                                )
+                                ) {
+                                    Icon(
+                                        imageVector = getToolbarActionIcon(action),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(24.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -188,8 +192,11 @@ fun FloatingToolbarSettingsScreen(
                     
                     Spacer(modifier = Modifier.height(48.dp))
                     Button(
-                        onClick = { viewModel.resetToolbarConfig() },
-                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { showResetConfirmation = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .automationTag(AutomationTags.settingsToolbarReset),
+                        contentPadding = PaddingValues(vertical = 12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.errorContainer)
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = null)
@@ -201,6 +208,29 @@ fun FloatingToolbarSettingsScreen(
             }
         }
     }
+
+    if (showResetConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirmation = false },
+            title = { Text(stringResource(R.string.toolbar_reset_title)) },
+            text = { Text(stringResource(R.string.toolbar_reset_message)) },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirmation = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.resetToolbarConfig()
+                        showResetConfirmation = false
+                    },
+                ) {
+                    Text(stringResource(R.string.toolbar_reset_confirm))
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -208,23 +238,21 @@ fun ToolbarOrientationSection(
     orientation: ToolbarOrientation,
     onOrientationChange: (ToolbarOrientation) -> Unit
 ) {
-    Row(
+    LavaSegmentedSelector(
+        options = listOf(
+            LavaSegment(
+                value = ToolbarOrientation.HORIZONTAL,
+                label = stringResource(R.string.toolbar_horizontal),
+            ),
+            LavaSegment(
+                value = ToolbarOrientation.VERTICAL,
+                label = stringResource(R.string.toolbar_vertical),
+            ),
+        ),
+        selected = orientation,
+        onSelectionChange = onOrientationChange,
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        FilterChip(
-            selected = orientation == ToolbarOrientation.HORIZONTAL,
-            onClick = { onOrientationChange(ToolbarOrientation.HORIZONTAL) },
-            label = { Text(stringResource(R.string.toolbar_horizontal)) },
-            modifier = Modifier.weight(1f)
-        )
-        FilterChip(
-            selected = orientation == ToolbarOrientation.VERTICAL,
-            onClick = { onOrientationChange(ToolbarOrientation.VERTICAL) },
-            label = { Text(stringResource(R.string.toolbar_vertical)) },
-            modifier = Modifier.weight(1f)
-        )
-    }
+    )
 }
 
 @Composable
@@ -317,9 +345,9 @@ fun PositionSlider(
 fun ToolbarPreview(config: ToolbarLayoutConfig) {
     Surface(
         modifier = Modifier
-            .background(Color(0xD9303030), RoundedCornerShape(16.dp))
             .padding(horizontal = 4.dp, vertical = 2.dp),
-        color = Color.Transparent,
+        shape = MaterialTheme.shapes.medium,
+        color = Color(0xD9303030),
         contentColor = Color.White,
     ) {
         if (config.orientation == ToolbarOrientation.HORIZONTAL) {

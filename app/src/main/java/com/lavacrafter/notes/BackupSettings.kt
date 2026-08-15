@@ -12,6 +12,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -29,7 +30,7 @@ fun BackupSettingsGroup(
         contract = ActivityResultContracts.OpenDocument(),
         onResult = onImport,
     )
-    SettingsGroup(title = "Backup") {
+    SettingsGroup(title = stringResource(R.string.settings_backup)) {
         SettingsClickableItem(
             title = "Export Note Library",
             description = "Create a .zip backup of notes and folders",

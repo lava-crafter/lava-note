@@ -169,6 +169,30 @@ class LavaComponentsComposeUiTest {
     }
 
     @Test
+    fun segmentedSelectorOptionModifierTargetsTheActionOwner() {
+        var selected by mutableStateOf("expressive")
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LavaSegmentedSelector(
+                    options = listOf(
+                        LavaSegment(value = "expressive", label = "Expressive"),
+                        LavaSegment(value = "square", label = "Square"),
+                    ),
+                    selected = selected,
+                    onSelectionChange = { selected = it },
+                    optionModifier = { value -> Modifier.testTag("settings-option-$value") },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("settings-option-square")
+            .performClick()
+
+        composeRule.runOnIdle { assertEquals("square", selected) }
+    }
+
+    @Test
     fun expressiveAndSquareProfilesKeepActionsReachable() {
         var profile by mutableStateOf(UiShapeProfile.EXPRESSIVE)
         var clicks = 0

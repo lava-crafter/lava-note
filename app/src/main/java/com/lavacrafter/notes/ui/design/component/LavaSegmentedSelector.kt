@@ -31,6 +31,7 @@ fun <T> LavaSegmentedSelector(
     onSelectionChange: (T) -> Unit,
     modifier: Modifier = Modifier,
     shape: Shape = MaterialTheme.shapes.small,
+    optionModifier: (T) -> Modifier = { Modifier },
 ) {
     Row(
         modifier = modifier
@@ -40,9 +41,9 @@ fun <T> LavaSegmentedSelector(
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape),
     ) {
         options.forEach { option ->
-            LavaInteractiveSurface(
-                modifier = Modifier
-                    .weight(1f)
+                LavaInteractiveSurface(
+                    modifier = optionModifier(option.value)
+                        .weight(1f)
                     .semantics {
                         contentDescription = option.contentDescription
                     },

@@ -1,23 +1,32 @@
 package com.lavacrafter.notes
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DoNotTouch
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Palette
@@ -36,10 +45,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -56,11 +68,16 @@ import androidx.compose.ui.unit.dp
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import com.lavacrafter.notes.data.PaperStyle
+import com.lavacrafter.notes.data.ToolbarDockPolicy
+import com.lavacrafter.notes.data.UiShapeProfile
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasFormat
 import com.lavacrafter.notes.model.CanvasOrientation
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
+import com.lavacrafter.notes.ui.design.component.LavaCard
+import com.lavacrafter.notes.ui.design.component.LavaSegment
+import com.lavacrafter.notes.ui.design.component.LavaSegmentedSelector
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -69,13 +86,12 @@ fun SettingsMainScreen(
     onNavigateToToolbarCustomization: () -> Unit,
     viewModel: SettingsViewModel,
     backupViewModel: BackupViewModel,
+    windowWidthSizeClass: WindowWidthSizeClass = WindowWidthSizeClass.Compact,
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val backupUiState by backupViewModel.uiState.collectAsState()
-    var showPaperDialog by remember { mutableStateOf(false) }
-    var showColorPicker by remember { mutableStateOf(false) }
-    var showLanguageDialog by remember { mutableStateOf(false) }
-    var canvasDropdownExpanded by remember { mutableStateOf(false) }
+    var selectedCategory by remember { mutableStateOf(SettingsCategory.INPUT) }
+
     Scaffold(
         modifier = Modifier.automationTag(AutomationTags.settingsRoot),
         topBar = {
@@ -95,130 +111,575 @@ fun SettingsMainScreen(
             )
         },
     ) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding)) {
-            item {
-                SettingsGroup(stringResource(R.string.settings_input)) {
-                    SettingsSwitchItem(
-                        title = stringResource(R.string.settings_stylus_only_mode),
-                        description = stringResource(R.string.settings_stylus_only_description),
-                        icon = Icons.Default.DoNotTouch,
-                        tag = AutomationTags.settingsStylusOnly,
-                        checked = uiState.isStylusOnly,
-                        onCheckedChange = viewModel::toggleStylusOnly,
-                    )
-                    SettingsSwitchItem(
-                        title = stringResource(R.string.settings_post_stroke_correction),
-                        description = stringResource(R.string.settings_post_stroke_description),
-                        icon = Icons.Default.Tune,
-                        tag = AutomationTags.settingsPostStrokeCorrection,
-                        checked = uiState.postStrokeCorrectionEnabled,
-                        onCheckedChange = viewModel::setPostStrokeCorrectionEnabled,
-                    )
-                    SettingsSwitchItem(
-                        title = stringResource(R.string.settings_stroke_prediction),
-                        description = stringResource(R.string.settings_stroke_prediction_description),
-                        icon = Icons.Default.Tune,
-                        tag = AutomationTags.settingsStrokePrediction,
-                        checked = uiState.strokePredictionEnabled,
-                        onCheckedChange = viewModel::setStrokePredictionEnabled,
-                    )
-                }
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            val useTwoPane = when (windowWidthSizeClass) {
+                WindowWidthSizeClass.Expanded -> true
+                WindowWidthSizeClass.Medium -> maxWidth >= SETTINGS_TWO_PANE_MIN_WIDTH
+                else -> false
             }
-            item {
-                SettingsGroup(stringResource(R.string.settings_display)) {
-                    SettingsSwitchItem(
-                        title = stringResource(R.string.settings_dark_mode),
-                        description = stringResource(R.string.settings_dark_mode_description),
-                        icon = Icons.Default.DarkMode,
-                        tag = AutomationTags.settingsDarkMode,
-                        checked = uiState.isDarkMode,
-                        onCheckedChange = viewModel::toggleDarkMode,
-                    )
-                    SettingsClickableItem(
-                        stringResource(R.string.settings_language),
-                        stringResource(
-                            R.string.settings_current_value,
-                            stringResource(languageLabelResource(currentLanguageTag())),
-                        ),
-                        Icons.Default.Language,
-                        tag = AutomationTags.settingsLanguage,
-                        onClick = { showLanguageDialog = true },
-                    )
-                    val paperStyle = PaperStyle.fromStored(uiState.gridType)
-                    SettingsClickableItem(
-                        stringResource(R.string.settings_paper_style),
-                        stringResource(
-                            R.string.settings_current_value,
-                            stringResource(paperStyleLabelResource(paperStyle)),
-                        ),
-                        Icons.Default.GridOn,
-                        tag = AutomationTags.settingsPaperStyle,
-                        onClick = { showPaperDialog = true },
-                    )
-                    SettingsClickableItem(
-                        stringResource(R.string.settings_accent_color),
-                        stringResource(R.string.settings_current_value, uiState.accentColor),
-                        Icons.Default.Palette,
-                        tag = AutomationTags.settingsAccentColor,
-                        onClick = { showColorPicker = true },
-                    )
-                    SettingsCanvasDropdownItem(
-                        title = stringResource(R.string.settings_default_canvas),
-                        icon = Icons.Default.AspectRatio,
-                        tag = AutomationTags.settingsDefaultCanvas,
-                        selectedConfig = uiState.defaultCanvasConfig,
-                        expanded = canvasDropdownExpanded,
-                        onExpandedChange = { canvasDropdownExpanded = it },
-                        onSelect = {
-                            viewModel.setDefaultCanvasConfig(it)
-                            canvasDropdownExpanded = false
-                        },
-                    )
-                }
-            }
-            item {
-                SettingsGroup(stringResource(R.string.settings_toolbar)) {
-                    SettingsClickableItem(
-                        stringResource(R.string.settings_customize_toolbar),
-                        stringResource(R.string.settings_customize_toolbar_description),
-                        Icons.Default.Tune,
-                        tag = AutomationTags.settingsCustomizeToolbar,
-                        onClick = onNavigateToToolbarCustomization,
-                    )
-                }
-            }
-            item {
-                BackupSettingsGroup(
-                    uiState = backupUiState,
-                    suggestedFileName = backupViewModel::suggestedBackupFileName,
-                    onExport = backupViewModel::exportNoteLibrary,
-                    onImport = backupViewModel::importNoteLibrary,
+
+            if (useTwoPane) {
+                SettingsTwoPane(
+                    selectedCategory = selectedCategory,
+                    onCategorySelected = { selectedCategory = it },
+                    uiState = uiState,
+                    backupUiState = backupUiState,
+                    viewModel = viewModel,
+                    backupViewModel = backupViewModel,
+                    onNavigateToToolbarCustomization = onNavigateToToolbarCustomization,
+                )
+            } else {
+                SettingsCompactContent(
+                    uiState = uiState,
+                    backupUiState = backupUiState,
+                    viewModel = viewModel,
+                    backupViewModel = backupViewModel,
+                    onNavigateToToolbarCustomization = onNavigateToToolbarCustomization,
                 )
             }
         }
     }
-    if (showPaperDialog) {
-        PaperStyleDialog(PaperStyle.fromStored(uiState.gridType), { showPaperDialog = false }) {
-            viewModel.setGridType(it.storageId)
-            showPaperDialog = false
+}
+
+private val SETTINGS_TWO_PANE_MIN_WIDTH = 720.dp
+
+private enum class SettingsCategory(
+    @get:StringRes val titleResource: Int,
+    val icon: ImageVector,
+) {
+    INPUT(R.string.settings_input, Icons.Default.DoNotTouch),
+    DISPLAY(R.string.settings_display, Icons.Default.Palette),
+    CANVAS(R.string.settings_canvas, Icons.Default.AspectRatio),
+    TOOLBAR(R.string.settings_toolbar, Icons.Default.Tune),
+    BACKUP(R.string.settings_backup, Icons.Default.Download),
+}
+
+@Composable
+private fun SettingsCompactContent(
+    uiState: SettingsUiState,
+    backupUiState: BackupUiState,
+    viewModel: SettingsViewModel,
+    backupViewModel: BackupViewModel,
+    onNavigateToToolbarCustomization: () -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp),
+    ) {
+        SettingsCategory.entries.forEach { category ->
+            item(key = category.name) {
+                SettingsCategorySection(
+                    category = category,
+                    uiState = uiState,
+                    backupUiState = backupUiState,
+                    viewModel = viewModel,
+                    backupViewModel = backupViewModel,
+                    onNavigateToToolbarCustomization = onNavigateToToolbarCustomization,
+                )
+            }
         }
     }
-    if (showColorPicker) {
-        AccentColorPickerDialog(uiState.accentColor, { showColorPicker = false }) {
-            viewModel.setAccentColor(it)
-            showColorPicker = false
+}
+
+@Composable
+private fun SettingsTwoPane(
+    selectedCategory: SettingsCategory,
+    onCategorySelected: (SettingsCategory) -> Unit,
+    uiState: SettingsUiState,
+    backupUiState: BackupUiState,
+    viewModel: SettingsViewModel,
+    backupViewModel: BackupViewModel,
+    onNavigateToToolbarCustomization: () -> Unit,
+) {
+    Row(Modifier.fillMaxSize()) {
+        Surface(
+            modifier = Modifier
+                .width(224.dp)
+                .fillMaxHeight(),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 12.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_categories),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                )
+                SettingsCategory.entries.forEach { category ->
+                    SettingsCategoryItem(
+                        category = category,
+                        selected = category == selectedCategory,
+                        onClick = { onCategorySelected(category) },
+                    )
+                }
+            }
+        }
+        VerticalDivider()
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 760.dp)
+                    .align(Alignment.TopCenter),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    horizontal = 16.dp,
+                    vertical = 8.dp,
+                ),
+            ) {
+                item {
+                    SettingsCategorySection(
+                        category = selectedCategory,
+                        uiState = uiState,
+                        backupUiState = backupUiState,
+                        viewModel = viewModel,
+                        backupViewModel = backupViewModel,
+                        onNavigateToToolbarCustomization = onNavigateToToolbarCustomization,
+                    )
+                }
+            }
         }
     }
-    if (showLanguageDialog) {
-        LanguageDialog(
-            currentLanguageTag = currentLanguageTag(),
-            onDismiss = { showLanguageDialog = false },
-            onSelect = { languageTag ->
-                showLanguageDialog = false
-                AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(languageTag))
+}
+
+@Composable
+private fun SettingsCategoryItem(
+    category: SettingsCategory,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    LavaCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .automationTag(settingsCategoryTag(category)),
+        onClick = onClick,
+        selected = selected,
+        contentDescription = stringResource(category.titleResource),
+        content = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                androidx.compose.material3.Icon(category.icon, contentDescription = null)
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = stringResource(category.titleResource),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+        },
+    )
+}
+
+private fun settingsCategoryTag(category: SettingsCategory): String? = when (category) {
+    SettingsCategory.INPUT -> AutomationTags.settingsCategoryInput
+    SettingsCategory.DISPLAY -> AutomationTags.settingsCategoryDisplay
+    SettingsCategory.CANVAS -> AutomationTags.settingsCategoryCanvas
+    SettingsCategory.TOOLBAR -> AutomationTags.settingsCategoryToolbar
+    SettingsCategory.BACKUP -> AutomationTags.settingsCategoryBackup
+}
+
+@Composable
+private fun SettingsCategorySection(
+    category: SettingsCategory,
+    uiState: SettingsUiState,
+    backupUiState: BackupUiState,
+    viewModel: SettingsViewModel,
+    backupViewModel: BackupViewModel,
+    onNavigateToToolbarCustomization: () -> Unit,
+) {
+    when (category) {
+        SettingsCategory.INPUT -> InputSettingsSection(uiState, viewModel)
+        SettingsCategory.DISPLAY -> DisplaySettingsSection(uiState, viewModel)
+        SettingsCategory.CANVAS -> CanvasSettingsSection(uiState, viewModel)
+        SettingsCategory.TOOLBAR -> ToolbarSettingsSection(uiState, viewModel, onNavigateToToolbarCustomization)
+        SettingsCategory.BACKUP -> BackupSettingsGroup(
+            uiState = backupUiState,
+            suggestedFileName = backupViewModel::suggestedBackupFileName,
+            onExport = backupViewModel::exportNoteLibrary,
+            onImport = backupViewModel::importNoteLibrary,
+        )
+    }
+}
+
+@Composable
+private fun InputSettingsSection(uiState: SettingsUiState, viewModel: SettingsViewModel) {
+    SettingsGroup(stringResource(R.string.settings_input)) {
+        SettingsSwitchItem(
+            title = stringResource(R.string.settings_stylus_only_mode),
+            description = stringResource(R.string.settings_stylus_only_description),
+            icon = Icons.Default.DoNotTouch,
+            tag = AutomationTags.settingsStylusOnly,
+            checked = uiState.isStylusOnly,
+            onCheckedChange = viewModel::toggleStylusOnly,
+        )
+        SettingsSwitchItem(
+            title = stringResource(R.string.settings_post_stroke_correction),
+            description = stringResource(R.string.settings_post_stroke_description),
+            icon = Icons.Default.Tune,
+            tag = AutomationTags.settingsPostStrokeCorrection,
+            checked = uiState.postStrokeCorrectionEnabled,
+            onCheckedChange = viewModel::setPostStrokeCorrectionEnabled,
+        )
+        SettingsSwitchItem(
+            title = stringResource(R.string.settings_stroke_prediction),
+            description = stringResource(R.string.settings_stroke_prediction_description),
+            icon = Icons.Default.Tune,
+            tag = AutomationTags.settingsStrokePrediction,
+            checked = uiState.strokePredictionEnabled,
+            onCheckedChange = viewModel::setStrokePredictionEnabled,
+        )
+    }
+}
+
+@Composable
+private fun DisplaySettingsSection(uiState: SettingsUiState, viewModel: SettingsViewModel) {
+    SettingsGroup(stringResource(R.string.settings_display)) {
+        SettingsSwitchItem(
+            title = stringResource(R.string.settings_dark_mode),
+            description = stringResource(R.string.settings_dark_mode_description),
+            icon = Icons.Default.DarkMode,
+            tag = AutomationTags.settingsDarkMode,
+            checked = uiState.isDarkMode,
+            onCheckedChange = viewModel::toggleDarkMode,
+        )
+        SettingsChoiceItem(
+            title = stringResource(R.string.settings_interface_shape),
+            description = stringResource(R.string.settings_interface_shape_description),
+            icon = Icons.Default.Palette,
+        ) {
+            LavaSegmentedSelector(
+                options = listOf(
+                    LavaSegment(
+                        value = UiShapeProfile.EXPRESSIVE,
+                        label = stringResource(R.string.settings_shape_expressive),
+                    ),
+                    LavaSegment(
+                        value = UiShapeProfile.SQUARE,
+                        label = stringResource(R.string.settings_shape_square),
+                    ),
+                ),
+                selected = uiState.uiShapeProfile,
+                onSelectionChange = viewModel::setUiShapeProfile,
+                modifier = Modifier.fillMaxWidth(),
+                optionModifier = { option ->
+                    Modifier.automationTag(
+                        if (option == uiState.uiShapeProfile) AutomationTags.settingsUiShape else null,
+                    )
+                },
+            )
+        }
+        SettingsChoiceItem(
+            title = stringResource(R.string.settings_language),
+            description = stringResource(R.string.settings_language_description),
+            icon = Icons.Default.Language,
+        ) {
+            val selectedLanguage = currentLanguageTag()
+            LavaSegmentedSelector(
+                options = listOf(
+                    LavaSegment(
+                        value = "en",
+                        label = stringResource(R.string.settings_language_english),
+                    ),
+                    LavaSegment(
+                        value = "zh-Hans",
+                        label = stringResource(R.string.settings_language_chinese),
+                    ),
+                ),
+                selected = selectedLanguage,
+                onSelectionChange = { languageTag ->
+                    AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(languageTag))
+                },
+                modifier = Modifier.fillMaxWidth(),
+                optionModifier = { option ->
+                    Modifier.automationTag(
+                        if (option == selectedLanguage) AutomationTags.settingsLanguage else null,
+                    )
+                },
+            )
+        }
+        AccentColorSettingsItem(
+            currentColor = uiState.accentColor,
+            onColorSelected = viewModel::setAccentColor,
+        )
+    }
+}
+
+@Composable
+private fun CanvasSettingsSection(uiState: SettingsUiState, viewModel: SettingsViewModel) {
+    SettingsGroup(stringResource(R.string.settings_canvas)) {
+        PaperStyleSettingsItem(
+            currentStyle = PaperStyle.fromStored(uiState.gridType),
+            onStyleSelected = { viewModel.setGridType(it.storageId) },
+        )
+        CanvasFormatSettingsItem(
+            selectedConfig = uiState.defaultCanvasConfig,
+            onConfigSelected = viewModel::setDefaultCanvasConfig,
+        )
+    }
+}
+
+@Composable
+private fun ToolbarSettingsSection(
+    uiState: SettingsUiState,
+    viewModel: SettingsViewModel,
+    onNavigateToToolbarCustomization: () -> Unit,
+) {
+    SettingsGroup(stringResource(R.string.settings_toolbar)) {
+        SettingsSwitchItem(
+            title = stringResource(R.string.settings_toolbar_docking),
+            description = stringResource(
+                R.string.settings_toolbar_docking_description,
+                stringResource(
+                    if (uiState.toolbarDockPolicy == ToolbarDockPolicy.AUTO_EDGE) {
+                        R.string.settings_toolbar_docking_on
+                    } else {
+                        R.string.settings_toolbar_docking_off
+                    },
+                ),
+            ),
+            icon = Icons.Default.Tune,
+            tag = AutomationTags.settingsToolbarDocking,
+            checked = uiState.toolbarDockPolicy == ToolbarDockPolicy.AUTO_EDGE,
+            onCheckedChange = { enabled ->
+                viewModel.setToolbarDockPolicy(
+                    if (enabled) ToolbarDockPolicy.AUTO_EDGE else ToolbarDockPolicy.DISABLED,
+                )
+            },
+        )
+        SettingsClickableItem(
+            title = stringResource(R.string.settings_customize_toolbar),
+            description = stringResource(R.string.settings_customize_toolbar_description),
+            icon = Icons.Default.Tune,
+            tag = AutomationTags.settingsCustomizeToolbar,
+            onClick = onNavigateToToolbarCustomization,
+        )
+    }
+}
+
+@Composable
+private fun SettingsChoiceItem(
+    title: String,
+    description: String,
+    icon: ImageVector,
+    content: @Composable () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = null)
+            Spacer(Modifier.width(16.dp))
+            Column {
+                Text(title, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Spacer(Modifier.size(12.dp))
+        Box(Modifier.fillMaxWidth()) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun PaperStyleSettingsItem(
+    currentStyle: PaperStyle,
+    onStyleSelected: (PaperStyle) -> Unit,
+) {
+    SettingsChoiceItem(
+        title = stringResource(R.string.settings_paper_style),
+        description = stringResource(R.string.settings_paper_style_description),
+        icon = Icons.Default.GridOn,
+    ) {
+        LavaSegmentedSelector(
+            options = PaperStyle.entries.map { style ->
+                LavaSegment(
+                    value = style,
+                    label = stringResource(paperStyleLabelResource(style)),
+                )
+            },
+            selected = currentStyle,
+            onSelectionChange = onStyleSelected,
+            modifier = Modifier.fillMaxWidth(),
+            optionModifier = { option ->
+                Modifier.automationTag(
+                    if (option == currentStyle) AutomationTags.settingsPaperStyle else null,
+                )
             },
         )
     }
+}
+
+private data class AccentColorOption(
+    val value: String,
+    @get:StringRes val labelResource: Int,
+)
+
+private val accentColorOptions = listOf(
+    AccentColorOption("#1976D2", R.string.settings_color_blue),
+    AccentColorOption("#42A5F5", R.string.settings_color_light_blue),
+    AccentColorOption("#3F51B5", R.string.settings_color_indigo_blue),
+    AccentColorOption("#0097A7", R.string.settings_color_cyan_blue),
+    AccentColorOption("#0D47A1", R.string.settings_color_deep_blue),
+)
+
+@Composable
+private fun AccentColorSettingsItem(
+    currentColor: String,
+    onColorSelected: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Palette, contentDescription = null)
+            Spacer(Modifier.width(16.dp))
+            Column {
+                Text(stringResource(R.string.settings_accent_color), style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    stringResource(R.string.settings_accent_color_description),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            accentColorOptions.forEach { option ->
+                val label = stringResource(option.labelResource)
+                LavaCard(
+                    modifier = Modifier
+                        .weight(1f)
+                        .automationTag(
+                            if (option.value.equals(currentColor, ignoreCase = true)) {
+                                AutomationTags.settingsAccentColor
+                            } else {
+                                null
+                            },
+                        ),
+                    onClick = { onColorSelected(option.value) },
+                    selected = option.value.equals(currentColor, ignoreCase = true),
+                    contentDescription = label,
+                    content = {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .background(Color(android.graphics.Color.parseColor(option.value)), MaterialTheme.shapes.small)
+                                .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.small),
+                        )
+                        Spacer(Modifier.size(4.dp))
+                        Text(label, style = MaterialTheme.typography.labelSmall)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CanvasFormatSettingsItem(
+    selectedConfig: CanvasConfig,
+    onConfigSelected: (CanvasConfig) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.AspectRatio, contentDescription = null)
+            Spacer(Modifier.width(16.dp))
+            Column {
+                Text(stringResource(R.string.settings_default_canvas), style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    stringResource(R.string.settings_default_canvas_description),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Column(
+            modifier = Modifier.padding(top = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            defaultCanvasOptions.chunked(2).forEach { rowOptions ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    rowOptions.forEach { option ->
+                        val label = stringResource(option.labelResource)
+                        LavaCard(
+                            modifier = Modifier
+                                .weight(1f)
+                                .automationTag(
+                                    if (option.config == selectedConfig) {
+                                        AutomationTags.settingsDefaultCanvas
+                                    } else {
+                                        null
+                                    },
+                                ),
+                            onClick = { onConfigSelected(option.config) },
+                            selected = option.config == selectedConfig,
+                            contentDescription = label,
+                            content = {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    CanvasFormatPreview(option.config)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(label, style = MaterialTheme.typography.labelLarge)
+                                }
+                            },
+                        )
+                    }
+                    if (rowOptions.size == 1) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CanvasFormatPreview(config: CanvasConfig) {
+    val isPortrait = config.orientation == CanvasOrientation.PORTRAIT
+    val previewWidth = if (config.format == CanvasFormat.INFINITE) 40.dp else if (isPortrait) 28.dp else 40.dp
+    val previewHeight = if (config.format == CanvasFormat.INFINITE) 28.dp else if (isPortrait) 40.dp else 28.dp
+    Box(
+        modifier = Modifier
+            .size(previewWidth, previewHeight)
+            .background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.extraSmall)
+            .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.extraSmall),
+    )
 }
 
 private fun currentLanguageTag(): String {
