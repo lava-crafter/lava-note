@@ -1,6 +1,6 @@
 package com.lavacrafter.notes.workspace.ui
 
-import androidx.compose.foundation.border
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
@@ -93,7 +93,15 @@ internal fun WorkspacePaneHost(
                 currentPaneBounds = it.boundsInRoot()
                 onPaneBounds(paneId, it.boundsInRoot())
             }
-            .border(if (focused) 3.dp else 1.dp, color.copy(alpha = if (focused) 0.95f else 0.35f)),
+            .drawBehind {
+                drawRect(
+                    color = color.copy(alpha = if (focused) 0.9f else 0.35f),
+                    size = androidx.compose.ui.geometry.Size(
+                        width = if (focused) 3.dp.toPx() else 1.dp.toPx(),
+                        height = size.height,
+                    ),
+                )
+            },
     ) {
         if (noteId != null) key(tabId) {
             val tabState = requireNotNull(activeTab)

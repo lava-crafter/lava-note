@@ -344,6 +344,10 @@ class WorkspaceViewModel(
         if (tab.workspaceId != controller.state.workspaceId) activateWorkspace(tab.workspaceId)
         return controller.duplicateTab(tab).also { publish() }
     }
+    fun reorder(tab: WorkspaceTabRef, targetIndex: Int) {
+        if (tab.workspaceId != controller.state.workspaceId) activateWorkspace(tab.workspaceId)
+        if (controller.reorderTab(tab, targetIndex)) publish()
+    }
     fun setTabBarCollapsed(collapsed: Boolean) { controller.setTabBarCollapsed(collapsed); publish() }
     fun close(tab: WorkspaceTabRef) {
         if (tab.workspaceId != controller.state.workspaceId) {

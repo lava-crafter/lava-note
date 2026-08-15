@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -78,6 +79,7 @@ class WorkspaceTabBarComposeUiTest {
         }
 
         composeRule.onNodeWithText("First note").assertIsDisplayed()
+        composeRule.onNodeWithTag(AutomationTags.workspaceTab(firstTabId.value)).assertIsSelected()
         composeRule.onNodeWithText("Second note")
             .assertHasClickAction()
             .performClick()
@@ -130,6 +132,17 @@ class WorkspaceTabBarComposeUiTest {
                     onCollapsedChange = {},
                 )
             }
+        }
+
+        composeRule.onAllNodesWithContentDescription(
+            composeRule.activity.getString(R.string.workspace_tab_actions),
+        ).assertCountEquals(2)[0].performClick()
+        composeRule.onNodeWithText(
+            composeRule.activity.getString(R.string.workspace_duplicate),
+        ).assertIsDisplayed().performClick()
+        composeRule.runOnIdle {
+            assertEquals(firstTabId, duplicated?.tabId)
+            duplicated = null
         }
 
         composeRule.onNodeWithTag(AutomationTags.workspaceTab(firstTabId.value)).performTouchInput {

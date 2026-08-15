@@ -160,6 +160,7 @@
     <string name="workspace_collapse_tab_bar">Collapse tab bar</string>
     <string name="workspace_close_tab">Close tab</string>
     <string name="workspace_duplicate">Duplicate</string>
+    <string name="workspace_tab_actions">Tab actions</string>
     <string name="workspace_back_title">Close workspace</string>
     <string name="workspace_back_do_not_ask">Do not ask again</string>
     <string name="workspace_close_current_tab">Close current tab</string>

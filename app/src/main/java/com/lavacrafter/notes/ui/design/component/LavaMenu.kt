@@ -31,6 +31,7 @@ data class LavaContextAction(
     val confirmationMessage: String? = null,
     val confirmationConfirmLabel: String = label,
     val leadingIcon: (@Composable () -> Unit)? = null,
+    val modifier: Modifier = Modifier,
 )
 
 /** Shared menu facade for context and overflow actions. */
@@ -70,9 +71,7 @@ fun LavaMenu(
                 },
                 enabled = action.enabled,
                 leadingIcon = action.leadingIcon,
-                modifier = Modifier.semantics {
-                    contentDescription = action.contentDescription
-                },
+                modifier = action.modifier.semantics { contentDescription = action.contentDescription },
             )
         }
     }

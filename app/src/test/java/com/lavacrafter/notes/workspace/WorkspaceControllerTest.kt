@@ -97,6 +97,31 @@ class WorkspaceControllerTest {
         assertEquals(1L, activeNoteId(controller, ROOT_PANE_ID))
     }
 
+    @Test fun `reordering a tab only changes its pane order`() {
+        val controller = WorkspaceController().also {
+            it.openNote(1L)
+            it.openNote(2L)
+            it.openNote(3L)
+        }
+        val secondTab = controller.orderedTabsForGlobalBar()[1]
+
+        assertTrue(controller.reorderTab(secondTab, targetIndex = 0))
+        assertEquals(listOf(2L, 1L, 3L), noteIdsInPane(controller, ROOT_PANE_ID))
+        assertEquals(3L, activeNoteId(controller, ROOT_PANE_ID))
+        assertTrue(controller.validateStateInvariants())
+    }
+
+    @Test fun `reordering to the same position leaves workspace unchanged`() {
+        val controller = WorkspaceController().also {
+            it.openNote(1L)
+            it.openNote(2L)
+        }
+        val before = controller.state
+
+        assertFalse(controller.reorderTab(controller.orderedTabsForGlobalBar().first(), targetIndex = 0))
+        assertSame(before, controller.state)
+    }
+
     @Test fun `focusing the already focused pane does not replace workspace state`() {
         val controller = WorkspaceController()
         val before = controller.state

@@ -160,6 +160,7 @@
     <string name="workspace_collapse_tab_bar">折叠标签栏</string>
     <string name="workspace_close_tab">关闭标签</string>
     <string name="workspace_duplicate">复制</string>
+    <string name="workspace_tab_actions">标签操作</string>
     <string name="workspace_back_title">关闭工作区</string>
     <string name="workspace_back_do_not_ask">不再询问</string>
     <string name="workspace_close_current_tab">关闭当前标签</string>

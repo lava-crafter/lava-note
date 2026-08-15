@@ -285,6 +285,7 @@ internal fun WorkspaceRoute(
             },
             onClose = workspaceViewModel::closeAfterViewportFlush,
             onDuplicate = { workspaceViewModel.duplicate(it) },
+            onTabReorder = workspaceViewModel::reorder,
             onTabDragStart = { tab, title, pointer ->
                 drag = WorkspaceNoteDrag(tab.noteId, title, pointer, tab)
             },

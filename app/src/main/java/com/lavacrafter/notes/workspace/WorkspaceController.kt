@@ -106,6 +106,26 @@ class WorkspaceController(
         state = state.copy(isTabBarCollapsed = collapsed)
     }
 
+    /**
+     * Moves a tab within its pane without changing the active tab or pane focus.
+     *
+     * [targetIndex] is interpreted after the source tab has been removed, which keeps drag
+     * insertion at either end of the strip unambiguous.
+     */
+    fun reorderTab(tab: WorkspaceTabRef, targetIndex: Int): Boolean {
+        if (tab.workspaceId != state.workspaceId) return false
+        val pane = state.panes[tab.paneId] ?: return false
+        val sourceIndex = pane.tabIds.indexOf(tab.tabId)
+        if (sourceIndex < 0) return false
+
+        val reordered = pane.tabIds.toMutableList().apply { removeAt(sourceIndex) }
+        val insertionIndex = targetIndex.coerceIn(0, reordered.size)
+        if (insertionIndex == sourceIndex) return false
+        reordered.add(insertionIndex, tab.tabId)
+        state = state.copy(panes = state.panes + (pane.paneId to pane.copy(tabIds = reordered)))
+        return true
+    }
+
     fun updateViewState(tabId: TabId, transform: (PaneDocumentViewState) -> PaneDocumentViewState) {
         val tab = state.tabs[tabId] ?: return
         state = state.copy(tabs = state.tabs + (tabId to tab.copy(persistedViewState = transform(tab.persistedViewState))))
