@@ -1,14 +1,24 @@
 package com.lavacrafter.notes
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.runtime.mutableStateOf
@@ -16,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.data.UiShapeProfile
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.data.LibraryContentMode
 import com.lavacrafter.notes.library.ui.LibraryContent
@@ -24,6 +35,8 @@ import com.lavacrafter.notes.library.ui.LibraryEntryUiModel
 import com.lavacrafter.notes.library.ui.LibrarySort
 import com.lavacrafter.notes.library.ui.LibraryToolbar
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
+import com.lavacrafter.notes.ui.design.component.LavaFabMenu
+import com.lavacrafter.notes.ui.design.component.LavaFabMenuAction
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -131,16 +144,12 @@ class HomeComposeUiTest {
             LavaNoteTheme(SettingsUiState()) {
                 Column {
                     LibraryToolbar(
-                        title = "Library",
                         query = "",
                         onQueryChange = {},
                         mode = selectedMode,
                         onModeChange = { selectedMode = it },
                         sort = LibrarySort.NAME,
                         onSortChange = {},
-                        onNewNote = {},
-                        onImportPdf = {},
-                        onNewFolder = {},
                     )
                     LibraryContent(
                         mode = selectedMode,
@@ -162,5 +171,99 @@ class HomeComposeUiTest {
             assertEquals(LibraryContentMode.DETAILS, selectedMode)
             assertEquals(1, emptyActionCount)
         }
+        composeRule.onAllNodesWithTag("library-create").assertCountEquals(0)
+    }
+
+    @Test
+    fun expressiveFabMenuShowsThreeLabeledActionsAndCollapsesAfterSelection() {
+        var expanded by mutableStateOf(false)
+        var selectedAction: String? = null
+        val actions = listOf(
+            LavaFabMenuAction(
+                id = "note",
+                label = "New Note",
+                icon = Icons.Default.Add,
+                onClick = { selectedAction = "note" },
+                modifier = Modifier.testTag("fab-action:note"),
+            ),
+            LavaFabMenuAction(
+                id = "folder",
+                label = "New Folder",
+                icon = Icons.Default.Add,
+                onClick = { selectedAction = "folder" },
+                modifier = Modifier.testTag("fab-action:folder"),
+            ),
+            LavaFabMenuAction(
+                id = "pdf",
+                label = "Import PDF",
+                icon = Icons.Default.Add,
+                onClick = { selectedAction = "pdf" },
+                modifier = Modifier.testTag("fab-action:pdf"),
+            ),
+        )
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.fillMaxSize()) {
+                    LavaFabMenu(
+                        expanded = expanded,
+                        onExpandedChange = { expanded = it },
+                        actions = actions,
+                        fabContentDescription = "Create",
+                        expandedStateDescription = "Expanded",
+                        collapsedStateDescription = "Collapsed",
+                        modifier = Modifier.align(Alignment.BottomEnd),
+                        fabTestTag = "fab-toggle",
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Create").assertIsDisplayed()
+        composeRule.onNodeWithTag("fab-toggle").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("fab-action:note").assertIsDisplayed()
+        composeRule.onNodeWithTag("fab-action:folder").assertIsDisplayed()
+        composeRule.onNodeWithTag("fab-action:pdf").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("New Note").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("New Folder").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Import PDF").assertIsDisplayed()
+        composeRule.onNodeWithText("New Note").assertIsDisplayed()
+        composeRule.onNodeWithText("New Folder").assertIsDisplayed()
+        composeRule.onNodeWithText("Import PDF").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("fab-action:note").performClick()
+        composeRule.runOnIdle {
+            assertEquals("note", selectedAction)
+            assertEquals(false, expanded)
+        }
+        composeRule.onNodeWithTag("fab-action:note").assertIsNotDisplayed()
+    }
+
+    @Test
+    fun expressiveFabMenuWorksWithSquareShapeProfile() {
+        var expanded by mutableStateOf(false)
+        var actionCount = 0
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState(uiShapeProfile = UiShapeProfile.SQUARE)) {
+                LavaFabMenu(
+                    expanded = expanded,
+                    onExpandedChange = { expanded = it },
+                    actions = listOf(
+                        LavaFabMenuAction("note", "New Note", Icons.Default.Add, { actionCount++ }),
+                        LavaFabMenuAction("folder", "New Folder", Icons.Default.Add, {}),
+                        LavaFabMenuAction("pdf", "Import PDF", Icons.Default.Add, {}),
+                    ),
+                    fabContentDescription = "Create",
+                    expandedStateDescription = "Expanded",
+                    collapsedStateDescription = "Collapsed",
+                    fabTestTag = "square-fab-toggle",
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("square-fab-toggle").performClick()
+        composeRule.onNodeWithText("New Note").performClick()
+        composeRule.runOnIdle { assertEquals(1, actionCount) }
     }
 }

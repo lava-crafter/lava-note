@@ -2,10 +2,10 @@ package com.lavacrafter.notes.library.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sort
@@ -36,23 +36,17 @@ import com.lavacrafter.notes.ui.design.component.LavaTooltip
 
 @Composable
 fun LibraryToolbar(
-    title: String,
     query: String,
     onQueryChange: (String) -> Unit,
     mode: LibraryContentMode,
     onModeChange: (LibraryContentMode) -> Unit,
     sort: LibrarySort,
     onSortChange: (LibrarySort) -> Unit,
-    onNewNote: () -> Unit,
-    onImportPdf: () -> Unit,
-    onNewFolder: () -> Unit,
-    createEnabled: Boolean = true,
 ) {
     val searchLabel = stringResource(R.string.home_search_library)
     val sortLabel = stringResource(R.string.home_sort_library)
     val gridLabel = stringResource(R.string.home_grid_view)
     val detailsLabel = stringResource(R.string.home_details_view)
-    val createLabel = stringResource(R.string.home_create)
     var showSearch by remember { mutableStateOf(false) }
     var showSort by remember { mutableStateOf(false) }
     if (showSearch) {
@@ -69,7 +63,7 @@ fun LibraryToolbar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(title, modifier = Modifier.weight(1f))
+        Spacer(modifier = Modifier.weight(1f))
         LavaTooltip(text = searchLabel) {
             LavaIconButton(
                 onClick = { showSearch = !showSearch },
@@ -123,24 +117,6 @@ fun LibraryToolbar(
             ) {
                 Icon(Icons.Default.ViewList, contentDescription = null)
             }
-        }
-        var showCreateMenu by remember { mutableStateOf(false) }
-        LavaTooltip(text = createLabel) {
-            LavaIconButton(
-                onClick = { showCreateMenu = true },
-                contentDescription = createLabel,
-                enabled = createEnabled,
-                modifier = Modifier.testTag("library-create"),
-            ) { Icon(Icons.Default.Add, contentDescription = null) }
-        }
-        DropdownMenu(
-            expanded = showCreateMenu,
-            onDismissRequest = { showCreateMenu = false },
-            properties = PopupProperties(focusable = true),
-        ) {
-            DropdownMenuItem(text = { Text(stringResource(R.string.home_new_note)) }, onClick = { showCreateMenu = false; onNewNote() })
-            DropdownMenuItem(text = { Text(stringResource(R.string.home_import_pdf)) }, onClick = { showCreateMenu = false; onImportPdf() })
-            DropdownMenuItem(text = { Text(stringResource(R.string.home_new_folder)) }, onClick = { showCreateMenu = false; onNewFolder() })
         }
     }
 }

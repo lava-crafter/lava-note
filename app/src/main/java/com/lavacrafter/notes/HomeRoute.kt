@@ -13,10 +13,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.NoteAdd
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +39,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -63,6 +65,8 @@ import com.lavacrafter.notes.library.ui.LibrarySort
 import com.lavacrafter.notes.library.ui.LibraryToolbar
 import com.lavacrafter.notes.library.ui.filteredAndSorted
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
+import com.lavacrafter.notes.ui.design.component.LavaFabMenu
+import com.lavacrafter.notes.ui.design.component.LavaFabMenuAction
 import com.lavacrafter.notes.ui.design.component.LavaIconButton
 import com.lavacrafter.notes.ui.design.component.LavaTooltip
 import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
@@ -100,6 +104,7 @@ fun HomeRoute(
     var folderForMove by remember { mutableStateOf<FolderEntity?>(null) }
     var folderForDelete by remember { mutableStateOf<FolderEntity?>(null) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var showCreateMenu by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var sort by remember { mutableStateOf(LibrarySort.NAME) }
     var importingNoteIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
@@ -176,17 +181,12 @@ fun HomeRoute(
                         colors = TopAppBarDefaults.largeTopAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
                     )
                     LibraryToolbar(
-                        title = homeTitle(selectedFolderId, folders),
                         query = searchQuery,
                         onQueryChange = { searchQuery = it },
                         mode = contentMode,
                         onModeChange = viewModel::setContentMode,
                         sort = sort,
                         onSortChange = { sort = it },
-                        onNewNote = { showCreateNoteDialog = true },
-                        onImportPdf = { pdfPicker.launch(arrayOf("application/pdf")) },
-                        onNewFolder = { showCreateFolderDialog = true },
-                        createEnabled = selectedFolderId?.let { it >= 0L } ?: true,
                     )
                 }
             },
@@ -194,9 +194,11 @@ fun HomeRoute(
         ) { padding ->
             Box(
                 modifier = Modifier
+                    .fillMaxSize()
                     .padding(padding)
                     .background(MaterialTheme.colorScheme.surface),
             ) {
+                val canCreateInCurrentLocation = selectedFolderId?.let { it >= 0L } ?: true
                 Column(modifier = Modifier.fillMaxSize()) {
                     if (selectedFolderId == null && workspaceManager.workspaces.isNotEmpty()) {
                         val orderedWorkspaces = workspaceManager.workspaces.values.sortedWith(
@@ -298,7 +300,6 @@ fun HomeRoute(
                             )
                         }
                     ).filteredAndSorted(searchQuery, sort)
-                    val canCreateInCurrentLocation = selectedFolderId?.let { it >= 0L } ?: true
                     LibraryContent(
                         mode = contentMode,
                         entries = entries,
@@ -313,6 +314,42 @@ fun HomeRoute(
                         },
                     )
                     if (selectedFolderId == TRASH_FOLDER_ID) TrashRetentionNotice()
+                }
+                if (canCreateInCurrentLocation) {
+                    LavaFabMenu(
+                        expanded = showCreateMenu,
+                        onExpandedChange = { showCreateMenu = it },
+                        actions = listOf(
+                            LavaFabMenuAction(
+                                id = "new-note",
+                                label = stringResource(R.string.home_new_note),
+                                icon = Icons.Default.NoteAdd,
+                                onClick = { showCreateNoteDialog = true },
+                                modifier = Modifier.testTag("library-create-action:new-note"),
+                            ),
+                            LavaFabMenuAction(
+                                id = "new-folder",
+                                label = stringResource(R.string.home_new_folder),
+                                icon = Icons.Default.CreateNewFolder,
+                                onClick = { showCreateFolderDialog = true },
+                                modifier = Modifier.testTag("library-create-action:new-folder"),
+                            ),
+                            LavaFabMenuAction(
+                                id = "import-pdf",
+                                label = stringResource(R.string.home_import_pdf),
+                                icon = Icons.Default.PictureAsPdf,
+                                onClick = { pdfPicker.launch(arrayOf("application/pdf")) },
+                                modifier = Modifier.testTag("library-create-action:import-pdf"),
+                            ),
+                        ),
+                        fabContentDescription = stringResource(R.string.home_create),
+                        expandedStateDescription = stringResource(R.string.home_create_menu_expanded),
+                        collapsedStateDescription = stringResource(R.string.home_create_menu_collapsed),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(16.dp),
+                        fabTestTag = "library-create-fab",
+                    )
                 }
             }
         }

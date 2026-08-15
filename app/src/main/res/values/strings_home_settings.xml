@@ -18,6 +18,8 @@
     <string name="home_parent">Parent</string>
     <string name="home_top_level">Top level</string>
     <string name="home_create">Create</string>
+    <string name="home_create_menu_expanded">Create menu expanded</string>
+    <string name="home_create_menu_collapsed">Create menu collapsed</string>
     <string name="home_search_library">Search library</string>
     <string name="home_sort_library">Sort library</string>
     <string name="home_grid_view">Grid view</string>

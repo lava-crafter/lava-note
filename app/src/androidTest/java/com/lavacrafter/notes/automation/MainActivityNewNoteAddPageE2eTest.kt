@@ -23,6 +23,7 @@ class MainActivityNewNoteAddPageE2eTest {
         val fixture = DeviceTestFixture()
         fixture.reset(TestRun.runId, "NEW-NOTE-ADD-PAGE-E2E-01")
 
+        composeRule.onNodeWithContentDescription(text(R.string.home_create)).performClick()
         composeRule.onNodeWithContentDescription(text(R.string.home_new_note)).performClick()
         composeRule.onNodeWithText(text(R.string.home_create)).performClick()
 
