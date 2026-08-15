@@ -61,17 +61,34 @@ class ShapeRecognizerTest {
     }
 
     @Test
-    fun regularTriangleSnapsOnlyMatchingTemplates() {
+    fun regularTriangleSnapsMatchingTemplateAndRejectsGeneralTriangle() {
         val equilateral = listOf(100f to 20f, 180f to 158.56f, 20f to 158.56f)
         val accepted = accepted(sampledClosedStroke(equilateral), ShapeToolMode.TRIANGLE, regular = true)
-        val arbitrary = accepted(
+        val arbitrary = ShapeRecognizer.recognize(
             sampledClosedStroke(listOf(20f to 20f, 220f to 20f, 70f to 140f)),
-            ShapeToolMode.TRIANGLE,
-            regular = true,
+            ShapeRecognitionOptions(ShapeToolMode.TRIANGLE, regularShapeEnabled = true),
         )
 
         assertEquals(TriangleSubtype.EQUILATERAL, accepted.triangleSubtype)
-        assertEquals(TriangleSubtype.GENERAL, arbitrary.triangleSubtype)
+        assertTrue("outcome=$arbitrary", arbitrary is ShapeRecognitionOutcome.Rejected)
+        assertEquals(
+            "no-supported-regular-triangle-template",
+            (arbitrary as ShapeRecognitionOutcome.Rejected).reason,
+        )
+    }
+
+    @Test
+    fun regularTriangleNeverFallsBackToGeneralNearTemplateBoundary() {
+        val outsideAllTemplates = sampledClosedStroke(
+            listOf(20f to 20f, 220f to 20f, 92f to 158f),
+        )
+
+        val outcome = ShapeRecognizer.recognize(
+            outsideAllTemplates,
+            ShapeRecognitionOptions(ShapeToolMode.TRIANGLE, regularShapeEnabled = true),
+        )
+
+        assertTrue("outcome=$outcome", outcome is ShapeRecognitionOutcome.Rejected)
     }
 
     @Test
