@@ -177,6 +177,9 @@ class SettingsViewModel(
 
     fun setToolbarDockPolicy(policy: ToolbarDockPolicy) {
         viewModelScope.launch {
+            if (policy == ToolbarDockPolicy.DISABLED) {
+                appPreferences.setToolbarConfig(uiState.value.toolbarConfig.undocked().sanitized())
+            }
             appPreferences.setToolbarDockPolicy(policy)
         }
     }

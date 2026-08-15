@@ -40,6 +40,15 @@ enum class ToolbarOrientation {
 }
 
 @Serializable
+enum class ToolbarDockEdge {
+    NONE,
+    TOP,
+    BOTTOM,
+    LEFT,
+    RIGHT,
+}
+
+@Serializable
 data class ToolbarPosition(
     val x: Float = 0.5f,
     val y: Float = 0.06f,
@@ -57,6 +66,10 @@ data class ToolbarLayoutConfig(
     val orientation: ToolbarOrientation = ToolbarOrientation.HORIZONTAL,
     val visibleActions: List<ToolbarAction> = defaultActions,
     val position: ToolbarPosition = ToolbarPosition(),
+    /** The docked edge. NONE preserves the legacy floating behavior. */
+    val dockEdge: ToolbarDockEdge = ToolbarDockEdge.NONE,
+    /** Normalized offset along the docked edge. */
+    val dockedOffset: Float = 0.5f,
 ) {
     companion object {
         val defaultActions = listOf(
@@ -81,6 +94,9 @@ data class ToolbarLayoutConfig(
         return copy(
             visibleActions = if (withEssentials.isEmpty()) defaultActions else withEssentials,
             position = position.clamped(),
+            dockedOffset = dockedOffset.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: 0.5f,
         )
     }
+
+    fun undocked(): ToolbarLayoutConfig = copy(dockEdge = ToolbarDockEdge.NONE)
 }

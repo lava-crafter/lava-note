@@ -39,10 +39,9 @@ import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.shape.ShapeToolMode
 import com.lavacrafter.notes.shape.ShapeDebugRecorder
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
-import com.lavacrafter.notes.ui.toolbar.ToolbarPosition
 
 internal data class CanvasToolbarActions(
-    val onToolbarPositionChanged: (ToolbarPosition) -> Unit,
+    val onToolbarConfigChanged: (ToolbarLayoutConfig) -> Unit,
     val onToolbarBoundsChanged: (Rect?) -> Unit,
     val onActiveMenuToolChange: (ToolType?) -> Unit,
     val onSelectedToolTypeChange: (ToolType) -> Unit,
@@ -373,9 +372,7 @@ internal fun rememberCanvasToolbarActions(
         }
 
         CanvasToolbarActions(
-            onToolbarPositionChanged = { newPos ->
-                latestToolbarConfigChange.value(latestToolbarConfig.value.copy(position = newPos))
-            },
+            onToolbarConfigChanged = { latestToolbarConfigChange.value(it.sanitized()) },
             onToolbarBoundsChanged = { latestToolbarBoundsChange.value(it) },
             onActiveMenuToolChange = { latestRouteBindings.value.activeMenuTool = it },
             onSelectedToolTypeChange = {

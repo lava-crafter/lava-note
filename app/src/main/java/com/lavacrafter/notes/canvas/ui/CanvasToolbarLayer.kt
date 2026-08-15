@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Draw
@@ -45,8 +46,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -71,6 +70,7 @@ import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.canvas.tools.BrushPresetId
 import com.lavacrafter.notes.canvas.tools.BrushPresetState
+import com.lavacrafter.notes.data.ToolbarDockPolicy
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.shape.ShapeToolMode
 import com.lavacrafter.notes.ui.toolbar.FloatingNoteToolbar
@@ -78,12 +78,15 @@ import com.lavacrafter.notes.ui.toolbar.MaterialLassoSelect
 import com.lavacrafter.notes.ui.toolbar.MaterialInkEraser
 import com.lavacrafter.notes.ui.toolbar.ToolbarAction
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
-import com.lavacrafter.notes.ui.toolbar.ToolbarPosition
+import com.lavacrafter.notes.ui.design.component.LavaIconButton
+import com.lavacrafter.notes.ui.design.component.LavaSelectableIconButton
+import com.lavacrafter.notes.ui.design.component.LavaTooltip
 
 @Composable
 internal fun BoxScope.CanvasToolbarLayer(
     toolbarConfig: ToolbarLayoutConfig,
-    onToolbarPositionChanged: (ToolbarPosition) -> Unit,
+    toolbarDockPolicy: ToolbarDockPolicy,
+    onToolbarConfigChanged: (ToolbarLayoutConfig) -> Unit,
     onToolbarBoundsChanged: (androidx.compose.ui.geometry.Rect?) -> Unit,
     selectedToolType: ToolType,
     activeMenuTool: ToolType?,
@@ -122,8 +125,10 @@ internal fun BoxScope.CanvasToolbarLayer(
 ) {
     FloatingNoteToolbar(
         config = toolbarConfig,
+        dockPolicy = toolbarDockPolicy,
         modifier = Modifier.automationTag(AutomationTags.canvasToolbar),
-        onPositionChanged = onToolbarPositionChanged,
+        onConfigChanged = onToolbarConfigChanged,
+        dragHandleContentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_toolbar_move),
         onBoundsChanged = onToolbarBoundsChanged,
     ) { action ->
         when (action) {
@@ -214,73 +219,61 @@ internal fun BoxScope.CanvasToolbarLayer(
             }
 
             ToolbarAction.ADD_PAGE -> {
-                IconButton(
+                ToolbarActionIconButton(
+                    icon = Icons.Default.Add,
+                    contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_add_next_page),
                     onClick = onAddPage,
                     modifier = Modifier.automationTag(AutomationTags.canvasActionAddPage),
-                ) {
-                    Icon(
-                        Icons.Default.Add,
-                        contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_add_next_page),
-                        tint = ComposeColor.White,
-                    )
-                }
+                )
             }
 
             ToolbarAction.PDF_IMPORT -> {
                 if (pdfImportInFlight) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp, color = ComposeColor.White)
-                } else {
-                    IconButton(
-                        onClick = onOpenPdfImport,
-                        modifier = Modifier.automationTag(AutomationTags.canvasActionImportPdf),
-                    ) {
-                        Icon(
-                            Icons.Filled.PictureAsPdf,
-                            contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_import_pdf),
-                            tint = ComposeColor.White,
+                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.inverseOnSurface,
                         )
                     }
+                } else {
+                    ToolbarActionIconButton(
+                        icon = Icons.Filled.PictureAsPdf,
+                        contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_import_pdf),
+                        onClick = onOpenPdfImport,
+                        modifier = Modifier.automationTag(AutomationTags.canvasActionImportPdf),
+                    )
                 }
             }
 
             ToolbarAction.LASSO -> {
-                IconToggleButton(
-                    checked = selectedToolType == ToolType.LASSO,
-                    onCheckedChange = { checked -> onSelectedToolTypeChange(if (checked) ToolType.LASSO else ToolType.PEN) },
+                ToolbarActionIconButton(
+                    icon = MaterialLassoSelect,
+                    contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_lasso),
+                    selected = selectedToolType == ToolType.LASSO,
+                    onClick = {
+                        onSelectedToolTypeChange(if (selectedToolType == ToolType.LASSO) ToolType.PEN else ToolType.LASSO)
+                    },
                     modifier = Modifier.automationTag(AutomationTags.canvasActionLasso),
-                ) {
-                    Icon(
-                        imageVector = MaterialLassoSelect,
-                        contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_lasso),
-                        tint = if (selectedToolType == ToolType.LASSO) MaterialTheme.colorScheme.primary else ComposeColor.White,
-                    )
-                }
+                )
             }
 
             ToolbarAction.MATH_PAGE -> {
-                IconButton(
+                ToolbarActionIconButton(
+                    icon = Icons.Default.Functions,
+                    contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_math_page),
                     onClick = onNavigateToMathPage,
                     modifier = Modifier.automationTag(AutomationTags.canvasActionMathPage),
-                ) {
-                    Icon(
-                        Icons.Default.Functions,
-                        contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_math_page),
-                        tint = ComposeColor.White,
-                    )
-                }
+                )
             }
 
             ToolbarAction.MATH_EDITOR -> {
-                IconButton(
+                ToolbarActionIconButton(
+                    icon = Icons.Default.Calculate,
+                    contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_math_editor),
                     onClick = { onOpenMathEditor(MathEditorOperation.FUNCTION) },
                     modifier = Modifier.automationTag(AutomationTags.canvasActionMathEditor),
-                ) {
-                    Icon(
-                        Icons.Default.Calculate,
-                        contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_math_editor),
-                        tint = ComposeColor.White,
-                    )
-                }
+                )
             }
 
             ToolbarAction.SHAPES -> {
@@ -314,29 +307,21 @@ internal fun BoxScope.CanvasToolbarLayer(
             }
 
             ToolbarAction.UNDO -> {
-                IconButton(
+                ToolbarActionIconButton(
+                    icon = Icons.AutoMirrored.Filled.Undo,
+                    contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_undo),
                     onClick = onUndo,
                     modifier = Modifier.automationTag(AutomationTags.canvasActionUndo),
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Undo,
-                        contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_undo),
-                        tint = ComposeColor.White,
-                    )
-                }
+                )
             }
 
             ToolbarAction.REDO -> {
-                IconButton(
+                ToolbarActionIconButton(
+                    icon = Icons.AutoMirrored.Filled.Redo,
+                    contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_redo),
                     onClick = onRedo,
                     modifier = Modifier.automationTag(AutomationTags.canvasActionRedo),
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Redo,
-                        contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_redo),
-                        tint = ComposeColor.White,
-                    )
-                }
+                )
             }
         }
     }
@@ -475,11 +460,32 @@ internal fun ToolButtonWithMenu(
     menuContent: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
     Box {
-        IconButton(
-            onClick = onClick,
-            modifier = Modifier.automationTag(automationTag),
-        ) {
-            Icon(imageVector = icon, contentDescription = contentDescription, tint = if (isSelected) MaterialTheme.colorScheme.primary else ComposeColor.White)
+        val description = contentDescription.orEmpty()
+        LavaTooltip(text = description) {
+            LavaSelectableIconButton(
+                selected = isSelected,
+                onClick = onClick,
+                contentDescription = description,
+                contentColor = if (isSelected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.inverseOnSurface
+                },
+                modifier = Modifier.automationTag(automationTag),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                )
+                Icon(
+                    imageVector = Icons.Default.ArrowDropDown,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(12.dp),
+                )
+            }
         }
         if (indicatorColor != null) {
             Box(
@@ -496,6 +502,53 @@ internal fun ToolButtonWithMenu(
             properties = PopupProperties(focusable = true)
         ) {
             menuContent()
+        }
+    }
+}
+
+@Composable
+private fun ToolbarActionIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    selected: Boolean? = null,
+    enabled: Boolean = true,
+) {
+    LavaTooltip(text = contentDescription) {
+        if (selected == null) {
+            LavaIconButton(
+                onClick = onClick,
+                contentDescription = contentDescription,
+                enabled = enabled,
+                contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                modifier = modifier,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        } else {
+            LavaSelectableIconButton(
+                selected = selected,
+                onClick = onClick,
+                contentDescription = contentDescription,
+                enabled = enabled,
+                contentColor = if (selected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.inverseOnSurface
+                },
+                modifier = modifier,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
         }
     }
 }

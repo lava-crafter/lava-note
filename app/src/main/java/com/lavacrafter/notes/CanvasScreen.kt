@@ -244,6 +244,9 @@ internal fun CanvasScreen(
         initial = CanvasConfig(CanvasFormat.A4, CanvasOrientation.PORTRAIT),
     )
     val toolbarConfig by appPreferences.toolbarConfig.collectAsState(initial = ToolbarLayoutConfig())
+    val toolbarDockPolicy by appPreferences.toolbarDockPolicy.collectAsState(
+        initial = ToolbarDockPolicy.DISABLED,
+    )
     val isStylusOnlyFlow by appPreferences.isStylusOnly.collectAsState(initial = true)
     val strokePredictionEnabled by appPreferences.strokePredictionEnabled.collectAsState(initial = true)
     val latestStrokePredictionEnabled = rememberUpdatedState(strokePredictionEnabled)
@@ -2354,6 +2357,7 @@ internal fun CanvasScreen(
                 controller = canvasController,
                 toolbarUiState = CanvasRouteLayerStateFactory.toolbar(
                     toolbarConfig = effectiveToolbarConfig,
+                    toolbarDockPolicy = toolbarDockPolicy,
                     routeBindings = toolbarRouteBindings,
                     brushState = brushState,
                     interactionKey = workspaceChromeIdentity,

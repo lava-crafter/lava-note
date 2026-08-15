@@ -17,6 +17,7 @@ import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
+import com.lavacrafter.notes.data.ToolbarDockPolicy
 
 internal data class CanvasRouteSurfaceLayerState(
     val content: CanvasSurfaceContentState,
@@ -171,6 +172,7 @@ internal object CanvasRouteLayerStateFactory {
 
     fun toolbar(
         toolbarConfig: ToolbarLayoutConfig,
+        toolbarDockPolicy: ToolbarDockPolicy,
         routeBindings: CanvasToolbarRouteBindings,
         brushState: CanvasBrushState,
         interactionKey: Any?,
@@ -180,6 +182,7 @@ internal object CanvasRouteLayerStateFactory {
     ): CanvasToolbarUiState {
         return CanvasToolbarUiState.from(
             toolbarConfig = toolbarConfig,
+            toolbarDockPolicy = toolbarDockPolicy,
             routeBindings = routeBindings,
             brushState = brushState,
             interactionKey = interactionKey,

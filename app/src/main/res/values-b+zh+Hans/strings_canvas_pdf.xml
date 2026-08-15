@@ -25,6 +25,7 @@
     <string name="canvas_unable_resolve_current_page">无法确定当前页面。</string>
 
     <string name="canvas_tool_pen">画笔</string>
+    <string name="canvas_toolbar_move">移动工具栏</string>
     <string name="canvas_tool_highlighter">荧光笔</string>
     <string name="canvas_tool_eraser">橡皮擦</string>
     <string name="canvas_tool_lasso">套索</string>

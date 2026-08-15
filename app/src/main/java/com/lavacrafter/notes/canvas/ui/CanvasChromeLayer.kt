@@ -33,10 +33,12 @@ import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.shape.ShapeToolMode
+import com.lavacrafter.notes.data.ToolbarDockPolicy
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 
 internal data class CanvasToolbarUiState(
     val toolbarConfig: ToolbarLayoutConfig,
+    val toolbarDockPolicy: ToolbarDockPolicy,
     val selectedToolType: ToolType,
     val activeMenuTool: ToolType?,
     val selectedPenPresetId: BrushPresetId,
@@ -57,6 +59,7 @@ internal data class CanvasToolbarUiState(
     companion object {
         fun from(
             toolbarConfig: ToolbarLayoutConfig,
+            toolbarDockPolicy: ToolbarDockPolicy,
             routeBindings: CanvasToolbarRouteBindings,
             brushState: CanvasBrushState,
             interactionKey: Any?,
@@ -66,6 +69,7 @@ internal data class CanvasToolbarUiState(
         ): CanvasToolbarUiState {
             return CanvasToolbarUiState(
                 toolbarConfig = toolbarConfig,
+                toolbarDockPolicy = toolbarDockPolicy,
                 selectedToolType = routeBindings.selectedToolType,
                 activeMenuTool = routeBindings.activeMenuTool,
                 selectedPenPresetId = routeBindings.selectedPenPresetId,
@@ -120,7 +124,8 @@ internal fun BoxScope.CanvasChromeLayer(
 ) {
     CanvasToolbarLayer(
         toolbarConfig = toolbarUiState.toolbarConfig,
-        onToolbarPositionChanged = controller.toolbarActions.onToolbarPositionChanged,
+        toolbarDockPolicy = toolbarUiState.toolbarDockPolicy,
+        onToolbarConfigChanged = controller.toolbarActions.onToolbarConfigChanged,
         onToolbarBoundsChanged = controller.toolbarActions.onToolbarBoundsChanged,
         selectedToolType = toolbarUiState.selectedToolType,
         activeMenuTool = toolbarUiState.activeMenuTool,

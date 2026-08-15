@@ -25,6 +25,7 @@
     <string name="canvas_unable_resolve_current_page">Unable to resolve the current page.</string>
 
     <string name="canvas_tool_pen">Pen</string>
+    <string name="canvas_toolbar_move">Move toolbar</string>
     <string name="canvas_tool_highlighter">Highlighter</string>
     <string name="canvas_tool_eraser">Eraser</string>
     <string name="canvas_tool_lasso">Lasso</string>

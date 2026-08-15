@@ -5,6 +5,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 /** Icon-first button with an accessible name and a 48dp minimum interaction region. */
@@ -15,6 +16,8 @@ fun LavaIconButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     shape: Shape = MaterialTheme.shapes.small,
+    containerColor: Color = Color.Transparent,
+    contentColor: Color? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     LavaInteractiveSurface(
@@ -23,6 +26,8 @@ fun LavaIconButton(
         contentDescription = contentDescription,
         onClick = onClick,
         shape = shape,
+        containerColor = containerColor,
+        contentColor = contentColor,
         minWidth = 48.dp,
         minHeight = 48.dp,
         content = content,
