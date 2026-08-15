@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.app
 
 import androidx.compose.ui.graphics.Color
+import com.lavacrafter.notes.ui.design.LavaMotion
 import com.lavacrafter.notes.data.UiShapeProfile
 import com.lavacrafter.notes.ui.design.LavaShapes
 import com.lavacrafter.notes.ui.design.buildLavaDarkColorScheme
@@ -66,6 +67,14 @@ class LavaNoteThemeColorTest {
         assertNotEquals(
             LavaShapes.forProfile(UiShapeProfile.EXPRESSIVE).medium,
             LavaShapes.forProfile(UiShapeProfile.SQUARE).medium,
+        )
+    }
+
+    @Test
+    fun shapeProfilesExposeMaterialMotionSchemesThroughLavaFacade() {
+        assertNotEquals(
+            LavaMotion.materialSchemeFor(UiShapeProfile.EXPRESSIVE),
+            LavaMotion.materialSchemeFor(UiShapeProfile.SQUARE),
         )
     }
 

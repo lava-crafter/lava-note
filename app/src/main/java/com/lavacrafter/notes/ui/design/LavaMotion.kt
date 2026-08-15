@@ -1,6 +1,9 @@
 package com.lavacrafter.notes.ui.design
 
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MotionScheme
 import androidx.compose.runtime.staticCompositionLocalOf
+import com.lavacrafter.notes.data.UiShapeProfile
 
 data class LavaMotionSpec(
     val microMillis: Int,
@@ -14,6 +17,16 @@ object LavaMotion {
         standardMillis = 200,
         expressiveMillis = 320,
     )
+
+    /**
+     * Centralizes Material motion policy so feature UI does not depend on
+     * experimental Material Expressive APIs directly.
+     */
+    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+    fun materialSchemeFor(profile: UiShapeProfile): MotionScheme = when (profile) {
+        UiShapeProfile.EXPRESSIVE -> MotionScheme.expressive()
+        UiShapeProfile.SQUARE -> MotionScheme.standard()
+    }
 }
 
 /** Motion tokens consumed by the design-system components. */
