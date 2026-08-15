@@ -173,6 +173,7 @@ internal data class CanvasSurfaceCallbacks(
     val onAppliedLoadVersionChange: (Int) -> Unit,
     val onRequestHistoryRedraw: (reason: String, immediate: Boolean) -> Unit,
     val onPageBackgroundCanvasViewCreated: (HistoryCanvasView?) -> Unit,
+    val onPersistentLayerHostCreated: (CanvasPersistentLayerHost?) -> Unit,
     val onHistoryStrokeIdsRendered: (RenderedStrokeConfirmation) -> Unit,
     val onHandoffOverlayStrokeIdsRendered: (Set<Int>) -> Unit,
     val onMathOverlayViewCreated: (MathOverlayView?) -> Unit,
@@ -251,12 +252,14 @@ internal fun BoxScope.CanvasSurfaceLayer(
                     zoomUnsettled = renderState.historyZoomGestureActive,
                     renderingActive = renderState.runtimeActive,
                 )
+                callbacksState.value.onPersistentLayerHostCreated(this)
                 callbacks.onPageBackgroundCanvasViewCreated(backgroundView)
                 callbacks.onDocumentContentViewCreated(contentView)
                 callbacks.onHistoryCanvasViewCreated(historyView)
             }
         },
         update = { host ->
+            callbacksState.value.onPersistentLayerHostCreated(host)
             val backgroundView = host.backgroundView
             val contentView = host.contentView
             val historyView = host.historyView

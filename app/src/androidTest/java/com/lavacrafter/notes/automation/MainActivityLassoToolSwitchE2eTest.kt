@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.MainActivity
 import com.lavacrafter.notes.SelectionOverlayView
 import org.junit.Assert.assertTrue
@@ -38,13 +39,18 @@ class MainActivityLassoToolSwitchE2eTest {
         composeRule.onNodeWithTag("note-card:$noteId").performClick()
         composeRule.waitUntil(30_000L) {
             composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
-                composeRule.onAllNodesWithText("正在加载笔记...").fetchSemanticsNodes().isEmpty()
+                composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
         }
         val center = composeRule.onAllNodesWithTag("canvas-surface")[0]
             .fetchSemanticsNode().boundsInRoot.center
             .let(::screenPoint)
 
-        composeRule.onNodeWithContentDescription("Lasso").performClick()
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_lasso)).performClick()
+        composeRule.waitUntil(5_000L) {
+            composeRule.runOnUiThread {
+                findSelectionOverlayView(composeRule.activity.window.decorView) != null
+            }
+        }
         injectStylusPath(
             listOf(
                 Offset(center.x - 90f, center.y - 70f),
@@ -61,7 +67,7 @@ class MainActivityLassoToolSwitchE2eTest {
         injectStylusHover(Offset(center.x + 8f, center.y + 4f), MotionEvent.ACTION_HOVER_MOVE)
 
         // Exercise the user's actual path: tap the pen tool with the stylus itself.
-        val penButtonCenter = composeRule.onNodeWithContentDescription("Pen")
+        val penButtonCenter = composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_pen))
             .fetchSemanticsNode().boundsInRoot.center
             .let(::screenPoint)
         injectStylusPath(listOf(penButtonCenter, penButtonCenter))
@@ -163,4 +169,6 @@ class MainActivityLassoToolSwitchE2eTest {
         }
         return null
     }
+
+    private fun text(resourceId: Int): String = composeRule.activity.getString(resourceId)
 }

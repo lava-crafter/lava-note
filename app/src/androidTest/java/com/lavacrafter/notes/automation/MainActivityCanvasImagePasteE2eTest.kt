@@ -20,6 +20,7 @@ import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
 import com.lavacrafter.notes.MainActivity
+import com.lavacrafter.notes.R
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -45,11 +46,11 @@ class MainActivityCanvasImagePasteE2eTest {
         composeRule.onNodeWithTag("note-card:$noteId").performClick()
         composeRule.waitUntil(timeoutMillis = 30_000L) {
             composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
-                composeRule.onAllNodesWithText("正在加载笔记...").fetchSemanticsNodes().isEmpty()
+                composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
         }
 
         installTestImageInClipboard(fixture.context)
-        composeRule.onNodeWithContentDescription("Lasso").performClick()
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_lasso)).performClick()
         val surface = composeRule.onAllNodesWithTag("canvas-surface")[0]
 
         assertNoPasteAction("selecting lasso must not open paste")
@@ -60,30 +61,30 @@ class MainActivityCanvasImagePasteE2eTest {
         assertNoPasteAction("finger tap in lasso must not open paste")
 
         longPressAtCenter(surface.fetchSemanticsNode().boundsInRoot.center)
-        composeRule.onNodeWithText("粘贴").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText(text(R.string.canvas_paste)).assertIsDisplayed().performClick()
         waitForImageCount(fixture, noteId, 1)
         assertSelectionMenuDisplayed()
 
-        composeRule.onNodeWithText("复制").performClick()
+        composeRule.onNodeWithText(text(R.string.canvas_copy)).performClick()
         waitForReadableClipboardImage(fixture.context)
         assertEquals(1, fixture.imageObjects(noteId).size)
         assertSelectionMenuDisplayed()
 
-        composeRule.onNodeWithText("粘贴").performClick()
+        composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
         waitForImageCount(fixture, noteId, 2)
         assertSelectionMenuDisplayed()
 
-        composeRule.onNodeWithText("剪切").performClick()
+        composeRule.onNodeWithText(text(R.string.canvas_cut)).performClick()
         waitForImageCount(fixture, noteId, 1)
-        assertTrue(composeRule.onAllNodesWithText("剪切").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_cut)).fetchSemanticsNodes().isEmpty())
         waitForReadableClipboardImage(fixture.context)
 
         longPressAtCenter(surface.fetchSemanticsNode().boundsInRoot.center)
-        composeRule.onNodeWithText("粘贴").performClick()
+        composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
         waitForImageCount(fixture, noteId, 2)
         assertSelectionMenuDisplayed()
 
-        composeRule.onNodeWithContentDescription("Undo").performClick()
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_undo)).performClick()
         waitForImageCount(fixture, noteId, 1)
         assertTrue(fixture.fileStore.imageAssetsDir(noteId).listFiles().orEmpty().isNotEmpty())
         fixture.writeStateSnapshot(TestRun.runId, testId, "canvas-image-paste-e2e")
@@ -138,14 +139,21 @@ class MainActivityCanvasImagePasteE2eTest {
     }
 
     private fun assertSelectionMenuDisplayed() {
-        listOf("剪切", "复制", "粘贴", "删除").forEach { label ->
+        listOf(
+            R.string.canvas_cut,
+            R.string.canvas_copy,
+            R.string.canvas_paste,
+            R.string.canvas_delete,
+        ).map(::text).forEach { label ->
             composeRule.onNodeWithText(label).assertIsDisplayed()
         }
     }
 
     private fun assertNoPasteAction(message: String) {
-        assertTrue(message, composeRule.onAllNodesWithText("粘贴").fetchSemanticsNodes().isEmpty())
+        assertTrue(message, composeRule.onAllNodesWithText(text(R.string.canvas_paste)).fetchSemanticsNodes().isEmpty())
     }
+
+    private fun text(resourceId: Int): String = composeRule.activity.getString(resourceId)
 
     private fun tapAtCenter(centerInRoot: androidx.compose.ui.geometry.Offset) {
         val point = screenPoint(centerInRoot)
@@ -154,10 +162,64 @@ class MainActivityCanvasImagePasteE2eTest {
 
     private fun longPressAtCenter(centerInRoot: androidx.compose.ui.geometry.Offset) {
         val point = screenPoint(centerInRoot)
-        assertTrue(
-            UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-                .swipe(point.first, point.second, point.first, point.second, 150),
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val downTime = SystemClock.uptimeMillis()
+        injectFingerEvent(
+            instrumentation = instrumentation,
+            downTime = downTime,
+            eventTime = downTime,
+            action = android.view.MotionEvent.ACTION_DOWN,
+            point = point,
         )
+        SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 250L)
+        injectFingerEvent(
+            instrumentation = instrumentation,
+            downTime = downTime,
+            eventTime = SystemClock.uptimeMillis(),
+            action = android.view.MotionEvent.ACTION_UP,
+            point = point,
+        )
+        composeRule.waitForIdle()
+    }
+
+    private fun injectFingerEvent(
+        instrumentation: android.app.Instrumentation,
+        downTime: Long,
+        eventTime: Long,
+        action: Int,
+        point: Pair<Int, Int>,
+    ) {
+        val properties = android.view.MotionEvent.PointerProperties().apply {
+            id = 0
+            toolType = android.view.MotionEvent.TOOL_TYPE_FINGER
+        }
+        val coordinates = android.view.MotionEvent.PointerCoords().apply {
+            x = point.first.toFloat()
+            y = point.second.toFloat()
+            pressure = if (action == android.view.MotionEvent.ACTION_UP) 0f else 1f
+            size = 1f
+        }
+        val event = android.view.MotionEvent.obtain(
+            downTime,
+            eventTime,
+            action,
+            1,
+            arrayOf(properties),
+            arrayOf(coordinates),
+            0,
+            0,
+            1f,
+            1f,
+            0,
+            0,
+            android.view.InputDevice.SOURCE_TOUCHSCREEN,
+            0,
+        )
+        try {
+            assertTrue(instrumentation.uiAutomation.injectInputEvent(event, true))
+        } finally {
+            event.recycle()
+        }
     }
 
     private fun screenPoint(centerInRoot: androidx.compose.ui.geometry.Offset): Pair<Int, Int> {

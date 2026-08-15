@@ -17,6 +17,7 @@ limitations under the License.
 
 
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.StrokeData
@@ -193,12 +194,17 @@ data class CanvasElementClipboardPayload(
 
 class StrokeSelectionState {
     private val selectionRevisionState = mutableIntStateOf(0)
+    private val clipboardElementsState = mutableStateOf<CanvasElementClipboardPayload?>(null)
     val selectedStrokeIds = linkedSetOf<Int>()
     val selectedImageObjectIds = linkedSetOf<Long>()
     val selectedMathWidgetIds = linkedSetOf<Long>()
     var clipboardStrokeData: List<StrokeData> = emptyList()
     var clipboardImageObject: ImageObjectData? = null
-    var clipboardElements: CanvasElementClipboardPayload? = null
+    var clipboardElements: CanvasElementClipboardPayload?
+        get() = clipboardElementsState.value
+        set(value) {
+            clipboardElementsState.value = value
+        }
     var clipboardCopiedAtMillis: Long = 0L
 
     fun hasSelectedStrokes(): Boolean {

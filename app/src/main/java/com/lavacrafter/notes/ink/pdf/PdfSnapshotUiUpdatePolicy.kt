@@ -29,25 +29,4 @@ internal object PdfSnapshotUiUpdatePolicy {
         invalidateCanvas = false,
     )
 
-    fun resolve(
-        event: PdfSnapshotCachedEvent,
-        identityIsCurrentlyRelevant: Boolean,
-    ): PdfSnapshotUiUpdate {
-        if (!identityIsCurrentlyRelevant || event.requestClass.isSpeculative) {
-            return NONE
-        }
-        return when (event.requestClass) {
-            PdfRenderRequestClass.VISIBLE_FOREGROUND,
-            PdfRenderRequestClass.VISIBLE_FALLBACK,
-            PdfRenderRequestClass.MOTION_REFINEMENT,
-            -> PdfSnapshotUiUpdate(
-                scheduleViewportPlan = true,
-                invalidateCanvas = true,
-            )
-
-            PdfRenderRequestClass.IDLE_GUARD_BAND,
-            PdfRenderRequestClass.NEARBY_PREFETCH,
-            -> NONE
-        }
-    }
 }

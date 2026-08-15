@@ -1,0 +1,526 @@
+import importlib.util
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+
+MODULE_PATH = Path(__file__).with_name("run.py")
+SPEC = importlib.util.spec_from_file_location("device_test_run", MODULE_PATH)
+assert SPEC is not None and SPEC.loader is not None
+run = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(run)
+
+
+class PdfPerformanceParserTest(unittest.TestCase):
+    @staticmethod
+    def demand(
+        *,
+        revision=1,
+        page=2,
+        visible=100,
+        published=0,
+        cached=10,
+        missing=90,
+        phase="plan",
+        observed=None,
+        effective_scale=6.75,
+        motion="SETTLED",
+        pressure_replan_count=0,
+        pressure_replan_awaiting_republish=False,
+        coordinator_missing_visible_count=0,
+    ):
+        timestamp_key = "demandPublishedUptimeMs" if phase == "plan" else "observedUptimeMs"
+        timestamp = published if phase == "plan" else observed
+        return (
+            "D/PageBackgroundRenderer(1): pdfDemand "
+            f"phase={phase} noteId=1 pageIndex={page} viewportId=1 viewportGeneration={revision} "
+            f"motionState={motion} demandRevision={revision} {timestamp_key}={timestamp} "
+            f"targetScale=6.75 effectiveScale={effective_scale} "
+            f"visibleTileCount={visible} cachedVisibleTileCount={cached} "
+            f"missingVisibleTileCount={missing} guardTileCount=0 "
+            f"pressureReplanCount={pressure_replan_count} "
+            "pressureReplanAwaitingRepublish="
+            f"{str(pressure_replan_awaiting_republish).lower()} "
+            f"coordinatorMissingVisibleCount={coordinator_missing_visible_count}"
+        )
+
+    @staticmethod
+    def workload_events(
+        actual_scale=6.75,
+        within=True,
+        *,
+        revision=1,
+        page=2,
+        visible=100,
+        cached=10,
+        missing=90,
+        motion="SETTLED",
+        effective_scale=None,
+        pressure_replan_count=0,
+        pressure_replan_awaiting_republish=False,
+        coordinator_missing_visible_count=0,
+    ):
+        settled_start = {
+            "step": "pdf-viewport-performance",
+            "event": "high-zoom-settled-start",
+            "elapsedRealtimeMs": 1000,
+            "targetScale": 6.75,
+            "persistentViewportScale": actual_scale,
+            "noteId": 1,
+            "pageIndex": page,
+            "viewportId": 1,
+            "viewportGeneration": revision,
+            "demandRevision": revision,
+            "motionState": motion,
+            "effectiveScale": actual_scale if effective_scale is None else effective_scale,
+            "visibleTileCount": visible,
+            "cachedVisibleTileCount": cached,
+            "missingVisibleTileCount": missing,
+        }
+        settled_start.update({
+            "pressureReplanCount": pressure_replan_count,
+            "pressureReplanAwaitingRepublish": pressure_replan_awaiting_republish,
+            "coordinatorVisibleRequiredCount": visible,
+            "coordinatorMissingVisibleCount": coordinator_missing_visible_count,
+        })
+        return "\n".join(
+            json.dumps(payload)
+            for payload in (
+                {
+                    "step": "pdf-viewport-performance",
+                    "event": "high-zoom-final-scale",
+                    "elapsedRealtimeMs": 900,
+                    "targetScale": 6.75,
+                    "actualScale": actual_scale,
+                    "withinTolerance": within,
+                },
+                settled_start,
+                {
+                    "step": "pdf-viewport-performance",
+                    "event": "high-zoom-settled-end",
+                    "elapsedRealtimeMs": 16000,
+                    "observationWindowMs": 15000,
+                    "targetScale": 6.75,
+                    "persistentViewportScale": actual_scale,
+                },
+            )
+        )
+
+    def test_missing_and_malformed_lines_are_safe(self):
+        parsed = run.parse_pdf_performance_log(
+            "D/PageBackgroundRenderer(1): pdfDrawResult drawDurationMs=bad visibleTileCount=2 "
+            "cachedVisibleTileCount=1 missingVisibleTileCount=1 guardTileCount=0\n"
+            "D/PageBackgroundRenderer(1): pdfDrawResult drawDurationMs=3 visibleTileCount=2 "
+            "cachedVisibleTileCount=2 missingVisibleTileCount=0 guardTileCount=1\n"
+            "D/PdfRenderCoordinator(1): pdfRasterEvent malformed\n"
+            "not a structured line\n"
+        )
+
+        self.assertEqual(2, parsed["metrics"]["demand"]["visibleTileCount"])
+        self.assertEqual(1, parsed["metrics"]["demand"]["guardTileCount"])
+        self.assertEqual(2, parsed["metrics"]["draw"]["drawCount"])
+        self.assertEqual(3, parsed["metrics"]["draw"]["drawDurationP50Ms"])
+        self.assertEqual(1, parsed["malformedLogLineCount"])
+
+    def test_case_a_trivial_complete_demands_do_not_hide_representative_timeout(self):
+        logcat = "\n".join((
+            self.demand(revision=1, visible=1, published=1100, cached=0, missing=1),
+            self.demand(revision=1, visible=1, published=1100, cached=1, missing=0, phase="progress", observed=1110),
+            self.demand(revision=2, visible=4, published=1200, cached=0, missing=4),
+            self.demand(revision=2, visible=4, published=1200, cached=4, missing=0, phase="progress", observed=1220),
+            self.demand(revision=54, visible=135, published=1300, cached=20, missing=115),
+            self.demand(revision=54, visible=135, published=1300, cached=90, missing=45, phase="progress", observed=8000),
+            self.demand(revision=54, visible=135, published=1300, cached=100, missing=35, phase="progress", observed=16000),
+        ))
+        parsed = run.parse_pdf_performance_log(logcat)
+        benchmark = run.parse_pdf_performance_events(
+            self.workload_events(revision=54, visible=135, cached=20, missing=115)
+        )
+        benchmark.pop("baseSamples", None)
+        benchmark.pop("tileRasterSamples", None)
+        validity = run.validate_pdf_benchmark(parsed, benchmark)
+        representative = validity["representative"]
+        self.assertEqual(135, representative["visibleTileCount"])
+        self.assertEqual("timeout", representative["status"])
+        self.assertIsNone(representative["timeTo100PercentHighMs"])
+        self.assertIsNone(parsed["metrics"]["convergence"]["timeTo100PercentHighMs"])
+        self.assertTrue(validity["benchmarkValid"])
+
+    def test_case_b_normal_convergence_uses_new_high_and_ceil_milestones(self):
+        logcat = "\n".join((
+            self.demand(published=0, cached=10, missing=90),
+            self.demand(published=0, cached=11, missing=89, phase="progress", observed=100),
+            self.demand(published=0, cached=50, missing=50, phase="progress", observed=1000),
+            self.demand(published=0, cached=80, missing=20, phase="progress", observed=2000),
+            self.demand(published=0, cached=100, missing=0, phase="progress", observed=3000),
+        ))
+        parsed = run.parse_pdf_performance_log(logcat)
+        convergence = run._convergence_metrics(parsed["_demandStates"], 0, 15000)
+        representative = convergence["representative"]["highZoomSettled"]
+        self.assertEqual(100, representative["timeToFirstNewHighMs"])
+        self.assertEqual(1000, representative["timeTo50PercentHighMs"])
+        self.assertEqual(2000, representative["timeTo80PercentHighMs"])
+        self.assertEqual(3000, representative["timeTo100PercentHighMs"])
+        self.assertEqual("complete", representative["status"])
+
+    def test_case_c_same_revision_different_pages_are_independent(self):
+        parsed = run.parse_pdf_performance_log("\n".join((
+            self.demand(revision=50, page=1, visible=70, published=100),
+            self.demand(revision=50, page=2, visible=42, published=100),
+        )))
+        self.assertEqual(2, parsed["benchmarkDiagnostics"]["demandIdentityCount"])
+        self.assertEqual(
+            {1, 2},
+            {item["pageIndex"] for item in parsed["metrics"]["convergence"]["allDemandRevisions"]},
+        )
+
+    def test_case_d_wrong_zoom_invalidates_benchmark(self):
+        parsed = run.parse_pdf_performance_log(self.demand())
+        benchmark = run.parse_pdf_performance_events(self.workload_events(actual_scale=10.0, within=False))
+        benchmark.pop("baseSamples", None)
+        benchmark.pop("tileRasterSamples", None)
+        validity = run.validate_pdf_benchmark(parsed, benchmark)
+        self.assertFalse(validity["benchmarkValid"])
+        self.assertEqual("representative_scale_out_of_range", validity["reason"])
+
+    def test_case_e_timeout_is_valid_when_workload_is_complete(self):
+        parsed = run.parse_pdf_performance_log("\n".join((
+            self.demand(published=1300, cached=10, missing=90),
+            self.demand(published=1300, cached=90, missing=10, phase="progress", observed=16000),
+        )))
+        benchmark = run.parse_pdf_performance_events(self.workload_events())
+        benchmark.pop("baseSamples", None)
+        benchmark.pop("tileRasterSamples", None)
+        validity = run.validate_pdf_benchmark(parsed, benchmark)
+        representative = validity["representative"]
+        self.assertTrue(validity["benchmarkValid"])
+        self.assertEqual("timeout", representative["status"])
+        self.assertIsNone(representative["timeTo100PercentHighMs"])
+        self.assertEqual(10, representative["missingAtObservationEnd"])
+        self.assertEqual(0.9, representative["completionRatioAtObservationEnd"])
+
+    def test_case_f_inconsistent_denominator_invalidates_benchmark(self):
+        parsed = run.parse_pdf_performance_log("\n".join((
+            self.demand(visible=100, published=1300),
+            self.demand(visible=80, published=1300, cached=40, missing=40, phase="progress", observed=2000),
+        )))
+        benchmark = run.parse_pdf_performance_events(self.workload_events())
+        benchmark.pop("baseSamples", None)
+        benchmark.pop("tileRasterSamples", None)
+        validity = run.validate_pdf_benchmark(parsed, benchmark)
+        self.assertFalse(validity["benchmarkValid"])
+        self.assertIn("inconsistent_visible_demand", validity["reasons"])
+
+    def test_case_g_unrelated_malformed_line_is_safe_but_required_line_is_not(self):
+        parsed = run.parse_pdf_performance_log("\n".join((
+            "unrelated DEBUG malformed line",
+            self.demand(visible=10, published=1300, cached=0, missing=10),
+        )))
+        benchmark = run.parse_pdf_performance_events(self.workload_events())
+        benchmark.pop("baseSamples", None)
+        benchmark.pop("tileRasterSamples", None)
+        self.assertTrue(run.validate_pdf_benchmark(parsed, benchmark)["benchmarkValid"])
+
+        malformed = run.parse_pdf_performance_log("D/PageBackgroundRenderer(1): pdfDemand phase=plan malformed")
+        self.assertIn("malformed_benchmark_required_log_event", run.validate_pdf_benchmark(malformed, benchmark)["reasons"])
+
+    def test_case_h_pre_cached_viewport_measures_first_new_high(self):
+        parsed = run.parse_pdf_performance_log("\n".join((
+            self.demand(published=0, cached=40, missing=60),
+            self.demand(published=0, cached=40, missing=60, phase="progress", observed=50),
+            self.demand(published=0, cached=41, missing=59, phase="progress", observed=100),
+        )))
+        representative = run._convergence_metrics(parsed["_demandStates"], 0, 15000)["representative"]["highZoomSettled"]
+        self.assertEqual(100, representative["timeToFirstNewHighMs"])
+
+    def test_case_i_settled_after_observation_cannot_make_benchmark_valid(self):
+        logcat = "\n".join((
+            self.demand(revision=54, visible=264, published=1100, cached=0, missing=264, motion="MEDIUM_MOVE"),
+            self.demand(revision=54, visible=264, published=1100, cached=0, missing=264, phase="progress", observed=5000, motion="FAR_OR_FAST_MOVE"),
+            self.demand(revision=54, visible=264, published=1100, cached=0, missing=264, phase="progress", observed=15900, motion="FAR_OR_FAST_MOVE"),
+            self.demand(revision=54, visible=264, published=1100, cached=8, missing=256, phase="progress", observed=16080, motion="SETTLED"),
+        ))
+        parsed = run.parse_pdf_performance_log(logcat)
+        benchmark = run.parse_pdf_performance_events(
+            self.workload_events(
+                revision=54,
+                visible=264,
+                cached=0,
+                missing=264,
+                motion="MEDIUM_MOVE",
+            )
+        )
+        benchmark.pop("baseSamples", None)
+        benchmark.pop("tileRasterSamples", None)
+        validity = run.validate_pdf_benchmark(parsed, benchmark)
+        representative = validity["representative"]
+        self.assertFalse(validity["benchmarkValid"])
+        self.assertIn("settled_start_not_settled", validity["reasons"])
+        self.assertIsNone(representative)
+        self.assertIsNone(parsed["metrics"]["convergence"]["timeToFirstNewHighMs"])
+
+    def test_case_j_settled_start_binds_normal_representative(self):
+        logcat = "\n".join((
+            self.demand(revision=54, visible=100, published=900, cached=10, missing=90),
+            self.demand(revision=54, visible=100, published=900, cached=11, missing=89, phase="progress", observed=1100),
+            self.demand(revision=54, visible=100, published=900, cached=50, missing=50, phase="progress", observed=2000),
+            self.demand(revision=54, visible=100, published=900, cached=80, missing=20, phase="progress", observed=3000),
+            self.demand(revision=54, visible=100, published=900, cached=100, missing=0, phase="progress", observed=4000),
+        ))
+        parsed = run.parse_pdf_performance_log(logcat)
+        benchmark = run.parse_pdf_performance_events(
+            self.workload_events(revision=54, visible=100, cached=10, missing=90)
+        )
+        benchmark.pop("baseSamples", None)
+        benchmark.pop("tileRasterSamples", None)
+        validity = run.validate_pdf_benchmark(parsed, benchmark)
+        representative = validity["representative"]
+        self.assertTrue(validity["benchmarkValid"])
+        self.assertEqual(54, representative["demandRevision"])
+        self.assertEqual(100, representative["timeToFirstNewHighMs"])
+        self.assertEqual(1000, representative["timeTo50PercentHighMs"])
+        self.assertEqual(2000, representative["timeTo80PercentHighMs"])
+        self.assertEqual(3000, representative["timeTo100PercentHighMs"])
+
+    def test_case_k_timeout_uses_last_sample_inside_strict_window(self):
+        logcat = "\n".join((
+            self.demand(revision=54, visible=100, published=1000, cached=10, missing=90),
+            self.demand(revision=54, visible=100, published=1000, cached=40, missing=60, phase="progress", observed=5000),
+            self.demand(revision=54, visible=100, published=1000, cached=70, missing=30, phase="progress", observed=10000),
+            self.demand(revision=54, visible=100, published=1000, cached=90, missing=10, phase="progress", observed=15900),
+            self.demand(revision=54, visible=100, published=1000, cached=100, missing=0, phase="progress", observed=16050),
+        ))
+        parsed = run.parse_pdf_performance_log(logcat)
+        benchmark = run.parse_pdf_performance_events(
+            self.workload_events(revision=54, visible=100, cached=10, missing=90)
+        )
+        benchmark.pop("baseSamples", None)
+        benchmark.pop("tileRasterSamples", None)
+        validity = run.validate_pdf_benchmark(parsed, benchmark)
+        representative = validity["representative"]
+        self.assertTrue(validity["benchmarkValid"])
+        self.assertEqual("timeout", representative["status"])
+        self.assertIsNone(representative["timeTo100PercentHighMs"])
+        self.assertEqual(90, representative["cachedAtObservationEnd"])
+        self.assertEqual(10, representative["missingAtObservationEnd"])
+        self.assertEqual(0.9, representative["completionRatioAtObservationEnd"])
+
+    def test_case_l_milestone_at_sample_after_end_is_excluded(self):
+        logcat = "\n".join((
+            self.demand(revision=54, visible=100, published=1000, cached=10, missing=90),
+            self.demand(revision=54, visible=100, published=1000, cached=100, missing=0, phase="progress", observed=16001),
+        ))
+        parsed = run.parse_pdf_performance_log(logcat)
+        benchmark = run.parse_pdf_performance_events(
+            self.workload_events(revision=54, visible=100, cached=10, missing=90)
+        )
+        benchmark.pop("baseSamples", None)
+        benchmark.pop("tileRasterSamples", None)
+        validity = run.validate_pdf_benchmark(parsed, benchmark)
+        representative = validity["representative"]
+        self.assertTrue(validity["benchmarkValid"])
+        self.assertEqual("timeout", representative["status"])
+        self.assertIsNone(representative["timeTo100PercentHighMs"])
+
+    def test_case_m_representative_revision_mismatch_is_not_replaced(self):
+        parsed = run.parse_pdf_performance_log(
+            self.demand(revision=55, visible=100, published=1100, cached=10, missing=90)
+        )
+        benchmark = run.parse_pdf_performance_events(
+            self.workload_events(revision=54, visible=100, cached=10, missing=90)
+        )
+        benchmark.pop("baseSamples", None)
+        benchmark.pop("tileRasterSamples", None)
+        validity = run.validate_pdf_benchmark(parsed, benchmark)
+        self.assertFalse(validity["benchmarkValid"])
+        self.assertEqual("representative_identity_mismatch", validity["reason"])
+        self.assertIsNone(validity["representative"])
+
+    def test_renderer_settled_timeout_event_preserves_invalid_reason(self):
+        events = self.workload_events(revision=54, visible=100, cached=10, missing=90)
+        events += "\n" + json.dumps({
+            "step": "pdf-viewport-performance",
+            "event": "benchmark-invalid",
+            "benchmarkValid": False,
+            "reason": "renderer_did_not_enter_settled",
+            "waitedMs": 5000,
+        })
+        benchmark = run.parse_pdf_performance_events(events)
+        parsed = run.parse_pdf_performance_log(
+            self.demand(revision=54, visible=100, published=1000, cached=10, missing=90)
+        )
+        benchmark.pop("baseSamples", None)
+        benchmark.pop("tileRasterSamples", None)
+        validity = run.validate_pdf_benchmark(parsed, benchmark)
+        self.assertFalse(validity["benchmarkValid"])
+        self.assertEqual("renderer_did_not_enter_settled", validity["reason"])
+
+    def test_completed_single_pressure_replan_accepts_lower_effective_scale(self):
+        logcat = "\n".join((
+            self.demand(
+                revision=54, published=1000, cached=10, missing=90, effective_scale=4.76,
+                pressure_replan_count=1,
+                pressure_replan_awaiting_republish=False, coordinator_missing_visible_count=0,
+            ),
+            self.demand(
+                revision=54, published=1000, cached=100, missing=0, phase="complete", observed=3000,
+                effective_scale=4.76, pressure_replan_count=1,
+                pressure_replan_awaiting_republish=False, coordinator_missing_visible_count=0,
+            ),
+        ))
+        parsed = run.parse_pdf_performance_log(logcat)
+        benchmark = run.parse_pdf_performance_events(self.workload_events(
+            revision=54, effective_scale=4.76, pressure_replan_count=1,
+            pressure_replan_awaiting_republish=False, coordinator_missing_visible_count=0,
+        ))
+        benchmark.pop("baseSamples", None)
+        benchmark.pop("tileRasterSamples", None)
+        validity = run.validate_pdf_benchmark(parsed, benchmark)
+        self.assertTrue(validity["benchmarkValid"])
+        self.assertTrue(validity["representative"]["scaleValid"])
+
+    def test_awaiting_or_multiple_pressure_replans_reject_lower_effective_scale(self):
+        for count, awaiting in ((1, True), (2, False)):
+            with self.subTest(count=count, awaiting=awaiting):
+                parsed = run.parse_pdf_performance_log(self.demand(
+                    revision=54, published=1000, effective_scale=4.76,
+                    pressure_replan_count=count, pressure_replan_awaiting_republish=awaiting,
+                    coordinator_missing_visible_count=0,
+                ))
+                benchmark = run.parse_pdf_performance_events(self.workload_events(
+                    revision=54, effective_scale=4.76,
+                    pressure_replan_count=count, pressure_replan_awaiting_republish=awaiting,
+                    coordinator_missing_visible_count=0,
+                ))
+                benchmark.pop("baseSamples", None)
+                benchmark.pop("tileRasterSamples", None)
+                validity = run.validate_pdf_benchmark(parsed, benchmark)
+                self.assertFalse(validity["benchmarkValid"])
+                self.assertIn("settled_start_scale_out_of_range", validity["reasons"])
+
+    def test_lower_effective_scale_without_completed_pressure_replan_is_invalid(self):
+        parsed = run.parse_pdf_performance_log(self.demand(revision=54, published=1000, effective_scale=4.76))
+        benchmark = run.parse_pdf_performance_events(self.workload_events(revision=54, actual_scale=6.75))
+        start = benchmark["workload"]["highZoomSettledStart"]
+        start["effectiveScale"] = 4.76
+        benchmark.pop("baseSamples", None)
+        benchmark.pop("tileRasterSamples", None)
+        validity = run.validate_pdf_benchmark(parsed, benchmark)
+        self.assertFalse(validity["benchmarkValid"])
+        self.assertIn("settled_start_scale_out_of_range", validity["reasons"])
+
+    def test_missing_pressure_fields_are_malformed(self):
+        logcat = self.demand().replace(" pressureReplanCount=0", "").replace(
+            " pressureReplanAwaitingRepublish=false", ""
+        )
+        parsed = run.parse_pdf_performance_log(logcat)
+        self.assertEqual(1, parsed["malformedBenchmarkLogLineCount"])
+
+        events = self.workload_events()
+        payloads = [json.loads(line) for line in events.splitlines()]
+        settled_start = payloads[1]
+        settled_start.pop("pressureReplanCount")
+        settled_start.pop("pressureReplanAwaitingRepublish")
+        parsed_events = run.parse_pdf_performance_events(
+            "\n".join(json.dumps(payload) for payload in payloads)
+        )
+        self.assertEqual(1, parsed_events["malformedRequiredEventLineCount"])
+
+    def test_raster_draw_cache_and_frame_metrics_aggregate(self):
+        logcat = "\n".join((
+            "D/PdfRenderCoordinator(1): pdfRasterEvent quality=HIGH outcome=completed "
+            "durationMs=4 bytes=100 nativeCall=true canceledBeforeStart=false",
+            "D/PdfRenderCoordinator(1): pdfRasterEvent quality=HIGH outcome=failed "
+            "durationMs=8 bytes=0 nativeCall=true canceledBeforeStart=false",
+            "D/PdfRenderCoordinator(1): pdfRasterEvent quality=HIGH outcome=canceled "
+            "durationMs=0 bytes=0 nativeCall=false canceledBeforeStart=true",
+            "D/PageBackgroundRenderer(1): pdfState baseCacheEntries=1 baseCacheBytes=100 "
+            "baseCacheHitCount=2 baseCacheMissCount=3 baseCacheEvictionCount=1 "
+            "highCacheEntries=2 highCacheBytes=1000 highCacheHitCount=4 highCacheMissCount=5 "
+            "highCacheEvictionCount=6 protectedEvictionAttemptCount=0",
+            "D/PageBackgroundRenderer(1): pdfDrawResult baseDrawCount=1 highTileDrawCount=2 "
+            "drawDurationMs=18 visibleTileCount=2 cachedVisibleTileCount=2 missingVisibleTileCount=0 guardTileCount=1",
+            "I/Choreographer(1): Skipped 3 frames!",
+        ))
+
+        parsed = run.parse_pdf_performance_log(logcat)
+        self.assertNotIn("frame", parsed)
+        metrics = parsed["metrics"]
+        self.assertNotIn("memory", parsed)
+        self.assertIn("memory", metrics)
+
+        self.assertEqual(2, metrics["raster"]["rasterRequestCount"])
+        self.assertEqual(1, metrics["raster"]["rasterCompletedCount"])
+        self.assertEqual(1, metrics["raster"]["rasterFailedCount"])
+        self.assertEqual(1, metrics["raster"]["rasterCanceledBeforeStartCount"])
+        self.assertEqual(100, metrics["raster"]["rasterBytes"])
+        self.assertEqual(6, metrics["cache"]["cacheHitCount"])
+        self.assertEqual(8, metrics["cache"]["cacheMissCount"])
+        self.assertEqual(7, metrics["cache"]["evictionCount"])
+        self.assertEqual(3, metrics["frame"]["skippedFrames"])
+        self.assertEqual(18, metrics["draw"]["drawDurationP50Ms"])
+
+    def test_gfxinfo_and_meminfo_parsers_read_live_dump_formats(self):
+        gfx = run.parse_gfxinfo("Total frames rendered: 372\nJanky frames: 197 (52.9%)\n")
+        mem = run.parse_meminfo("Native Heap    67496    67408\n            TOTAL PSS:   271583            TOTAL RSS: 415976\n")
+        self.assertEqual({"jankyFrames": 197, "totalFrames": 372}, gfx)
+        self.assertEqual({"totalPssKb": 271583, "nativeHeapKb": 67496}, mem)
+
+    def test_event_parser_aggregates_benchmark_samples_and_selects_policy(self):
+        lines = []
+        for edge, wall in ((512, 100), (768, 80), (1024, 84), (384, 40)):
+            for fixture in ("TEXT_VECTOR", "SCAN_LIKE", "MIXED"):
+                lines.append(
+                    '{"step":"pdf-tile-raster-benchmark","event":"tile-sample",'
+                    f'"fixture":"{fixture}","tileEdge":{edge},"scale":6.75,'
+                    f'"visibleTileCount":{120 if edge == 384 else 40},"totalRasterWallMs":{wall},'
+                    '"rasterFailedCount":0,"nativeRenderFailureCount":0,"maxSingleBitmapBytes":4194304,'
+                    '"oomCount":0,"coverageScope":"VIEWPORT"}'
+                )
+        lines.append(
+            '{"step":"pdf-tile-raster-benchmark","event":"base-sample",'
+            '"scale":1.0,"readabilityPass":true}'
+        )
+
+        parsed = run.parse_pdf_performance_events("\n".join(lines))
+
+        self.assertEqual(384, parsed["selectedHighTileEdge"])
+        self.assertEqual(1.0, parsed["selectedBaseScale"])
+        self.assertEqual(12, len(parsed["tileRasterSamples"]))
+
+    def test_incomplete_benchmark_sample_cannot_make_a_tile_decision(self):
+        sample = {
+            "fixture": "TEXT_VECTOR",
+            "tileEdge": 512,
+            "scale": 6.75,
+            "visibleTileCount": 40,
+            "totalRasterWallMs": 20,
+            "rasterFailedCount": 0,
+            "nativeRenderFailureCount": 0,
+        }
+        self.assertIsNone(run.select_high_tile_edge([sample]))
+
+    def test_instrumentation_suite_mapping_and_log_tag_restore(self):
+        performance_args = run.instrumentation_args("run", "pdf-performance")
+        regression_args = run.instrumentation_args("run", "pdf-regression")
+        self.assertIn("pdfPerformance", performance_args)
+        self.assertTrue(any("PdfTileRasterBenchmarkDeviceTest" in value for value in performance_args))
+        self.assertIn("PdfiumBackendDeviceIntegrationTest", regression_args[-1])
+        self.assertIn("PdfCoordinatorDeviceIntegrationTest", regression_args[-1])
+        self.assertIn("PdfStationaryConvergenceDeviceTest", regression_args[-1])
+        self.assertIn("PdfFastScrollTapStopConvergenceDeviceTest", regression_args[-1])
+        self.assertIn("Pdfium203CompatibilityDeviceTest", regression_args[-1])
+
+        class Result:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        with patch.object(run, "command", return_value=Result()) as command:
+            self.assertTrue(run.restore_log_tags("adb", "serial", {"PageBackgroundRenderer": "INFO"}))
+            command.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

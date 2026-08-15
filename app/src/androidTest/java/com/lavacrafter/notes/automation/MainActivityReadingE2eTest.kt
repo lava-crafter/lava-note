@@ -1,12 +1,15 @@
 package com.lavacrafter.notes.automation
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -43,13 +46,17 @@ class MainActivityReadingE2eTest {
         composeRule.onNodeWithTag("reading-enter").performClick()
         composeRule.onNodeWithTag("reading-surface").assertIsDisplayed()
         composeRule.onNodeWithTag("reading-exit").assertIsDisplayed()
-        composeRule.onNodeWithTag("reading-page-indicator").assertTextEquals("1 / 3")
+        assertReadingPage(1)
+        composeRule.onNodeWithTag("reading-next")
+            .assertIsDisplayed()
+            .assertHasClickAction()
+            .assertIsEnabled()
+            .performClick()
+        assertReadingPage(2)
         composeRule.onNodeWithTag("reading-next").performClick()
-        composeRule.onNodeWithTag("reading-page-indicator").assertTextEquals("2 / 3")
-        composeRule.onNodeWithTag("reading-next").performClick()
-        composeRule.onNodeWithTag("reading-page-indicator").assertTextEquals("3 / 3")
+        assertReadingPage(3)
         composeRule.onNodeWithTag("reading-previous").performClick()
-        composeRule.onNodeWithTag("reading-page-indicator").assertTextEquals("2 / 3")
+        assertReadingPage(2)
         composeRule.onNodeWithTag("reading-fit").performClick()
         composeRule.onNodeWithTag("reading-surface").performTouchInput {
             down(center)
@@ -73,5 +80,13 @@ class MainActivityReadingE2eTest {
         composeRule.onNodeWithTag("reading-enter").assertIsDisplayed()
         DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "reading", "exit-confirmed")
         fixture.writeStateSnapshot(TestRun.runId, testId, "reading-e2e")
+    }
+
+    private fun assertReadingPage(page: Int) {
+        val expected = "$page / 3"
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText(expected).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("reading-page-indicator").assertTextEquals(expected)
     }
 }

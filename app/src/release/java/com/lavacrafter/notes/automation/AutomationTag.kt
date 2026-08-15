@@ -17,6 +17,7 @@ internal object AutomationTags {
     inline val readingEnter: String? get() = null
     inline val workspaceRoot: String? get() = null
     inline val canvasSurface: String? get() = null
+    inline val fastScrollThumb: String? get() = null
 
     inline fun workspaceTab(id: String): String? = null
     inline fun workspaceTabClose(id: String): String? = null

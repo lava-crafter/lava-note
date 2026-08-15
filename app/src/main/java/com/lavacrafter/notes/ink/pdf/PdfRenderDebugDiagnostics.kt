@@ -1,0 +1,81 @@
+package com.lavacrafter.notes.ink.pdf
+
+/**
+ * Read-only PDF renderer state exported for debug/instrumentation correctness checks.
+ *
+ * The renderer publishes a snapshot after a draw pass; callers cannot use this type to
+ * change scheduling, motion, generation, or cache state.
+ */
+data class PdfRenderDebugSnapshot(
+    val noteId: Long?,
+    val pageIndex: Int?,
+    val viewportId: Long?,
+    val viewportGeneration: Long?,
+    val motionState: String?,
+    val demandRevision: Long?,
+    val effectiveScale: Float?,
+    val visibleTileCount: Int,
+    val cachedVisibleTileCount: Int,
+    val missingVisibleTileCount: Int,
+    val observedUptimeMs: Long,
+    val coordinatorVisibleRequiredCount: Int? = null,
+    val coordinatorMissingVisibleCount: Int? = null,
+    val coordinatorGuardRequiredCount: Int? = null,
+    val coordinatorQueuedCount: Int? = null,
+    val coordinatorRenderingKeyPresent: Boolean? = null,
+    val baseCacheEntries: Int? = null,
+    val baseCacheBytes: Long? = null,
+    val highCacheEntries: Int? = null,
+    val highCacheBytes: Long? = null,
+    val pressureReplanCount: Int,
+    val protectedEvictionAttemptCount: Long? = null,
+    val pressureReplanAwaitingRepublish: Boolean,
+    val terminalVisibleFailureCount: Int? = null,
+)
+
+/** Debug-only state export. It does not participate in renderer decisions. */
+object PdfRenderDebugDiagnostics {
+    private const val MAX_SNAPSHOTS = 64
+    private const val MAX_SNAPSHOT_HISTORY = 512
+
+    private val snapshots = LinkedHashMap<String, PdfRenderDebugSnapshot>()
+    private val snapshotHistory = ArrayDeque<PdfRenderDebugSnapshot>()
+
+    @Synchronized
+    fun publish(snapshot: PdfRenderDebugSnapshot) {
+        val key = "${snapshot.noteId}|${snapshot.viewportId}|${snapshot.pageIndex}"
+        snapshots.remove(key)
+        snapshots[key] = snapshot
+        snapshotHistory.addLast(snapshot)
+        while (snapshotHistory.size > MAX_SNAPSHOT_HISTORY) {
+            snapshotHistory.removeFirst()
+        }
+        while (snapshots.size > MAX_SNAPSHOTS) {
+            snapshots.remove(snapshots.keys.first())
+        }
+    }
+
+    @Synchronized
+    fun latestForNote(noteId: Long): PdfRenderDebugSnapshot? {
+        return snapshots.values
+            .asSequence()
+            .filter { it.noteId == noteId }
+            .maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs)
+    }
+
+    /** Read-only page snapshots for a note; useful when multiple canvas layers draw it. */
+    @Synchronized
+    fun snapshotsForNote(noteId: Long): List<PdfRenderDebugSnapshot> =
+        snapshots.values.filter { it.noteId == noteId }
+
+    /** Bounded publication history for debug tests that must observe transient motion states. */
+    @Synchronized
+    fun snapshotHistoryForNote(noteId: Long): List<PdfRenderDebugSnapshot> =
+        snapshotHistory.filter { it.noteId == noteId }
+
+    @Synchronized
+    fun clear() {
+        snapshots.clear()
+        snapshotHistory.clear()
+    }
+}

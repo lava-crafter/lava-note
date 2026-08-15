@@ -85,6 +85,7 @@ internal fun rememberCanvasSession(
     onBranchActivated: (String) -> Unit = {},
     onBranchDeleted: (String, String) -> Unit = { _, _ -> },
     onViewportSettled: () -> Unit = {},
+    onViewportMotionStopped: (String) -> Unit = {},
 ): CanvasSession {
     val rememberedDocumentState = rememberCanvasDocumentState(noteId)
     val documentState = retainedDocumentState ?: rememberedDocumentState
@@ -213,6 +214,7 @@ internal fun rememberCanvasSession(
             historyCanvasViewProvider = historyCanvasViewProvider,
             historyRedrawScheduler = historyRedrawScheduler,
             onViewportFlingFinished = {
+                onViewportMotionStopped("fling_finished")
                 historyCanvasViewProvider()?.requestImmediateViewportCatchUp()
                 historyRedrawScheduler.requestRedraw(
                     reason = "viewport-fling-finished",

@@ -39,6 +39,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.canvas.ui.FastScrollGutterWidth
 import com.lavacrafter.notes.canvas.ui.FastScrollThumbHeight
+import com.lavacrafter.notes.automation.AutomationTags
+import com.lavacrafter.notes.automation.automationTag
 import kotlin.math.roundToInt
 import kotlin.math.max
 
@@ -90,6 +92,7 @@ fun RightFastScrollIndicator(
                     }
                     .width(18.dp)
                     .height(with(density) { thumbHeightPx.toDp() })
+                    .automationTag(AutomationTags.fastScrollThumb)
                     .clip(CircleShape)
                     .background(Color(0xCC1E88E5)),
             )

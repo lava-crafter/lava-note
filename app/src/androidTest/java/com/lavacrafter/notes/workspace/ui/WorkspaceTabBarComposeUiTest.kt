@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsUiState
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.workspace.ROOT_PANE_ID
@@ -79,7 +80,9 @@ class WorkspaceTabBarComposeUiTest {
         composeRule.onNodeWithText("Second note")
             .assertHasClickAction()
             .performClick()
-        composeRule.onAllNodesWithContentDescription("关闭标签")
+        composeRule.onAllNodesWithContentDescription(
+            composeRule.activity.getString(R.string.workspace_close_tab),
+        )
             .assertCountEquals(2)[0]
             .performClick()
 
@@ -133,7 +136,9 @@ class WorkspaceTabBarComposeUiTest {
             advanceEventTime(700L)
             up()
         }
-        composeRule.onNodeWithText("Duplicate").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText(
+            composeRule.activity.getString(R.string.workspace_duplicate),
+        ).assertIsDisplayed().performClick()
 
         composeRule.runOnIdle {
             assertEquals(firstTabId, duplicated?.tabId)

@@ -16,13 +16,6 @@ import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.InkHistoryRenderer
 import com.lavacrafter.notes.ink.shouldSuppressNewHistoryTileRenders
-import com.lavacrafter.notes.ink.pdf.PdfBitmapCacheKey
-import com.lavacrafter.notes.ink.pdf.PdfPageIdentity
-import com.lavacrafter.notes.ink.pdf.PdfRenderQuality
-import com.lavacrafter.notes.ink.pdf.PdfRenderRequestClass
-import com.lavacrafter.notes.ink.pdf.PdfSnapshotCachedEvent
-import com.lavacrafter.notes.ink.pdf.PdfSourceRevision
-import com.lavacrafter.notes.ink.pdf.isSpeculative
 import com.lavacrafter.notes.canvas.render.CanvasRenderContext
 import com.lavacrafter.notes.canvas.render.CanvasRenderEvent
 import com.lavacrafter.notes.canvas.render.CanvasViewportMotionSnapshot
@@ -335,179 +328,6 @@ class HistoryCanvasViewTest {
     }
 
     @Test
-    fun multipleVisiblePdfCacheEventsAreCoalescedIntoOneBatch() {
-        val view = pdfConfiguredHistoryCanvasView()
-        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)
-        setPrivateLong(view, "lastSnapshotInvalidateUptimeMs", SystemClock.uptimeMillis())
-
-        val event = pdfSnapshotEvent(PdfRenderRequestClass.VISIBLE_FOREGROUND)
-        invokePrivate(view, "handlePdfSnapshotCached", PdfSnapshotCachedEvent::class.java, event)
-        invokePrivate(view, "handlePdfSnapshotCached", PdfSnapshotCachedEvent::class.java, event.copy(generation = 2L))
-
-        assertTrue(getPrivateBoolean(view, "pendingPdfSnapshotBatch"))
-        assertTrue(getPrivateBoolean(view, "pendingPdfSnapshotPlan"))
-        assertTrue(getPrivateBoolean(view, "pendingPdfSnapshotInvalidate"))
-        assertFalse(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
-
-        runPrivateRunnable(view, "pdfSnapshotBatchRunnable")
-
-        assertFalse(getPrivateBoolean(view, "pendingPdfSnapshotBatch"))
-        assertFalse(getPrivateBoolean(view, "pendingPdfSnapshotPlan"))
-        assertFalse(getPrivateBoolean(view, "pendingPdfSnapshotInvalidate"))
-        assertTrue(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
-        assertTrue(getPrivateBoolean(view, "pendingSnapshotInvalidate"))
-
-        view.setRenderingActive(false)
-    }
-
-    @Test
-    fun speculativePdfCacheEventDoesNotSchedulePlanOrInvalidate() {
-        val view = pdfConfiguredHistoryCanvasView()
-
-        invokePrivate(
-            view,
-            "handlePdfSnapshotCached",
-            PdfSnapshotCachedEvent::class.java,
-            pdfSnapshotEvent(PdfRenderRequestClass.IDLE_GUARD_BAND),
-        )
-        invokePrivate(
-            view,
-            "handlePdfSnapshotCached",
-            PdfSnapshotCachedEvent::class.java,
-            pdfSnapshotEvent(PdfRenderRequestClass.NEARBY_PREFETCH),
-        )
-
-        assertFalse(getPrivateBoolean(view, "pendingPdfSnapshotBatch"))
-        assertFalse(getPrivateBoolean(view, "pendingPdfSnapshotPlan"))
-        assertFalse(getPrivateBoolean(view, "pendingPdfSnapshotInvalidate"))
-        assertFalse(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
-        assertFalse(getPrivateBoolean(view, "pendingSnapshotInvalidate"))
-
-        view.setRenderingActive(false)
-    }
-
-    @Test
-    fun pdfSnapshotBatchIsCancelledWhenRenderingBecomesInactive() {
-        val view = pdfConfiguredHistoryCanvasView()
-
-        invokePrivate(
-            view,
-            "handlePdfSnapshotCached",
-            PdfSnapshotCachedEvent::class.java,
-            pdfSnapshotEvent(PdfRenderRequestClass.VISIBLE_FOREGROUND),
-        )
-        assertTrue(getPrivateBoolean(view, "pendingPdfSnapshotBatch"))
-
-        view.setRenderingActive(false)
-
-        assertFalse(getPrivateBoolean(view, "pdfCallbacksAccepted"))
-        assertFalse(getPrivateBoolean(view, "pendingPdfSnapshotBatch"))
-        assertFalse(getPrivateBoolean(view, "pendingPdfSnapshotPlan"))
-        assertFalse(getPrivateBoolean(view, "pendingPdfSnapshotInvalidate"))
-    }
-
-    @Test
-    fun sourceValidationUsesSamePdfUiBatch() {
-        val view = pdfConfiguredHistoryCanvasView()
-
-        invokePrivate(
-            view,
-            "handlePdfSourceValidationChanged",
-            PdfPageIdentity::class.java,
-            PdfPageIdentity(
-                noteId = 1L,
-                sourcePath = "doc.pdf",
-                pageIndex = 0,
-            ),
-        )
-
-        assertTrue(getPrivateBoolean(view, "pendingPdfSnapshotBatch"))
-        assertTrue(getPrivateBoolean(view, "pendingPdfSnapshotPlan"))
-        assertTrue(getPrivateBoolean(view, "pendingPdfSnapshotInvalidate"))
-        assertFalse(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
-
-        view.setRenderingActive(false)
-    }
-
-    @Test
-    fun visiblePdfCacheEventStillUsesSnapshotInvalidateThrottle() {
-        val view = pdfConfiguredHistoryCanvasView()
-        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)
-        setPrivateLong(view, "lastSnapshotInvalidateUptimeMs", SystemClock.uptimeMillis())
-
-        invokePrivate(
-            view,
-            "handlePdfSnapshotCached",
-            PdfSnapshotCachedEvent::class.java,
-            pdfSnapshotEvent(PdfRenderRequestClass.VISIBLE_FALLBACK),
-        )
-        runPrivateRunnable(view, "pdfSnapshotBatchRunnable")
-
-        assertTrue(getPrivateBoolean(view, "pendingSnapshotInvalidate"))
-
-        view.setRenderingActive(false)
-    }
-
-    @Test
-    fun snapshotRenderStateAllowsAllVisiblePagesWhenStable() {
-        val view = testHistoryCanvasView()
-        val layout = PageLayout.build(
-            pageContents = pdfPageContents(5),
-            defaultPageWidthPx = 100f,
-            defaultPageHeightPx = 100f,
-            pageGapPx = 10f,
-            minimumPageCount = 5,
-        )
-
-        view.initData(DrawingData())
-        view.pageLayout = layout
-        view.viewportRect = RectF(0f, 95f, 100f, 225f)
-        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)
-
-        assertEquals(listOf(1, 0, 2), view.snapshotRenderState()?.pdfHighQualityAllowedPages)
-    }
-
-    @Test
-    fun snapshotRenderStateKeepsFinalDemandForAllVisiblePagesWhileInteracting() {
-        val view = testHistoryCanvasView()
-        val layout = PageLayout.build(
-            pageContents = pdfPageContents(3),
-            defaultPageWidthPx = 100f,
-            defaultPageHeightPx = 100f,
-            pageGapPx = 10f,
-            minimumPageCount = 3,
-        )
-
-        view.initData(DrawingData())
-        view.pageLayout = layout
-        view.viewportRect = RectF(0f, 0f, 100f, 220f)
-        view.setInteracting(true)
-
-        assertEquals(listOf(1, 0), view.snapshotRenderState()?.pdfHighQualityAllowedPages)
-    }
-
-    @Test
-    fun snapshotRenderStateKeepsFinalDemandForAllVisiblePagesWhenScaleUnsettled() {
-        val view = testHistoryCanvasView()
-        val layout = PageLayout.build(
-            pageContents = pdfPageContents(3),
-            defaultPageWidthPx = 100f,
-            defaultPageHeightPx = 100f,
-            pageGapPx = 10f,
-            minimumPageCount = 3,
-        )
-
-        view.initData(DrawingData())
-        view.pageLayout = layout
-        view.viewportRect = RectF(0f, 0f, 100f, 220f)
-        view.setViewportTransform(CanvasViewportTransform(scale = 2f, offsetX = 0f, offsetY = 0f))
-        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)
-
-        assertEquals(listOf(1, 0), view.snapshotRenderState()?.pdfHighQualityAllowedPages)
-    }
-
-
-    @Test
     fun snapshotRenderStateKeepsSettledHistoryBucketDuringZoomOut() {
         val view = testHistoryCanvasView()
         view.initData(DrawingData())
@@ -527,28 +347,8 @@ class HistoryCanvasViewTest {
     }
 
     @Test
-    fun schedulePdfHighQualityCatchUpStableTriggersSnapshotInvalidate() {
-        val view = testHistoryCanvasView()
-        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)
-
-        invokePrivate(view, "schedulePdfHighQualityCatchUp")
-
-        assertTrue(getPrivateLong(view, "lastSnapshotInvalidateUptimeMs") > 0L)
-    }
-
-    @Test
-    fun schedulePdfHighQualityCatchUpDuringRealtimeDefersWork() {
-        val view = testHistoryCanvasView()
-        view.markRealtimeInputActive()
-
-        invokePrivate(view, "schedulePdfHighQualityCatchUp")
-
-        assertTrue(getPrivateBoolean(view, "pendingDeferredHistoryCatchUp"))
-    }
-
-    @Test
     fun standalonePdfViewportFallbackRemainsAvailableWithoutSharedMotion() {
-        val view = pdfConfiguredHistoryCanvasView()
+        val view = testHistoryCanvasView()
         view.setInteracting(true)
         view.setInteracting(false)
 
@@ -556,22 +356,23 @@ class HistoryCanvasViewTest {
     }
 
     @Test
-    fun coordinatorOwnedPdfDoesNotScheduleLegacyViewportWakeups() {
-        val view = pdfConfiguredHistoryCanvasView()
+    fun coordinatorOwnedPdfSettleRequestsPublicViewportWakeup() {
+        val view = testHistoryCanvasView()
         var triggerCount = 0
         view.requireCanvasRenderMotion()
         view.onCoordinatedPdfViewportTrigger = { triggerCount++ }
 
         view.setInteracting(true)
         view.setInteracting(false)
+        runPrivateRunnable(view, "settleInvalidateRunnable")
 
-        assertEquals(0, triggerCount)
+        assertEquals(1, triggerCount)
         assertFalse(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
     }
 
     @Test
     fun realtimeInputUsesCoordinatorTriggerWhenAvailable() {
-        val view = pdfConfiguredHistoryCanvasView()
+        val view = testHistoryCanvasView()
         var triggerCount = 0
         view.onRealtimeInputActivity = { triggerCount++ }
 
@@ -579,19 +380,6 @@ class HistoryCanvasViewTest {
 
         assertEquals(1, triggerCount)
         assertFalse(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
-    }
-
-    @Test
-    fun pdfFailureCooldownSchedulesOneDelayedRetryWithoutImmediateInvalidate() {
-        val view = testHistoryCanvasView()
-        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)
-        val shadow = shadowOf(view)
-        shadow.clearWasInvalidated()
-
-        invokePrivate(view, "schedulePdfHighQualityCatchUp", java.lang.Long.TYPE, 1_000L)
-
-        assertTrue(getPrivateBoolean(view, "pendingPdfRetry"))
-        assertFalse(shadow.wasInvalidated())
     }
 
     @Test
@@ -609,7 +397,7 @@ class HistoryCanvasViewTest {
 
         assertFalse(view.snapshotRenderState()?.isFastScrolling == true)
         assertFalse(getPrivateBoolean(view, "pendingFastScrollSettle"))
-        assertTrue(getPrivateBoolean(view, "pendingSettleInvalidate"))
+        assertTrue(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
     }
 
     @Test
@@ -1466,40 +1254,6 @@ class HistoryCanvasViewTest {
         val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
         unsafeField.isAccessible = true
         return (unsafeField.get(null) as sun.misc.Unsafe).allocateInstance(clazz) as T
-    }
-
-    private fun pdfConfiguredHistoryCanvasView(): HistoryCanvasView {
-        val view = testHistoryCanvasView()
-        view.noteId = 1L
-        view.pageContents = pdfPageContents(1)
-        setPrivateField(view, "pdfCallbacksAccepted", true)
-        return view
-    }
-
-    private fun pdfSnapshotEvent(
-        requestClass: PdfRenderRequestClass,
-    ): PdfSnapshotCachedEvent {
-        val identity = PdfPageIdentity(
-            noteId = 1L,
-            sourcePath = "doc.pdf",
-            pageIndex = 0,
-        )
-        return PdfSnapshotCachedEvent(
-            cacheKey = PdfBitmapCacheKey(
-                identity = identity,
-                sourceRevision = PdfSourceRevision.unversioned(identity.sourcePath),
-                widthPx = 256,
-                heightPx = 256,
-                quality = PdfRenderQuality.HIGH,
-                scaleBucket = 2f,
-                isWholePage = false,
-            ),
-            viewportId = 7L,
-            generation = 1L,
-            requestClass = requestClass,
-            visible = !requestClass.isSpeculative,
-            canvasPageIndex = 0,
-        )
     }
 
     private fun pdfPageContents(count: Int): List<PageContentData> = (0 until count).map { pageIndex ->

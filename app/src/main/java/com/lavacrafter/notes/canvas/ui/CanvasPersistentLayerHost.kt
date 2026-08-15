@@ -2,8 +2,12 @@ package com.lavacrafter.notes.canvas.ui
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.RectF
+import android.util.Log
 import android.view.View
 import android.widget.FrameLayout
+import androidx.compose.ui.geometry.Offset
+import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.HistoryCanvasView
 import com.lavacrafter.notes.canvas.scene.CanvasDocumentContentView
 import com.lavacrafter.notes.canvas.scene.CanvasSceneSnapshot
@@ -23,6 +27,7 @@ import com.lavacrafter.notes.ink.pdf.PdfSnapshotUiUpdate
 import com.lavacrafter.notes.ink.pdf.PdfSnapshotUiUpdatePolicy
 import com.lavacrafter.notes.ink.HistorySnapshotUiUpdate
 import com.lavacrafter.notes.ink.HistorySnapshotUiUpdatePolicy
+import com.lavacrafter.notes.model.CanvasViewportTransform
 
 /**
  * Owns the physical order of persistent document surfaces. All three children are dispatched by
@@ -50,6 +55,7 @@ internal class CanvasPersistentLayerHost(
     private var lastDispatchedScene: CanvasSceneSnapshot? = null
     private var lastDispatchedInteracting: Boolean? = null
     private var lastMotionInput: CanvasViewportMotionInput? = null
+    private var lastStoppedMotionSignature: StoppedMotionSignature? = null
     private val pdfUpdateLock = Any()
     private var pendingPdfUpdate = PdfSnapshotUiUpdatePolicy.NONE
     private val historyUpdateLock = Any()
@@ -118,6 +124,9 @@ internal class CanvasPersistentLayerHost(
             documentVelocityX = historyState?.viewportMotion?.velocityX ?: 0f,
             documentVelocityY = historyState?.viewportMotion?.velocityY ?: 0f,
         )
+        if (motionInput.isMoving || motionInput.isFastScrolling || motionInput.zoomUnsettled || motionInput.realtimeInk) {
+            lastStoppedMotionSignature = null
+        }
         lastMotionInput = motionInput
         renderCoordinator.dispatch(event = event, motionInput = motionInput)
         if (lastDispatchedInteracting == true && !isTransforming) {
@@ -130,7 +139,83 @@ internal class CanvasPersistentLayerHost(
         renderCoordinator.detach()
         lastDispatchedInteracting = null
         lastMotionInput = null
+        lastStoppedMotionSignature = null
         super.onDetachedFromWindow()
+    }
+
+    /**
+     * Publishes the viewport that is actually displayed after a fling was stopped. The caller must
+     * invoke this only after the navigation/fling lifecycle has stopped; this method deliberately
+     * does not infer that state from an InteractionEnded event.
+     */
+    internal fun dispatchFinalStoppedMotion(
+        reason: String,
+        viewportTransform: CanvasViewportTransform? = null,
+    ) {
+        lastDispatchedScene ?: return
+        if (historyView.isRealtimeInputActiveForCanvasRender()) return
+        val currentHistoryState = historyView.snapshotRenderState()
+        if (currentHistoryState?.pdfZoomingOutActive == true || currentHistoryState?.viewportScaleUnsettled == true) {
+            return
+        }
+        backgroundView.markViewportMotionStopped()
+        historyView.markViewportMotionStopped()
+        viewportTransform?.let { transform ->
+            viewportRectFor(transform)?.let { rect ->
+                backgroundView.applyStoppedViewport(transform, rect)
+                historyView.applyStoppedViewport(transform, rect)
+            }
+        }
+        backgroundView.markViewportMotionStopped()
+        historyView.markViewportMotionStopped()
+        val state = backgroundView.snapshotRenderState() ?: historyView.snapshotRenderState()
+        val previous = lastMotionInput
+        val viewport = viewportTransform?.let(::viewportRectFor) ?:
+            state?.viewportRect?.let(::RectF) ?: previous?.viewportRect?.let(::RectF) ?: return
+        val stableScale = viewportTransform?.safeScale
+            ?: state?.stableRenderScale
+            ?: previous?.stableScale
+            ?: state?.viewportTransform?.safeScale
+            ?: return
+        val liveScale = viewportTransform?.safeScale ?: state?.viewportTransform?.safeScale ?: previous?.liveScale ?: stableScale
+        val signature = StoppedMotionSignature(
+            viewport = viewport,
+            stableScale = stableScale,
+            liveScale = liveScale,
+        )
+        if (lastStoppedMotionSignature == signature) return
+        lastStoppedMotionSignature = signature
+        val stoppedInput = CanvasViewportMotionInput(
+            viewportRect = viewport,
+            stableScale = stableScale,
+            liveScale = liveScale,
+            isMoving = false,
+            isFastScrolling = false,
+            zoomUnsettled = false,
+            realtimeInk = false,
+            documentVelocityX = 0f,
+            documentVelocityY = 0f,
+        )
+        lastMotionInput = stoppedInput
+        if (BuildConfig.DEBUG) {
+            Log.d(
+                "CanvasRenderCoordinator",
+                "viewportMotionStop reason=$reason viewport=${viewport.toDebugString()}",
+            )
+        }
+        renderCoordinator.dispatch(CanvasRenderEvent.InteractionEnded, stoppedInput)
+    }
+
+    private fun viewportRectFor(transform: CanvasViewportTransform): RectF? {
+        if (width <= 0 || height <= 0) return null
+        val first = transform.screenToDocument(Offset.Zero)
+        val last = transform.screenToDocument(Offset(width.toFloat(), height.toFloat()))
+        return RectF(
+            minOf(first.x, last.x),
+            minOf(first.y, last.y),
+            maxOf(first.x, last.x),
+            maxOf(first.y, last.y),
+        )
     }
 
     private fun requestCoordinatedPdfViewportPlan() {
@@ -247,6 +332,35 @@ internal class CanvasPersistentLayerHost(
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
         )
     }
+
+    private data class StoppedMotionSignature(
+        val viewport: RectF,
+        val stableScale: Float,
+        val liveScale: Float,
+    ) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is StoppedMotionSignature) return false
+            return viewport.left == other.viewport.left &&
+                viewport.top == other.viewport.top &&
+                viewport.right == other.viewport.right &&
+                viewport.bottom == other.viewport.bottom &&
+                stableScale == other.stableScale &&
+                liveScale == other.liveScale
+        }
+
+        override fun hashCode(): Int {
+            var result = viewport.left.toBits()
+            result = 31 * result + viewport.top.toBits()
+            result = 31 * result + viewport.right.toBits()
+            result = 31 * result + viewport.bottom.toBits()
+            result = 31 * result + stableScale.toBits()
+            result = 31 * result + liveScale.toBits()
+            return result
+        }
+    }
+
+    private fun RectF.toDebugString(): String = "[${left.toInt()},${top.toInt()},${right.toInt()},${bottom.toInt()}]"
 
     private fun View.configurePassiveLayer() {
         isClickable = false

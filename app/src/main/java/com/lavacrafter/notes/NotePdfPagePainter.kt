@@ -167,10 +167,7 @@ internal class NotePdfPagePainter(context: Context) {
             pageIndex = pageContent.sourcePageIndex,
             widthPx = (pageWidth * renderScale).roundToInt().coerceAtLeast(1),
             heightPx = (pageHeight * renderScale).roundToInt().coerceAtLeast(1),
-            highQuality = true,
             renderScale = renderScale,
-            nativeWidthPoints = pageWidth.roundToInt(),
-            nativeHeightPoints = pageHeight.roundToInt(),
         )
         val bitmap = (renderResult as? com.lavacrafter.notes.ink.pdf.PdfBackendRenderResult.Success)?.bitmap ?: return
 

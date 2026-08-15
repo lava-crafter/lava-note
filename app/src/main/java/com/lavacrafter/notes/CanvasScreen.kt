@@ -45,6 +45,7 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.activity.compose.BackHandler
 import android.view.WindowManager
 import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
+import com.lavacrafter.notes.canvas.viewport.PreciseViewport
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -227,6 +228,7 @@ internal fun CanvasScreen(
     val selectionOverlayViewRef = viewRefs.selectionOverlayViewRef
     val inProgressViewRef = viewRefs.inProgressViewRef
     val lowLatencyHostRef = viewRefs.lowLatencyHostRef
+    val persistentLayerHostRef = viewRefs.persistentLayerHostRef
     val pageBackgroundCanvasViewRef = viewRefs.pageBackgroundCanvasViewRef
     val historyCanvasViewRef = viewRefs.historyCanvasViewRef
     val finishedStrokeHandoffOverlayRef = viewRefs.finishedStrokeHandoffOverlayRef
@@ -282,6 +284,23 @@ internal fun CanvasScreen(
     val noteContentFileStore = remember(contentRepository) { contentRepository.noteContentFileStore() }
     val canvasConfig = defaultCanvasConfig
     val canvasPageGapPx = with(density) { 18.dp.toPx() }
+    fun publishFinalViewportMotion(reason: String) {
+        val position = canvasUiState.preciseViewportPosition()
+        persistentLayerHostRef.value?.dispatchFinalStoppedMotion(
+            reason = reason,
+            viewportTransform = CanvasViewportTransform(
+                scale = position.scale,
+                offsetX = PreciseViewport.offsetX(position),
+                offsetY = PreciseViewport.offsetY(position),
+                screenOriginDocumentX = position.screenOriginDocumentX,
+                screenOriginDocumentY = position.screenOriginDocumentY,
+            ),
+        )
+    }
+    fun publishSettledViewportMotion(reason: String = "touch_stop") {
+        publishFinalViewportMotion(reason)
+        viewportPersistenceCoordinator.onSettled()
+    }
     val session = rememberCanvasSession(
         noteId = noteId,
         contentRepository = contentRepository,
@@ -305,7 +324,8 @@ internal fun CanvasScreen(
         branchDocumentStateProvider = branchDocumentStateProvider,
         onBranchActivated = onBranchActivated,
         onBranchDeleted = onBranchDeleted,
-        onViewportSettled = viewportPersistenceCoordinator::onSettled,
+        onViewportSettled = ::publishSettledViewportMotion,
+        onViewportMotionStopped = ::publishFinalViewportMotion,
     )
     CanvasHistoryRuntimeEffect(
         retainedHistoryCoordinator = retainedHistoryCoordinator,
@@ -1056,9 +1076,6 @@ internal fun CanvasScreen(
     )
 
     val pageLayout = viewportController.currentPageLayout()
-    LaunchedEffect(viewportScale, offsetX, offsetY, pageLayout?.renderSignature, activeBranchId) {
-        pasteMenuState = null
-    }
     val canvasDimensions = pageLayout?.let {
         android.util.Size(it.documentWidthPx.roundToInt(), it.documentHeightPx.roundToInt())
     } ?: if (savedCanvasWidth != null && savedCanvasHeight != null) {
@@ -1154,8 +1171,8 @@ internal fun CanvasScreen(
                 viewportHeightPx = maxHeight,
             )
             readingViewports[spec.pageId] = viewport
-            onReadingViewportChanged(viewport)
             readingPageIndex = spec.index
+            onReadingViewportChanged(viewport)
             canvasUiState.updateViewport(
                 PreciseViewportPosition(
                     scale = viewport.scale,
@@ -1166,6 +1183,19 @@ internal fun CanvasScreen(
         }
 
         val fastScrollState = rememberCanvasFastScrollState()
+        fun finishFastScrollInteraction(
+            pointerId: Int? = null,
+            reason: String = "fast_scroll_stop",
+        ): Boolean {
+            if (!canvasFastScrollInteraction.finish(pointerId)) return false
+            fastScrollState.onDragStateChange(
+                dragging = false,
+                cancelViewportFling = viewportController::cancelFling,
+                setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
+            )
+            publishSettledViewportMotion(reason)
+            return true
+        }
         val fastScrollDraggingState = rememberUpdatedState(fastScrollState.dragging)
         val currentScale = routeMetrics.currentScale
         val fastScrollDocumentHeightPx = viewportController.currentDocumentHeightPx()
@@ -1437,7 +1467,7 @@ internal fun CanvasScreen(
                 endViewportTouchInteraction()
             },
             springBackViewportIfNeeded = viewportController::springBackIfNeeded,
-            onViewportSettled = viewportPersistenceCoordinator::onSettled,
+            onViewportSettled = ::publishSettledViewportMotion,
             canStartViewportFling = {
                 canvasDimensions != null && pageLayout != null && !viewportController.hasDirectTouchOverscroll()
             },
@@ -1454,7 +1484,10 @@ internal fun CanvasScreen(
             onRealtimeInkInputActivity = ::markRealtimeInputActive,
         )
 
-        val canvasLongPressDetector = remember(context, noteId, pageLayout, viewportTransform) {
+        val latestLongPressPageLayout = rememberUpdatedState(pageLayout)
+        val latestLongPressViewportTransform = rememberUpdatedState(viewportTransform)
+        val latestLongPressPasteCandidate = rememberUpdatedState(currentPasteCandidate())
+        val canvasLongPressDetector = remember(context, noteId) {
             GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
                 override fun onDown(e: MotionEvent): Boolean =
                     e.pointerCount == 1 && e.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
@@ -1463,9 +1496,10 @@ internal fun CanvasScreen(
                     if (e.pointerCount != 1 || e.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER) return
                     if (selectionController.mode == SelectionMode.TRANSFORMING) return
                     if (selectionController.hasSelection()) return
-                    val layout = pageLayout ?: return
-                    val documentPoint = viewportTransform.screenToDocument(Offset(e.x, e.y))
-                    val pageSpec = layout.pageSpecForCanvasPoint(documentPoint.x, documentPoint.y) ?: return
+                    val layout = latestLongPressPageLayout.value ?: return
+                    val documentPoint = latestLongPressViewportTransform.value.screenToDocument(Offset(e.x, e.y))
+                    val pageSpec = layout.pageSpecForCanvasPoint(documentPoint.x, documentPoint.y)
+                    pageSpec ?: return
                     val pageRect = layout.pageRect(pageSpec)
                     if (selectionController.mode == SelectionMode.LASSOING) {
                         selectionUiController.clearSelectionUi()
@@ -1481,7 +1515,7 @@ internal fun CanvasScreen(
                         pageHeightPx = pageSpec.heightPx,
                         centerXOnPage = documentPoint.x - pageRect.left,
                         centerYOnPage = documentPoint.y - pageRect.top,
-                        candidate = currentPasteCandidate(),
+                        candidate = latestLongPressPasteCandidate.value,
                     )
                 }
             })
@@ -1549,6 +1583,7 @@ internal fun CanvasScreen(
                         }
                     },
                     onPageBackgroundCanvasViewCreated = { pageBackgroundCanvasViewRef.value = it },
+                    onPersistentLayerHostCreated = { persistentLayerHostRef.value = it },
                     onHistoryStrokeIdsRendered = { renderedStrokeIds -> onHistoryStrokeIdsRendered(renderedStrokeIds) },
                     onHandoffOverlayStrokeIdsRendered = { renderedStrokeIds -> onHandoffOverlayStrokeIdsRendered(renderedStrokeIds) },
                     onMathOverlayViewCreated = { mathOverlayViewRef.value = it },
@@ -1623,7 +1658,11 @@ internal fun CanvasScreen(
                             motionAction
                         }
                         if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
+                            val flingWasActive = viewportFlingJob != null
                             viewportController.cancelFling()
+                            if (flingWasActive && isTouchPointer && !isStylusOrEraser) {
+                                publishFinalViewportMotion("tap_abort")
+                            }
                         }
                         val fastScrollGutterHit = action == CanvasPointerAction.Down &&
                             fastScrollState.interactive &&
@@ -1633,14 +1672,9 @@ internal fun CanvasScreen(
                         if (
                             rawEvent.actionMasked == MotionEvent.ACTION_POINTER_DOWN &&
                                 isStylusOrEraser &&
-                                canvasInputOwnership.activeOwner() == CanvasInputOwner.FastScroll &&
-                                canvasFastScrollInteraction.finish()
+                                canvasInputOwnership.activeOwner() == CanvasInputOwner.FastScroll
                         ) {
-                            fastScrollState.onDragStateChange(
-                                dragging = false,
-                                cancelViewportFling = viewportController::cancelFling,
-                                setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
-                            )
+                            finishFastScrollInteraction(reason = "fast_scroll_stylus_interrupt")
                         }
                         val previousInputOwner = canvasInputOwnership.activeOwner()
                         val inputOwner = canvasInputOwnership.route(
@@ -1653,12 +1687,7 @@ internal fun CanvasScreen(
                             isPalmLikeTouch = isPalmLikeTouch,
                         )
                         if (inputOwner == CanvasInputOwner.Palm && previousInputOwner == CanvasInputOwner.FastScroll) {
-                            canvasFastScrollInteraction.finish()
-                            fastScrollState.onDragStateChange(
-                                dragging = false,
-                                cancelViewportFling = viewportController::cancelFling,
-                                setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
-                            )
+                            finishFastScrollInteraction(reason = "fast_scroll_palm_ownership_change")
                         }
                         if (inputOwner == CanvasInputOwner.FastScroll) {
                             val track = fastScrollTrack
@@ -1709,13 +1738,14 @@ internal fun CanvasScreen(
                                 CanvasPointerAction.Up,
                                 CanvasPointerAction.Cancel -> {
                                     val pointerId = if (action == CanvasPointerAction.Cancel) null else rawEvent.getPointerId(pointerIndex)
-                                    if (canvasFastScrollInteraction.finish(pointerId)) {
-                                        fastScrollState.onDragStateChange(
-                                            dragging = false,
-                                            cancelViewportFling = viewportController::cancelFling,
-                                            setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
-                                        )
-                                    }
+                                    finishFastScrollInteraction(
+                                        pointerId = pointerId,
+                                        reason = if (action == CanvasPointerAction.Up) {
+                                            "fast_scroll_release"
+                                        } else {
+                                            "fast_scroll_cancel"
+                                        },
+                                    )
                                 }
 
                                 CanvasPointerAction.Other -> Unit
@@ -2165,31 +2195,41 @@ internal fun CanvasScreen(
                             color = ComposeColor(0xDD303030),
                             shape = MaterialTheme.shapes.large,
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Button(onClick = { setReadingMode(false) }, modifier = Modifier.automationTag(AutomationTags.readingExit)) {
-                                    Text(stringResource(R.string.canvas_reading_exit))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Button(onClick = { setReadingMode(false) }, modifier = Modifier.automationTag(AutomationTags.readingExit)) {
+                                        Text(stringResource(R.string.canvas_reading_exit))
+                                    }
+                                    Text(
+                                        stringResource(R.string.canvas_reading_page_indicator, readingPageIndex + 1, pageCount),
+                                        color = ComposeColor.White,
+                                        modifier = Modifier.automationTag(AutomationTags.readingPageIndicator),
+                                    )
+                                    FilledTonalButton(
+                                        onClick = { showReadingPage(readingPageIndex, forceFit = true) },
+                                        modifier = Modifier.automationTag(AutomationTags.readingFit),
+                                    ) { Text(stringResource(R.string.canvas_reading_fit_page)) }
                                 }
-                                Text(
-                                    stringResource(R.string.canvas_reading_page_indicator, readingPageIndex + 1, pageCount),
-                                    color = ComposeColor.White,
-                                    modifier = Modifier.automationTag(AutomationTags.readingPageIndicator),
-                                )
-                                FilledTonalButton(
-                                    onClick = { showReadingPage(readingPageIndex, forceFit = true) },
-                                    modifier = Modifier.automationTag(AutomationTags.readingFit),
-                                ) { Text(stringResource(R.string.canvas_reading_fit_page)) }
-                                Button(
-                                    onClick = { if (readingPageIndex > 0) showReadingPage(readingPageIndex - 1) },
-                                    modifier = Modifier.automationTag(AutomationTags.readingPrevious),
-                                ) { Text(stringResource(R.string.canvas_reading_previous_page)) }
-                                Button(
-                                    onClick = { if (readingPageIndex + 1 < pageCount) showReadingPage(readingPageIndex + 1) },
-                                    modifier = Modifier.automationTag(AutomationTags.readingNext),
-                                ) { Text(stringResource(R.string.canvas_reading_next_page)) }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Button(
+                                        onClick = { if (readingPageIndex > 0) showReadingPage(readingPageIndex - 1) },
+                                        modifier = Modifier.automationTag(AutomationTags.readingPrevious),
+                                    ) { Text(stringResource(R.string.canvas_reading_previous_page)) }
+                                    Button(
+                                        onClick = { if (readingPageIndex + 1 < pageCount) showReadingPage(readingPageIndex + 1) },
+                                        modifier = Modifier.automationTag(AutomationTags.readingNext),
+                                    ) { Text(stringResource(R.string.canvas_reading_next_page)) }
+                                }
                             }
                         }
                     }

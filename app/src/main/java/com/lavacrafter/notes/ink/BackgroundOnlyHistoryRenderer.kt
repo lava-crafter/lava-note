@@ -14,9 +14,7 @@ internal class BackgroundOnlyHistoryRenderer : InkHistoryRenderer {
         val visibleDocumentRect = state.viewportRect ?: return
         val pageLayout = state.pageLayout
         if (pageLayout != null) {
-            val priorityByPage = state.pdfHighQualityAllowedPages.withIndex().associate { it.value to it.index }
             pageLayout.visiblePageSpecs(visibleDocumentRect)
-                .sortedBy { priorityByPage[it.index] ?: Int.MAX_VALUE }
                 .forEach { pageSpec ->
                     renderPageLocal(canvas, state, pageLayout.pageRect(pageSpec), visibleDocumentRect) { pageRect, visibleRect ->
                         state.pageBackgroundRenderer.renderPage(canvas, pageSpec.index, pageRect, visibleRect, state)
