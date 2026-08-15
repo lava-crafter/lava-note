@@ -362,37 +362,57 @@ fun PositionSlider(
 
 @Composable
 fun ToolbarPreview(config: ToolbarLayoutConfig) {
-    Surface(
+    val orientation = when (config.dockEdge) {
+        ToolbarDockEdge.TOP, ToolbarDockEdge.BOTTOM -> ToolbarOrientation.HORIZONTAL
+        ToolbarDockEdge.LEFT, ToolbarDockEdge.RIGHT -> ToolbarOrientation.VERTICAL
+        ToolbarDockEdge.NONE -> config.orientation
+    }
+    val docked = config.dockEdge != ToolbarDockEdge.NONE
+    Box(
         modifier = Modifier
-            .padding(horizontal = 4.dp, vertical = 2.dp),
-        shape = MaterialTheme.shapes.medium,
-        color = Color(0xD9303030),
-        contentColor = Color.White,
+            .size(width = 176.dp, height = 112.dp)
+            .background(MaterialTheme.colorScheme.surface),
     ) {
-        if (config.orientation == ToolbarOrientation.HORIZONTAL) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                config.visibleActions.forEach { action ->
-                    Icon(
-                        imageVector = getToolbarActionIcon(action),
-                        contentDescription = null,
-                        modifier = Modifier.size(24.dp)
-                    )
+        val edgeModifier = when (config.dockEdge) {
+            ToolbarDockEdge.TOP -> Modifier.align(Alignment.TopCenter).fillMaxWidth()
+            ToolbarDockEdge.BOTTOM -> Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+            ToolbarDockEdge.LEFT -> Modifier.align(Alignment.CenterStart).fillMaxHeight()
+            ToolbarDockEdge.RIGHT -> Modifier.align(Alignment.CenterEnd).fillMaxHeight()
+            ToolbarDockEdge.NONE -> Modifier.align(Alignment.Center)
+        }
+        Surface(
+            modifier = edgeModifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            shape = MaterialTheme.shapes.medium,
+            color = Color(0xD9303030),
+            contentColor = Color.White,
+        ) {
+            if (orientation == ToolbarOrientation.HORIZONTAL) {
+                Row(
+                    modifier = if (docked) Modifier.fillMaxWidth() else Modifier,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    config.visibleActions.forEach { action ->
+                        Icon(
+                            imageVector = getToolbarActionIcon(action),
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                 }
-            }
-        } else {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                config.visibleActions.forEach { action ->
-                    Icon(
-                        imageVector = getToolbarActionIcon(action),
-                        contentDescription = null,
-                        modifier = Modifier.size(24.dp)
-                    )
+            } else {
+                Column(
+                    modifier = if (docked) Modifier.fillMaxHeight() else Modifier,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    config.visibleActions.forEach { action ->
+                        Icon(
+                            imageVector = getToolbarActionIcon(action),
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                 }
             }
         }

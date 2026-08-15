@@ -130,7 +130,7 @@ internal fun BoxScope.CanvasToolbarLayer(
         dockPolicy = toolbarDockPolicy,
         modifier = Modifier.automationTag(AutomationTags.canvasToolbar),
         onConfigChanged = onToolbarConfigChanged,
-        dragHandleContentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_toolbar_move),
+        moveToolbarContentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_toolbar_move),
         onBoundsChanged = onToolbarBoundsChanged,
     ) { action ->
         when (action) {

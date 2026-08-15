@@ -25,11 +25,11 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.focusable
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -52,19 +52,18 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.data.ToolbarDockPolicy
-import com.lavacrafter.notes.ui.design.component.LavaTooltip
 import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 import kotlin.math.roundToInt
 
-const val ToolbarDragHandleTestTag = "canvas-toolbar-drag-handle"
 val ToolbarDockEdgeSemanticsKey = SemanticsPropertyKey<String>("ToolbarDockEdge")
 val ToolbarOrientationSemanticsKey = SemanticsPropertyKey<String>("ToolbarOrientation")
 
@@ -76,7 +75,7 @@ fun FloatingNoteToolbar(
     config: ToolbarLayoutConfig,
     dockPolicy: ToolbarDockPolicy,
     onConfigChanged: (ToolbarLayoutConfig) -> Unit,
-    dragHandleContentDescription: String,
+    moveToolbarContentDescription: String,
     onBoundsChanged: (Rect) -> Unit = {},
     modifier: Modifier = Modifier,
     content: @Composable (ToolbarAction) -> Unit,
@@ -122,19 +121,144 @@ fun FloatingNoteToolbar(
         val orientation = placementController.resolvedOrientation(
             if (isDragging) dragStartConfig else presentationConfig,
         )
+        val isDocked = presentationConfig.dockEdge != ToolbarDockEdge.NONE
+        val edgeToolbarModifier = when (presentationConfig.dockEdge) {
+            ToolbarDockEdge.TOP, ToolbarDockEdge.BOTTOM -> Modifier.fillMaxWidth()
+            ToolbarDockEdge.LEFT, ToolbarDockEdge.RIGHT -> Modifier.fillMaxHeight()
+            ToolbarDockEdge.NONE -> Modifier
+        }
+
+        fun nudgeToolbar(delta: Offset) {
+            val next = placementController.nudge(
+                config = presentationConfig,
+                deltaX = delta.x,
+                deltaY = delta.y,
+                viewport = viewport,
+                toolbar = toolbar,
+            )
+            presentationConfig = next
+            onConfigChanged(next)
+        }
 
         dockPreviewEdge?.let { DockTargetPreview(it) }
 
         Surface(
             modifier = modifier
+                .then(edgeToolbarModifier)
                 .offset { IntOffset(offsetX, offsetY) }
                 .onSizeChanged { size ->
                     toolbarWidthPx = size.width
                     toolbarHeightPx = size.height
                 }
+                .focusable()
+                .lavaFocusIndicator()
+                .onKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) {
+                        false
+                    } else {
+                        val delta = when (event.key) {
+                            Key.DirectionLeft -> Offset(-with(density) { 24.dp.toPx() }, 0f)
+                            Key.DirectionRight -> Offset(with(density) { 24.dp.toPx() }, 0f)
+                            Key.DirectionUp -> Offset(0f, -with(density) { 24.dp.toPx() })
+                            Key.DirectionDown -> Offset(0f, with(density) { 24.dp.toPx() })
+                            else -> null
+                        }
+                        delta?.let {
+                            nudgeToolbar(it)
+                            true
+                        } ?: false
+                    }
+                }
+                .pointerInput(
+                    dockPolicy,
+                    viewport,
+                    toolbar,
+                ) {
+                    detectDragGestures(
+                        onDragStart = {
+                            dragStartConfig = presentationConfig
+                            dragTotal = Offset.Zero
+                            releasedFromDock = false
+                            isDragging = true
+                        },
+                        onDragEnd = {
+                            val committed = if (
+                                presentationConfig.dockEdge == ToolbarDockEdge.NONE && !releasedFromDock
+                            ) {
+                                placementController.finishFloatingDrag(
+                                    presentationConfig,
+                                    viewport,
+                                    toolbar,
+                                    dockPolicy,
+                                )
+                            } else {
+                                presentationConfig.sanitized()
+                            }
+                            presentationConfig = committed
+                            dockPreviewEdge = null
+                            isDragging = false
+                            onConfigChanged(committed)
+                        },
+                        onDragCancel = {
+                            presentationConfig = dragStartConfig
+                            dockPreviewEdge = null
+                            isDragging = false
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            dragTotal += dragAmount
+                            val wasDocked = dragStartConfig.dockEdge != ToolbarDockEdge.NONE
+                            val nextConfig = if (wasDocked && !releasedFromDock) {
+                                placementController.dragDocked(
+                                    config = dragStartConfig,
+                                    totalDeltaX = dragTotal.x,
+                                    totalDeltaY = dragTotal.y,
+                                    viewport = viewport,
+                                    toolbar = toolbar,
+                                ).also { next ->
+                                    if (next.dockEdge == ToolbarDockEdge.NONE) releasedFromDock = true
+                                }
+                            } else {
+                                placementController.dragFloating(
+                                    config = presentationConfig,
+                                    deltaX = dragAmount.x,
+                                    deltaY = dragAmount.y,
+                                    viewport = viewport,
+                                    toolbar = toolbar,
+                                )
+                            }
+                            presentationConfig = nextConfig
+                            dockPreviewEdge = if (releasedFromDock) {
+                                null
+                            } else {
+                                placementController.dockPreviewEdge(
+                                    nextConfig,
+                                    viewport,
+                                    toolbar,
+                                    dockPolicy,
+                                )
+                            }
+                        },
+                    )
+                }
                 .semantics {
                     toolbarDockEdge = presentationConfig.dockEdge.name
                     toolbarOrientation = orientation.name
+                    contentDescription = moveToolbarContentDescription
+                    customActions = listOf(
+                        CustomAccessibilityAction("$moveToolbarContentDescription left") {
+                            nudgeToolbar(Offset(-with(density) { 24.dp.toPx() }, 0f)); true
+                        },
+                        CustomAccessibilityAction("$moveToolbarContentDescription right") {
+                            nudgeToolbar(Offset(with(density) { 24.dp.toPx() }, 0f)); true
+                        },
+                        CustomAccessibilityAction("$moveToolbarContentDescription up") {
+                            nudgeToolbar(Offset(0f, -with(density) { 24.dp.toPx() })); true
+                        },
+                        CustomAccessibilityAction("$moveToolbarContentDescription down") {
+                            nudgeToolbar(Offset(0f, with(density) { 24.dp.toPx() })); true
+                        },
+                    )
                 },
             shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.94f),
@@ -142,111 +266,20 @@ fun FloatingNoteToolbar(
             tonalElevation = 3.dp,
             shadowElevation = 3.dp,
         ) {
-            val handle = @Composable {
-                ToolbarDragHandle(
-                    orientation = orientation,
-                    contentDescription = dragHandleContentDescription,
-                    keyboardStepPx = with(density) { 24.dp.toPx() },
-                    onKeyMove = { delta ->
-                        val next = placementController.nudge(
-                            config = presentationConfig,
-                            deltaX = delta.x,
-                            deltaY = delta.y,
-                            viewport = viewport,
-                            toolbar = toolbar,
-                        )
-                        presentationConfig = next
-                        onConfigChanged(next)
-                    },
-                    modifier = Modifier.pointerInput(
-                        dockPolicy,
-                        viewport,
-                        toolbar,
-                    ) {
-                        detectDragGestures(
-                            onDragStart = {
-                                dragStartConfig = presentationConfig
-                                dragTotal = Offset.Zero
-                                releasedFromDock = false
-                                isDragging = true
-                            },
-                            onDragEnd = {
-                                val committed = if (
-                                    presentationConfig.dockEdge == ToolbarDockEdge.NONE && !releasedFromDock
-                                ) {
-                                    placementController.finishFloatingDrag(
-                                        presentationConfig,
-                                        viewport,
-                                        toolbar,
-                                        dockPolicy,
-                                    )
-                                } else {
-                                    presentationConfig.sanitized()
-                                }
-                                presentationConfig = committed
-                                dockPreviewEdge = null
-                                isDragging = false
-                                onConfigChanged(committed)
-                            },
-                            onDragCancel = {
-                                presentationConfig = dragStartConfig
-                                dockPreviewEdge = null
-                                isDragging = false
-                            },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                dragTotal += dragAmount
-                                val wasDocked = dragStartConfig.dockEdge != ToolbarDockEdge.NONE
-                                val nextConfig = if (wasDocked && !releasedFromDock) {
-                                    placementController.dragDocked(
-                                        config = dragStartConfig,
-                                        totalDeltaX = dragTotal.x,
-                                        totalDeltaY = dragTotal.y,
-                                        viewport = viewport,
-                                        toolbar = toolbar,
-                                    ).also { next ->
-                                        if (next.dockEdge == ToolbarDockEdge.NONE) releasedFromDock = true
-                                    }
-                                } else {
-                                    placementController.dragFloating(
-                                        config = presentationConfig,
-                                        deltaX = dragAmount.x,
-                                        deltaY = dragAmount.y,
-                                        viewport = viewport,
-                                        toolbar = toolbar,
-                                    )
-                                }
-                                presentationConfig = nextConfig
-                                dockPreviewEdge = if (releasedFromDock) {
-                                    null
-                                } else {
-                                    placementController.dockPreviewEdge(
-                                        nextConfig,
-                                        viewport,
-                                        toolbar,
-                                        dockPolicy,
-                                    )
-                                }
-                            },
-                        )
-                    },
-                )
-            }
-
             if (orientation == ToolbarOrientation.HORIZONTAL) {
                 Row(
+                    modifier = if (isDocked) Modifier.fillMaxWidth() else Modifier,
                     horizontalArrangement = Arrangement.spacedBy(0.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    handle()
                     presentationConfig.visibleActions.forEach { action -> content(action) }
                 }
             } else {
                 Column(
+                    modifier = if (isDocked) Modifier.fillMaxHeight() else Modifier,
                     verticalArrangement = Arrangement.spacedBy(0.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    handle()
                     presentationConfig.visibleActions.forEach { action -> content(action) }
                 }
             }
@@ -260,59 +293,6 @@ fun FloatingNoteToolbar(
                 bottom = (offsetY + toolbarHeightPx).toFloat(),
             )
             SideEffect { onBoundsChanged(bounds) }
-        }
-    }
-}
-
-@Composable
-private fun ToolbarDragHandle(
-    orientation: ToolbarOrientation,
-    contentDescription: String,
-    keyboardStepPx: Float,
-    onKeyMove: (Offset) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    LavaTooltip(text = contentDescription) {
-        Box(
-            modifier = modifier
-                .size(48.dp)
-                .focusable()
-                .lavaFocusIndicator()
-                .onKeyEvent { event ->
-                    if (event.type != KeyEventType.KeyDown) {
-                        false
-                    } else {
-                        val delta = when (event.key) {
-                            Key.DirectionLeft -> Offset(-keyboardStepPx, 0f)
-                            Key.DirectionRight -> Offset(keyboardStepPx, 0f)
-                            Key.DirectionUp -> Offset(0f, -keyboardStepPx)
-                            Key.DirectionDown -> Offset(0f, keyboardStepPx)
-                            else -> null
-                        }
-                        delta?.let {
-                            onKeyMove(it)
-                            true
-                        } ?: false
-                    }
-                }
-                .testTag(ToolbarDragHandleTestTag)
-                .semantics { this.contentDescription = contentDescription },
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                Modifier
-                    .then(
-                        if (orientation == ToolbarOrientation.HORIZONTAL) {
-                            Modifier.width(3.dp).height(24.dp)
-                        } else {
-                            Modifier.width(24.dp).height(3.dp)
-                        },
-                    )
-                    .background(
-                        MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.55f),
-                        MaterialTheme.shapes.extraSmall,
-                    ),
-            )
         }
     }
 }

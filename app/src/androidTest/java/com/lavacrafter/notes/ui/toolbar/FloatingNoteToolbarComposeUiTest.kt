@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.ui.toolbar
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -40,7 +41,7 @@ class FloatingNoteToolbarComposeUiTest {
                         ),
                         dockPolicy = ToolbarDockPolicy.DISABLED,
                         onConfigChanged = { commitCount += 1 },
-                        dragHandleContentDescription = "Move toolbar",
+                        moveToolbarContentDescription = "Move toolbar",
                         modifier = Modifier.testTag("floating-toolbar"),
                     ) {
                         Box(Modifier.size(48.dp))
@@ -49,7 +50,7 @@ class FloatingNoteToolbarComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithTag(ToolbarDragHandleTestTag).performTouchInput {
+        composeRule.onNodeWithTag("floating-toolbar").performTouchInput {
             down(center)
             moveBy(Offset(240f, 0f), delayMillis = 300L)
             up()
@@ -59,7 +60,7 @@ class FloatingNoteToolbarComposeUiTest {
     }
 
     @Test
-    fun dockedToolbarExposesHandleAndEdgeDrivenOrientation() {
+    fun dockedToolbarExposesMoveActionAndEdgeDrivenOrientation() {
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 Box(Modifier.fillMaxSize()) {
@@ -71,7 +72,7 @@ class FloatingNoteToolbarComposeUiTest {
                         ),
                         dockPolicy = ToolbarDockPolicy.AUTO_EDGE,
                         onConfigChanged = {},
-                        dragHandleContentDescription = "Move toolbar",
+                        moveToolbarContentDescription = "Move toolbar",
                         modifier = Modifier.testTag("docked-toolbar"),
                     ) {
                         Box(Modifier.size(48.dp))
@@ -87,7 +88,7 @@ class FloatingNoteToolbarComposeUiTest {
     }
 
     @Test
-    fun inwardHandleDragUndocksAndRestoresFloatingOrientation() {
+    fun inwardToolbarDragUndocksAndRestoresFloatingOrientation() {
         var committed: ToolbarLayoutConfig? = null
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
@@ -100,7 +101,8 @@ class FloatingNoteToolbarComposeUiTest {
                         ),
                         dockPolicy = ToolbarDockPolicy.AUTO_EDGE,
                         onConfigChanged = { committed = it },
-                        dragHandleContentDescription = "Move toolbar",
+                        moveToolbarContentDescription = "Move toolbar",
+                        modifier = Modifier.testTag("docked-toolbar"),
                     ) {
                         Box(Modifier.size(48.dp))
                     }
@@ -108,7 +110,7 @@ class FloatingNoteToolbarComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithTag(ToolbarDragHandleTestTag).performTouchInput {
+        composeRule.onNodeWithTag("docked-toolbar").performTouchInput {
             down(center)
             moveBy(Offset(0f, 240f), delayMillis = 300L)
             up()
@@ -121,7 +123,7 @@ class FloatingNoteToolbarComposeUiTest {
     }
 
     @Test
-    fun dragHandleIsFocusableAndKeyboardReachable() {
+    fun toolbarSurfaceIsFocusableAndKeyboardReachable() {
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 Box(Modifier.fillMaxSize()) {
@@ -132,7 +134,8 @@ class FloatingNoteToolbarComposeUiTest {
                         ),
                         dockPolicy = ToolbarDockPolicy.DISABLED,
                         onConfigChanged = {},
-                        dragHandleContentDescription = "Move toolbar",
+                        moveToolbarContentDescription = "Move toolbar",
+                        modifier = Modifier.testTag("floating-toolbar"),
                     ) {
                         Box(Modifier.size(48.dp))
                     }
@@ -140,8 +143,78 @@ class FloatingNoteToolbarComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithTag(ToolbarDragHandleTestTag)
+        composeRule.onNodeWithTag("floating-toolbar")
             .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Focused))
             .assertExists()
+    }
+
+    @Test
+    fun directDragFromPenAndUndoCancelsClickButTapAndTinyMovementClickOnce() {
+        var penClickCount = 0
+        var undoClickCount = 0
+        var configCommitCount = 0
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.fillMaxSize()) {
+                    FloatingNoteToolbar(
+                        config = ToolbarLayoutConfig(
+                            visibleActions = listOf(ToolbarAction.PEN, ToolbarAction.UNDO),
+                            position = ToolbarPosition(x = 0f, y = 0f),
+                        ),
+                        dockPolicy = ToolbarDockPolicy.DISABLED,
+                        onConfigChanged = { configCommitCount += 1 },
+                        moveToolbarContentDescription = "Move toolbar",
+                        modifier = Modifier.testTag("floating-toolbar"),
+                    ) { action ->
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .testTag("toolbar-action-${action.name}")
+                                .clickable {
+                                    when (action) {
+                                        ToolbarAction.PEN -> penClickCount += 1
+                                        ToolbarAction.UNDO -> undoClickCount += 1
+                                        else -> error("Unexpected test action: $action")
+                                    }
+                                },
+                        )
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("toolbar-action-PEN").performTouchInput {
+            down(center)
+            moveBy(Offset(1f, 1f))
+            up()
+        }
+        composeRule.runOnIdle { assertEquals(1, penClickCount) }
+
+        composeRule.onNodeWithTag("toolbar-action-PEN").performTouchInput {
+            down(center)
+            moveBy(Offset(240f, 0f), delayMillis = 300L)
+            up()
+        }
+        composeRule.runOnIdle {
+            assertEquals(1, penClickCount)
+            assertEquals(1, configCommitCount)
+        }
+
+        composeRule.onNodeWithTag("toolbar-action-UNDO").performTouchInput {
+            down(center)
+            up()
+        }
+        composeRule.runOnIdle { assertEquals(1, undoClickCount) }
+
+        composeRule.onNodeWithTag("toolbar-action-UNDO").performTouchInput {
+            down(center)
+            moveBy(Offset(240f, 0f), delayMillis = 300L)
+            up()
+        }
+        composeRule.runOnIdle {
+            assertEquals(1, undoClickCount)
+            assertEquals(2, configCommitCount)
+        }
     }
 }
