@@ -20,6 +20,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.RectF
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas as ComposeCanvas
@@ -115,6 +116,7 @@ import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
+import com.lavacrafter.notes.ui.design.LocalLavaMotion
 import com.lavacrafter.notes.model.PageSpec
 import com.lavacrafter.notes.ui.toolbar.RightFastScrollIndicator
 import kotlinx.coroutines.Dispatchers
@@ -521,16 +523,25 @@ internal fun BoxScope.CanvasSidebarLayer(
     onCreateNoteBranchFromCurrent: (String) -> Unit,
     onCreateEmptyNoteBranch: (String) -> Unit,
 ) {
+    val motion = LocalLavaMotion.current
     AnimatedVisibility(
         visible = sidebarVisible || keepSidebarComposed,
-        enter = slideInHorizontally(initialOffsetX = { -it }),
-        exit = slideOutHorizontally(targetOffsetX = { -it }),
+        enter = slideInHorizontally(
+            animationSpec = tween(motion.expressiveMillis),
+            initialOffsetX = { -it },
+        ),
+        exit = slideOutHorizontally(
+            animationSpec = tween(motion.standardMillis),
+            targetOffsetX = { -it },
+        ),
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxHeight()
                 .width(280.dp)
-                .alpha(if (sidebarVisible) 1f else 0f),
+                // During a drag the host keeps this content composed but hidden.
+                // A normal close must remain opaque so AnimatedVisibility can show its exit motion.
+                .alpha(if (keepSidebarComposed && !sidebarVisible) 0f else 1f),
             color = MaterialTheme.colorScheme.surface,
         ) {
             CanvasSidebar(

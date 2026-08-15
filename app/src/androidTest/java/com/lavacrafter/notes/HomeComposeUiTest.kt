@@ -8,6 +8,9 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.automation.AutomationTags
@@ -79,5 +82,38 @@ class HomeComposeUiTest {
         composeRule.onNodeWithContentDescription("More actions for Details note")
             .assertIsDisplayed()
             .assertHasClickAction()
+    }
+
+    @Test
+    fun gridDetailsTransitionRetainsEntryActionWhenAnimationsAreDisabled() {
+        val note = NoteEntity(title = "Transition note", folderId = null)
+        var mode by mutableStateOf(LibraryContentMode.GRID)
+        var openCount = 0
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LibraryContent(
+                    mode = mode,
+                    entries = listOf(
+                        LibraryEntryUiModel(
+                            id = "note:${note.id}",
+                            kind = LibraryEntryKind.NOTE,
+                            title = note.title,
+                            createdAt = note.createdAt,
+                            secondaryInfo = null,
+                            note = note,
+                            contextActions = emptyList(),
+                            onOpen = { openCount++ },
+                        ),
+                    ),
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("library-entry:${note.id}").performClick()
+        composeRule.runOnIdle { mode = LibraryContentMode.DETAILS }
+        composeRule.onNodeWithTag("library-entry:${note.id}").performClick()
+
+        composeRule.runOnIdle { assertEquals(2, openCount) }
     }
 }

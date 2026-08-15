@@ -83,6 +83,7 @@ internal fun WorkspaceTabBar(
     onTabDragEnd: () -> Unit,
     onTabDragCancel: () -> Unit,
     onCollapsedChange: (Boolean) -> Unit,
+    compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     var menuTab by remember { mutableStateOf<WorkspaceTabRef?>(null) }
@@ -189,7 +190,7 @@ internal fun WorkspaceTabBar(
                             reorderTargetIndex == remainingIndex
                         Row(
                             modifier = Modifier
-                                .widthIn(min = 116.dp, max = 230.dp)
+                                .widthIn(min = if (compact) 96.dp else 116.dp, max = 230.dp)
                                 .automationTag(AutomationTags.workspaceTab(tab.tabId.value))
                                 .graphicsLayer {
                                     scaleX = scale

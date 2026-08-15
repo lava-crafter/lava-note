@@ -1,6 +1,11 @@
 package com.lavacrafter.notes.library.ui
 
 import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.data.LibraryContentMode
 import com.lavacrafter.notes.ui.design.component.LavaContextActions
 import com.lavacrafter.notes.ui.design.component.LavaEmptyState
+import com.lavacrafter.notes.ui.design.LocalLavaMotion
 import java.text.DateFormat
 import java.util.Date
 
@@ -55,9 +61,19 @@ fun LibraryContent(
         )
         return
     }
-    when (mode) {
-        LibraryContentMode.GRID -> LibraryGrid(entries, modifier)
-        LibraryContentMode.DETAILS -> LibraryDetails(entries, modifier)
+    val motion = LocalLavaMotion.current
+    AnimatedContent(
+        targetState = mode,
+        modifier = modifier,
+        transitionSpec = {
+            fadeIn(tween(motion.standardMillis)) togetherWith fadeOut(tween(motion.microMillis))
+        },
+        label = "libraryContentMode",
+    ) { currentMode ->
+        when (currentMode) {
+            LibraryContentMode.GRID -> LibraryGrid(entries, Modifier.fillMaxSize())
+            LibraryContentMode.DETAILS -> LibraryDetails(entries, Modifier.fillMaxSize())
+        }
     }
 }
 

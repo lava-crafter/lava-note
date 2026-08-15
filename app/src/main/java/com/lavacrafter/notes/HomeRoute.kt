@@ -27,7 +27,6 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -61,13 +60,14 @@ import com.lavacrafter.notes.library.ui.LibrarySort
 import com.lavacrafter.notes.library.ui.LibraryToolbar
 import com.lavacrafter.notes.library.ui.filteredAndSorted
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
+import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeRoute(
     onNavigateToCanvas: (Long) -> Unit,
     onNavigateToSettings: () -> Unit,
-    windowWidthSizeClass: WindowWidthSizeClass,
+    windowClass: LavaWindowClass,
     viewModel: LibraryViewModel,
     pdfImportCoordinator: LibraryPdfImportCoordinator,
     workspaceViewModel: WorkspaceViewModel,
@@ -144,7 +144,7 @@ fun HomeRoute(
     HomeSidebar(
         folders = folders,
         selectedFolderId = selectedFolderId,
-        windowWidthSizeClass = windowWidthSizeClass,
+        windowClass = windowClass,
         onFolderSelected = viewModel::selectFolder,
         onAddFolder = viewModel::addFolder,
         onFolderLongClick = { folderForOptions = it },

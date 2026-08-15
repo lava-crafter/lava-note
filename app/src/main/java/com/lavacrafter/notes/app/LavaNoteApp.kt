@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -18,12 +17,13 @@ import androidx.navigation.compose.rememberNavController
 import com.lavacrafter.notes.SettingsViewModel
 import com.lavacrafter.notes.workspace.WorkspaceEvent
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
+import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import kotlinx.coroutines.launch
 
 @Composable
 fun LavaNoteApp(
     appContainer: AppContainer,
-    windowWidthSizeClass: WindowWidthSizeClass,
+    windowClass: LavaWindowClass,
 ) {
     val settingsViewModel: SettingsViewModel = viewModel(factory = appContainer.viewModelFactory)
     val settingsState by settingsViewModel.uiState.collectAsState()
@@ -44,7 +44,7 @@ fun LavaNoteApp(
         Box(Modifier.fillMaxSize()) {
             AppNavHost(
                 navController = navController,
-                windowWidthSizeClass = windowWidthSizeClass,
+                windowClass = windowClass,
                 settingsViewModel = settingsViewModel,
                 workspaceViewModel = workspaceViewModel,
                 appContainer = appContainer,

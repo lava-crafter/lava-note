@@ -10,7 +10,8 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.PermanentDrawerSheet
 import androidx.compose.material3.PermanentNavigationDrawer
 import androidx.compose.material3.rememberDrawerState
-import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,20 +24,23 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.ui.adaptive.LavaNavigationLayout
+import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
+import com.lavacrafter.notes.ui.design.LocalLavaMotion
 import kotlinx.coroutines.launch
 
 @Composable
 fun HomeSidebar(
     folders: List<FolderEntity>,
     selectedFolderId: Long?,
-    windowWidthSizeClass: WindowWidthSizeClass,
+    windowClass: LavaWindowClass,
     onFolderSelected: (Long?) -> Unit,
     onAddFolder: (String, Long?, String, String) -> Unit,
     onFolderLongClick: (FolderEntity) -> Unit,
     onSettingsClick: () -> Unit,
     content: @Composable (onToggleSidebar: () -> Unit) -> Unit,
 ) {
-    if (windowWidthSizeClass == WindowWidthSizeClass.Compact) {
+    if (windowClass.navigation == LavaNavigationLayout.MODAL) {
         val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
         val scope = rememberCoroutineScope()
         val drawerWidth = (LocalConfiguration.current.screenWidthDp.dp * 0.9f).coerceAtMost(320.dp)
@@ -69,12 +73,19 @@ fun HomeSidebar(
             content { scope.launch { drawerState.open() } }
         }
     } else {
-        val isMedium = windowWidthSizeClass == WindowWidthSizeClass.Medium
-        var isExpanded by remember(isMedium) { mutableStateOf(!isMedium) }
+        val isRail = windowClass.navigation == LavaNavigationLayout.RAIL
+        var isExpanded by remember(isRail) { mutableStateOf(!isRail) }
+        val motion = LocalLavaMotion.current
+        val targetWidth = if (isExpanded) 300.dp else if (isRail) 96.dp else 80.dp
+        val drawerWidth by animateDpAsState(
+            targetValue = targetWidth,
+            animationSpec = tween(motion.expressiveMillis),
+            label = "homeSidebarWidth",
+        )
         PermanentNavigationDrawer(
             drawerContent = {
                 PermanentDrawerSheet(
-                    modifier = Modifier.width(if (isExpanded) 300.dp else if (isMedium) 96.dp else 80.dp)
+                    modifier = Modifier.width(drawerWidth)
                         .border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)),
                     drawerContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                 ) {

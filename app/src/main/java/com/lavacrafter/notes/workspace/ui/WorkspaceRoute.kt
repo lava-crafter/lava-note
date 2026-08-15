@@ -58,6 +58,8 @@ import com.lavacrafter.notes.ui.system.WindowExperienceController
 import kotlinx.coroutines.launch
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
+import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
+import com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass
 
 private const val WORKSPACE_DRAG_LOG_TAG = "WorkspaceDrag"
 
@@ -71,6 +73,7 @@ internal fun WorkspaceRoute(
     onPreviewPathUpdated: (Long, String?) -> Unit,
     onWorkspaceEmpty: () -> Unit,
     libraryViewModel: WorkspaceLibraryViewModel,
+    windowClass: LavaWindowClass,
 ) {
     val state by workspaceViewModel.state.collectAsState()
     val managerState by workspaceViewModel.managerState.collectAsState()
@@ -293,6 +296,7 @@ internal fun WorkspaceRoute(
             onTabDragEnd = { finishDrag(commit = true) },
             onTabDragCancel = { finishDrag(commit = false) },
             onCollapsedChange = workspaceViewModel::setTabBarCollapsed,
+            compact = windowClass.width == LavaWindowWidthClass.COMPACT,
             modifier = Modifier.align(Alignment.TopCenter).zIndex(10f),
         )
         if (drag != null) {

@@ -1,7 +1,13 @@
 package com.lavacrafter.notes.app
 
 import android.util.Log
-import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
@@ -16,22 +22,62 @@ import com.lavacrafter.notes.workspace.OpenNoteResult
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
 import com.lavacrafter.notes.workspace.ui.WorkspaceRoute
 import com.lavacrafter.notes.workspace.library.WorkspaceLibraryViewModel
+import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
+import com.lavacrafter.notes.ui.design.LocalLavaMotion
 
 @Composable
 internal fun AppNavHost(
     navController: NavHostController,
-    windowWidthSizeClass: WindowWidthSizeClass,
+    windowClass: LavaWindowClass,
     settingsViewModel: SettingsViewModel,
     workspaceViewModel: WorkspaceViewModel,
     appContainer: AppContainer,
     onPreviewPathUpdated: (Long, String?) -> Unit,
 ) {
     val backupViewModel: BackupViewModel = viewModel(factory = appContainer.viewModelFactory)
-    NavHost(navController = navController, startDestination = HOME_ROUTE) {
+    val motion = LocalLavaMotion.current
+    NavHost(
+        navController = navController,
+        startDestination = HOME_ROUTE,
+        enterTransition = {
+            if (initialState.destination.route == WORKSPACE_ROUTE || targetState.destination.route == WORKSPACE_ROUTE) {
+                EnterTransition.None
+            } else {
+                fadeIn(tween(motion.expressiveMillis)) + slideInHorizontally(
+                    animationSpec = tween(motion.expressiveMillis),
+                    initialOffsetX = { it / 12 },
+                )
+            }
+        },
+        exitTransition = {
+            if (initialState.destination.route == WORKSPACE_ROUTE || targetState.destination.route == WORKSPACE_ROUTE) {
+                ExitTransition.None
+            } else {
+                fadeOut(tween(motion.standardMillis)) + slideOutHorizontally(
+                    animationSpec = tween(motion.standardMillis),
+                    targetOffsetX = { -it / 12 },
+                )
+            }
+        },
+        popEnterTransition = {
+            if (initialState.destination.route == WORKSPACE_ROUTE || targetState.destination.route == WORKSPACE_ROUTE) {
+                EnterTransition.None
+            } else {
+                fadeIn(tween(motion.standardMillis))
+            }
+        },
+        popExitTransition = {
+            if (initialState.destination.route == WORKSPACE_ROUTE || targetState.destination.route == WORKSPACE_ROUTE) {
+                ExitTransition.None
+            } else {
+                fadeOut(tween(motion.standardMillis))
+            }
+        },
+    ) {
         composable(HOME_ROUTE) {
             val libraryViewModel: LibraryViewModel = viewModel(factory = appContainer.viewModelFactory)
             HomeRoute(
-                windowWidthSizeClass = windowWidthSizeClass,
+                windowClass = windowClass,
                 viewModel = libraryViewModel,
                 pdfImportCoordinator = appContainer.libraryPdfImportCoordinator,
                 workspaceViewModel = workspaceViewModel,
@@ -53,7 +99,7 @@ internal fun AppNavHost(
                 onNavigateBack = navController::popBackStack,
                 viewModel = settingsViewModel,
                 backupViewModel = backupViewModel,
-                windowWidthSizeClass = windowWidthSizeClass,
+                windowClass = windowClass,
             )
         }
         composable(WORKSPACE_ROUTE) {
@@ -66,6 +112,7 @@ internal fun AppNavHost(
                 noteDao = appContainer.noteDao,
                 libraryViewModel = libraryViewModel,
                 onPreviewPathUpdated = onPreviewPathUpdated,
+                windowClass = windowClass,
                 onWorkspaceEmpty = {
                     navController.popBackStack(HOME_ROUTE, inclusive = false)
                 },

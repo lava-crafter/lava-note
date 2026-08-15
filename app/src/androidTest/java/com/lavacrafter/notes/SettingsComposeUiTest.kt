@@ -10,12 +10,13 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
-import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.app.AppContainer
 import com.lavacrafter.notes.data.ToolbarDockPolicy
 import com.lavacrafter.notes.data.UiShapeProfile
+import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
+import com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
@@ -86,7 +87,7 @@ class SettingsComposeUiTest {
                     onNavigateToToolbarCustomization = {},
                     viewModel = settingsViewModel,
                     backupViewModel = backupViewModel,
-                    windowWidthSizeClass = WindowWidthSizeClass.Expanded,
+                    windowClass = LavaWindowClass(LavaWindowWidthClass.EXPANDED),
                 )
             }
         }

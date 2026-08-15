@@ -51,7 +51,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.VerticalDivider
-import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -78,6 +77,8 @@ import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.ui.design.component.LavaCard
 import com.lavacrafter.notes.ui.design.component.LavaSegment
 import com.lavacrafter.notes.ui.design.component.LavaSegmentedSelector
+import com.lavacrafter.notes.ui.adaptive.LavaSettingsLayout
+import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -86,7 +87,7 @@ fun SettingsMainScreen(
     onNavigateToToolbarCustomization: () -> Unit,
     viewModel: SettingsViewModel,
     backupViewModel: BackupViewModel,
-    windowWidthSizeClass: WindowWidthSizeClass = WindowWidthSizeClass.Compact,
+    windowClass: LavaWindowClass = LavaWindowClass.Compact,
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val backupUiState by backupViewModel.uiState.collectAsState()
@@ -116,11 +117,7 @@ fun SettingsMainScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            val useTwoPane = when (windowWidthSizeClass) {
-                WindowWidthSizeClass.Expanded -> true
-                WindowWidthSizeClass.Medium -> maxWidth >= SETTINGS_TWO_PANE_MIN_WIDTH
-                else -> false
-            }
+            val useTwoPane = windowClass.settingsLayout(maxWidth) == LavaSettingsLayout.TWO_PANE
 
             if (useTwoPane) {
                 SettingsTwoPane(
@@ -144,8 +141,6 @@ fun SettingsMainScreen(
         }
     }
 }
-
-private val SETTINGS_TWO_PANE_MIN_WIDTH = 720.dp
 
 private enum class SettingsCategory(
     @get:StringRes val titleResource: Int,
