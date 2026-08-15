@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -39,7 +40,6 @@ import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -62,6 +62,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.appcompat.app.AppCompatDelegate
@@ -75,8 +79,11 @@ import com.lavacrafter.notes.model.CanvasOrientation
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.ui.design.component.LavaCard
+import com.lavacrafter.notes.ui.design.component.LavaIconButton
 import com.lavacrafter.notes.ui.design.component.LavaSegment
 import com.lavacrafter.notes.ui.design.component.LavaSegmentedSelector
+import com.lavacrafter.notes.ui.design.component.LavaTooltip
+import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 import com.lavacrafter.notes.ui.adaptive.LavaSettingsLayout
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 
@@ -99,14 +106,17 @@ fun SettingsMainScreen(
             TopAppBar(
                 title = { Text(stringResource(R.string.settings_title)) },
                 navigationIcon = {
-                    IconButton(
-                        onClick = onNavigateBack,
-                        modifier = Modifier.automationTag(AutomationTags.settingsBack),
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
+                    LavaTooltip(text = stringResource(R.string.common_back)) {
+                        LavaIconButton(
+                            onClick = onNavigateBack,
                             contentDescription = stringResource(R.string.common_back),
-                        )
+                            modifier = Modifier.automationTag(AutomationTags.settingsBack),
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = null,
+                            )
+                        }
                     }
                 },
             )
@@ -711,7 +721,12 @@ private fun LanguageDialog(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clickable { onSelect(languageTag) }
+                            .lavaFocusIndicator()
+                            .selectable(
+                                selected = languageTag == currentLanguageTag,
+                                role = Role.RadioButton,
+                                onClick = { onSelect(languageTag) },
+                            )
                             .padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -786,7 +801,12 @@ fun SettingsSwitchItem(
         trailingContent = { Switch(checked, onCheckedChange) },
         modifier = Modifier
             .automationTag(tag)
-            .clickable { onCheckedChange(!checked) },
+            .lavaFocusIndicator()
+            .semantics {
+                contentDescription = title
+                role = Role.Switch
+            }
+            .clickable(role = Role.Switch) { onCheckedChange(!checked) },
     )
 }
 
@@ -805,7 +825,12 @@ fun SettingsClickableItem(
         leadingContent = { Icon(icon, null) },
         modifier = Modifier
             .automationTag(tag)
-            .clickable(enabled = enabled, onClick = onClick),
+            .lavaFocusIndicator(enabled = enabled)
+            .semantics {
+                contentDescription = title
+                role = Role.Button
+            }
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
     )
 }
 
@@ -818,7 +843,15 @@ fun PaperStyleDialog(currentType: PaperStyle, onDismiss: () -> Unit, onSelect: (
             Column {
                 PaperStyle.entries.forEach { type ->
                     Row(
-                        Modifier.fillMaxWidth().clickable { onSelect(type) }.padding(vertical = 12.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .lavaFocusIndicator()
+                            .selectable(
+                                selected = type == currentType,
+                                role = Role.RadioButton,
+                                onClick = { onSelect(type) },
+                            )
+                            .padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         RadioButton(selected = type == currentType, onClick = { onSelect(type) })
@@ -848,7 +881,15 @@ fun AccentColorPickerDialog(currentColor: String, onDismiss: () -> Unit, onSelec
             Column {
                 colors.forEach { (hex, name) ->
                     Row(
-                        Modifier.fillMaxWidth().clickable { onSelect(hex) }.padding(vertical = 12.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .lavaFocusIndicator()
+                            .selectable(
+                                selected = hex == currentColor,
+                                role = Role.RadioButton,
+                                onClick = { onSelect(hex) },
+                            )
+                            .padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(Modifier.size(24.dp).background(Color(android.graphics.Color.parseColor(hex))))

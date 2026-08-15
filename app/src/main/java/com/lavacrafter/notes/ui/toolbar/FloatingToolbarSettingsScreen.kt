@@ -34,9 +34,11 @@ import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsViewModel
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
+import com.lavacrafter.notes.ui.design.component.LavaIconButton
 import com.lavacrafter.notes.ui.design.component.LavaSelectableIconButton
 import com.lavacrafter.notes.ui.design.component.LavaSegment
 import com.lavacrafter.notes.ui.design.component.LavaSegmentedSelector
+import com.lavacrafter.notes.ui.design.component.LavaTooltip
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -53,14 +55,17 @@ fun FloatingToolbarSettingsScreen(
             TopAppBar(
                 title = { Text(stringResource(R.string.toolbar_customize_title)) },
                 navigationIcon = {
-                    IconButton(
-                        onClick = onNavigateBack,
-                        modifier = Modifier.automationTag(AutomationTags.settingsBack),
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
+                    LavaTooltip(text = stringResource(R.string.common_back)) {
+                        LavaIconButton(
+                            onClick = onNavigateBack,
                             contentDescription = stringResource(R.string.common_back),
-                        )
+                            modifier = Modifier.automationTag(AutomationTags.settingsBack),
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = null,
+                            )
+                        }
                     }
                 }
             )
@@ -153,16 +158,18 @@ fun FloatingToolbarSettingsScreen(
                                     .padding(2.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                LavaSelectableIconButton(
-                                    selected = false,
-                                    onClick = { viewModel.setToolbarActionVisible(action, true) },
-                                    contentDescription = toolbarActionLabel(action),
-                                ) {
-                                    Icon(
-                                        imageVector = getToolbarActionIcon(action),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(24.dp),
-                                    )
+                                LavaTooltip(text = toolbarActionLabel(action)) {
+                                    LavaSelectableIconButton(
+                                        selected = false,
+                                        onClick = { viewModel.setToolbarActionVisible(action, true) },
+                                        contentDescription = toolbarActionLabel(action),
+                                    ) {
+                                        Icon(
+                                            imageVector = getToolbarActionIcon(action),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(24.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -292,27 +299,39 @@ fun ToolbarActionItem(
             Column(horizontalAlignment = Alignment.End) {
                 if (!isHidden) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(enabled = canMoveUp, onClick = onMoveUp) {
-                            Icon(
-                                Icons.Default.KeyboardArrowUp,
+                        LavaTooltip(text = stringResource(R.string.toolbar_move_up)) {
+                            LavaIconButton(
+                                enabled = canMoveUp,
+                                onClick = onMoveUp,
                                 contentDescription = stringResource(R.string.toolbar_move_up),
-                            )
+                            ) {
+                                Icon(
+                                    Icons.Default.KeyboardArrowUp,
+                                    contentDescription = null,
+                                )
+                            }
                         }
-                        IconButton(enabled = canMoveDown, onClick = onMoveDown) {
-                            Icon(
-                                Icons.Default.KeyboardArrowDown,
+                        LavaTooltip(text = stringResource(R.string.toolbar_move_down)) {
+                            LavaIconButton(
+                                enabled = canMoveDown,
+                                onClick = onMoveDown,
                                 contentDescription = stringResource(R.string.toolbar_move_down),
-                            )
+                            ) {
+                                Icon(
+                                    Icons.Default.KeyboardArrowDown,
+                                    contentDescription = null,
+                                )
+                            }
                         }
                     }
                 }
                 Switch(
                     checked = !isHidden,
                     onCheckedChange = { checked -> onToggle(checked) },
-                    enabled = !isEssential
+                    enabled = !isEssential,
                 )
             }
-        }
+        },
     )
 }
 

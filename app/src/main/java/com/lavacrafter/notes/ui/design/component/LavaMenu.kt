@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.window.PopupProperties
 
 /**
  * Action model shared by visible overflow and long-click context entry points.
@@ -48,6 +49,7 @@ fun LavaMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
         modifier = modifier.clip(MaterialTheme.shapes.medium),
+        properties = PopupProperties(focusable = true),
     ) {
         actions.forEach { action ->
             DropdownMenuItem(

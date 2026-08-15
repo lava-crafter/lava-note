@@ -38,11 +38,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.library.MAX_FOLDER_NAME_CODE_POINTS
 import com.lavacrafter.notes.library.folderNameCodePointCount
+import com.lavacrafter.notes.ui.design.component.LavaDialog
+import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 
 enum class PickerMode { Move, Copy }
 
@@ -149,10 +153,12 @@ private fun DialogOption(
             { Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         },
         modifier = Modifier
+            .lavaFocusIndicator(enabled = enabled)
             .semantics {
                 contentDescription = actionDescription
+                role = Role.Button
             }
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
     )
 }
 
@@ -447,20 +453,14 @@ fun DeleteFolderConfirmationDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    AlertDialog(
+    LavaDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.home_delete_folder_title, folder.name)) },
-        text = {
-            Text(
-                stringResource(R.string.home_delete_folder_message),
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text(stringResource(R.string.home_delete), color = MaterialTheme.colorScheme.error)
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
+        title = stringResource(R.string.home_delete_folder_title, folder.name),
+        text = stringResource(R.string.home_delete_folder_message),
+        confirmLabel = stringResource(R.string.home_delete),
+        dismissLabel = stringResource(R.string.common_cancel),
+        destructive = true,
+        onConfirm = onConfirm,
     )
 }
 

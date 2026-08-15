@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
@@ -37,6 +38,9 @@ import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.automation.AutomationTags
+import com.lavacrafter.notes.ui.design.component.LavaIconButton
+import com.lavacrafter.notes.ui.design.component.LavaTooltip
+import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 
 @Composable
 fun NoteGrid(
@@ -70,39 +74,52 @@ fun NoteCard(note: NoteEntity, onClick: () -> Unit, onLongClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .automationTag(AutomationTags.noteCard(note.id))
+            .lavaFocusIndicator()
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp),
         shape = MaterialTheme.shapes.medium,
     ) {
-        Column {
-            Box(
-                modifier = Modifier.fillMaxWidth().aspectRatio(1f)
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-            ) {
-                if (previewBitmap != null) {
-                    Image(
-                        bitmap = previewBitmap.asImageBitmap(),
-                        contentDescription = null,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop,
-                    )
-                } else {
-                    Icon(
-                        Icons.Default.Folder,
-                        contentDescription = null,
-                        modifier = Modifier.align(Alignment.Center).size(48.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                    )
+        Box(Modifier.fillMaxWidth()) {
+            Column {
+                Box(
+                    modifier = Modifier.fillMaxWidth().aspectRatio(1f)
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                ) {
+                    if (previewBitmap != null) {
+                        Image(
+                            bitmap = previewBitmap.asImageBitmap(),
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                        )
+                    } else {
+                        Icon(
+                            Icons.Default.Folder,
+                            contentDescription = null,
+                            modifier = Modifier.align(Alignment.Center).size(48.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                        )
+                    }
+                }
+                Text(
+                    text = note.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(12.dp).fillMaxWidth(),
+                )
+            }
+            val optionsDescription = "More actions for ${note.title}"
+            LavaTooltip(text = optionsDescription) {
+                LavaIconButton(
+                    onClick = onLongClick,
+                    contentDescription = optionsDescription,
+                    modifier = Modifier.align(Alignment.TopEnd),
+                ) {
+                    Icon(Icons.Default.MoreVert, contentDescription = null)
                 }
             }
-            Text(
-                text = note.title,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(12.dp).fillMaxWidth(),
-            )
         }
     }
 }

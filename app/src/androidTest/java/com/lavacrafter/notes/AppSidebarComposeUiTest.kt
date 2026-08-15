@@ -69,6 +69,12 @@ class AppSidebarComposeUiTest {
             onFolderLongClick = { longPressedFolderId = it.id },
         )
 
+        composeRule.onNodeWithContentDescription("Folder options for Root A")
+            .performClick()
+        composeRule.runOnIdle {
+            assertEquals(1L, longPressedFolderId)
+        }
+
         composeRule.onNodeWithTag(AutomationTags.folderItem(1L)).performTouchInput { longClick() }
 
         composeRule.runOnIdle {

@@ -23,9 +23,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.PopupProperties
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.LibraryContentMode
 import com.lavacrafter.notes.ui.design.component.LavaIconButton
+import com.lavacrafter.notes.ui.design.component.LavaSelectableIconButton
+import com.lavacrafter.notes.ui.design.component.LavaTooltip
 
 @Composable
 fun LibraryToolbar(
@@ -41,13 +48,18 @@ fun LibraryToolbar(
     onNewFolder: () -> Unit,
     createEnabled: Boolean = true,
 ) {
+    val searchLabel = stringResource(R.string.home_search_library)
+    val sortLabel = stringResource(R.string.home_sort_library)
+    val gridLabel = stringResource(R.string.home_grid_view)
+    val detailsLabel = stringResource(R.string.home_details_view)
+    val createLabel = stringResource(R.string.home_create)
     var showSearch by remember { mutableStateOf(false) }
     var showSort by remember { mutableStateOf(false) }
     if (showSearch) {
         OutlinedTextField(
             value = query,
             onValueChange = onQueryChange,
-            label = { Text("Search library") },
+            label = { Text(searchLabel) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).testTag("library-search"),
         )
@@ -58,33 +70,77 @@ fun LibraryToolbar(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(title, modifier = Modifier.weight(1f))
-        LavaIconButton(onClick = { showSearch = !showSearch }, contentDescription = "Search library") {
-            Icon(Icons.Default.Search, contentDescription = null)
+        LavaTooltip(text = searchLabel) {
+            LavaIconButton(
+                onClick = { showSearch = !showSearch },
+                contentDescription = searchLabel,
+                modifier = Modifier.testTag("library-action-search"),
+            ) {
+                Icon(Icons.Default.Search, contentDescription = null)
+            }
         }
-        LavaIconButton(onClick = { showSort = true }, contentDescription = "Sort library") {
-            Icon(Icons.Default.Sort, contentDescription = null)
+        LavaTooltip(text = sortLabel) {
+            LavaIconButton(
+                onClick = { showSort = true },
+                contentDescription = sortLabel,
+                modifier = Modifier.testTag("library-action-sort"),
+            ) {
+                Icon(Icons.Default.Sort, contentDescription = null)
+            }
         }
-        DropdownMenu(expanded = showSort, onDismissRequest = { showSort = false }) {
-            DropdownMenuItem(text = { Text("Name") }, onClick = { onSortChange(LibrarySort.NAME); showSort = false })
-            DropdownMenuItem(text = { Text("Created") }, onClick = { onSortChange(LibrarySort.CREATED); showSort = false })
+        DropdownMenu(
+            expanded = showSort,
+            onDismissRequest = { showSort = false },
+            properties = PopupProperties(focusable = true),
+        ) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.home_sort_name)) },
+                onClick = { onSortChange(LibrarySort.NAME); showSort = false },
+                modifier = Modifier.semantics { selected = sort == LibrarySort.NAME },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.home_sort_created)) },
+                onClick = { onSortChange(LibrarySort.CREATED); showSort = false },
+                modifier = Modifier.semantics { selected = sort == LibrarySort.CREATED },
+            )
         }
-        LavaIconButton(onClick = { onModeChange(LibraryContentMode.GRID) }, contentDescription = "Grid view") {
-            Icon(Icons.Default.GridView, contentDescription = null)
+        LavaTooltip(text = gridLabel) {
+            LavaSelectableIconButton(
+                selected = mode == LibraryContentMode.GRID,
+                onClick = { onModeChange(LibraryContentMode.GRID) },
+                contentDescription = gridLabel,
+                modifier = Modifier.testTag("library-action-grid"),
+            ) {
+                Icon(Icons.Default.GridView, contentDescription = null)
+            }
         }
-        LavaIconButton(onClick = { onModeChange(LibraryContentMode.DETAILS) }, contentDescription = "Details view") {
-            Icon(Icons.Default.ViewList, contentDescription = null)
+        LavaTooltip(text = detailsLabel) {
+            LavaSelectableIconButton(
+                selected = mode == LibraryContentMode.DETAILS,
+                onClick = { onModeChange(LibraryContentMode.DETAILS) },
+                contentDescription = detailsLabel,
+                modifier = Modifier.testTag("library-action-details"),
+            ) {
+                Icon(Icons.Default.ViewList, contentDescription = null)
+            }
         }
         var showCreateMenu by remember { mutableStateOf(false) }
-        LavaIconButton(
-            onClick = { showCreateMenu = true },
-            contentDescription = "Create",
-            enabled = createEnabled,
-            modifier = Modifier.testTag("library-create"),
-        ) { Icon(Icons.Default.Add, contentDescription = null) }
-        DropdownMenu(expanded = showCreateMenu, onDismissRequest = { showCreateMenu = false }) {
-            DropdownMenuItem(text = { Text("New note") }, onClick = { showCreateMenu = false; onNewNote() })
-            DropdownMenuItem(text = { Text("Import PDF") }, onClick = { showCreateMenu = false; onImportPdf() })
-            DropdownMenuItem(text = { Text("New folder") }, onClick = { showCreateMenu = false; onNewFolder() })
+        LavaTooltip(text = createLabel) {
+            LavaIconButton(
+                onClick = { showCreateMenu = true },
+                contentDescription = createLabel,
+                enabled = createEnabled,
+                modifier = Modifier.testTag("library-create"),
+            ) { Icon(Icons.Default.Add, contentDescription = null) }
+        }
+        DropdownMenu(
+            expanded = showCreateMenu,
+            onDismissRequest = { showCreateMenu = false },
+            properties = PopupProperties(focusable = true),
+        ) {
+            DropdownMenuItem(text = { Text(stringResource(R.string.home_new_note)) }, onClick = { showCreateMenu = false; onNewNote() })
+            DropdownMenuItem(text = { Text(stringResource(R.string.home_import_pdf)) }, onClick = { showCreateMenu = false; onImportPdf() })
+            DropdownMenuItem(text = { Text(stringResource(R.string.home_new_folder)) }, onClick = { showCreateMenu = false; onNewFolder() })
         }
     }
 }

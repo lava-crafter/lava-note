@@ -49,6 +49,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -61,6 +62,7 @@ import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import com.lavacrafter.notes.ui.design.component.LavaIconButton
 import com.lavacrafter.notes.ui.design.component.LavaMenu
 import com.lavacrafter.notes.ui.design.component.LavaTooltip
+import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 import com.lavacrafter.notes.workspace.WorkspaceManagerState
 import com.lavacrafter.notes.workspace.WorkspaceState
 import com.lavacrafter.notes.workspace.WorkspaceTabRef
@@ -161,6 +163,7 @@ internal fun WorkspaceTabBar(
                     )
                     tabs.forEach { tab ->
                         val pane = workspace.panes.getValue(tab.paneId)
+                        val tabIndex = pane.tabIds.indexOf(tab.tabId)
                         val visible = pane.activeTabId == tab.tabId
                         val focused = visible && workspace.focusedPaneId == tab.paneId &&
                             workspace.workspaceId == managerState.activeWorkspaceId
@@ -215,6 +218,7 @@ internal fun WorkspaceTabBar(
                                     shape = MaterialTheme.shapes.small,
                                 )
                                 .hoverable(interactionSource)
+                                .lavaFocusIndicator()
                                 .combinedClickable(
                                     interactionSource = interactionSource,
                                     onClick = { onActivate(tab) },
@@ -223,6 +227,7 @@ internal fun WorkspaceTabBar(
                                 .semantics {
                                     role = Role.Tab
                                     selected = focused
+                                    contentDescription = title
                                 }
                                 .onGloballyPositioned { tabBounds[tab.tabId.value] = it.boundsInRoot() }
                                 .pointerInput(tab, touchSlop, workspace.workspaceId, pane.tabIds) {
@@ -323,19 +328,41 @@ internal fun WorkspaceTabBar(
                         LavaMenu(
                             expanded = menuTab == tab,
                             onDismissRequest = { menuTab = null },
-                            actions = listOf(
-                                LavaContextAction(
-                                    id = "duplicate-${tab.tabId.value}",
-                                    label = stringResource(R.string.workspace_duplicate),
-                                    onClick = { onDuplicate(tab) },
-                                    modifier = Modifier.automationTag(AutomationTags.workspaceTabDuplicate(tab.tabId.value)),
-                                ),
-                                LavaContextAction(
-                                    id = "close-${tab.tabId.value}",
-                                    label = stringResource(R.string.workspace_close_tab),
-                                    onClick = { onClose(tab) },
-                                ),
-                            ),
+                            actions = buildList {
+                                if (tabIndex > 0) {
+                                    add(
+                                        LavaContextAction(
+                                            id = "move-left-${tab.tabId.value}",
+                                            label = stringResource(R.string.workspace_move_tab_left),
+                                            onClick = { onTabReorder(tab, tabIndex - 1) },
+                                        ),
+                                    )
+                                }
+                                if (tabIndex >= 0 && tabIndex < pane.tabIds.lastIndex) {
+                                    add(
+                                        LavaContextAction(
+                                            id = "move-right-${tab.tabId.value}",
+                                            label = stringResource(R.string.workspace_move_tab_right),
+                                            onClick = { onTabReorder(tab, tabIndex + 1) },
+                                        ),
+                                    )
+                                }
+                                add(
+                                    LavaContextAction(
+                                        id = "duplicate-${tab.tabId.value}",
+                                        label = stringResource(R.string.workspace_duplicate),
+                                        onClick = { onDuplicate(tab) },
+                                        modifier = Modifier.automationTag(AutomationTags.workspaceTabDuplicate(tab.tabId.value)),
+                                    ),
+                                )
+                                add(
+                                    LavaContextAction(
+                                        id = "close-${tab.tabId.value}",
+                                        label = stringResource(R.string.workspace_close_tab),
+                                        onClick = { onClose(tab) },
+                                    ),
+                                )
+                            },
                         )
                     }
                     val draggedInGroup = draggedReorderTab?.takeIf {

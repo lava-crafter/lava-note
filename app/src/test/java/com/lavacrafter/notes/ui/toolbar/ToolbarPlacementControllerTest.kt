@@ -117,6 +117,30 @@ class ToolbarPlacementControllerTest {
         assertEquals(ToolbarPlacement.Docked(ToolbarDockEdge.BOTTOM, 0.25f), docked)
     }
 
+    @Test
+    fun keyboardNudgeMovesFloatingAndDockedToolbarWithoutChangingMode() {
+        val floating = controller.nudge(
+            config = ToolbarLayoutConfig(position = ToolbarPosition(0.5f, 0.5f)),
+            deltaX = 100f,
+            deltaY = -50f,
+            viewport = viewport,
+            toolbar = horizontalToolbar,
+        )
+        assertEquals(ToolbarDockEdge.NONE, floating.dockEdge)
+        assertTrue(floating.position.x > 0.5f)
+        assertTrue(floating.position.y < 0.5f)
+
+        val docked = controller.nudge(
+            config = ToolbarLayoutConfig(dockEdge = ToolbarDockEdge.TOP, dockedOffset = 0.5f),
+            deltaX = 100f,
+            deltaY = 200f,
+            viewport = viewport,
+            toolbar = horizontalToolbar,
+        )
+        assertEquals(ToolbarDockEdge.TOP, docked.dockEdge)
+        assertTrue(docked.dockedOffset > 0.5f)
+    }
+
     private fun edgePositions(): List<ToolbarPosition> = listOf(
         ToolbarPosition(x = 0.5f, y = 0f),
         ToolbarPosition(x = 0.5f, y = 1f),

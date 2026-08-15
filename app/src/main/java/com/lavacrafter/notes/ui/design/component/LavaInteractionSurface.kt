@@ -24,10 +24,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -132,3 +135,27 @@ internal fun LavaInteractiveSurface(
 
 private fun Color.withInteractionOverlay(overlay: Color, alpha: Float): Color =
     lerp(this, overlay, alpha)
+
+/**
+ * Applies the same high-contrast focus treatment used by Lava's interaction surfaces to custom
+ * gesture/click surfaces. The modifier deliberately does not create a focus target: callers that
+ * are not backed by [clickable] should add [focusable] themselves so pointer-only surfaces do not
+ * accidentally become keyboard actions.
+ */
+fun Modifier.lavaFocusIndicator(enabled: Boolean = true): Modifier = composed {
+    var isFocused by remember { mutableStateOf(false) }
+    val focusColor = MaterialTheme.colorScheme.primary
+    val focusAlpha = LavaInteraction.defaults.focusedBorderAlpha
+
+    this
+        .onFocusChanged { isFocused = it.isFocused }
+        .drawWithContent {
+            drawContent()
+            if (enabled && isFocused) {
+                drawRect(
+                    color = focusColor.copy(alpha = focusAlpha),
+                    style = Stroke(width = 2.dp.toPx()),
+                )
+            }
+        }
+}

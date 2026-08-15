@@ -7,6 +7,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performTouchInput
@@ -115,5 +118,30 @@ class FloatingNoteToolbarComposeUiTest {
             assertEquals(ToolbarDockEdge.NONE, committed?.dockEdge)
             assertEquals(ToolbarOrientation.VERTICAL, committed?.orientation)
         }
+    }
+
+    @Test
+    fun dragHandleIsFocusableAndKeyboardReachable() {
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.fillMaxSize()) {
+                    FloatingNoteToolbar(
+                        config = ToolbarLayoutConfig(
+                            visibleActions = listOf(ToolbarAction.PEN),
+                            position = ToolbarPosition(x = 0.5f, y = 0.5f),
+                        ),
+                        dockPolicy = ToolbarDockPolicy.DISABLED,
+                        onConfigChanged = {},
+                        dragHandleContentDescription = "Move toolbar",
+                    ) {
+                        Box(Modifier.size(48.dp))
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag(ToolbarDragHandleTestTag)
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Focused))
+            .assertExists()
     }
 }

@@ -18,6 +18,13 @@
     <string name="home_parent">Parent</string>
     <string name="home_top_level">Top level</string>
     <string name="home_create">Create</string>
+    <string name="home_search_library">Search library</string>
+    <string name="home_sort_library">Sort library</string>
+    <string name="home_grid_view">Grid view</string>
+    <string name="home_details_view">Details view</string>
+    <string name="home_sort_name">Name</string>
+    <string name="home_sort_created">Created</string>
+    <string name="home_import_pdf">Import PDF</string>
     <string name="home_toggle_sidebar">Toggle Sidebar</string>
     <string name="home_new_note">New Note</string>
     <string name="home_workspaces">Workspaces</string>
@@ -40,6 +47,7 @@
     <string name="home_restore">Restore</string>
     <string name="home_delete_permanently">Delete Permanently</string>
     <string name="home_folder_options">Folder Options</string>
+    <string name="home_folder_options_for">Folder options for %1$s</string>
     <string name="home_change_icon_color">Change icon/color</string>
     <string name="home_in_progress">In progress</string>
     <string name="home_action_description">Action %1$s</string>
@@ -161,6 +169,12 @@
     <string name="workspace_close_tab">Close tab</string>
     <string name="workspace_duplicate">Duplicate</string>
     <string name="workspace_tab_actions">Tab actions</string>
+    <string name="workspace_move_tab_left">Move tab left</string>
+    <string name="workspace_move_tab_right">Move tab right</string>
+    <string name="workspace_resize_split">Resize split</string>
+    <string name="workspace_pane_description">Workspace pane %1$s</string>
+    <string name="workspace_pane_focused">Focused pane</string>
+    <string name="workspace_pane_not_focused">Not focused</string>
     <string name="workspace_back_title">Close workspace</string>
     <string name="workspace_back_do_not_ask">Do not ask again</string>
     <string name="workspace_close_current_tab">Close current tab</string>

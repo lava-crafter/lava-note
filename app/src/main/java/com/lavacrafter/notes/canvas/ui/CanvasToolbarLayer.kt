@@ -60,6 +60,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -333,22 +335,32 @@ internal fun BoxScope.CanvasToolbarLayer(
             .align(Alignment.TopEnd)
             .padding(16.dp)
     ) {
-        FloatingActionButton(
-            onClick = { showMoreMenu = true },
-            shape = CircleShape,
-            containerColor = ComposeColor(0xD9303030),
-            contentColor = ComposeColor.White,
-            modifier = Modifier
-                .size(48.dp)
-                .automationTag(AutomationTags.canvasActionMore),
-        ) {
-            Icon(
-                Icons.Default.MoreVert,
-                contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_more_options),
-            )
+        val moreDescription = stringResource(com.lavacrafter.notes.R.string.canvas_more_options)
+        LavaTooltip(text = moreDescription) {
+            FloatingActionButton(
+                onClick = { showMoreMenu = true },
+                shape = CircleShape,
+                containerColor = ComposeColor(0xD9303030),
+                contentColor = ComposeColor.White,
+                modifier = Modifier
+                    .size(48.dp)
+                    .automationTag(AutomationTags.canvasActionMore)
+                    .semantics {
+                        contentDescription = moreDescription
+                    },
+            ) {
+                Icon(
+                    Icons.Default.MoreVert,
+                    contentDescription = null,
+                )
+            }
         }
 
-        DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+        DropdownMenu(
+            expanded = showMoreMenu,
+            onDismissRequest = { showMoreMenu = false },
+            properties = PopupProperties(focusable = true),
+        ) {
             DropdownMenuItem(
                 text = { Text(stringResource(com.lavacrafter.notes.R.string.canvas_tool_add_page)) },
                 onClick = { onAddPage(); showMoreMenu = false },

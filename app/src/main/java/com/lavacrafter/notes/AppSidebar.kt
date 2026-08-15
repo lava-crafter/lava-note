@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -43,12 +44,12 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.RadioButton
@@ -67,6 +68,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.automation.AutomationTags
@@ -74,6 +80,9 @@ import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_COLOR
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_NAME
+import com.lavacrafter.notes.ui.design.component.LavaIconButton
+import com.lavacrafter.notes.ui.design.component.LavaTooltip
+import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -130,34 +139,40 @@ fun AppSidebar(
             Modifier.padding(horizontal = 4.dp)
         }
 
-        NavigationDrawerItem(
-            label = { if (isExpanded) Text(stringResource(R.string.home_all_notes)) },
-            selected = selectedFolderId == null,
-            onClick = { onFolderSelected(null) },
-            icon = {
-                Icon(
-                    Icons.AutoMirrored.Filled.Note,
-                    contentDescription = stringResource(R.string.home_all_notes),
-                )
-            },
-            modifier = itemsPadding,
-        )
+        LavaTooltip(text = stringResource(R.string.home_all_notes)) {
+            NavigationDrawerItem(
+                label = { if (isExpanded) Text(stringResource(R.string.home_all_notes)) },
+                selected = selectedFolderId == null,
+                onClick = { onFolderSelected(null) },
+                icon = {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Note,
+                        contentDescription = stringResource(R.string.home_all_notes),
+                    )
+                },
+                modifier = itemsPadding,
+            )
+        }
 
-        NavigationDrawerItem(
-            label = { if (isExpanded) Text(stringResource(R.string.home_recent)) },
-            selected = selectedFolderId == -1L,
-            onClick = { onFolderSelected(-1L) },
-            icon = { Icon(Icons.Default.Schedule, contentDescription = stringResource(R.string.home_recent)) },
-            modifier = itemsPadding,
-        )
+        LavaTooltip(text = stringResource(R.string.home_recent)) {
+            NavigationDrawerItem(
+                label = { if (isExpanded) Text(stringResource(R.string.home_recent)) },
+                selected = selectedFolderId == -1L,
+                onClick = { onFolderSelected(-1L) },
+                icon = { Icon(Icons.Default.Schedule, contentDescription = stringResource(R.string.home_recent)) },
+                modifier = itemsPadding,
+            )
+        }
 
-        NavigationDrawerItem(
-            label = { if (isExpanded) Text(stringResource(R.string.home_trash)) },
-            selected = selectedFolderId == -2L,
-            onClick = { onFolderSelected(-2L) },
-            icon = { Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.home_trash)) },
-            modifier = itemsPadding,
-        )
+        LavaTooltip(text = stringResource(R.string.home_trash)) {
+            NavigationDrawerItem(
+                label = { if (isExpanded) Text(stringResource(R.string.home_trash)) },
+                selected = selectedFolderId == -2L,
+                onClick = { onFolderSelected(-2L) },
+                icon = { Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.home_trash)) },
+                modifier = itemsPadding,
+            )
+        }
 
         Spacer(modifier = Modifier.height(24.dp))
 
@@ -174,18 +189,21 @@ fun AppSidebar(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(
-                    onClick = {
-                        addFolderParentId = null
-                        showAddFolderDialog = true
-                    },
-                    modifier = Modifier.automationTag(AutomationTags.homeNewFolder),
-                ) {
-                    Icon(
-                        Icons.Default.Add,
+                LavaTooltip(text = stringResource(R.string.home_add_folder)) {
+                    LavaIconButton(
+                        onClick = {
+                            addFolderParentId = null
+                            showAddFolderDialog = true
+                        },
                         contentDescription = stringResource(R.string.home_add_folder),
-                        modifier = Modifier.size(18.dp),
-                    )
+                        modifier = Modifier.automationTag(AutomationTags.homeNewFolder),
+                    ) {
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }
@@ -228,28 +246,33 @@ fun AppSidebar(
             }
             if (!isExpanded) {
                 item {
-                    IconButton(
-                        onClick = {
-                            addFolderParentId = null
-                            showAddFolderDialog = true
-                        },
-                        modifier = Modifier.automationTag(AutomationTags.homeNewFolder),
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = stringResource(R.string.home_add_folder))
+                    LavaTooltip(text = stringResource(R.string.home_add_folder)) {
+                        LavaIconButton(
+                            onClick = {
+                                addFolderParentId = null
+                                showAddFolderDialog = true
+                            },
+                            contentDescription = stringResource(R.string.home_add_folder),
+                            modifier = Modifier.automationTag(AutomationTags.homeNewFolder),
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null)
+                        }
                     }
                 }
             }
         }
 
-        NavigationDrawerItem(
-            label = { if (isExpanded) Text(stringResource(R.string.settings_title)) },
-            selected = false,
-            onClick = onSettingsClick,
-            icon = { Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.settings_title)) },
-            modifier = itemsPadding
-                .automationTag(AutomationTags.homeSettings)
-                .padding(bottom = 8.dp),
-        )
+        LavaTooltip(text = stringResource(R.string.settings_title)) {
+            NavigationDrawerItem(
+                label = { if (isExpanded) Text(stringResource(R.string.settings_title)) },
+                selected = false,
+                onClick = onSettingsClick,
+                icon = { Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.settings_title)) },
+                modifier = itemsPadding
+                    .automationTag(AutomationTags.homeSettings)
+                    .padding(bottom = 8.dp),
+            )
+        }
     }
 
     if (showAddFolderDialog) {
@@ -289,6 +312,12 @@ private fun FolderTreeRow(
             .clip(RoundedCornerShape(24.dp))
             .background(rowBackground)
             .automationTag(AutomationTags.folderItem(node.folder.id))
+            .lavaFocusIndicator()
+            .semantics {
+                role = Role.Button
+                this.selected = selected
+                if (!isExpanded) contentDescription = node.folder.name
+            }
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick,
@@ -323,18 +352,38 @@ private fun FolderTreeRow(
                 overflow = TextOverflow.Ellipsis,
             )
             if (onAddSubfolder != null) {
-                IconButton(
-                    onClick = onAddSubfolder,
-                    modifier = Modifier.size(32.dp),
+                val addSubfolderDescription = stringResource(
+                    R.string.home_add_subfolder,
+                    node.folder.name,
+                )
+                LavaTooltip(text = addSubfolderDescription) {
+                    LavaIconButton(
+                        onClick = onAddSubfolder,
+                        contentDescription = addSubfolderDescription,
+                        contentColor = contentColor,
+                    ) {
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+            val folderOptionsDescription = stringResource(
+                R.string.home_folder_options_for,
+                node.folder.name,
+            )
+            LavaTooltip(text = folderOptionsDescription) {
+                LavaIconButton(
+                    onClick = onLongClick,
+                    contentDescription = folderOptionsDescription,
+                    contentColor = contentColor,
                 ) {
                     Icon(
-                        Icons.Default.Add,
-                        contentDescription = stringResource(
-                            R.string.home_add_subfolder,
-                            node.folder.name,
-                        ),
-                        modifier = Modifier.size(16.dp),
-                        tint = contentColor,
+                        Icons.Default.MoreVert,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
@@ -423,9 +472,17 @@ private fun FolderTreeGuide(
         contentAlignment = Alignment.CenterEnd,
     ) {
         if (node.hasChildren) {
-            IconButton(
+            val toggleDescription = stringResource(
+                if (isCollapsed) R.string.home_expand_folder else R.string.home_collapse_folder,
+                node.folder.name,
+            )
+            LavaIconButton(
                 onClick = onToggleExpanded,
-                modifier = Modifier.size(toggleSlot),
+                contentDescription = toggleDescription,
+                contentColor = iconColor,
+                modifier = Modifier
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .lavaFocusIndicator(),
             ) {
                 Icon(
                     imageVector = if (isCollapsed) {
@@ -433,11 +490,7 @@ private fun FolderTreeGuide(
                     } else {
                         Icons.Default.KeyboardArrowDown
                     },
-                    contentDescription = if (isCollapsed) {
-                        stringResource(R.string.home_expand_folder, node.folder.name)
-                    } else {
-                        stringResource(R.string.home_collapse_folder, node.folder.name)
-                    },
+                    contentDescription = null,
                     modifier = Modifier.size(20.dp),
                     tint = iconColor,
                 )

@@ -17,6 +17,7 @@ fun LavaDialog(
     modifier: Modifier = Modifier,
     text: String? = null,
     confirmLabel: String = "Confirm",
+    confirmEnabled: Boolean = true,
     dismissLabel: String? = "Cancel",
     destructive: Boolean = false,
     content: (@Composable () -> Unit)? = null,
@@ -47,6 +48,7 @@ fun LavaDialog(
         confirmButton = {
             TextButton(
                 onClick = onConfirm,
+                enabled = confirmEnabled,
                 shape = MaterialTheme.shapes.small,
                 colors = if (destructive) {
                     ButtonDefaults.textButtonColors(

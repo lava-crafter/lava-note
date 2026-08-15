@@ -25,11 +25,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.buildFolderTree
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 
 @Composable
 fun NotesSidebarContent(
@@ -61,6 +67,7 @@ fun NotesSidebarContent(
                     FolderRow(
                         folder = node.folder,
                         depth = node.depth,
+                        selected = selectedFolderId == node.folder.id,
                         onClick = { onFolderSelected(node.folder.id) },
                     )
                 }
@@ -86,11 +93,18 @@ private fun SidebarSectionLabel(label: String) {
 private fun FolderRow(
     folder: FolderEntity,
     depth: Int,
+    selected: Boolean,
     onClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .lavaFocusIndicator()
+            .semantics {
+                role = Role.Button
+                contentDescription = folder.name
+                this.selected = selected
+            }
             .clickable(onClick = onClick)
             .padding(start = 16.dp + 16.dp * depth, end = 16.dp, top = 9.dp, bottom = 9.dp),
     ) {
@@ -119,6 +133,11 @@ private fun NoteRow(
         modifier = Modifier
             .fillMaxWidth()
             .onGloballyPositioned { coordinates = it }
+            .lavaFocusIndicator()
+            .semantics {
+                role = Role.Button
+                contentDescription = note.title
+            }
             .pointerInput(note.id) {
                 detectDragGesturesAfterLongPress(
                     onDragStart = { localOffset ->

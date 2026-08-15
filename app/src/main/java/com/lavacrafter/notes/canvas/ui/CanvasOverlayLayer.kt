@@ -117,6 +117,7 @@ import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.ui.design.LocalLavaMotion
+import com.lavacrafter.notes.ui.design.component.LavaDialog
 import com.lavacrafter.notes.model.PageSpec
 import com.lavacrafter.notes.ui.toolbar.RightFastScrollIndicator
 import kotlinx.coroutines.Dispatchers
@@ -670,32 +671,23 @@ private fun PageThumbnailList(
     val deleteTarget = deleteTargetId?.let(pageContentById::get)
 
     if (deleteTarget != null) {
-        AlertDialog(
+        LavaDialog(
             onDismissRequest = { if (!pageActionInFlight) deleteTargetId = null },
-            title = { Text(stringResource(R.string.canvas_delete_page_title)) },
-            text = {
-                Text(
-                    if (pageLayout.pageCount == 1) {
-                        stringResource(R.string.canvas_delete_only_page_message)
-                    } else {
-                        stringResource(R.string.canvas_delete_page_message)
-                    },
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onDeletePage(deleteTarget.pageId)
-                        deleteTargetId = null
-                    },
-                    enabled = !pageActionInFlight,
-                ) { Text(stringResource(R.string.canvas_delete)) }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { deleteTargetId = null },
-                    enabled = !pageActionInFlight,
-                ) { Text(stringResource(R.string.canvas_cancel)) }
+            title = stringResource(R.string.canvas_delete_page_title),
+            text = stringResource(
+                if (pageLayout.pageCount == 1) {
+                    R.string.canvas_delete_only_page_message
+                } else {
+                    R.string.canvas_delete_page_message
+                },
+            ),
+            confirmLabel = stringResource(R.string.canvas_delete),
+            confirmEnabled = !pageActionInFlight,
+            dismissLabel = stringResource(R.string.canvas_cancel),
+            destructive = true,
+            onConfirm = {
+                onDeletePage(deleteTarget.pageId)
+                deleteTargetId = null
             },
         )
     }

@@ -18,7 +18,6 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -39,6 +38,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteEntity
@@ -60,6 +63,9 @@ import com.lavacrafter.notes.library.ui.LibrarySort
 import com.lavacrafter.notes.library.ui.LibraryToolbar
 import com.lavacrafter.notes.library.ui.filteredAndSorted
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
+import com.lavacrafter.notes.ui.design.component.LavaIconButton
+import com.lavacrafter.notes.ui.design.component.LavaTooltip
+import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -157,11 +163,14 @@ fun HomeRoute(
                     LargeTopAppBar(
                         title = { Text(homeTitle(selectedFolderId, folders)) },
                         navigationIcon = {
-                            IconButton(
-                                onClick = onToggleSidebar,
-                                modifier = Modifier.automationTag(AutomationTags.homeToggleSidebar),
-                            ) {
-                                Icon(Icons.Default.Menu, contentDescription = stringResource(R.string.home_toggle_sidebar))
+                            LavaTooltip(text = stringResource(R.string.home_toggle_sidebar)) {
+                                LavaIconButton(
+                                    onClick = onToggleSidebar,
+                                    contentDescription = stringResource(R.string.home_toggle_sidebar),
+                                    modifier = Modifier.automationTag(AutomationTags.homeToggleSidebar),
+                                ) {
+                                    Icon(Icons.Default.Menu, contentDescription = null)
+                                }
                             }
                         },
                         colors = TopAppBarDefaults.largeTopAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -216,6 +225,11 @@ fun HomeRoute(
                                             modifier = Modifier
                                                 .padding(end = 10.dp)
                                                 .automationTag(AutomationTags.workspaceCard(workspace.workspaceId.value))
+                                                .lavaFocusIndicator()
+                                                .semantics {
+                                                    contentDescription = workspaceName
+                                                    role = Role.Button
+                                                }
                                                 .clickable { onNavigateToWorkspace(workspace.workspaceId) },
                                         ) {
                                             Column(modifier = Modifier.padding(14.dp)) {
@@ -284,7 +298,20 @@ fun HomeRoute(
                             )
                         }
                     ).filteredAndSorted(searchQuery, sort)
-                    LibraryContent(mode = contentMode, entries = entries, modifier = Modifier.weight(1f))
+                    val canCreateInCurrentLocation = selectedFolderId?.let { it >= 0L } ?: true
+                    LibraryContent(
+                        mode = contentMode,
+                        entries = entries,
+                        modifier = Modifier.weight(1f),
+                        emptyActionLabel = stringResource(
+                            if (canCreateInCurrentLocation) R.string.home_new_note else R.string.home_all_notes,
+                        ),
+                        onEmptyAction = if (canCreateInCurrentLocation) {
+                            { showCreateNoteDialog = true }
+                        } else {
+                            { viewModel.selectFolder(null) }
+                        },
+                    )
                     if (selectedFolderId == TRASH_FOLDER_ID) TrashRetentionNotice()
                 }
             }

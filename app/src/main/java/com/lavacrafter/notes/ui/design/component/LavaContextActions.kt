@@ -35,7 +35,7 @@ fun LavaContextActions(
 
     Box(modifier) {
         val contextModifier = if (onClick != null) {
-            Modifier.fillMaxSize().combinedClickable(
+            Modifier.fillMaxSize().lavaFocusIndicator().combinedClickable(
                 onClick = { onClick() },
                 onLongClick = { expanded = true },
             )
@@ -50,15 +50,17 @@ fun LavaContextActions(
         }
 
         if (actions.isNotEmpty()) {
-            LavaIconButton(
-                onClick = { expanded = true },
-                contentDescription = overflowContentDescription,
-                modifier = Modifier.align(Alignment.CenterEnd),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.MoreVert,
-                    contentDescription = null,
-                )
+            LavaTooltip(text = overflowContentDescription) {
+                LavaIconButton(
+                    onClick = { expanded = true },
+                    contentDescription = overflowContentDescription,
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = null,
+                    )
+                }
             }
             LavaMenu(
                 expanded = expanded,

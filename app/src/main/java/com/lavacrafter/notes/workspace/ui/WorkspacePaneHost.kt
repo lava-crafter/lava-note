@@ -24,7 +24,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.CanvasScreen
 import com.lavacrafter.notes.MathPageScreen
 import com.lavacrafter.notes.data.AppPreferences
@@ -81,6 +86,10 @@ internal fun WorkspacePaneHost(
     val activeTab = tabId?.let(state.tabs::get)
     val noteId = activeTab?.noteId
     val focused = state.focusedPaneId == paneId
+    val paneDescription = stringResource(R.string.workspace_pane_description, paneId.value)
+    val paneStateDescription = stringResource(
+        if (focused) R.string.workspace_pane_focused else R.string.workspace_pane_not_focused,
+    )
     val scope = rememberCoroutineScope()
     val color = workspacePaneColors[pane.colorSlot.mod(workspacePaneColors.size)]
     var currentPaneBounds by remember(paneId) { mutableStateOf<Rect?>(null) }
@@ -88,6 +97,10 @@ internal fun WorkspacePaneHost(
         Modifier
             .fillMaxSize()
             .automationTag(AutomationTags.workspacePane(paneId.value))
+            .semantics {
+                contentDescription = paneDescription
+                stateDescription = paneStateDescription
+            }
             .clipToBounds()
             .onGloballyPositioned {
                 currentPaneBounds = it.boundsInRoot()

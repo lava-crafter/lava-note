@@ -1,12 +1,17 @@
 package com.lavacrafter.notes
 
 import androidx.activity.ComponentActivity
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DoNotTouch
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -21,6 +26,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
+import org.junit.Assert.assertEquals
 
 class SettingsComposeUiTest {
     @get:Rule
@@ -109,5 +115,28 @@ class SettingsComposeUiTest {
         composeRule.waitUntil(5_000) {
             runBlocking { preferences.toolbarDockPolicy.first() == ToolbarDockPolicy.AUTO_EDGE }
         }
+    }
+
+    @Test
+    fun settingsSwitchExposesLabelRoleAndClickAction() {
+        var checked = false
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                SettingsSwitchItem(
+                    title = "Stylus only",
+                    description = "Prevent finger drawing",
+                    icon = Icons.Default.DoNotTouch,
+                    checked = checked,
+                    onCheckedChange = { checked = it },
+                )
+            }
+        }
+
+        val switch = composeRule.onNodeWithContentDescription("Stylus only")
+        switch.assertHasClickAction()
+        assertEquals(Role.Switch, switch.fetchSemanticsNode().config[SemanticsProperties.Role])
+        switch.performClick()
+        composeRule.runOnIdle { assertEquals(true, checked) }
     }
 }

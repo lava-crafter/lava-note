@@ -41,6 +41,8 @@ class WorkspaceTabBarComposeUiTest {
         val secondTab = WorkspaceTabRef(workspaceId, ROOT_PANE_ID, secondTabId, 2L)
         var activatedTab: WorkspaceTabRef? = null
         var closedTab: WorkspaceTabRef? = null
+        var reorderedTab: WorkspaceTabRef? = null
+        var reorderedTarget: Int? = null
         val state = WorkspaceState(
             workspaceId = workspaceId,
             tabs = mapOf(
@@ -69,6 +71,10 @@ class WorkspaceTabBarComposeUiTest {
                     onActivate = { activatedTab = it },
                     onClose = { closedTab = it },
                     onDuplicate = {},
+                    onTabReorder = { tab, target ->
+                        reorderedTab = tab
+                        reorderedTarget = target
+                    },
                     onTabDragStart = { _, _, _ -> },
                     onTabDrag = {},
                     onTabDragEnd = {},
@@ -89,9 +95,16 @@ class WorkspaceTabBarComposeUiTest {
             .assertCountEquals(2)[0]
             .performClick()
 
+        composeRule.onAllNodesWithContentDescription(
+            composeRule.activity.getString(R.string.workspace_tab_actions),
+        )[1].performClick()
+        composeRule.onNodeWithText("Move tab left").performClick()
+
         composeRule.runOnIdle {
             assertEquals(secondTab, activatedTab)
             assertEquals(firstTab, closedTab)
+            assertEquals(secondTab, reorderedTab)
+            assertEquals(0, reorderedTarget)
         }
     }
 

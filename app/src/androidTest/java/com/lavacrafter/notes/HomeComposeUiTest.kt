@@ -1,8 +1,11 @@
 package com.lavacrafter.notes
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -18,6 +21,8 @@ import com.lavacrafter.notes.data.LibraryContentMode
 import com.lavacrafter.notes.library.ui.LibraryContent
 import com.lavacrafter.notes.library.ui.LibraryEntryKind
 import com.lavacrafter.notes.library.ui.LibraryEntryUiModel
+import com.lavacrafter.notes.library.ui.LibrarySort
+import com.lavacrafter.notes.library.ui.LibraryToolbar
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -115,5 +120,47 @@ class HomeComposeUiTest {
         composeRule.onNodeWithTag("library-entry:${note.id}").performClick()
 
         composeRule.runOnIdle { assertEquals(2, openCount) }
+    }
+
+    @Test
+    fun libraryModeAndEmptyStateExposeDiscoverableActions() {
+        var selectedMode by mutableStateOf(LibraryContentMode.GRID)
+        var emptyActionCount = 0
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Column {
+                    LibraryToolbar(
+                        title = "Library",
+                        query = "",
+                        onQueryChange = {},
+                        mode = selectedMode,
+                        onModeChange = { selectedMode = it },
+                        sort = LibrarySort.NAME,
+                        onSortChange = {},
+                        onNewNote = {},
+                        onImportPdf = {},
+                        onNewFolder = {},
+                    )
+                    LibraryContent(
+                        mode = selectedMode,
+                        entries = emptyList(),
+                        emptyActionLabel = "Create note",
+                        onEmptyAction = { emptyActionCount++ },
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Grid view").assertIsSelected()
+        composeRule.onNodeWithContentDescription("Details view")
+            .assertIsNotSelected()
+            .performClick()
+        composeRule.onNodeWithText("Create note").performClick()
+
+        composeRule.runOnIdle {
+            assertEquals(LibraryContentMode.DETAILS, selectedMode)
+            assertEquals(1, emptyActionCount)
+        }
     }
 }

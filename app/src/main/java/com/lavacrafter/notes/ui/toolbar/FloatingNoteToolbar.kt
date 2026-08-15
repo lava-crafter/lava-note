@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.focusable
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -43,6 +44,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -54,6 +60,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.data.ToolbarDockPolicy
+import com.lavacrafter.notes.ui.design.component.LavaTooltip
+import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 import kotlin.math.roundToInt
 
 const val ToolbarDragHandleTestTag = "canvas-toolbar-drag-handle"
@@ -138,6 +146,18 @@ fun FloatingNoteToolbar(
                 ToolbarDragHandle(
                     orientation = orientation,
                     contentDescription = dragHandleContentDescription,
+                    keyboardStepPx = with(density) { 24.dp.toPx() },
+                    onKeyMove = { delta ->
+                        val next = placementController.nudge(
+                            config = presentationConfig,
+                            deltaX = delta.x,
+                            deltaY = delta.y,
+                            viewport = viewport,
+                            toolbar = toolbar,
+                        )
+                        presentationConfig = next
+                        onConfigChanged(next)
+                    },
                     modifier = Modifier.pointerInput(
                         dockPolicy,
                         viewport,
@@ -248,29 +268,52 @@ fun FloatingNoteToolbar(
 private fun ToolbarDragHandle(
     orientation: ToolbarOrientation,
     contentDescription: String,
+    keyboardStepPx: Float,
+    onKeyMove: (Offset) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier = modifier
-            .size(48.dp)
-            .testTag(ToolbarDragHandleTestTag)
-            .semantics { this.contentDescription = contentDescription },
-        contentAlignment = Alignment.Center,
-    ) {
+    LavaTooltip(text = contentDescription) {
         Box(
-            Modifier
-                .then(
-                    if (orientation == ToolbarOrientation.HORIZONTAL) {
-                        Modifier.width(3.dp).height(24.dp)
+            modifier = modifier
+                .size(48.dp)
+                .focusable()
+                .lavaFocusIndicator()
+                .onKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) {
+                        false
                     } else {
-                        Modifier.width(24.dp).height(3.dp)
-                    },
-                )
-                .background(
-                    MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.55f),
-                    MaterialTheme.shapes.extraSmall,
-                ),
-        )
+                        val delta = when (event.key) {
+                            Key.DirectionLeft -> Offset(-keyboardStepPx, 0f)
+                            Key.DirectionRight -> Offset(keyboardStepPx, 0f)
+                            Key.DirectionUp -> Offset(0f, -keyboardStepPx)
+                            Key.DirectionDown -> Offset(0f, keyboardStepPx)
+                            else -> null
+                        }
+                        delta?.let {
+                            onKeyMove(it)
+                            true
+                        } ?: false
+                    }
+                }
+                .testTag(ToolbarDragHandleTestTag)
+                .semantics { this.contentDescription = contentDescription },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier
+                    .then(
+                        if (orientation == ToolbarOrientation.HORIZONTAL) {
+                            Modifier.width(3.dp).height(24.dp)
+                        } else {
+                            Modifier.width(24.dp).height(3.dp)
+                        },
+                    )
+                    .background(
+                        MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.55f),
+                        MaterialTheme.shapes.extraSmall,
+                    ),
+            )
+        }
     }
 }
 

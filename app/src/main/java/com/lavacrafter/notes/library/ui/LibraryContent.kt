@@ -52,11 +52,15 @@ fun LibraryContent(
     mode: LibraryContentMode,
     entries: List<LibraryEntryUiModel>,
     modifier: Modifier = Modifier,
+    emptyActionLabel: String? = null,
+    onEmptyAction: (() -> Unit)? = null,
 ) {
     if (entries.isEmpty()) {
         LavaEmptyState(
             title = "No items here",
             description = "Create a note, import a PDF, or add a folder to get started.",
+            actionLabel = emptyActionLabel,
+            onAction = onEmptyAction,
             modifier = modifier,
         )
         return

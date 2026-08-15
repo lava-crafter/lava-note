@@ -152,6 +152,33 @@ class ToolbarPlacementController(
         return config.copy(dockedOffset = (config.dockedOffset + alongDelta / maxAlongEdge).coerceIn(0f, 1f))
     }
 
+    /** Applies a small keyboard nudge without changing the toolbar's floating/docked mode. */
+    fun nudge(
+        config: ToolbarLayoutConfig,
+        deltaX: Float,
+        deltaY: Float,
+        viewport: ToolbarPixelSize,
+        toolbar: ToolbarPixelSize,
+    ): ToolbarLayoutConfig {
+        if (config.dockEdge == ToolbarDockEdge.NONE) {
+            return dragFloating(config, deltaX, deltaY, viewport, toolbar).sanitized()
+        }
+
+        val maxAlongEdge = when (config.dockEdge) {
+            ToolbarDockEdge.TOP, ToolbarDockEdge.BOTTOM -> (viewport.width - toolbar.width).coerceAtLeast(1f)
+            ToolbarDockEdge.LEFT, ToolbarDockEdge.RIGHT -> (viewport.height - toolbar.height).coerceAtLeast(1f)
+            ToolbarDockEdge.NONE -> 1f
+        }
+        val alongDelta = when (config.dockEdge) {
+            ToolbarDockEdge.TOP, ToolbarDockEdge.BOTTOM -> deltaX
+            ToolbarDockEdge.LEFT, ToolbarDockEdge.RIGHT -> deltaY
+            ToolbarDockEdge.NONE -> 0f
+        }
+        return config.copy(
+            dockedOffset = (config.dockedOffset + alongDelta / maxAlongEdge).coerceIn(0f, 1f),
+        ).sanitized()
+    }
+
     fun applyPolicy(config: ToolbarLayoutConfig, policy: ToolbarDockPolicy): ToolbarLayoutConfig =
         if (policy == ToolbarDockPolicy.DISABLED) config.undocked().sanitized() else config.sanitized()
 
