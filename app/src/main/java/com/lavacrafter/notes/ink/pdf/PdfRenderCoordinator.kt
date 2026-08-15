@@ -9,16 +9,23 @@ import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.ink.RenderMemoryCoordinator
 import java.util.LinkedHashSet
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 internal data class PdfPressureReplan(
     val demandRevision: Long,
     val failedKey: PdfRasterKey,
     val suggestedScaleBucket: PdfScaleBucketId?,
+)
+
+private data class PdfTerminalPage(
+    val identity: PdfPageIdentity,
+    val sourceRevision: PdfSourceRevision,
 )
 
 /**
@@ -67,12 +74,18 @@ internal class PdfRenderCoordinator(
     private val queue = PdfRasterQueue()
     private val failures = LinkedHashMap<PdfRasterKey, PdfRasterFailure>()
     private val terminalSources = LinkedHashSet<PdfSourceRevision>()
+    private val terminalPages = LinkedHashSet<PdfTerminalPage>()
     private val latestRevisionByPath = LinkedHashMap<String, PdfSourceRevision>()
     private val pressureReplannedRevisions = LinkedHashSet<Long>()
     private val readyListeners = LinkedHashSet<(PdfResourceReady) -> Unit>()
     private var currentDemand = PdfTileDemand.empty(0L)
     private var renderingKey: PdfRasterKey? = null
+    private var renderingGeneration: Long? = null
     private var workerJob: Job? = null
+    private var retryWakeupJob: Job? = null
+    private var retryWakeupDeadlineMs: Long? = null
+    private var retryWakeupToken: Long = 0L
+    private var renderGeneration: Long = 0L
     private var pressureReplanCount = 0
     private var closed = false
 
@@ -92,6 +105,7 @@ internal class PdfRenderCoordinator(
             obsoleteRevisions.forEach { obsolete ->
                 failures.keys.removeIf { it.sourceRevision == obsolete }
                 terminalSources.remove(obsolete)
+                terminalPages.removeIf { it.sourceRevision == obsolete }
             }
 
             // Re-offer queued work so a guard tile promoted to visible receives visible priority.
@@ -100,6 +114,7 @@ internal class PdfRenderCoordinator(
                     queue.offer(request, demand.priorityByKey.getValue(key), demand.revision)
                 }
             }
+            reevaluateRetryWakeupLocked()
         }
         obsoleteRevisions.forEach { obsolete ->
             baseCache.invalidate { it.sourceRevision == obsolete }
@@ -110,6 +125,7 @@ internal class PdfRenderCoordinator(
             if (!closed && currentDemand === demand) {
                 enqueueMissingLocked()
                 pumpLocked()
+                reevaluateRetryWakeupLocked()
             }
         }
     }
@@ -169,10 +185,6 @@ internal class PdfRenderCoordinator(
 
     @Suppress("DEPRECATION")
     fun trimMemory(level: Int) {
-        val (visibleBase, visibleHigh, guards) = synchronized(lock) {
-            if (closed) return
-            Triple(currentVisibleBaseLocked(), currentVisibleHighLocked(), currentDemand.guardKeys)
-        }
         when (level) {
             ComponentCallbacks2.TRIM_MEMORY_COMPLETE,
             ComponentCallbacks2.TRIM_MEMORY_MODERATE,
@@ -180,15 +192,28 @@ internal class PdfRenderCoordinator(
             ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
             -> {
                 synchronized(lock) {
-                    queue.removeIf { it.priority == PdfRasterPriority.GUARD_HIGH || it.priority == PdfRasterPriority.NEAR_PAGE_BASE }
+                    if (closed) return
+                    currentDemand = PdfTileDemand.empty(currentDemand.revision + 1L)
+                    queue.clear()
+                    failures.clear()
+                    terminalSources.clear()
+                    terminalPages.clear()
+                    pressureReplannedRevisions.clear()
+                    latestRevisionByPath.clear()
+                    renderGeneration += 1L
+                    cancelRetryWakeupLocked()
                 }
-                highCache.trimToBytes(0L, visibleHigh)
-                baseCache.trimToBytes(0L, visibleBase)
+                highCache.clear()
+                baseCache.clear()
             }
 
             ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
             ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
             -> {
+                val (visibleBase, visibleHigh, guards) = synchronized(lock) {
+                    if (closed) return
+                    Triple(currentVisibleBaseLocked(), currentVisibleHighLocked(), currentDemand.guardKeys)
+                }
                 highCache.evictGuard(guards, visibleHigh)
                 highCache.trimToBytes(highCache.budgetBytes / 2L, visibleHigh)
                 baseCache.trimToBytes(baseCache.budgetBytes / 2L, visibleBase)
@@ -204,6 +229,8 @@ internal class PdfRenderCoordinator(
             queue.clear()
             failures.clear()
             pressureReplannedRevisions.clear()
+            renderGeneration += 1L
+            cancelRetryWakeupLocked()
         }
     }
 
@@ -213,8 +240,11 @@ internal class PdfRenderCoordinator(
             queue.clear()
             failures.clear()
             terminalSources.clear()
+            terminalPages.clear()
             latestRevisionByPath.clear()
             pressureReplannedRevisions.clear()
+            renderGeneration += 1L
+            cancelRetryWakeupLocked()
         }
         baseCache.clear()
         highCache.clear()
@@ -227,8 +257,11 @@ internal class PdfRenderCoordinator(
             currentDemand = PdfTileDemand.empty(currentDemand.revision + 1L)
             queue.clear()
             failures.clear()
+            terminalPages.clear()
+            renderGeneration += 1L
             readyListeners.clear()
             workerJob?.cancel()
+            cancelRetryWakeupLocked()
         }
         scope.cancel()
         baseCache.clear()
@@ -249,9 +282,17 @@ internal class PdfRenderCoordinator(
             if (key == blockedKey) return@forEach
             if (key is PdfHighTileKey && currentDemand.revision in pressureReplannedRevisions) return@forEach
             val failure = failures[key]
-            if (key.sourceRevision in terminalSources || failure?.terminal == true) return@forEach
-            if (failure != null && currentDemand.revision <= failure.demandRevision) return@forEach
-            if (failure != null && now - failure.failedAtUptimeMs < failureCooldownMs) return@forEach
+            if (key.sourceRevision in terminalSources || isTerminalPageLocked(key) || failure?.terminal == true) {
+                return@forEach
+            }
+            if (failure != null) {
+                if (currentDemand.revision < failure.demandRevision) return@forEach
+                if (failure.reason == PdfRasterFailureReason.RENDER_ERROR) {
+                    if (now - failure.failedAtUptimeMs < failureCooldownMs) return@forEach
+                } else if (currentDemand.revision <= failure.demandRevision) {
+                    return@forEach
+                }
+            }
             queue.offer(
                 request = currentDemand.requestsByKey.getValue(key),
                 priority = currentDemand.priorityByKey.getValue(key),
@@ -272,28 +313,31 @@ internal class PdfRenderCoordinator(
                 queue.offer(job.request, currentPriority, currentDemand.revision)
                 continue
             }
+            val generation = renderGeneration
             renderingKey = job.key
-            workerJob = scope.launch { render(job) }
+            renderingGeneration = generation
+            workerJob = scope.launch { render(job, generation) }
             return
         }
     }
 
-    private fun render(job: PdfRasterQueueJob) {
+    private fun render(job: PdfRasterQueueJob, generation: Long) {
         val startedNanos = SystemClock.elapsedRealtimeNanos()
         val result = rasterizer.rasterize(job.request) {
             synchronized(lock) {
-                closed || renderingKey != job.key || job.key !in currentDemand.requiredKeys ||
+                closed || generation != renderGeneration || renderingKey != job.key || job.key !in currentDemand.requiredKeys ||
                 latestRevisionByPath[job.key.sourceRevision.canonicalPath] != job.key.sourceRevision
             }
         }
         val bytes = (result as? PdfBackendRenderResult.Success)?.bitmap?.allocationByteCount ?: 0
-        complete(job, result)
+        complete(job, result, generation)
         if (BuildConfig.DEBUG && Log.isLoggable(TAG, Log.DEBUG)) {
             val outcome = when (result) {
                 is PdfBackendRenderResult.Success -> "completed"
                 PdfBackendRenderResult.OutOfMemory -> "out_of_memory"
                 is PdfBackendRenderResult.RenderError -> "failed"
-                PdfBackendRenderResult.InvalidSourceOrPage -> "invalid_source_or_page"
+                PdfBackendRenderResult.InvalidSource -> "invalid_source"
+                PdfBackendRenderResult.InvalidPage -> "invalid_page"
                 PdfBackendRenderResult.StaleOrCanceled -> "canceled"
             }
             val durationMs = (SystemClock.elapsedRealtimeNanos() - startedNanos) / 1_000_000.0
@@ -305,22 +349,25 @@ internal class PdfRenderCoordinator(
         }
     }
 
-    private fun complete(job: PdfRasterQueueJob, result: PdfBackendRenderResult) {
+    private fun complete(job: PdfRasterQueueJob, result: PdfBackendRenderResult, generation: Long) {
         var readyEvent: PdfResourceReady? = null
         var listeners: List<(PdfResourceReady) -> Unit> = emptyList()
         var pressureEvent: PdfPressureReplan? = null
         var terminalRevision: PdfSourceRevision? = null
-        var retryOnlyOnNextDemand = false
+        var deferRetry = false
         synchronized(lock) {
-            if (renderingKey != job.key) {
+            if (renderingKey != job.key || renderingGeneration != generation) {
                 (result as? PdfBackendRenderResult.Success)?.bitmap?.let(recycleGuard::retire)
                 return
             }
             renderingKey = null
+            renderingGeneration = null
             workerJob = null
-            val stillCurrent = !closed && job.key in currentDemand.requiredKeys &&
-                latestRevisionByPath[job.key.sourceRevision.canonicalPath] == job.key.sourceRevision &&
+            val currentDemandKey = !closed && generation == renderGeneration && job.key in currentDemand.requiredKeys &&
+                latestRevisionByPath[job.key.sourceRevision.canonicalPath] == job.key.sourceRevision
+            val sourceRevisionMatches = currentDemandKey &&
                 PdfSourceRevision.from(job.request.sourceFile) == job.key.sourceRevision
+            val stillCurrent = currentDemandKey && sourceRevisionMatches
             when (result) {
                 is PdfBackendRenderResult.Success -> {
                     if (!stillCurrent) {
@@ -342,7 +389,7 @@ internal class PdfRenderCoordinator(
                                 terminal = false,
                             )
                             pressureEvent = pressureReplanLocked(job.key)
-                            retryOnlyOnNextDemand = true
+                            deferRetry = true
                         }
                     }
                 }
@@ -356,7 +403,7 @@ internal class PdfRenderCoordinator(
                             terminal = false,
                         )
                         pressureEvent = pressureReplanLocked(job.key)
-                        retryOnlyOnNextDemand = true
+                        deferRetry = true
                     }
                 }
 
@@ -367,10 +414,10 @@ internal class PdfRenderCoordinator(
                         currentDemand.revision,
                         terminal = false,
                     )
-                    retryOnlyOnNextDemand = true
+                    deferRetry = true
                 }
 
-                PdfBackendRenderResult.InvalidSourceOrPage -> if (stillCurrent) {
+                PdfBackendRenderResult.InvalidSource -> if (currentDemandKey) {
                     terminalSources += job.key.sourceRevision
                     failures[job.key] = PdfRasterFailure(
                         PdfRasterFailureReason.INVALID_SOURCE_OR_PAGE,
@@ -382,10 +429,24 @@ internal class PdfRenderCoordinator(
                     terminalRevision = job.key.sourceRevision
                 }
 
+                PdfBackendRenderResult.InvalidPage -> if (stillCurrent) {
+                    terminalPages += PdfTerminalPage(job.key.identity, job.key.sourceRevision)
+                    failures[job.key] = PdfRasterFailure(
+                        PdfRasterFailureReason.INVALID_SOURCE_OR_PAGE,
+                        uptimeMillis(),
+                        currentDemand.revision,
+                        terminal = true,
+                    )
+                    queue.removeIf {
+                        it.key.identity == job.key.identity && it.key.sourceRevision == job.key.sourceRevision
+                    }
+                }
+
                 PdfBackendRenderResult.StaleOrCanceled -> Unit
             }
-            enqueueMissingLocked(blockedKey = job.key.takeIf { retryOnlyOnNextDemand })
+            enqueueMissingLocked(blockedKey = job.key.takeIf { deferRetry })
             pumpLocked()
+            reevaluateRetryWakeupLocked()
         }
         terminalRevision?.let { revision ->
             baseCache.invalidate { it.sourceRevision == revision }
@@ -424,6 +485,61 @@ internal class PdfRenderCoordinator(
         return PdfPressureReplan(currentDemand.revision, failedKey, lowerBucket)
     }
 
+    private fun reevaluateRetryWakeupLocked() {
+        if (closed) {
+            cancelRetryWakeupLocked()
+            return
+        }
+        val deadline = earliestRetryDeadlineLocked()
+        if (deadline == null) {
+            cancelRetryWakeupLocked()
+            return
+        }
+        if (retryWakeupJob?.isActive == true && retryWakeupDeadlineMs == deadline) return
+
+        cancelRetryWakeupLocked()
+        val token = retryWakeupToken + 1L
+        retryWakeupToken = token
+        retryWakeupDeadlineMs = deadline
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val delayMs = (deadline - uptimeMillis()).coerceAtLeast(1L)
+            delay(delayMs)
+            synchronized(lock) {
+                if (closed || token != retryWakeupToken) return@synchronized
+                retryWakeupJob = null
+                retryWakeupDeadlineMs = null
+                enqueueMissingLocked()
+                pumpLocked()
+                if (uptimeMillis() >= deadline) reevaluateRetryWakeupLocked()
+            }
+        }
+        retryWakeupJob = job
+        job.start()
+    }
+
+    private fun cancelRetryWakeupLocked() {
+        retryWakeupToken += 1L
+        retryWakeupDeadlineMs = null
+        retryWakeupJob?.cancel()
+        retryWakeupJob = null
+    }
+
+    private fun earliestRetryDeadlineLocked(): Long? {
+        val now = uptimeMillis()
+        return currentDemand.visibleKeys.asSequence().mapNotNull { key ->
+            val failure = failures[key] ?: return@mapNotNull null
+            if (failure.reason != PdfRasterFailureReason.RENDER_ERROR || failure.terminal) return@mapNotNull null
+            if (currentDemand.revision < failure.demandRevision) return@mapNotNull null
+            if (key.sourceRevision in terminalSources || isTerminalPageLocked(key)) return@mapNotNull null
+            if (isCachedLocked(key) || queue.contains(key) || renderingKey == key) return@mapNotNull null
+            if (latestRevisionByPath[key.sourceRevision.canonicalPath] != key.sourceRevision) {
+                return@mapNotNull null
+            }
+            val deadline = failure.failedAtUptimeMs + failureCooldownMs
+            if (deadline < failure.failedAtUptimeMs || deadline < now) now else deadline
+        }.minOrNull()
+    }
+
     private fun stateLocked(key: PdfRasterKey): PdfRasterState = when {
         isCachedLocked(key) -> PdfRasterState.CACHED
         renderingKey == key -> PdfRasterState.RENDERING
@@ -437,7 +553,10 @@ internal class PdfRenderCoordinator(
     }
 
     private fun hasTerminalFailureLocked(key: PdfRasterKey): Boolean =
-        key.sourceRevision in terminalSources || failures[key]?.terminal == true
+        key.sourceRevision in terminalSources || isTerminalPageLocked(key) || failures[key]?.terminal == true
+
+    private fun isTerminalPageLocked(key: PdfRasterKey): Boolean =
+        PdfTerminalPage(key.identity, key.sourceRevision) in terminalPages
 
     private fun currentVisibleBaseLocked(): Set<PdfBaseKey> =
         currentDemand.visibleBase.mapTo(LinkedHashSet()) { it.key as PdfBaseKey }

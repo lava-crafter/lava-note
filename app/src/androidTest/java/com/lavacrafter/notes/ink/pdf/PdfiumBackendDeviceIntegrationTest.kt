@@ -66,8 +66,8 @@ class PdfiumBackendDeviceIntegrationTest {
                 assertEquals(Color.RED, scaled.getPixel(840, 1040))
             }
 
-            assertEquals(PdfBackendRenderResult.InvalidSourceOrPage, backend.renderPage(handle, -1, 1, 1))
-            assertEquals(PdfBackendRenderResult.InvalidSourceOrPage, backend.renderPage(handle, 3, 1, 1))
+            assertEquals(PdfBackendRenderResult.InvalidPage, backend.renderPage(handle, -1, 1, 1))
+            assertEquals(PdfBackendRenderResult.InvalidPage, backend.renderPage(handle, 3, 1, 1))
             repeat(10) { render(backend, handle, pageIndex = 2, width = 612, height = 792).recycle() }
         } finally {
             handle.close()

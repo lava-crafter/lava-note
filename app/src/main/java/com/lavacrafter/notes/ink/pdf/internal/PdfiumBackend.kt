@@ -34,6 +34,13 @@ import java.util.concurrent.locks.ReentrantLock
 import kotlin.math.max
 import kotlin.math.min
 
+internal sealed interface PdfiumDocumentOpenResult {
+    data class Success(val handle: PdfiumDocumentHandle) : PdfiumDocumentOpenResult
+    data object InvalidSource : PdfiumDocumentOpenResult
+    data object OutOfMemory : PdfiumDocumentOpenResult
+    data class RenderError(val cause: Throwable) : PdfiumDocumentOpenResult
+}
+
 /** Typed PdfiumAndroidKt 2.0.3 adapter. Raster flags are intentionally independent of quality. */
 internal class PdfiumBackend(context: Context) {
     data class PdfPageDimensions(
@@ -49,34 +56,62 @@ internal class PdfiumBackend(context: Context) {
 
     private val core: PdfiumCore by lazy(LazyThreadSafetyMode.NONE) { PdfiumCore(context.applicationContext) }
 
-    fun openDocument(file: File): PdfiumDocumentHandle? {
+    /** Compatibility wrapper for non-coordinator callers; the coordinator uses the typed result. */
+    fun openDocument(file: File): PdfiumDocumentHandle? =
+        (openDocumentResult(file) as? PdfiumDocumentOpenResult.Success)?.handle
+
+    fun openDocumentResult(file: File): PdfiumDocumentOpenResult {
         if (!file.isFile) {
             Log.w(TAG, "Skipping missing PDF file: ${file.absolutePath}")
-            return null
+            return PdfiumDocumentOpenResult.InvalidSource
         }
         val descriptor = try {
             ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        } catch (oom: OutOfMemoryError) {
+            Log.w(TAG, "Unable to allocate descriptor for ${file.absolutePath}", oom)
+            return PdfiumDocumentOpenResult.OutOfMemory
         } catch (throwable: Throwable) {
             Log.w(TAG, "Unable to open descriptor for ${file.absolutePath}", throwable)
-            return null
+            return if (file.isFile) {
+                PdfiumDocumentOpenResult.RenderError(throwable)
+            } else {
+                PdfiumDocumentOpenResult.InvalidSource
+            }
         }
         val document = try {
             core.newDocument(descriptor)
+        } catch (oom: OutOfMemoryError) {
+            descriptor.closeQuietly()
+            Log.w(TAG, "Unable to allocate PDF document: ${file.absolutePath}", oom)
+            return PdfiumDocumentOpenResult.OutOfMemory
         } catch (throwable: Throwable) {
             descriptor.closeQuietly()
             Log.w(TAG, "Unable to open PDF document: ${file.absolutePath}", throwable)
-            return null
+            return if (file.isFile) {
+                PdfiumDocumentOpenResult.RenderError(throwable)
+            } else {
+                PdfiumDocumentOpenResult.InvalidSource
+            }
         }
         val pageCount = try {
             document.getPageCount()
+        } catch (oom: OutOfMemoryError) {
+            document.closeQuietly()
+            descriptor.closeQuietly()
+            Log.w(TAG, "Unable to allocate page metadata for ${file.absolutePath}", oom)
+            return PdfiumDocumentOpenResult.OutOfMemory
         } catch (throwable: Throwable) {
             document.closeQuietly()
             descriptor.closeQuietly()
             Log.w(TAG, "Unable to read page count for ${file.absolutePath}", throwable)
-            return null
+            return if (file.isFile) {
+                PdfiumDocumentOpenResult.RenderError(throwable)
+            } else {
+                PdfiumDocumentOpenResult.InvalidSource
+            }
         }
         if (pageCount <= 0) Log.w(TAG, "Pdfium returned non-positive page count for ${file.absolutePath}")
-        return PdfiumDocumentHandle(this, descriptor, document, pageCount, file)
+        return PdfiumDocumentOpenResult.Success(PdfiumDocumentHandle(this, descriptor, document, pageCount, file))
     }
 
     fun renderPage(
@@ -90,7 +125,7 @@ internal class PdfiumBackend(context: Context) {
         isCanceled: () -> Boolean = { false },
     ): PdfBackendRenderResult {
         if (isCanceled()) return PdfBackendRenderResult.StaleOrCanceled
-        if (pageIndex !in 0 until handle.pageCount) return PdfBackendRenderResult.InvalidSourceOrPage
+        if (pageIndex !in 0 until handle.pageCount) return PdfBackendRenderResult.InvalidPage
         val bitmap = try {
             Bitmap.createBitmap(clampDimension(widthPx), clampDimension(heightPx), Bitmap.Config.ARGB_8888)
         } catch (oom: OutOfMemoryError) {

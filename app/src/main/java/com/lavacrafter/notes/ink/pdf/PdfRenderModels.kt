@@ -26,7 +26,8 @@ internal sealed interface PdfBackendRenderResult {
     data class Success(val bitmap: Bitmap) : PdfBackendRenderResult
     data object OutOfMemory : PdfBackendRenderResult
     data class RenderError(val cause: Throwable? = null) : PdfBackendRenderResult
-    data object InvalidSourceOrPage : PdfBackendRenderResult
+    data object InvalidSource : PdfBackendRenderResult
+    data object InvalidPage : PdfBackendRenderResult
     data object StaleOrCanceled : PdfBackendRenderResult
 }
 

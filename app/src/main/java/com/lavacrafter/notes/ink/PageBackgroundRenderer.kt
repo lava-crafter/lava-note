@@ -113,6 +113,8 @@ class PageBackgroundRenderer(context: Context) {
     private var pdfCacheRevision = 0L
     @Volatile
     private var pdfPressureBucket: PdfScaleBucketId? = null
+    @Volatile
+    private var pdfPressureRecoveryArmed = false
     private val pdfStableScaleBucket = PdfStableScaleBucket()
     private var pdfLastPressureReplanRevision = Long.MIN_VALUE
     private var lastPdfStateSignature: String? = null
@@ -136,6 +138,7 @@ class PageBackgroundRenderer(context: Context) {
 
     fun clearPrefetchState() {
         pdfPressureBucket = null
+        pdfPressureRecoveryArmed = false
         pdfStableScaleBucket.reset()
         pdfLastPressureReplanRevision = Long.MIN_VALUE
         lastPdfStateSignature = null
@@ -158,6 +161,13 @@ class PageBackgroundRenderer(context: Context) {
      * HistoryCanvasView input/snapshot events, never from Canvas.onDraw().
      */
     fun scheduleViewport(state: InkHistoryRenderState) {
+        if (pdfPressureRecoveryArmed) {
+            pdfPressureBucket = pdfPressureRecoveryBucketForOrdinarySchedule(
+                pressureBucket = pdfPressureBucket,
+                pdfPressureRecoveryArmed = pdfPressureRecoveryArmed,
+            )
+            pdfPressureRecoveryArmed = false
+        }
         if (!state.renderPageBackgrounds) return
         schedulePdfViewport(state)
     }
@@ -305,6 +315,7 @@ class PageBackgroundRenderer(context: Context) {
                 nearPageBase = nearPageBase,
             ),
         )
+        armPdfPressureRecoveryIfConverged(coordinator)
         // A fully warm demand has no ResourceReady callback. Request a draw through the existing
         // UI bridge so the draw-only path and its diagnostics reflect the newly published plan.
         if (BuildConfig.DEBUG) {
@@ -341,6 +352,7 @@ class PageBackgroundRenderer(context: Context) {
         pdfCacheRevision += 1L
         // Guard completions warm cache only; they must not republish the same viewport demand.
         if (event.demandRevision == pdfDemandRevision) {
+            armPdfPressureRecoveryIfConverged()
             // This callback is dispatched after cache admission, never from Canvas.onDraw(). The
             // existing public coordinator receives the wake-up through the state callback below.
             onPdfResourceReady?.invoke()
@@ -354,10 +366,24 @@ class PageBackgroundRenderer(context: Context) {
         ) return
         pdfLastPressureReplanRevision = replan.demandRevision
         pdfPressureBucket = replan.suggestedScaleBucket
+        pdfPressureRecoveryArmed = false
         Log.w(TAG, "pdfPressureReplan demandRevision=${replan.demandRevision} bucket=${replan.suggestedScaleBucket}")
         // The coordinator intentionally pauses HIGH work until new demand arrives. Route that
         // one republish through the UI control plane rather than scheduling from this callback.
         onPdfPressureReplan?.invoke()
+    }
+
+    private fun armPdfPressureRecoveryIfConverged(coordinator: PdfRenderCoordinator? = pdfCoordinator) {
+        val snapshot = coordinator?.snapshot() ?: return
+        if (pdfPressureRecoveryShouldArm(
+                pressureBucket = pdfPressureBucket,
+                currentDemandRevision = pdfDemandRevision,
+                observedDemandRevision = snapshot.demandRevision,
+                missingVisibleCount = snapshot.missingVisibleCount,
+            )
+        ) {
+            pdfPressureRecoveryArmed = true
+        }
     }
 
     fun renderPage(
@@ -825,3 +851,19 @@ class PageBackgroundRenderer(context: Context) {
     }
 
 }
+
+/** Pure pressure-recovery transition used by [PageBackgroundRenderer] and JVM tests. */
+internal fun pdfPressureRecoveryShouldArm(
+    pressureBucket: PdfScaleBucketId?,
+    currentDemandRevision: Long,
+    observedDemandRevision: Long,
+    missingVisibleCount: Int,
+): Boolean = pressureBucket != null &&
+    currentDemandRevision == observedDemandRevision &&
+    missingVisibleCount == 0
+
+/** An armed recovery is consumed only by the next ordinary viewport schedule. */
+internal fun pdfPressureRecoveryBucketForOrdinarySchedule(
+    pressureBucket: PdfScaleBucketId?,
+    pdfPressureRecoveryArmed: Boolean,
+): PdfScaleBucketId? = if (pdfPressureRecoveryArmed) null else pressureBucket

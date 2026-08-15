@@ -3,6 +3,7 @@ package com.lavacrafter.notes.ink.pdf
 import android.content.Context
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
+import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentOpenResult
 import java.util.LinkedHashMap
 
 internal interface PdfRasterizer : AutoCloseable {
@@ -33,19 +34,24 @@ internal class PdfPdfiumRasterizer(context: Context) : PdfRasterizer {
     ): PdfBackendRenderResult {
         if (isCanceled()) return PdfBackendRenderResult.StaleOrCanceled
         if (!request.sourceFile.isFile || PdfSourceRevision.from(request.sourceFile) != request.key.sourceRevision) {
-            return PdfBackendRenderResult.InvalidSourceOrPage
+            return PdfBackendRenderResult.InvalidSource
         }
-        val handle = obtainHandle(request) ?: return PdfBackendRenderResult.InvalidSourceOrPage
-        return backend.renderPage(
-            handle = handle,
-            pageIndex = request.key.identity.pageIndex,
-            widthPx = request.widthPx,
-            heightPx = request.heightPx,
-            renderScale = request.renderScale,
-            offsetX = request.offsetX,
-            offsetY = request.offsetY,
-            isCanceled = isCanceled,
-        )
+        return when (val opened = obtainHandle(request)) {
+            is PdfiumDocumentOpenResult.Success -> backend.renderPage(
+                handle = opened.handle,
+                pageIndex = request.key.identity.pageIndex,
+                widthPx = request.widthPx,
+                heightPx = request.heightPx,
+                renderScale = request.renderScale,
+                offsetX = request.offsetX,
+                offsetY = request.offsetY,
+                isCanceled = isCanceled,
+            )
+
+            PdfiumDocumentOpenResult.InvalidSource -> PdfBackendRenderResult.InvalidSource
+            PdfiumDocumentOpenResult.OutOfMemory -> PdfBackendRenderResult.OutOfMemory
+            is PdfiumDocumentOpenResult.RenderError -> PdfBackendRenderResult.RenderError(opened.cause)
+        }
     }
 
     override fun closeSource(sourceRevision: PdfSourceRevision) {
@@ -62,24 +68,35 @@ internal class PdfPdfiumRasterizer(context: Context) : PdfRasterizer {
         toClose.forEach(PdfiumDocumentHandle::close)
     }
 
-    private fun obtainHandle(request: PdfRasterRequest): PdfiumDocumentHandle? {
+    private fun obtainHandle(request: PdfRasterRequest): PdfiumDocumentOpenResult {
         val evicted = ArrayList<PdfiumDocumentHandle>()
-        val handle = synchronized(handleLock) {
-            if (closed) return null
-            val existing = handles[request.key.sourceRevision]
-            if (existing != null) {
-                existing
+        val result = synchronized(handleLock) {
+            if (closed) {
+                PdfiumDocumentOpenResult.InvalidSource
             } else {
-                val opened = backend.openDocument(request.sourceFile) ?: return@synchronized null
-                handles[request.key.sourceRevision] = opened
-                while (handles.size > DOCUMENT_HOLD_LIMIT) {
-                    val eldestKey = handles.entries.first().key
-                    handles.remove(eldestKey)?.let(evicted::add)
+                val existing = handles[request.key.sourceRevision]
+                if (existing != null) {
+                    PdfiumDocumentOpenResult.Success(existing)
+                } else {
+                    when (val opened = backend.openDocumentResult(request.sourceFile)) {
+                        is PdfiumDocumentOpenResult.Success -> {
+                            handles[request.key.sourceRevision] = opened.handle
+                            while (handles.size > DOCUMENT_HOLD_LIMIT) {
+                                val eldestKey = handles.entries.first().key
+                                handles.remove(eldestKey)?.let(evicted::add)
+                            }
+                            opened
+                        }
+
+                        PdfiumDocumentOpenResult.InvalidSource,
+                        PdfiumDocumentOpenResult.OutOfMemory,
+                        is PdfiumDocumentOpenResult.RenderError,
+                        -> opened
+                    }
                 }
-                opened
             }
         }
         evicted.forEach(PdfiumDocumentHandle::close)
-        return handle
+        return result
     }
 }

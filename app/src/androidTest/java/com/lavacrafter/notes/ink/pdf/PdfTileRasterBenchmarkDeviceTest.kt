@@ -135,7 +135,8 @@ class PdfTileRasterBenchmarkDeviceTest {
                     failed++
                     oomCount++
                 }
-                PdfBackendRenderResult.InvalidSourceOrPage,
+                PdfBackendRenderResult.InvalidSource,
+                PdfBackendRenderResult.InvalidPage,
                 PdfBackendRenderResult.StaleOrCanceled,
                 is PdfBackendRenderResult.RenderError,
                 -> failed++

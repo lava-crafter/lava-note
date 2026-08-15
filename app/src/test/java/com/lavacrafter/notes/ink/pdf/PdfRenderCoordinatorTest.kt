@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.ink.pdf
 
+import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import java.io.File
 import java.util.Collections
@@ -156,10 +157,10 @@ class PdfRenderCoordinatorTest {
     }
 
     @Test
-    fun renderErrorUsesEventDrivenCooldownWithoutTimerRetry() {
+    fun renderErrorCooldownLimitsRepeatedDemandBeforeDeadline() {
         var now = 1_000L
         val rasterizer = FakeRasterizer(results = ArrayDeque(listOf(PdfBackendRenderResult.RenderError())))
-        val coordinator = coordinator(rasterizer, uptime = { now })
+        val coordinator = coordinator(rasterizer, uptime = { now }, cooldownMs = 200L)
         val high = highRequest(0)
         try {
             coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(high)))
@@ -168,7 +169,7 @@ class PdfRenderCoordinatorTest {
             Thread.sleep(50L)
             assertEquals(1, rasterizer.callCount.get())
 
-            now += PdfRenderCoordinator.DEFAULT_FAILURE_COOLDOWN_MS
+            now += 200L
             coordinator.publishDemand(PdfTileDemand(20L, visibleHigh = listOf(high)))
             assertTrue(eventually { coordinator.state(high.key) == PdfRasterState.CACHED })
             assertEquals(2, rasterizer.callCount.get())
@@ -178,9 +179,62 @@ class PdfRenderCoordinatorTest {
     }
 
     @Test
+    fun stationaryVisibleRenderErrorRetriesAfterCooldown() {
+        val rasterizer = FakeRasterizer(
+            results = ArrayDeque(listOf(PdfBackendRenderResult.RenderError(), PdfBackendRenderResult.Success(
+                Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888),
+            ))),
+        )
+        val coordinator = coordinator(rasterizer, cooldownMs = 75L)
+        val high = highRequest(0)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(high)))
+
+            assertTrue(eventually { coordinator.state(high.key) == PdfRasterState.CACHED })
+            assertEquals(2, rasterizer.callCount.get())
+            assertFalse(coordinator.failure(high.key)?.terminal == true)
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun clearDemandCancelsStationaryRetryWakeup() {
+        val rasterizer = FakeRasterizer(results = ArrayDeque(listOf(PdfBackendRenderResult.RenderError())))
+        val coordinator = coordinator(rasterizer, cooldownMs = 100L)
+        val high = highRequest(0)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(high)))
+            assertTrue(eventually { coordinator.failure(high.key) != null })
+
+            coordinator.clearDemand()
+            Thread.sleep(250L)
+
+            assertEquals(1, rasterizer.callCount.get())
+            assertEquals(PdfRasterState.ABSENT, coordinator.state(high.key))
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun closeCancelsStationaryRetryWakeup() {
+        val rasterizer = FakeRasterizer(results = ArrayDeque(listOf(PdfBackendRenderResult.RenderError())))
+        val coordinator = coordinator(rasterizer, cooldownMs = 100L)
+        val high = highRequest(0)
+        coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(high)))
+        assertTrue(eventually { coordinator.failure(high.key) != null })
+
+        coordinator.close()
+        Thread.sleep(250L)
+
+        assertEquals(1, rasterizer.callCount.get())
+    }
+
+    @Test
     fun invalidSourceIsTerminalForRevision() {
         val rasterizer = FakeRasterizer(
-            results = ArrayDeque(listOf(PdfBackendRenderResult.InvalidSourceOrPage)),
+            results = ArrayDeque(listOf(PdfBackendRenderResult.InvalidSource)),
         )
         val coordinator = coordinator(rasterizer)
         val first = highRequest(0)
@@ -192,6 +246,44 @@ class PdfRenderCoordinatorTest {
             Thread.sleep(50L)
             assertEquals(1, rasterizer.callCount.get())
             assertFalse(rasterizer.calls.contains(second.key))
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun invalidPageIsTerminalOnlyForThatPage() {
+        val rasterizer = FakeRasterizer(
+            results = ArrayDeque(listOf(PdfBackendRenderResult.InvalidPage)),
+        )
+        val coordinator = coordinator(rasterizer)
+        val invalidPage = highRequest(0, pageIndex = 0)
+        val otherPage = highRequest(0, pageIndex = 1)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(invalidPage, otherPage)))
+
+            assertTrue(eventually { coordinator.failure(invalidPage.key)?.terminal == true })
+            assertTrue(eventually { coordinator.state(otherPage.key) == PdfRasterState.CACHED })
+            assertEquals(listOf(invalidPage.key, otherPage.key), rasterizer.calls.toList())
+            assertEquals(1, coordinator.snapshot().terminalVisibleFailureCount)
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun genericRenderErrorIsRetryableRatherThanTerminal() {
+        val rasterizer = FakeRasterizer(
+            results = ArrayDeque(listOf(PdfBackendRenderResult.RenderError(IllegalStateException("retry")))),
+        )
+        val coordinator = coordinator(rasterizer, cooldownMs = 50L)
+        val high = highRequest(0)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(high)))
+            assertTrue(eventually { coordinator.failure(high.key)?.reason == PdfRasterFailureReason.RENDER_ERROR })
+            assertFalse(coordinator.failure(high.key)?.terminal == true)
+            Thread.sleep(75L)
+            assertEquals(2, rasterizer.callCount.get())
         } finally {
             coordinator.close()
         }
@@ -268,6 +360,50 @@ class PdfRenderCoordinatorTest {
         }
     }
 
+    @Test
+    fun aggressiveTrimDropsVisibleCacheAndFreshDemandRecovers() {
+        val coordinator = coordinator(FakeRasterizer())
+        val high = highRequest(0)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(high)))
+            assertTrue(eventually { coordinator.state(high.key) == PdfRasterState.CACHED })
+            assertEquals(1, coordinator.snapshot().highCacheEntries)
+
+            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+
+            assertEquals(0, coordinator.snapshot().visibleRequiredCount)
+            assertEquals(0, coordinator.snapshot().highCacheEntries)
+            assertEquals(PdfRasterState.ABSENT, coordinator.state(high.key))
+
+            coordinator.publishDemand(PdfTileDemand(2L, visibleHigh = listOf(high)))
+            assertTrue(eventually { coordinator.state(high.key) == PdfRasterState.CACHED })
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun aggressiveTrimRetiresStaleInflightResultBeforeFreshDemand() {
+        val rasterizer = FakeRasterizer(blockFirst = true, honorCancellation = false)
+        val coordinator = coordinator(rasterizer)
+        val high = highRequest(0)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(high)))
+            assertTrue(rasterizer.firstStarted.await(2, TimeUnit.SECONDS))
+
+            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+            assertEquals(0, coordinator.snapshot().highCacheEntries)
+            coordinator.publishDemand(PdfTileDemand(2L, visibleHigh = listOf(high)))
+            rasterizer.releaseFirst.countDown()
+
+            assertTrue(eventually { coordinator.state(high.key) == PdfRasterState.CACHED })
+            assertEquals(2, rasterizer.callCount.get())
+        } finally {
+            rasterizer.releaseFirst.countDown()
+            coordinator.close()
+        }
+    }
+
     private fun coordinator(
         rasterizer: FakeRasterizer,
         uptime: () -> Long = { System.currentTimeMillis() },
@@ -293,8 +429,9 @@ class PdfRenderCoordinatorTest {
     private fun highRequest(
         x: Int,
         bucket: PdfScaleBucketId = PdfScaleBucketId(1_000),
+        pageIndex: Int = identity.pageIndex,
     ): PdfRasterRequest = PdfRasterRequest(
-        key = PdfHighTileKey(identity, revision, bucket, x, 0),
+        key = PdfHighTileKey(identity.copy(pageIndex = pageIndex), revision, bucket, x, 0),
         sourceFile = source,
         widthPx = 16,
         heightPx = 16,
