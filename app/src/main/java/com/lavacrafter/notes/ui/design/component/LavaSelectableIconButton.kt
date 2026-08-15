@@ -1,0 +1,33 @@
+package com.lavacrafter.notes.ui.design.component
+
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.dp
+
+/** Icon button whose selected state is exposed through semantics and container styling. */
+@Composable
+fun LavaSelectableIconButton(
+    selected: Boolean,
+    onClick: () -> Unit,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    shape: Shape = MaterialTheme.shapes.small,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    LavaInteractiveSurface(
+        modifier = modifier,
+        enabled = enabled,
+        selected = selected,
+        selectionSemantics = true,
+        contentDescription = contentDescription,
+        onClick = onClick,
+        shape = shape,
+        minWidth = 48.dp,
+        minHeight = 48.dp,
+        content = content,
+    )
+}

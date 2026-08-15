@@ -1,5 +1,7 @@
 package com.lavacrafter.notes.ui.design
 
+import androidx.compose.runtime.staticCompositionLocalOf
+
 data class LavaMotionSpec(
     val microMillis: Int,
     val standardMillis: Int,
@@ -13,3 +15,6 @@ object LavaMotion {
         expressiveMillis = 320,
     )
 }
+
+/** Motion tokens consumed by the design-system components. */
+val LocalLavaMotion = staticCompositionLocalOf { LavaMotion.standard }

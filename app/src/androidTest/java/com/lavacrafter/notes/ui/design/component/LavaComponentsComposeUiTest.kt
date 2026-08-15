@@ -1,0 +1,199 @@
+package com.lavacrafter.notes.ui.design.component
+
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.SettingsUiState
+import com.lavacrafter.notes.app.LavaNoteTheme
+import com.lavacrafter.notes.data.UiShapeProfile
+import com.lavacrafter.notes.ui.design.LavaTheme
+import com.lavacrafter.notes.ui.design.lavaColorScheme
+import com.lavacrafter.notes.ui.design.lavaThemeProfile
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+
+class LavaComponentsComposeUiTest {
+    @get:Rule
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun iconButtonExposesDescriptionAndClickAction() {
+        var clicks = 0
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LavaIconButton(
+                    onClick = { clicks++ },
+                    contentDescription = "Add note",
+                ) {
+                    androidx.compose.material3.Icon(Icons.Default.Add, contentDescription = null)
+                }
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Add note")
+            .assertHasClickAction()
+            .performClick()
+
+        composeRule.runOnIdle { assertEquals(1, clicks) }
+    }
+
+    @Test
+    fun selectedIconButtonExposesSelectedSemanticsAndContainerState() {
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LavaSelectableIconButton(
+                    selected = true,
+                    onClick = {},
+                    contentDescription = "Selected tool",
+                ) {
+                    androidx.compose.material3.Icon(Icons.Default.Check, contentDescription = null)
+                }
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Selected tool")
+            .assertIsSelected()
+            .assertHasClickAction()
+    }
+
+    @Test
+    fun overflowAndLongClickUseTheSameContextActionModel() {
+        var archiveCount = 0
+        val actions = listOf(
+            LavaContextAction(
+                id = "archive",
+                label = "Archive",
+                onClick = { archiveCount++ },
+            ),
+        )
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LavaContextActions(
+                    actions = actions,
+                    modifier = Modifier
+                        .width(240.dp)
+                        .height(80.dp)
+                        .testTag("context-host"),
+                ) {
+                    androidx.compose.material3.Text("Entry")
+                }
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("More actions").performClick()
+        composeRule.onNodeWithText("Archive").assertIsDisplayed().performClick()
+        composeRule.runOnIdle { assertEquals(1, archiveCount) }
+
+        composeRule.onNodeWithTag("context-host").performTouchInput { longClick() }
+        composeRule.onNodeWithText("Archive").assertIsDisplayed().performClick()
+        composeRule.runOnIdle { assertEquals(2, archiveCount) }
+    }
+
+    @Test
+    fun tooltipPublishesStableAnchorSemantics() {
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LavaTooltip(text = "Add note", modifier = Modifier.testTag("tooltip-anchor")) {
+                    LavaIconButton(
+                        onClick = {},
+                        contentDescription = "Add note",
+                    ) {
+                        androidx.compose.material3.Icon(Icons.Default.Add, contentDescription = null)
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("tooltip-anchor")
+            .assertIsDisplayed()
+            .assert(
+                SemanticsMatcher("has Lava tooltip text") { node ->
+                    node.config.contains(LavaTooltipTextKey) &&
+                        node.config[LavaTooltipTextKey] == "Add note"
+                },
+            )
+        composeRule.onNodeWithContentDescription("Add note").assertHasClickAction()
+    }
+
+    @Test
+    fun segmentedSelectorExposesSelectionAndUpdatesIt() {
+        var selected by mutableStateOf("grid")
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LavaSegmentedSelector(
+                    options = listOf(
+                        LavaSegment(value = "grid", label = "Grid"),
+                        LavaSegment(value = "details", label = "Details"),
+                    ),
+                    selected = selected,
+                    onSelectionChange = { selected = it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Grid").assertIsSelected()
+        composeRule.onNodeWithContentDescription("Details")
+            .assertIsNotSelected()
+            .performClick()
+
+        composeRule.runOnIdle {
+            assertEquals("details", selected)
+        }
+        composeRule.onNodeWithContentDescription("Details").assertIsSelected()
+    }
+
+    @Test
+    fun expressiveAndSquareProfilesKeepActionsReachable() {
+        var profile by mutableStateOf(UiShapeProfile.EXPRESSIVE)
+        var clicks = 0
+
+        composeRule.setContent {
+            LavaTheme(
+                colorScheme = lavaColorScheme(isDarkMode = false, accentValue = "#1976D2"),
+                profile = lavaThemeProfile(profile),
+            ) {
+                LavaSelectableIconButton(
+                    selected = true,
+                    onClick = { clicks++ },
+                    contentDescription = "View mode",
+                ) {
+                    androidx.compose.material3.Icon(Icons.Default.Check, contentDescription = null)
+                }
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("View mode").performClick()
+        composeRule.runOnIdle { profile = UiShapeProfile.SQUARE }
+        composeRule.onNodeWithContentDescription("View mode")
+            .assertIsSelected()
+            .performClick()
+
+        composeRule.runOnIdle { assertEquals(2, clicks) }
+    }
+}
