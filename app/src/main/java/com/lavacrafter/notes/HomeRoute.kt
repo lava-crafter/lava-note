@@ -85,11 +85,15 @@ fun HomeRoute(
         onSettingsClick = onNavigateToSettings,
     ) { onToggleSidebar ->
         Scaffold(
+            modifier = Modifier.automationTag(AutomationTags.homeRoot),
             topBar = {
                 LargeTopAppBar(
                     title = { Text(homeTitle(selectedFolderId, folders)) },
                     navigationIcon = {
-                        IconButton(onClick = onToggleSidebar) {
+                        IconButton(
+                            onClick = onToggleSidebar,
+                            modifier = Modifier.automationTag(AutomationTags.homeToggleSidebar),
+                        ) {
                             Icon(
                                 Icons.Default.Menu,
                                 contentDescription = stringResource(R.string.home_toggle_sidebar),
@@ -102,7 +106,10 @@ fun HomeRoute(
                 )
             },
             floatingActionButton = {
-                FloatingActionButton(onClick = { showCreateNoteDialog = true }) {
+                FloatingActionButton(
+                    onClick = { showCreateNoteDialog = true },
+                    modifier = Modifier.automationTag(AutomationTags.homeNewNote),
+                ) {
                     Icon(Icons.Default.Add, contentDescription = stringResource(R.string.home_new_note))
                 }
             },
@@ -200,6 +207,7 @@ fun HomeRoute(
                                 Card(
                                     modifier = Modifier
                                         .padding(end = 8.dp)
+                                        .automationTag(AutomationTags.homeFolderCard(folder.id))
                                         .combinedClickable(
                                             onClick = { viewModel.selectFolder(folder.id) },
                                             onLongClick = { folderForOptions = folder },

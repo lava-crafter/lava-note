@@ -9,6 +9,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.automation.AutomationTags
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -32,7 +33,7 @@ class HomeComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithTag("note-card:0")
+        composeRule.onNodeWithTag(AutomationTags.noteCard(note.id))
             .assertIsDisplayed()
             .assertHasClickAction()
             .performClick()

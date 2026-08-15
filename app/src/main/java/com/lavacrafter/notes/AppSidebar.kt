@@ -174,10 +174,13 @@ fun AppSidebar(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = {
-                    addFolderParentId = null
-                    showAddFolderDialog = true
-                }) {
+                IconButton(
+                    onClick = {
+                        addFolderParentId = null
+                        showAddFolderDialog = true
+                    },
+                    modifier = Modifier.automationTag(AutomationTags.homeNewFolder),
+                ) {
                     Icon(
                         Icons.Default.Add,
                         contentDescription = stringResource(R.string.home_add_folder),
@@ -225,10 +228,13 @@ fun AppSidebar(
             }
             if (!isExpanded) {
                 item {
-                    IconButton(onClick = {
-                        addFolderParentId = null
-                        showAddFolderDialog = true
-                    }) {
+                    IconButton(
+                        onClick = {
+                            addFolderParentId = null
+                            showAddFolderDialog = true
+                        },
+                        modifier = Modifier.automationTag(AutomationTags.homeNewFolder),
+                    ) {
                         Icon(Icons.Default.Add, contentDescription = stringResource(R.string.home_add_folder))
                     }
                 }
@@ -240,7 +246,9 @@ fun AppSidebar(
             selected = false,
             onClick = onSettingsClick,
             icon = { Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.settings_title)) },
-            modifier = itemsPadding.padding(bottom = 8.dp),
+            modifier = itemsPadding
+                .automationTag(AutomationTags.homeSettings)
+                .padding(bottom = 8.dp),
         )
     }
 

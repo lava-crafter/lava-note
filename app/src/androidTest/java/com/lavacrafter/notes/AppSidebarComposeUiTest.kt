@@ -23,6 +23,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.automation.AutomationTags
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
@@ -53,7 +54,7 @@ class AppSidebarComposeUiTest {
         composeRule.runOnIdle { assertNull(selectedFolderId) }
 
         composeRule.onNodeWithContentDescription("Expand Root A").performClick()
-        composeRule.onNodeWithTag("folder-item:2").performClick()
+        composeRule.onNodeWithTag(AutomationTags.folderItem(2L)).performClick()
 
         composeRule.runOnIdle { assertEquals(2L, selectedFolderId) }
     }
@@ -68,7 +69,7 @@ class AppSidebarComposeUiTest {
             onFolderLongClick = { longPressedFolderId = it.id },
         )
 
-        composeRule.onNodeWithTag("folder-item:1").performTouchInput { longClick() }
+        composeRule.onNodeWithTag(AutomationTags.folderItem(1L)).performTouchInput { longClick() }
 
         composeRule.runOnIdle {
             assertNull(selectedFolderId)
@@ -102,8 +103,8 @@ class AppSidebarComposeUiTest {
         composeRule.onNodeWithContentDescription("Collapse Root A").performClick()
         composeRule.runOnIdle { expanded = false }
 
-        composeRule.onNodeWithTag("folder-item:1").assertIsDisplayed()
-        composeRule.onAllNodesWithTag("folder-item:2").assertCountEquals(0)
+        composeRule.onNodeWithTag(AutomationTags.folderItem(1L)).assertIsDisplayed()
+        composeRule.onAllNodesWithTag(AutomationTags.folderItem(2L)).assertCountEquals(0)
 
         composeRule.runOnIdle { expanded = true }
         composeRule.onNodeWithContentDescription("Expand Root A").assertIsDisplayed()

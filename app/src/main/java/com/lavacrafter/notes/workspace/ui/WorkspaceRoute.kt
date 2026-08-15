@@ -304,6 +304,7 @@ internal fun WorkspaceRoute(
 
     if (showBackChoiceDialog) {
         AlertDialog(
+            modifier = Modifier.automationTag(AutomationTags.workspaceBackDialog),
             onDismissRequest = {
                 showBackChoiceDialog = false
                 rememberBackChoice = false
@@ -318,36 +319,45 @@ internal fun WorkspaceRoute(
             },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {
-                        if (rememberBackChoice) workspaceViewModel.rememberBackAction(WorkspaceBackAction.CloseFocusedTab)
-                        showBackChoiceDialog = false
-                        executeWorkspaceBackAction(
-                            WorkspaceBackAction.CloseFocusedTab,
-                            focusedTabRef,
-                            workspaceViewModel,
-                            closeTab = workspaceViewModel::closeAfterViewportFlush,
-                            closeWorkspace = workspaceViewModel::closeWorkspaceAfterViewportFlush,
-                        )
-                    }) { Text(stringResource(R.string.workspace_close_current_tab)) }
-                    Button(onClick = {
-                        if (rememberBackChoice) workspaceViewModel.rememberBackAction(WorkspaceBackAction.CloseWorkspace)
-                        showBackChoiceDialog = false
-                        executeWorkspaceBackAction(
-                            WorkspaceBackAction.CloseWorkspace,
-                            focusedTabRef,
-                            workspaceViewModel,
-                            closeTab = workspaceViewModel::closeAfterViewportFlush,
-                            closeWorkspace = workspaceViewModel::closeWorkspaceAfterViewportFlush,
-                        )
-                    }) { Text(stringResource(R.string.workspace_close_workspace)) }
+                    Button(
+                        onClick = {
+                            if (rememberBackChoice) workspaceViewModel.rememberBackAction(WorkspaceBackAction.CloseFocusedTab)
+                            showBackChoiceDialog = false
+                            executeWorkspaceBackAction(
+                                WorkspaceBackAction.CloseFocusedTab,
+                                focusedTabRef,
+                                workspaceViewModel,
+                                closeTab = workspaceViewModel::closeAfterViewportFlush,
+                                closeWorkspace = workspaceViewModel::closeWorkspaceAfterViewportFlush,
+                            )
+                        },
+                        modifier = Modifier.automationTag(AutomationTags.workspaceBackCloseTab),
+                    ) { Text(stringResource(R.string.workspace_close_current_tab)) }
+                    Button(
+                        onClick = {
+                            if (rememberBackChoice) workspaceViewModel.rememberBackAction(WorkspaceBackAction.CloseWorkspace)
+                            showBackChoiceDialog = false
+                            executeWorkspaceBackAction(
+                                WorkspaceBackAction.CloseWorkspace,
+                                focusedTabRef,
+                                workspaceViewModel,
+                                closeTab = workspaceViewModel::closeAfterViewportFlush,
+                                closeWorkspace = workspaceViewModel::closeWorkspaceAfterViewportFlush,
+                            )
+                        },
+                        modifier = Modifier.automationTag(AutomationTags.workspaceBackCloseWorkspace),
+                    ) { Text(stringResource(R.string.workspace_close_workspace)) }
                 }
             },
             dismissButton = {
-                Button(onClick = {
-                    showBackChoiceDialog = false
-                    rememberBackChoice = false
-                    backResetSignal += 1
-                }) { Text(stringResource(R.string.common_cancel)) }
+                Button(
+                    onClick = {
+                        showBackChoiceDialog = false
+                        rememberBackChoice = false
+                        backResetSignal += 1
+                    },
+                    modifier = Modifier.automationTag(AutomationTags.workspaceBackCancel),
+                ) { Text(stringResource(R.string.common_cancel)) }
             },
         )
     }

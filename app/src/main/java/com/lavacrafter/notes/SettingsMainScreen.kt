@@ -59,6 +59,8 @@ import com.lavacrafter.notes.data.PaperStyle
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasFormat
 import com.lavacrafter.notes.model.CanvasOrientation
+import com.lavacrafter.notes.automation.AutomationTags
+import com.lavacrafter.notes.automation.automationTag
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -75,11 +77,15 @@ fun SettingsMainScreen(
     var showLanguageDialog by remember { mutableStateOf(false) }
     var canvasDropdownExpanded by remember { mutableStateOf(false) }
     Scaffold(
+        modifier = Modifier.automationTag(AutomationTags.settingsRoot),
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.settings_title)) },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
+                    IconButton(
+                        onClick = onNavigateBack,
+                        modifier = Modifier.automationTag(AutomationTags.settingsBack),
+                    ) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.common_back),
@@ -96,6 +102,7 @@ fun SettingsMainScreen(
                         title = stringResource(R.string.settings_stylus_only_mode),
                         description = stringResource(R.string.settings_stylus_only_description),
                         icon = Icons.Default.DoNotTouch,
+                        tag = AutomationTags.settingsStylusOnly,
                         checked = uiState.isStylusOnly,
                         onCheckedChange = viewModel::toggleStylusOnly,
                     )
@@ -103,6 +110,7 @@ fun SettingsMainScreen(
                         title = stringResource(R.string.settings_post_stroke_correction),
                         description = stringResource(R.string.settings_post_stroke_description),
                         icon = Icons.Default.Tune,
+                        tag = AutomationTags.settingsPostStrokeCorrection,
                         checked = uiState.postStrokeCorrectionEnabled,
                         onCheckedChange = viewModel::setPostStrokeCorrectionEnabled,
                     )
@@ -110,6 +118,7 @@ fun SettingsMainScreen(
                         title = stringResource(R.string.settings_stroke_prediction),
                         description = stringResource(R.string.settings_stroke_prediction_description),
                         icon = Icons.Default.Tune,
+                        tag = AutomationTags.settingsStrokePrediction,
                         checked = uiState.strokePredictionEnabled,
                         onCheckedChange = viewModel::setStrokePredictionEnabled,
                     )
@@ -121,6 +130,7 @@ fun SettingsMainScreen(
                         title = stringResource(R.string.settings_dark_mode),
                         description = stringResource(R.string.settings_dark_mode_description),
                         icon = Icons.Default.DarkMode,
+                        tag = AutomationTags.settingsDarkMode,
                         checked = uiState.isDarkMode,
                         onCheckedChange = viewModel::toggleDarkMode,
                     )
@@ -131,9 +141,9 @@ fun SettingsMainScreen(
                             stringResource(languageLabelResource(currentLanguageTag())),
                         ),
                         Icons.Default.Language,
-                    ) {
-                        showLanguageDialog = true
-                    }
+                        tag = AutomationTags.settingsLanguage,
+                        onClick = { showLanguageDialog = true },
+                    )
                     val paperStyle = PaperStyle.fromStored(uiState.gridType)
                     SettingsClickableItem(
                         stringResource(R.string.settings_paper_style),
@@ -142,19 +152,20 @@ fun SettingsMainScreen(
                             stringResource(paperStyleLabelResource(paperStyle)),
                         ),
                         Icons.Default.GridOn,
-                    ) {
-                        showPaperDialog = true
-                    }
+                        tag = AutomationTags.settingsPaperStyle,
+                        onClick = { showPaperDialog = true },
+                    )
                     SettingsClickableItem(
                         stringResource(R.string.settings_accent_color),
                         stringResource(R.string.settings_current_value, uiState.accentColor),
                         Icons.Default.Palette,
-                    ) {
-                        showColorPicker = true
-                    }
+                        tag = AutomationTags.settingsAccentColor,
+                        onClick = { showColorPicker = true },
+                    )
                     SettingsCanvasDropdownItem(
                         title = stringResource(R.string.settings_default_canvas),
                         icon = Icons.Default.AspectRatio,
+                        tag = AutomationTags.settingsDefaultCanvas,
                         selectedConfig = uiState.defaultCanvasConfig,
                         expanded = canvasDropdownExpanded,
                         onExpandedChange = { canvasDropdownExpanded = it },
@@ -171,6 +182,7 @@ fun SettingsMainScreen(
                         stringResource(R.string.settings_customize_toolbar),
                         stringResource(R.string.settings_customize_toolbar_description),
                         Icons.Default.Tune,
+                        tag = AutomationTags.settingsCustomizeToolbar,
                         onClick = onNavigateToToolbarCustomization,
                     )
                 }
@@ -309,13 +321,16 @@ fun SettingsSwitchItem(
     icon: ImageVector,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    tag: String? = null,
 ) {
     ListItem(
         headlineContent = { Text(title) },
         supportingContent = { Text(description) },
         leadingContent = { Icon(icon, null) },
         trailingContent = { Switch(checked, onCheckedChange) },
-        modifier = Modifier.clickable { onCheckedChange(!checked) },
+        modifier = Modifier
+            .automationTag(tag)
+            .clickable { onCheckedChange(!checked) },
     )
 }
 
@@ -326,12 +341,15 @@ fun SettingsClickableItem(
     icon: ImageVector,
     enabled: Boolean = true,
     onClick: () -> Unit,
+    tag: String? = null,
 ) {
     ListItem(
         headlineContent = { Text(title) },
         supportingContent = { Text(description) },
         leadingContent = { Icon(icon, null) },
-        modifier = Modifier.clickable(enabled = enabled, onClick = onClick),
+        modifier = Modifier
+            .automationTag(tag)
+            .clickable(enabled = enabled, onClick = onClick),
     )
 }
 
@@ -399,6 +417,7 @@ fun SettingsCanvasDropdownItem(
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     onSelect: (CanvasConfig) -> Unit,
+    tag: String? = null,
 ) {
     ListItem(
         leadingContent = { Icon(icon, null) },
@@ -413,7 +432,10 @@ fun SettingsCanvasDropdownItem(
                     onValueChange = {},
                     readOnly = true,
                     singleLine = true,
-                    modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
+                    modifier = Modifier
+                        .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                        .fillMaxWidth()
+                        .automationTag(tag),
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
                 )
                 DropdownMenu(

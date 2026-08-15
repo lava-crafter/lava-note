@@ -19,6 +19,8 @@ limitations under the License.
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.data.ToolbarDockPolicy
+import com.lavacrafter.notes.data.UiShapeProfile
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasFormat
 import com.lavacrafter.notes.model.CanvasOrientation
@@ -40,6 +42,8 @@ data class SettingsUiState(
     val accentColor: String = "#1976D2",
     val postStrokeCorrectionEnabled: Boolean = false,
     val strokePredictionEnabled: Boolean = true,
+    val uiShapeProfile: UiShapeProfile = UiShapeProfile.EXPRESSIVE,
+    val toolbarDockPolicy: ToolbarDockPolicy = ToolbarDockPolicy.DISABLED,
 )
 
 class SettingsViewModel(
@@ -54,6 +58,8 @@ class SettingsViewModel(
         appPreferences.accentColor,
         appPreferences.postStrokeCorrectionEnabled,
         appPreferences.strokePredictionEnabled,
+        appPreferences.uiShapeProfile,
+        appPreferences.toolbarDockPolicy,
     ) { args ->
         SettingsUiState(
             isStylusOnly = args[0] as Boolean,
@@ -64,6 +70,8 @@ class SettingsViewModel(
             accentColor = args[5] as String,
             postStrokeCorrectionEnabled = args[6] as Boolean,
             strokePredictionEnabled = args[7] as Boolean,
+            uiShapeProfile = args[8] as UiShapeProfile,
+            toolbarDockPolicy = args[9] as ToolbarDockPolicy,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -158,6 +166,18 @@ class SettingsViewModel(
     fun setStrokePredictionEnabled(enabled: Boolean) {
         viewModelScope.launch {
             appPreferences.setStrokePredictionEnabled(enabled)
+        }
+    }
+
+    fun setUiShapeProfile(profile: UiShapeProfile) {
+        viewModelScope.launch {
+            appPreferences.setUiShapeProfile(profile)
+        }
+    }
+
+    fun setToolbarDockPolicy(policy: ToolbarDockPolicy) {
+        viewModelScope.launch {
+            appPreferences.setToolbarDockPolicy(policy)
         }
     }
 

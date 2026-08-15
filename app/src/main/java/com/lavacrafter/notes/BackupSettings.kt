@@ -35,6 +35,7 @@ fun BackupSettingsGroup(
             description = "Create a .zip backup of notes and folders",
             icon = Icons.Default.Download,
             enabled = !uiState.isBusy,
+            tag = com.lavacrafter.notes.automation.AutomationTags.settingsExportBackup,
             onClick = { exportBackupLauncher.launch(suggestedFileName()) },
         )
         SettingsClickableItem(
@@ -42,6 +43,7 @@ fun BackupSettingsGroup(
             description = "Add notes and folders from a .zip backup",
             icon = Icons.Default.Upload,
             enabled = !uiState.isBusy,
+            tag = com.lavacrafter.notes.automation.AutomationTags.settingsImportBackup,
             onClick = { importBackupLauncher.launch(arrayOf("application/zip")) },
         )
         if (uiState.isBusy) {

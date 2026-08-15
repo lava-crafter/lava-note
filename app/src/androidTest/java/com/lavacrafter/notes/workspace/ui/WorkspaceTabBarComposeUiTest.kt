@@ -22,6 +22,7 @@ import com.lavacrafter.notes.workspace.WorkspaceTabState
 import com.lavacrafter.notes.workspace.TabId
 import com.lavacrafter.notes.workspace.WorkspaceId
 import com.lavacrafter.notes.workspace.WorkspaceManagerState
+import com.lavacrafter.notes.automation.AutomationTags
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -131,7 +132,7 @@ class WorkspaceTabBarComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithTag("workspace-tab:first").performTouchInput {
+        composeRule.onNodeWithTag(AutomationTags.workspaceTab(firstTabId.value)).performTouchInput {
             down(center)
             advanceEventTime(700L)
             up()

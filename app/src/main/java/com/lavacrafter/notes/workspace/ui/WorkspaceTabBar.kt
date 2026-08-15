@@ -68,7 +68,10 @@ internal fun WorkspaceTabBar(
     if (managerState.globalTabCount <= 1) return
     if (collapsed) {
         Surface(modifier = modifier.padding(top = 6.dp), shape = MaterialTheme.shapes.large, tonalElevation = 6.dp) {
-            IconButton(onClick = { onCollapsedChange(false) }) {
+            IconButton(
+                onClick = { onCollapsedChange(false) },
+                modifier = Modifier.automationTag(AutomationTags.workspaceActionExpandTabs),
+            ) {
                 Icon(
                     Icons.Default.KeyboardArrowDown,
                     contentDescription = stringResource(R.string.workspace_expand_tab_bar),
@@ -203,7 +206,10 @@ internal fun WorkspaceTabBar(
                     }
                 }
             }
-            IconButton(onClick = { onCollapsedChange(true) }) {
+            IconButton(
+                onClick = { onCollapsedChange(true) },
+                modifier = Modifier.automationTag(AutomationTags.workspaceActionCollapseTabs),
+            ) {
                 Icon(
                     Icons.Default.KeyboardArrowUp,
                     contentDescription = stringResource(R.string.workspace_collapse_tab_bar),

@@ -122,6 +122,7 @@ internal fun BoxScope.CanvasToolbarLayer(
 ) {
     FloatingNoteToolbar(
         config = toolbarConfig,
+        modifier = Modifier.automationTag(AutomationTags.canvasToolbar),
         onPositionChanged = onToolbarPositionChanged,
         onBoundsChanged = onToolbarBoundsChanged,
     ) { action ->
@@ -130,6 +131,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                 ToolButtonWithMenu(
                     icon = Icons.Default.Draw,
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_pen),
+                    automationTag = AutomationTags.canvasActionPen,
                     isSelected = selectedToolType == ToolType.PEN,
                     onClick = {
                         if (selectedToolType == ToolType.PEN) onActiveMenuToolChange(ToolType.PEN)
@@ -164,6 +166,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                 ToolButtonWithMenu(
                     icon = Icons.Default.Brush,
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_highlighter),
+                    automationTag = AutomationTags.canvasActionHighlighter,
                     isSelected = selectedToolType == ToolType.HIGHLIGHTER,
                     onClick = {
                         if (selectedToolType == ToolType.HIGHLIGHTER) onActiveMenuToolChange(ToolType.HIGHLIGHTER)
@@ -197,6 +200,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                 ToolButtonWithMenu(
                     icon = MaterialInkEraser,
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_eraser),
+                    automationTag = AutomationTags.canvasActionEraser,
                     isSelected = selectedToolType == ToolType.ERASER,
                     onClick = {
                         if (selectedToolType == ToolType.ERASER) onActiveMenuToolChange(ToolType.ERASER)
@@ -210,7 +214,10 @@ internal fun BoxScope.CanvasToolbarLayer(
             }
 
             ToolbarAction.ADD_PAGE -> {
-                IconButton(onClick = onAddPage) {
+                IconButton(
+                    onClick = onAddPage,
+                    modifier = Modifier.automationTag(AutomationTags.canvasActionAddPage),
+                ) {
                     Icon(
                         Icons.Default.Add,
                         contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_add_next_page),
@@ -223,7 +230,10 @@ internal fun BoxScope.CanvasToolbarLayer(
                 if (pdfImportInFlight) {
                     CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp, color = ComposeColor.White)
                 } else {
-                    IconButton(onClick = onOpenPdfImport) {
+                    IconButton(
+                        onClick = onOpenPdfImport,
+                        modifier = Modifier.automationTag(AutomationTags.canvasActionImportPdf),
+                    ) {
                         Icon(
                             Icons.Filled.PictureAsPdf,
                             contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_import_pdf),
@@ -236,7 +246,8 @@ internal fun BoxScope.CanvasToolbarLayer(
             ToolbarAction.LASSO -> {
                 IconToggleButton(
                     checked = selectedToolType == ToolType.LASSO,
-                    onCheckedChange = { checked -> onSelectedToolTypeChange(if (checked) ToolType.LASSO else ToolType.PEN) }
+                    onCheckedChange = { checked -> onSelectedToolTypeChange(if (checked) ToolType.LASSO else ToolType.PEN) },
+                    modifier = Modifier.automationTag(AutomationTags.canvasActionLasso),
                 ) {
                     Icon(
                         imageVector = MaterialLassoSelect,
@@ -247,7 +258,10 @@ internal fun BoxScope.CanvasToolbarLayer(
             }
 
             ToolbarAction.MATH_PAGE -> {
-                IconButton(onClick = onNavigateToMathPage) {
+                IconButton(
+                    onClick = onNavigateToMathPage,
+                    modifier = Modifier.automationTag(AutomationTags.canvasActionMathPage),
+                ) {
                     Icon(
                         Icons.Default.Functions,
                         contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_math_page),
@@ -257,7 +271,10 @@ internal fun BoxScope.CanvasToolbarLayer(
             }
 
             ToolbarAction.MATH_EDITOR -> {
-                IconButton(onClick = { onOpenMathEditor(MathEditorOperation.FUNCTION) }) {
+                IconButton(
+                    onClick = { onOpenMathEditor(MathEditorOperation.FUNCTION) },
+                    modifier = Modifier.automationTag(AutomationTags.canvasActionMathEditor),
+                ) {
                     Icon(
                         Icons.Default.Calculate,
                         contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_math_editor),
@@ -270,6 +287,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                 ToolButtonWithMenu(
                     icon = Icons.Default.Hexagon,
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_shapes),
+                    automationTag = AutomationTags.canvasActionShapes,
                     isSelected = selectedToolType == ToolType.SHAPES,
                     onClick = {
                         if (selectedToolType == ToolType.SHAPES) onActiveMenuToolChange(ToolType.SHAPES)
@@ -296,7 +314,10 @@ internal fun BoxScope.CanvasToolbarLayer(
             }
 
             ToolbarAction.UNDO -> {
-                IconButton(onClick = onUndo) {
+                IconButton(
+                    onClick = onUndo,
+                    modifier = Modifier.automationTag(AutomationTags.canvasActionUndo),
+                ) {
                     Icon(
                         Icons.AutoMirrored.Filled.Undo,
                         contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_undo),
@@ -306,7 +327,10 @@ internal fun BoxScope.CanvasToolbarLayer(
             }
 
             ToolbarAction.REDO -> {
-                IconButton(onClick = onRedo) {
+                IconButton(
+                    onClick = onRedo,
+                    modifier = Modifier.automationTag(AutomationTags.canvasActionRedo),
+                ) {
                     Icon(
                         Icons.AutoMirrored.Filled.Redo,
                         contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_redo),
@@ -329,7 +353,9 @@ internal fun BoxScope.CanvasToolbarLayer(
             shape = CircleShape,
             containerColor = ComposeColor(0xD9303030),
             contentColor = ComposeColor.White,
-            modifier = Modifier.size(48.dp)
+            modifier = Modifier
+                .size(48.dp)
+                .automationTag(AutomationTags.canvasActionMore),
         ) {
             Icon(
                 Icons.Default.MoreVert,
@@ -440,6 +466,7 @@ private fun EraserSettingsPanel(
 internal fun ToolButtonWithMenu(
     icon: ImageVector,
     contentDescription: String? = null,
+    automationTag: String? = null,
     isSelected: Boolean,
     onClick: () -> Unit,
     showMenu: Boolean,
@@ -448,7 +475,10 @@ internal fun ToolButtonWithMenu(
     menuContent: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
     Box {
-        IconButton(onClick = onClick) {
+        IconButton(
+            onClick = onClick,
+            modifier = Modifier.automationTag(automationTag),
+        ) {
             Icon(imageVector = icon, contentDescription = contentDescription, tint = if (isSelected) MaterialTheme.colorScheme.primary else ComposeColor.White)
         }
         if (indicatorColor != null) {
