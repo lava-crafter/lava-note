@@ -82,6 +82,61 @@ class PageBackgroundRendererTest {
         assertEquals(fallback, pdfPressureOverrideForNormalBucket(fallback, origin, normalBucket))
     }
 
+    @Test
+    fun bucketChangePromotesPreviousTargetToPresentationFallback() {
+        val previousTarget = PdfScaleBucketId(3_810)
+        val newTarget = PdfScaleBucketId(4_760)
+
+        assertEquals(
+            previousTarget,
+            pdfPresentationFallbackForTargetTransition(previousTarget, newTarget, null),
+        )
+    }
+
+    @Test
+    fun sameBucketDoesNotCreateOrReplacePresentationFallback() {
+        val target = PdfScaleBucketId(4_760)
+        val existingFallback = PdfScaleBucketId(3_810)
+
+        assertEquals(
+            existingFallback,
+            pdfPresentationFallbackForTargetTransition(target, target, existingFallback),
+        )
+    }
+
+    @Test
+    fun secondBucketChangeReplacesOlderPresentationFallback() {
+        val previousTarget = PdfScaleBucketId(4_760)
+        val newTarget = PdfScaleBucketId(5_950)
+        val olderFallback = PdfScaleBucketId(3_810)
+
+        assertEquals(
+            previousTarget,
+            pdfPresentationFallbackForTargetTransition(previousTarget, newTarget, olderFallback),
+        )
+    }
+
+    @Test
+    fun presentationDrawOrderPlacesFallbackBeforeTarget() {
+        val fallback = PdfScaleBucketId(3_810)
+        val target = PdfScaleBucketId(4_760)
+
+        assertEquals(listOf(target), pdfPresentationDrawBuckets(target, null))
+        assertEquals(listOf(fallback, target), pdfPresentationDrawBuckets(target, fallback))
+        assertEquals(listOf(target), pdfPresentationDrawBuckets(target, target))
+    }
+
+    @Test
+    fun pressureReplanPromotesFailedTargetToPresentationFallback() {
+        val failedTarget = PdfScaleBucketId(4_760)
+        val pressureTarget = PdfScaleBucketId(3_810)
+
+        assertEquals(
+            failedTarget,
+            pdfPresentationFallbackForTargetTransition(failedTarget, pressureTarget, null),
+        )
+    }
+
     private fun lowerBucket(bucket: PdfScaleBucketId): PdfScaleBucketId {
         return PdfScaleBucketPolicy.DEFAULT_BUCKETS
             .last { it < bucket }
