@@ -313,6 +313,74 @@ class PdfRenderCoordinatorTest {
     }
 
     @Test
+    fun guardCacheAdmissionFailureDoesNotPressureReplan() {
+        val events = Collections.synchronizedList(mutableListOf<PdfPressureReplan>())
+        val coordinator = coordinator(
+            rasterizer = FakeRasterizer(),
+            highCacheBytes = 1_024L,
+            onPressure = events::add,
+        )
+        val visible = highRequest(0, PdfScaleBucketId(2_440))
+        val guard = highRequest(1, PdfScaleBucketId(2_440))
+        try {
+            coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(visible), guardHigh = listOf(guard)))
+
+            assertTrue(eventually { coordinator.failure(guard.key)?.reason == PdfRasterFailureReason.CACHE_ADMISSION })
+            assertNotNull(coordinator.getHigh(visible.key as PdfHighTileKey))
+            assertEquals(emptyList<PdfPressureReplan>(), events.toList())
+            assertEquals(0, coordinator.snapshot().pressureReplanCount)
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun guardOutOfMemoryDoesNotPressureReplan() {
+        val events = Collections.synchronizedList(mutableListOf<PdfPressureReplan>())
+        val rasterizer = FakeRasterizer(
+            results = ArrayDeque(listOf(
+                PdfBackendRenderResult.Success(Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)),
+                PdfBackendRenderResult.OutOfMemory,
+            )),
+        )
+        val coordinator = coordinator(rasterizer, onPressure = events::add)
+        val visible = highRequest(0, PdfScaleBucketId(2_440))
+        val guard = highRequest(1, PdfScaleBucketId(2_440))
+        try {
+            coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(visible), guardHigh = listOf(guard)))
+
+            assertTrue(eventually { coordinator.failure(guard.key)?.reason == PdfRasterFailureReason.OUT_OF_MEMORY })
+            assertNotNull(coordinator.getHigh(visible.key as PdfHighTileKey))
+            assertEquals(emptyList<PdfPressureReplan>(), events.toList())
+            assertEquals(0, coordinator.snapshot().pressureReplanCount)
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun visibleHighCacheAdmissionFailureStillPressureReplans() {
+        val events = Collections.synchronizedList(mutableListOf<PdfPressureReplan>())
+        val coordinator = coordinator(
+            rasterizer = FakeRasterizer(),
+            highCacheBytes = 1_024L,
+            onPressure = events::add,
+        )
+        val first = highRequest(0, PdfScaleBucketId(2_440))
+        val second = highRequest(1, PdfScaleBucketId(2_440))
+        try {
+            coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(first, second)))
+
+            assertTrue(eventually { events.size == 1 })
+            assertEquals(second.key, events.single().failedKey)
+            assertEquals(PdfScaleBucketId(1_952), events.single().suggestedScaleBucket)
+            assertEquals(1, coordinator.snapshot().pressureReplanCount)
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun pressureReplanStopsOtherHighWorkUntilDemandIsRepublished() {
         val events = Collections.synchronizedList(mutableListOf<PdfPressureReplan>())
         val rasterizer = FakeRasterizer(
@@ -408,11 +476,12 @@ class PdfRenderCoordinatorTest {
         rasterizer: FakeRasterizer,
         uptime: () -> Long = { System.currentTimeMillis() },
         cooldownMs: Long = PdfRenderCoordinator.DEFAULT_FAILURE_COOLDOWN_MS,
+        highCacheBytes: Long = 8L * 1024L * 1024L,
         onPressure: (PdfPressureReplan) -> Unit = {},
     ) = PdfRenderCoordinator(
         rasterizer = rasterizer,
         baseCacheBytes = 4L * 1024L * 1024L,
-        highCacheBytes = 8L * 1024L * 1024L,
+        highCacheBytes = highCacheBytes,
         uptimeMillis = uptime,
         failureCooldownMs = cooldownMs,
         onPressureReplan = onPressure,
