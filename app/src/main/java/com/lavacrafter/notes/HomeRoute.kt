@@ -71,6 +71,7 @@ import com.lavacrafter.notes.ui.design.component.LavaIconButton
 import com.lavacrafter.notes.ui.design.component.LavaTooltip
 import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
+import com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -168,13 +169,15 @@ fun HomeRoute(
                     LargeTopAppBar(
                         title = { Text(homeTitle(selectedFolderId, folders)) },
                         navigationIcon = {
-                            LavaTooltip(text = stringResource(R.string.home_toggle_sidebar)) {
-                                LavaIconButton(
-                                    onClick = onToggleSidebar,
-                                    contentDescription = stringResource(R.string.home_toggle_sidebar),
-                                    modifier = Modifier.automationTag(AutomationTags.homeToggleSidebar),
-                                ) {
-                                    Icon(Icons.Default.Menu, contentDescription = null)
+                            if (windowClass.width != LavaWindowWidthClass.EXPANDED) {
+                                LavaTooltip(text = stringResource(R.string.home_toggle_sidebar)) {
+                                    LavaIconButton(
+                                        onClick = onToggleSidebar,
+                                        contentDescription = stringResource(R.string.home_toggle_sidebar),
+                                        modifier = Modifier.automationTag(AutomationTags.homeToggleSidebar),
+                                    ) {
+                                        Icon(Icons.Default.Menu, contentDescription = null)
+                                    }
                                 }
                             }
                         },

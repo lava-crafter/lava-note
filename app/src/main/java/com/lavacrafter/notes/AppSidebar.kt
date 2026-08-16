@@ -290,7 +290,7 @@ fun AppSidebar(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FolderTreeRow(
+internal fun FolderTreeRow(
     node: SidebarFolderTreeNode,
     isExpanded: Boolean,
     isCollapsed: Boolean,
@@ -496,6 +496,114 @@ private fun FolderTreeGuide(
                 )
             }
         }
+    }
+}
+
+/**
+ * The library hierarchy pane used beside the top-level navigation rail on
+ * medium and expanded windows. App-level destinations intentionally remain
+ * outside this pane.
+ */
+@Composable
+internal fun FolderPane(
+    folders: List<FolderEntity>,
+    selectedFolderId: Long?,
+    collapsedFolderIds: Set<Long>,
+    onCollapsedFolderIdsChange: (Set<Long>) -> Unit,
+    onFolderSelected: (Long?) -> Unit,
+    onAddFolder: (String, Long?, String, String) -> Unit,
+    onFolderLongClick: (FolderEntity) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var showAddFolderDialog by remember { mutableStateOf(false) }
+    var addFolderParentId by remember { mutableStateOf<Long?>(null) }
+
+    Column(
+        modifier = modifier
+            .fillMaxHeight()
+            .fillMaxWidth()
+            .padding(vertical = 16.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.home_folders),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            LavaTooltip(text = stringResource(R.string.home_add_folder)) {
+                LavaIconButton(
+                    onClick = {
+                        addFolderParentId = null
+                        showAddFolderDialog = true
+                    },
+                    contentDescription = stringResource(R.string.home_add_folder),
+                    modifier = Modifier.automationTag(AutomationTags.homeNewFolder),
+                ) {
+                    Icon(
+                        Icons.Default.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+
+        val folderTree = remember(folders, collapsedFolderIds) {
+            buildSidebarFolderTree(folders, collapsedFolderIds)
+        }
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            items(folderTree, key = { it.folder.id }) { node ->
+                FolderTreeRow(
+                    node = node,
+                    isExpanded = true,
+                    isCollapsed = node.folder.id in collapsedFolderIds,
+                    selected = selectedFolderId == node.folder.id,
+                    onToggleExpanded = {
+                        onCollapsedFolderIdsChange(
+                            if (node.folder.id in collapsedFolderIds) {
+                                collapsedFolderIds - node.folder.id
+                            } else {
+                                collapsedFolderIds + node.folder.id
+                            },
+                        )
+                    },
+                    onClick = { onFolderSelected(node.folder.id) },
+                    onLongClick = { onFolderLongClick(node.folder) },
+                    onAddSubfolder = if (node.depth < 9) {
+                        {
+                            addFolderParentId = node.folder.id
+                            showAddFolderDialog = true
+                        }
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+    }
+
+    if (showAddFolderDialog) {
+        AddFolderDialog(
+            folders = folders,
+            initialParentId = addFolderParentId,
+            onDismiss = { showAddFolderDialog = false },
+            onAddFolder = { name, parentId, iconName, iconColor ->
+                onAddFolder(name, parentId, iconName, iconColor)
+                showAddFolderDialog = false
+            },
+        )
     }
 }
 

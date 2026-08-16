@@ -1,28 +1,51 @@
 package com.lavacrafter.notes
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Note
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.PermanentDrawerSheet
 import androidx.compose.material3.PermanentNavigationDrawer
+import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.border
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.automation.AutomationTags
+import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.ui.adaptive.LavaNavigationLayout
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
@@ -74,34 +97,118 @@ fun HomeSidebar(
         }
     } else {
         val isRail = windowClass.navigation == LavaNavigationLayout.RAIL
-        var isExpanded by remember(isRail) { mutableStateOf(!isRail) }
+        var isFolderPaneExpanded by remember(isRail) { mutableStateOf(!isRail) }
+        var collapsedFolderIds by remember { mutableStateOf(emptySet<Long>()) }
+        val currentFolderIds = remember(folders) { folders.mapTo(hashSetOf(), FolderEntity::id) }
+        LaunchedEffect(currentFolderIds) {
+            collapsedFolderIds = collapsedFolderIds.intersect(currentFolderIds)
+        }
         val motion = LocalLavaMotion.current
-        val targetWidth = if (isExpanded) 300.dp else if (isRail) 96.dp else 80.dp
-        val drawerWidth by animateDpAsState(
-            targetValue = targetWidth,
-            animationSpec = tween(motion.expressiveMillis),
-            label = "homeSidebarWidth",
-        )
-        PermanentNavigationDrawer(
-            drawerContent = {
-                PermanentDrawerSheet(
-                    modifier = Modifier.width(drawerWidth)
+        Row(modifier = Modifier.fillMaxSize()) {
+            HomeNavigationRail(
+                selectedFolderId = selectedFolderId,
+                onFolderSelected = onFolderSelected,
+                onSettingsClick = onSettingsClick,
+            )
+            AnimatedVisibility(
+                visible = isFolderPaneExpanded,
+                enter = expandHorizontally(animationSpec = tween(motion.expressiveMillis)) + fadeIn(),
+                exit = shrinkHorizontally(animationSpec = tween(motion.expressiveMillis)) + fadeOut(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(300.dp)
+                        .fillMaxHeight()
                         .border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)),
-                    drawerContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                 ) {
-                    AppSidebar(
+                    FolderPane(
                         folders = folders,
                         selectedFolderId = selectedFolderId,
-                        isExpanded = isExpanded,
+                        collapsedFolderIds = collapsedFolderIds,
+                        onCollapsedFolderIdsChange = { collapsedFolderIds = it },
                         onFolderSelected = onFolderSelected,
                         onAddFolder = onAddFolder,
-                        onSettingsClick = onSettingsClick,
                         onFolderLongClick = onFolderLongClick,
                     )
                 }
-            },
-        ) {
-            content { isExpanded = !isExpanded }
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+            ) {
+                content {
+                    if (isRail) {
+                        isFolderPaneExpanded = !isFolderPaneExpanded
+                    }
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun HomeNavigationRail(
+    selectedFolderId: Long?,
+    onFolderSelected: (Long?) -> Unit,
+    onSettingsClick: () -> Unit,
+) {
+    NavigationRail(
+        modifier = Modifier
+            .fillMaxHeight()
+            .border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)),
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        header = {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.Note,
+                contentDescription = null,
+                modifier = Modifier.padding(vertical = 20.dp),
+            )
+        },
+    ) {
+        HomeRailItem(
+            labelRes = R.string.home_all_notes,
+            icon = { Icon(Icons.AutoMirrored.Filled.Note, contentDescription = null) },
+            selected = selectedFolderId == null,
+            onClick = { onFolderSelected(null) },
+        )
+        HomeRailItem(
+            labelRes = R.string.home_recent,
+            icon = { Icon(Icons.Default.Schedule, contentDescription = null) },
+            selected = selectedFolderId == -1L,
+            onClick = { onFolderSelected(-1L) },
+        )
+        HomeRailItem(
+            labelRes = R.string.home_trash,
+            icon = { Icon(Icons.Default.Delete, contentDescription = null) },
+            selected = selectedFolderId == -2L,
+            onClick = { onFolderSelected(-2L) },
+        )
+        Spacer(modifier = Modifier.weight(1f))
+        HomeRailItem(
+            labelRes = R.string.settings_title,
+            icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+            selected = false,
+            onClick = onSettingsClick,
+            modifier = Modifier.automationTag(AutomationTags.homeSettings),
+        )
+    }
+}
+
+@Composable
+private fun HomeRailItem(
+    labelRes: Int,
+    icon: @Composable () -> Unit,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    NavigationRailItem(
+        selected = selected,
+        onClick = onClick,
+        icon = icon,
+        label = { Text(stringResource(labelRes)) },
+        alwaysShowLabel = true,
+        modifier = modifier,
+    )
 }
