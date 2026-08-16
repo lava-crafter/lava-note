@@ -67,7 +67,7 @@ class MainActivityLassoToolSwitchE2eTest {
         injectStylusHover(Offset(center.x + 8f, center.y + 4f), MotionEvent.ACTION_HOVER_MOVE)
 
         // Exercise the user's actual path: tap the pen tool with the stylus itself.
-        val penButtonCenter = composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_pen))
+        val penButtonCenter = composeRule.onNodeWithTag("canvas-action-pen")
             .fetchSemanticsNode().boundsInRoot.center
             .let(::screenPoint)
         injectStylusPath(listOf(penButtonCenter, penButtonCenter))

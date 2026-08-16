@@ -147,7 +147,7 @@ class MainActivityMathEmbedSelectionE2eTest {
 
         // A successful mixed-element selection used to leave a separate full-screen
         // input target behind. Switch with the S Pen and verify the very next stroke.
-        val penButtonCenter = composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_pen))
+        val penButtonCenter = composeRule.onNodeWithTag("canvas-action-pen")
             .fetchSemanticsNode().boundsInRoot.center
             .let(::screenPoint)
         injectPath(

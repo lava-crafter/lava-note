@@ -58,8 +58,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.DpOffset
@@ -72,6 +74,7 @@ import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.canvas.tools.BrushPresetId
 import com.lavacrafter.notes.canvas.tools.BrushPresetState
+import com.lavacrafter.notes.canvas.tools.fountainPenStatusStrokeWidth
 import com.lavacrafter.notes.data.ToolbarDockPolicy
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.shape.ShapeToolMode
@@ -134,9 +137,14 @@ internal fun BoxScope.CanvasToolbarLayer(
     ) { action ->
         when (action) {
             ToolbarAction.PEN -> {
+                val selectedPenPreset = penPresets.firstOrNull { it.id == selectedPenPresetId } ?: penPresets.first()
                 ToolButtonWithMenu(
-                    icon = Icons.Default.Draw,
-                    contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_pen),
+                    icon = ImageVector.vectorResource(com.lavacrafter.notes.R.drawable.ic_stylus_fountain_pen),
+                    contentDescription = stringResource(
+                        com.lavacrafter.notes.R.string.canvas_tool_fountain_pen_status,
+                        selectedPenPreset.effectiveColor.toHexString(),
+                        selectedPenPreset.size.toInt(),
+                    ),
                     automationTag = AutomationTags.canvasActionPen,
                     isSelected = selectedToolType == ToolType.PEN,
                     onClick = {
@@ -145,8 +153,8 @@ internal fun BoxScope.CanvasToolbarLayer(
                     },
                     showMenu = activeMenuTool == ToolType.PEN,
                     onDismissMenu = { onActiveMenuToolChange(null) },
-                    indicatorColor = penPresets.firstOrNull { it.id == selectedPenPresetId }
-                        ?.effectiveColor ?: penPresets.first().effectiveColor,
+                    indicatorColor = selectedPenPreset.effectiveColor,
+                    indicatorThickness = fountainPenStatusStrokeWidth(selectedPenPreset.size),
                 ) {
                     BrushSettingsPanel(
                         toolType = ToolType.PEN,
@@ -459,6 +467,7 @@ internal fun ToolButtonWithMenu(
     showMenu: Boolean,
     onDismissMenu: () -> Unit,
     indicatorColor: ComposeColor? = null,
+    indicatorThickness: androidx.compose.ui.unit.Dp = 3.dp,
     menuContent: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
     Box {
@@ -493,7 +502,7 @@ internal fun ToolButtonWithMenu(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .size(width = 24.dp, height = 3.dp)
+                    .size(width = 24.dp, height = indicatorThickness)
                     .background(indicatorColor, CircleShape)
             )
         }
@@ -507,6 +516,8 @@ internal fun ToolButtonWithMenu(
         }
     }
 }
+
+private fun ComposeColor.toHexString(): String = "#%06X".format(java.util.Locale.US, toArgb() and 0xFFFFFF)
 
 @Composable
 private fun ToolbarActionIconButton(

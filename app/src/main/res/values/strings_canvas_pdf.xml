@@ -25,6 +25,22 @@
     <string name="canvas_unable_resolve_current_page">Unable to resolve the current page.</string>
 
     <string name="canvas_tool_pen">Pen</string>
+    <string name="canvas_tool_fountain_pen_status">Fountain Pen, %1$s, thickness %2$d</string>
+    <string name="canvas_fountain_pens">Fountain pens</string>
+    <string name="canvas_fountain_pen">Fountain Pen</string>
+    <string name="canvas_manage_fountain_pens">Manage fountain pens</string>
+    <string name="canvas_delete_selected_preset">Delete selected preset</string>
+    <string name="canvas_done">Done</string>
+    <string name="canvas_presets">Presets</string>
+    <string name="canvas_add_fountain_pen_preset">Add fountain pen preset</string>
+    <string name="canvas_thickness_value">Thickness: %1$d</string>
+    <string name="canvas_thickness_description">Thickness %1$d</string>
+    <string name="canvas_colors">Colors</string>
+    <string name="canvas_more_colors">More colors</string>
+    <string name="canvas_hide_advanced_colors">Hide advanced colors</string>
+    <string name="canvas_color_wheel">Color wheel</string>
+    <string name="canvas_brightness_value">Brightness: %1$d%%</string>
+    <string name="canvas_pen_color_swatch">Color %1$s</string>
     <string name="canvas_toolbar_move">Move toolbar</string>
     <string name="canvas_tool_highlighter">Highlighter</string>
     <string name="canvas_tool_eraser">Eraser</string>

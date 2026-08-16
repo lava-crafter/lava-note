@@ -34,30 +34,51 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.canvas.tools.BrushPresetId
 import com.lavacrafter.notes.canvas.tools.BrushPresetState
+import com.lavacrafter.notes.canvas.tools.fountainPenStatusStrokeWidth
 import com.lavacrafter.notes.canvas.tools.label
 import com.lavacrafter.notes.canvas.tools.subtitle
 import com.lavacrafter.notes.canvas.tools.supportsOpacity
@@ -100,10 +121,16 @@ private fun BrushColorSwatches(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 rowColors.forEach { color ->
                     val isSelected = color == selectedColor
+                    val colorDescription = stringResource(R.string.canvas_pen_color_swatch, color.toHexString())
                     Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clickable { onColorPick(color) },
+                modifier = Modifier
+                    .size(24.dp)
+                    .semantics {
+                        contentDescription = colorDescription
+                        selected = isSelected
+                        role = Role.RadioButton
+                    }
+                    .clickable { onColorPick(color) },
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
@@ -138,6 +165,17 @@ internal fun BrushSettingsPanel(
     onDeletePenPreset: (BrushPresetId) -> Unit,
     onClose: () -> Unit
 ) {
+    if (toolType == ToolType.PEN) {
+        FountainPenSettingsPanel(
+            selectedPenPresetId = selectedPenPresetId,
+            onSelectedPenPresetIdChange = onSelectedPenPresetIdChange,
+            penPresets = penPresets,
+            onAddPenPreset = onAddPenPreset,
+            onDeletePenPreset = onDeletePenPreset,
+            onClose = onClose,
+        )
+        return
+    }
     val configuration = LocalConfiguration.current
     val panelMaxWidth = (configuration.screenWidthDp.dp - 32.dp).coerceIn(280.dp, 760.dp)
     val panelMaxHeight = (configuration.screenHeightDp.dp * 0.72f).coerceAtLeast(320.dp)
@@ -348,6 +386,209 @@ internal fun BrushSettingsPanel(
         }
     }
 }
+
+@Composable
+private fun FountainPenSettingsPanel(
+    selectedPenPresetId: BrushPresetId,
+    onSelectedPenPresetIdChange: (BrushPresetId) -> Unit,
+    penPresets: List<BrushPresetState>,
+    onAddPenPreset: () -> Unit,
+    onDeletePenPreset: (BrushPresetId) -> Unit,
+    onClose: () -> Unit,
+) {
+    val configuration = LocalConfiguration.current
+    val panelMaxWidth = (configuration.screenWidthDp.dp - 32.dp).coerceIn(280.dp, 520.dp)
+    val panelMaxHeight = (configuration.screenHeightDp.dp * 0.72f).coerceAtLeast(320.dp)
+    val selectedPreset = penPresets.firstOrNull { it.id == selectedPenPresetId } ?: penPresets.first()
+    val addPresetDescription = stringResource(R.string.canvas_add_fountain_pen_preset)
+    var showManagementMenu by remember { androidx.compose.runtime.mutableStateOf(false) }
+    var showAdvancedColorControls by remember { androidx.compose.runtime.mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .width(panelMaxWidth)
+            .heightIn(max = panelMaxHeight)
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(stringResource(R.string.canvas_fountain_pens), style = MaterialTheme.typography.titleSmall)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box {
+                    IconButton(onClick = { showManagementMenu = true }) {
+                        Icon(
+                            Icons.Default.MoreVert,
+                            contentDescription = stringResource(R.string.canvas_manage_fountain_pens),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showManagementMenu,
+                        onDismissRequest = { showManagementMenu = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.canvas_delete_selected_preset)) },
+                            onClick = {
+                                onDeletePenPreset(selectedPreset.id)
+                                showManagementMenu = false
+                            },
+                            enabled = penPresets.size > 1,
+                        )
+                    }
+                }
+                TextButton(onClick = onClose) { Text(stringResource(R.string.canvas_done)) }
+            }
+        }
+        HorizontalDivider()
+
+        Text(stringResource(R.string.canvas_presets), fontSize = 12.sp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            penPresets.forEach { preset ->
+                FountainPenPresetChip(
+                    preset = preset,
+                    selected = preset.id == selectedPreset.id,
+                    onClick = { onSelectedPenPresetIdChange(preset.id) },
+                )
+            }
+            IconButton(
+                onClick = onAddPenPreset,
+                modifier = Modifier.semantics { contentDescription = addPresetDescription },
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null)
+            }
+        }
+
+        Text(stringResource(R.string.canvas_thickness_value, selectedPreset.size.toInt()), fontSize = 12.sp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf(2.5f, 5f, 10f, 18f).forEach { size ->
+                ThicknessPresetChip(
+                    presetSize = size,
+                    color = selectedPreset.effectiveColor,
+                    selected = selectedPreset.size == size,
+                    onClick = { selectedPreset.size = size },
+                )
+            }
+        }
+        Slider(
+            value = selectedPreset.size,
+            onValueChange = { selectedPreset.size = it },
+            valueRange = 1f..30f,
+        )
+
+        Text(stringResource(R.string.canvas_colors), fontSize = 12.sp)
+        BrushColorSwatches(
+            colors = selectedPreset.paletteColors,
+            selectedColor = selectedPreset.color,
+            onColorPick = selectedPreset::selectPaletteColor,
+        )
+        TextButton(onClick = { showAdvancedColorControls = !showAdvancedColorControls }) {
+            Text(
+                stringResource(
+                    if (showAdvancedColorControls) {
+                        R.string.canvas_hide_advanced_colors
+                    } else {
+                        R.string.canvas_more_colors
+                    },
+                ),
+            )
+        }
+        if (showAdvancedColorControls) {
+            Text(stringResource(R.string.canvas_color_wheel), fontSize = 12.sp)
+            ColorWheel(
+                selectedColor = selectedPreset.effectiveColor,
+                onColorPick = selectedPreset::updatePaletteBaseColor,
+            )
+            Text(
+                stringResource(
+                    R.string.canvas_brightness_value,
+                    (selectedPreset.paletteBrightness * 100).toInt(),
+                ),
+                fontSize = 12.sp,
+            )
+            Slider(
+                value = selectedPreset.paletteBrightness,
+                onValueChange = selectedPreset::updatePaletteBrightness,
+                valueRange = 0.1f..1f,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FountainPenPresetChip(
+    preset: BrushPresetState,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        modifier = Modifier.width(112.dp),
+        label = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(preset.name ?: stringResource(R.string.canvas_fountain_pen), maxLines = 1)
+                ComposeCanvas(modifier = Modifier.size(width = 64.dp, height = 12.dp)) {
+                    drawLine(
+                        color = preset.effectiveColor,
+                        start = androidx.compose.ui.geometry.Offset(2.dp.toPx(), center.y),
+                        end = androidx.compose.ui.geometry.Offset(size.width - 2.dp.toPx(), center.y),
+                        strokeWidth = fountainPenStatusStrokeWidth(preset.size).toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                }
+            }
+        },
+        leadingIcon = {
+            Icon(
+                imageVector = androidx.compose.ui.graphics.vector.ImageVector.vectorResource(R.drawable.ic_stylus_fountain_pen),
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+        },
+    )
+}
+
+@Composable
+private fun ThicknessPresetChip(
+    presetSize: Float,
+    color: ComposeColor,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val thicknessDescription = stringResource(R.string.canvas_thickness_description, presetSize.toInt())
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        modifier = Modifier.semantics { contentDescription = thicknessDescription },
+        label = {
+            ComposeCanvas(modifier = Modifier.size(width = 48.dp, height = 24.dp)) {
+                drawLine(
+                    color = color,
+                    start = androidx.compose.ui.geometry.Offset(2.dp.toPx(), center.y),
+                    end = androidx.compose.ui.geometry.Offset(size.width - 2.dp.toPx(), center.y),
+                    strokeWidth = fountainPenStatusStrokeWidth(presetSize).toPx(),
+                    cap = StrokeCap.Round,
+                )
+            }
+        },
+    )
+}
+
+private fun ComposeColor.toHexString(): String = "#%06X".format(java.util.Locale.US, toArgb() and 0xFFFFFF)
 
 @OptIn(ExperimentalComposeUiApi::class)
 private fun createColorWheelBitmap(diameterPx: Int): android.graphics.Bitmap {
