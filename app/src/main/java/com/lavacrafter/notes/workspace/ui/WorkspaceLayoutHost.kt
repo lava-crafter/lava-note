@@ -44,6 +44,7 @@ import com.lavacrafter.notes.workspace.WorkspaceState
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
 import com.lavacrafter.notes.workspace.TabId
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
+import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
 import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 
@@ -70,7 +71,7 @@ internal fun WorkspaceLayoutHost(
     workspaceSidebarState: CanvasSidebarHostState,
     workspaceToolbarBounds: Rect?,
     onWorkspaceToolbarBoundsChanged: (Rect?) -> Unit,
-    onWorkspaceChromeContent: (PaneId, WorkspaceChromeContent?) -> Unit,
+    onWorkspaceChromeContent: (PaneId, CanvasHostedChromeContent?) -> Unit,
     onWorkspaceSidebarContent: (PaneId, CanvasSidebarContent?) -> Unit,
     readingTabId: TabId? = null,
     onReadingModeChanged: (TabId, Boolean) -> Unit = { _, _ -> },

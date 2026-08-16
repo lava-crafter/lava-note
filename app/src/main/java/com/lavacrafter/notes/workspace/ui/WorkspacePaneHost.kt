@@ -48,6 +48,7 @@ import com.lavacrafter.notes.workspace.WorkspaceTabAvailability
 import com.lavacrafter.notes.workspace.TabId
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
+import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
 import kotlinx.coroutines.launch
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
@@ -76,7 +77,7 @@ internal fun WorkspacePaneHost(
     workspaceSidebarState: CanvasSidebarHostState,
     workspaceToolbarBounds: Rect?,
     onWorkspaceToolbarBoundsChanged: (Rect?) -> Unit,
-    onWorkspaceChromeContent: (PaneId, WorkspaceChromeContent?) -> Unit,
+    onWorkspaceChromeContent: (PaneId, CanvasHostedChromeContent?) -> Unit,
     onWorkspaceSidebarContent: (PaneId, CanvasSidebarContent?) -> Unit,
     readingTabId: TabId? = null,
     onReadingModeChanged: (TabId, Boolean) -> Unit = { _, _ -> },

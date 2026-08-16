@@ -68,6 +68,9 @@
     <string name="canvas_open_source_workspace">打开源工作区</string>
     <string name="canvas_delete">删除</string>
     <string name="canvas_toggle_sidebar">切换侧边栏</string>
+    <string name="canvas_sidebar_notes">笔记</string>
+    <string name="canvas_sidebar_pages">页面</string>
+    <string name="canvas_sidebar_branches">分支</string>
     <string name="canvas_delete_page_title">删除页面？</string>
     <string name="canvas_delete_only_page_message">这是唯一的页面。删除后会新建一个空白页面。</string>
     <string name="canvas_delete_page_message">此页面上的所有笔画、图片和页面内容都将被删除。</string>

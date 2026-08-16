@@ -110,11 +110,32 @@ internal data class CanvasDialogsUiState(
     val activeMathPageIndex: Int,
 )
 
+internal data class CanvasHostedChromeContent(
+    val dockEdge: com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge,
+    val toolbarContent: @Composable BoxScope.() -> Unit,
+    val overlayContent: @Composable BoxScope.() -> Unit,
+)
+
 @Composable
 internal fun BoxScope.CanvasChromeLayer(
     controller: CanvasController,
     toolbarUiState: CanvasToolbarUiState,
     dialogsUiState: CanvasDialogsUiState,
+) {
+    CanvasToolbarChrome(
+        controller = controller,
+        toolbarUiState = toolbarUiState,
+    )
+    CanvasDialogsChrome(
+        controller = controller,
+        dialogsUiState = dialogsUiState,
+    )
+}
+
+@Composable
+internal fun BoxScope.CanvasToolbarChrome(
+    controller: CanvasController,
+    toolbarUiState: CanvasToolbarUiState,
 ) {
     CanvasToolbarLayer(
         toolbarConfig = toolbarUiState.toolbarConfig,
@@ -155,7 +176,13 @@ internal fun BoxScope.CanvasChromeLayer(
         pdfExportInFlight = toolbarUiState.pdfExportInFlight,
         onOpenPdfExport = controller.importExportActions.onOpenPdfExport,
     )
+}
 
+@Composable
+internal fun BoxScope.CanvasDialogsChrome(
+    controller: CanvasController,
+    dialogsUiState: CanvasDialogsUiState,
+) {
     CanvasDialogs(
         showPdfImportDialog = dialogsUiState.showPdfImportDialog,
         pdfImportAnchorPageIndex = dialogsUiState.pdfImportAnchorPageIndex,

@@ -98,10 +98,12 @@ import com.lavacrafter.notes.canvas.rememberCanvasViewRefs
 import com.lavacrafter.notes.canvas.selection.CanvasSelectionOverlayTouchInput
 import com.lavacrafter.notes.canvas.selection.singleSelectedMathEmbedId
 import com.lavacrafter.notes.canvas.selection.rememberCanvasSelectionSession
-import com.lavacrafter.notes.canvas.ui.CanvasChromeLayer
+import com.lavacrafter.notes.canvas.ui.CanvasDialogsChrome
+import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarToggle
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
+import com.lavacrafter.notes.canvas.ui.CanvasToolbarChrome
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceCallbacks
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceContentState
 import com.lavacrafter.notes.canvas.ui.CanvasOverlayLayer
@@ -174,7 +176,7 @@ internal fun CanvasScreen(
     manageWindowExperience: Boolean = true,
     keepSidebarComposed: Boolean = false,
     hostWorkspaceChrome: Boolean = false,
-    onWorkspaceChromeContent: ((@Composable BoxScope.() -> Unit)?) -> Unit = {},
+    onWorkspaceChromeContent: (CanvasHostedChromeContent?) -> Unit = {},
     workspaceSidebarState: CanvasSidebarHostState? = null,
     onWorkspaceSidebarContent: (CanvasSidebarContent?) -> Unit = {},
     workspaceChromeIdentity: Any? = null,
@@ -256,6 +258,7 @@ internal fun CanvasScreen(
     )
     val canvasUiState = retainedCanvasUiState ?: rememberedCanvasUiState
     var readingMode by remember(noteId) { mutableStateOf(readingModeActive) }
+    var pendingReadingFit by remember(noteId) { mutableStateOf(readingModeActive) }
     val latestViewportPersistence = rememberUpdatedState(onCanvasViewportPersisted)
     val viewportPersistenceCoordinator = remember(noteId, canvasUiState) {
         CanvasViewportPersistenceCoordinator(
@@ -415,7 +418,7 @@ internal fun CanvasScreen(
     var viewportFlingJob by routeViewportState::viewportFlingJob
     val historyPrefetchJobRef = remember(noteId) { AtomicReference<Job?>(null) }
     var historyZoomPresentationActive by remember(noteId) { mutableStateOf(false) }
-    val toolbarHeightDp = 45.dp
+    val toolbarHeightDp = if (hostWorkspaceChrome) 0.dp else 45.dp
     val toolbarHeightPx = with(density) { toolbarHeightDp.toPx() }
     val canvasTopGapPx = with(density) { 12.dp.toPx() }
     val selectionHandleTouchRadiusPx = with(density) { 48.dp.toPx() }
@@ -746,8 +749,8 @@ internal fun CanvasScreen(
     }
 
     val statusBarHeight = with(density) { WindowInsets.systemBars.asPaddingValues().calculateTopPadding().toPx() }
-    LaunchedEffect(statusBarHeight) {
-        statusBarHeightPx = statusBarHeight
+    LaunchedEffect(statusBarHeight, applySystemBarsInsets) {
+        statusBarHeightPx = if (applySystemBarsInsets) statusBarHeight else 0f
     }
     CanvasWindowExperienceEffect(activity, manageWindowExperience)
     CanvasDocumentLoadEffect(
@@ -1089,7 +1092,10 @@ internal fun CanvasScreen(
         mutableStateMapOf<Long, ReadingPageViewportState>().apply { putAll(initialReadingViewports) }
     }
 
-    LaunchedEffect(readingModeActive) { readingMode = readingModeActive }
+    LaunchedEffect(readingModeActive) {
+        if (readingModeActive && !readingMode) pendingReadingFit = true
+        readingMode = readingModeActive
+    }
 
     fun setReadingMode(enabled: Boolean) {
         if (enabled && !readingMode) {
@@ -1164,6 +1170,13 @@ internal fun CanvasScreen(
                     screenOriginDocumentY = viewport.originY,
                 )
             )
+        }
+
+        LaunchedEffect(readingMode, pageLayout?.renderSignature, maxWidth, maxHeight) {
+            if (readingMode && pendingReadingFit && pageLayout != null) {
+                showReadingPage(readingPageIndex)
+                pendingReadingFit = false
+            }
         }
 
         val fastScrollState = rememberCanvasFastScrollState()
@@ -2224,7 +2237,6 @@ internal fun CanvasScreen(
             if (!showWorkspaceChrome && !hostWorkspaceChrome) {
                 return@CanvasRouteSlots
             }
-            val workspaceChrome: @Composable BoxScope.() -> Unit = {
             val toolbarActions = rememberCanvasToolbarActions(
                 toolbarConfig = effectiveToolbarConfig,
                 onToolbarConfigChange = { newConfig ->
@@ -2239,9 +2251,10 @@ internal fun CanvasScreen(
                 onRedo = historyActions::performRedo,
                 onAddPage = ::addNextPage,
                 onEnterReading = {
+                    readingPageIndex = currentPageIndex
+                    pendingReadingFit = true
                     setReadingMode(true)
                     readingControlsVisible = true
-                    showReadingPage(currentPageIndex)
                 },
                 documentMutationBlocked = documentMutationBlocked,
                 documentMutationBlockedMessage = documentMutationBlockedMessage,
@@ -2326,55 +2339,66 @@ internal fun CanvasScreen(
                 mathActions = mathActions,
                 dialogActions = dialogActions,
             )
-
-            if (!readingMode) CanvasSidebarToggle(
-                sidebarVisible = workspaceSidebarState?.visible ?: toolbarRouteBindings.sidebarVisible,
-                onSidebarVisibleChange = { visible ->
-                    if (workspaceSidebarState != null) workspaceSidebarState.visible = visible
-                    else toolbarRouteBindings.sidebarVisible = visible
-                },
+            val toolbarUiState = CanvasRouteLayerStateFactory.toolbar(
+                toolbarConfig = effectiveToolbarConfig,
+                toolbarDockPolicy = toolbarDockPolicy,
+                routeBindings = toolbarRouteBindings,
+                brushState = brushState,
+                interactionKey = workspaceChromeIdentity,
+                pdfImportInFlight = pdfImport.inFlight,
+                imageImportInFlight = imageImport.inFlight,
+                pdfExportInFlight = pdfExport.inFlight,
             )
-            if (!readingMode) CanvasChromeLayer(
-                controller = canvasController,
-                toolbarUiState = CanvasRouteLayerStateFactory.toolbar(
-                    toolbarConfig = effectiveToolbarConfig,
-                    toolbarDockPolicy = toolbarDockPolicy,
-                    routeBindings = toolbarRouteBindings,
-                    brushState = brushState,
-                    interactionKey = workspaceChromeIdentity,
-                    pdfImportInFlight = pdfImport.inFlight,
-                    imageImportInFlight = imageImport.inFlight,
-                    pdfExportInFlight = pdfExport.inFlight,
-                ),
-                dialogsUiState = dialogState.toCanvasDialogsUiState(
-                    noteId = noteId,
-                    pageLayout = pageLayout,
-                    drawingData = drawingData,
-                    canvasConfig = canvasConfig,
-                    pageContents = pageContents,
-                    imageObjects = imageObjects,
-                    mathWidgets = mathWidgets.toList(),
-                    noteContentFileStore = noteContentFileStore,
-                    mathState = mathState,
-                    currentMathPageWidgets = mathController.currentMathPageWidgets(),
-                ),
+            val dialogsUiState = dialogState.toCanvasDialogsUiState(
+                noteId = noteId,
+                pageLayout = pageLayout,
+                drawingData = drawingData,
+                canvasConfig = canvasConfig,
+                pageContents = pageContents,
+                imageObjects = imageObjects,
+                mathWidgets = mathWidgets.toList(),
+                noteContentFileStore = noteContentFileStore,
+                mathState = mathState,
+                currentMathPageWidgets = mathController.currentMathPageWidgets(),
             )
-            when {
-                noteLoading -> CanvasBlockingStatusOverlay(stringResource(R.string.canvas_note_loading))
-                pdfImport.inFlight -> CanvasBlockingStatusOverlay(stringResource(R.string.canvas_pdf_importing))
+            val toolbarChrome: @Composable BoxScope.() -> Unit = {
+                if (!readingMode) CanvasToolbarChrome(canvasController, toolbarUiState)
             }
+            val overlayChrome: @Composable BoxScope.() -> Unit = {
+                if (!readingMode) {
+                    CanvasSidebarToggle(
+                        sidebarVisible = workspaceSidebarState?.visible ?: toolbarRouteBindings.sidebarVisible,
+                        onSidebarVisibleChange = { visible ->
+                            if (workspaceSidebarState != null) workspaceSidebarState.visible = visible
+                            else toolbarRouteBindings.sidebarVisible = visible
+                        },
+                    )
+                    CanvasDialogsChrome(canvasController, dialogsUiState)
+                }
+                when {
+                    noteLoading -> CanvasBlockingStatusOverlay(stringResource(R.string.canvas_note_loading))
+                    pdfImport.inFlight -> CanvasBlockingStatusOverlay(stringResource(R.string.canvas_pdf_importing))
+                }
             }
             if (hostWorkspaceChrome) {
-                val latestWorkspaceChrome by rememberUpdatedState(workspaceChrome)
-                val hostedWorkspaceChrome: @Composable BoxScope.() -> Unit = remember {
-                    { latestWorkspaceChrome() }
+                val latestToolbarChrome by rememberUpdatedState(toolbarChrome)
+                val latestOverlayChrome by rememberUpdatedState(overlayChrome)
+                val hostedWorkspaceChrome = remember(workspaceChromeIdentity, effectiveToolbarConfig.dockEdge) {
+                    CanvasHostedChromeContent(
+                        dockEdge = effectiveToolbarConfig.dockEdge,
+                        toolbarContent = { latestToolbarChrome() },
+                        overlayContent = { latestOverlayChrome() },
+                    )
                 }
                 DisposableEffect(hostedWorkspaceChrome) {
                     onWorkspaceChromeContent(hostedWorkspaceChrome)
                     onDispose { onWorkspaceChromeContent(null) }
                 }
             } else {
-                if (showWorkspaceChrome) workspaceChrome()
+                if (showWorkspaceChrome) {
+                    toolbarChrome()
+                    overlayChrome()
+                }
             }
         },
     )

@@ -1,0 +1,43 @@
+package com.lavacrafter.notes.canvas.ui
+
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import com.lavacrafter.notes.SettingsUiState
+import com.lavacrafter.notes.app.LavaNoteTheme
+import org.junit.Rule
+import org.junit.Test
+
+class CanvasSidebarComposeUiTest {
+    @get:Rule
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun segmentedNavigationShowsSelectionAndChangesContent() {
+        var mode by mutableStateOf(CanvasSidebarMode.Notes)
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box {
+                    CanvasSidebar(
+                        mode = mode,
+                        onModeChange = { mode = it },
+                        notesContent = { androidx.compose.material3.Text("notes-content") },
+                        pagesContent = { androidx.compose.material3.Text("pages-content") },
+                        branchesContent = { androidx.compose.material3.Text("branches-content") },
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Notes").assertIsSelected()
+        composeRule.onNodeWithText("Pages").performClick().assertIsSelected()
+        composeRule.onNodeWithText("pages-content").assertExists()
+    }
+}

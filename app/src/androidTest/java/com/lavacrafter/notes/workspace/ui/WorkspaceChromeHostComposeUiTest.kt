@@ -3,6 +3,7 @@ package com.lavacrafter.notes.workspace.ui
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -12,14 +13,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import com.lavacrafter.notes.SettingsUiState
 import com.lavacrafter.notes.app.LavaNoteTheme
+import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
+import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
@@ -38,12 +48,15 @@ class WorkspaceChromeHostComposeUiTest {
                         sidebarContent = {
                             Text("sidebar-$focusedPane")
                         },
-                        chromeContent = {
-                            Text("chrome-$focusedPane")
-                            IconButton(onClick = {}) {
-                                Icon(Icons.Default.MoreVert, contentDescription = "More options")
-                            }
-                        },
+                        chromeContent = CanvasHostedChromeContent(
+                            dockEdge = ToolbarDockEdge.NONE,
+                            toolbarContent = { Text("chrome-$focusedPane") },
+                            overlayContent = {
+                                IconButton(onClick = {}) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "More options")
+                                }
+                            },
+                        ),
                     )
                 }
             }
@@ -60,5 +73,48 @@ class WorkspaceChromeHostComposeUiTest {
         composeRule.onNodeWithText("sidebar-second").assertIsDisplayed()
         composeRule.onNodeWithText("chrome-second").assertIsDisplayed()
         composeRule.onAllNodesWithContentDescription("More options").assertCountEquals(1)
+    }
+
+    @Test
+    fun topToolbarAndSidebarOccupyRegionsOutsideCanvas() {
+        var reportedToolbarRegion: Rect? = null
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                WorkspaceChromeHost(
+                    sidebarContent = {
+                        Box(Modifier.fillMaxSize().testTag("sidebar-region"))
+                    },
+                    chromeContent = CanvasHostedChromeContent(
+                        dockEdge = ToolbarDockEdge.TOP,
+                        toolbarContent = {
+                            Box(Modifier.fillMaxSize().testTag("toolbar-region"))
+                        },
+                        overlayContent = {},
+                    ),
+                    sidebarVisible = true,
+                    showWorkspaceTabs = true,
+                    workspaceTabsContent = {
+                        Box(Modifier.fillMaxSize().testTag("tabs-region"))
+                    },
+                    onToolbarRegionBoundsChanged = { reportedToolbarRegion = it },
+                    modifier = Modifier.requiredSize(800.dp, 600.dp),
+                    content = {
+                        Box(Modifier.fillMaxSize().testTag("canvas-region"))
+                    },
+                )
+            }
+        }
+
+        val tabs = composeRule.onNodeWithTag("tabs-region").getUnclippedBoundsInRoot()
+        val toolbar = composeRule.onNodeWithTag("toolbar-region").getUnclippedBoundsInRoot()
+        val sidebar = composeRule.onNodeWithTag("sidebar-region").getUnclippedBoundsInRoot()
+        val canvas = composeRule.onNodeWithTag("canvas-region").getUnclippedBoundsInRoot()
+
+        assertTrue(toolbar.top >= tabs.bottom)
+        val density = composeRule.activity.resources.displayMetrics.density
+        assertEquals(toolbar.top.value, requireNotNull(reportedToolbarRegion).top / density, 0.5f)
+        assertTrue(sidebar.top >= toolbar.bottom)
+        assertTrue(canvas.top >= toolbar.bottom)
+        assertTrue(canvas.left >= sidebar.right)
     }
 }
