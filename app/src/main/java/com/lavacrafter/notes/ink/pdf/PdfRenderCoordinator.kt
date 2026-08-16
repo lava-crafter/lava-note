@@ -388,7 +388,7 @@ internal class PdfRenderCoordinator(
                                 currentDemand.revision,
                                 terminal = false,
                             )
-                            pressureEvent = pressureReplanLocked(job.key)
+                            pressureEvent = pressureReplanForVisibleHighLocked(job.key)
                             deferRetry = true
                         }
                     }
@@ -402,7 +402,7 @@ internal class PdfRenderCoordinator(
                             currentDemand.revision,
                             terminal = false,
                         )
-                        pressureEvent = pressureReplanLocked(job.key)
+                        pressureEvent = pressureReplanForVisibleHighLocked(job.key)
                         deferRetry = true
                     }
                 }
@@ -483,6 +483,11 @@ internal class PdfRenderCoordinator(
         queue.removeIf { it.key is PdfHighTileKey }
         pressureReplanCount += 1
         return PdfPressureReplan(currentDemand.revision, failedKey, lowerBucket)
+    }
+
+    private fun pressureReplanForVisibleHighLocked(failedKey: PdfRasterKey): PdfPressureReplan? {
+        if (currentDemand.priorityByKey[failedKey] != PdfRasterPriority.VISIBLE_HIGH) return null
+        return pressureReplanLocked(failedKey)
     }
 
     private fun reevaluateRetryWakeupLocked() {
