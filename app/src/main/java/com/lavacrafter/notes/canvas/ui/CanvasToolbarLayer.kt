@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
@@ -42,8 +41,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -68,6 +65,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.PopupProperties
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.math.MathEditorOperation
 import com.lavacrafter.notes.PdfImportInsertionPoint
 import com.lavacrafter.notes.automation.AutomationTags
@@ -84,6 +82,9 @@ import com.lavacrafter.notes.ui.toolbar.MaterialInkEraser
 import com.lavacrafter.notes.ui.toolbar.ToolbarAction
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import com.lavacrafter.notes.ui.design.component.LavaIconButton
+import com.lavacrafter.notes.ui.design.component.LavaContextAction
+import com.lavacrafter.notes.ui.design.component.LavaMenu
+import com.lavacrafter.notes.ui.design.component.LavaMenuSection
 import com.lavacrafter.notes.ui.design.component.LavaSelectableIconButton
 import com.lavacrafter.notes.ui.design.component.LavaTooltip
 
@@ -335,17 +336,13 @@ internal fun BoxScope.CanvasToolbarLayer(
     ) {
         val moreDescription = stringResource(com.lavacrafter.notes.R.string.canvas_more_options)
         LavaTooltip(text = moreDescription) {
-            FloatingActionButton(
+            LavaIconButton(
                 onClick = { showMoreMenu = true },
-                shape = CircleShape,
-                containerColor = ComposeColor(0xD9303030),
-                contentColor = ComposeColor.White,
+                contentDescription = moreDescription,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier
-                    .size(48.dp)
-                    .automationTag(AutomationTags.canvasActionMore)
-                    .semantics {
-                        contentDescription = moreDescription
-                    },
+                .size(48.dp)
+                .automationTag(AutomationTags.canvasActionMore)
             ) {
                 Icon(
                     Icons.Default.MoreVert,
@@ -354,77 +351,86 @@ internal fun BoxScope.CanvasToolbarLayer(
             }
         }
 
-        DropdownMenu(
+        LavaMenu(
             expanded = showMoreMenu,
             onDismissRequest = { showMoreMenu = false },
-            properties = PopupProperties(focusable = true),
-        ) {
-            DropdownMenuItem(
-                text = { Text(stringResource(com.lavacrafter.notes.R.string.canvas_tool_add_page)) },
-                onClick = { onAddPage(); showMoreMenu = false },
-                leadingIcon = { Icon(Icons.Default.Add, null) },
-            )
-            DropdownMenuItem(
-                text = { Text(stringResource(com.lavacrafter.notes.R.string.canvas_menu_reading)) },
-                onClick = { onEnterReading(); showMoreMenu = false },
-                leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, null) },
-                modifier = Modifier.automationTag(AutomationTags.readingEnter),
-            )
-            DropdownMenuItem(
-                text = { Text(stringResource(com.lavacrafter.notes.R.string.canvas_tool_import_pdf)) },
-                onClick = { onOpenPdfImport(); showMoreMenu = false },
-                leadingIcon = { Icon(Icons.Default.PictureAsPdf, null) },
-            )
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        stringResource(
-                            if (imageImportInFlight) {
-                                com.lavacrafter.notes.R.string.canvas_menu_importing_image
-                            } else {
-                                com.lavacrafter.notes.R.string.canvas_menu_import_image
+            sections = listOf(
+                LavaMenuSection(
+                    label = stringResource(com.lavacrafter.notes.R.string.canvas_menu_section_page),
+                    actions = listOf(
+                        LavaContextAction(
+                            id = "add-page",
+                            label = stringResource(com.lavacrafter.notes.R.string.canvas_tool_add_page),
+                            onClick = onAddPage,
+                            leadingIcon = { Icon(Icons.Default.Add, null) },
+                        ),
+                    ),
+                ),
+                LavaMenuSection(
+                    label = stringResource(com.lavacrafter.notes.R.string.canvas_menu_section_import),
+                    actions = listOf(
+                        LavaContextAction(
+                            id = "import-image",
+                            label = stringResource(
+                                if (imageImportInFlight) R.string.canvas_menu_importing_image else R.string.canvas_menu_import_image,
+                            ),
+                            onClick = onImportImage,
+                            enabled = !imageImportInFlight,
+                            leadingIcon = {
+                                if (imageImportInFlight) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                else Icon(Icons.Default.Add, null)
                             },
                         ),
-                    )
-                },
-                onClick = { onImportImage(); showMoreMenu = false },
-                enabled = !imageImportInFlight,
-                leadingIcon = {
-                    if (imageImportInFlight) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Default.Add, null)
-                    }
-                }
-            )
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        stringResource(
-                            if (pdfExportInFlight) {
-                                com.lavacrafter.notes.R.string.canvas_menu_exporting_pdf
-                            } else {
-                                com.lavacrafter.notes.R.string.canvas_menu_export_pdf
+                        LavaContextAction(
+                            id = "import-pdf",
+                            label = stringResource(R.string.canvas_tool_import_pdf),
+                            onClick = onOpenPdfImport,
+                            leadingIcon = { Icon(Icons.Default.PictureAsPdf, null) },
+                        ),
+                    ),
+                ),
+                LavaMenuSection(
+                    label = stringResource(com.lavacrafter.notes.R.string.canvas_menu_section_export),
+                    actions = listOf(
+                        LavaContextAction(
+                            id = "export-pdf",
+                            label = stringResource(
+                                if (pdfExportInFlight) R.string.canvas_menu_exporting_pdf else R.string.canvas_menu_export_pdf,
+                            ),
+                            onClick = onOpenPdfExport,
+                            enabled = !pdfExportInFlight,
+                            leadingIcon = {
+                                if (pdfExportInFlight) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                else Icon(Icons.Default.PictureAsPdf, null)
                             },
                         ),
-                    )
-                },
-                onClick = { onOpenPdfExport(); showMoreMenu = false },
-                enabled = !pdfExportInFlight,
-                leadingIcon = {
-                    if (pdfExportInFlight) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Default.PictureAsPdf, null)
-                    }
-                }
-            )
-            DropdownMenuItem(
-                text = { Text(stringResource(com.lavacrafter.notes.R.string.canvas_tool_math_page)) },
-                onClick = { onNavigateToMathPage(); showMoreMenu = false },
-                leadingIcon = { Icon(Icons.Default.Functions, null) },
-            )
-        }
+                    ),
+                ),
+                LavaMenuSection(
+                    label = stringResource(com.lavacrafter.notes.R.string.canvas_menu_section_view),
+                    actions = listOf(
+                        LavaContextAction(
+                            id = "reading-mode",
+                            label = stringResource(R.string.canvas_menu_reading),
+                            onClick = onEnterReading,
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, null) },
+                            modifier = Modifier.automationTag(AutomationTags.readingEnter),
+                        ),
+                    ),
+                ),
+                LavaMenuSection(
+                    label = stringResource(com.lavacrafter.notes.R.string.canvas_menu_section_tools),
+                    actions = listOf(
+                        LavaContextAction(
+                            id = "math-page",
+                            label = stringResource(R.string.canvas_tool_math_page),
+                            onClick = onNavigateToMathPage,
+                            leadingIcon = { Icon(Icons.Default.Functions, null) },
+                        ),
+                    ),
+                ),
+            ),
+        )
     }
 }
 
@@ -503,7 +509,7 @@ internal fun ToolButtonWithMenu(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .size(width = 24.dp, height = indicatorThickness)
-                    .background(indicatorColor, CircleShape)
+                    .background(indicatorColor, androidx.compose.foundation.shape.CircleShape)
             )
         }
         DropdownMenu(

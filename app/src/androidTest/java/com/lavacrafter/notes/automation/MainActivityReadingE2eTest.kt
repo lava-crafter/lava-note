@@ -38,6 +38,9 @@ class MainActivityReadingE2eTest {
             composeRule.onAllNodesWithContentDescription("More options").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithContentDescription("More options").performClick()
+        listOf("Page", "Import", "Export", "View", "Tools").forEach { section ->
+            composeRule.onNodeWithContentDescription(section).assertIsDisplayed()
+        }
         composeRule.waitUntil(timeoutMillis = 30_000L) {
             composeRule.onAllNodesWithTag("reading-enter").fetchSemanticsNodes().isNotEmpty()
         }

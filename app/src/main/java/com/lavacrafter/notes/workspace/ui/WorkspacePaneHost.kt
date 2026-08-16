@@ -20,7 +20,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -52,8 +51,6 @@ import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
 import kotlinx.coroutines.launch
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
-
-private val workspacePaneColors = listOf(Color(0xFF4EA3FF), Color(0xFFFF8A4E), Color(0xFF70D68C))
 
 @Composable
 internal fun WorkspacePaneHost(
@@ -92,7 +89,9 @@ internal fun WorkspacePaneHost(
         if (focused) R.string.workspace_pane_focused else R.string.workspace_pane_not_focused,
     )
     val scope = rememberCoroutineScope()
-    val color = workspacePaneColors[pane.colorSlot.mod(workspacePaneColors.size)]
+    val color = with(androidx.compose.material3.MaterialTheme.colorScheme) {
+        listOf(primary, tertiary, secondary)[pane.colorSlot.mod(3)]
+    }
     var currentPaneBounds by remember(paneId) { mutableStateOf<Rect?>(null) }
     Box(
         Modifier

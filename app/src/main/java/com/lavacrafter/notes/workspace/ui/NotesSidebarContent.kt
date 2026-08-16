@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.workspace.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Row
@@ -105,6 +106,10 @@ private fun FolderRow(
                 contentDescription = folder.name
                 this.selected = selected
             }
+            .background(
+                if (selected) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent,
+                MaterialTheme.shapes.small,
+            )
             .clickable(onClick = onClick)
             .padding(start = 16.dp + 16.dp * depth, end = 16.dp, top = 9.dp, bottom = 9.dp),
     ) {

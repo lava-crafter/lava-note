@@ -54,6 +54,11 @@
     <string name="canvas_tool_redo">Redo</string>
     <string name="canvas_add_next_page">Add next page</string>
     <string name="canvas_more_options">More options</string>
+    <string name="canvas_menu_section_page">Page</string>
+    <string name="canvas_menu_section_import">Import</string>
+    <string name="canvas_menu_section_export">Export</string>
+    <string name="canvas_menu_section_view">View</string>
+    <string name="canvas_menu_section_tools">Tools</string>
     <string name="canvas_menu_reading">Reading mode</string>
     <string name="canvas_menu_import_image">Import image</string>
     <string name="canvas_menu_importing_image">Importing image...</string>

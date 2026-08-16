@@ -41,7 +41,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -67,8 +66,6 @@ import com.lavacrafter.notes.workspace.WorkspaceManagerState
 import com.lavacrafter.notes.workspace.WorkspaceState
 import com.lavacrafter.notes.workspace.WorkspaceTabRef
 import com.lavacrafter.notes.workspace.leafPaneIdsInVisualOrder
-
-private val workspaceTabPaneColors = listOf(Color(0xFF4EA3FF), Color(0xFFFF8A4E), Color(0xFF70D68C))
 
 /** A document-first workspace strip. Workspace names are deliberately secondary grouping labels. */
 @Composable
@@ -167,7 +164,7 @@ internal fun WorkspaceTabBar(
                         val visible = pane.activeTabId == tab.tabId
                         val focused = visible && workspace.focusedPaneId == tab.paneId &&
                             workspace.workspaceId == managerState.activeWorkspaceId
-                        val paneColor = workspaceTabPaneColors[pane.colorSlot.mod(workspaceTabPaneColors.size)]
+                        val paneColor = workspacePaneColor(pane.colorSlot)
                         val title = workspace.tabs[tab.tabId]?.title
                             ?.takeIf(String::isNotBlank)
                             ?: stringResource(R.string.workspace_note_fallback, tab.noteId)
@@ -392,6 +389,11 @@ internal fun WorkspaceTabBar(
             }
         }
     }
+}
+
+@Composable
+private fun workspacePaneColor(slot: Int) = with(MaterialTheme.colorScheme) {
+    listOf(primary, tertiary, secondary)[slot.mod(3)]
 }
 
 private fun reorderInsertionIndex(

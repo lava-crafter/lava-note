@@ -26,7 +26,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -383,8 +382,8 @@ fun ToolbarPreview(config: ToolbarLayoutConfig) {
         Surface(
             modifier = edgeModifier.padding(horizontal = 4.dp, vertical = 2.dp),
             shape = MaterialTheme.shapes.medium,
-            color = Color(0xD9303030),
-            contentColor = Color.White,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
         ) {
             if (orientation == ToolbarOrientation.HORIZONTAL) {
                 Row(

@@ -8,10 +8,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -23,10 +20,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.data.NoteBranchMeta
+import com.lavacrafter.notes.ui.design.component.LavaCard
+import com.lavacrafter.notes.ui.design.component.LavaContextAction
+import com.lavacrafter.notes.ui.design.component.LavaIconButton
+import com.lavacrafter.notes.ui.design.component.LavaMenu
 
 @Composable
 internal fun NoteBranchSidebar(
@@ -151,7 +153,7 @@ internal fun NoteBranchSidebar(
             Text(
                 text = "Branches",
                 style = MaterialTheme.typography.titleMedium,
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.padding(bottom = 4.dp),
             )
         }
@@ -260,7 +262,7 @@ private fun BranchRow(
         modifier = Modifier
             .fillMaxWidth()
             .background(
-                color = if (active) Color(0xFF3D4C7A) else Color(0xFF383838),
+                color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
                 shape = MaterialTheme.shapes.medium,
             )
             .padding(start = 12.dp, top = 8.dp, end = 6.dp, bottom = 8.dp),
@@ -269,56 +271,48 @@ private fun BranchRow(
         Row(
             modifier = Modifier
                 .weight(1f)
+                .semantics { this.selected = active }
                 .clickable(enabled = enabled, onClick = onClick)
                 .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = if (active) "\u2713" else "",
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(end = 10.dp),
             )
             Text(
                 text = branch.displayName,
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
             )
         }
         Box {
-            IconButton(onClick = { menuExpanded = true }, enabled = enabled) {
-                Icon(Icons.Default.MoreVert, contentDescription = "Branch actions", tint = Color.White)
+            LavaIconButton(
+                onClick = { menuExpanded = true },
+                enabled = enabled,
+                contentDescription = "Branch actions",
+            ) {
+                Icon(Icons.Default.MoreVert, contentDescription = null)
             }
-            DropdownMenu(
+            LavaMenu(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false },
-            ) {
-                DropdownMenuItem(
-                    text = { Text("Rename") },
-                    onClick = {
-                        menuExpanded = false
-                        onRename()
-                    },
-                    enabled = enabled,
-                )
-                DropdownMenuItem(
-                    text = { Text("Duplicate") },
-                    onClick = {
-                        menuExpanded = false
-                        onDuplicate()
-                    },
-                    enabled = enabled,
-                )
-                DropdownMenuItem(
-                    text = { Text("Delete") },
-                    onClick = {
-                        menuExpanded = false
-                        onDelete()
-                    },
-                    enabled = enabled && canDelete,
-                )
-            }
+                actions = listOf(
+                    LavaContextAction(id = "rename", label = "Rename", onClick = onRename, enabled = enabled),
+                    LavaContextAction(id = "duplicate", label = "Duplicate", onClick = onDuplicate, enabled = enabled),
+                    LavaContextAction(
+                        id = "delete",
+                        label = "Delete",
+                        onClick = onDelete,
+                        enabled = enabled && canDelete,
+                        destructive = true,
+                        requiresConfirmation = false,
+                    ),
+                ),
+            )
         }
     }
 }
@@ -329,16 +323,18 @@ private fun BranchActionRow(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    Text(
-        text = "+ $label",
-        color = if (enabled) Color(0xFFD8E2FF) else Color(0xFF8E96A8),
-        style = MaterialTheme.typography.bodyLarge,
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color(0xFF2F2F2F), shape = MaterialTheme.shapes.medium)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 12.dp),
-    )
+    LavaCard(
+        modifier = Modifier.fillMaxWidth(),
+        onClick = onClick,
+        enabled = enabled,
+        contentDescription = label,
+    ) {
+        Text(
+            text = "+ $label",
+            color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyLarge,
+        )
+    }
 }
 
 private fun nextDefaultBranchName(branches: List<NoteBranchMeta>): String {

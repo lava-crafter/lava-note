@@ -51,17 +51,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -117,7 +113,12 @@ import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.ui.design.LocalLavaMotion
+import com.lavacrafter.notes.ui.design.component.LavaCard
+import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import com.lavacrafter.notes.ui.design.component.LavaDialog
+import com.lavacrafter.notes.ui.design.component.LavaIconButton
+import com.lavacrafter.notes.ui.design.component.LavaMenu
+import com.lavacrafter.notes.ui.design.component.LavaTooltip
 import com.lavacrafter.notes.model.PageSpec
 import com.lavacrafter.notes.ui.toolbar.RightFastScrollIndicator
 import kotlinx.coroutines.Dispatchers
@@ -593,18 +594,18 @@ internal fun BoxScope.CanvasSidebarToggle(
     sidebarVisible: Boolean,
     onSidebarVisibleChange: (Boolean) -> Unit,
 ) {
-    IconButton(
-        onClick = { onSidebarVisibleChange(!sidebarVisible) },
-        modifier = Modifier
-            .align(Alignment.TopStart)
-            .padding(top = 12.dp, start = 12.dp)
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f), CircleShape),
-    ) {
-        Icon(
-            Icons.Default.GridView,
-            contentDescription = stringResource(R.string.canvas_toggle_sidebar),
-            tint = MaterialTheme.colorScheme.onSurface,
-        )
+    val description = stringResource(R.string.canvas_toggle_sidebar)
+    LavaTooltip(text = description) {
+        LavaIconButton(
+            onClick = { onSidebarVisibleChange(!sidebarVisible) },
+            contentDescription = description,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(top = 12.dp, start = 12.dp),
+        ) {
+            Icon(Icons.Default.GridView, contentDescription = null)
+        }
     }
 }
 
@@ -709,14 +710,17 @@ private fun PageThumbnailList(
         contentPadding = PaddingValues(vertical = 8.dp)
     ) {
         item {
-            Text(
-                text = stringResource(R.string.canvas_new_page_defaults),
-                style = MaterialTheme.typography.labelLarge,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(enabled = !pageActionInFlight) { editDefaults = true }
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-            )
+            LavaCard(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { editDefaults = true },
+                enabled = !pageActionInFlight,
+                contentDescription = stringResource(R.string.canvas_new_page_defaults),
+            ) {
+                Text(
+                    text = stringResource(R.string.canvas_new_page_defaults),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
         }
         items(pageLayout.pageSpecs, key = { it.pageId }) { spec ->
             PageThumbnailItem(
@@ -908,8 +912,12 @@ private fun PageThumbnailItem(
             modifier = Modifier
                 .width(120.dp)
                 .height(120.dp * (spec.heightPx / spec.widthPx))
-                .background(ComposeColor(0xFFF0F0F0), RoundedCornerShape(4.dp))
-                .border(if (isDropTarget) 3.dp else 1.dp, if (isDropTarget) MaterialTheme.colorScheme.primary else ComposeColor.Gray, RoundedCornerShape(4.dp)),
+                .background(ComposeColor(0xFFF0F0F0), MaterialTheme.shapes.extraSmall)
+                .border(
+                    if (isDropTarget) 3.dp else 1.dp,
+                    if (isDropTarget) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                    MaterialTheme.shapes.extraSmall,
+                ),
             contentAlignment = Alignment.Center
         ) {
             if (bitmapState.value != null) {
@@ -922,33 +930,35 @@ private fun PageThumbnailItem(
                 Icon(
                     Icons.Default.Description,
                     contentDescription = null,
-                    tint = ComposeColor.Gray,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(40.dp),
                 )
             }
             Box(modifier = Modifier.align(Alignment.BottomEnd)) {
                 var menuExpanded by remember(spec.pageId) { mutableStateOf(false) }
-                IconButton(onClick = { menuExpanded = true }, enabled = !pageActionInFlight && !isDragged) {
-                    Icon(
-                        Icons.Default.MoreVert,
-                        contentDescription = stringResource(R.string.canvas_page_actions),
-                        tint = ComposeColor.DarkGray,
-                    )
+                LavaIconButton(
+                    onClick = { menuExpanded = true },
+                    enabled = !pageActionInFlight && !isDragged,
+                    contentDescription = stringResource(R.string.canvas_page_actions),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    Icon(Icons.Default.MoreVert, contentDescription = null)
                 }
-                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                    DropdownMenuItem(text = { Text(stringResource(R.string.canvas_insert_page_after)) }, onClick = {
-                        menuExpanded = false
-                        onInsertAfter()
-                    })
-                    DropdownMenuItem(text = { Text(stringResource(R.string.canvas_duplicate)) }, onClick = {
-                        menuExpanded = false
-                        onDuplicate()
-                    })
-                    DropdownMenuItem(text = { Text(stringResource(R.string.canvas_delete)) }, onClick = {
-                        menuExpanded = false
-                        onDelete()
-                    })
-                }
+                LavaMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    actions = listOf(
+                        LavaContextAction("insert-after", stringResource(R.string.canvas_insert_page_after), onInsertAfter),
+                        LavaContextAction("duplicate", stringResource(R.string.canvas_duplicate), onDuplicate),
+                        LavaContextAction(
+                            id = "delete",
+                            label = stringResource(R.string.canvas_delete),
+                            onClick = onDelete,
+                            destructive = true,
+                            requiresConfirmation = false,
+                        ),
+                    ),
+                )
             }
         }
         Text(
