@@ -376,10 +376,14 @@ internal fun rememberCanvasToolbarActions(
         CanvasToolbarActions(
             onToolbarConfigChanged = { latestToolbarConfigChange.value(it.sanitized()) },
             onToolbarBoundsChanged = { latestToolbarBoundsChange.value(it) },
-            onActiveMenuToolChange = { latestRouteBindings.value.activeMenuTool = it },
+            onActiveMenuToolChange = {
+                val bindings = latestRouteBindings.value
+                bindings.activeMenuTool = it?.takeIf { tool -> tool == bindings.selectedToolType }
+            },
             onSelectedToolTypeChange = {
                 val bindings = latestRouteBindings.value
                 if (bindings.selectedToolType != it) {
+                    bindings.activeMenuTool = null
                     latestBeforeSelectedToolTypeChange.value(it)
                     bindings.selectedToolType = it
                 }

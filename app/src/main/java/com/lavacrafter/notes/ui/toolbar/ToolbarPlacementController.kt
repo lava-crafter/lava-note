@@ -21,10 +21,9 @@ data class ToolbarPixelSize(
     val height: Float,
 )
 
-/** Pure geometry for toolbar dragging, edge previews, docking, and undocking. */
+/** Pure geometry for toolbar dragging, edge previews, and docking. */
 class ToolbarPlacementController(
     private val snapThresholdPx: Float,
-    private val releaseThresholdPx: Float,
 ) {
     fun placement(config: ToolbarLayoutConfig): ToolbarPlacement =
         if (config.dockEdge == ToolbarDockEdge.NONE) {
@@ -51,10 +50,10 @@ class ToolbarPlacementController(
                 x = config.position.x.coerceIn(0f, 1f) * maxX,
                 y = config.position.y.coerceIn(0f, 1f) * maxY,
             )
-            ToolbarDockEdge.TOP -> ToolbarPixelPosition(config.dockedOffset.coerceIn(0f, 1f) * maxX, 0f)
-            ToolbarDockEdge.BOTTOM -> ToolbarPixelPosition(config.dockedOffset.coerceIn(0f, 1f) * maxX, maxY)
-            ToolbarDockEdge.LEFT -> ToolbarPixelPosition(0f, config.dockedOffset.coerceIn(0f, 1f) * maxY)
-            ToolbarDockEdge.RIGHT -> ToolbarPixelPosition(maxX, config.dockedOffset.coerceIn(0f, 1f) * maxY)
+            ToolbarDockEdge.TOP -> ToolbarPixelPosition(maxX / 2f, 0f)
+            ToolbarDockEdge.BOTTOM -> ToolbarPixelPosition(maxX / 2f, maxY)
+            ToolbarDockEdge.LEFT -> ToolbarPixelPosition(0f, maxY / 2f)
+            ToolbarDockEdge.RIGHT -> ToolbarPixelPosition(maxX, maxY / 2f)
         }
     }
 
@@ -98,59 +97,11 @@ class ToolbarPlacementController(
         policy: ToolbarDockPolicy,
     ): ToolbarLayoutConfig {
         val edge = dockPreviewEdge(config, viewport, toolbar, policy) ?: return config.undocked().sanitized()
-        val position = positionFor(config, viewport, toolbar)
-        val maxX = (viewport.width - toolbar.width).coerceAtLeast(1f)
-        val maxY = (viewport.height - toolbar.height).coerceAtLeast(1f)
-        val offset = when (edge) {
-            ToolbarDockEdge.TOP, ToolbarDockEdge.BOTTOM -> position.x / maxX
-            ToolbarDockEdge.LEFT, ToolbarDockEdge.RIGHT -> position.y / maxY
-            ToolbarDockEdge.NONE -> 0.5f
-        }
-        return config.copy(dockEdge = edge, dockedOffset = offset.coerceIn(0f, 1f)).sanitized()
+        return config.copy(dockEdge = edge, dockedOffset = 0.5f).sanitized()
     }
 
-    fun dragDocked(
-        config: ToolbarLayoutConfig,
-        totalDeltaX: Float,
-        totalDeltaY: Float,
-        viewport: ToolbarPixelSize,
-        toolbar: ToolbarPixelSize,
-    ): ToolbarLayoutConfig {
-        if (config.dockEdge == ToolbarDockEdge.NONE) return config
-        val inwardDistance = when (config.dockEdge) {
-            ToolbarDockEdge.TOP -> totalDeltaY
-            ToolbarDockEdge.BOTTOM -> -totalDeltaY
-            ToolbarDockEdge.LEFT -> totalDeltaX
-            ToolbarDockEdge.RIGHT -> -totalDeltaX
-            ToolbarDockEdge.NONE -> 0f
-        }
-        if (inwardDistance > releaseThresholdPx) {
-            val dockedPosition = positionFor(config, viewport, toolbar)
-            return config.copy(
-                dockEdge = ToolbarDockEdge.NONE,
-                position = normalizedFloatingPosition(
-                    ToolbarPixelPosition(
-                        x = dockedPosition.x + totalDeltaX,
-                        y = dockedPosition.y + totalDeltaY,
-                    ),
-                    viewport,
-                    toolbar,
-                ),
-            ).sanitized()
-        }
-
-        val maxAlongEdge = when (config.dockEdge) {
-            ToolbarDockEdge.TOP, ToolbarDockEdge.BOTTOM -> (viewport.width - toolbar.width).coerceAtLeast(1f)
-            ToolbarDockEdge.LEFT, ToolbarDockEdge.RIGHT -> (viewport.height - toolbar.height).coerceAtLeast(1f)
-            ToolbarDockEdge.NONE -> 1f
-        }
-        val alongDelta = when (config.dockEdge) {
-            ToolbarDockEdge.TOP, ToolbarDockEdge.BOTTOM -> totalDeltaX
-            ToolbarDockEdge.LEFT, ToolbarDockEdge.RIGHT -> totalDeltaY
-            ToolbarDockEdge.NONE -> 0f
-        }
-        return config.copy(dockedOffset = (config.dockedOffset + alongDelta / maxAlongEdge).coerceIn(0f, 1f))
-    }
+    /** Docked toolbars stay centered and do not move along or away from their edge. */
+    fun dragDocked(config: ToolbarLayoutConfig): ToolbarLayoutConfig = config
 
     /** Applies a small keyboard nudge without changing the toolbar's floating/docked mode. */
     fun nudge(
@@ -164,19 +115,7 @@ class ToolbarPlacementController(
             return dragFloating(config, deltaX, deltaY, viewport, toolbar).sanitized()
         }
 
-        val maxAlongEdge = when (config.dockEdge) {
-            ToolbarDockEdge.TOP, ToolbarDockEdge.BOTTOM -> (viewport.width - toolbar.width).coerceAtLeast(1f)
-            ToolbarDockEdge.LEFT, ToolbarDockEdge.RIGHT -> (viewport.height - toolbar.height).coerceAtLeast(1f)
-            ToolbarDockEdge.NONE -> 1f
-        }
-        val alongDelta = when (config.dockEdge) {
-            ToolbarDockEdge.TOP, ToolbarDockEdge.BOTTOM -> deltaX
-            ToolbarDockEdge.LEFT, ToolbarDockEdge.RIGHT -> deltaY
-            ToolbarDockEdge.NONE -> 0f
-        }
-        return config.copy(
-            dockedOffset = (config.dockedOffset + alongDelta / maxAlongEdge).coerceIn(0f, 1f),
-        ).sanitized()
+        return config.sanitized()
     }
 
     fun applyPolicy(config: ToolbarLayoutConfig, policy: ToolbarDockPolicy): ToolbarLayoutConfig =

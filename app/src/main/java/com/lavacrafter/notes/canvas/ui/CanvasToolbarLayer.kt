@@ -30,7 +30,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Draw
@@ -134,6 +133,7 @@ internal fun BoxScope.CanvasToolbarLayer(
         modifier = Modifier.automationTag(AutomationTags.canvasToolbar),
         onConfigChanged = onToolbarConfigChanged,
         moveToolbarContentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_toolbar_move),
+        onDragStarted = { onActiveMenuToolChange(null) },
         onBoundsChanged = onToolbarBoundsChanged,
     ) { action ->
         when (action) {
@@ -152,7 +152,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                         if (selectedToolType == ToolType.PEN) onActiveMenuToolChange(ToolType.PEN)
                         onSelectedToolTypeChange(ToolType.PEN)
                     },
-                    showMenu = activeMenuTool == ToolType.PEN,
+                    showMenu = activeMenuTool == ToolType.PEN && selectedToolType == ToolType.PEN,
                     onDismissMenu = { onActiveMenuToolChange(null) },
                     indicatorColor = selectedPenPreset.effectiveColor,
                     indicatorThickness = fountainPenStatusStrokeWidth(selectedPenPreset.size),
@@ -182,7 +182,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                         if (selectedToolType == ToolType.HIGHLIGHTER) onActiveMenuToolChange(ToolType.HIGHLIGHTER)
                         onSelectedToolTypeChange(ToolType.HIGHLIGHTER)
                     },
-                    showMenu = activeMenuTool == ToolType.HIGHLIGHTER,
+                    showMenu = activeMenuTool == ToolType.HIGHLIGHTER && selectedToolType == ToolType.HIGHLIGHTER,
                     onDismissMenu = { onActiveMenuToolChange(null) },
                     indicatorColor = highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }
                         ?.effectiveColor ?: highlighterPresets.first().effectiveColor,
@@ -212,7 +212,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                         if (selectedToolType == ToolType.ERASER) onActiveMenuToolChange(ToolType.ERASER)
                         onSelectedToolTypeChange(ToolType.ERASER)
                     },
-                    showMenu = activeMenuTool == ToolType.ERASER,
+                    showMenu = activeMenuTool == ToolType.ERASER && selectedToolType == ToolType.ERASER,
                     onDismissMenu = { onActiveMenuToolChange(null) }
                 ) {
                     EraserSettingsPanel(eraserSize = eraserSize, onEraserSizeChange = onEraserSizeChange)
@@ -234,7 +234,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                         CircularProgressIndicator(
                             modifier = Modifier.size(22.dp),
                             strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.inverseOnSurface,
+                            color = MaterialTheme.colorScheme.onSurface,
                         )
                     }
                 } else {
@@ -288,7 +288,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                         onShapesModeEnabled()
                         onSelectedToolTypeChange(ToolType.SHAPES)
                     },
-                    showMenu = activeMenuTool == ToolType.SHAPES,
+                    showMenu = activeMenuTool == ToolType.SHAPES && selectedToolType == ToolType.SHAPES,
                     onDismissMenu = { onActiveMenuToolChange(null) }
                 ) {
                     ShapeSettingsPanel(
@@ -486,7 +486,7 @@ internal fun ToolButtonWithMenu(
                 contentColor = if (isSelected) {
                     MaterialTheme.colorScheme.onPrimaryContainer
                 } else {
-                    MaterialTheme.colorScheme.inverseOnSurface
+                    MaterialTheme.colorScheme.onSurface
                 },
                 modifier = Modifier.automationTag(automationTag),
             ) {
@@ -494,13 +494,6 @@ internal fun ToolButtonWithMenu(
                     imageVector = icon,
                     contentDescription = null,
                     modifier = Modifier.size(22.dp),
-                )
-                Icon(
-                    imageVector = Icons.Default.ArrowDropDown,
-                    contentDescription = null,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .size(12.dp),
                 )
             }
         }
@@ -516,7 +509,10 @@ internal fun ToolButtonWithMenu(
             expanded = showMenu,
             onDismissRequest = onDismissMenu,
             offset = DpOffset(0.dp, 10.dp),
-            properties = PopupProperties(focusable = true)
+            properties = PopupProperties(
+                focusable = true,
+                dismissOnClickOutside = true,
+            )
         ) {
             menuContent()
         }
@@ -540,7 +536,7 @@ private fun ToolbarActionIconButton(
                 onClick = onClick,
                 contentDescription = contentDescription,
                 enabled = enabled,
-                contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 modifier = modifier,
             ) {
                 Icon(
@@ -558,7 +554,7 @@ private fun ToolbarActionIconButton(
                 contentColor = if (selected) {
                     MaterialTheme.colorScheme.onPrimaryContainer
                 } else {
-                    MaterialTheme.colorScheme.inverseOnSurface
+                    MaterialTheme.colorScheme.onSurface
                 },
                 modifier = modifier,
             ) {

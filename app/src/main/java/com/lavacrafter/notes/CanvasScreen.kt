@@ -949,6 +949,7 @@ internal fun CanvasScreen(
     // the just-created low-latency stroke, making the first pen stroke vanish.
     fun selectCanvasTool(toolType: ToolType) {
         if (selectedToolType == toolType) return
+        toolbarRouteBindings.activeMenuTool = null
         toolChangeActions.onToolChanged(toolType)
         selectedToolType = toolType
     }

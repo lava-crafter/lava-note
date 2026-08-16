@@ -4,21 +4,32 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Brush
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.SettingsUiState
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.data.ToolbarDockPolicy
+import com.lavacrafter.notes.canvas.ui.ToolButtonWithMenu
+import com.lavacrafter.notes.model.ToolType
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -28,7 +39,7 @@ class FloatingNoteToolbarComposeUiTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
-    fun dragCommitsPositionOnlyOnceAtGestureEnd() {
+    fun longPressDragCommitsPositionOnlyOnceAtGestureEnd() {
         var commitCount = 0
 
         composeRule.setContent {
@@ -52,7 +63,8 @@ class FloatingNoteToolbarComposeUiTest {
 
         composeRule.onNodeWithTag("floating-toolbar").performTouchInput {
             down(center)
-            moveBy(Offset(240f, 0f), delayMillis = 300L)
+            advanceEventTime(700L)
+            moveBy(Offset(240f, 0f))
             up()
         }
 
@@ -88,7 +100,7 @@ class FloatingNoteToolbarComposeUiTest {
     }
 
     @Test
-    fun inwardToolbarDragUndocksAndRestoresFloatingOrientation() {
+    fun dockedInwardLongPressDragDoesNotUndockOrCommit() {
         var committed: ToolbarLayoutConfig? = null
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
@@ -112,18 +124,18 @@ class FloatingNoteToolbarComposeUiTest {
 
         composeRule.onNodeWithTag("docked-toolbar").performTouchInput {
             down(center)
-            moveBy(Offset(0f, 240f), delayMillis = 300L)
+            advanceEventTime(700L)
+            moveBy(Offset(0f, 240f))
             up()
         }
 
-        composeRule.runOnIdle {
-            assertEquals(ToolbarDockEdge.NONE, committed?.dockEdge)
-            assertEquals(ToolbarOrientation.VERTICAL, committed?.orientation)
-        }
+        composeRule.runOnIdle { assertEquals(null, committed) }
+        val semantics = composeRule.onNodeWithTag("docked-toolbar").fetchSemanticsNode().config
+        assertEquals(ToolbarDockEdge.TOP.name, semantics[ToolbarDockEdgeSemanticsKey])
     }
 
     @Test
-    fun toolbarSurfaceIsFocusableAndKeyboardReachable() {
+    fun childActionRemainsFocusableAndClickable() {
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 Box(Modifier.fillMaxSize()) {
@@ -136,20 +148,26 @@ class FloatingNoteToolbarComposeUiTest {
                         onConfigChanged = {},
                         moveToolbarContentDescription = "Move toolbar",
                         modifier = Modifier.testTag("floating-toolbar"),
-                    ) {
-                        Box(Modifier.size(48.dp))
+                    ) { action ->
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .testTag("toolbar-action-${action.name}")
+                                .clickable {},
+                        )
                     }
                 }
             }
         }
 
-        composeRule.onNodeWithTag("floating-toolbar")
+        composeRule.onNodeWithTag("toolbar-action-PEN")
             .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Focused))
+            .assertHasClickAction()
             .assertExists()
     }
 
     @Test
-    fun directDragFromPenAndUndoCancelsClickButTapAndTinyMovementClickOnce() {
+    fun tapAndTinyMovementClickOnceWithoutMovingToolbar() {
         var penClickCount = 0
         var undoClickCount = 0
         var configCommitCount = 0
@@ -186,35 +204,251 @@ class FloatingNoteToolbarComposeUiTest {
 
         composeRule.onNodeWithTag("toolbar-action-PEN").performTouchInput {
             down(center)
-            moveBy(Offset(1f, 1f))
-            up()
-        }
-        composeRule.runOnIdle { assertEquals(1, penClickCount) }
-
-        composeRule.onNodeWithTag("toolbar-action-PEN").performTouchInput {
-            down(center)
-            moveBy(Offset(240f, 0f), delayMillis = 300L)
             up()
         }
         composeRule.runOnIdle {
             assertEquals(1, penClickCount)
+            assertEquals(0, configCommitCount)
+        }
+
+        composeRule.onNodeWithTag("toolbar-action-UNDO").performTouchInput {
+            down(center)
+            moveBy(Offset(1f, 1f))
+            up()
+        }
+        composeRule.runOnIdle {
+            assertEquals(1, undoClickCount)
+            assertEquals(0, configCommitCount)
+        }
+    }
+
+    @Test
+    fun fastSwipeBeforeLongPressDoesNotMoveToolbar() {
+        var penClickCount = 0
+        var configCommitCount = 0
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.fillMaxSize()) {
+                    FloatingNoteToolbar(
+                        config = ToolbarLayoutConfig(
+                            visibleActions = listOf(ToolbarAction.PEN),
+                            position = ToolbarPosition(x = 0f, y = 0f),
+                        ),
+                        dockPolicy = ToolbarDockPolicy.DISABLED,
+                        onConfigChanged = { configCommitCount += 1 },
+                        moveToolbarContentDescription = "Move toolbar",
+                        modifier = Modifier.testTag("floating-toolbar"),
+                    ) { action ->
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .testTag("toolbar-action-${action.name}")
+                                .clickable { if (action == ToolbarAction.PEN) penClickCount += 1 },
+                        )
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("toolbar-action-PEN").performTouchInput {
+            down(center)
+            moveBy(Offset(240f, 0f))
+            up()
+        }
+        composeRule.runOnIdle {
+            assertEquals(0, penClickCount)
+            assertEquals(0, configCommitCount)
+        }
+    }
+
+    @Test
+    fun longPressDragFromPenAndUndoCancelsActionsAndCommitsOnceEach() {
+        var penClickCount = 0
+        var undoClickCount = 0
+        var configCommitCount = 0
+        var dragStartCount = 0
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.fillMaxSize()) {
+                    FloatingNoteToolbar(
+                        config = ToolbarLayoutConfig(
+                            visibleActions = listOf(ToolbarAction.PEN, ToolbarAction.UNDO),
+                            position = ToolbarPosition(x = 0f, y = 0f),
+                        ),
+                        dockPolicy = ToolbarDockPolicy.DISABLED,
+                        onConfigChanged = { configCommitCount += 1 },
+                        moveToolbarContentDescription = "Move toolbar",
+                        onDragStarted = { dragStartCount += 1 },
+                        modifier = Modifier.testTag("floating-toolbar"),
+                    ) { action ->
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .testTag("toolbar-action-${action.name}")
+                                .clickable {
+                                    when (action) {
+                                        ToolbarAction.PEN -> penClickCount += 1
+                                        ToolbarAction.UNDO -> undoClickCount += 1
+                                        else -> error("Unexpected test action: $action")
+                                    }
+                                },
+                        )
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("toolbar-action-PEN").performTouchInput {
+            down(center)
+            advanceEventTime(700L)
+            moveBy(Offset(120f, 0f))
+            up()
+        }
+        composeRule.runOnIdle {
+            assertEquals(0, penClickCount)
+            assertEquals(1, dragStartCount)
             assertEquals(1, configCommitCount)
         }
 
         composeRule.onNodeWithTag("toolbar-action-UNDO").performTouchInput {
             down(center)
-            up()
-        }
-        composeRule.runOnIdle { assertEquals(1, undoClickCount) }
-
-        composeRule.onNodeWithTag("toolbar-action-UNDO").performTouchInput {
-            down(center)
-            moveBy(Offset(240f, 0f), delayMillis = 300L)
+            advanceEventTime(700L)
+            moveBy(Offset(120f, 0f))
             up()
         }
         composeRule.runOnIdle {
-            assertEquals(1, undoClickCount)
+            assertEquals(0, undoClickCount)
+            assertEquals(2, dragStartCount)
             assertEquals(2, configCommitCount)
         }
+    }
+
+    @Test
+    fun dockedAlongEdgeLongPressDragDoesNotCommitOffset() {
+        var commitCount = 0
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.fillMaxSize()) {
+                    FloatingNoteToolbar(
+                        config = ToolbarLayoutConfig(
+                            visibleActions = listOf(ToolbarAction.PEN),
+                            dockEdge = ToolbarDockEdge.TOP,
+                            dockedOffset = 0.2f,
+                        ),
+                        dockPolicy = ToolbarDockPolicy.AUTO_EDGE,
+                        onConfigChanged = { commitCount += 1 },
+                        moveToolbarContentDescription = "Move toolbar",
+                        modifier = Modifier.testTag("docked-toolbar"),
+                    ) {
+                        Box(Modifier.size(48.dp))
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("docked-toolbar").performTouchInput {
+            down(center)
+            advanceEventTime(700L)
+            moveBy(Offset(240f, 0f))
+            up()
+        }
+
+        composeRule.runOnIdle { assertEquals(0, commitCount) }
+    }
+
+    @Test
+    fun openMenuDismissesAndLetsTapReachAnotherTool() {
+        val selectedTool = mutableStateOf(ToolType.PEN)
+        val activeMenuTool = mutableStateOf<ToolType?>(null)
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Row {
+                    listOf(ToolType.PEN, ToolType.HIGHLIGHTER).forEach { tool ->
+                        ToolButtonWithMenu(
+                            icon = Icons.Default.Brush,
+                            contentDescription = tool.name,
+                            isSelected = selectedTool.value == tool,
+                            onClick = {
+                                if (selectedTool.value == tool) {
+                                    activeMenuTool.value = tool
+                                } else {
+                                    activeMenuTool.value = null
+                                    selectedTool.value = tool
+                                }
+                            },
+                            showMenu = activeMenuTool.value == tool && selectedTool.value == tool,
+                            onDismissMenu = { activeMenuTool.value = null },
+                        ) {
+                            Box(Modifier.size(48.dp).testTag("tool-menu-${tool.name}"))
+                        }
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithContentDescription(ToolType.PEN.name).performClick()
+        composeRule.onNodeWithTag("tool-menu-PEN").assertIsDisplayed()
+
+        composeRule.onNodeWithContentDescription(ToolType.HIGHLIGHTER.name).performClick()
+        composeRule.runOnIdle {
+            assertEquals(ToolType.HIGHLIGHTER, selectedTool.value)
+            assertEquals(null, activeMenuTool.value)
+        }
+        composeRule.onAllNodesWithTag("tool-menu-PEN").assertCountEquals(0)
+    }
+
+    @Test
+    fun openMenuClosesWhenLongPressToolbarDragStarts() {
+        val activeMenuTool = mutableStateOf<ToolType?>(null)
+        var commitCount = 0
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.fillMaxSize()) {
+                    FloatingNoteToolbar(
+                        config = ToolbarLayoutConfig(
+                            visibleActions = listOf(ToolbarAction.PEN),
+                            position = ToolbarPosition(x = 0f, y = 0f),
+                        ),
+                        dockPolicy = ToolbarDockPolicy.DISABLED,
+                        onConfigChanged = { commitCount += 1 },
+                        moveToolbarContentDescription = "Move toolbar",
+                        onDragStarted = { activeMenuTool.value = null },
+                    ) { action ->
+                        if (action == ToolbarAction.PEN) {
+                            ToolButtonWithMenu(
+                                icon = Icons.Default.Brush,
+                                contentDescription = "PEN",
+                                isSelected = true,
+                                onClick = { activeMenuTool.value = ToolType.PEN },
+                                showMenu = activeMenuTool.value == ToolType.PEN,
+                                onDismissMenu = { activeMenuTool.value = null },
+                            ) {
+                                Box(Modifier.size(48.dp).testTag("pen-menu"))
+                            }
+                        } else {
+                            Box(Modifier.size(48.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("PEN").performClick()
+        composeRule.onNodeWithTag("pen-menu").assertIsDisplayed()
+
+        composeRule.onNodeWithContentDescription("PEN").performTouchInput {
+            down(center)
+            advanceEventTime(700L)
+            moveBy(Offset(180f, 0f))
+            up()
+        }
+
+        composeRule.onAllNodesWithTag("pen-menu").assertCountEquals(0)
+        composeRule.runOnIdle { assertEquals(1, commitCount) }
     }
 }

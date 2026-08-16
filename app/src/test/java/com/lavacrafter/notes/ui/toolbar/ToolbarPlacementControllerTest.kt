@@ -10,7 +10,6 @@ class ToolbarPlacementControllerTest {
     private val horizontalToolbar = ToolbarPixelSize(width = 400f, height = 48f)
     private val controller = ToolbarPlacementController(
         snapThresholdPx = 40f,
-        releaseThresholdPx = 56f,
     )
 
     @Test
@@ -42,45 +41,18 @@ class ToolbarPlacementControllerTest {
                 ToolbarDockPolicy.AUTO_EDGE,
             )
             assertEquals(edge, result.dockEdge)
+            assertEquals(0.5f, result.dockedOffset)
         }
     }
 
     @Test
-    fun dockedOffsetIsClamped() {
+    fun dockedToolbarIsCenteredAndIgnoresAlongEdgeDrag() {
         val config = ToolbarLayoutConfig(
             dockEdge = ToolbarDockEdge.TOP,
             dockedOffset = 0.95f,
         )
-        assertEquals(
-            1f,
-            controller.dragDocked(config, 500f, 0f, viewport, horizontalToolbar).dockedOffset,
-        )
-        assertEquals(
-            0f,
-            controller.dragDocked(config, -1000f, 0f, viewport, horizontalToolbar).dockedOffset,
-        )
-    }
-
-    @Test
-    fun inwardDragReleasesDockAndKeepsLastFloatingOrientation() {
-        val config = ToolbarLayoutConfig(
-            orientation = ToolbarOrientation.VERTICAL,
-            position = ToolbarPosition(0.7f, 0.3f),
-            dockEdge = ToolbarDockEdge.TOP,
-        )
-        assertEquals(ToolbarOrientation.HORIZONTAL, controller.resolvedOrientation(config))
-
-        val result = controller.dragDocked(
-            config,
-            totalDeltaX = 0f,
-            totalDeltaY = 80f,
-            viewport = viewport,
-            toolbar = horizontalToolbar,
-        )
-
-        assertEquals(ToolbarDockEdge.NONE, result.dockEdge)
-        assertEquals(ToolbarOrientation.VERTICAL, controller.resolvedOrientation(result))
-        assertEquals(ToolbarOrientation.VERTICAL, result.orientation)
+        assertEquals(ToolbarPixelPosition(300f, 0f), controller.positionFor(config, viewport, horizontalToolbar))
+        assertEquals(config, controller.dragDocked(config))
     }
 
     @Test
@@ -118,7 +90,7 @@ class ToolbarPlacementControllerTest {
     }
 
     @Test
-    fun keyboardNudgeMovesFloatingAndDockedToolbarWithoutChangingMode() {
+    fun keyboardNudgeMovesOnlyFloatingToolbar() {
         val floating = controller.nudge(
             config = ToolbarLayoutConfig(position = ToolbarPosition(0.5f, 0.5f)),
             deltaX = 100f,
@@ -137,8 +109,23 @@ class ToolbarPlacementControllerTest {
             viewport = viewport,
             toolbar = horizontalToolbar,
         )
-        assertEquals(ToolbarDockEdge.TOP, docked.dockEdge)
-        assertTrue(docked.dockedOffset > 0.5f)
+        assertEquals(ToolbarLayoutConfig(dockEdge = ToolbarDockEdge.TOP, dockedOffset = 0.5f), docked)
+    }
+
+    @Test
+    fun dockEdgesResolveToExpectedOrientation() {
+        listOf(ToolbarDockEdge.TOP, ToolbarDockEdge.BOTTOM).forEach { edge ->
+            assertEquals(
+                ToolbarOrientation.HORIZONTAL,
+                controller.resolvedOrientation(ToolbarLayoutConfig(orientation = ToolbarOrientation.VERTICAL, dockEdge = edge)),
+            )
+        }
+        listOf(ToolbarDockEdge.LEFT, ToolbarDockEdge.RIGHT).forEach { edge ->
+            assertEquals(
+                ToolbarOrientation.VERTICAL,
+                controller.resolvedOrientation(ToolbarLayoutConfig(orientation = ToolbarOrientation.HORIZONTAL, dockEdge = edge)),
+            )
+        }
     }
 
     private fun edgePositions(): List<ToolbarPosition> = listOf(

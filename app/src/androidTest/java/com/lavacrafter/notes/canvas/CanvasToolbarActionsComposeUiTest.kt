@@ -6,6 +6,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import com.lavacrafter.notes.canvas.tools.CanvasBrushState
 import com.lavacrafter.notes.canvas.ui.CanvasToolbarRouteBindings
+import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
@@ -59,6 +60,44 @@ class CanvasToolbarActionsComposeUiTest {
             latestActions.onAddPage()
             assertEquals(2, addPageCalls)
             assertEquals(emptyList<String>(), toastMessages)
+        }
+    }
+
+    @Test
+    fun toolMenuStaysBoundToSelectedToolAndClosesOnToolChange() {
+        lateinit var bindings: CanvasToolbarRouteBindings
+        lateinit var actions: CanvasToolbarActions
+
+        composeRule.setContent {
+            val uiState = remember { CanvasUiState(initialSavedCanvasPageHeight = null) }
+            bindings = remember {
+                CanvasToolbarRouteBindings.from(
+                    toolState = CanvasToolState(uiState),
+                    brushState = CanvasBrushState(),
+                )
+            }
+            actions = rememberCanvasToolbarActions(
+                toolbarConfig = ToolbarLayoutConfig(),
+                onToolbarConfigChange = {},
+                onToolbarBoundsChange = {},
+                routeBindings = bindings,
+                onUndo = {},
+                onRedo = {},
+                onAddPage = {},
+                documentMutationBlockedMessage = "loading",
+            )
+        }
+
+        composeRule.runOnIdle {
+            actions.onActiveMenuToolChange(ToolType.HIGHLIGHTER)
+            assertEquals(null, bindings.activeMenuTool)
+
+            actions.onActiveMenuToolChange(ToolType.PEN)
+            assertEquals(ToolType.PEN, bindings.activeMenuTool)
+
+            actions.onSelectedToolTypeChange(ToolType.HIGHLIGHTER)
+            assertEquals(ToolType.HIGHLIGHTER, bindings.selectedToolType)
+            assertEquals(null, bindings.activeMenuTool)
         }
     }
 }
