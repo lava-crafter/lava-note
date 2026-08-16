@@ -46,13 +46,13 @@ internal class CanvasBrushController(
         appPreferences.setBrushSettings(state.snapshot())
     }
 
-    private fun brushFromPreset(preset: BrushPresetState, type: ToolType = preset.id.toolType()): Brush {
+    private fun brushFromPreset(preset: BrushPresetState, type: ToolType = preset.kind.toolType()): Brush {
         return Brush(
             type = type,
             color = preset.effectiveColor.toArgb(),
             size = preset.size,
-            alpha = if (preset.id.supportsOpacity()) preset.alpha else 1f,
-            penMode = preset.id.penMode(),
+            alpha = if (preset.kind.supportsOpacity()) preset.alpha else 1f,
+            penMode = preset.kind.penMode(),
             epsilon = if (type == ToolType.SHAPES) 0.05f else 0.01f,
         )
     }

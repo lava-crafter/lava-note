@@ -38,6 +38,10 @@ internal class CanvasToolbarRouteBindings(
     var selectedHighlighterPresetId by brushState::selectedHighlighterPresetId
     var eraserSize by brushState::eraserSize
 
+    fun addPenPreset() = brushState.addPenPreset()
+
+    fun deletePenPreset(id: com.lavacrafter.notes.canvas.tools.BrushPresetId) = brushState.deletePenPreset(id)
+
     companion object {
         fun from(
             toolState: CanvasToolState,

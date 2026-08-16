@@ -2,10 +2,15 @@ package com.lavacrafter.notes.data
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.util.Base64
 import java.io.File
 import java.util.UUID
+import com.lavacrafter.notes.canvas.tools.CanvasBrushState
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.protobuf.ProtoBuf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -71,6 +76,70 @@ class AppPreferencesExpressiveUiTest {
         assertEquals(LibraryContentMode.GRID, LibraryContentMode.fromStored("unknown"))
     }
 
+    @Test
+    fun brushSettingsV2PersistAcrossInstances() = runBlocking {
+        val context = isolatedContext()
+        val state = CanvasBrushState()
+        val added = state.addPenPreset()
+        added.size = 11f
+
+        AppPreferences(context).setBrushSettings(state.snapshot())
+        val restored = CanvasBrushState().apply {
+            restore(AppPreferences(context).brushSettings.first())
+        }
+
+        assertEquals(3, restored.penPresets.size)
+        assertEquals(added.id, restored.selectedPenPresetId)
+        assertEquals(11f, restored.selectedPenPreset().size, 0f)
+    }
+
+    @Test
+    fun deletedPenPresetStaysDeletedAfterReload() = runBlocking {
+        val context = isolatedContext()
+        val state = CanvasBrushState()
+        val added = state.addPenPreset()
+        state.deletePenPreset(added.id)
+
+        AppPreferences(context).setBrushSettings(state.snapshot())
+        val restored = CanvasBrushState().apply {
+            restore(AppPreferences(context).brushSettings.first())
+        }
+
+        assertEquals(2, restored.penPresets.size)
+        assertEquals(state.selectedPenPresetId, restored.selectedPenPresetId)
+    }
+
+    @Test
+    fun legacyBrushSettingsDecodeIntoV2MigrationData() {
+        val encoded = encodeLegacyBrushSettings(
+            LegacyBrushSettingsSnapshot(
+                selectedPenPresetId = "PEN_2",
+                pen2 = LegacyBrushPresetSnapshot(colorArgb = android.graphics.Color.BLUE, size = 8f, alpha = 0.25f),
+            ),
+        )
+
+        val restored = CanvasBrushState().apply {
+            restore(AppPreferences(isolatedContext()).decodeBrushSettings(encoded))
+        }
+
+        assertEquals(android.graphics.Color.BLUE, restored.selectedPenPreset().snapshot().colorArgb)
+        assertEquals(8f, restored.selectedPenPreset().size, 0f)
+    }
+
+    @Test
+    fun malformedBrushSettingsFallBackToDefaults() {
+        val decoded = AppPreferences(isolatedContext()).decodeBrushSettings("not-base64")
+
+        assertEquals(2, decoded.version)
+        assertEquals(emptyList<BrushPresetSnapshot>(), decoded.penPresets)
+    }
+
+    @OptIn(ExperimentalSerializationApi::class)
+    private fun encodeLegacyBrushSettings(settings: LegacyBrushSettingsSnapshot): String {
+        val bytes = ProtoBuf.encodeToByteArray(LegacyBrushSettingsSnapshot.serializer(), settings)
+        return Base64.encodeToString(bytes, Base64.NO_WRAP)
+    }
+
     private fun isolatedContext(): Context {
         val base = RuntimeEnvironment.getApplication()
         return object : ContextWrapper(base) {
@@ -85,3 +154,22 @@ class AppPreferencesExpressiveUiTest {
         }
     }
 }
+
+@Serializable
+private data class LegacyBrushPresetSnapshot(
+    val colorArgb: Int = android.graphics.Color.BLACK,
+    val size: Float = 5f,
+    val alpha: Float = 1f,
+)
+
+@Serializable
+private data class LegacyBrushSettingsSnapshot(
+    val version: Int = 1,
+    val selectedPenPresetId: String = "PEN_1",
+    val selectedHighlighterPresetId: String = "HIGHLIGHTER_1",
+    val pen1: LegacyBrushPresetSnapshot = LegacyBrushPresetSnapshot(),
+    val pen2: LegacyBrushPresetSnapshot = LegacyBrushPresetSnapshot(colorArgb = 0xFF1565C0.toInt(), size = 5.5f),
+    val pencil: LegacyBrushPresetSnapshot = LegacyBrushPresetSnapshot(colorArgb = 0xFF616161.toInt(), size = 4.5f, alpha = 0.72f),
+    val highlighter1: LegacyBrushPresetSnapshot = LegacyBrushPresetSnapshot(colorArgb = 0xFFF9A825.toInt(), size = 30f, alpha = 0.4f),
+    val highlighter2: LegacyBrushPresetSnapshot = LegacyBrushPresetSnapshot(colorArgb = 0xFF80CBC4.toInt(), size = 30f, alpha = 0.4f),
+)

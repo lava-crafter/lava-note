@@ -99,11 +99,10 @@ internal fun BoxScope.CanvasToolbarLayer(
     onSelectedPenPresetIdChange: (BrushPresetId) -> Unit,
     selectedHighlighterPresetId: BrushPresetId,
     onSelectedHighlighterPresetIdChange: (BrushPresetId) -> Unit,
-    penPreset1: BrushPresetState,
-    penPreset2: BrushPresetState,
-    pencilPreset: BrushPresetState,
-    highlighterPreset1: BrushPresetState,
-    highlighterPreset2: BrushPresetState,
+    penPresets: List<BrushPresetState>,
+    highlighterPresets: List<BrushPresetState>,
+    onAddPenPreset: () -> Unit,
+    onDeletePenPreset: (BrushPresetId) -> Unit,
     eraserSize: Float,
     interactionKey: Any?,
     onEraserSizeChange: (Float) -> Unit,
@@ -146,12 +145,8 @@ internal fun BoxScope.CanvasToolbarLayer(
                     },
                     showMenu = activeMenuTool == ToolType.PEN,
                     onDismissMenu = { onActiveMenuToolChange(null) },
-                    indicatorColor = when (selectedPenPresetId) {
-                        BrushPresetId.PEN_1 -> penPreset1.effectiveColor
-                        BrushPresetId.PEN_2 -> penPreset2.effectiveColor
-                        BrushPresetId.PENCIL -> penPreset1.effectiveColor
-                        BrushPresetId.HIGHLIGHTER_1, BrushPresetId.HIGHLIGHTER_2 -> penPreset1.effectiveColor
-                    },
+                    indicatorColor = penPresets.firstOrNull { it.id == selectedPenPresetId }
+                        ?.effectiveColor ?: penPresets.first().effectiveColor,
                 ) {
                     BrushSettingsPanel(
                         toolType = ToolType.PEN,
@@ -159,11 +154,10 @@ internal fun BoxScope.CanvasToolbarLayer(
                         onSelectedPenPresetIdChange = onSelectedPenPresetIdChange,
                         selectedHighlighterPresetId = selectedHighlighterPresetId,
                         onSelectedHighlighterPresetIdChange = onSelectedHighlighterPresetIdChange,
-                        penPreset1 = penPreset1,
-                        penPreset2 = penPreset2,
-                        pencilPreset = pencilPreset,
-                        highlighterPreset1 = highlighterPreset1,
-                        highlighterPreset2 = highlighterPreset2,
+                        penPresets = penPresets,
+                        highlighterPresets = highlighterPresets,
+                        onAddPenPreset = onAddPenPreset,
+                        onDeletePenPreset = onDeletePenPreset,
                         onClose = { onActiveMenuToolChange(null) }
                     )
                 }
@@ -181,11 +175,8 @@ internal fun BoxScope.CanvasToolbarLayer(
                     },
                     showMenu = activeMenuTool == ToolType.HIGHLIGHTER,
                     onDismissMenu = { onActiveMenuToolChange(null) },
-                    indicatorColor = when (selectedHighlighterPresetId) {
-                        BrushPresetId.HIGHLIGHTER_1 -> highlighterPreset1.effectiveColor
-                        BrushPresetId.HIGHLIGHTER_2 -> highlighterPreset1.effectiveColor
-                        BrushPresetId.PEN_1, BrushPresetId.PEN_2, BrushPresetId.PENCIL -> highlighterPreset1.effectiveColor
-                    },
+                    indicatorColor = highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }
+                        ?.effectiveColor ?: highlighterPresets.first().effectiveColor,
                 ) {
                     BrushSettingsPanel(
                         toolType = ToolType.HIGHLIGHTER,
@@ -193,11 +184,10 @@ internal fun BoxScope.CanvasToolbarLayer(
                         onSelectedPenPresetIdChange = onSelectedPenPresetIdChange,
                         selectedHighlighterPresetId = selectedHighlighterPresetId,
                         onSelectedHighlighterPresetIdChange = onSelectedHighlighterPresetIdChange,
-                        penPreset1 = penPreset1,
-                        penPreset2 = penPreset2,
-                        pencilPreset = pencilPreset,
-                        highlighterPreset1 = highlighterPreset1,
-                        highlighterPreset2 = highlighterPreset2,
+                        penPresets = penPresets,
+                        highlighterPresets = highlighterPresets,
+                        onAddPenPreset = onAddPenPreset,
+                        onDeletePenPreset = onDeletePenPreset,
                         onClose = { onActiveMenuToolChange(null) }
                     )
                 }

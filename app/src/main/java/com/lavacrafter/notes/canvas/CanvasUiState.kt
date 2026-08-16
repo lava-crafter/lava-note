@@ -198,8 +198,8 @@ internal class CanvasUiState(
     var savedCanvasHeight by mutableStateOf<Float?>(null)
 
     var selectedToolType by mutableStateOf(ToolType.PEN)
-    var selectedPenPresetId by mutableStateOf(BrushPresetId.PEN_1)
-    var selectedHighlighterPresetId by mutableStateOf(BrushPresetId.HIGHLIGHTER_1)
+    var selectedPenPresetId by mutableStateOf(BrushPresetId.DefaultPen1)
+    var selectedHighlighterPresetId by mutableStateOf(BrushPresetId.DefaultHighlighter1)
     var selectedShapeMode by mutableStateOf(ShapeToolMode.AUTO)
     var regularShapeEnabled by mutableStateOf(false)
     var brushSettingsLoaded by mutableStateOf(false)

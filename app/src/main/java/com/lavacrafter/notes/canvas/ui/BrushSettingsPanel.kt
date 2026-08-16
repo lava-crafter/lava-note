@@ -75,8 +75,8 @@ private fun BrushPresetChip(
         modifier = Modifier.fillMaxWidth(),
         label = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(preset.id.label())
-                Text(preset.id.subtitle(), style = MaterialTheme.typography.labelSmall)
+                Text(preset.name ?: preset.kind.label())
+                Text(preset.kind.subtitle(), style = MaterialTheme.typography.labelSmall)
             }
         },
         leadingIcon = {
@@ -132,11 +132,10 @@ internal fun BrushSettingsPanel(
     onSelectedPenPresetIdChange: (BrushPresetId) -> Unit,
     selectedHighlighterPresetId: BrushPresetId,
     onSelectedHighlighterPresetIdChange: (BrushPresetId) -> Unit,
-    penPreset1: BrushPresetState,
-    penPreset2: BrushPresetState,
-    pencilPreset: BrushPresetState,
-    highlighterPreset1: BrushPresetState,
-    highlighterPreset2: BrushPresetState,
+    penPresets: List<BrushPresetState>,
+    highlighterPresets: List<BrushPresetState>,
+    onAddPenPreset: () -> Unit,
+    onDeletePenPreset: (BrushPresetId) -> Unit,
     onClose: () -> Unit
 ) {
     val configuration = LocalConfiguration.current
@@ -144,21 +143,14 @@ internal fun BrushSettingsPanel(
     val panelMaxHeight = (configuration.screenHeightDp.dp * 0.72f).coerceAtLeast(320.dp)
     val useStackedLayout = panelMaxWidth < 420.dp
     val presets = when (toolType) {
-        ToolType.PEN -> listOf(penPreset1)
-        ToolType.HIGHLIGHTER -> listOf(highlighterPreset1)
+        ToolType.PEN -> penPresets
+        ToolType.HIGHLIGHTER -> highlighterPresets
         ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> emptyList()
     }
     val selectedPreset = when (toolType) {
-        ToolType.PEN -> when (selectedPenPresetId) {
-            BrushPresetId.PEN_1 -> penPreset1
-            BrushPresetId.PEN_2 -> penPreset2
-            BrushPresetId.PENCIL, BrushPresetId.HIGHLIGHTER_1, BrushPresetId.HIGHLIGHTER_2 -> penPreset1
-        }
-        ToolType.HIGHLIGHTER -> when (selectedHighlighterPresetId) {
-            BrushPresetId.HIGHLIGHTER_1 -> highlighterPreset1
-            BrushPresetId.HIGHLIGHTER_2, BrushPresetId.PEN_1, BrushPresetId.PEN_2, BrushPresetId.PENCIL -> highlighterPreset1
-        }
-        ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> penPreset1
+        ToolType.PEN -> penPresets.firstOrNull { it.id == selectedPenPresetId } ?: penPresets.first()
+        ToolType.HIGHLIGHTER -> highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId } ?: highlighterPresets.first()
+        ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> penPresets.first()
     }
     val title = when (toolType) {
         ToolType.PEN -> "钢笔设置"
@@ -189,7 +181,10 @@ internal fun BrushSettingsPanel(
         if (useStackedLayout) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("笔刷", fontSize = 12.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("笔刷", fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        if (toolType == ToolType.PEN) TextButton(onClick = onAddPenPreset) { Text("新增") }
+                    }
                     presets.forEach { preset ->
                         BrushPresetChip(
                             preset = preset,
@@ -205,8 +200,11 @@ internal fun BrushSettingsPanel(
                     }
                 }
                 Column {
-                    Text(selectedPreset.id.label(), style = MaterialTheme.typography.titleSmall)
-                    Text(selectedPreset.id.subtitle(), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(selectedPreset.name ?: selectedPreset.kind.label(), style = MaterialTheme.typography.titleSmall)
+                    Text(selectedPreset.kind.subtitle(), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (toolType == ToolType.PEN && penPresets.size > 1) {
+                        TextButton(onClick = { onDeletePenPreset(selectedPreset.id) }) { Text("删除") }
+                    }
                     Spacer(modifier = Modifier.height(10.dp))
 
                     Text("常用颜色", fontSize = 12.sp)
@@ -245,7 +243,7 @@ internal fun BrushSettingsPanel(
                         }
                     )
 
-                    if (selectedPreset.id.supportsOpacity()) {
+                    if (selectedPreset.kind.supportsOpacity()) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             when (toolType) {
@@ -266,7 +264,10 @@ internal fun BrushSettingsPanel(
         } else {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                 Column(modifier = Modifier.width(156.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("笔刷", fontSize = 12.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("笔刷", fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        if (toolType == ToolType.PEN) TextButton(onClick = onAddPenPreset) { Text("新增") }
+                    }
                     presets.forEach { preset ->
                         BrushPresetChip(
                             preset = preset,
@@ -283,8 +284,11 @@ internal fun BrushSettingsPanel(
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(selectedPreset.id.label(), style = MaterialTheme.typography.titleSmall)
-                    Text(selectedPreset.id.subtitle(), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(selectedPreset.name ?: selectedPreset.kind.label(), style = MaterialTheme.typography.titleSmall)
+                    Text(selectedPreset.kind.subtitle(), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (toolType == ToolType.PEN && penPresets.size > 1) {
+                        TextButton(onClick = { onDeletePenPreset(selectedPreset.id) }) { Text("删除") }
+                    }
                     Spacer(modifier = Modifier.height(10.dp))
 
                     Text("常用颜色", fontSize = 12.sp)
@@ -323,7 +327,7 @@ internal fun BrushSettingsPanel(
                         }
                     )
 
-                    if (selectedPreset.id.supportsOpacity()) {
+                    if (selectedPreset.kind.supportsOpacity()) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             when (toolType) {

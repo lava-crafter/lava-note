@@ -795,27 +795,8 @@ internal fun CanvasScreen(
         brushSettingsLoaded = true
     }
 
-    LaunchedEffect(
-        brushSettingsLoaded,
-        brushState.selectedPenPresetId,
-        brushState.selectedHighlighterPresetId,
-        brushState.penPreset1.color,
-        brushState.penPreset1.size,
-        brushState.penPreset1.alpha,
-        brushState.penPreset2.color,
-        brushState.penPreset2.size,
-        brushState.penPreset2.alpha,
-        brushState.pencilPreset.color,
-        brushState.pencilPreset.size,
-        brushState.pencilPreset.alpha,
-        brushState.highlighterPreset1.color,
-        brushState.highlighterPreset1.size,
-        brushState.highlighterPreset1.alpha,
-        brushState.highlighterPreset2.color,
-        brushState.highlighterPreset2.size,
-        brushState.highlighterPreset2.alpha,
-        brushState.eraserSize,
-    ) {
+    val brushSettingsSnapshot = brushState.snapshot()
+    LaunchedEffect(brushSettingsLoaded, brushSettingsSnapshot, brushState.eraserSize) {
         if (!brushSettingsLoaded) {
             return@LaunchedEffect
         }

@@ -286,7 +286,7 @@ class AppPreferences(private val context: Context) {
     }
 
     @OptIn(ExperimentalSerializationApi::class)
-    private fun decodeBrushSettings(encoded: String?): BrushSettingsSnapshot {
+    internal fun decodeBrushSettings(encoded: String?): BrushSettingsSnapshot {
         if (encoded.isNullOrBlank()) {
             return BrushSettingsSnapshot()
         }
