@@ -140,8 +140,15 @@ object ShapeRecognizer {
         }
 
         if (candidates.isEmpty()) {
+            val rejectionReason = if (
+                options.mode == ShapeToolMode.TRIANGLE && options.regularShapeEnabled
+            ) {
+                "no-supported-regular-triangle-template"
+            } else {
+                "no-valid-${options.mode.name.lowercase()}-candidate"
+            }
             return ShapeRecognitionOutcome.Rejected(
-                reason = "no-valid-${options.mode.name.lowercase()}-candidate",
+                reason = rejectionReason,
                 metrics = ShapeRecognitionMetrics(closureRatio = closureRatio(points, bounds)),
             )
         }
@@ -340,18 +347,16 @@ object ShapeRecognizer {
         residual: Float,
         closure: Float,
         options: ShapeRecognitionOptions,
-    ): Candidate {
-        var subtype = TriangleSubtype.GENERAL
-        var outputCorners = corners
-        var regularityError = 0f
-        if (options.regularShapeEnabled) {
-            val match = triangleTemplateMatch(corners)
-            if (match != null) {
-                subtype = match.first
-                outputCorners = snapTriangleToTemplate(corners, match.second, source.first())
-                regularityError = match.third
-            }
-        }
+    ): Candidate? {
+        val match = if (options.regularShapeEnabled) triangleTemplateMatch(corners) else null
+        // In regular mode a general triangle is not a valid fallback. Accepting the original
+        // corners here made the switch appear ineffective and silently violated the selected
+        // constraint. A regular triangle must match exactly one supported template or reject.
+        if (options.regularShapeEnabled && match == null) return null
+
+        val subtype = match?.first ?: TriangleSubtype.GENERAL
+        val outputCorners = match?.let { snapTriangleToTemplate(corners, it.second, source.first()) } ?: corners
+        val regularityError = match?.third ?: 0f
         val confidence = (0.95f - residual * 2.2f).coerceIn(0f, 1f)
         return Candidate(
             RecognizedShapeType.TRIANGLE,
