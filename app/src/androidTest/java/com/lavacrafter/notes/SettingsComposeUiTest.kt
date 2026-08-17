@@ -4,16 +4,19 @@ import androidx.activity.ComponentActivity
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DoNotTouch
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.automation.AutomationTags
@@ -27,6 +30,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 
 class SettingsComposeUiTest {
     @get:Rule
@@ -99,7 +103,14 @@ class SettingsComposeUiTest {
         }
 
         composeRule.onNodeWithTag(AutomationTags.settingsCategoryDisplay).performClick()
-        composeRule.onNodeWithText("Square").performClick()
+        composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(R.string.settings_shape_square),
+        )
+            .assertHasClickAction()
+            .assertIsNotSelected()
+            .performSemanticsAction(SemanticsActions.OnClick) { action ->
+                assertTrue("Square action must invoke its selection callback", action())
+            }
         composeRule.waitUntil(5_000) {
             runBlocking { preferences.uiShapeProfile.first() == UiShapeProfile.SQUARE }
         }

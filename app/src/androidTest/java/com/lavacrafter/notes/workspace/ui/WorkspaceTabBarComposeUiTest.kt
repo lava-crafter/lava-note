@@ -95,10 +95,15 @@ class WorkspaceTabBarComposeUiTest {
             .assertCountEquals(2)[0]
             .performClick()
 
-        composeRule.onAllNodesWithContentDescription(
-            composeRule.activity.getString(R.string.workspace_tab_actions),
-        )[1].performClick()
-        composeRule.onNodeWithText("Move tab left").performClick()
+        composeRule.onNodeWithTag(AutomationTags.workspaceTab(secondTabId.value)).performTouchInput {
+            down(center)
+            advanceEventTime(700L)
+            up()
+        }
+        composeRule.onNodeWithText(
+            composeRule.activity.getString(R.string.workspace_move_tab_left),
+        )
+            .performClick()
 
         composeRule.runOnIdle {
             assertEquals(secondTab, activatedTab)

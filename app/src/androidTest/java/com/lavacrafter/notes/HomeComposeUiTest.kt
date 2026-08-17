@@ -128,9 +128,9 @@ class HomeComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithTag("library-entry:${note.id}").performClick()
+        composeRule.onNodeWithTag("library-entry:note:${note.id}").performClick()
         composeRule.runOnIdle { mode = LibraryContentMode.DETAILS }
-        composeRule.onNodeWithTag("library-entry:${note.id}").performClick()
+        composeRule.onNodeWithTag("library-entry:note:${note.id}").performClick()
 
         composeRule.runOnIdle { assertEquals(2, openCount) }
     }

@@ -31,9 +31,9 @@ class MainActivityReadingE2eTest {
         val noteId = fixture.seedMultiPageNote(TestRun.runId, testId, "Reading automation note", pageCount = 3)
 
         composeRule.waitUntil(timeoutMillis = 15_000L) {
-            composeRule.onAllNodesWithTag("note-card:$noteId").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithTag("note-card:$noteId").performClick()
+        composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
         composeRule.waitUntil(timeoutMillis = 30_000L) {
             composeRule.onAllNodesWithContentDescription("More options").fetchSemanticsNodes().isNotEmpty()
         }

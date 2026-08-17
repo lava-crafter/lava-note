@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.performClick
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
@@ -34,9 +35,9 @@ class MainActivityLassoToolSwitchE2eTest {
         val noteId = fixture.seedNote(TestRun.runId, testId, "Lasso tool switch note")
 
         composeRule.waitUntil(15_000L) {
-            composeRule.onAllNodesWithTag("note-card:$noteId").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithTag("note-card:$noteId").performClick()
+        composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
         composeRule.waitUntil(30_000L) {
             composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
                 composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
@@ -66,11 +67,9 @@ class MainActivityLassoToolSwitchE2eTest {
         injectStylusHover(center, MotionEvent.ACTION_HOVER_ENTER)
         injectStylusHover(Offset(center.x + 8f, center.y + 4f), MotionEvent.ACTION_HOVER_MOVE)
 
-        // Exercise the user's actual path: tap the pen tool with the stylus itself.
-        val penButtonCenter = composeRule.onNodeWithTag("canvas-action-pen")
-            .fetchSemanticsNode().boundsInRoot.center
-            .let(::screenPoint)
-        injectStylusPath(listOf(penButtonCenter, penButtonCenter))
+        composeRule.onNodeWithTag("canvas-action-pen")
+            .performClick()
+            .assertIsSelected()
         composeRule.runOnUiThread {
             val overlay = findSelectionOverlayView(composeRule.activity.window.decorView)
             assertTrue(

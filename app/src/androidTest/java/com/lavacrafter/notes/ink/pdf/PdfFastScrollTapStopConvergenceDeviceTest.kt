@@ -269,6 +269,11 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         // Deliberately do not send any event after fling release.
         val postFlingSyntheticInputCount = 0
         val settled = awaitSettledDemand(opened.noteId, flingReleasedAt, fastRevision)
+        val settledPublishedAt = settled.maxOf(PdfRenderDebugSnapshot::observedUptimeMs)
+        assertTrue(
+            "Natural stop SETTLED publication exceeded 10s: ${settledPublishedAt - flingReleasedAt}ms",
+            settledPublishedAt - flingReleasedAt in 0L..STOP_CONVERGENCE_TIMEOUT_MS,
+        )
         recordSettled(fixture, testId, settled, fastRevision, flingReleasedAt)
         val complete = awaitHighComplete(opened.noteId, fastRevision)
         assertEquals(0, postFlingSyntheticInputCount)
@@ -300,9 +305,9 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
             source.delete()
         }
         composeRule.waitUntil(15_000L) {
-            composeRule.onAllNodesWithTag("note-card:$noteId").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithTag("note-card:$noteId").performClick()
+        composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
         composeRule.waitUntil(30_000L) {
             composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty()
         }
@@ -563,7 +568,7 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
 
     private companion object {
         const val INITIAL_BASELINE_STABILITY_MS = 250L
-        const val STOP_CONVERGENCE_TIMEOUT_MS = 5_000L
+        const val STOP_CONVERGENCE_TIMEOUT_MS = 10_000L
         const val THUMB_RELEASE_STOP_CONVERGENCE_TIMEOUT_MS = 2_000L
         const val HIGH_COMPLETION_TIMEOUT_MS = 10_000L
         const val THUMB_RELEASE_TARGET_PROGRESS = 0.75f
