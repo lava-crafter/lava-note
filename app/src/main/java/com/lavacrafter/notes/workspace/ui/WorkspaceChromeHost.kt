@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.workspace.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
@@ -110,7 +112,10 @@ internal fun WorkspaceChromeHost(
         }
 
         if (chromeContent != null) {
-            val toolbarRegionModifier = when (dockEdge) {
+            val toolbarRegionModifier = Modifier
+                .fillMaxSize()
+                .padding(top = workspaceTabsHeight)
+            val dockStripModifier = when (dockEdge) {
                 ToolbarDockEdge.TOP -> Modifier
                     .align(Alignment.TopStart)
                     .padding(top = workspaceTabsHeight)
@@ -130,14 +135,18 @@ internal fun WorkspaceChromeHost(
                     .padding(top = workspaceTabsHeight)
                     .width(DrawingToolbarRegionThickness)
                     .fillMaxHeight()
-                ToolbarDockEdge.NONE -> Modifier
-                    .fillMaxSize()
-                    .padding(
-                        start = regions.leftChromeWidth,
-                        top = regions.topChromeHeight,
-                        end = regions.rightChromeWidth,
-                        bottom = regions.bottomChromeHeight,
+                ToolbarDockEdge.NONE -> null
+            }
+            dockStripModifier?.let { modifier ->
+                Box(modifier = modifier) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                            ),
                     )
+                }
             }
             Box(modifier = toolbarRegionModifier) {
                 Box(
@@ -147,6 +156,12 @@ internal fun WorkspaceChromeHost(
                     content = chromeContent.toolbarContent,
                 )
             }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = workspaceTabsHeight),
+                content = chromeContent.menuContent,
+            )
             Box(
                 modifier = Modifier
                     .fillMaxSize()

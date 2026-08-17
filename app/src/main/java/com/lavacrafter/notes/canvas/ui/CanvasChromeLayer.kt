@@ -114,6 +114,7 @@ internal data class CanvasHostedChromeContent(
     val dockEdge: com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge,
     val toolbarContent: @Composable BoxScope.() -> Unit,
     val overlayContent: @Composable BoxScope.() -> Unit,
+    val menuContent: @Composable BoxScope.() -> Unit = {},
 )
 
 @Composable
@@ -123,6 +124,10 @@ internal fun BoxScope.CanvasChromeLayer(
     dialogsUiState: CanvasDialogsUiState,
 ) {
     CanvasToolbarChrome(
+        controller = controller,
+        toolbarUiState = toolbarUiState,
+    )
+    CanvasMoreMenuChrome(
         controller = controller,
         toolbarUiState = toolbarUiState,
     )
@@ -156,7 +161,6 @@ internal fun BoxScope.CanvasToolbarChrome(
         onAddPenPreset = controller.toolbarActions.onAddPenPreset,
         onDeletePenPreset = controller.toolbarActions.onDeletePenPreset,
         eraserSize = toolbarUiState.eraserSize,
-        interactionKey = toolbarUiState.interactionKey,
         onEraserSizeChange = controller.toolbarActions.onEraserSizeChange,
         pdfImportInFlight = toolbarUiState.pdfImportInFlight,
         onOpenPdfImport = controller.importExportActions.onOpenPdfImport,
@@ -170,11 +174,25 @@ internal fun BoxScope.CanvasToolbarChrome(
         onUndo = controller.toolbarActions.onUndo,
         onRedo = controller.toolbarActions.onRedo,
         onAddPage = controller.toolbarActions.onAddPage,
-        onEnterReading = controller.toolbarActions.onEnterReading,
+    )
+}
+
+@Composable
+internal fun BoxScope.CanvasMoreMenuChrome(
+    controller: CanvasController,
+    toolbarUiState: CanvasToolbarUiState,
+) {
+    CanvasMoreMenuLayer(
+        interactionKey = toolbarUiState.interactionKey,
+        onAddPage = controller.toolbarActions.onAddPage,
+        pdfImportInFlight = toolbarUiState.pdfImportInFlight,
+        onOpenPdfImport = controller.importExportActions.onOpenPdfImport,
         imageImportInFlight = toolbarUiState.imageImportInFlight,
         onImportImage = controller.importExportActions.onImportImage,
         pdfExportInFlight = toolbarUiState.pdfExportInFlight,
         onOpenPdfExport = controller.importExportActions.onOpenPdfExport,
+        onEnterReading = controller.toolbarActions.onEnterReading,
+        onNavigateToMathPage = controller.mathActions.onNavigateToMathPage,
     )
 }
 

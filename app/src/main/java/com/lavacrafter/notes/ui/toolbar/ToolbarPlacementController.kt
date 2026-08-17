@@ -24,6 +24,7 @@ data class ToolbarPixelSize(
 /** Pure geometry for toolbar dragging, edge previews, and docking. */
 class ToolbarPlacementController(
     private val snapThresholdPx: Float,
+    private val releaseThresholdPx: Float,
 ) {
     fun placement(config: ToolbarLayoutConfig): ToolbarPlacement =
         if (config.dockEdge == ToolbarDockEdge.NONE) {
@@ -100,8 +101,47 @@ class ToolbarPlacementController(
         return config.copy(dockEdge = edge, dockedOffset = 0.5f).sanitized()
     }
 
-    /** Docked toolbars stay centered and do not move along or away from their edge. */
-    fun dragDocked(config: ToolbarLayoutConfig): ToolbarLayoutConfig = config
+    /** Docked toolbars ignore along-edge motion and release only after an inward drag. */
+    fun dragDocked(
+        config: ToolbarLayoutConfig,
+        totalDeltaX: Float,
+        totalDeltaY: Float,
+        viewport: ToolbarPixelSize,
+        toolbar: ToolbarPixelSize,
+    ): ToolbarLayoutConfig {
+        if (config.dockEdge == ToolbarDockEdge.NONE) return config
+        val inwardDistance = when (config.dockEdge) {
+            ToolbarDockEdge.TOP -> totalDeltaY
+            ToolbarDockEdge.BOTTOM -> -totalDeltaY
+            ToolbarDockEdge.LEFT -> totalDeltaX
+            ToolbarDockEdge.RIGHT -> -totalDeltaX
+            ToolbarDockEdge.NONE -> 0f
+        }
+        if (inwardDistance <= releaseThresholdPx) return config
+
+        val dockedPosition = positionFor(config, viewport, toolbar)
+        val floatingToolbar = floatingToolbarSize(config, toolbar)
+        return config.copy(
+            dockEdge = ToolbarDockEdge.NONE,
+            position = normalizedFloatingPosition(
+                ToolbarPixelPosition(
+                    x = dockedPosition.x + totalDeltaX + (toolbar.width - floatingToolbar.width) / 2f,
+                    y = dockedPosition.y + totalDeltaY + (toolbar.height - floatingToolbar.height) / 2f,
+                ),
+                viewport,
+                floatingToolbar,
+            ),
+        ).sanitized()
+    }
+
+    fun floatingToolbarSize(
+        dockedConfig: ToolbarLayoutConfig,
+        dockedToolbar: ToolbarPixelSize,
+    ): ToolbarPixelSize = if (resolvedOrientation(dockedConfig) == dockedConfig.orientation) {
+        dockedToolbar
+    } else {
+        ToolbarPixelSize(width = dockedToolbar.height, height = dockedToolbar.width)
+    }
 
     /** Applies a small keyboard nudge without changing the toolbar's floating/docked mode. */
     fun nudge(

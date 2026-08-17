@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -21,6 +22,7 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -28,6 +30,9 @@ import com.lavacrafter.notes.SettingsUiState
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
 import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
+import com.lavacrafter.notes.ui.toolbar.FloatingNoteToolbar
+import com.lavacrafter.notes.ui.toolbar.ToolbarAction
+import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -87,7 +92,7 @@ class WorkspaceChromeHostComposeUiTest {
                     chromeContent = CanvasHostedChromeContent(
                         dockEdge = ToolbarDockEdge.TOP,
                         toolbarContent = {
-                            Box(Modifier.fillMaxSize().testTag("toolbar-region"))
+                            Box(Modifier.requiredSize(800.dp, 56.dp).testTag("toolbar-region"))
                         },
                         overlayContent = {},
                     ),
@@ -116,5 +121,68 @@ class WorkspaceChromeHostComposeUiTest {
         assertTrue(sidebar.top >= toolbar.bottom)
         assertTrue(canvas.top >= toolbar.bottom)
         assertTrue(canvas.left >= sidebar.right)
+    }
+
+    @Test
+    fun leftDockKeepsMenuAtTopRightAndAllowsLongPressUndock() {
+        var committed: ToolbarLayoutConfig? = null
+        var commitCount = 0
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                WorkspaceChromeHost(
+                    sidebarContent = null,
+                    chromeContent = CanvasHostedChromeContent(
+                        dockEdge = ToolbarDockEdge.LEFT,
+                        toolbarContent = {
+                            FloatingNoteToolbar(
+                                config = ToolbarLayoutConfig(
+                                    visibleActions = listOf(ToolbarAction.PEN),
+                                    dockEdge = ToolbarDockEdge.LEFT,
+                                ),
+                                dockPolicy = com.lavacrafter.notes.data.ToolbarDockPolicy.AUTO_EDGE,
+                                onConfigChanged = {
+                                    committed = it
+                                    commitCount += 1
+                                },
+                                moveToolbarContentDescription = "Move toolbar",
+                                modifier = Modifier.testTag("hosted-toolbar"),
+                            ) {
+                                Box(Modifier.requiredSize(48.dp))
+                            }
+                        },
+                        menuContent = {
+                            Box(
+                                Modifier
+                                    .align(androidx.compose.ui.Alignment.TopEnd)
+                                    .requiredSize(48.dp)
+                                    .testTag("hosted-more"),
+                            )
+                        },
+                        overlayContent = {},
+                    ),
+                    showWorkspaceTabs = true,
+                    modifier = Modifier.requiredSize(800.dp, 600.dp),
+                )
+            }
+        }
+
+        val toolbar = composeRule.onNodeWithTag("hosted-toolbar").getUnclippedBoundsInRoot()
+        val more = composeRule.onNodeWithTag("hosted-more").getUnclippedBoundsInRoot()
+        assertTrue(toolbar.left < 8.dp)
+        assertTrue(more.left > 700.dp)
+
+        composeRule.onNodeWithTag("hosted-toolbar").performTouchInput {
+            down(center)
+            advanceEventTime(700L)
+            moveBy(Offset(200f, 0f))
+            advanceEventTime(32L)
+            moveBy(Offset(100f, 60f))
+            up()
+        }
+
+        composeRule.runOnIdle {
+            assertEquals(1, commitCount)
+            assertEquals(ToolbarDockEdge.NONE, committed?.dockEdge)
+        }
     }
 }

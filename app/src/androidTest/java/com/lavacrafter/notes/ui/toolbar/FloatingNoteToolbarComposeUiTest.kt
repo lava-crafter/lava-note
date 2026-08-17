@@ -100,8 +100,9 @@ class FloatingNoteToolbarComposeUiTest {
     }
 
     @Test
-    fun dockedInwardLongPressDragDoesNotUndockOrCommit() {
+    fun dockedInwardLongPressDragUndocksAndCommitsOnce() {
         var committed: ToolbarLayoutConfig? = null
+        var commitCount = 0
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 Box(Modifier.fillMaxSize()) {
@@ -112,7 +113,10 @@ class FloatingNoteToolbarComposeUiTest {
                             dockEdge = ToolbarDockEdge.TOP,
                         ),
                         dockPolicy = ToolbarDockPolicy.AUTO_EDGE,
-                        onConfigChanged = { committed = it },
+                        onConfigChanged = {
+                            committed = it
+                            commitCount += 1
+                        },
                         moveToolbarContentDescription = "Move toolbar",
                         modifier = Modifier.testTag("docked-toolbar"),
                     ) {
@@ -125,13 +129,19 @@ class FloatingNoteToolbarComposeUiTest {
         composeRule.onNodeWithTag("docked-toolbar").performTouchInput {
             down(center)
             advanceEventTime(700L)
-            moveBy(Offset(0f, 240f))
+            moveBy(Offset(0f, 200f))
+            advanceEventTime(32L)
+            moveBy(Offset(60f, 100f))
             up()
         }
 
-        composeRule.runOnIdle { assertEquals(null, committed) }
+        composeRule.runOnIdle {
+            assertEquals(1, commitCount)
+            assertEquals(ToolbarDockEdge.NONE, committed?.dockEdge)
+            assertEquals(ToolbarOrientation.VERTICAL, committed?.orientation)
+        }
         val semantics = composeRule.onNodeWithTag("docked-toolbar").fetchSemanticsNode().config
-        assertEquals(ToolbarDockEdge.TOP.name, semantics[ToolbarDockEdgeSemanticsKey])
+        assertEquals(ToolbarDockEdge.NONE.name, semantics[ToolbarDockEdgeSemanticsKey])
     }
 
     @Test

@@ -10,6 +10,7 @@ class ToolbarPlacementControllerTest {
     private val horizontalToolbar = ToolbarPixelSize(width = 400f, height = 48f)
     private val controller = ToolbarPlacementController(
         snapThresholdPx = 40f,
+        releaseThresholdPx = 56f,
     )
 
     @Test
@@ -52,7 +53,44 @@ class ToolbarPlacementControllerTest {
             dockedOffset = 0.95f,
         )
         assertEquals(ToolbarPixelPosition(300f, 0f), controller.positionFor(config, viewport, horizontalToolbar))
-        assertEquals(config, controller.dragDocked(config))
+        assertEquals(config, controller.dragDocked(config, 500f, 0f, viewport, horizontalToolbar))
+        assertEquals(config, controller.dragDocked(config, -1000f, 0f, viewport, horizontalToolbar))
+    }
+
+    @Test
+    fun inwardDragReleasesDockAndKeepsLastFloatingOrientation() {
+        val dockedToolbar = ToolbarPixelSize(width = 96f, height = 48f)
+        val floatingToolbar = ToolbarPixelSize(width = 48f, height = 96f)
+        val config = ToolbarLayoutConfig(
+            orientation = ToolbarOrientation.VERTICAL,
+            position = ToolbarPosition(0.7f, 0.3f),
+            dockEdge = ToolbarDockEdge.TOP,
+        )
+
+        val result = controller.dragDocked(
+            config = config,
+            totalDeltaX = 0f,
+            totalDeltaY = 80f,
+            viewport = viewport,
+            toolbar = dockedToolbar,
+        )
+
+        assertEquals(ToolbarDockEdge.NONE, result.dockEdge)
+        assertEquals(ToolbarOrientation.VERTICAL, controller.resolvedOrientation(result))
+        assertEquals(ToolbarOrientation.VERTICAL, result.orientation)
+        val floatingPosition = controller.positionFor(result, viewport, floatingToolbar)
+        assertEquals(500f, floatingPosition.x + floatingToolbar.width / 2f, 0.01f)
+        assertEquals(104f, floatingPosition.y + floatingToolbar.height / 2f, 0.01f)
+        val continued = controller.dragFloating(
+            config = result,
+            deltaX = 20f,
+            deltaY = 15f,
+            viewport = viewport,
+            toolbar = controller.floatingToolbarSize(config, dockedToolbar),
+        )
+        val continuedPosition = controller.positionFor(continued, viewport, floatingToolbar)
+        assertEquals(floatingPosition.x + 20f, continuedPosition.x, 0.01f)
+        assertEquals(floatingPosition.y + 15f, continuedPosition.y, 0.01f)
     }
 
     @Test

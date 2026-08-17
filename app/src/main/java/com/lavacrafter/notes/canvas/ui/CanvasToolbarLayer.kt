@@ -107,7 +107,6 @@ internal fun BoxScope.CanvasToolbarLayer(
     onAddPenPreset: () -> Unit,
     onDeletePenPreset: (BrushPresetId) -> Unit,
     eraserSize: Float,
-    interactionKey: Any?,
     onEraserSizeChange: (Float) -> Unit,
     pdfImportInFlight: Boolean,
     onOpenPdfImport: () -> Unit,
@@ -121,11 +120,6 @@ internal fun BoxScope.CanvasToolbarLayer(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onAddPage: () -> Unit,
-    onEnterReading: () -> Unit,
-    imageImportInFlight: Boolean,
-    onImportImage: () -> Unit,
-    pdfExportInFlight: Boolean,
-    onOpenPdfExport: () -> Unit,
 ) {
     FloatingNoteToolbar(
         config = toolbarConfig,
@@ -327,6 +321,21 @@ internal fun BoxScope.CanvasToolbarLayer(
         }
     }
 
+}
+
+@Composable
+internal fun BoxScope.CanvasMoreMenuLayer(
+    interactionKey: Any?,
+    onAddPage: () -> Unit,
+    pdfImportInFlight: Boolean,
+    onOpenPdfImport: () -> Unit,
+    imageImportInFlight: Boolean,
+    onImportImage: () -> Unit,
+    pdfExportInFlight: Boolean,
+    onOpenPdfExport: () -> Unit,
+    onEnterReading: () -> Unit,
+    onNavigateToMathPage: () -> Unit,
+) {
     var showMoreMenu by remember { mutableStateOf(false) }
     LaunchedEffect(interactionKey) { showMoreMenu = false }
     Box(

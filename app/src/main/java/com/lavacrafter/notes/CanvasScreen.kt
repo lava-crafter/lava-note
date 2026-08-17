@@ -104,6 +104,7 @@ import com.lavacrafter.notes.canvas.ui.CanvasSidebarToggle
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
 import com.lavacrafter.notes.canvas.ui.CanvasToolbarChrome
+import com.lavacrafter.notes.canvas.ui.CanvasMoreMenuChrome
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceCallbacks
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceContentState
 import com.lavacrafter.notes.canvas.ui.CanvasOverlayLayer
@@ -2365,6 +2366,9 @@ internal fun CanvasScreen(
             val toolbarChrome: @Composable BoxScope.() -> Unit = {
                 if (!readingMode) CanvasToolbarChrome(canvasController, toolbarUiState)
             }
+            val menuChrome: @Composable BoxScope.() -> Unit = {
+                if (!readingMode) CanvasMoreMenuChrome(canvasController, toolbarUiState)
+            }
             val overlayChrome: @Composable BoxScope.() -> Unit = {
                 if (!readingMode) {
                     CanvasSidebarToggle(
@@ -2383,11 +2387,13 @@ internal fun CanvasScreen(
             }
             if (hostWorkspaceChrome) {
                 val latestToolbarChrome by rememberUpdatedState(toolbarChrome)
+                val latestMenuChrome by rememberUpdatedState(menuChrome)
                 val latestOverlayChrome by rememberUpdatedState(overlayChrome)
                 val hostedWorkspaceChrome = remember(workspaceChromeIdentity, effectiveToolbarConfig.dockEdge) {
                     CanvasHostedChromeContent(
                         dockEdge = effectiveToolbarConfig.dockEdge,
                         toolbarContent = { latestToolbarChrome() },
+                        menuContent = { latestMenuChrome() },
                         overlayContent = { latestOverlayChrome() },
                     )
                 }
@@ -2398,6 +2404,7 @@ internal fun CanvasScreen(
             } else {
                 if (showWorkspaceChrome) {
                     toolbarChrome()
+                    menuChrome()
                     overlayChrome()
                 }
             }
