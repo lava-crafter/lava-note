@@ -7,9 +7,9 @@ import org.junit.Test
 
 class CanvasChromeRegionsTest {
     @Test
-    fun topDockStacksBelowWorkspaceTabsAndSidebarOccupiesLeftRegion() {
+    fun expandedTabBarStacksAboveTopToolbarAndSidebarOccupiesLeftRegion() {
         val regions = resolveCanvasChromeRegions(
-            showWorkspaceTabs = true,
+            tabBarExpanded = true,
             dockEdge = ToolbarDockEdge.TOP,
             sidebarVisible = true,
         )
@@ -23,7 +23,7 @@ class CanvasChromeRegionsTest {
     @Test
     fun leftDockIsOutsideSidebar() {
         val regions = resolveCanvasChromeRegions(
-            showWorkspaceTabs = false,
+            tabBarExpanded = false,
             dockEdge = ToolbarDockEdge.LEFT,
             sidebarVisible = true,
         )
@@ -39,5 +39,18 @@ class CanvasChromeRegionsTest {
 
         assertEquals(56.dp, right.rightChromeWidth)
         assertEquals(56.dp, bottom.bottomChromeHeight)
+    }
+
+    @Test
+    fun collapsedTabBarReleasesTabRegionForEveryToolbarEdge() {
+        val top = resolveCanvasChromeRegions(false, ToolbarDockEdge.TOP, false)
+        val left = resolveCanvasChromeRegions(false, ToolbarDockEdge.LEFT, false)
+        val right = resolveCanvasChromeRegions(false, ToolbarDockEdge.RIGHT, false)
+        val bottom = resolveCanvasChromeRegions(false, ToolbarDockEdge.BOTTOM, false)
+
+        assertEquals(56.dp, top.topChromeHeight)
+        assertEquals(0.dp, left.topChromeHeight)
+        assertEquals(0.dp, right.topChromeHeight)
+        assertEquals(0.dp, bottom.topChromeHeight)
     }
 }

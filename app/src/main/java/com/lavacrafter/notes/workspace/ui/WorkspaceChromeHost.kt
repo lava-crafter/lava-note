@@ -37,11 +37,11 @@ private val DrawingToolbarRegionThickness = 56.dp
 private val NoteSidebarRegionWidth = 280.dp
 
 internal fun resolveCanvasChromeRegions(
-    showWorkspaceTabs: Boolean,
+    tabBarExpanded: Boolean,
     dockEdge: ToolbarDockEdge,
     sidebarVisible: Boolean,
 ): CanvasChromeRegions = CanvasChromeRegions(
-    topChromeHeight = (if (showWorkspaceTabs) WorkspaceTabRegionHeight else 0.dp) +
+    topChromeHeight = (if (tabBarExpanded) WorkspaceTabRegionHeight else 0.dp) +
         (if (dockEdge == ToolbarDockEdge.TOP) DrawingToolbarRegionThickness else 0.dp),
     leftChromeWidth = (if (dockEdge == ToolbarDockEdge.LEFT) DrawingToolbarRegionThickness else 0.dp) +
         (if (sidebarVisible) NoteSidebarRegionWidth else 0.dp),
@@ -58,19 +58,21 @@ internal fun WorkspaceChromeHost(
     sidebarContent: CanvasSidebarContent?,
     chromeContent: WorkspaceChromeContent?,
     sidebarVisible: Boolean = sidebarContent != null,
-    showWorkspaceTabs: Boolean = false,
+    tabBarExpanded: Boolean = false,
     workspaceTabsContent: @Composable BoxScope.() -> Unit = {},
+    workspaceTabsOverlayVisible: Boolean = false,
+    workspaceTabsOverlayContent: @Composable BoxScope.() -> Unit = {},
     onToolbarRegionBoundsChanged: (Rect?) -> Unit = {},
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit = {},
 ) {
     val dockEdge = chromeContent?.dockEdge ?: ToolbarDockEdge.NONE
     val regions = resolveCanvasChromeRegions(
-        showWorkspaceTabs = showWorkspaceTabs,
+        tabBarExpanded = tabBarExpanded,
         dockEdge = dockEdge,
         sidebarVisible = sidebarVisible && sidebarContent != null,
     )
-    val workspaceTabsHeight = if (showWorkspaceTabs) WorkspaceTabRegionHeight else 0.dp
+    val workspaceTabsHeight = if (tabBarExpanded) WorkspaceTabRegionHeight else 0.dp
     val leftToolbarWidth = if (dockEdge == ToolbarDockEdge.LEFT) DrawingToolbarRegionThickness else 0.dp
 
     Box(modifier.fillMaxSize()) {
@@ -86,7 +88,7 @@ internal fun WorkspaceChromeHost(
             content = content,
         )
 
-        if (showWorkspaceTabs) {
+        if (tabBarExpanded) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -175,6 +177,15 @@ internal fun WorkspaceChromeHost(
             )
         } else {
             SideEffect { onToolbarRegionBoundsChanged(null) }
+        }
+
+        if (workspaceTabsOverlayVisible) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = if (dockEdge == ToolbarDockEdge.TOP) DrawingToolbarRegionThickness else 0.dp),
+                content = workspaceTabsOverlayContent,
+            )
         }
     }
 }

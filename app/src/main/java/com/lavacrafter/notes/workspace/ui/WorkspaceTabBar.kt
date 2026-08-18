@@ -31,6 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +67,7 @@ import com.lavacrafter.notes.workspace.WorkspaceManagerState
 import com.lavacrafter.notes.workspace.WorkspaceState
 import com.lavacrafter.notes.workspace.WorkspaceTabRef
 import com.lavacrafter.notes.workspace.leafPaneIdsInVisualOrder
+import kotlinx.coroutines.delay
 
 /** A document-first workspace strip. Workspace names are deliberately secondary grouping labels. */
 @Composable
@@ -92,15 +94,39 @@ internal fun WorkspaceTabBar(
     val touchSlop = LocalViewConfiguration.current.touchSlop
     val motion = LocalLavaMotion.current
     if (managerState.globalTabCount <= 1) return
+    var revealArmed by remember { mutableStateOf(false) }
+    LaunchedEffect(collapsed, state.workspaceId, managerState.activeWorkspaceId) {
+        revealArmed = false
+    }
+    LaunchedEffect(revealArmed) {
+        if (revealArmed) {
+            delay(3_000)
+            revealArmed = false
+        }
+    }
     if (collapsed) {
+        val revealAlpha by animateFloatAsState(
+            targetValue = if (revealArmed) 1f else 0.45f,
+            animationSpec = tween(motion.microMillis),
+            label = "workspaceTabRevealAlpha",
+        )
         Surface(
-            modifier = modifier.padding(top = 6.dp),
+            modifier = modifier
+                .padding(top = 6.dp)
+                .graphicsLayer { alpha = revealAlpha },
             shape = MaterialTheme.shapes.large,
             tonalElevation = 2.dp,
         ) {
             LavaTooltip(text = stringResource(R.string.workspace_expand_tab_bar)) {
                 LavaIconButton(
-                    onClick = { onCollapsedChange(false) },
+                    onClick = {
+                        if (revealArmed) {
+                            revealArmed = false
+                            onCollapsedChange(false)
+                        } else {
+                            revealArmed = true
+                        }
+                    },
                     contentDescription = stringResource(R.string.workspace_expand_tab_bar),
                     modifier = Modifier.automationTag(AutomationTags.workspaceActionExpandTabs),
                 ) {

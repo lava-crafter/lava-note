@@ -237,16 +237,19 @@ internal fun WorkspaceRoute(
         val focusedChromeContent = if (focusedCanvasContentEnabled) {
             workspaceChromeContents[state.focusedPaneId]
         } else null
+        val hasMultipleTabs = managerState.globalTabCount > 1
+        val tabBarExpanded = readingTabId == null && hasMultipleTabs && !state.isTabBarCollapsed
+        val collapsedRevealVisible = readingTabId == null && hasMultipleTabs && state.isTabBarCollapsed
         WorkspaceChromeHost(
             sidebarContent = if (focusedCanvasContentEnabled) workspaceSidebarContents[state.focusedPaneId] else null,
             chromeContent = focusedChromeContent,
             sidebarVisible = focusedCanvasContentEnabled && workspaceSidebarState.visible,
-            showWorkspaceTabs = readingTabId == null && managerState.globalTabCount > 1,
+            tabBarExpanded = tabBarExpanded,
             workspaceTabsContent = {
-                if (readingTabId == null) WorkspaceTabBar(
+                WorkspaceTabBar(
                     state = state,
                     managerState = managerState,
-                    collapsed = state.isTabBarCollapsed,
+                    collapsed = false,
                     onActivate = { tab ->
                         workspaceViewModel.activate(tab)
                         val branchId = managerState.workspaces[tab.workspaceId]
@@ -267,6 +270,23 @@ internal fun WorkspaceRoute(
                     onCollapsedChange = workspaceViewModel::setTabBarCollapsed,
                     compact = windowClass.width == LavaWindowWidthClass.COMPACT,
                     modifier = Modifier.fillMaxSize(),
+                )
+            },
+            workspaceTabsOverlayVisible = collapsedRevealVisible,
+            workspaceTabsOverlayContent = {
+                WorkspaceTabBar(
+                    state = state,
+                    managerState = managerState,
+                    collapsed = true,
+                    onActivate = { },
+                    onClose = { },
+                    onDuplicate = { },
+                    onTabDragStart = { _, _, _ -> },
+                    onTabDrag = { },
+                    onTabDragEnd = { },
+                    onTabDragCancel = { },
+                    onCollapsedChange = workspaceViewModel::setTabBarCollapsed,
+                    compact = windowClass.width == LavaWindowWidthClass.COMPACT,
                 )
             },
             onToolbarRegionBoundsChanged = {

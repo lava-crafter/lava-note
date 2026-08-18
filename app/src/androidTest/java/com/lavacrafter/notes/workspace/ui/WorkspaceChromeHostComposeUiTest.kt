@@ -97,7 +97,7 @@ class WorkspaceChromeHostComposeUiTest {
                         overlayContent = {},
                     ),
                     sidebarVisible = true,
-                    showWorkspaceTabs = true,
+                    tabBarExpanded = true,
                     workspaceTabsContent = {
                         Box(Modifier.fillMaxSize().testTag("tabs-region"))
                     },
@@ -160,7 +160,7 @@ class WorkspaceChromeHostComposeUiTest {
                         },
                         overlayContent = {},
                     ),
-                    showWorkspaceTabs = true,
+                    tabBarExpanded = true,
                     modifier = Modifier.requiredSize(800.dp, 600.dp),
                 )
             }

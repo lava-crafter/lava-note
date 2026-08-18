@@ -1,11 +1,15 @@
 package com.lavacrafter.notes.workspace.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -176,4 +180,107 @@ class WorkspaceTabBarComposeUiTest {
             assertEquals(firstTabId, duplicated?.tabId)
         }
     }
+
+    @Test
+    fun collapsedRevealRequiresTwoTapsToExpandAndThenDisappears() {
+        val workspaceId = WorkspaceId("workspace")
+        val firstTabId = TabId("first")
+        val secondTabId = TabId("second")
+        val state = twoTabWorkspaceState(workspaceId, firstTabId, secondTabId)
+        var collapsed by mutableStateOf(true)
+        var expandCount = 0
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                WorkspaceTabBar(
+                    state = state,
+                    managerState = WorkspaceManagerState(workspaceId, mapOf(workspaceId to state)),
+                    collapsed = collapsed,
+                    onActivate = {},
+                    onClose = {},
+                    onDuplicate = {},
+                    onTabDragStart = { _, _, _ -> },
+                    onTabDrag = {},
+                    onTabDragEnd = {},
+                    onTabDragCancel = {},
+                    onCollapsedChange = {
+                        collapsed = it
+                        if (!it) expandCount += 1
+                    },
+                )
+            }
+        }
+
+        composeRule.onAllNodesWithTag(AutomationTags.workspaceTab(firstTabId.value)).assertCountEquals(0)
+        composeRule.onNodeWithTag(AutomationTags.workspaceActionExpandTabs).assertIsDisplayed().performClick()
+        composeRule.runOnIdle {
+            assertEquals(true, collapsed)
+            assertEquals(0, expandCount)
+        }
+
+        composeRule.onNodeWithTag(AutomationTags.workspaceActionExpandTabs).performClick()
+        composeRule.runOnIdle {
+            assertEquals(false, collapsed)
+            assertEquals(1, expandCount)
+        }
+        composeRule.onNodeWithTag(AutomationTags.workspaceTab(firstTabId.value)).assertIsDisplayed()
+        composeRule.onAllNodesWithTag(AutomationTags.workspaceActionExpandTabs).assertCountEquals(0)
+    }
+
+    @Test
+    fun collapsedRevealDisarmsAfterThreeSecondsWithoutExpanding() {
+        val workspaceId = WorkspaceId("workspace")
+        val firstTabId = TabId("first")
+        val secondTabId = TabId("second")
+        val state = twoTabWorkspaceState(workspaceId, firstTabId, secondTabId)
+        var expandCount = 0
+
+        composeRule.mainClock.autoAdvance = false
+        try {
+            composeRule.setContent {
+                LavaNoteTheme(SettingsUiState()) {
+                    WorkspaceTabBar(
+                        state = state,
+                        managerState = WorkspaceManagerState(workspaceId, mapOf(workspaceId to state)),
+                        collapsed = true,
+                        onActivate = {},
+                        onClose = {},
+                        onDuplicate = {},
+                        onTabDragStart = { _, _, _ -> },
+                        onTabDrag = {},
+                        onTabDragEnd = {},
+                        onTabDragCancel = {},
+                        onCollapsedChange = { if (!it) expandCount += 1 },
+                    )
+                }
+            }
+
+            composeRule.onNodeWithTag(AutomationTags.workspaceActionExpandTabs).performClick()
+            composeRule.mainClock.advanceTimeBy(3_001)
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag(AutomationTags.workspaceActionExpandTabs).performClick()
+            composeRule.runOnIdle { assertEquals(0, expandCount) }
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
+    }
+
+    private fun twoTabWorkspaceState(
+        workspaceId: WorkspaceId,
+        firstTabId: TabId,
+        secondTabId: TabId,
+    ) = WorkspaceState(
+        workspaceId = workspaceId,
+        tabs = mapOf(
+            firstTabId to WorkspaceTabState(firstTabId, 1L, "First note"),
+            secondTabId to WorkspaceTabState(secondTabId, 2L, "Second note"),
+        ),
+        documents = mapOf(
+            1L to WorkspaceDocument(1L, "First note"),
+            2L to WorkspaceDocument(2L, "Second note"),
+        ),
+        panes = mapOf(
+            ROOT_PANE_ID to WorkspacePaneState(ROOT_PANE_ID, listOf(firstTabId, secondTabId), firstTabId),
+        ),
+    )
 }
