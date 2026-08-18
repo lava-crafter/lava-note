@@ -25,15 +25,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -67,22 +64,20 @@ import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.style.TextOverflow
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.canvas.tools.BrushPresetId
 import com.lavacrafter.notes.canvas.tools.BrushPresetState
 import com.lavacrafter.notes.canvas.tools.fountainPenStatusStrokeWidth
-import com.lavacrafter.notes.canvas.tools.label
-import com.lavacrafter.notes.canvas.tools.subtitle
 import com.lavacrafter.notes.canvas.tools.supportsOpacity
 import com.lavacrafter.notes.model.ToolType
+import com.lavacrafter.notes.ui.design.LavaSpacing
 
 @Composable
 private fun BrushPresetChip(
@@ -93,12 +88,15 @@ private fun BrushPresetChip(
     FilterChip(
         selected = selected,
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.width(120.dp),
         label = {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(preset.name ?: preset.kind.label())
-                Text(preset.kind.subtitle(), style = MaterialTheme.typography.labelSmall)
-            }
+            Text(
+                text = preset.name ?: stringResource(
+                    if (preset.kind.supportsOpacity()) R.string.canvas_tool_highlighter else R.string.canvas_fountain_pen,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         },
         leadingIcon = {
             Box(
@@ -163,10 +161,10 @@ internal fun BrushSettingsPanel(
     highlighterPresets: List<BrushPresetState>,
     onAddPenPreset: () -> Unit,
     onDeletePenPreset: (BrushPresetId) -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
 ) {
-    if (toolType == ToolType.PEN) {
-        FountainPenSettingsPanel(
+    when (toolType) {
+        ToolType.PEN -> FountainPenSettingsPanel(
             selectedPenPresetId = selectedPenPresetId,
             onSelectedPenPresetIdChange = onSelectedPenPresetIdChange,
             penPresets = penPresets,
@@ -174,216 +172,82 @@ internal fun BrushSettingsPanel(
             onDeletePenPreset = onDeletePenPreset,
             onClose = onClose,
         )
-        return
+        ToolType.HIGHLIGHTER -> HighlighterSettingsPanel(
+            selectedPresetId = selectedHighlighterPresetId,
+            onSelectedPresetIdChange = onSelectedHighlighterPresetIdChange,
+            presets = highlighterPresets,
+            onClose = onClose,
+        )
+        ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> Unit
     }
-    val configuration = LocalConfiguration.current
-    val panelMaxWidth = (configuration.screenWidthDp.dp - 32.dp).coerceIn(280.dp, 760.dp)
-    val panelMaxHeight = (configuration.screenHeightDp.dp * 0.72f).coerceAtLeast(320.dp)
-    val useStackedLayout = panelMaxWidth < 420.dp
-    val presets = when (toolType) {
-        ToolType.PEN -> penPresets
-        ToolType.HIGHLIGHTER -> highlighterPresets
-        ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> emptyList()
-    }
-    val selectedPreset = when (toolType) {
-        ToolType.PEN -> penPresets.firstOrNull { it.id == selectedPenPresetId } ?: penPresets.first()
-        ToolType.HIGHLIGHTER -> highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId } ?: highlighterPresets.first()
-        ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> penPresets.first()
-    }
-    val title = when (toolType) {
-        ToolType.PEN -> "钢笔设置"
-        ToolType.HIGHLIGHTER -> "荧光笔设置"
-        ToolType.ERASER -> "橡皮擦设置"
-        ToolType.LASSO -> "选择设置"
-        ToolType.SHAPES -> "图形设置"
-    }
+}
 
+@Composable
+private fun BrushSettingsScaffold(
+    title: String,
+    onClose: () -> Unit,
+    headerActions: @Composable () -> Unit = {},
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    val configuration = LocalConfiguration.current
+    val panelMaxWidth = (configuration.screenWidthDp.dp - 32.dp).coerceIn(280.dp, 520.dp)
+    val panelMaxHeight = (configuration.screenHeightDp.dp * 0.72f).coerceAtLeast(320.dp)
     Column(
         modifier = Modifier
             .width(panelMaxWidth)
             .heightIn(max = panelMaxHeight)
             .verticalScroll(rememberScrollState())
-            .padding(16.dp)
+            .padding(LavaSpacing.large),
+        verticalArrangement = Arrangement.spacedBy(LavaSpacing.medium),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(title, style = MaterialTheme.typography.titleSmall)
-            TextButton(onClick = onClose) {
-                Text("完成")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                headerActions()
+                TextButton(onClick = onClose) { Text(stringResource(R.string.canvas_done)) }
             }
         }
-        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
-        if (useStackedLayout) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("笔刷", fontSize = 12.sp, modifier = Modifier.weight(1f))
-                        if (toolType == ToolType.PEN) TextButton(onClick = onAddPenPreset) { Text("新增") }
-                    }
-                    presets.forEach { preset ->
-                        BrushPresetChip(
-                            preset = preset,
-                            selected = preset.id == selectedPreset.id,
-                            onClick = {
-                                when (toolType) {
-                                    ToolType.PEN -> onSelectedPenPresetIdChange(preset.id)
-                                    ToolType.HIGHLIGHTER -> onSelectedHighlighterPresetIdChange(preset.id)
-                                    ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> Unit
-                                }
-                            }
-                        )
-                    }
-                }
-                Column {
-                    Text(selectedPreset.name ?: selectedPreset.kind.label(), style = MaterialTheme.typography.titleSmall)
-                    Text(selectedPreset.kind.subtitle(), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (toolType == ToolType.PEN && penPresets.size > 1) {
-                        TextButton(onClick = { onDeletePenPreset(selectedPreset.id) }) { Text("删除") }
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
+        HorizontalDivider()
+        content()
+    }
+}
 
-                    Text("常用颜色", fontSize = 12.sp)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    BrushColorSwatches(
-                        colors = selectedPreset.paletteColors,
-                        selectedColor = selectedPreset.color,
-                        onColorPick = selectedPreset::selectPaletteColor
-                    )
+@Composable
+private fun BrushSettingsSection(
+    title: String,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(LavaSpacing.small)) {
+        Text(title, style = MaterialTheme.typography.labelLarge)
+        content()
+    }
+}
 
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text("调色盘", fontSize = 12.sp)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    ColorWheel(
-                        selectedColor = selectedPreset.effectiveColor,
-                        onColorPick = selectedPreset::updatePaletteBaseColor
-                    )
-
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text("明暗: ${(selectedPreset.paletteBrightness * 100).toInt()}%", fontSize = 12.sp)
-                    Slider(
-                        value = selectedPreset.paletteBrightness,
-                        onValueChange = { selectedPreset.updatePaletteBrightness(it) },
-                        valueRange = 0.1f..1f
-                    )
-
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text("粗细: ${selectedPreset.size.toInt()}", fontSize = 12.sp)
-                    Slider(
-                        value = selectedPreset.size,
-                        onValueChange = { selectedPreset.size = it },
-                        valueRange = when (toolType) {
-                            ToolType.PEN -> 1f..30f
-                            ToolType.HIGHLIGHTER -> 10f..80f
-                            ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> 1f..30f
-                        }
-                    )
-
-                    if (selectedPreset.kind.supportsOpacity()) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            when (toolType) {
-                                ToolType.PEN -> "透明度: ${(selectedPreset.alpha * 100).toInt()}%"
-                                ToolType.HIGHLIGHTER -> "透明度: ${(selectedPreset.alpha * 100).toInt()}%"
-                                ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> "透明度"
-                            },
-                            fontSize = 12.sp
-                        )
-                        Slider(
-                            value = selectedPreset.alpha,
-                            onValueChange = { selectedPreset.alpha = it },
-                            valueRange = 0.1f..1f
-                        )
-                    }
-                }
-            }
-        } else {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                Column(modifier = Modifier.width(156.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("笔刷", fontSize = 12.sp, modifier = Modifier.weight(1f))
-                        if (toolType == ToolType.PEN) TextButton(onClick = onAddPenPreset) { Text("新增") }
-                    }
-                    presets.forEach { preset ->
-                        BrushPresetChip(
-                            preset = preset,
-                            selected = preset.id == selectedPreset.id,
-                            onClick = {
-                                when (toolType) {
-                                    ToolType.PEN -> onSelectedPenPresetIdChange(preset.id)
-                                    ToolType.HIGHLIGHTER -> onSelectedHighlighterPresetIdChange(preset.id)
-                                    ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> Unit
-                                }
-                            }
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(selectedPreset.name ?: selectedPreset.kind.label(), style = MaterialTheme.typography.titleSmall)
-                    Text(selectedPreset.kind.subtitle(), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (toolType == ToolType.PEN && penPresets.size > 1) {
-                        TextButton(onClick = { onDeletePenPreset(selectedPreset.id) }) { Text("删除") }
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Text("常用颜色", fontSize = 12.sp)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    BrushColorSwatches(
-                        colors = selectedPreset.paletteColors,
-                        selectedColor = selectedPreset.color,
-                        onColorPick = selectedPreset::selectPaletteColor
-                    )
-
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text("调色盘", fontSize = 12.sp)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    ColorWheel(
-                        selectedColor = selectedPreset.effectiveColor,
-                        onColorPick = selectedPreset::updatePaletteBaseColor
-                    )
-
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text("明暗: ${(selectedPreset.paletteBrightness * 100).toInt()}%", fontSize = 12.sp)
-                    Slider(
-                        value = selectedPreset.paletteBrightness,
-                        onValueChange = { selectedPreset.updatePaletteBrightness(it) },
-                        valueRange = 0.1f..1f
-                    )
-
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text("粗细: ${selectedPreset.size.toInt()}", fontSize = 12.sp)
-                    Slider(
-                        value = selectedPreset.size,
-                        onValueChange = { selectedPreset.size = it },
-                        valueRange = when (toolType) {
-                            ToolType.PEN -> 1f..30f
-                            ToolType.HIGHLIGHTER -> 10f..80f
-                            ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> 1f..30f
-                        }
-                    )
-
-                    if (selectedPreset.kind.supportsOpacity()) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            when (toolType) {
-                                ToolType.PEN -> "透明度: ${(selectedPreset.alpha * 100).toInt()}%"
-                                ToolType.HIGHLIGHTER -> "透明度: ${(selectedPreset.alpha * 100).toInt()}%"
-                                ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> "透明度"
-                            },
-                            fontSize = 12.sp
-                        )
-                        Slider(
-                            value = selectedPreset.alpha,
-                            onValueChange = { selectedPreset.alpha = it },
-                            valueRange = 0.1f..1f
-                        )
-                    }
-                }
-            }
+@Composable
+private fun BrushPresetRow(
+    presets: List<BrushPresetState>,
+    selectedPreset: BrushPresetState,
+    onPresetSelected: (BrushPresetId) -> Unit,
+    trailingContent: @Composable () -> Unit = {},
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(LavaSpacing.small),
+    ) {
+        presets.forEach { preset ->
+            BrushPresetChip(
+                preset = preset,
+                selected = preset.id == selectedPreset.id,
+                onClick = { onPresetSelected(preset.id) },
+            )
         }
+        trailingContent()
     }
 }
 
@@ -396,106 +260,143 @@ private fun FountainPenSettingsPanel(
     onDeletePenPreset: (BrushPresetId) -> Unit,
     onClose: () -> Unit,
 ) {
-    val configuration = LocalConfiguration.current
-    val panelMaxWidth = (configuration.screenWidthDp.dp - 32.dp).coerceIn(280.dp, 520.dp)
-    val panelMaxHeight = (configuration.screenHeightDp.dp * 0.72f).coerceAtLeast(320.dp)
     val selectedPreset = penPresets.firstOrNull { it.id == selectedPenPresetId } ?: penPresets.first()
     val addPresetDescription = stringResource(R.string.canvas_add_fountain_pen_preset)
     var showManagementMenu by remember { androidx.compose.runtime.mutableStateOf(false) }
     var showAdvancedColorControls by remember { androidx.compose.runtime.mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier
-            .width(panelMaxWidth)
-            .heightIn(max = panelMaxHeight)
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(stringResource(R.string.canvas_fountain_pens), style = MaterialTheme.typography.titleSmall)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box {
-                    IconButton(onClick = { showManagementMenu = true }) {
-                        Icon(
-                            Icons.Default.MoreVert,
-                            contentDescription = stringResource(R.string.canvas_manage_fountain_pens),
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = showManagementMenu,
-                        onDismissRequest = { showManagementMenu = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.canvas_delete_selected_preset)) },
-                            onClick = {
-                                onDeletePenPreset(selectedPreset.id)
-                                showManagementMenu = false
-                            },
-                            enabled = penPresets.size > 1,
-                        )
-                    }
+    BrushSettingsScaffold(
+        title = stringResource(R.string.canvas_fountain_pen_settings),
+        onClose = onClose,
+        headerActions = {
+            Box {
+                IconButton(onClick = { showManagementMenu = true }) {
+                    Icon(
+                        Icons.Default.MoreVert,
+                        contentDescription = stringResource(R.string.canvas_manage_fountain_pens),
+                    )
                 }
-                TextButton(onClick = onClose) { Text(stringResource(R.string.canvas_done)) }
+                DropdownMenu(
+                    expanded = showManagementMenu,
+                    onDismissRequest = { showManagementMenu = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.canvas_delete_selected_preset)) },
+                        onClick = {
+                            onDeletePenPreset(selectedPreset.id)
+                            showManagementMenu = false
+                        },
+                        enabled = penPresets.size > 1,
+                    )
+                }
             }
+        },
+    ) {
+        BrushSettingsSection(stringResource(R.string.canvas_presets)) {
+            BrushPresetRow(
+                presets = penPresets,
+                selectedPreset = selectedPreset,
+                onPresetSelected = onSelectedPenPresetIdChange,
+                trailingContent = {
+                    IconButton(
+                        onClick = onAddPenPreset,
+                        modifier = Modifier.semantics { contentDescription = addPresetDescription },
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null)
+                    }
+                },
+            )
         }
-        HorizontalDivider()
-
-        Text(stringResource(R.string.canvas_presets), fontSize = 12.sp)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            penPresets.forEach { preset ->
-                FountainPenPresetChip(
-                    preset = preset,
-                    selected = preset.id == selectedPreset.id,
-                    onClick = { onSelectedPenPresetIdChange(preset.id) },
-                )
-            }
-            IconButton(
-                onClick = onAddPenPreset,
-                modifier = Modifier.semantics { contentDescription = addPresetDescription },
+        BrushSettingsSection(stringResource(R.string.canvas_thickness_value, selectedPreset.size.toInt())) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(LavaSpacing.small),
             ) {
-                Icon(Icons.Default.Add, contentDescription = null)
+                listOf(2.5f, 5f, 10f, 18f).forEach { size ->
+                    ThicknessPresetChip(
+                        presetSize = size,
+                        color = selectedPreset.effectiveColor,
+                        selected = selectedPreset.size == size,
+                        onClick = { selectedPreset.size = size },
+                    )
+                }
             }
+            Slider(
+                value = selectedPreset.size,
+                onValueChange = { selectedPreset.size = it },
+                valueRange = 1f..30f,
+            )
         }
+        BrushColorSection(
+            selectedPreset = selectedPreset,
+            showAdvancedColorControls = showAdvancedColorControls,
+            onAdvancedColorControlsChange = { showAdvancedColorControls = it },
+        )
+    }
+}
 
-        Text(stringResource(R.string.canvas_thickness_value, selectedPreset.size.toInt()), fontSize = 12.sp)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            listOf(2.5f, 5f, 10f, 18f).forEach { size ->
-                ThicknessPresetChip(
-                    presetSize = size,
-                    color = selectedPreset.effectiveColor,
-                    selected = selectedPreset.size == size,
-                    onClick = { selectedPreset.size = size },
+@Composable
+private fun HighlighterSettingsPanel(
+    selectedPresetId: BrushPresetId,
+    onSelectedPresetIdChange: (BrushPresetId) -> Unit,
+    presets: List<BrushPresetState>,
+    onClose: () -> Unit,
+) {
+    val selectedPreset = presets.firstOrNull { it.id == selectedPresetId } ?: presets.first()
+    var showAdvancedColorControls by remember { androidx.compose.runtime.mutableStateOf(false) }
+
+    BrushSettingsScaffold(
+        title = stringResource(R.string.canvas_highlighter_settings),
+        onClose = onClose,
+    ) {
+        BrushSettingsSection(stringResource(R.string.canvas_presets)) {
+            BrushPresetRow(
+                presets = presets,
+                selectedPreset = selectedPreset,
+                onPresetSelected = onSelectedPresetIdChange,
+            )
+        }
+        BrushSettingsSection(stringResource(R.string.canvas_thickness_value, selectedPreset.size.toInt())) {
+            Slider(
+                value = selectedPreset.size,
+                onValueChange = { selectedPreset.size = it },
+                valueRange = 10f..80f,
+            )
+        }
+        if (selectedPreset.kind.supportsOpacity()) {
+            BrushSettingsSection(
+                stringResource(R.string.canvas_opacity_value, (selectedPreset.alpha * 100).toInt()),
+            ) {
+                Slider(
+                    value = selectedPreset.alpha,
+                    onValueChange = { selectedPreset.alpha = it },
+                    valueRange = 0.1f..1f,
                 )
             }
         }
-        Slider(
-            value = selectedPreset.size,
-            onValueChange = { selectedPreset.size = it },
-            valueRange = 1f..30f,
+        BrushColorSection(
+            selectedPreset = selectedPreset,
+            showAdvancedColorControls = showAdvancedColorControls,
+            onAdvancedColorControlsChange = { showAdvancedColorControls = it },
         )
+    }
+}
 
-        Text(stringResource(R.string.canvas_colors), fontSize = 12.sp)
+@Composable
+private fun BrushColorSection(
+    selectedPreset: BrushPresetState,
+    showAdvancedColorControls: Boolean,
+    onAdvancedColorControlsChange: (Boolean) -> Unit,
+) {
+    BrushSettingsSection(stringResource(R.string.canvas_colors)) {
         BrushColorSwatches(
             colors = selectedPreset.paletteColors,
             selectedColor = selectedPreset.color,
             onColorPick = selectedPreset::selectPaletteColor,
         )
-        TextButton(onClick = { showAdvancedColorControls = !showAdvancedColorControls }) {
+        TextButton(onClick = { onAdvancedColorControlsChange(!showAdvancedColorControls) }) {
             Text(
                 stringResource(
                     if (showAdvancedColorControls) {
@@ -507,7 +408,7 @@ private fun FountainPenSettingsPanel(
             )
         }
         if (showAdvancedColorControls) {
-            Text(stringResource(R.string.canvas_color_wheel), fontSize = 12.sp)
+            Text(stringResource(R.string.canvas_color_wheel), style = MaterialTheme.typography.labelLarge)
             ColorWheel(
                 selectedColor = selectedPreset.effectiveColor,
                 onColorPick = selectedPreset::updatePaletteBaseColor,
@@ -517,7 +418,7 @@ private fun FountainPenSettingsPanel(
                     R.string.canvas_brightness_value,
                     (selectedPreset.paletteBrightness * 100).toInt(),
                 ),
-                fontSize = 12.sp,
+                style = MaterialTheme.typography.labelLarge,
             )
             Slider(
                 value = selectedPreset.paletteBrightness,
@@ -526,40 +427,6 @@ private fun FountainPenSettingsPanel(
             )
         }
     }
-}
-
-@Composable
-private fun FountainPenPresetChip(
-    preset: BrushPresetState,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    FilterChip(
-        selected = selected,
-        onClick = onClick,
-        modifier = Modifier.width(112.dp),
-        label = {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(preset.name ?: stringResource(R.string.canvas_fountain_pen), maxLines = 1)
-                ComposeCanvas(modifier = Modifier.size(width = 64.dp, height = 12.dp)) {
-                    drawLine(
-                        color = preset.effectiveColor,
-                        start = androidx.compose.ui.geometry.Offset(2.dp.toPx(), center.y),
-                        end = androidx.compose.ui.geometry.Offset(size.width - 2.dp.toPx(), center.y),
-                        strokeWidth = fountainPenStatusStrokeWidth(preset.size).toPx(),
-                        cap = StrokeCap.Round,
-                    )
-                }
-            }
-        },
-        leadingIcon = {
-            Icon(
-                imageVector = androidx.compose.ui.graphics.vector.ImageVector.vectorResource(R.drawable.ic_stylus_fountain_pen),
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-            )
-        },
-    )
 }
 
 @Composable

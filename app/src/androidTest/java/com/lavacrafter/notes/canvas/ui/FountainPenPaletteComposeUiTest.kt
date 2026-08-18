@@ -35,7 +35,7 @@ class FountainPenPaletteComposeUiTest {
         }
 
         assertTrue(
-            composeRule.onAllNodesWithText(text(R.string.canvas_fountain_pens)).fetchSemanticsNodes().isNotEmpty(),
+            composeRule.onAllNodesWithText(text(R.string.canvas_fountain_pen_settings)).fetchSemanticsNodes().isNotEmpty(),
         )
         composeRule.onNodeWithContentDescription(text(R.string.canvas_add_fountain_pen_preset)).performClick()
 
@@ -57,9 +57,38 @@ class FountainPenPaletteComposeUiTest {
         composeRule.onNodeWithText(text(R.string.canvas_more_colors)).performClick()
         assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_color_wheel)).fetchSemanticsNodes().isNotEmpty())
     }
+
+    @Test
+    fun highlighterUsesTheSharedSettingsSections() {
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                val brushState = remember { CanvasBrushState() }
+                Box(Modifier.fillMaxSize()) {
+                    BrushSettingsPanel(
+                        toolType = ToolType.HIGHLIGHTER,
+                        selectedPenPresetId = brushState.selectedPenPresetId,
+                        onSelectedPenPresetIdChange = { brushState.selectedPenPresetId = it },
+                        selectedHighlighterPresetId = brushState.selectedHighlighterPresetId,
+                        onSelectedHighlighterPresetIdChange = { brushState.selectedHighlighterPresetId = it },
+                        penPresets = brushState.penPresets,
+                        highlighterPresets = brushState.highlighterPresets,
+                        onAddPenPreset = brushState::addPenPreset,
+                        onDeletePenPreset = brushState::deletePenPreset,
+                        onClose = {},
+                    )
+                }
+            }
+        }
+
+        assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_highlighter_settings)).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_presets)).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_colors)).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_opacity_value, 40)).fetchSemanticsNodes().isNotEmpty())
+    }
 }
 
-private fun FountainPenPaletteComposeUiTest.text(resourceId: Int): String = composeRule.activity.getString(resourceId)
+private fun FountainPenPaletteComposeUiTest.text(resourceId: Int, vararg formatArgs: Any): String =
+    composeRule.activity.getString(resourceId, *formatArgs)
 
 @androidx.compose.runtime.Composable
 private fun FountainPenPalette(brushState: CanvasBrushState) {

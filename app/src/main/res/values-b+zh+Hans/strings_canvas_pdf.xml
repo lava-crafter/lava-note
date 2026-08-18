@@ -28,6 +28,8 @@
     <string name="canvas_tool_fountain_pen_status">钢笔，%1$s，粗细 %2$d</string>
     <string name="canvas_fountain_pens">钢笔</string>
     <string name="canvas_fountain_pen">钢笔</string>
+    <string name="canvas_fountain_pen_settings">钢笔设置</string>
+    <string name="canvas_highlighter_settings">荧光笔设置</string>
     <string name="canvas_manage_fountain_pens">管理钢笔</string>
     <string name="canvas_delete_selected_preset">删除已选预设</string>
     <string name="canvas_done">完成</string>
@@ -40,6 +42,7 @@
     <string name="canvas_hide_advanced_colors">隐藏高级颜色</string>
     <string name="canvas_color_wheel">颜色盘</string>
     <string name="canvas_brightness_value">明暗：%1$d%%</string>
+    <string name="canvas_opacity_value">透明度：%1$d%%</string>
     <string name="canvas_pen_color_swatch">颜色 %1$s</string>
     <string name="canvas_toolbar_move">移动工具栏</string>
     <string name="canvas_tool_highlighter">荧光笔</string>
