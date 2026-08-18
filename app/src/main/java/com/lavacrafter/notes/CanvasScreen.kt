@@ -1821,6 +1821,8 @@ internal fun CanvasScreen(
                     selectedImageObjectId = selectedImageObjectId,
                     fastScrollVisible = fastScrollState.visible,
                     scrollProgress = scrollProgress,
+                    fastScrollDocumentHeightPx = fastScrollDocumentHeightPx,
+                    fastScrollVisibleDocumentHeightPx = visibleDocumentHeightPx,
                     sidebarVisible = toolbarRouteBindings.sidebarVisible,
                     keepSidebarComposed = keepSidebarComposed,
                     drawingData = drawingData,

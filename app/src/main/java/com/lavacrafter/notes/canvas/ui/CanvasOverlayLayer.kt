@@ -140,6 +140,8 @@ internal data class CanvasOverlayUiState(
     val selectedImageObjectId: Long?,
     val fastScrollVisible: Boolean,
     val scrollProgress: Float,
+    val fastScrollDocumentHeightPx: Float?,
+    val fastScrollVisibleDocumentHeightPx: Float,
     val sidebarVisible: Boolean,
     val keepSidebarComposed: Boolean,
     val drawingData: DrawingData,
@@ -170,6 +172,8 @@ internal data class CanvasOverlayUiState(
             selectedImageObjectId: Long?,
             fastScrollVisible: Boolean,
             scrollProgress: Float,
+            fastScrollDocumentHeightPx: Float?,
+            fastScrollVisibleDocumentHeightPx: Float,
             sidebarVisible: Boolean,
             keepSidebarComposed: Boolean,
             drawingData: DrawingData,
@@ -200,6 +204,8 @@ internal data class CanvasOverlayUiState(
                 selectedImageObjectId = selectedImageObjectId,
                 fastScrollVisible = fastScrollVisible,
                 scrollProgress = scrollProgress,
+                fastScrollDocumentHeightPx = fastScrollDocumentHeightPx,
+                fastScrollVisibleDocumentHeightPx = fastScrollVisibleDocumentHeightPx,
                 sidebarVisible = sidebarVisible,
                 keepSidebarComposed = keepSidebarComposed,
                 drawingData = drawingData,
@@ -345,12 +351,10 @@ internal fun BoxScope.CanvasOverlayLayer(
     RightFastScrollIndicator(
         visible = fastScrollVisible,
         progress = scrollProgress,
-        documentHeightPx = pageLayout?.documentHeightPx,
-        viewportScale = viewportScale,
+        documentHeightPx = state.fastScrollDocumentHeightPx,
+        visibleDocumentHeightPx = state.fastScrollVisibleDocumentHeightPx,
         modifier = Modifier
-            .align(Alignment.CenterEnd)
-            .fillMaxHeight()
-            .padding(end = 10.dp, top = 12.dp, bottom = 12.dp)
+            .fillMaxSize()
     )
 
     val sidebarContent: CanvasSidebarContent = {

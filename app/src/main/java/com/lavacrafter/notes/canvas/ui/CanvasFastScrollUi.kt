@@ -9,6 +9,8 @@ internal val FastScrollGutterWidth = 48.dp
 internal val FastScrollTrackEndInset = 10.dp
 internal val FastScrollTrackVerticalInset = 12.dp
 internal val FastScrollThumbHeight = 42.dp
+internal val FastScrollVisualTrackWidth = 2.dp
+internal val FastScrollVisualThumbWidth = 5.dp
 
 internal data class CanvasFastScrollTrack(
     val left: Float,
@@ -18,7 +20,7 @@ internal data class CanvasFastScrollTrack(
     val thumbHeight: Float,
     val thumbVerticalHitSlop: Float,
 ) {
-    val thumbTravel: Float get() = (bottom - top - thumbHeight).coerceAtLeast(1f)
+    val thumbTravel: Float get() = (bottom - top - thumbHeight).coerceAtLeast(0f)
 
     fun contains(position: Offset): Boolean {
         return position.x in left..right && position.y in top..bottom
@@ -36,6 +38,11 @@ internal data class CanvasFastScrollTrack(
     }
 }
 
+internal data class FastScrollIndicatorGeometry(
+    val track: CanvasFastScrollTrack,
+    val thumbBounds: Rect,
+)
+
 internal fun canvasFastScrollTrack(
     viewportWidth: Float,
     viewportHeight: Float,
@@ -46,17 +53,37 @@ internal fun canvasFastScrollTrack(
     val gutterWidth = with(density) { FastScrollGutterWidth.toPx() }
     val endInset = with(density) { FastScrollTrackEndInset.toPx() }
     val verticalInset = with(density) { FastScrollTrackVerticalInset.toPx() }
-    val trackHeight = (viewportHeight - verticalInset * 2f).coerceAtLeast(1f)
-    val minimumThumbHeight = with(density) { FastScrollThumbHeight.toPx() }
+    val trackTop = verticalInset.coerceAtMost(viewportHeight.coerceAtLeast(0f))
+    val trackBottom = (viewportHeight - verticalInset).coerceAtLeast(trackTop)
+    val trackHeight = trackBottom - trackTop
+    val minimumThumbHeight = with(density) { FastScrollThumbHeight.toPx() }.coerceAtMost(trackHeight)
     val proportionalThumbHeight = documentHeightPx?.takeIf { it > 0f }?.let { documentHeight ->
         trackHeight * (visibleDocumentHeightPx.coerceAtLeast(0f) / documentHeight).coerceIn(0f, 1f)
     } ?: minimumThumbHeight
     return CanvasFastScrollTrack(
         left = viewportWidth - endInset - gutterWidth,
-        top = verticalInset,
+        top = trackTop,
         right = viewportWidth - endInset,
-        bottom = (viewportHeight - verticalInset).coerceAtLeast(verticalInset),
+        bottom = trackBottom,
         thumbHeight = proportionalThumbHeight.coerceIn(minimumThumbHeight, trackHeight),
         thumbVerticalHitSlop = with(density) { 8.dp.toPx() },
     )
+}
+
+internal fun fastScrollIndicatorGeometry(
+    viewportWidth: Float,
+    viewportHeight: Float,
+    density: Density,
+    visibleDocumentHeightPx: Float = viewportHeight,
+    documentHeightPx: Float? = null,
+    progress: Float,
+): FastScrollIndicatorGeometry {
+    val track = canvasFastScrollTrack(
+        viewportWidth = viewportWidth,
+        viewportHeight = viewportHeight,
+        density = density,
+        visibleDocumentHeightPx = visibleDocumentHeightPx,
+        documentHeightPx = documentHeightPx,
+    )
+    return FastScrollIndicatorGeometry(track = track, thumbBounds = track.thumbBounds(progress))
 }
