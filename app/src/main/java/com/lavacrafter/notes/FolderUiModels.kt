@@ -77,8 +77,6 @@ internal data class SidebarFolderTreeNode(
     val depth: Int,
     val hasChildren: Boolean,
     val ancestorIds: List<Long>,
-    val ancestorGuideMask: List<Boolean>,
-    val isLastSibling: Boolean,
 )
 
 internal fun buildFolderTree(folders: List<FolderEntity>): List<FolderTreeNode> {
@@ -120,8 +118,6 @@ internal fun buildSidebarFolderTree(
                 depth = node.depth,
                 hasChildren = node.hasChildren,
                 ancestorIds = node.ancestorIds,
-                ancestorGuideMask = node.ancestorGuideMask,
-                isLastSibling = node.isLastSibling,
             )
         }
         .toList()

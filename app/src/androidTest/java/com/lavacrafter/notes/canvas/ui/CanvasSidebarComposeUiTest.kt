@@ -6,6 +6,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -39,5 +43,27 @@ class CanvasSidebarComposeUiTest {
         composeRule.onNodeWithText("Notes").assertIsSelected()
         composeRule.onNodeWithText("Pages").performClick().assertIsSelected()
         composeRule.onNodeWithText("pages-content").assertExists()
+    }
+
+    @Test
+    fun segmentedNavigationUsesCompactSingleLineBranchLabelWithClickSemantics() {
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box {
+                    CanvasSidebar(
+                        mode = CanvasSidebarMode.Notes,
+                        onModeChange = {},
+                        notesContent = {},
+                        pagesContent = {},
+                        branchesContent = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Notes").assertHasClickAction()
+        composeRule.onNodeWithContentDescription("Pages").assertHasClickAction()
+        composeRule.onNodeWithContentDescription("Branch").assertHasClickAction()
+        composeRule.onAllNodesWithText("Branches").assertCountEquals(0)
     }
 }

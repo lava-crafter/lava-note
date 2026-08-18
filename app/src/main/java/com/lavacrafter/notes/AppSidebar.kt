@@ -399,73 +399,25 @@ private fun FolderTreeGuide(
     iconColor: Color,
     onToggleExpanded: () -> Unit,
 ) {
-    val indent = 16.dp
-    val toggleSlot = 28.dp
-    val guideWidth = (node.depth * 16).dp + toggleSlot
+    val layout = folderTreeGuideLayout(node.depth)
 
     Box(
         modifier = Modifier
-            .width(guideWidth)
+            .width(layout.width)
             .height(48.dp)
             .drawBehind {
-                val indentPx = indent.toPx()
-                val centerY = size.height / 2f
-                val strokeWidth = 1.dp.toPx()
-
-                node.ancestorGuideMask
-                    .forEachIndexed { index, continues ->
-                        if (continues) {
-                            val x = (index + 0.5f) * indentPx
-                            drawLine(
-                                color = lineColor,
-                                start = androidx.compose.ui.geometry.Offset(x, 0f),
-                                end = androidx.compose.ui.geometry.Offset(x, size.height),
-                                strokeWidth = strokeWidth,
-                            )
-                        }
-                    }
-
-                if (node.depth > 0) {
-                    val branchX = (node.depth + 0.5f) * indentPx
+                layout.verticalLineX?.let { lineX ->
                     drawLine(
                         color = lineColor,
-                        start = androidx.compose.ui.geometry.Offset(branchX, 0f),
-                        end = androidx.compose.ui.geometry.Offset(branchX, centerY),
-                        strokeWidth = strokeWidth,
-                    )
-                    if (!node.isLastSibling) {
-                        drawLine(
-                            color = lineColor,
-                            start = androidx.compose.ui.geometry.Offset(branchX, centerY),
-                            end = androidx.compose.ui.geometry.Offset(branchX, size.height),
-                            strokeWidth = strokeWidth,
-                        )
-                    }
-                    drawLine(
-                        color = lineColor,
-                        start = androidx.compose.ui.geometry.Offset(branchX, centerY),
-                        end = androidx.compose.ui.geometry.Offset(
-                            node.depth * indentPx + toggleSlot.toPx() / 2f,
-                            centerY,
+                        start = androidx.compose.ui.geometry.Offset(
+                            lineX.toPx(),
+                            FolderTreeGuideVerticalInset.toPx(),
                         ),
-                        strokeWidth = strokeWidth,
-                    )
-                }
-
-                if (node.hasChildren && !isCollapsed) {
-                    val toggleCenterX = node.depth * indentPx + toggleSlot.toPx() / 2f
-                    val childBranchX = (node.depth + 1.5f) * indentPx
-                    drawLine(
-                        color = lineColor,
-                        start = androidx.compose.ui.geometry.Offset(toggleCenterX, centerY),
-                        end = androidx.compose.ui.geometry.Offset(childBranchX, centerY),
-                        strokeWidth = strokeWidth,
-                    )
-                    drawLine(
-                        color = lineColor,
-                        start = androidx.compose.ui.geometry.Offset(childBranchX, centerY),
-                        end = androidx.compose.ui.geometry.Offset(childBranchX, size.height),
-                        strokeWidth = strokeWidth,
+                        end = androidx.compose.ui.geometry.Offset(
+                            lineX.toPx(),
+                            size.height - FolderTreeGuideVerticalInset.toPx(),
+                        ),
+                        strokeWidth = FolderTreeGuideStrokeWidth.toPx(),
                     )
                 }
             },
@@ -498,6 +450,24 @@ private fun FolderTreeGuide(
         }
     }
 }
+
+internal data class FolderTreeGuideLayout(
+    val width: androidx.compose.ui.unit.Dp,
+    val verticalLineX: androidx.compose.ui.unit.Dp?,
+)
+
+internal fun folderTreeGuideLayout(depth: Int): FolderTreeGuideLayout {
+    require(depth >= 0)
+    return FolderTreeGuideLayout(
+        width = FolderTreeToggleSlot + FolderTreeIndent * depth,
+        verticalLineX = if (depth == 0) null else FolderTreeIndent * (depth - 0.5f),
+    )
+}
+
+private val FolderTreeIndent = 16.dp
+private val FolderTreeToggleSlot = 28.dp
+private val FolderTreeGuideVerticalInset = 8.dp
+private val FolderTreeGuideStrokeWidth = 1.dp
 
 /**
  * The library hierarchy pane used beside the top-level navigation rail on

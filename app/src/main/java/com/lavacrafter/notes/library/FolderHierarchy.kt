@@ -180,23 +180,18 @@ internal class FolderHierarchy(folders: List<FolderEntity>) {
         fun appendDisplaySiblings(
             siblings: List<PendingNode>,
             ancestorIds: List<Long>,
-            ancestorGuideMask: List<Boolean>,
         ) {
-            siblings.forEachIndexed { index, pending ->
-                val isLastSibling = index == siblings.lastIndex
+            siblings.forEach { pending ->
                 val children = displayChildrenByParent[pending.folder.id].orEmpty()
                 result += FolderHierarchyNode(
                     folder = pending.folder,
                     depth = pending.depth,
                     hasChildren = children.isNotEmpty(),
                     ancestorIds = ancestorIds,
-                    ancestorGuideMask = ancestorGuideMask,
-                    isLastSibling = isLastSibling,
                 )
                 appendDisplaySiblings(
                     siblings = children,
                     ancestorIds = ancestorIds + pending.folder.id,
-                    ancestorGuideMask = ancestorGuideMask + !isLastSibling,
                 )
             }
         }
@@ -204,7 +199,6 @@ internal class FolderHierarchy(folders: List<FolderEntity>) {
         appendDisplaySiblings(
             siblings = displayChildrenByParent[null].orEmpty(),
             ancestorIds = emptyList(),
-            ancestorGuideMask = emptyList(),
         )
         return result
     }
@@ -215,6 +209,4 @@ internal data class FolderHierarchyNode(
     val depth: Int,
     val hasChildren: Boolean,
     val ancestorIds: List<Long>,
-    val ancestorGuideMask: List<Boolean>,
-    val isLastSibling: Boolean,
 )

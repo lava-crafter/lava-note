@@ -78,7 +78,7 @@
     <string name="canvas_toggle_sidebar">Toggle sidebar</string>
     <string name="canvas_sidebar_notes">Notes</string>
     <string name="canvas_sidebar_pages">Pages</string>
-    <string name="canvas_sidebar_branches">Branches</string>
+    <string name="canvas_sidebar_branches">Branch</string>
     <string name="canvas_delete_page_title">Delete page?</string>
     <string name="canvas_delete_only_page_message">This is the only page. Deleting it creates a new blank page.</string>
     <string name="canvas_delete_page_message">All strokes, images, and page-bound content on this page will be deleted.</string>

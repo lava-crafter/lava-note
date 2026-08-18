@@ -6,6 +6,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Note
+import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -13,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.ui.design.component.LavaSegment
@@ -44,9 +50,30 @@ internal fun CanvasSidebar(
     Column(modifier = Modifier.fillMaxSize()) {
         LavaSegmentedSelector(
             options = listOf(
-                LavaSegment(CanvasSidebarMode.Notes, stringResource(R.string.canvas_sidebar_notes)),
-                LavaSegment(CanvasSidebarMode.Pages, stringResource(R.string.canvas_sidebar_pages)),
-                LavaSegment(CanvasSidebarMode.Branches, stringResource(R.string.canvas_sidebar_branches)),
+                LavaSegment(
+                    value = CanvasSidebarMode.Notes,
+                    label = stringResource(R.string.canvas_sidebar_notes),
+                    icon = Icons.AutoMirrored.Filled.Note,
+                    labelStyle = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                ),
+                LavaSegment(
+                    value = CanvasSidebarMode.Pages,
+                    label = stringResource(R.string.canvas_sidebar_pages),
+                    icon = Icons.Default.Description,
+                    labelStyle = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                ),
+                LavaSegment(
+                    value = CanvasSidebarMode.Branches,
+                    label = stringResource(R.string.canvas_sidebar_branches),
+                    icon = Icons.Default.AccountTree,
+                    labelStyle = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                ),
             ),
             selected = mode,
             onSelectionChange = onModeChange,
