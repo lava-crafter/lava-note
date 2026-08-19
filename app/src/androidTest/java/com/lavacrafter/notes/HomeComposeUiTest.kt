@@ -25,6 +25,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import com.lavacrafter.notes.app.LavaNoteTheme
+import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.UiShapeProfile
 import com.lavacrafter.notes.automation.AutomationTags
@@ -93,13 +94,150 @@ class HomeComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithText("Name").assertIsDisplayed()
-        composeRule.onNodeWithText("Type").assertIsDisplayed()
-        composeRule.onNodeWithText("Created").assertIsDisplayed()
-        composeRule.onNodeWithText("Actions").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("More actions for Details note")
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_details_name)).assertIsDisplayed()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_details_type)).assertIsDisplayed()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_details_created)).assertIsDisplayed()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_details_actions)).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(R.string.home_entry_actions_for, "Details note"),
+        )
             .assertIsDisplayed()
             .assertHasClickAction()
+    }
+
+    @Test
+    fun foldersAndNotesRenderInSeparateSectionsWithFolderAppearanceAndActions() {
+        val folder = FolderEntity(id = 8L, name = "Projects", iconName = "work", iconColor = "#D32F2F")
+        val note = NoteEntity(id = 9L, title = "Meeting notes", folderId = null)
+        var openedFolderId: Long? = null
+        var openedNoteId: Long? = null
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LibraryContent(
+                    mode = LibraryContentMode.GRID,
+                    entries = listOf(
+                        LibraryEntryUiModel(
+                            id = "folder:${folder.id}",
+                            kind = LibraryEntryKind.FOLDER,
+                            title = folder.name,
+                            createdAt = null,
+                            secondaryInfo = null,
+                            folder = folder,
+                            contextActions = emptyList(),
+                            onOpen = { openedFolderId = folder.id },
+                        ),
+                        LibraryEntryUiModel(
+                            id = "note:${note.id}",
+                            kind = LibraryEntryKind.NOTE,
+                            title = note.title,
+                            createdAt = note.createdAt,
+                            secondaryInfo = null,
+                            note = note,
+                            contextActions = emptyList(),
+                            onOpen = { openedNoteId = note.id },
+                        ),
+                    ),
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("library-folders-section").assertIsDisplayed()
+        composeRule.onNodeWithTag("library-notes-section").assertIsDisplayed()
+        composeRule.onNodeWithTag("library-folder:${folder.id}").assertIsDisplayed()
+        composeRule.onNodeWithTag("library-folder-icon:${folder.id}:work").assertIsDisplayed()
+        composeRule.onNodeWithTag("library-entry:folder:${folder.id}").performClick()
+        composeRule.onNodeWithTag("library-entry:note:${note.id}").performClick()
+
+        composeRule.runOnIdle {
+            assertEquals(folder.id, openedFolderId)
+            assertEquals(note.id, openedNoteId)
+        }
+    }
+
+    @Test
+    fun detailsModeKeepsFoldersInTheStripInsteadOfTheNotesTable() {
+        val folder = FolderEntity(id = 1L, name = "Archive")
+        val note = NoteEntity(id = 2L, title = "Archive note", folderId = null)
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LibraryContent(
+                    mode = LibraryContentMode.DETAILS,
+                    entries = listOf(
+                        LibraryEntryUiModel(
+                            id = "folder:${folder.id}",
+                            kind = LibraryEntryKind.FOLDER,
+                            title = folder.name,
+                            createdAt = null,
+                            secondaryInfo = null,
+                            folder = folder,
+                            contextActions = emptyList(),
+                            onOpen = {},
+                        ),
+                        LibraryEntryUiModel(
+                            id = "note:${note.id}",
+                            kind = LibraryEntryKind.NOTE,
+                            title = note.title,
+                            createdAt = note.createdAt,
+                            secondaryInfo = null,
+                            note = note,
+                            contextActions = emptyList(),
+                            onOpen = {},
+                        ),
+                    ),
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("library-folders-section").assertIsDisplayed()
+        composeRule.onNodeWithTag("library-entry:folder:${folder.id}").assertIsDisplayed()
+        composeRule.onNodeWithTag("library-entry:note:${note.id}").assertIsDisplayed()
+    }
+
+    @Test
+    fun folderOnlyLibraryDoesNotShowAnEmptyNotesSection() {
+        val folder = FolderEntity(id = 3L, name = "Reading")
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LibraryContent(
+                    mode = LibraryContentMode.GRID,
+                    entries = listOf(
+                        LibraryEntryUiModel(
+                            id = "folder:${folder.id}",
+                            kind = LibraryEntryKind.FOLDER,
+                            title = folder.name,
+                            createdAt = null,
+                            secondaryInfo = null,
+                            folder = folder,
+                            contextActions = emptyList(),
+                            onOpen = {},
+                        ),
+                    ),
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("library-folders-section").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("library-notes-section").assertCountEquals(0)
+    }
+
+    @Test
+    fun searchWithNoMatchesShowsTheSearchEmptyState() {
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LibraryContent(
+                    mode = LibraryContentMode.GRID,
+                    entries = emptyList(),
+                    isSearchResult = true,
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(
+            composeRule.activity.getString(R.string.home_library_search_empty_title),
+        ).assertIsDisplayed()
     }
 
     @Test

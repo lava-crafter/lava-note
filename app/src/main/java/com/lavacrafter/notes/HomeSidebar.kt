@@ -5,8 +5,7 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.border
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,6 +30,7 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.PermanentDrawerSheet
 import androidx.compose.material3.PermanentNavigationDrawer
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
@@ -71,8 +71,7 @@ fun HomeSidebar(
             drawerState = drawerState,
             drawerContent = {
                 ModalDrawerSheet(
-                    modifier = Modifier.fillMaxWidth(0.9f).widthIn(max = drawerWidth)
-                        .border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)),
+                    modifier = Modifier.fillMaxWidth(0.9f).widthIn(max = drawerWidth),
                     drawerContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                 ) {
                     AppSidebar(
@@ -110,26 +109,30 @@ fun HomeSidebar(
                 onFolderSelected = onFolderSelected,
                 onSettingsClick = onSettingsClick,
             )
+            VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
             AnimatedVisibility(
                 visible = isFolderPaneExpanded,
                 enter = expandHorizontally(animationSpec = tween(motion.expressiveMillis)) + fadeIn(),
                 exit = shrinkHorizontally(animationSpec = tween(motion.expressiveMillis)) + fadeOut(),
             ) {
-                Box(
-                    modifier = Modifier
-                        .width(300.dp)
-                        .fillMaxHeight()
-                        .border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)),
-                ) {
-                    FolderPane(
-                        folders = folders,
-                        selectedFolderId = selectedFolderId,
-                        collapsedFolderIds = collapsedFolderIds,
-                        onCollapsedFolderIdsChange = { collapsedFolderIds = it },
-                        onFolderSelected = onFolderSelected,
-                        onAddFolder = onAddFolder,
-                        onFolderLongClick = onFolderLongClick,
-                    )
+                Row {
+                    Box(
+                        modifier = Modifier
+                            .width(300.dp)
+                            .fillMaxHeight()
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow),
+                    ) {
+                        FolderPane(
+                            folders = folders,
+                            selectedFolderId = selectedFolderId,
+                            collapsedFolderIds = collapsedFolderIds,
+                            onCollapsedFolderIdsChange = { collapsedFolderIds = it },
+                            onFolderSelected = onFolderSelected,
+                            onAddFolder = onAddFolder,
+                            onFolderLongClick = onFolderLongClick,
+                        )
+                    }
+                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 }
             }
             Box(
@@ -154,11 +157,10 @@ private fun HomeNavigationRail(
     onSettingsClick: () -> Unit,
 ) {
     NavigationRail(
-        modifier = Modifier
-            .fillMaxHeight()
-            .border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)),
+        modifier = Modifier.fillMaxHeight(),
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
         header = {
+            // TODO: Replace the Note placeholder with the official app logo when it is available.
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.Note,
                 contentDescription = null,

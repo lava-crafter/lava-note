@@ -8,6 +8,17 @@
     <string name="home_recent">Recent</string>
     <string name="home_trash">Trash</string>
     <string name="home_folders">Folders</string>
+    <string name="home_notes">Notes</string>
+    <string name="home_library_empty_title">No items here</string>
+    <string name="home_library_empty_description">Create a note, import a PDF, or add a folder to get started.</string>
+    <string name="home_library_search_empty_title">No matching items</string>
+    <string name="home_library_search_empty_description">Try a different search term.</string>
+    <string name="home_entry_actions_for">More actions for %1$s</string>
+    <string name="home_entry_type_note">Note</string>
+    <string name="home_details_name">Name</string>
+    <string name="home_details_type">Type</string>
+    <string name="home_details_created">Created</string>
+    <string name="home_details_actions">Actions</string>
     <string name="home_add_folder">Add Folder</string>
     <string name="home_add_subfolder">Add subfolder to %1$s</string>
     <string name="home_expand_folder">Expand %1$s</string>

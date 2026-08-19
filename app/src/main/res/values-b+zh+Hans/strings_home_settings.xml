@@ -8,6 +8,17 @@
     <string name="home_recent">最近</string>
     <string name="home_trash">回收站</string>
     <string name="home_folders">文件夹</string>
+    <string name="home_notes">笔记</string>
+    <string name="home_library_empty_title">这里还没有内容</string>
+    <string name="home_library_empty_description">新建笔记、导入 PDF 或添加文件夹以开始使用。</string>
+    <string name="home_library_search_empty_title">没有匹配的内容</string>
+    <string name="home_library_search_empty_description">请尝试其他搜索词。</string>
+    <string name="home_entry_actions_for">“%1$s”的更多操作</string>
+    <string name="home_entry_type_note">笔记</string>
+    <string name="home_details_name">名称</string>
+    <string name="home_details_type">类型</string>
+    <string name="home_details_created">创建时间</string>
+    <string name="home_details_actions">操作</string>
     <string name="home_add_folder">添加文件夹</string>
     <string name="home_add_subfolder">向 %1$s 添加子文件夹</string>
     <string name="home_expand_folder">展开 %1$s</string>

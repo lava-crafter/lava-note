@@ -291,7 +291,7 @@ fun HomeRoute(
                         childFolders.map { folder ->
                             LibraryEntryUiModel(
                                 id = "folder:${folder.id}", kind = LibraryEntryKind.FOLDER, title = folder.name,
-                                createdAt = null, secondaryInfo = "Folder", folder = folder,
+                                createdAt = null, secondaryInfo = null, folder = folder,
                                 contextActions = folderContextActions(folder), onOpen = { viewModel.selectFolder(folder.id) },
                             )
                         } + notes.filterNot { it.id in importingNoteIds }.map { note ->
@@ -307,6 +307,7 @@ fun HomeRoute(
                         mode = contentMode,
                         entries = entries,
                         modifier = Modifier.weight(1f),
+                        isSearchResult = searchQuery.isNotBlank(),
                         emptyActionLabel = stringResource(
                             if (canCreateInCurrentLocation) R.string.home_new_note else R.string.home_all_notes,
                         ),

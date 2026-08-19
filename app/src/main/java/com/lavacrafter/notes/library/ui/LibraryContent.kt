@@ -15,17 +15,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,10 +39,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.LibraryContentMode
+import com.lavacrafter.notes.folderIconColor
+import com.lavacrafter.notes.folderIconOption
 import com.lavacrafter.notes.ui.design.component.LavaContextActions
 import com.lavacrafter.notes.ui.design.component.LavaEmptyState
 import com.lavacrafter.notes.ui.design.LocalLavaMotion
@@ -52,19 +58,26 @@ fun LibraryContent(
     mode: LibraryContentMode,
     entries: List<LibraryEntryUiModel>,
     modifier: Modifier = Modifier,
+    isSearchResult: Boolean = false,
     emptyActionLabel: String? = null,
     onEmptyAction: (() -> Unit)? = null,
 ) {
     if (entries.isEmpty()) {
         LavaEmptyState(
-            title = "No items here",
-            description = "Create a note, import a PDF, or add a folder to get started.",
+            title = stringResource(
+                if (isSearchResult) R.string.home_library_search_empty_title else R.string.home_library_empty_title,
+            ),
+            description = stringResource(
+                if (isSearchResult) R.string.home_library_search_empty_description else R.string.home_library_empty_description,
+            ),
             actionLabel = emptyActionLabel,
             onAction = onEmptyAction,
             modifier = modifier,
         )
         return
     }
+    val folders = entries.filter { it.kind == LibraryEntryKind.FOLDER }
+    val notes = entries.filter { it.kind == LibraryEntryKind.NOTE }
     val motion = LocalLavaMotion.current
     AnimatedContent(
         targetState = mode,
@@ -75,14 +88,18 @@ fun LibraryContent(
         label = "libraryContentMode",
     ) { currentMode ->
         when (currentMode) {
-            LibraryContentMode.GRID -> LibraryGrid(entries, Modifier.fillMaxSize())
-            LibraryContentMode.DETAILS -> LibraryDetails(entries, Modifier.fillMaxSize())
+            LibraryContentMode.GRID -> LibraryGrid(folders, notes, Modifier.fillMaxSize())
+            LibraryContentMode.DETAILS -> LibraryDetails(folders, notes, Modifier.fillMaxSize())
         }
     }
 }
 
 @Composable
-private fun LibraryGrid(entries: List<LibraryEntryUiModel>, modifier: Modifier) {
+private fun LibraryGrid(
+    folders: List<LibraryEntryUiModel>,
+    notes: List<LibraryEntryUiModel>,
+    modifier: Modifier,
+) {
     LazyVerticalGrid(
         columns = GridCells.Adaptive(160.dp),
         contentPadding = PaddingValues(16.dp),
@@ -90,7 +107,81 @@ private fun LibraryGrid(entries: List<LibraryEntryUiModel>, modifier: Modifier) 
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = modifier,
     ) {
-        items(entries, key = LibraryEntryUiModel::id) { entry -> LibraryGridCard(entry) }
+        if (folders.isNotEmpty()) {
+            item(key = "folders-section", span = { GridItemSpan(maxLineSpan) }) {
+                LibraryFolderSection(folders)
+            }
+        }
+        if (notes.isNotEmpty()) {
+            item(key = "notes-heading", span = { GridItemSpan(maxLineSpan) }) {
+                LibrarySectionTitle(R.string.home_notes, Modifier.testTag("library-notes-section"))
+            }
+            items(notes, key = LibraryEntryUiModel::id) { entry -> LibraryGridCard(entry) }
+        }
+    }
+}
+
+@Composable
+private fun LibraryFolderSection(folders: List<LibraryEntryUiModel>) {
+    Column(modifier = Modifier.testTag("library-folders-section")) {
+        LibrarySectionTitle(R.string.home_folders)
+        LazyRow(
+            contentPadding = PaddingValues(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(folders, key = LibraryEntryUiModel::id) { entry -> LibraryFolderItem(entry) }
+        }
+    }
+}
+
+@Composable
+private fun LibrarySectionTitle(titleRes: Int, modifier: Modifier = Modifier) {
+    Text(
+        text = stringResource(titleRes),
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun LibraryFolderItem(entry: LibraryEntryUiModel) {
+    val folder = requireNotNull(entry.folder) { "Folder entries must include their folder data." }
+    Box(modifier = Modifier.testTag("library-folder:${folder.id}")) {
+        LavaContextActions(
+            actions = entry.contextActions,
+            overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
+            onClick = entry.onOpen,
+            modifier = Modifier
+                .width(108.dp)
+                .height(112.dp)
+                .testTag("library-entry:${entry.id}"),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.medium)
+                    .padding(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Icon(
+                    imageVector = folderIconOption(folder.iconName).icon,
+                    contentDescription = null,
+                    tint = folderIconColor(folder.iconColor),
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("library-folder-icon:${folder.id}:${folderIconOption(folder.iconName).name}"),
+                )
+                Text(
+                    entry.title,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        }
     }
 }
 
@@ -98,7 +189,7 @@ private fun LibraryGrid(entries: List<LibraryEntryUiModel>, modifier: Modifier) 
 private fun LibraryGridCard(entry: LibraryEntryUiModel) {
     LavaContextActions(
         actions = entry.contextActions,
-        overflowContentDescription = "More actions for ${entry.title}",
+        overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
         onClick = entry.onOpen,
         modifier = Modifier.fillMaxWidth().aspectRatio(0.86f).testTag("library-entry:${entry.id}"),
     ) {
@@ -145,7 +236,7 @@ private fun EntryPreview(entry: LibraryEntryUiModel, modifier: Modifier) {
             )
         } else {
             Icon(
-                imageVector = if (entry.kind == LibraryEntryKind.FOLDER) Icons.Default.Folder else Icons.Default.Description,
+                imageVector = Icons.Default.Description,
                 contentDescription = null,
                 modifier = Modifier.size(42.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -155,13 +246,28 @@ private fun EntryPreview(entry: LibraryEntryUiModel, modifier: Modifier) {
 }
 
 @Composable
-private fun LibraryDetails(entries: List<LibraryEntryUiModel>, modifier: Modifier) {
+private fun LibraryDetails(
+    folders: List<LibraryEntryUiModel>,
+    notes: List<LibraryEntryUiModel>,
+    modifier: Modifier,
+) {
     LazyColumn(modifier = modifier, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
-        item { LibraryDetailsHeader() }
-        items(entries, key = LibraryEntryUiModel::id) { entry ->
+        if (folders.isNotEmpty()) {
+            item(key = "folders-section") { LibraryFolderSection(folders) }
+        }
+        if (notes.isNotEmpty()) {
+            item(key = "notes-heading") {
+                LibrarySectionTitle(
+                    R.string.home_notes,
+                    Modifier.padding(top = if (folders.isNotEmpty()) 20.dp else 0.dp).testTag("library-notes-section"),
+                )
+            }
+            item(key = "details-header") { LibraryDetailsHeader() }
+        }
+        items(notes, key = LibraryEntryUiModel::id) { entry ->
             LavaContextActions(
                 actions = entry.contextActions,
-                overflowContentDescription = "More actions for ${entry.title}",
+                overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
                 onClick = entry.onOpen,
                 modifier = Modifier.fillMaxWidth().testTag("library-entry:${entry.id}"),
             ) {
@@ -170,16 +276,12 @@ private fun LibraryDetails(entries: List<LibraryEntryUiModel>, modifier: Modifie
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        if (entry.kind == LibraryEntryKind.FOLDER) Icons.Default.Folder else Icons.Default.Description,
+                        Icons.Default.Description,
                         contentDescription = null,
-                        tint = if (entry.kind == LibraryEntryKind.FOLDER) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(entry.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1.5f).padding(start = 12.dp))
-                    Text(if (entry.kind == LibraryEntryKind.FOLDER) "Folder" else "Note", modifier = Modifier.weight(0.7f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stringResource(R.string.home_entry_type_note), modifier = Modifier.weight(0.7f), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
                         entry.createdAt?.let { DateFormat.getDateInstance().format(Date(it)) } ?: "—",
                         modifier = Modifier.weight(0.8f),
@@ -195,10 +297,10 @@ private fun LibraryDetails(entries: List<LibraryEntryUiModel>, modifier: Modifie
 @Composable
 private fun LibraryDetailsHeader() {
     Row(modifier = Modifier.fillMaxWidth().padding(start = 52.dp, top = 8.dp, bottom = 8.dp, end = 52.dp)) {
-        Text("Name", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1.5f))
-        Text("Type", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(0.7f))
-        Text("Created", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(0.8f))
-        Text("Actions", style = MaterialTheme.typography.labelLarge, modifier = Modifier.width(52.dp))
+        Text(stringResource(R.string.home_details_name), style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1.5f))
+        Text(stringResource(R.string.home_details_type), style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(0.7f))
+        Text(stringResource(R.string.home_details_created), style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(0.8f))
+        Text(stringResource(R.string.home_details_actions), style = MaterialTheme.typography.labelLarge, modifier = Modifier.width(52.dp))
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 }

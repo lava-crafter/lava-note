@@ -215,8 +215,7 @@ fun AppSidebar(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                .background(MaterialTheme.colorScheme.surfaceContainerLow),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             items(folderTree, key = { it.folder.id }) { node ->
@@ -531,8 +530,7 @@ internal fun FolderPane(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                .background(MaterialTheme.colorScheme.surfaceContainerLow),
         ) {
             items(folderTree, key = { it.folder.id }) { node ->
                 FolderTreeRow(
