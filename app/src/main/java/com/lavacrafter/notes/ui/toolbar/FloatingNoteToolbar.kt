@@ -47,6 +47,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.SemanticsPropertyKey
@@ -95,6 +97,8 @@ fun FloatingNoteToolbar(
     var dockPreviewEdge by remember { mutableStateOf<ToolbarDockEdge?>(null) }
     var toolbarWidthPx by remember { mutableStateOf(0) }
     var toolbarHeightPx by remember { mutableStateOf(0) }
+    var gestureHostPositionInRoot by remember { mutableStateOf(Offset.Zero) }
+    var toolbarPositionInRoot by remember { mutableStateOf(Offset.Zero) }
 
     LaunchedEffect(config, dockPolicy) {
         if (!isDragging) {
@@ -118,10 +122,19 @@ fun FloatingNoteToolbar(
         val toolbarPosition = placementController.positionFor(presentationConfig, viewport, toolbar)
         val offsetX = toolbarPosition.x.roundToInt()
         val offsetY = toolbarPosition.y.roundToInt()
+        val currentToolbarBounds by rememberUpdatedState(
+            Rect(
+                left = toolbarPositionInRoot.x - gestureHostPositionInRoot.x,
+                top = toolbarPositionInRoot.y - gestureHostPositionInRoot.y,
+                right = toolbarPositionInRoot.x - gestureHostPositionInRoot.x + toolbarWidthPx,
+                bottom = toolbarPositionInRoot.y - gestureHostPositionInRoot.y + toolbarHeightPx,
+            ),
+        )
         val orientation = placementController.resolvedOrientation(
-            if (isDragging && !releasedFromDock) dragStartConfig else presentationConfig,
+            if (isDragging) dragStartConfig else presentationConfig,
         )
         val isDocked = presentationConfig.dockEdge != ToolbarDockEdge.NONE
+        val dragHitSlopPx = with(density) { 24.dp.toPx() }
 
         fun nudgeToolbar(delta: Offset): Boolean {
             val next = placementController.nudge(
@@ -137,20 +150,25 @@ fun FloatingNoteToolbar(
             return true
         }
 
-        dockPreviewEdge?.let { DockTargetPreview(it) }
-
-        Surface(
-            modifier = modifier
-                .offset { IntOffset(offsetX, offsetY) }
-                .onSizeChanged { size ->
-                    toolbarWidthPx = size.width
-                    toolbarHeightPx = size.height
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { coordinates ->
+                    gestureHostPositionInRoot = coordinates.positionInRoot()
                 }
                 .pointerInput(dockPolicy) {
+                    var gestureEligible = false
                     var gestureViewport = currentViewport
                     var gestureToolbar = currentToolbar
                     detectDragGesturesAfterLongPress(
-                        onDragStart = {
+                        onDragStart = { startPosition ->
+                            gestureEligible = Rect(
+                                left = currentToolbarBounds.left - dragHitSlopPx,
+                                top = currentToolbarBounds.top - dragHitSlopPx,
+                                right = currentToolbarBounds.right + dragHitSlopPx,
+                                bottom = currentToolbarBounds.bottom + dragHitSlopPx,
+                            ).contains(startPosition)
+                            if (!gestureEligible) return@detectDragGesturesAfterLongPress
                             currentOnDragStarted()
                             dragStartConfig = presentationConfig
                             gestureViewport = currentViewport
@@ -160,6 +178,7 @@ fun FloatingNoteToolbar(
                             isDragging = true
                         },
                         onDragEnd = {
+                            if (!gestureEligible) return@detectDragGesturesAfterLongPress
                             val committed = if (
                                 presentationConfig.dockEdge == ToolbarDockEdge.NONE && !releasedFromDock
                             ) {
@@ -179,14 +198,18 @@ fun FloatingNoteToolbar(
                             if (committed != dragStartConfig.sanitized()) {
                                 currentOnConfigChanged(committed)
                             }
+                            gestureEligible = false
                         },
                         onDragCancel = {
+                            if (!gestureEligible) return@detectDragGesturesAfterLongPress
                             presentationConfig = dragStartConfig
                             dockPreviewEdge = null
                             isDragging = false
                             releasedFromDock = false
+                            gestureEligible = false
                         },
                         onDrag = { change, dragAmount ->
+                            if (!gestureEligible) return@detectDragGesturesAfterLongPress
                             change.consume()
                             dragTotal += dragAmount
                             val wasDocked = dragStartConfig.dockEdge != ToolbarDockEdge.NONE
@@ -200,10 +223,6 @@ fun FloatingNoteToolbar(
                                 ).also { next ->
                                     if (next.dockEdge == ToolbarDockEdge.NONE) {
                                         releasedFromDock = true
-                                        gestureToolbar = placementController.floatingToolbarSize(
-                                            dragStartConfig,
-                                            gestureToolbar,
-                                        )
                                     }
                                 }
                             } else {
@@ -229,44 +248,57 @@ fun FloatingNoteToolbar(
                         },
                     )
                 }
-                .semantics {
-                    toolbarDockEdge = presentationConfig.dockEdge.name
-                    toolbarOrientation = orientation.name
-                    contentDescription = moveToolbarContentDescription
-                    customActions = if (isDocked) emptyList() else listOf(
-                        CustomAccessibilityAction("$moveToolbarContentDescription left") {
-                            nudgeToolbar(Offset(-with(density) { 24.dp.toPx() }, 0f))
-                        },
-                        CustomAccessibilityAction("$moveToolbarContentDescription right") {
-                            nudgeToolbar(Offset(with(density) { 24.dp.toPx() }, 0f))
-                        },
-                        CustomAccessibilityAction("$moveToolbarContentDescription up") {
-                            nudgeToolbar(Offset(0f, -with(density) { 24.dp.toPx() }))
-                        },
-                        CustomAccessibilityAction("$moveToolbarContentDescription down") {
-                            nudgeToolbar(Offset(0f, with(density) { 24.dp.toPx() }))
-                        },
-                    )
-                },
-            shape = MaterialTheme.shapes.medium,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            tonalElevation = 2.dp,
-            shadowElevation = 3.dp,
         ) {
-            if (orientation == ToolbarOrientation.HORIZONTAL) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(0.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    presentationConfig.visibleActions.forEach { action -> content(action) }
-                }
-            } else {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(0.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    presentationConfig.visibleActions.forEach { action -> content(action) }
+            dockPreviewEdge?.let { DockTargetPreview(it) }
+            Surface(
+                modifier = modifier
+                    .offset { IntOffset(offsetX, offsetY) }
+                    .onSizeChanged { size ->
+                        toolbarWidthPx = size.width
+                        toolbarHeightPx = size.height
+                    }
+                    .onGloballyPositioned { coordinates ->
+                        toolbarPositionInRoot = coordinates.positionInRoot()
+                    }
+                    .semantics {
+                        toolbarDockEdge = presentationConfig.dockEdge.name
+                        toolbarOrientation = orientation.name
+                        contentDescription = moveToolbarContentDescription
+                        customActions = if (isDocked) emptyList() else listOf(
+                            CustomAccessibilityAction("$moveToolbarContentDescription left") {
+                                nudgeToolbar(Offset(-with(density) { 24.dp.toPx() }, 0f))
+                            },
+                            CustomAccessibilityAction("$moveToolbarContentDescription right") {
+                                nudgeToolbar(Offset(with(density) { 24.dp.toPx() }, 0f))
+                            },
+                            CustomAccessibilityAction("$moveToolbarContentDescription up") {
+                                nudgeToolbar(Offset(0f, -with(density) { 24.dp.toPx() }))
+                            },
+                            CustomAccessibilityAction("$moveToolbarContentDescription down") {
+                                nudgeToolbar(Offset(0f, with(density) { 24.dp.toPx() }))
+                            },
+                        )
+                    },
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                tonalElevation = 2.dp,
+                shadowElevation = 3.dp,
+            ) {
+                if (orientation == ToolbarOrientation.HORIZONTAL) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(0.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        presentationConfig.visibleActions.forEach { action -> content(action) }
+                    }
+                } else {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(0.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        presentationConfig.visibleActions.forEach { action -> content(action) }
+                    }
                 }
             }
         }

@@ -145,7 +145,8 @@ class HomeComposeUiTest {
         composeRule.onNodeWithTag("library-folders-section").assertIsDisplayed()
         composeRule.onNodeWithTag("library-notes-section").assertIsDisplayed()
         composeRule.onNodeWithTag("library-folder:${folder.id}").assertIsDisplayed()
-        composeRule.onNodeWithTag("library-folder-icon:${folder.id}:work").assertIsDisplayed()
+        composeRule.onNodeWithTag("library-folder-icon:${folder.id}:work", useUnmergedTree = true)
+            .assertIsDisplayed()
         composeRule.onNodeWithTag("library-entry:folder:${folder.id}").performClick()
         composeRule.onNodeWithTag("library-entry:note:${note.id}").performClick()
 

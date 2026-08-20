@@ -21,6 +21,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.platform.testTag
@@ -103,6 +104,8 @@ class FloatingNoteToolbarComposeUiTest {
     fun dockedInwardLongPressDragUndocksAndCommitsOnce() {
         var committed: ToolbarLayoutConfig? = null
         var commitCount = 0
+        var dragStartCount = 0
+        var toolbarBounds: androidx.compose.ui.geometry.Rect? = null
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 Box(Modifier.fillMaxSize()) {
@@ -117,6 +120,8 @@ class FloatingNoteToolbarComposeUiTest {
                             committed = it
                             commitCount += 1
                         },
+                        onDragStarted = { dragStartCount += 1 },
+                        onBoundsChanged = { toolbarBounds = it },
                         moveToolbarContentDescription = "Move toolbar",
                         modifier = Modifier.testTag("docked-toolbar"),
                     ) {
@@ -126,16 +131,19 @@ class FloatingNoteToolbarComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithTag("docked-toolbar").performTouchInput {
-            down(center)
+        var dragStart = Offset.Zero
+        composeRule.runOnIdle { dragStart = requireNotNull(toolbarBounds).center }
+        composeRule.onRoot().performTouchInput {
+            down(dragStart)
             advanceEventTime(700L)
-            moveBy(Offset(0f, 200f))
+            moveBy(Offset(0f, 200.dp.toPx()))
             advanceEventTime(32L)
-            moveBy(Offset(60f, 100f))
+            moveBy(Offset(60.dp.toPx(), 100.dp.toPx()))
             up()
         }
 
         composeRule.runOnIdle {
+            assertEquals(1, dragStartCount)
             assertEquals(1, commitCount)
             assertEquals(ToolbarDockEdge.NONE, committed?.dockEdge)
             assertEquals(ToolbarOrientation.VERTICAL, committed?.orientation)

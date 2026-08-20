@@ -22,6 +22,7 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -127,6 +128,7 @@ class WorkspaceChromeHostComposeUiTest {
     fun leftDockKeepsMenuAtTopRightAndAllowsLongPressUndock() {
         var committed: ToolbarLayoutConfig? = null
         var commitCount = 0
+        var toolbarBounds: Rect? = null
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 WorkspaceChromeHost(
@@ -145,6 +147,7 @@ class WorkspaceChromeHostComposeUiTest {
                                     commitCount += 1
                                 },
                                 moveToolbarContentDescription = "Move toolbar",
+                                onBoundsChanged = { toolbarBounds = it },
                                 modifier = Modifier.testTag("hosted-toolbar"),
                             ) {
                                 Box(Modifier.requiredSize(48.dp))
@@ -161,18 +164,28 @@ class WorkspaceChromeHostComposeUiTest {
                         overlayContent = {},
                     ),
                     tabBarExpanded = true,
-                    modifier = Modifier.requiredSize(800.dp, 600.dp),
+                    workspaceTabsContent = {
+                        Box(Modifier.fillMaxSize().testTag("hosted-tabs"))
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("workspace-chrome-host"),
                 )
             }
         }
 
+        val host = composeRule.onNodeWithTag("workspace-chrome-host").getUnclippedBoundsInRoot()
+        val tabs = composeRule.onNodeWithTag("hosted-tabs").getUnclippedBoundsInRoot()
         val toolbar = composeRule.onNodeWithTag("hosted-toolbar").getUnclippedBoundsInRoot()
         val more = composeRule.onNodeWithTag("hosted-more").getUnclippedBoundsInRoot()
         assertTrue(toolbar.left < 8.dp)
-        assertTrue(more.left > 700.dp)
+        assertEquals(host.right.value, more.right.value, 1f)
+        assertEquals(tabs.bottom.value, more.top.value, 1f)
 
-        composeRule.onNodeWithTag("hosted-toolbar").performTouchInput {
-            down(center)
+        var dragStart = Offset.Zero
+        composeRule.runOnIdle { dragStart = requireNotNull(toolbarBounds).center }
+        composeRule.onRoot().performTouchInput {
+            down(dragStart)
             advanceEventTime(700L)
             moveBy(Offset(200f, 0f))
             advanceEventTime(32L)

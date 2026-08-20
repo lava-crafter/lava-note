@@ -9,8 +9,11 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.filters.LargeTest
 import com.lavacrafter.notes.MainActivity
+import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.workspace.WorkspaceSnapshotCodec
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -21,12 +24,23 @@ import org.junit.Test
 class MainActivityCanvasViewportPersistenceE2eTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<MainActivity>()
+    private var originalStylusOnly: Boolean? = null
+
+    @After
+    fun restoreStylusOnlyPreference() {
+        originalStylusOnly?.let { original ->
+            runBlocking { AppPreferences(composeRule.activity).setStylusOnly(original) }
+        }
+    }
 
     @Test
     fun panPersistsPreciseCanvasViewportAcrossActivityRecreateWithoutReadingPollution() {
         val fixture = DeviceTestFixture()
         val testId = "CANVAS-VIEWPORT-E2E-01"
         fixture.reset(TestRun.runId, testId)
+        val preferences = AppPreferences(fixture.context)
+        originalStylusOnly = runBlocking { preferences.isStylusOnly.first() }
+        runBlocking { preferences.setStylusOnly(true) }
         val noteId = fixture.seedMultiPageNote(TestRun.runId, testId, "Viewport automation note", pageCount = 3)
 
         composeRule.waitUntil(timeoutMillis = 15_000L) {

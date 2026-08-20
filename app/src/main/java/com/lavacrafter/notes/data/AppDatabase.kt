@@ -17,6 +17,7 @@ limitations under the License.
 
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -110,6 +111,14 @@ abstract class AppDatabase : RoomDatabase() {
                         FROM folders f JOIN tree ON f.parentId = tree.id
                     ) DELETE FROM folders WHERE id IN (SELECT id FROM tree WHERE depth > 10)""".trimIndent()
                 )
+            }
+        }
+
+        @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
+        fun closeAndClearForTesting() {
+            synchronized(this) {
+                INSTANCE?.close()
+                INSTANCE = null
             }
         }
 

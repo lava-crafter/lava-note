@@ -549,7 +549,8 @@ internal fun CanvasScreen(
                 val unstable = snapshotState.isInteracting ||
                     snapshotState.pdfZoomingOutActive ||
                     snapshotState.viewportScaleUnsettled ||
-                    isTransforming
+                    isTransforming ||
+                    viewportFlingJob != null
                 if (!unstable) {
                     val targetScale = snapshotState.viewportTransform.safeScale
                     if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
@@ -557,6 +558,15 @@ internal fun CanvasScreen(
                             "CanvasScreen",
                             "historyPrefetch: execute targetScale=$targetScale renderScaleBucket=${snapshotState.renderScaleBucket} historyRenderScaleBucket=${snapshotState.historyRenderScaleBucket} viewportRect=${snapshotState.viewportRect} interacting=${snapshotState.isInteracting} zoomOut=${snapshotState.pdfZoomingOutActive} scaleUnsettled=${snapshotState.viewportScaleUnsettled} viewportGeneration=${snapshotState.viewportGeneration} attempt=$attempt"
                         )
+                    }
+                    // The prefetch stability probe is also the terminal signal for the PDF
+                    // renderer. For a user interaction it is a reliable fallback when a touch
+                    // or fling terminal callback was missed; initial-load prefetch must not
+                    // persist an untouched viewport.
+                    if (canvasUiState.hasUserInteractedWithViewport) {
+                        publishSettledViewportMotion(reason = "history_prefetch_settled")
+                    } else {
+                        publishFinalViewportMotion(reason = "history_prefetch_settled")
                     }
                     view.prefetchHistoryCache(listOf(targetScale))
                     session.historyRedrawScheduler.requestRedraw(
@@ -597,13 +607,13 @@ internal fun CanvasScreen(
         cancelHistoryPrefetch()
     }
 
-    fun endViewportTouchInteraction() {
-        isTransforming = false
-        setHistoryCanvasInteracting(false)
-        scheduleHistoryPrefetch()
-    }
+        fun endViewportTouchInteraction() {
+            isTransforming = false
+            setHistoryCanvasInteracting(false)
+            scheduleHistoryPrefetch()
+        }
 
-    fun markRealtimeInputActive() {
+        fun markRealtimeInputActive() {
         historyCanvasViewRef.value?.markRealtimeInputActive()
     }
 
