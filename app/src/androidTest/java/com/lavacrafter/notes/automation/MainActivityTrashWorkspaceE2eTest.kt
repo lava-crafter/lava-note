@@ -9,6 +9,7 @@ import androidx.compose.ui.test.performClick
 import androidx.test.filters.LargeTest
 import com.lavacrafter.notes.MainActivity
 import androidx.test.platform.app.InstrumentationRegistry
+import com.lavacrafter.notes.R
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -28,8 +29,12 @@ class MainActivityTrashWorkspaceE2eTest {
             composeRule.onAllNodesWithTag("workspace-card:$workspaceId").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("workspace-card:$workspaceId").performClick()
-        composeRule.onNodeWithText("此笔记位于回收站").assertIsDisplayed()
-        composeRule.onNodeWithText("从工作区移除").assertIsDisplayed()
+        composeRule.onNodeWithText(
+            composeRule.activity.getString(R.string.workspace_note_in_trash),
+        ).assertIsDisplayed()
+        composeRule.onNodeWithText(
+            composeRule.activity.getString(R.string.workspace_remove_from_workspace),
+        ).assertIsDisplayed()
         DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "workspace", "trash-placeholder-confirmed")
     }
 }

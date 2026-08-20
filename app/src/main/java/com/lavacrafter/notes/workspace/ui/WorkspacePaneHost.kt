@@ -128,10 +128,10 @@ internal fun WorkspacePaneHost(
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Text("此笔记位于回收站")
+                        Text(stringResource(R.string.workspace_note_in_trash))
                         Button(onClick = {
                             workspaceViewModel.close(WorkspaceTabRef(state.workspaceId, paneId, tabId, noteId))
-                        }) { Text("从工作区移除") }
+                        }) { Text(stringResource(R.string.workspace_remove_from_workspace)) }
                     }
                 } else {
                     LaunchedEffect(paneId, noteId, viewState.branchInitialized) {

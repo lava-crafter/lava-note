@@ -9,6 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.WorkspaceBackAction
 import com.lavacrafter.notes.workspace.PaneDestination
 import com.lavacrafter.notes.workspace.PaneId
@@ -52,12 +53,20 @@ internal fun WorkspaceBackHandler(
                 singleTabFirstBackAt = Long.MIN_VALUE
             } else {
                 singleTabFirstBackAt = now
-                Toast.makeText(context, "再次返回以关闭", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.workspace_back_again_to_close),
+                    Toast.LENGTH_SHORT,
+                ).show()
             }
             return@ComposeBackHandler
         }
         when (val result = stateMachine.onBack(SystemClock.uptimeMillis(), rememberedAction)) {
-            WorkspaceBackResult.FirstBackArmed -> Toast.makeText(context, "再次返回以继续", Toast.LENGTH_SHORT).show()
+            WorkspaceBackResult.FirstBackArmed -> Toast.makeText(
+                context,
+                context.getString(R.string.workspace_back_again_to_continue),
+                Toast.LENGTH_SHORT,
+            ).show()
             WorkspaceBackResult.ShowChoiceDialog -> onShowChoiceDialog()
             is WorkspaceBackResult.Execute -> executeWorkspaceBackAction(
                 result.action, focusedTab, workspaceViewModel,

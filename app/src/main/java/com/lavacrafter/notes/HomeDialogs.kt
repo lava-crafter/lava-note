@@ -248,13 +248,21 @@ fun NewFolderNameDialog(
     val nameCodePoints = trimmedName.folderNameCodePointCount()
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New folder") },
+        title = { Text(stringResource(R.string.home_new_folder)) },
         text = {
             OutlinedTextField(
                 value = folderName,
                 onValueChange = { folderName = it },
                 label = { Text(stringResource(R.string.home_folder_name)) },
-                supportingText = { Text("$nameCodePoints / $MAX_FOLDER_NAME_CODE_POINTS") },
+                supportingText = {
+                    Text(
+                        stringResource(
+                            R.string.home_name_code_points,
+                            nameCodePoints,
+                            MAX_FOLDER_NAME_CODE_POINTS,
+                        )
+                    )
+                },
                 isError = nameCodePoints > MAX_FOLDER_NAME_CODE_POINTS,
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -264,7 +272,7 @@ fun NewFolderNameDialog(
             TextButton(
                 onClick = { onConfirm(trimmedName) },
                 enabled = trimmedName.isNotBlank() && nameCodePoints <= MAX_FOLDER_NAME_CODE_POINTS,
-            ) { Text("Create") }
+            ) { Text(stringResource(R.string.home_create)) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     )
@@ -326,7 +334,7 @@ internal fun FolderAppearancePicker(
                 rowOptions.forEach { option ->
                     val iconDescription = stringResource(
                         R.string.home_folder_icon_description,
-                        folderIconLabel(option.name),
+                        stringResource(option.label),
                     )
                     FilterChip(
                         selected = selectedIconName == option.name,
@@ -506,18 +514,4 @@ fun FolderPickerDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     )
-}
-
-@Composable
-private fun folderIconLabel(iconName: String): String = when (iconName) {
-    "work" -> stringResource(R.string.home_folder_icon_work)
-    "school" -> stringResource(R.string.home_folder_icon_school)
-    "archive" -> stringResource(R.string.home_folder_icon_archive)
-    "star" -> stringResource(R.string.home_folder_icon_star)
-    "book" -> stringResource(R.string.home_folder_icon_book)
-    "edit" -> stringResource(R.string.home_folder_icon_edit)
-    "science" -> stringResource(R.string.home_folder_icon_science)
-    "home" -> stringResource(R.string.home_folder_icon_home)
-    "favorite" -> stringResource(R.string.home_folder_icon_favorite)
-    else -> stringResource(R.string.home_folder_icon_folder)
 }

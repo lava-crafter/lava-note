@@ -125,7 +125,7 @@ class WorkspaceViewModel(
         if (_managerState.value.globalTabCount >= MAX_OPEN_TABS) return null
         val newPaneId = controller.splitPaneWithNote(paneId, direction, noteId)
         publish()
-        if (newPaneId != null && state.value.documents[noteId]?.title == "笔记 $noteId") {
+        if (newPaneId != null) {
             viewModelScope.launch {
                 noteDao.getNoteById(noteId)?.title?.let {
                     controller.updateDocumentTitle(noteId, it)

@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.canvas.ui
 
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -20,10 +21,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.NoteBranchMeta
 import com.lavacrafter.notes.ui.design.component.LavaCard
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
@@ -47,6 +51,7 @@ internal fun NoteBranchSidebar(
     var renameTargetId by remember { mutableStateOf<String?>(null) }
     var duplicateTargetId by remember { mutableStateOf<String?>(null) }
     var deleteTargetId by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
 
     val renameTarget = branches.firstOrNull { it.branchId == renameTargetId }
     val duplicateTarget = branches.firstOrNull { it.branchId == duplicateTargetId }
@@ -54,8 +59,8 @@ internal fun NoteBranchSidebar(
 
     BranchNameDialog(
         visible = createMode != null,
-        title = "Create branch",
-        confirmText = "Create",
+        title = stringResource(R.string.canvas_branch_create_title),
+        confirmText = stringResource(R.string.home_create),
         branchName = branchName,
         onBranchNameChange = { branchName = it },
         enabled = branchName.trim().isNotEmpty() && !branchActionInFlight,
@@ -77,8 +82,8 @@ internal fun NoteBranchSidebar(
 
     BranchNameDialog(
         visible = renameTarget != null,
-        title = "Rename branch",
-        confirmText = "Rename",
+        title = stringResource(R.string.canvas_branch_rename_title),
+        confirmText = stringResource(R.string.home_rename),
         branchName = branchName,
         onBranchNameChange = { branchName = it },
         enabled = renameTarget != null && branchName.trim().isNotEmpty() && branchName.trim() != renameTarget.displayName && !branchActionInFlight,
@@ -95,8 +100,8 @@ internal fun NoteBranchSidebar(
 
     BranchNameDialog(
         visible = duplicateTarget != null,
-        title = "Duplicate branch",
-        confirmText = "Duplicate",
+        title = stringResource(R.string.canvas_branch_duplicate_title),
+        confirmText = stringResource(R.string.home_duplicate),
         branchName = branchName,
         onBranchNameChange = { branchName = it },
         enabled = duplicateTarget != null && branchName.trim().isNotEmpty() && !branchActionInFlight,
@@ -118,9 +123,9 @@ internal fun NoteBranchSidebar(
                     deleteTargetId = null
                 }
             },
-            title = { Text("Delete branch?") },
+            title = { Text(stringResource(R.string.canvas_branch_delete_title)) },
             text = {
-                Text("Delete \"${deleteTarget.displayName}\"? This removes pages and page-bound content stored only in this branch. Shared assets and math workspaces will remain.")
+                Text(stringResource(R.string.canvas_branch_delete_message, deleteTarget.displayName))
             },
             confirmButton = {
                 TextButton(
@@ -130,7 +135,7 @@ internal fun NoteBranchSidebar(
                     },
                     enabled = branches.size > 1 && !branchActionInFlight,
                 ) {
-                    Text("Delete")
+                    Text(stringResource(R.string.canvas_delete))
                 }
             },
             dismissButton = {
@@ -138,7 +143,7 @@ internal fun NoteBranchSidebar(
                     onClick = { deleteTargetId = null },
                     enabled = !branchActionInFlight,
                 ) {
-                    Text("Cancel")
+                    Text(stringResource(R.string.canvas_cancel))
                 }
             },
         )
@@ -151,7 +156,7 @@ internal fun NoteBranchSidebar(
     ) {
         item {
             Text(
-                text = "Branches",
+                text = stringResource(R.string.canvas_sidebar_branches),
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.padding(bottom = 4.dp),
@@ -170,7 +175,7 @@ internal fun NoteBranchSidebar(
                     renameTargetId = branch.branchId
                 },
                 onDuplicate = {
-                    branchName = nextDuplicateBranchName(branch.displayName, branches)
+                    branchName = nextDuplicateBranchName(branch.displayName, branches, context)
                     duplicateTargetId = branch.branchId
                 },
                 onDelete = { deleteTargetId = branch.branchId },
@@ -179,10 +184,10 @@ internal fun NoteBranchSidebar(
 
         item {
             BranchActionRow(
-                label = "Duplicate current",
+                label = stringResource(R.string.canvas_branch_duplicate_current),
                 enabled = !branchActionInFlight,
                 onClick = {
-                    branchName = nextDefaultBranchName(branches)
+                    branchName = nextDefaultBranchName(branches, context)
                     createMode = NoteBranchCreateMode.DuplicateCurrent
                 },
             )
@@ -190,10 +195,10 @@ internal fun NoteBranchSidebar(
 
         item {
             BranchActionRow(
-                label = "New empty branch",
+                label = stringResource(R.string.canvas_branch_new_empty),
                 enabled = !branchActionInFlight,
                 onClick = {
-                    branchName = nextDefaultBranchName(branches)
+                    branchName = nextDefaultBranchName(branches, context)
                     createMode = NoteBranchCreateMode.NewEmpty
                 },
             )
@@ -228,7 +233,7 @@ private fun BranchNameDialog(
                 value = branchName,
                 onValueChange = onBranchNameChange,
                 singleLine = true,
-                label = { Text("Branch name") },
+                label = { Text(stringResource(R.string.canvas_branch_name)) },
                 modifier = Modifier.fillMaxWidth(),
             )
         },
@@ -239,7 +244,7 @@ private fun BranchNameDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel")
+                Text(stringResource(R.string.canvas_cancel))
             }
         },
     )
@@ -293,7 +298,7 @@ private fun BranchRow(
             LavaIconButton(
                 onClick = { menuExpanded = true },
                 enabled = enabled,
-                contentDescription = "Branch actions",
+                contentDescription = stringResource(R.string.canvas_branch_actions),
             ) {
                 Icon(Icons.Default.MoreVert, contentDescription = null)
             }
@@ -301,11 +306,11 @@ private fun BranchRow(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false },
                 actions = listOf(
-                    LavaContextAction(id = "rename", label = "Rename", onClick = onRename, enabled = enabled),
-                    LavaContextAction(id = "duplicate", label = "Duplicate", onClick = onDuplicate, enabled = enabled),
+                    LavaContextAction(id = "rename", label = stringResource(R.string.home_rename), onClick = onRename, enabled = enabled),
+                    LavaContextAction(id = "duplicate", label = stringResource(R.string.home_duplicate), onClick = onDuplicate, enabled = enabled),
                     LavaContextAction(
                         id = "delete",
-                        label = "Delete",
+                        label = stringResource(R.string.canvas_delete),
                         onClick = onDelete,
                         enabled = enabled && canDelete,
                         destructive = true,
@@ -337,11 +342,11 @@ private fun BranchActionRow(
     }
 }
 
-private fun nextDefaultBranchName(branches: List<NoteBranchMeta>): String {
+private fun nextDefaultBranchName(branches: List<NoteBranchMeta>, context: Context): String {
     val existingNames = branches.map { it.displayName }.toSet()
     var index = branches.size + 1
     while (true) {
-        val candidate = "Branch $index"
+        val candidate = context.getString(R.string.canvas_branch_default_name, index)
         if (candidate !in existingNames) {
             return candidate
         }
@@ -349,16 +354,16 @@ private fun nextDefaultBranchName(branches: List<NoteBranchMeta>): String {
     }
 }
 
-private fun nextDuplicateBranchName(sourceName: String, branches: List<NoteBranchMeta>): String {
+private fun nextDuplicateBranchName(sourceName: String, branches: List<NoteBranchMeta>, context: Context): String {
     val existingNames = branches.map { it.displayName }.toSet()
-    val trimmedSourceName = sourceName.trim().ifBlank { "Branch" }
-    val baseCandidate = "$trimmedSourceName Copy"
+    val trimmedSourceName = sourceName.trim().ifBlank { context.getString(R.string.canvas_sidebar_branches) }
+    val baseCandidate = context.getString(R.string.canvas_branch_copy_name, trimmedSourceName)
     if (baseCandidate !in existingNames) {
         return baseCandidate
     }
     var index = 2
     while (true) {
-        val candidate = "$trimmedSourceName Copy $index"
+        val candidate = context.getString(R.string.canvas_branch_copy_numbered_name, trimmedSourceName, index)
         if (candidate !in existingNames) {
             return candidate
         }

@@ -27,8 +27,9 @@ import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Work
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_COLOR
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_NAME
@@ -46,21 +47,21 @@ internal fun folderIconColor(value: String?): Color = runCatching {
 
 internal data class FolderIconOption(
     val name: String,
-    val label: String,
+    @get:StringRes val label: Int,
     val icon: ImageVector,
 )
 
 internal val FolderIconOptions = listOf(
-    FolderIconOption(DEFAULT_FOLDER_ICON_NAME, "Folder", Icons.Default.Folder),
-    FolderIconOption("work", "Work", Icons.Default.Work),
-    FolderIconOption("school", "School", Icons.Default.School),
-    FolderIconOption("archive", "Archive", Icons.Default.Archive),
-    FolderIconOption("star", "Star", Icons.Default.Star),
-    FolderIconOption("book", "Book", Icons.Default.Book),
-    FolderIconOption("edit", "Edit", Icons.Default.Edit),
-    FolderIconOption("science", "Science", Icons.Default.Science),
-    FolderIconOption("home", "Home", Icons.Default.Home),
-    FolderIconOption("favorite", "Favorite", Icons.Default.Favorite),
+    FolderIconOption(DEFAULT_FOLDER_ICON_NAME, R.string.home_folder_icon_folder, Icons.Default.Folder),
+    FolderIconOption("work", R.string.home_folder_icon_work, Icons.Default.Work),
+    FolderIconOption("school", R.string.home_folder_icon_school, Icons.Default.School),
+    FolderIconOption("archive", R.string.home_folder_icon_archive, Icons.Default.Archive),
+    FolderIconOption("star", R.string.home_folder_icon_star, Icons.Default.Star),
+    FolderIconOption("book", R.string.home_folder_icon_book, Icons.Default.Book),
+    FolderIconOption("edit", R.string.home_folder_icon_edit, Icons.Default.Edit),
+    FolderIconOption("science", R.string.home_folder_icon_science, Icons.Default.Science),
+    FolderIconOption("home", R.string.home_folder_icon_home, Icons.Default.Home),
+    FolderIconOption("favorite", R.string.home_folder_icon_favorite, Icons.Default.Favorite),
 )
 
 internal fun folderIconOption(iconName: String?): FolderIconOption {

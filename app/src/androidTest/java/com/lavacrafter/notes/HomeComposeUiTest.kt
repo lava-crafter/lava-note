@@ -86,7 +86,9 @@ class HomeComposeUiTest {
                             createdAt = note.createdAt,
                             secondaryInfo = null,
                             note = note,
-                            contextActions = listOf(LavaContextAction("rename", "Rename", {})),
+                            contextActions = listOf(
+                                LavaContextAction("rename", composeRule.activity.getString(R.string.home_rename), {}),
+                            ),
                             onOpen = {},
                         ),
                     ),
@@ -293,18 +295,22 @@ class HomeComposeUiTest {
                     LibraryContent(
                         mode = selectedMode,
                         entries = emptyList(),
-                        emptyActionLabel = "Create note",
+                        emptyActionLabel = composeRule.activity.getString(R.string.home_new_note),
                         onEmptyAction = { emptyActionCount++ },
                     )
                 }
             }
         }
 
-        composeRule.onNodeWithContentDescription("Grid view").assertIsSelected()
-        composeRule.onNodeWithContentDescription("Details view")
+        composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(R.string.home_grid_view),
+        ).assertIsSelected()
+        composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(R.string.home_details_view),
+        )
             .assertIsNotSelected()
             .performClick()
-        composeRule.onNodeWithText("Create note").performClick()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_new_note)).performClick()
 
         composeRule.runOnIdle {
             assertEquals(LibraryContentMode.DETAILS, selectedMode)
@@ -320,21 +326,21 @@ class HomeComposeUiTest {
         val actions = listOf(
             LavaFabMenuAction(
                 id = "note",
-                label = "New Note",
+                label = composeRule.activity.getString(R.string.home_new_note),
                 icon = Icons.Default.Add,
                 onClick = { selectedAction = "note" },
                 modifier = Modifier.testTag("fab-action:note"),
             ),
             LavaFabMenuAction(
                 id = "folder",
-                label = "New Folder",
+                label = composeRule.activity.getString(R.string.home_new_folder),
                 icon = Icons.Default.Add,
                 onClick = { selectedAction = "folder" },
                 modifier = Modifier.testTag("fab-action:folder"),
             ),
             LavaFabMenuAction(
                 id = "pdf",
-                label = "Import PDF",
+                label = composeRule.activity.getString(R.string.home_import_pdf),
                 icon = Icons.Default.Add,
                 onClick = { selectedAction = "pdf" },
                 modifier = Modifier.testTag("fab-action:pdf"),
@@ -348,9 +354,9 @@ class HomeComposeUiTest {
                         expanded = expanded,
                         onExpandedChange = { expanded = it },
                         actions = actions,
-                        fabContentDescription = "Create",
-                        expandedStateDescription = "Expanded",
-                        collapsedStateDescription = "Collapsed",
+                        fabContentDescription = composeRule.activity.getString(R.string.home_create),
+                        expandedStateDescription = composeRule.activity.getString(R.string.home_create_menu_expanded),
+                        collapsedStateDescription = composeRule.activity.getString(R.string.home_create_menu_collapsed),
                         modifier = Modifier.align(Alignment.BottomEnd),
                         fabTestTag = "fab-toggle",
                     )
@@ -358,17 +364,17 @@ class HomeComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithContentDescription("Create").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(composeRule.activity.getString(R.string.home_create)).assertIsDisplayed()
         composeRule.onNodeWithTag("fab-toggle").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("fab-action:note").assertIsDisplayed()
         composeRule.onNodeWithTag("fab-action:folder").assertIsDisplayed()
         composeRule.onNodeWithTag("fab-action:pdf").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("New Note").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("New Folder").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Import PDF").assertIsDisplayed()
-        composeRule.onNodeWithText("New Note").assertIsDisplayed()
-        composeRule.onNodeWithText("New Folder").assertIsDisplayed()
-        composeRule.onNodeWithText("Import PDF").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(composeRule.activity.getString(R.string.home_new_note)).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(composeRule.activity.getString(R.string.home_new_folder)).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(composeRule.activity.getString(R.string.home_import_pdf)).assertIsDisplayed()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_new_note)).assertIsDisplayed()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_new_folder)).assertIsDisplayed()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_import_pdf)).assertIsDisplayed()
 
         composeRule.onNodeWithTag("fab-action:note").performClick()
         composeRule.runOnIdle {
@@ -389,20 +395,20 @@ class HomeComposeUiTest {
                     expanded = expanded,
                     onExpandedChange = { expanded = it },
                     actions = listOf(
-                        LavaFabMenuAction("note", "New Note", Icons.Default.Add, { actionCount++ }),
-                        LavaFabMenuAction("folder", "New Folder", Icons.Default.Add, {}),
-                        LavaFabMenuAction("pdf", "Import PDF", Icons.Default.Add, {}),
+                        LavaFabMenuAction("note", composeRule.activity.getString(R.string.home_new_note), Icons.Default.Add, { actionCount++ }),
+                        LavaFabMenuAction("folder", composeRule.activity.getString(R.string.home_new_folder), Icons.Default.Add, {}),
+                        LavaFabMenuAction("pdf", composeRule.activity.getString(R.string.home_import_pdf), Icons.Default.Add, {}),
                     ),
-                    fabContentDescription = "Create",
-                    expandedStateDescription = "Expanded",
-                    collapsedStateDescription = "Collapsed",
+                    fabContentDescription = composeRule.activity.getString(R.string.home_create),
+                    expandedStateDescription = composeRule.activity.getString(R.string.home_create_menu_expanded),
+                    collapsedStateDescription = composeRule.activity.getString(R.string.home_create_menu_collapsed),
                     fabTestTag = "square-fab-toggle",
                 )
             }
         }
 
         composeRule.onNodeWithTag("square-fab-toggle").performClick()
-        composeRule.onNodeWithText("New Note").performClick()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_new_note)).performClick()
         composeRule.runOnIdle { assertEquals(1, actionCount) }
     }
 }

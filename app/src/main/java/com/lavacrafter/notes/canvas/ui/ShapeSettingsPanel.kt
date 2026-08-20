@@ -49,20 +49,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.shape.ShapeToolMode
 
-internal fun ShapeToolMode.label(): String {
+private fun ShapeToolMode.labelResId(): Int {
     return when (this) {
-        ShapeToolMode.AUTO -> "自动识别"
-        ShapeToolMode.LINE -> "直线"
-        ShapeToolMode.ARROW -> "箭头"
-        ShapeToolMode.RECTANGLE -> "长方形"
-        ShapeToolMode.ELLIPSE -> "椭圆"
-        ShapeToolMode.TRIANGLE -> "三角形"
-        ShapeToolMode.PENTAGON -> "五边形"
-        ShapeToolMode.HEXAGON -> "六边形"
+        ShapeToolMode.AUTO -> R.string.shape_mode_auto
+        ShapeToolMode.LINE -> R.string.shape_mode_line
+        ShapeToolMode.ARROW -> R.string.shape_mode_arrow
+        ShapeToolMode.RECTANGLE -> R.string.shape_mode_rectangle
+        ShapeToolMode.ELLIPSE -> R.string.shape_mode_ellipse
+        ShapeToolMode.TRIANGLE -> R.string.shape_mode_triangle
+        ShapeToolMode.PENTAGON -> R.string.shape_mode_pentagon
+        ShapeToolMode.HEXAGON -> R.string.shape_mode_hexagon
     }
 }
 
@@ -101,20 +103,20 @@ internal fun ShapeSettingsPanel(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("图形设置", style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(R.string.shape_settings_title), style = MaterialTheme.typography.titleSmall)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("正型", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(R.string.shape_regular), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Switch(
                     checked = regularShapeEnabled,
                     onCheckedChange = onRegularShapeEnabledChange,
                 )
                 TextButton(onClick = onClose) {
-                    Text("完成")
+                    Text(stringResource(R.string.shape_done))
                 }
             }
         }
         HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
-        Text("图形类型", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(stringResource(R.string.shape_type), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(modifier = Modifier.height(8.dp))
         ShapeToolMode.entries.chunked(4).forEach { row ->
             Row(
@@ -128,7 +130,7 @@ internal fun ShapeSettingsPanel(
                         onClick = { onModeSelected(mode) },
                         label = {
                             val icon = shapeIconMap[mode] ?: Icons.Default.Category
-                            Icon(imageVector = icon, contentDescription = mode.label())
+                            Icon(imageVector = icon, contentDescription = stringResource(mode.labelResId()))
                         },
                         modifier = Modifier.weight(1f).padding(bottom = 8.dp)
                     )
@@ -136,7 +138,7 @@ internal fun ShapeSettingsPanel(
             }
         }
         Text(
-            "正型仅影响长方形、椭圆和三角形；五边形、六边形始终输出为正多边形。",
+            stringResource(R.string.shape_regular_note),
             fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

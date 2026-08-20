@@ -24,7 +24,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.R
 
 data class MathPointSettingsDraft(
     val xText: String,
@@ -104,15 +106,15 @@ fun MathPointSettingsDialog(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("点设置", style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.math_point_settings_title), style = MaterialTheme.typography.titleMedium)
 
-            Text("坐标显示", style = MaterialTheme.typography.labelLarge)
+            Text(stringResource(R.string.math_point_coordinate_display), style = MaterialTheme.typography.labelLarge)
             PointSettingsModeRow(
                 current = displayMode,
                 labels = listOf(
-                    MathMeasurementDisplayMode.ALWAYS_ON to "常驻",
-                    MathMeasurementDisplayMode.HOVER_TAP_ONLY to "悬浮",
-                    MathMeasurementDisplayMode.OFF to "隐藏"
+                    MathMeasurementDisplayMode.ALWAYS_ON to stringResource(R.string.math_display_always_on),
+                    MathMeasurementDisplayMode.HOVER_TAP_ONLY to stringResource(R.string.math_display_hover_tap),
+                    MathMeasurementDisplayMode.OFF to stringResource(R.string.math_display_off)
                 ),
                 onSelect = {
                     displayMode = it
@@ -126,7 +128,7 @@ fun MathPointSettingsDialog(
                     xText = it
                     onDraftStateChange(currentDraft())
                 },
-                label = { Text("X") },
+                label = { Text(stringResource(R.string.math_x)) },
                 singleLine = true,
                 isError = xText.toFloatOrNull() == null,
                 modifier = Modifier.fillMaxWidth()
@@ -137,7 +139,7 @@ fun MathPointSettingsDialog(
                     yText = it
                     onDraftStateChange(currentDraft())
                 },
-                label = { Text("Y") },
+                label = { Text(stringResource(R.string.math_y)) },
                 singleLine = true,
                 isError = yText.toFloatOrNull() == null,
                 modifier = Modifier.fillMaxWidth()
@@ -153,7 +155,7 @@ fun MathPointSettingsDialog(
                     onPreviewChange(null)
                     onDelete()
                 }) {
-                    Text("删除")
+                    Text(stringResource(R.string.math_delete))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(onClick = {
@@ -162,7 +164,7 @@ fun MathPointSettingsDialog(
                         onPreviewChange(null)
                         onDismiss()
                     }) {
-                        Text("取消")
+                        Text(stringResource(R.string.math_cancel))
                     }
                     Button(
                         enabled = hasValidCoordinates && isDirty,
@@ -173,7 +175,7 @@ fun MathPointSettingsDialog(
                             onConfirm(updatedWidget)
                         }
                     ) {
-                        Text("确认修改")
+                        Text(stringResource(R.string.math_confirm_changes))
                     }
                 }
             }
@@ -193,7 +195,13 @@ private fun <T> PointSettingsModeRow(
     ) {
         labels.forEach { (value, label) ->
             TextButton(onClick = { onSelect(value) }) {
-                Text(if (value == current) "[$label]" else label)
+                Text(
+                    if (value == current) {
+                        stringResource(R.string.math_selected_option, label)
+                    } else {
+                        label
+                    }
+                )
             }
         }
     }

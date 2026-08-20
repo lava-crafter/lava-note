@@ -79,15 +79,15 @@ class FolderDialogsComposeUiTest {
 
         composeRule.onNodeWithTag("folder-item:1").performTouchInput { longClick() }
 
-        composeRule.onNodeWithText("Folder Options").assertIsDisplayed()
-        composeRule.onNodeWithText("Rename").assertIsDisplayed()
-        composeRule.onNodeWithText("Change icon/color").assertIsDisplayed()
-        composeRule.onNodeWithText("Move").assertIsDisplayed()
-        composeRule.onNodeWithText("Duplicate").assertIsDisplayed()
-        composeRule.onNodeWithText("Delete").assertIsDisplayed()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_folder_options)).assertIsDisplayed()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_rename)).assertIsDisplayed()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_change_icon_color)).assertIsDisplayed()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_move)).assertIsDisplayed()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_duplicate)).assertIsDisplayed()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_delete)).assertIsDisplayed()
 
-        composeRule.onNodeWithText("Rename").performClick()
-        composeRule.onNodeWithText("Rename Folder").assertIsDisplayed()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_rename)).performClick()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_rename_folder)).assertIsDisplayed()
     }
 
     @Test
@@ -104,12 +104,12 @@ class FolderDialogsComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithText("Rename").assertIsNotEnabled()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_rename)).assertIsNotEnabled()
         composeRule.onNodeWithText("Original").performTextReplacement("x".repeat(31))
-        composeRule.onNodeWithText("31 / 30").assertIsDisplayed()
-        composeRule.onNodeWithText("Rename").assertIsNotEnabled()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_name_code_points, 31, 30)).assertIsDisplayed()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_rename)).assertIsNotEnabled()
         composeRule.onNodeWithText("x".repeat(31)).performTextReplacement("Renamed")
-        composeRule.onNodeWithText("Rename").assertIsEnabled().performClick()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_rename)).assertIsEnabled().performClick()
 
         composeRule.runOnIdle { assertEquals("Renamed", renamedTo) }
     }
@@ -128,9 +128,16 @@ class FolderDialogsComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithContentDescription("Folder icon Work").performClick()
-        composeRule.onNodeWithContentDescription("Folder color #D32F2F").performClick()
-        composeRule.onNodeWithText("Save").performClick()
+        composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(
+                R.string.home_folder_icon_description,
+                composeRule.activity.getString(R.string.home_folder_icon_work),
+            ),
+        ).performClick()
+        composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(R.string.home_folder_color_description, "#D32F2F"),
+        ).performClick()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.common_save)).performClick()
 
         composeRule.runOnIdle { assertEquals("work" to "#D32F2F", result) }
     }
@@ -161,7 +168,7 @@ class FolderDialogsComposeUiTest {
         composeRule.onNodeWithText("Allowed").assertIsDisplayed()
 
         composeRule.onNodeWithText("Allowed").performClick()
-        composeRule.onNodeWithText("Move").performClick()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_move)).performClick()
 
         composeRule.runOnIdle {
             assertTrue(moveConfirmed)
@@ -188,8 +195,13 @@ class FolderDialogsComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithText("In progress").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Action Duplicate").assertIsNotEnabled()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_in_progress)).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(
+                R.string.home_action_description,
+                composeRule.activity.getString(R.string.home_duplicate),
+            ),
+        ).assertIsNotEnabled()
         composeRule.runOnIdle { assertFalse(duplicateTriggered) }
     }
 
@@ -208,9 +220,9 @@ class FolderDialogsComposeUiTest {
         }
 
         composeRule.onNodeWithText(
-            "This folder, all subfolders, and their notes will be removed. Notes will be moved to Trash.",
+            composeRule.activity.getString(R.string.home_delete_folder_message),
         ).assertIsDisplayed()
-        composeRule.onNodeWithText("Delete").performClick()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_delete)).performClick()
 
         composeRule.runOnIdle { assertTrue(deleted) }
     }

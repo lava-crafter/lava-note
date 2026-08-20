@@ -33,6 +33,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.stringResource
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.buildFolderTree
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteEntity
@@ -55,14 +57,14 @@ fun NotesSidebarContent(
 
     LazyColumn(Modifier.fillMaxSize()) {
         notesByFolder[null].orEmpty().takeIf { it.isNotEmpty() }?.let { unfiledNotes ->
-            item { SidebarSectionLabel("未分类笔记") }
+            item { SidebarSectionLabel(stringResource(R.string.home_unfiled_notes)) }
             items(unfiledNotes, key = { "note-${it.id}" }) { note ->
                 NoteRow(note, 0, { onNoteSelected(note.id) }, onNoteDragStart, onNoteDrag, onNoteDragEnd, onNoteDragCancel)
             }
         }
 
         if (folderTree.isNotEmpty()) {
-            item { SidebarSectionLabel("文件夹") }
+            item { SidebarSectionLabel(stringResource(R.string.home_folders)) }
             folderTree.forEach { node ->
                 item(key = "folder-${node.folder.id}") {
                     FolderRow(

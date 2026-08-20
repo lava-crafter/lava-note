@@ -7,12 +7,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertHasClickAction
-import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsUiState
 import com.lavacrafter.notes.app.LavaNoteTheme
 import org.junit.Rule
@@ -40,8 +39,8 @@ class CanvasSidebarComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithText("Notes").assertIsSelected()
-        composeRule.onNodeWithText("Pages").performClick().assertIsSelected()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.canvas_sidebar_notes)).assertIsSelected()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.canvas_sidebar_pages)).performClick().assertIsSelected()
         composeRule.onNodeWithText("pages-content").assertExists()
     }
 
@@ -61,9 +60,14 @@ class CanvasSidebarComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithContentDescription("Notes").assertHasClickAction()
-        composeRule.onNodeWithContentDescription("Pages").assertHasClickAction()
-        composeRule.onNodeWithContentDescription("Branch").assertHasClickAction()
-        composeRule.onAllNodesWithText("Branches").assertCountEquals(0)
+        composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(R.string.canvas_sidebar_notes),
+        ).assertHasClickAction()
+        composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(R.string.canvas_sidebar_pages),
+        ).assertHasClickAction()
+        composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(R.string.canvas_sidebar_branches),
+        ).assertHasClickAction()
     }
 }

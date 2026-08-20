@@ -9,6 +9,7 @@
     <string name="home_trash">Trash</string>
     <string name="home_folders">Folders</string>
     <string name="home_notes">Notes</string>
+    <string name="home_unfiled_notes">Unfiled notes</string>
     <string name="home_library_empty_title">No items here</string>
     <string name="home_library_empty_description">Create a note, import a PDF, or add a folder to get started.</string>
     <string name="home_library_search_empty_title">No matching items</string>
@@ -38,6 +39,7 @@
     <string name="home_sort_name">Name</string>
     <string name="home_sort_created">Created</string>
     <string name="home_import_pdf">Import PDF</string>
+    <string name="home_import_summary">%1$d imported, %2$d failed</string>
     <string name="home_toggle_sidebar">Toggle Sidebar</string>
     <string name="home_new_note">New Note</string>
     <string name="home_workspaces">Workspaces</string>
@@ -190,6 +192,10 @@
     <string name="workspace_pane_not_focused">Not focused</string>
     <string name="workspace_back_title">Close workspace</string>
     <string name="workspace_back_do_not_ask">Do not ask again</string>
+    <string name="workspace_back_again_to_close">Press back again to close</string>
+    <string name="workspace_back_again_to_continue">Press back again to continue</string>
     <string name="workspace_close_current_tab">Close current tab</string>
     <string name="workspace_close_workspace">Close workspace</string>
+    <string name="workspace_note_in_trash">This note is in Trash</string>
+    <string name="workspace_remove_from_workspace">Remove from workspace</string>
 </resources>

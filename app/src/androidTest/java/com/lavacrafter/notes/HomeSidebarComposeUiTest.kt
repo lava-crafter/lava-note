@@ -43,10 +43,10 @@ class HomeSidebarComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithText("All Notes").assertIsDisplayed().performClick()
-        composeRule.onNodeWithText("Folders").assertIsDisplayed()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_all_notes)).assertIsDisplayed().performClick()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_folders)).assertIsDisplayed()
         composeRule.onNodeWithText("Root").assertIsDisplayed().performClick()
-        composeRule.onNodeWithText("Settings").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.settings_title)).assertIsDisplayed().performClick()
 
         composeRule.runOnIdle {
             assertEquals(7L, selectedFolderId)
@@ -74,18 +74,22 @@ class HomeSidebarComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithText("Recent").assertIsDisplayed()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_recent)).assertIsDisplayed()
         composeRule.onAllNodesWithText("Root").assertCountEquals(0)
 
         composeRule.onNodeWithText("Toggle folders").performClick()
-        composeRule.onNodeWithText("Folders").assertIsDisplayed()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_folders)).assertIsDisplayed()
         composeRule.onNodeWithText("Root").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Collapse Root").performClick()
+        composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(R.string.home_collapse_folder, "Root"),
+        ).performClick()
         composeRule.onAllNodesWithText("Child").assertCountEquals(0)
 
         composeRule.onNodeWithText("Toggle folders").performClick()
         composeRule.onNodeWithText("Toggle folders").performClick()
-        composeRule.onNodeWithContentDescription("Expand Root").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(R.string.home_expand_folder, "Root"),
+        ).assertIsDisplayed()
         composeRule.onAllNodesWithText("Child").assertCountEquals(0)
     }
 
@@ -117,7 +121,7 @@ class HomeSidebarComposeUiTest {
         composeRule.runOnIdle { assertEquals(7L, selectedFolderId) }
 
         composeRule.onNodeWithText("Open navigation").performClick()
-        composeRule.onNodeWithText("Settings").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.settings_title)).assertIsDisplayed().performClick()
         composeRule.runOnIdle { assertEquals(1, settingsClicks) }
     }
 

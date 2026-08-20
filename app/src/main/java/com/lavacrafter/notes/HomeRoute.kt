@@ -38,6 +38,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -91,6 +92,7 @@ fun HomeRoute(
     val duplicatingFolderIds by viewModel.duplicatingFolderIds.collectAsState()
     val workspaceManager by workspaceViewModel.managerState.collectAsState()
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     var noteForOptions by remember { mutableStateOf<NoteEntity?>(null) }
     var noteForFolderPicker by remember { mutableStateOf<NoteEntity?>(null) }
@@ -126,31 +128,39 @@ fun HomeRoute(
                         }
                     },
                 )
-                snackbarHostState.showSnackbar("${summary.importedCount} imported, ${summary.failedCount} failed")
+                snackbarHostState.showSnackbar(
+                    context.getString(
+                        R.string.home_import_summary,
+                        summary.importedCount,
+                        summary.failedCount,
+                    )
+                )
             }
         }
     }
 
+    @Composable
     fun noteContextActions(note: NoteEntity): List<LavaContextAction> = if (note.deletedAt == null) {
         listOf(
-            LavaContextAction("rename", "Rename", { noteForRename = note }),
-            LavaContextAction("duplicate", "Duplicate", { viewModel.duplicateNote(note) }),
-            LavaContextAction("move", "Move", { noteForFolderPicker = note; folderPickerMode = PickerMode.Move; showFolderPicker = true }),
-            LavaContextAction("copy", "Copy to folder", { noteForFolderPicker = note; folderPickerMode = PickerMode.Copy; showFolderPicker = true }),
-            LavaContextAction("trash", "Move to Trash", { viewModel.deleteNote(note) }, destructive = true),
+            LavaContextAction("rename", stringResource(R.string.home_rename), { noteForRename = note }),
+            LavaContextAction("duplicate", stringResource(R.string.home_duplicate), { viewModel.duplicateNote(note) }),
+            LavaContextAction("move", stringResource(R.string.home_move), { noteForFolderPicker = note; folderPickerMode = PickerMode.Move; showFolderPicker = true }),
+            LavaContextAction("copy", stringResource(R.string.home_copy_to_folder), { noteForFolderPicker = note; folderPickerMode = PickerMode.Copy; showFolderPicker = true }),
+            LavaContextAction("trash", stringResource(R.string.home_move_to_trash), { viewModel.deleteNote(note) }, destructive = true),
         )
     } else {
         listOf(
-            LavaContextAction("restore", "Restore", { viewModel.restoreNote(note) }),
-            LavaContextAction("delete", "Delete permanently", { viewModel.deleteNote(note) }, destructive = true),
+            LavaContextAction("restore", stringResource(R.string.home_restore), { viewModel.restoreNote(note) }),
+            LavaContextAction("delete", stringResource(R.string.home_delete_permanently), { viewModel.deleteNote(note) }, destructive = true),
         )
     }
+    @Composable
     fun folderContextActions(folder: FolderEntity): List<LavaContextAction> = listOf(
-        LavaContextAction("rename", "Rename", { folderForRename = folder }),
-        LavaContextAction("appearance", "Change icon and color", { folderForAppearance = folder }),
-        LavaContextAction("move", "Move", { folderForMove = folder }),
-        LavaContextAction("duplicate", "Duplicate", { viewModel.duplicateFolder(folder.id) }, enabled = folder.id !in duplicatingFolderIds),
-        LavaContextAction("delete", "Delete", { folderForDelete = folder }, destructive = true),
+        LavaContextAction("rename", stringResource(R.string.home_rename), { folderForRename = folder }),
+        LavaContextAction("appearance", stringResource(R.string.home_change_icon_color), { folderForAppearance = folder }),
+        LavaContextAction("move", stringResource(R.string.home_move), { folderForMove = folder }),
+        LavaContextAction("duplicate", stringResource(R.string.home_duplicate), { viewModel.duplicateFolder(folder.id) }, enabled = folder.id !in duplicatingFolderIds),
+        LavaContextAction("delete", stringResource(R.string.home_delete), { folderForDelete = folder }, destructive = true),
     )
 
     HomeSidebar(
