@@ -47,8 +47,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.SemanticsPropertyKey
@@ -97,8 +95,6 @@ fun FloatingNoteToolbar(
     var dockPreviewEdge by remember { mutableStateOf<ToolbarDockEdge?>(null) }
     var toolbarWidthPx by remember { mutableStateOf(0) }
     var toolbarHeightPx by remember { mutableStateOf(0) }
-    var gestureHostPositionInRoot by remember { mutableStateOf(Offset.Zero) }
-    var toolbarPositionInRoot by remember { mutableStateOf(Offset.Zero) }
 
     LaunchedEffect(config, dockPolicy) {
         if (!isDragging) {
@@ -122,19 +118,10 @@ fun FloatingNoteToolbar(
         val toolbarPosition = placementController.positionFor(presentationConfig, viewport, toolbar)
         val offsetX = toolbarPosition.x.roundToInt()
         val offsetY = toolbarPosition.y.roundToInt()
-        val currentToolbarBounds by rememberUpdatedState(
-            Rect(
-                left = toolbarPositionInRoot.x - gestureHostPositionInRoot.x,
-                top = toolbarPositionInRoot.y - gestureHostPositionInRoot.y,
-                right = toolbarPositionInRoot.x - gestureHostPositionInRoot.x + toolbarWidthPx,
-                bottom = toolbarPositionInRoot.y - gestureHostPositionInRoot.y + toolbarHeightPx,
-            ),
-        )
         val orientation = placementController.resolvedOrientation(
             if (isDragging) dragStartConfig else presentationConfig,
         )
         val isDocked = presentationConfig.dockEdge != ToolbarDockEdge.NONE
-        val dragHitSlopPx = with(density) { 24.dp.toPx() }
 
         fun nudgeToolbar(delta: Offset): Boolean {
             val next = placementController.nudge(
@@ -151,103 +138,7 @@ fun FloatingNoteToolbar(
         }
 
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .onGloballyPositioned { coordinates ->
-                    gestureHostPositionInRoot = coordinates.positionInRoot()
-                }
-                .pointerInput(dockPolicy) {
-                    var gestureEligible = false
-                    var gestureViewport = currentViewport
-                    var gestureToolbar = currentToolbar
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = { startPosition ->
-                            gestureEligible = Rect(
-                                left = currentToolbarBounds.left - dragHitSlopPx,
-                                top = currentToolbarBounds.top - dragHitSlopPx,
-                                right = currentToolbarBounds.right + dragHitSlopPx,
-                                bottom = currentToolbarBounds.bottom + dragHitSlopPx,
-                            ).contains(startPosition)
-                            if (!gestureEligible) return@detectDragGesturesAfterLongPress
-                            currentOnDragStarted()
-                            dragStartConfig = presentationConfig
-                            gestureViewport = currentViewport
-                            gestureToolbar = currentToolbar
-                            dragTotal = Offset.Zero
-                            releasedFromDock = false
-                            isDragging = true
-                        },
-                        onDragEnd = {
-                            if (!gestureEligible) return@detectDragGesturesAfterLongPress
-                            val committed = if (
-                                presentationConfig.dockEdge == ToolbarDockEdge.NONE && !releasedFromDock
-                            ) {
-                                placementController.finishFloatingDrag(
-                                    presentationConfig,
-                                    gestureViewport,
-                                    gestureToolbar,
-                                    dockPolicy,
-                                )
-                            } else {
-                                presentationConfig.sanitized()
-                            }
-                            presentationConfig = committed
-                            dockPreviewEdge = null
-                            isDragging = false
-                            releasedFromDock = false
-                            if (committed != dragStartConfig.sanitized()) {
-                                currentOnConfigChanged(committed)
-                            }
-                            gestureEligible = false
-                        },
-                        onDragCancel = {
-                            if (!gestureEligible) return@detectDragGesturesAfterLongPress
-                            presentationConfig = dragStartConfig
-                            dockPreviewEdge = null
-                            isDragging = false
-                            releasedFromDock = false
-                            gestureEligible = false
-                        },
-                        onDrag = { change, dragAmount ->
-                            if (!gestureEligible) return@detectDragGesturesAfterLongPress
-                            change.consume()
-                            dragTotal += dragAmount
-                            val wasDocked = dragStartConfig.dockEdge != ToolbarDockEdge.NONE
-                            val nextConfig = if (wasDocked && !releasedFromDock) {
-                                placementController.dragDocked(
-                                    config = dragStartConfig,
-                                    totalDeltaX = dragTotal.x,
-                                    totalDeltaY = dragTotal.y,
-                                    viewport = gestureViewport,
-                                    toolbar = gestureToolbar,
-                                ).also { next ->
-                                    if (next.dockEdge == ToolbarDockEdge.NONE) {
-                                        releasedFromDock = true
-                                    }
-                                }
-                            } else {
-                                placementController.dragFloating(
-                                    config = presentationConfig,
-                                    deltaX = dragAmount.x,
-                                    deltaY = dragAmount.y,
-                                    viewport = gestureViewport,
-                                    toolbar = gestureToolbar,
-                                )
-                            }
-                            presentationConfig = nextConfig
-                            dockPreviewEdge = if (releasedFromDock) {
-                                null
-                            } else {
-                                placementController.dockPreviewEdge(
-                                    nextConfig,
-                                    gestureViewport,
-                                    gestureToolbar,
-                                    dockPolicy,
-                                )
-                            }
-                        },
-                    )
-                }
+            modifier = Modifier.fillMaxSize()
         ) {
             dockPreviewEdge?.let { DockTargetPreview(it) }
             Surface(
@@ -257,8 +148,84 @@ fun FloatingNoteToolbar(
                         toolbarWidthPx = size.width
                         toolbarHeightPx = size.height
                     }
-                    .onGloballyPositioned { coordinates ->
-                        toolbarPositionInRoot = coordinates.positionInRoot()
+                    .pointerInput(dockPolicy) {
+                        var gestureViewport = currentViewport
+                        var gestureToolbar = currentToolbar
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = {
+                                currentOnDragStarted()
+                                dragStartConfig = presentationConfig
+                                gestureViewport = currentViewport
+                                gestureToolbar = currentToolbar
+                                dragTotal = Offset.Zero
+                                releasedFromDock = false
+                                isDragging = true
+                            },
+                            onDragEnd = {
+                                val committed = if (
+                                    presentationConfig.dockEdge == ToolbarDockEdge.NONE && !releasedFromDock
+                                ) {
+                                    placementController.finishFloatingDrag(
+                                        presentationConfig,
+                                        gestureViewport,
+                                        gestureToolbar,
+                                        dockPolicy,
+                                    )
+                                } else {
+                                    presentationConfig.sanitized()
+                                }
+                                presentationConfig = committed
+                                dockPreviewEdge = null
+                                isDragging = false
+                                releasedFromDock = false
+                                if (committed != dragStartConfig.sanitized()) {
+                                    currentOnConfigChanged(committed)
+                                }
+                            },
+                            onDragCancel = {
+                                presentationConfig = dragStartConfig
+                                dockPreviewEdge = null
+                                isDragging = false
+                                releasedFromDock = false
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                dragTotal += dragAmount
+                                val wasDocked = dragStartConfig.dockEdge != ToolbarDockEdge.NONE
+                                val nextConfig = if (wasDocked && !releasedFromDock) {
+                                    placementController.dragDocked(
+                                        config = dragStartConfig,
+                                        totalDeltaX = dragTotal.x,
+                                        totalDeltaY = dragTotal.y,
+                                        viewport = gestureViewport,
+                                        toolbar = gestureToolbar,
+                                    ).also { next ->
+                                        if (next.dockEdge == ToolbarDockEdge.NONE) {
+                                            releasedFromDock = true
+                                        }
+                                    }
+                                } else {
+                                    placementController.dragFloating(
+                                        config = presentationConfig,
+                                        deltaX = dragAmount.x,
+                                        deltaY = dragAmount.y,
+                                        viewport = gestureViewport,
+                                        toolbar = gestureToolbar,
+                                    )
+                                }
+                                presentationConfig = nextConfig
+                                dockPreviewEdge = if (releasedFromDock) {
+                                    null
+                                } else {
+                                    placementController.dockPreviewEdge(
+                                        nextConfig,
+                                        gestureViewport,
+                                        gestureToolbar,
+                                        dockPolicy,
+                                    )
+                                }
+                            },
+                        )
                     }
                     .semantics {
                         toolbarDockEdge = presentationConfig.dockEdge.name
