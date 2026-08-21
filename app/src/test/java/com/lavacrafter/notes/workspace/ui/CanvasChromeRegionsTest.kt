@@ -14,7 +14,7 @@ class CanvasChromeRegionsTest {
             sidebarVisible = true,
         )
 
-        assertEquals(112.dp, regions.topChromeHeight)
+        assertEquals(98.dp, regions.topChromeHeight)
         assertEquals(280.dp, regions.leftChromeWidth)
         assertEquals(0.dp, regions.rightChromeWidth)
         assertEquals(0.dp, regions.bottomChromeHeight)
@@ -28,7 +28,7 @@ class CanvasChromeRegionsTest {
             sidebarVisible = true,
         )
 
-        assertEquals(336.dp, regions.leftChromeWidth)
+        assertEquals(322.dp, regions.leftChromeWidth)
         assertEquals(0.dp, regions.topChromeHeight)
     }
 
@@ -37,8 +37,8 @@ class CanvasChromeRegionsTest {
         val right = resolveCanvasChromeRegions(false, ToolbarDockEdge.RIGHT, false)
         val bottom = resolveCanvasChromeRegions(false, ToolbarDockEdge.BOTTOM, false)
 
-        assertEquals(56.dp, right.rightChromeWidth)
-        assertEquals(56.dp, bottom.bottomChromeHeight)
+        assertEquals(42.dp, right.rightChromeWidth)
+        assertEquals(42.dp, bottom.bottomChromeHeight)
     }
 
     @Test
@@ -48,7 +48,7 @@ class CanvasChromeRegionsTest {
         val right = resolveCanvasChromeRegions(false, ToolbarDockEdge.RIGHT, false)
         val bottom = resolveCanvasChromeRegions(false, ToolbarDockEdge.BOTTOM, false)
 
-        assertEquals(56.dp, top.topChromeHeight)
+        assertEquals(42.dp, top.topChromeHeight)
         assertEquals(0.dp, left.topChromeHeight)
         assertEquals(0.dp, right.topChromeHeight)
         assertEquals(0.dp, bottom.topChromeHeight)

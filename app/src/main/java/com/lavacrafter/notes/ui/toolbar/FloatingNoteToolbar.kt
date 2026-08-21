@@ -249,8 +249,8 @@ fun FloatingNoteToolbar(
                 shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
                 contentColor = MaterialTheme.colorScheme.onSurface,
-                tonalElevation = 2.dp,
-                shadowElevation = 3.dp,
+                tonalElevation = if (isDocked) 0.dp else 2.dp,
+                shadowElevation = if (isDocked) 0.dp else 3.dp,
             ) {
                 if (orientation == ToolbarOrientation.HORIZONTAL) {
                     Row(

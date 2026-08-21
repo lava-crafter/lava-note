@@ -93,7 +93,7 @@ class WorkspaceChromeHostComposeUiTest {
                     chromeContent = CanvasHostedChromeContent(
                         dockEdge = ToolbarDockEdge.TOP,
                         toolbarContent = {
-                            Box(Modifier.requiredSize(800.dp, 56.dp).testTag("toolbar-region"))
+                            Box(Modifier.requiredSize(800.dp, 42.dp).testTag("toolbar-region"))
                         },
                         overlayContent = {},
                     ),
@@ -129,6 +129,7 @@ class WorkspaceChromeHostComposeUiTest {
         var committed: ToolbarLayoutConfig? = null
         var commitCount = 0
         var toolbarBounds: Rect? = null
+        var toolbarRegionBounds: Rect? = null
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 WorkspaceChromeHost(
@@ -167,6 +168,7 @@ class WorkspaceChromeHostComposeUiTest {
                     workspaceTabsContent = {
                         Box(Modifier.fillMaxSize().testTag("hosted-tabs"))
                     },
+                    onToolbarRegionBoundsChanged = { toolbarRegionBounds = it },
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("workspace-chrome-host"),
@@ -183,7 +185,14 @@ class WorkspaceChromeHostComposeUiTest {
         assertEquals(tabs.bottom.value, more.top.value, 1f)
 
         var dragStart = Offset.Zero
-        composeRule.runOnIdle { dragStart = requireNotNull(toolbarBounds).center }
+        composeRule.runOnIdle {
+            val toolbarRegion = requireNotNull(toolbarRegionBounds)
+            val toolbar = requireNotNull(toolbarBounds)
+            dragStart = Offset(
+                x = toolbarRegion.left + toolbar.center.x,
+                y = toolbarRegion.top + toolbar.center.y,
+            )
+        }
         composeRule.onRoot().performTouchInput {
             down(dragStart)
             advanceEventTime(700L)

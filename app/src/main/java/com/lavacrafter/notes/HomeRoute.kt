@@ -52,6 +52,7 @@ import com.lavacrafter.notes.workspace.WorkspaceId
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
 import java.text.DateFormat
 import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -93,6 +94,7 @@ fun HomeRoute(
     val workspaceManager by workspaceViewModel.managerState.collectAsState()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val importSummaryTemplate = stringResource(R.string.home_import_summary)
     val snackbarHostState = remember { SnackbarHostState() }
     var noteForOptions by remember { mutableStateOf<NoteEntity?>(null) }
     var noteForFolderPicker by remember { mutableStateOf<NoteEntity?>(null) }
@@ -129,8 +131,9 @@ fun HomeRoute(
                     },
                 )
                 snackbarHostState.showSnackbar(
-                    context.getString(
-                        R.string.home_import_summary,
+                    String.format(
+                        Locale.getDefault(),
+                        importSummaryTemplate,
                         summary.importedCount,
                         summary.failedCount,
                     )

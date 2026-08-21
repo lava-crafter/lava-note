@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
+import com.lavacrafter.notes.ui.toolbar.ToolbarDockedRegionThickness
 
 internal typealias WorkspaceChromeContent = CanvasHostedChromeContent
 
@@ -33,7 +34,7 @@ internal data class CanvasChromeRegions(
 )
 
 private val WorkspaceTabRegionHeight = 56.dp
-private val DrawingToolbarRegionThickness = 56.dp
+private val DrawingToolbarRegionThickness = ToolbarDockedRegionThickness
 private val NoteSidebarRegionWidth = 280.dp
 
 internal fun resolveCanvasChromeRegions(

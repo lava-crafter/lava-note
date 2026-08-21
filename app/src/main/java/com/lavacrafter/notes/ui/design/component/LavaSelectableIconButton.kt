@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** Icon button whose selected state is exposed through semantics and container styling. */
@@ -19,6 +20,7 @@ fun LavaSelectableIconButton(
     shape: Shape = MaterialTheme.shapes.small,
     containerColor: Color = Color.Transparent,
     contentColor: Color? = null,
+    minimumSize: Dp = 48.dp,
     content: @Composable BoxScope.() -> Unit,
 ) {
     LavaInteractiveSurface(
@@ -31,8 +33,8 @@ fun LavaSelectableIconButton(
         shape = shape,
         containerColor = containerColor,
         contentColor = contentColor,
-        minWidth = 48.dp,
-        minHeight = 48.dp,
+        minWidth = minimumSize,
+        minHeight = minimumSize,
         content = content,
     )
 }

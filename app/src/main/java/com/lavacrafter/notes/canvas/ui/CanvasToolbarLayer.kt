@@ -79,7 +79,10 @@ import com.lavacrafter.notes.ui.toolbar.FloatingNoteToolbar
 import com.lavacrafter.notes.ui.toolbar.MaterialLassoSelect
 import com.lavacrafter.notes.ui.toolbar.MaterialInkEraser
 import com.lavacrafter.notes.ui.toolbar.ToolbarAction
+import com.lavacrafter.notes.ui.toolbar.ToolbarActionIconSize
+import com.lavacrafter.notes.ui.toolbar.ToolbarActionMinSize
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
+import com.lavacrafter.notes.ui.toolbar.ToolbarStatusIndicatorWidth
 import com.lavacrafter.notes.ui.design.component.LavaIconButton
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import com.lavacrafter.notes.ui.design.component.LavaMenu
@@ -143,13 +146,16 @@ internal fun BoxScope.CanvasToolbarLayer(
                     automationTag = AutomationTags.canvasActionPen,
                     isSelected = selectedToolType == ToolType.PEN,
                     onClick = {
-                        if (selectedToolType == ToolType.PEN) onActiveMenuToolChange(ToolType.PEN)
                         onSelectedToolTypeChange(ToolType.PEN)
+                        onActiveMenuToolChange(ToolType.PEN)
                     },
                     showMenu = activeMenuTool == ToolType.PEN && selectedToolType == ToolType.PEN,
                     onDismissMenu = { onActiveMenuToolChange(null) },
                     indicatorColor = selectedPenPreset.effectiveColor,
-                    indicatorThickness = fountainPenStatusStrokeWidth(selectedPenPreset.size),
+                    buttonSize = ToolbarActionMinSize,
+                    iconSize = ToolbarActionIconSize,
+                    indicatorWidth = ToolbarStatusIndicatorWidth,
+                    indicatorThickness = fountainPenStatusStrokeWidth(selectedPenPreset.size) * 0.75f,
                 ) {
                     BrushSettingsPanel(
                         toolType = ToolType.PEN,
@@ -173,13 +179,17 @@ internal fun BoxScope.CanvasToolbarLayer(
                     automationTag = AutomationTags.canvasActionHighlighter,
                     isSelected = selectedToolType == ToolType.HIGHLIGHTER,
                     onClick = {
-                        if (selectedToolType == ToolType.HIGHLIGHTER) onActiveMenuToolChange(ToolType.HIGHLIGHTER)
                         onSelectedToolTypeChange(ToolType.HIGHLIGHTER)
+                        onActiveMenuToolChange(ToolType.HIGHLIGHTER)
                     },
                     showMenu = activeMenuTool == ToolType.HIGHLIGHTER && selectedToolType == ToolType.HIGHLIGHTER,
                     onDismissMenu = { onActiveMenuToolChange(null) },
                     indicatorColor = highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }
                         ?.effectiveColor ?: highlighterPresets.first().effectiveColor,
+                    buttonSize = ToolbarActionMinSize,
+                    iconSize = ToolbarActionIconSize,
+                    indicatorWidth = ToolbarStatusIndicatorWidth,
+                    indicatorThickness = 2.25.dp,
                 ) {
                     BrushSettingsPanel(
                         toolType = ToolType.HIGHLIGHTER,
@@ -207,7 +217,9 @@ internal fun BoxScope.CanvasToolbarLayer(
                         onSelectedToolTypeChange(ToolType.ERASER)
                     },
                     showMenu = activeMenuTool == ToolType.ERASER && selectedToolType == ToolType.ERASER,
-                    onDismissMenu = { onActiveMenuToolChange(null) }
+                    onDismissMenu = { onActiveMenuToolChange(null) },
+                    buttonSize = ToolbarActionMinSize,
+                    iconSize = ToolbarActionIconSize,
                 ) {
                     EraserSettingsPanel(eraserSize = eraserSize, onEraserSizeChange = onEraserSizeChange)
                 }
@@ -219,14 +231,16 @@ internal fun BoxScope.CanvasToolbarLayer(
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_add_next_page),
                     onClick = onAddPage,
                     modifier = Modifier.automationTag(AutomationTags.canvasActionAddPage),
+                    buttonSize = ToolbarActionMinSize,
+                    iconSize = ToolbarActionIconSize,
                 )
             }
 
             ToolbarAction.PDF_IMPORT -> {
                 if (pdfImportInFlight) {
-                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(ToolbarActionMinSize), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(ToolbarActionIconSize),
                             strokeWidth = 2.dp,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
@@ -237,6 +251,8 @@ internal fun BoxScope.CanvasToolbarLayer(
                         contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_import_pdf),
                         onClick = onOpenPdfImport,
                         modifier = Modifier.automationTag(AutomationTags.canvasActionImportPdf),
+                        buttonSize = ToolbarActionMinSize,
+                        iconSize = ToolbarActionIconSize,
                     )
                 }
             }
@@ -250,6 +266,8 @@ internal fun BoxScope.CanvasToolbarLayer(
                         onSelectedToolTypeChange(if (selectedToolType == ToolType.LASSO) ToolType.PEN else ToolType.LASSO)
                     },
                     modifier = Modifier.automationTag(AutomationTags.canvasActionLasso),
+                    buttonSize = ToolbarActionMinSize,
+                    iconSize = ToolbarActionIconSize,
                 )
             }
 
@@ -259,6 +277,8 @@ internal fun BoxScope.CanvasToolbarLayer(
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_math_page),
                     onClick = onNavigateToMathPage,
                     modifier = Modifier.automationTag(AutomationTags.canvasActionMathPage),
+                    buttonSize = ToolbarActionMinSize,
+                    iconSize = ToolbarActionIconSize,
                 )
             }
 
@@ -268,6 +288,8 @@ internal fun BoxScope.CanvasToolbarLayer(
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_math_editor),
                     onClick = { onOpenMathEditor(MathEditorOperation.FUNCTION) },
                     modifier = Modifier.automationTag(AutomationTags.canvasActionMathEditor),
+                    buttonSize = ToolbarActionMinSize,
+                    iconSize = ToolbarActionIconSize,
                 )
             }
 
@@ -283,7 +305,9 @@ internal fun BoxScope.CanvasToolbarLayer(
                         onSelectedToolTypeChange(ToolType.SHAPES)
                     },
                     showMenu = activeMenuTool == ToolType.SHAPES && selectedToolType == ToolType.SHAPES,
-                    onDismissMenu = { onActiveMenuToolChange(null) }
+                    onDismissMenu = { onActiveMenuToolChange(null) },
+                    buttonSize = ToolbarActionMinSize,
+                    iconSize = ToolbarActionIconSize,
                 ) {
                     ShapeSettingsPanel(
                         selectedMode = selectedShapeMode,
@@ -307,6 +331,8 @@ internal fun BoxScope.CanvasToolbarLayer(
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_undo),
                     onClick = onUndo,
                     modifier = Modifier.automationTag(AutomationTags.canvasActionUndo),
+                    buttonSize = ToolbarActionMinSize,
+                    iconSize = ToolbarActionIconSize,
                 )
             }
 
@@ -316,6 +342,8 @@ internal fun BoxScope.CanvasToolbarLayer(
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_redo),
                     onClick = onRedo,
                     modifier = Modifier.automationTag(AutomationTags.canvasActionRedo),
+                    buttonSize = ToolbarActionMinSize,
+                    iconSize = ToolbarActionIconSize,
                 )
             }
         }
@@ -483,6 +511,9 @@ internal fun ToolButtonWithMenu(
     onDismissMenu: () -> Unit,
     indicatorColor: ComposeColor? = null,
     indicatorThickness: androidx.compose.ui.unit.Dp = 3.dp,
+    indicatorWidth: androidx.compose.ui.unit.Dp = 24.dp,
+    buttonSize: androidx.compose.ui.unit.Dp = 48.dp,
+    iconSize: androidx.compose.ui.unit.Dp = 22.dp,
     menuContent: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
     Box {
@@ -497,12 +528,13 @@ internal fun ToolButtonWithMenu(
                 } else {
                     MaterialTheme.colorScheme.onSurface
                 },
+                minimumSize = buttonSize,
                 modifier = Modifier.automationTag(automationTag),
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(iconSize),
                 )
             }
         }
@@ -510,7 +542,7 @@ internal fun ToolButtonWithMenu(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .size(width = 24.dp, height = indicatorThickness)
+                    .size(width = indicatorWidth, height = indicatorThickness)
                     .background(indicatorColor, androidx.compose.foundation.shape.CircleShape)
             )
         }
@@ -538,6 +570,8 @@ private fun ToolbarActionIconButton(
     modifier: Modifier = Modifier,
     selected: Boolean? = null,
     enabled: Boolean = true,
+    buttonSize: androidx.compose.ui.unit.Dp = 48.dp,
+    iconSize: androidx.compose.ui.unit.Dp = 22.dp,
 ) {
     LavaTooltip(text = contentDescription) {
         if (selected == null) {
@@ -546,12 +580,13 @@ private fun ToolbarActionIconButton(
                 contentDescription = contentDescription,
                 enabled = enabled,
                 contentColor = MaterialTheme.colorScheme.onSurface,
+                minimumSize = buttonSize,
                 modifier = modifier,
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(iconSize),
                 )
             }
         } else {
@@ -565,12 +600,13 @@ private fun ToolbarActionIconButton(
                 } else {
                     MaterialTheme.colorScheme.onSurface
                 },
+                minimumSize = buttonSize,
                 modifier = modifier,
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(iconSize),
                 )
             }
         }
