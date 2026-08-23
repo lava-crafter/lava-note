@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -205,7 +206,7 @@ private fun LibraryGridCard(entry: LibraryEntryUiModel) {
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(12.dp, 10.dp, 52.dp, 2.dp),
+                modifier = Modifier.padding(12.dp, 10.dp, 12.dp, 2.dp),
             )
             entry.secondaryInfo?.let {
                 Text(
@@ -269,22 +270,40 @@ private fun LibraryDetails(
                 actions = entry.contextActions,
                 overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
                 onClick = entry.onOpen,
+                overflowModifier = Modifier.testTag("library-details-actions:${entry.id}"),
                 modifier = Modifier.fillMaxWidth().testTag("library-entry:${entry.id}"),
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 52.dp),
+                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 10.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
                         Icons.Default.Description,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(24.dp).testTag("library-details-icon:${entry.id}"),
                     )
-                    Text(entry.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1.5f).padding(start = 12.dp))
-                    Text(stringResource(R.string.home_entry_type_note), modifier = Modifier.weight(0.7f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        entry.title,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1.5f)
+                            .padding(start = 12.dp)
+                            .testTag("library-details-title:${entry.id}"),
+                    )
+                    Text(
+                        stringResource(R.string.home_entry_type_note),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(0.7f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Text(
                         entry.createdAt?.let { DateFormat.getDateInstance().format(Date(it)) } ?: "—",
-                        modifier = Modifier.weight(0.8f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(0.8f).testTag("library-details-date:${entry.id}"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -296,11 +315,12 @@ private fun LibraryDetails(
 
 @Composable
 private fun LibraryDetailsHeader() {
-    Row(modifier = Modifier.fillMaxWidth().padding(start = 52.dp, top = 8.dp, bottom = 8.dp, end = 52.dp)) {
+    Row(modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 8.dp, bottom = 8.dp)) {
+        Spacer(modifier = Modifier.width(36.dp))
         Text(stringResource(R.string.home_details_name), style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1.5f))
         Text(stringResource(R.string.home_details_type), style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(0.7f))
         Text(stringResource(R.string.home_details_created), style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(0.8f))
-        Text(stringResource(R.string.home_details_actions), style = MaterialTheme.typography.labelLarge, modifier = Modifier.width(52.dp))
+        Text(stringResource(R.string.home_details_actions), style = MaterialTheme.typography.labelLarge, modifier = Modifier.width(48.dp))
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 }

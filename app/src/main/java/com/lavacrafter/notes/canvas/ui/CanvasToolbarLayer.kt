@@ -86,9 +86,22 @@ import com.lavacrafter.notes.ui.toolbar.ToolbarStatusIndicatorWidth
 import com.lavacrafter.notes.ui.design.component.LavaIconButton
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import com.lavacrafter.notes.ui.design.component.LavaMenu
-import com.lavacrafter.notes.ui.design.component.LavaMenuSection
 import com.lavacrafter.notes.ui.design.component.LavaSelectableIconButton
 import com.lavacrafter.notes.ui.design.component.LavaTooltip
+
+internal enum class ToolTapResult {
+    SelectOnly,
+    OpenSettings,
+}
+
+internal fun resolveToolTap(
+    selected: ToolType,
+    tapped: ToolType,
+): ToolTapResult = if (selected == tapped) {
+    ToolTapResult.OpenSettings
+} else {
+    ToolTapResult.SelectOnly
+}
 
 @Composable
 internal fun BoxScope.CanvasToolbarLayer(
@@ -124,6 +137,18 @@ internal fun BoxScope.CanvasToolbarLayer(
     onRedo: () -> Unit,
     onAddPage: () -> Unit,
 ) {
+    fun onConfigurableToolTap(tappedTool: ToolType) {
+        when (resolveToolTap(selectedToolType, tappedTool)) {
+            ToolTapResult.SelectOnly -> {
+                onActiveMenuToolChange(null)
+                if (tappedTool == ToolType.SHAPES) onShapesModeEnabled()
+                onSelectedToolTypeChange(tappedTool)
+            }
+
+            ToolTapResult.OpenSettings -> onActiveMenuToolChange(tappedTool)
+        }
+    }
+
     FloatingNoteToolbar(
         config = toolbarConfig,
         dockPolicy = toolbarDockPolicy,
@@ -145,10 +170,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                     ),
                     automationTag = AutomationTags.canvasActionPen,
                     isSelected = selectedToolType == ToolType.PEN,
-                    onClick = {
-                        onSelectedToolTypeChange(ToolType.PEN)
-                        onActiveMenuToolChange(ToolType.PEN)
-                    },
+                    onClick = { onConfigurableToolTap(ToolType.PEN) },
                     showMenu = activeMenuTool == ToolType.PEN && selectedToolType == ToolType.PEN,
                     onDismissMenu = { onActiveMenuToolChange(null) },
                     indicatorColor = selectedPenPreset.effectiveColor,
@@ -178,10 +200,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_highlighter),
                     automationTag = AutomationTags.canvasActionHighlighter,
                     isSelected = selectedToolType == ToolType.HIGHLIGHTER,
-                    onClick = {
-                        onSelectedToolTypeChange(ToolType.HIGHLIGHTER)
-                        onActiveMenuToolChange(ToolType.HIGHLIGHTER)
-                    },
+                    onClick = { onConfigurableToolTap(ToolType.HIGHLIGHTER) },
                     showMenu = activeMenuTool == ToolType.HIGHLIGHTER && selectedToolType == ToolType.HIGHLIGHTER,
                     onDismissMenu = { onActiveMenuToolChange(null) },
                     indicatorColor = highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }
@@ -212,10 +231,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_eraser),
                     automationTag = AutomationTags.canvasActionEraser,
                     isSelected = selectedToolType == ToolType.ERASER,
-                    onClick = {
-                        if (selectedToolType == ToolType.ERASER) onActiveMenuToolChange(ToolType.ERASER)
-                        onSelectedToolTypeChange(ToolType.ERASER)
-                    },
+                    onClick = { onConfigurableToolTap(ToolType.ERASER) },
                     showMenu = activeMenuTool == ToolType.ERASER && selectedToolType == ToolType.ERASER,
                     onDismissMenu = { onActiveMenuToolChange(null) },
                     buttonSize = ToolbarActionMinSize,
@@ -299,11 +315,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_shapes),
                     automationTag = AutomationTags.canvasActionShapes,
                     isSelected = selectedToolType == ToolType.SHAPES,
-                    onClick = {
-                        if (selectedToolType == ToolType.SHAPES) onActiveMenuToolChange(ToolType.SHAPES)
-                        onShapesModeEnabled()
-                        onSelectedToolTypeChange(ToolType.SHAPES)
-                    },
+                    onClick = { onConfigurableToolTap(ToolType.SHAPES) },
                     showMenu = activeMenuTool == ToolType.SHAPES && selectedToolType == ToolType.SHAPES,
                     onDismissMenu = { onActiveMenuToolChange(null) },
                     buttonSize = ToolbarActionMinSize,
@@ -354,7 +366,6 @@ internal fun BoxScope.CanvasToolbarLayer(
 @Composable
 internal fun BoxScope.CanvasMoreMenuLayer(
     interactionKey: Any?,
-    onAddPage: () -> Unit,
     pdfImportInFlight: Boolean,
     onOpenPdfImport: () -> Unit,
     imageImportInFlight: Boolean,
@@ -391,80 +402,71 @@ internal fun BoxScope.CanvasMoreMenuLayer(
         LavaMenu(
             expanded = showMoreMenu,
             onDismissRequest = { showMoreMenu = false },
-            sections = listOf(
-                LavaMenuSection(
-                    label = stringResource(com.lavacrafter.notes.R.string.canvas_menu_section_page),
-                    actions = listOf(
+            actions = listOf(
+                LavaContextAction(
+                    id = "add",
+                    label = stringResource(R.string.canvas_menu_add),
+                    onClick = {},
+                    leadingIcon = { Icon(Icons.Default.Add, null) },
+                    children = listOf(
                         LavaContextAction(
-                            id = "add-page",
-                            label = stringResource(com.lavacrafter.notes.R.string.canvas_tool_add_page),
-                            onClick = onAddPage,
-                            leadingIcon = { Icon(Icons.Default.Add, null) },
-                        ),
-                    ),
-                ),
-                LavaMenuSection(
-                    label = stringResource(com.lavacrafter.notes.R.string.canvas_menu_section_import),
-                    actions = listOf(
-                        LavaContextAction(
-                            id = "import-image",
+                            id = "image",
                             label = stringResource(
-                                if (imageImportInFlight) R.string.canvas_menu_importing_image else R.string.canvas_menu_import_image,
+                                if (imageImportInFlight) {
+                                    R.string.canvas_menu_importing_image
+                                } else {
+                                    R.string.canvas_menu_add_image
+                                },
                             ),
                             onClick = onImportImage,
                             enabled = !imageImportInFlight,
                             leadingIcon = {
-                                if (imageImportInFlight) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                                else Icon(Icons.Default.Add, null)
+                                if (imageImportInFlight) {
+                                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Default.Add, null)
+                                }
                             },
                         ),
                         LavaContextAction(
-                            id = "import-pdf",
-                            label = stringResource(R.string.canvas_tool_import_pdf),
+                            id = "pdf",
+                            label = stringResource(R.string.canvas_menu_add_pdf),
                             onClick = onOpenPdfImport,
-                            leadingIcon = { Icon(Icons.Default.PictureAsPdf, null) },
-                        ),
-                    ),
-                ),
-                LavaMenuSection(
-                    label = stringResource(com.lavacrafter.notes.R.string.canvas_menu_section_export),
-                    actions = listOf(
-                        LavaContextAction(
-                            id = "export-pdf",
-                            label = stringResource(
-                                if (pdfExportInFlight) R.string.canvas_menu_exporting_pdf else R.string.canvas_menu_export_pdf,
-                            ),
-                            onClick = onOpenPdfExport,
-                            enabled = !pdfExportInFlight,
+                            enabled = !pdfImportInFlight,
                             leadingIcon = {
-                                if (pdfExportInFlight) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                                else Icon(Icons.Default.PictureAsPdf, null)
+                                if (pdfImportInFlight) {
+                                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Default.PictureAsPdf, null)
+                                }
                             },
                         ),
                     ),
                 ),
-                LavaMenuSection(
-                    label = stringResource(com.lavacrafter.notes.R.string.canvas_menu_section_view),
-                    actions = listOf(
-                        LavaContextAction(
-                            id = "reading-mode",
-                            label = stringResource(R.string.canvas_menu_reading),
-                            onClick = onEnterReading,
-                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, null) },
-                            modifier = Modifier.automationTag(AutomationTags.readingEnter),
-                        ),
+                LavaContextAction(
+                    id = "export-pdf",
+                    label = stringResource(
+                        if (pdfExportInFlight) R.string.canvas_menu_exporting_pdf else R.string.canvas_menu_export_pdf,
                     ),
+                    onClick = onOpenPdfExport,
+                    enabled = !pdfExportInFlight,
+                    leadingIcon = {
+                        if (pdfExportInFlight) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        else Icon(Icons.Default.PictureAsPdf, null)
+                    },
                 ),
-                LavaMenuSection(
-                    label = stringResource(com.lavacrafter.notes.R.string.canvas_menu_section_tools),
-                    actions = listOf(
-                        LavaContextAction(
-                            id = "math-page",
-                            label = stringResource(R.string.canvas_tool_math_page),
-                            onClick = onNavigateToMathPage,
-                            leadingIcon = { Icon(Icons.Default.Functions, null) },
-                        ),
-                    ),
+                LavaContextAction(
+                    id = "reading-mode",
+                    label = stringResource(R.string.canvas_menu_reading),
+                    onClick = onEnterReading,
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, null) },
+                    modifier = Modifier.automationTag(AutomationTags.readingEnter),
+                ),
+                LavaContextAction(
+                    id = "math-workspace",
+                    label = stringResource(R.string.canvas_menu_math_workspace),
+                    onClick = onNavigateToMathPage,
+                    leadingIcon = { Icon(Icons.Default.Functions, null) },
                 ),
             ),
         )

@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.workspace.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
@@ -34,8 +35,9 @@ import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
 import com.lavacrafter.notes.ui.toolbar.FloatingNoteToolbar
 import com.lavacrafter.notes.ui.toolbar.ToolbarAction
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
-import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -82,13 +84,16 @@ class WorkspaceChromeHostComposeUiTest {
     }
 
     @Test
-    fun topToolbarAndSidebarOccupyRegionsOutsideCanvas() {
+    fun topToolbarReservesRegionWhileSidebarOverlaysCanvas() {
+        var sidebarVisible by mutableStateOf(false)
         var reportedToolbarRegion: Rect? = null
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 WorkspaceChromeHost(
                     sidebarContent = {
-                        Box(Modifier.fillMaxSize().testTag("sidebar-region"))
+                        if (sidebarVisible) {
+                            Box(Modifier.fillMaxSize().testTag("sidebar-region"))
+                        }
                     },
                     chromeContent = CanvasHostedChromeContent(
                         dockEdge = ToolbarDockEdge.TOP,
@@ -97,11 +102,12 @@ class WorkspaceChromeHostComposeUiTest {
                         },
                         overlayContent = {},
                     ),
-                    sidebarVisible = true,
+                    sidebarVisible = sidebarVisible,
                     tabBarExpanded = true,
                     workspaceTabsContent = {
                         Box(Modifier.fillMaxSize().testTag("tabs-region"))
                     },
+                    onSidebarDismissRequest = { sidebarVisible = false },
                     onToolbarRegionBoundsChanged = { reportedToolbarRegion = it },
                     modifier = Modifier.requiredSize(800.dp, 600.dp),
                     content = {
@@ -113,15 +119,101 @@ class WorkspaceChromeHostComposeUiTest {
 
         val tabs = composeRule.onNodeWithTag("tabs-region").getUnclippedBoundsInRoot()
         val toolbar = composeRule.onNodeWithTag("toolbar-region").getUnclippedBoundsInRoot()
-        val sidebar = composeRule.onNodeWithTag("sidebar-region").getUnclippedBoundsInRoot()
-        val canvas = composeRule.onNodeWithTag("canvas-region").getUnclippedBoundsInRoot()
+        val closedCanvas = composeRule.onNodeWithTag("canvas-region").getUnclippedBoundsInRoot()
 
         assertTrue(toolbar.top >= tabs.bottom)
         val density = composeRule.activity.resources.displayMetrics.density
         assertEquals(toolbar.top.value, requireNotNull(reportedToolbarRegion).top / density, 0.5f)
+
+        composeRule.runOnIdle { sidebarVisible = true }
+        composeRule.waitForIdle()
+
+        val sidebar = composeRule.onNodeWithTag("sidebar-region").getUnclippedBoundsInRoot()
+        val openCanvas = composeRule.onNodeWithTag("canvas-region").getUnclippedBoundsInRoot()
+        assertEquals(closedCanvas.left.value, openCanvas.left.value, 1f)
+        assertEquals(
+            (closedCanvas.right - closedCanvas.left).value,
+            (openCanvas.right - openCanvas.left).value,
+            1f,
+        )
         assertTrue(sidebar.top >= toolbar.bottom)
-        assertTrue(canvas.top >= toolbar.bottom)
-        assertTrue(canvas.left >= sidebar.right)
+        assertTrue(openCanvas.top >= toolbar.bottom)
+        assertTrue(sidebar.left < openCanvas.right)
+        assertTrue(sidebar.right > openCanvas.left)
+    }
+
+    @Test
+    fun scrimClickClosesSidebar() {
+        var sidebarVisible by mutableStateOf(true)
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                WorkspaceChromeHost(
+                    sidebarContent = {
+                        if (sidebarVisible) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .testTag("sidebar-content")
+                                    .clickable { },
+                            )
+                        }
+                    },
+                    chromeContent = null,
+                    sidebarVisible = sidebarVisible,
+                    onSidebarDismissRequest = { sidebarVisible = false },
+                    modifier = Modifier.requiredSize(800.dp, 600.dp),
+                    content = {
+                        Box(Modifier.fillMaxSize().testTag("canvas-region"))
+                    },
+                )
+            }
+        }
+
+        val canvas = composeRule.onNodeWithTag("canvas-region").getUnclippedBoundsInRoot()
+        val density = composeRule.activity.resources.displayMetrics.density
+        composeRule.onRoot().performTouchInput {
+            val target = Offset(
+                x = canvas.right.value * density - 8f,
+                y = (canvas.top.value + canvas.bottom.value) * density * 0.5f,
+            )
+            down(target)
+            up()
+        }
+
+        composeRule.runOnIdle { assertFalse(sidebarVisible) }
+    }
+
+    @Test
+    fun sidebarClickDoesNotCloseSidebar() {
+        var sidebarVisible by mutableStateOf(true)
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                WorkspaceChromeHost(
+                    sidebarContent = {
+                        if (sidebarVisible) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .testTag("sidebar-content")
+                                    .clickable { },
+                            )
+                        }
+                    },
+                    chromeContent = null,
+                    sidebarVisible = sidebarVisible,
+                    onSidebarDismissRequest = { sidebarVisible = false },
+                    modifier = Modifier.requiredSize(800.dp, 600.dp),
+                    content = { Box(Modifier.fillMaxSize()) },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("sidebar-content").performTouchInput {
+            down(center)
+            up()
+        }
+
+        composeRule.runOnIdle { assertTrue(sidebarVisible) }
     }
 
     @Test

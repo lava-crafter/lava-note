@@ -33,6 +33,10 @@
     <string name="home_create_menu_expanded">Create menu expanded</string>
     <string name="home_create_menu_collapsed">Create menu collapsed</string>
     <string name="home_search_library">Search library</string>
+    <string name="home_search_notes">Search notes</string>
+    <string name="home_search_in_folder">Search in %1$s</string>
+    <string name="home_search_recent">Search recent notes</string>
+    <string name="home_search_trash">Search trash</string>
     <string name="home_sort_library">Sort library</string>
     <string name="home_grid_view">Grid view</string>
     <string name="home_details_view">Details view</string>

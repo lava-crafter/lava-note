@@ -31,6 +31,21 @@ class LibraryEntryUiModelTest {
     }
 
     @Test
+    fun blankOrWhitespaceQueryReturnsTheCurrentScopeBeforeSorting() {
+        assertEquals(
+            entries.filteredAndSorted(query = "", sort = LibrarySort.NAME),
+            entries.filteredAndSorted(query = "  ", sort = LibrarySort.NAME),
+        )
+    }
+
+    @Test
+    fun createdSortStillAppliesAfterTitleFiltering() {
+        val results = entries.filteredAndSorted(query = "project", sort = LibrarySort.CREATED)
+
+        assertEquals(listOf("folder:1", "note:4"), results.map(LibraryEntryUiModel::id))
+    }
+
+    @Test
     fun createdSortKeepsFoldersThenOrdersNotesByCreatedTime() {
         val results = entries.filteredAndSorted(query = "", sort = LibrarySort.CREATED)
 

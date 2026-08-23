@@ -1,7 +1,11 @@
 package com.lavacrafter.notes.ui.design.component
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -25,6 +29,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.UiDevice
 import com.lavacrafter.notes.SettingsUiState
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.data.UiShapeProfile
@@ -112,6 +118,47 @@ class LavaComponentsComposeUiTest {
         composeRule.onNodeWithTag("context-host").performTouchInput { longClick() }
         composeRule.onNodeWithText("Archive").assertIsDisplayed().performClick()
         composeRule.runOnIdle { assertEquals(2, archiveCount) }
+    }
+
+    @Test
+    fun outsideClickDismissesSubmenuHierarchy() {
+        var expanded by mutableStateOf(true)
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.fillMaxSize()) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .testTag("outside")
+                            .clickable {},
+                    )
+                    Box(Modifier.size(320.dp)) {
+                        LavaMenu(
+                            expanded = expanded,
+                            onDismissRequest = { expanded = false },
+                            actions = listOf(
+                                LavaContextAction(
+                                    id = "add",
+                                    label = "Add",
+                                    onClick = {},
+                                    children = listOf(
+                                        LavaContextAction("child", "Child", onClick = {}),
+                                    ),
+                                ),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("lava-menu-item:add").performClick()
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        device.click(device.displayWidth - 2, device.displayHeight - 2)
+        composeRule.waitForIdle()
+
+        composeRule.runOnIdle { assertEquals(false, expanded) }
     }
 
     @Test

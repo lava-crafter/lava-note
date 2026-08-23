@@ -57,6 +57,10 @@
     <string name="canvas_tool_redo">重做</string>
     <string name="canvas_add_next_page">添加下一页</string>
     <string name="canvas_more_options">更多选项</string>
+    <string name="canvas_menu_add">添加</string>
+    <string name="canvas_menu_add_image">图片</string>
+    <string name="canvas_menu_add_pdf">PDF</string>
+    <string name="canvas_menu_math_workspace">数学工作区</string>
     <string name="canvas_menu_section_page">页面</string>
     <string name="canvas_menu_section_import">导入</string>
     <string name="canvas_menu_section_export">导出</string>

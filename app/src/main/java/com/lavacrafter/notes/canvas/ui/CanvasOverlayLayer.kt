@@ -53,8 +53,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ViewSidebar
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -281,6 +281,50 @@ internal fun BoxScope.CanvasOverlayLayer(
         mutableStateOf(if (notesContent != null) CanvasSidebarMode.Notes else CanvasSidebarMode.Pages)
     }
 
+    val sidebarContent: CanvasSidebarContent = {
+        CanvasSidebarLayer(
+            state = state,
+            sidebarVisible = workspaceSidebarState?.visible ?: state.sidebarVisible,
+            keepSidebarComposed = workspaceSidebarState?.keepComposed ?: state.keepSidebarComposed,
+            sidebarMode = workspaceSidebarState?.mode ?: localSidebarMode,
+            onSidebarModeChange = { mode ->
+                if (workspaceSidebarState != null) workspaceSidebarState.mode = mode else localSidebarMode = mode
+            },
+            notesContent = notesContent,
+            onPageSelected = onPageSelected,
+            onInsertPageAfter = onInsertPageAfter,
+            onDuplicatePage = onDuplicatePage,
+            onDeletePage = onDeletePage,
+            onMovePageAfter = onMovePageAfter,
+            onUpdatePageDefaults = onUpdatePageDefaults,
+            onSwitchNoteBranch = onSwitchNoteBranch,
+            onRenameNoteBranch = onRenameNoteBranch,
+            onDuplicateNoteBranch = onDuplicateNoteBranch,
+            onDeleteNoteBranch = onDeleteNoteBranch,
+            onCreateNoteBranchFromCurrent = onCreateNoteBranchFromCurrent,
+            onCreateEmptyNoteBranch = onCreateEmptyNoteBranch,
+        )
+    }
+    if (workspaceSidebarState != null) {
+        val latestSidebarContent by rememberUpdatedState(sidebarContent)
+        val hostedSidebarContent: CanvasSidebarContent = remember { { latestSidebarContent() } }
+        DisposableEffect(hostedSidebarContent) {
+            onWorkspaceSidebarContent(hostedSidebarContent)
+            onDispose { onWorkspaceSidebarContent(null) }
+        }
+    } else {
+        if (state.sidebarVisible) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 280.dp)
+                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
+                    .clickable { onSidebarVisibleChange(false) },
+            )
+        }
+        sidebarContent()
+    }
+
     if (pageLayout != null && pageCount > 0 && fastScrollVisible) {
         val density = LocalDensity.current
         BoxWithConstraints(
@@ -356,41 +400,6 @@ internal fun BoxScope.CanvasOverlayLayer(
         modifier = Modifier
             .fillMaxSize()
     )
-
-    val sidebarContent: CanvasSidebarContent = {
-        CanvasSidebarLayer(
-            state = state,
-            sidebarVisible = workspaceSidebarState?.visible ?: state.sidebarVisible,
-            keepSidebarComposed = workspaceSidebarState?.keepComposed ?: state.keepSidebarComposed,
-            sidebarMode = workspaceSidebarState?.mode ?: localSidebarMode,
-            onSidebarModeChange = { mode ->
-                if (workspaceSidebarState != null) workspaceSidebarState.mode = mode else localSidebarMode = mode
-            },
-            notesContent = notesContent,
-            onPageSelected = onPageSelected,
-            onInsertPageAfter = onInsertPageAfter,
-            onDuplicatePage = onDuplicatePage,
-            onDeletePage = onDeletePage,
-            onMovePageAfter = onMovePageAfter,
-            onUpdatePageDefaults = onUpdatePageDefaults,
-            onSwitchNoteBranch = onSwitchNoteBranch,
-            onRenameNoteBranch = onRenameNoteBranch,
-            onDuplicateNoteBranch = onDuplicateNoteBranch,
-            onDeleteNoteBranch = onDeleteNoteBranch,
-            onCreateNoteBranchFromCurrent = onCreateNoteBranchFromCurrent,
-            onCreateEmptyNoteBranch = onCreateEmptyNoteBranch,
-        )
-    }
-    if (workspaceSidebarState != null) {
-        val latestSidebarContent by rememberUpdatedState(sidebarContent)
-        val hostedSidebarContent: CanvasSidebarContent = remember { { latestSidebarContent() } }
-        DisposableEffect(hostedSidebarContent) {
-            onWorkspaceSidebarContent(hostedSidebarContent)
-            onDispose { onWorkspaceSidebarContent(null) }
-        }
-    } else {
-        sidebarContent()
-    }
 
     if (showSidebarToggle && workspaceSidebarState == null) {
         CanvasSidebarToggle(
@@ -608,7 +617,7 @@ internal fun BoxScope.CanvasSidebarToggle(
                 .align(Alignment.TopStart)
                 .padding(top = 12.dp, start = 12.dp),
         ) {
-            Icon(Icons.Default.GridView, contentDescription = null)
+            Icon(Icons.AutoMirrored.Filled.ViewSidebar, contentDescription = null)
         }
     }
 }

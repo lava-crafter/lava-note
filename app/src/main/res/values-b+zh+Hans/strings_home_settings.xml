@@ -33,6 +33,10 @@
     <string name="home_create_menu_expanded">创建菜单已展开</string>
     <string name="home_create_menu_collapsed">创建菜单已收起</string>
     <string name="home_search_library">搜索资料库</string>
+    <string name="home_search_notes">搜索笔记</string>
+    <string name="home_search_in_folder">在 %1$s 中搜索</string>
+    <string name="home_search_recent">搜索最近笔记</string>
+    <string name="home_search_trash">搜索回收站</string>
     <string name="home_sort_library">排序资料库</string>
     <string name="home_grid_view">网格视图</string>
     <string name="home_details_view">详细信息视图</string>

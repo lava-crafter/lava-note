@@ -184,7 +184,6 @@ internal fun BoxScope.CanvasMoreMenuChrome(
 ) {
     CanvasMoreMenuLayer(
         interactionKey = toolbarUiState.interactionKey,
-        onAddPage = controller.toolbarActions.onAddPage,
         pdfImportInFlight = toolbarUiState.pdfImportInFlight,
         onOpenPdfImport = controller.importExportActions.onOpenPdfImport,
         imageImportInFlight = toolbarUiState.imageImportInFlight,

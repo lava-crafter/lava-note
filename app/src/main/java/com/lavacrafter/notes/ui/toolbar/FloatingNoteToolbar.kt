@@ -17,6 +17,7 @@ limitations under the License.
 */
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +44,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.pointerInput
@@ -64,6 +66,33 @@ val ToolbarOrientationSemanticsKey = SemanticsPropertyKey<String>("ToolbarOrient
 
 private var SemanticsPropertyReceiver.toolbarDockEdge by ToolbarDockEdgeSemanticsKey
 private var SemanticsPropertyReceiver.toolbarOrientation by ToolbarOrientationSemanticsKey
+
+internal data class ToolbarDragVisualState(
+    val haloAlpha: Float,
+    val haloElevationDp: Float,
+    val tonalElevationDp: Float,
+    val shadowElevationDp: Float,
+)
+
+internal fun resolveToolbarDragVisualState(
+    isDragging: Boolean,
+    isDocked: Boolean,
+): ToolbarDragVisualState {
+    if (!isDragging) {
+        return ToolbarDragVisualState(
+            haloAlpha = 0f,
+            haloElevationDp = 0f,
+            tonalElevationDp = if (isDocked) 0f else 2f,
+            shadowElevationDp = if (isDocked) 0f else 3f,
+        )
+    }
+    return ToolbarDragVisualState(
+        haloAlpha = 0.32f,
+        haloElevationDp = 8f,
+        tonalElevationDp = if (isDocked) 2f else 6f,
+        shadowElevationDp = if (isDocked) 4f else 10f,
+    )
+}
 
 @Composable
 fun FloatingNoteToolbar(
@@ -122,6 +151,9 @@ fun FloatingNoteToolbar(
             if (isDragging) dragStartConfig else presentationConfig,
         )
         val isDocked = presentationConfig.dockEdge != ToolbarDockEdge.NONE
+        val dragVisualState = resolveToolbarDragVisualState(isDragging, isDocked)
+        val toolbarShape = MaterialTheme.shapes.medium
+        val primaryHalo = MaterialTheme.colorScheme.primary.copy(alpha = dragVisualState.haloAlpha)
 
         fun nudgeToolbar(delta: Offset): Boolean {
             val next = placementController.nudge(
@@ -144,6 +176,20 @@ fun FloatingNoteToolbar(
             Surface(
                 modifier = modifier
                     .offset { IntOffset(offsetX, offsetY) }
+                    .shadow(
+                        elevation = dragVisualState.haloElevationDp.dp,
+                        shape = toolbarShape,
+                        clip = false,
+                        ambientColor = primaryHalo,
+                        spotColor = primaryHalo,
+                    )
+                    .then(
+                        if (isDragging) {
+                            Modifier.border(2.dp, primaryHalo, toolbarShape)
+                        } else {
+                            Modifier
+                        }
+                    )
                     .onSizeChanged { size ->
                         toolbarWidthPx = size.width
                         toolbarHeightPx = size.height
@@ -227,6 +273,7 @@ fun FloatingNoteToolbar(
                             },
                         )
                     }
+                    .toolbarDraggingSemantics(isDragging)
                     .semantics {
                         toolbarDockEdge = presentationConfig.dockEdge.name
                         toolbarOrientation = orientation.name
@@ -246,11 +293,11 @@ fun FloatingNoteToolbar(
                             },
                         )
                     },
-                shape = MaterialTheme.shapes.medium,
+                shape = toolbarShape,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
                 contentColor = MaterialTheme.colorScheme.onSurface,
-                tonalElevation = if (isDocked) 0.dp else 2.dp,
-                shadowElevation = if (isDocked) 0.dp else 3.dp,
+                tonalElevation = dragVisualState.tonalElevationDp.dp,
+                shadowElevation = dragVisualState.shadowElevationDp.dp,
             ) {
                 if (orientation == ToolbarOrientation.HORIZONTAL) {
                     Row(

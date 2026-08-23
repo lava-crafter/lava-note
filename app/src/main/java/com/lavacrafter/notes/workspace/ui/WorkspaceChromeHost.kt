@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.workspace.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -40,19 +41,17 @@ private val NoteSidebarRegionWidth = 280.dp
 internal fun resolveCanvasChromeRegions(
     tabBarExpanded: Boolean,
     dockEdge: ToolbarDockEdge,
-    sidebarVisible: Boolean,
 ): CanvasChromeRegions = CanvasChromeRegions(
     topChromeHeight = (if (tabBarExpanded) WorkspaceTabRegionHeight else 0.dp) +
         (if (dockEdge == ToolbarDockEdge.TOP) DrawingToolbarRegionThickness else 0.dp),
-    leftChromeWidth = (if (dockEdge == ToolbarDockEdge.LEFT) DrawingToolbarRegionThickness else 0.dp) +
-        (if (sidebarVisible) NoteSidebarRegionWidth else 0.dp),
+    leftChromeWidth = if (dockEdge == ToolbarDockEdge.LEFT) DrawingToolbarRegionThickness else 0.dp,
     rightChromeWidth = if (dockEdge == ToolbarDockEdge.RIGHT) DrawingToolbarRegionThickness else 0.dp,
     bottomChromeHeight = if (dockEdge == ToolbarDockEdge.BOTTOM) DrawingToolbarRegionThickness else 0.dp,
 )
 
 /**
  * Owns the workspace/tab, edge-toolbar, sidebar and canvas regions.
- * Chrome is measured outside [content], so the canvas receives only its remaining bounds.
+ * Docked chrome is measured outside [content], while the sidebar is a modal overlay over it.
  */
 @Composable
 internal fun WorkspaceChromeHost(
@@ -64,6 +63,7 @@ internal fun WorkspaceChromeHost(
     workspaceTabsOverlayVisible: Boolean = false,
     workspaceTabsOverlayContent: @Composable BoxScope.() -> Unit = {},
     onToolbarRegionBoundsChanged: (Rect?) -> Unit = {},
+    onSidebarDismissRequest: () -> Unit = {},
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit = {},
 ) {
@@ -71,7 +71,6 @@ internal fun WorkspaceChromeHost(
     val regions = resolveCanvasChromeRegions(
         tabBarExpanded = tabBarExpanded,
         dockEdge = dockEdge,
-        sidebarVisible = sidebarVisible && sidebarContent != null,
     )
     val workspaceTabsHeight = if (tabBarExpanded) WorkspaceTabRegionHeight else 0.dp
     val leftToolbarWidth = if (dockEdge == ToolbarDockEdge.LEFT) DrawingToolbarRegionThickness else 0.dp
@@ -100,6 +99,21 @@ internal fun WorkspaceChromeHost(
         }
 
         if (sidebarContent != null) {
+            if (sidebarVisible) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .fillMaxSize()
+                        .padding(
+                            start = leftToolbarWidth + NoteSidebarRegionWidth,
+                            top = regions.topChromeHeight,
+                            end = regions.rightChromeWidth,
+                            bottom = regions.bottomChromeHeight,
+                        )
+                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
+                        .clickable(onClick = onSidebarDismissRequest),
+                )
+            }
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)

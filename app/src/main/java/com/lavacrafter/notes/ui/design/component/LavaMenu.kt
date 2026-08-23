@@ -1,22 +1,37 @@
 package com.lavacrafter.notes.ui.design.component
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuGroup
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.DropdownMenuPopup
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MenuAnchorPosition
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.foundation.layout.padding
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.semantics.stateDescription
 
 /**
  * Action model shared by visible overflow and long-click context entry points.
@@ -36,6 +51,9 @@ data class LavaContextAction(
     val confirmationConfirmLabel: String = label,
     val leadingIcon: (@Composable () -> Unit)? = null,
     val modifier: Modifier = Modifier,
+    val selectable: Boolean = false,
+    val selected: Boolean = false,
+    val children: List<LavaContextAction> = emptyList(),
 )
 
 /** A labeled group of related actions in an overflow menu. */
@@ -45,6 +63,9 @@ data class LavaMenuSection(
 )
 
 /** Shared menu facade for context and overflow actions. */
+val LavaMenuItemIdKey = SemanticsPropertyKey<String>("LavaMenuItemId")
+val LavaSubmenuIdKey = SemanticsPropertyKey<String>("LavaSubmenuId")
+
 @Composable
 fun LavaMenu(
     expanded: Boolean,
@@ -54,56 +75,80 @@ fun LavaMenu(
     modifier: Modifier = Modifier,
 ) {
     var pendingConfirmation by remember { mutableStateOf<LavaContextAction?>(null) }
+    var openSubmenuId by remember { mutableStateOf<String?>(null) }
     val resolvedSections = if (sections.isNotEmpty()) {
         sections.filter { it.actions.isNotEmpty() }
     } else {
         listOf(LavaMenuSection(label = "", actions = actions))
     }
 
+    LaunchedEffect(expanded) {
+        if (!expanded) openSubmenuId = null
+    }
+
+    fun dismissHierarchy() {
+        openSubmenuId = null
+        onDismissRequest()
+    }
+
+    fun selectAction(action: LavaContextAction) {
+        dismissHierarchy()
+        if (action.requiresConfirmation) {
+            pendingConfirmation = action
+        } else {
+            action.onClick()
+        }
+    }
+
+    BackHandler(enabled = expanded && openSubmenuId != null) {
+        openSubmenuId = null
+    }
+
     DropdownMenu(
         expanded = expanded,
-        onDismissRequest = onDismissRequest,
-        modifier = modifier.clip(MaterialTheme.shapes.medium),
-        properties = PopupProperties(focusable = true),
+        onDismissRequest = ::dismissHierarchy,
+        modifier = modifier,
+        properties = MenuDefaults.DefaultMenuProperties,
     ) {
-        resolvedSections.forEachIndexed { index, section ->
-            if (index > 0) {
-                HorizontalDivider()
-            }
-            if (section.label.isNotBlank()) {
-                Text(
-                    text = section.label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                        .semantics { contentDescription = section.label },
+        if (resolvedSections.size == 1 && resolvedSections.single().label.isBlank()) {
+            val section = resolvedSections.single()
+            section.actions.forEachIndexed { actionIndex, action ->
+                LavaMenuActionItem(
+                    action = action,
+                    itemIndex = actionIndex,
+                    itemCount = section.actions.size,
+                    expanded = openSubmenuId == action.id,
+                    onOpenSubmenu = { openSubmenuId = action.id },
+                    onSelectAction = ::selectAction,
+                    onDismissHierarchy = ::dismissHierarchy,
                 )
             }
-            section.actions.forEach { action ->
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = action.label,
-                            color = if (action.destructive) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                        )
-                    },
-                    onClick = {
-                        onDismissRequest()
-                        if (action.requiresConfirmation) {
-                            pendingConfirmation = action
-                        } else {
-                            action.onClick()
+        } else {
+            resolvedSections.forEachIndexed { index, section ->
+                DropdownMenuGroup(
+                    shapes = MenuDefaults.groupShape(index, resolvedSections.size),
+                ) {
+                    if (section.label.isNotBlank()) {
+                        MenuDefaults.DropdownMenuGroupLabel {
+                            Text(
+                                text = section.label,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.semantics { contentDescription = section.label },
+                            )
                         }
-                    },
-                    enabled = action.enabled,
-                    leadingIcon = action.leadingIcon,
-                    modifier = action.modifier.semantics { contentDescription = action.contentDescription },
-                )
+                    }
+                    section.actions.forEachIndexed { actionIndex, action ->
+                        LavaMenuActionItem(
+                            action = action,
+                            itemIndex = actionIndex,
+                            itemCount = section.actions.size,
+                            expanded = openSubmenuId == action.id,
+                            onOpenSubmenu = { openSubmenuId = action.id },
+                            onSelectAction = ::selectAction,
+                            onDismissHierarchy = ::dismissHierarchy,
+                        )
+                    }
+                }
             }
         }
     }
@@ -120,6 +165,186 @@ fun LavaMenu(
                 pendingConfirmation = null
                 action.onClick()
             },
+        )
+    }
+}
+
+@Composable
+private fun LavaMenuActionItem(
+    action: LavaContextAction,
+    itemIndex: Int,
+    itemCount: Int,
+    expanded: Boolean,
+    onOpenSubmenu: () -> Unit,
+    onSelectAction: (LavaContextAction) -> Unit,
+    onDismissHierarchy: () -> Unit,
+) {
+    val itemModifier = Modifier
+        .testTag("lava-menu-item:${action.id}")
+        .semantics {
+            this[LavaMenuItemIdKey] = "lava-menu-item:${action.id}"
+            contentDescription = action.contentDescription
+            role = if (action.selectable) Role.RadioButton else Role.Button
+            if (action.selectable) {
+                selected = action.selected
+            }
+            if (action.children.isNotEmpty()) {
+                this[LavaSubmenuIdKey] = "lava-submenu:${action.id}"
+                stateDescription = if (expanded) "Expanded" else "Collapsed"
+            }
+            if (action.enabled) {
+                onClick {
+                    if (action.children.isNotEmpty()) onOpenSubmenu() else onSelectAction(action)
+                    true
+                }
+            } else {
+                disabled()
+            }
+        }
+
+    Box(modifier = itemModifier) {
+        if (action.selectable && action.children.isEmpty()) {
+            SelectableLavaMenuItem(
+                action = action,
+                itemIndex = itemIndex,
+                itemCount = itemCount,
+                onSelectAction = onSelectAction,
+            )
+        } else {
+            DropdownMenuItem(
+                onClick = {
+                    if (action.children.isNotEmpty()) onOpenSubmenu() else onSelectAction(action)
+                },
+                text = {
+                    Text(
+                        text = action.label,
+                        color = if (action.destructive) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            Color.Unspecified
+                        },
+                    )
+                },
+                shape = MenuDefaults.itemShape(itemIndex, itemCount).shape,
+                modifier = action.modifier.semantics {
+                    this[LavaMenuItemIdKey] = "lava-menu-item:${action.id}"
+                    contentDescription = action.contentDescription
+                    role = Role.Button
+                },
+                leadingIcon = action.leadingIcon,
+                trailingContent = if (action.children.isNotEmpty()) {
+                    {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                        )
+                    }
+                } else {
+                    null
+                },
+                enabled = action.enabled,
+            )
+        }
+
+        if (expanded) {
+            DropdownMenuPopup(
+                expanded = true,
+                onDismissRequest = onDismissHierarchy,
+                popupPositionProvider = MenuDefaults.rememberDropdownMenuPopupPositionProvider(
+                    MenuAnchorPosition.Right,
+                ),
+                properties = MenuDefaults.DefaultMenuProperties,
+            ) {
+                DropdownMenuGroup(shapes = MenuDefaults.groupShape(0, 1)) {
+                    action.children.forEachIndexed { childIndex, child ->
+                        LavaMenuChildItem(
+                            action = child,
+                            itemIndex = childIndex,
+                            itemCount = action.children.size,
+                            onSelectAction = onSelectAction,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SelectableLavaMenuItem(
+    action: LavaContextAction,
+    itemIndex: Int,
+    itemCount: Int,
+    onSelectAction: (LavaContextAction) -> Unit,
+) {
+    DropdownMenuItem(
+        selected = action.selected,
+        onClick = { onSelectAction(action) },
+        text = {
+            Text(
+                text = action.label,
+                color = if (action.destructive) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    Color.Unspecified
+                },
+            )
+        },
+        shapes = MenuDefaults.itemShape(itemIndex, itemCount),
+        modifier = action.modifier.semantics {
+            this[LavaMenuItemIdKey] = "lava-menu-item:${action.id}"
+            contentDescription = action.contentDescription
+        },
+        leadingIcon = action.leadingIcon,
+        enabled = action.enabled,
+    )
+}
+
+@Composable
+private fun LavaMenuChildItem(
+    action: LavaContextAction,
+    itemIndex: Int,
+    itemCount: Int,
+    onSelectAction: (LavaContextAction) -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .testTag("lava-menu-item:${action.id}")
+            .semantics {
+                this[LavaMenuItemIdKey] = "lava-menu-item:${action.id}"
+                contentDescription = action.contentDescription
+                role = Role.Button
+                if (action.enabled) {
+                    onClick {
+                        onSelectAction(action)
+                        true
+                    }
+                } else {
+                    disabled()
+                }
+            },
+    ) {
+        DropdownMenuItem(
+            onClick = { onSelectAction(action) },
+            text = {
+                Text(
+                    text = action.label,
+                    color = if (action.destructive) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        Color.Unspecified
+                    },
+                )
+            },
+            shape = MenuDefaults.itemShape(itemIndex, itemCount).shape,
+            modifier = action.modifier.semantics {
+                this[LavaMenuItemIdKey] = "lava-menu-item:${action.id}"
+                contentDescription = action.contentDescription
+                role = Role.Button
+            },
+            leadingIcon = action.leadingIcon,
+            enabled = action.enabled,
         )
     }
 }

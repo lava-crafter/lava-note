@@ -14,17 +14,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CreateNewFolder
-import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.rememberSearchBarWithGapState
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
@@ -36,9 +34,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -64,16 +62,13 @@ import com.lavacrafter.notes.library.ui.LibraryContent
 import com.lavacrafter.notes.library.ui.LibraryEntryKind
 import com.lavacrafter.notes.library.ui.LibraryEntryUiModel
 import com.lavacrafter.notes.library.ui.LibrarySort
-import com.lavacrafter.notes.library.ui.LibraryToolbar
+import com.lavacrafter.notes.library.ui.LibraryTopBar
 import com.lavacrafter.notes.library.ui.filteredAndSorted
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import com.lavacrafter.notes.ui.design.component.LavaFabMenu
 import com.lavacrafter.notes.ui.design.component.LavaFabMenuAction
-import com.lavacrafter.notes.ui.design.component.LavaIconButton
-import com.lavacrafter.notes.ui.design.component.LavaTooltip
 import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
-import com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -93,7 +88,6 @@ fun HomeRoute(
     val duplicatingFolderIds by viewModel.duplicatingFolderIds.collectAsState()
     val workspaceManager by workspaceViewModel.managerState.collectAsState()
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     val importSummaryTemplate = stringResource(R.string.home_import_summary)
     val snackbarHostState = remember { SnackbarHostState() }
     var noteForOptions by remember { mutableStateOf<NoteEntity?>(null) }
@@ -111,6 +105,8 @@ fun HomeRoute(
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showCreateMenu by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    val searchTextFieldState = rememberTextFieldState()
+    val searchBarState = rememberSearchBarWithGapState()
     var sort by remember { mutableStateOf(LibrarySort.NAME) }
     var importingNoteIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     val pdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -178,33 +174,19 @@ fun HomeRoute(
         Scaffold(
             modifier = Modifier.automationTag(AutomationTags.homeRoot),
             topBar = {
-                Column {
-                    LargeTopAppBar(
-                        title = { Text(homeTitle(selectedFolderId, folders)) },
-                        navigationIcon = {
-                            if (windowClass.width != LavaWindowWidthClass.EXPANDED) {
-                                LavaTooltip(text = stringResource(R.string.home_toggle_sidebar)) {
-                                    LavaIconButton(
-                                        onClick = onToggleSidebar,
-                                        contentDescription = stringResource(R.string.home_toggle_sidebar),
-                                        modifier = Modifier.automationTag(AutomationTags.homeToggleSidebar),
-                                    ) {
-                                        Icon(Icons.Default.Menu, contentDescription = null)
-                                    }
-                                }
-                            }
-                        },
-                        colors = TopAppBarDefaults.largeTopAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
-                    )
-                    LibraryToolbar(
-                        query = searchQuery,
-                        onQueryChange = { searchQuery = it },
-                        mode = contentMode,
-                        onModeChange = viewModel::setContentMode,
-                        sort = sort,
-                        onSortChange = { sort = it },
-                    )
-                }
+                LibraryTopBar(
+                    queryState = searchTextFieldState,
+                    searchBarState = searchBarState,
+                    searchPlaceholder = homeSearchPlaceholder(selectedFolderId, folders),
+                    onQueryChange = { searchQuery = it },
+                    onSearch = { searchQuery = it },
+                    mode = contentMode,
+                    onModeChange = viewModel::setContentMode,
+                    sort = sort,
+                    onSortChange = { sort = it },
+                    windowWidthClass = windowClass.width,
+                    onToggleSidebar = onToggleSidebar,
+                )
             },
             snackbarHost = { SnackbarHost(snackbarHostState) },
         ) { padding ->
@@ -319,7 +301,7 @@ fun HomeRoute(
                     LibraryContent(
                         mode = contentMode,
                         entries = entries,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).testTag("library-content"),
                         isSearchResult = searchQuery.isNotBlank(),
                         emptyActionLabel = stringResource(
                             if (canCreateInCurrentLocation) R.string.home_new_note else R.string.home_all_notes,
@@ -531,12 +513,18 @@ fun HomeRoute(
 }
 
 @Composable
-private fun homeTitle(selectedFolderId: Long?, folders: List<com.lavacrafter.notes.data.FolderEntity>): String = when (selectedFolderId) {
-    null -> stringResource(R.string.home_all_notes)
-    RECENT_FOLDER_ID -> stringResource(R.string.home_recent)
-    TRASH_FOLDER_ID -> stringResource(R.string.home_trash)
-    else -> folders.find { it.id == selectedFolderId }?.name
-        ?: stringResource(R.string.home_folder_fallback)
+private fun homeSearchPlaceholder(
+    selectedFolderId: Long?,
+    folders: List<com.lavacrafter.notes.data.FolderEntity>,
+): String = when (selectedFolderId) {
+    null -> stringResource(R.string.home_search_notes)
+    RECENT_FOLDER_ID -> stringResource(R.string.home_search_recent)
+    TRASH_FOLDER_ID -> stringResource(R.string.home_search_trash)
+    else -> stringResource(
+        R.string.home_search_in_folder,
+        folders.find { it.id == selectedFolderId }?.name
+            ?: stringResource(R.string.home_folder_fallback),
+    )
 }
 
 internal const val RECENT_FOLDER_ID = -1L

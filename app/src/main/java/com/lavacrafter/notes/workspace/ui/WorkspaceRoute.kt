@@ -289,6 +289,7 @@ internal fun WorkspaceRoute(
                     compact = windowClass.width == LavaWindowWidthClass.COMPACT,
                 )
             },
+            onSidebarDismissRequest = { workspaceSidebarState.visible = false },
             onToolbarRegionBoundsChanged = {
                 workspaceToolbarRegionBounds = it
                 updateWorkspaceToolbarBounds()

@@ -32,6 +32,7 @@ import com.lavacrafter.notes.data.ToolbarDockPolicy
 import com.lavacrafter.notes.canvas.ui.ToolButtonWithMenu
 import com.lavacrafter.notes.model.ToolType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 
@@ -70,6 +71,159 @@ class FloatingNoteToolbarComposeUiTest {
         }
 
         composeRule.runOnIdle { assertEquals(1, commitCount) }
+    }
+
+    @Test
+    fun tapDoesNotEnterDragging() {
+        var clickCount = 0
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.fillMaxSize()) {
+                    FloatingNoteToolbar(
+                        config = ToolbarLayoutConfig(visibleActions = listOf(ToolbarAction.PEN)),
+                        dockPolicy = ToolbarDockPolicy.DISABLED,
+                        onConfigChanged = {},
+                        moveToolbarContentDescription = "Move toolbar",
+                        modifier = Modifier.testTag("floating-toolbar"),
+                    ) { action ->
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .testTag("toolbar-action-${action.name}")
+                                .clickable { clickCount += 1 },
+                        )
+                    }
+                }
+            }
+        }
+
+        val toolbar = composeRule.onNodeWithTag("floating-toolbar")
+        composeRule.onNodeWithTag("toolbar-action-PEN").performClick()
+
+        composeRule.runOnIdle { assertEquals(1, clickCount) }
+        assertFalse(toolbar.fetchSemanticsNode().config[ToolbarDraggingSemanticsKey])
+    }
+
+    @Test
+    fun longPressTransitionsToDraggingAndEndRestoresIdle() {
+        var dragStartCount = 0
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.fillMaxSize()) {
+                    FloatingNoteToolbar(
+                        config = ToolbarLayoutConfig(visibleActions = listOf(ToolbarAction.PEN)),
+                        dockPolicy = ToolbarDockPolicy.DISABLED,
+                        onConfigChanged = {},
+                        moveToolbarContentDescription = "Move toolbar",
+                        onDragStarted = { dragStartCount += 1 },
+                        modifier = Modifier.testTag("floating-toolbar"),
+                    ) { action ->
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .then(
+                                    if (action == ToolbarAction.PEN) {
+                                        Modifier.testTag("toolbar-action-PEN")
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                        )
+                    }
+                }
+            }
+        }
+
+        val toolbar = composeRule.onNodeWithTag("floating-toolbar")
+        composeRule.onNodeWithTag("toolbar-action-PEN").performTouchInput {
+            down(center)
+            advanceEventTime(700L)
+            moveBy(Offset(120f, 0f))
+            up()
+        }
+
+        composeRule.runOnIdle {
+            assertEquals(1, dragStartCount)
+        }
+        assertFalse(toolbar.fetchSemanticsNode().config[ToolbarDraggingSemanticsKey])
+    }
+
+    @Test
+    fun dragCancelRestoresIdle() {
+        var dragStartCount = 0
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.fillMaxSize()) {
+                    FloatingNoteToolbar(
+                        config = ToolbarLayoutConfig(visibleActions = listOf(ToolbarAction.PEN)),
+                        dockPolicy = ToolbarDockPolicy.DISABLED,
+                        onConfigChanged = {},
+                        moveToolbarContentDescription = "Move toolbar",
+                        onDragStarted = { dragStartCount += 1 },
+                        modifier = Modifier.testTag("floating-toolbar"),
+                    ) { action ->
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .then(
+                                    if (action == ToolbarAction.PEN) {
+                                        Modifier.testTag("toolbar-action-PEN")
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                        )
+                    }
+                }
+            }
+        }
+
+        val toolbar = composeRule.onNodeWithTag("floating-toolbar")
+        composeRule.onNodeWithTag("toolbar-action-PEN").performTouchInput {
+            down(center)
+            advanceEventTime(700L)
+            moveBy(Offset(120f, 0f))
+            cancel()
+        }
+
+        composeRule.runOnIdle {
+            assertEquals(1, dragStartCount)
+        }
+        assertFalse(toolbar.fetchSemanticsNode().config[ToolbarDraggingSemanticsKey])
+    }
+
+    @Test
+    fun longPressDragCancelsChildAction() {
+        var clickCount = 0
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.fillMaxSize()) {
+                    FloatingNoteToolbar(
+                        config = ToolbarLayoutConfig(visibleActions = listOf(ToolbarAction.PEN)),
+                        dockPolicy = ToolbarDockPolicy.DISABLED,
+                        onConfigChanged = {},
+                        moveToolbarContentDescription = "Move toolbar",
+                        modifier = Modifier.testTag("floating-toolbar"),
+                    ) { action ->
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .testTag("toolbar-action-${action.name}")
+                                .clickable { clickCount += 1 },
+                        )
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("toolbar-action-PEN").performTouchInput {
+            down(center)
+            advanceEventTime(700L)
+            moveBy(Offset(120f, 0f))
+            up()
+        }
+
+        composeRule.runOnIdle { assertEquals(0, clickCount) }
     }
 
     @Test

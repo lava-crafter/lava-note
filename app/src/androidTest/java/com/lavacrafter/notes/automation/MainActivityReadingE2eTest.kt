@@ -38,8 +38,13 @@ class MainActivityReadingE2eTest {
             composeRule.onAllNodesWithContentDescription("More options").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithContentDescription("More options").performClick()
-        listOf("Page", "Import", "Export", "View", "Tools").forEach { section ->
-            composeRule.onNodeWithContentDescription(section).assertIsDisplayed()
+        listOf(
+            "lava-menu-item:add",
+            "lava-menu-item:export-pdf",
+            "lava-menu-item:reading-mode",
+            "lava-menu-item:math-workspace",
+        ).forEach { actionTag ->
+            composeRule.onNodeWithTag(actionTag).assertIsDisplayed()
         }
         composeRule.waitUntil(timeoutMillis = 30_000L) {
             composeRule.onAllNodesWithTag("reading-enter").fetchSemanticsNodes().isNotEmpty()

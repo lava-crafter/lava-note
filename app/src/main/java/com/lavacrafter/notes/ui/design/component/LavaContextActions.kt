@@ -4,7 +4,10 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Icon
@@ -16,6 +19,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 
 /**
  * Hosts a visible overflow button and a long-click surface backed by one [actions] list.
@@ -29,20 +34,34 @@ fun LavaContextActions(
     modifier: Modifier = Modifier,
     overflowContentDescription: String = "More actions",
     onClick: (() -> Unit)? = null,
+    actionSlotWidth: Dp = 48.dp,
+    overflowModifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val resolvedActionSlotWidth = if (actions.isNotEmpty()) {
+        actionSlotWidth.coerceAtLeast(48.dp)
+    } else {
+        0.dp
+    }
 
     Box(modifier) {
         val contextModifier = if (onClick != null) {
-            Modifier.fillMaxSize().lavaFocusIndicator().combinedClickable(
-                onClick = { onClick() },
-                onLongClick = { expanded = true },
-            )
+            Modifier
+                .fillMaxSize()
+                .padding(end = resolvedActionSlotWidth)
+                .lavaFocusIndicator()
+                .combinedClickable(
+                    onClick = { onClick() },
+                    onLongClick = { expanded = true },
+                )
         } else {
-            Modifier.fillMaxSize().pointerInput(actions) {
-                detectTapGestures(onLongPress = { expanded = true })
-            }
+            Modifier
+                .fillMaxSize()
+                .padding(end = resolvedActionSlotWidth)
+                .pointerInput(actions) {
+                    detectTapGestures(onLongPress = { expanded = true })
+                }
         }
 
         Box(modifier = contextModifier) {
@@ -50,16 +69,26 @@ fun LavaContextActions(
         }
 
         if (actions.isNotEmpty()) {
-            LavaTooltip(text = overflowContentDescription) {
-                LavaIconButton(
-                    onClick = { expanded = true },
-                    contentDescription = overflowContentDescription,
-                    modifier = Modifier.align(Alignment.CenterEnd),
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(resolvedActionSlotWidth)
+                    .fillMaxHeight(),
+            ) {
+                LavaTooltip(
+                    text = overflowContentDescription,
+                    modifier = Modifier.align(Alignment.Center),
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.MoreVert,
-                        contentDescription = null,
-                    )
+                    LavaIconButton(
+                        onClick = { expanded = true },
+                        contentDescription = overflowContentDescription,
+                        modifier = overflowModifier,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = null,
+                        )
+                    }
                 }
             }
             LavaMenu(

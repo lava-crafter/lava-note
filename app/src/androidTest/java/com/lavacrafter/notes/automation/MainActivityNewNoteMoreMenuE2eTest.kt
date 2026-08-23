@@ -1,8 +1,12 @@
 package com.lavacrafter.notes.automation
 
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.filters.LargeTest
@@ -14,14 +18,19 @@ import org.junit.Rule
 import org.junit.Test
 
 @LargeTest
-class MainActivityNewNoteAddPageE2eTest {
+class MainActivityNewNoteMoreMenuE2eTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun newlyCreatedNoteCanAddPageAfterInitialLoad() {
+    fun newlyCreatedNoteShowsCanvasMoreMenuAfterInitialLoad() {
         val fixture = DeviceTestFixture()
-        fixture.reset(TestRun.runId, "NEW-NOTE-ADD-PAGE-E2E-01")
+        fixture.reset(TestRun.runId, "NEW-NOTE-MORE-MENU-E2E-01")
+        composeRule.waitUntil(timeoutMillis = 30_000L) {
+            runCatching {
+                composeRule.onNodeWithContentDescription(text(R.string.home_create)).fetchSemanticsNode()
+            }.isSuccess
+        }
 
         composeRule.onNodeWithContentDescription(text(R.string.home_create)).performClick()
         composeRule.onNodeWithContentDescription(text(R.string.home_new_note)).performClick()
@@ -30,19 +39,31 @@ class MainActivityNewNoteAddPageE2eTest {
         val noteId = composeRule.waitForSingleNoteId(fixture)
         composeRule.waitUntil(timeoutMillis = 30_000L) {
             runCatching {
-                composeRule.onNodeWithContentDescription(text(R.string.canvas_more_options)).fetchSemanticsNode()
+                composeRule.onNodeWithTag(AutomationTags.canvasActionMore).fetchSemanticsNode()
             }.isSuccess &&
                 composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty() &&
                 fixture.pageCount(noteId) == 1
         }
+        assertEquals(1, fixture.pageCount(noteId))
 
-        composeRule.onNodeWithContentDescription(text(R.string.canvas_more_options)).performClick()
-        composeRule.onNodeWithText(text(R.string.canvas_tool_add_page)).performClick()
-
+        composeRule.onNodeWithTag(AutomationTags.canvasActionMore).performClick()
         composeRule.waitUntil(timeoutMillis = 15_000L) {
-            fixture.pageCount(noteId) == 2
+            runCatching {
+                composeRule.onNodeWithTag("lava-menu-item:add").fetchSemanticsNode()
+            }.isSuccess
         }
-        assertEquals(2, fixture.pageCount(noteId))
+
+        listOf(
+            "lava-menu-item:add",
+            "lava-menu-item:export-pdf",
+            "lava-menu-item:reading-mode",
+            "lava-menu-item:math-workspace",
+        ).forEach { actionTag ->
+            composeRule.onNodeWithTag(actionTag).assertIsDisplayed()
+        }
+        composeRule.onAllNodesWithTag("lava-menu-item:add-page").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("lava-menu-item:image").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("lava-menu-item:pdf").assertCountEquals(0)
     }
 
     private fun text(resourceId: Int): String = composeRule.activity.getString(resourceId)

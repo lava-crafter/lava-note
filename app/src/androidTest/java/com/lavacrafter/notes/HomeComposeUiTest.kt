@@ -4,6 +4,9 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.ui.Alignment
@@ -15,15 +18,22 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.material3.SearchBarValue
+import androidx.compose.material3.rememberSearchBarWithGapState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteEntity
@@ -34,11 +44,13 @@ import com.lavacrafter.notes.library.ui.LibraryContent
 import com.lavacrafter.notes.library.ui.LibraryEntryKind
 import com.lavacrafter.notes.library.ui.LibraryEntryUiModel
 import com.lavacrafter.notes.library.ui.LibrarySort
-import com.lavacrafter.notes.library.ui.LibraryToolbar
+import com.lavacrafter.notes.library.ui.LibraryTopBar
+import com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import com.lavacrafter.notes.ui.design.component.LavaFabMenu
 import com.lavacrafter.notes.ui.design.component.LavaFabMenuAction
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -284,13 +296,16 @@ class HomeComposeUiTest {
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 Column {
-                    LibraryToolbar(
-                        query = "",
+                    LibraryTopBar(
+                        queryState = rememberTextFieldState(),
+                        searchBarState = rememberSearchBarWithGapState(),
+                        searchPlaceholder = "Search notes",
                         onQueryChange = {},
                         mode = selectedMode,
                         onModeChange = { selectedMode = it },
                         sort = LibrarySort.NAME,
                         onSortChange = {},
+                        windowWidthClass = LavaWindowWidthClass.EXPANDED,
                     )
                     LibraryContent(
                         mode = selectedMode,
@@ -317,6 +332,286 @@ class HomeComposeUiTest {
             assertEquals(1, emptyActionCount)
         }
         composeRule.onAllNodesWithTag("library-create").assertCountEquals(0)
+    }
+
+    @Test
+    fun topBarDisplaysPersistentSearchWithoutTheFormerSecondToolbar() {
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Column {
+                    LibraryTopBar(
+                        queryState = rememberTextFieldState(),
+                        searchBarState = rememberSearchBarWithGapState(),
+                        searchPlaceholder = "Search notes",
+                        onQueryChange = {},
+                        mode = LibraryContentMode.GRID,
+                        onModeChange = {},
+                        sort = LibrarySort.NAME,
+                        onSortChange = {},
+                        windowWidthClass = LavaWindowWidthClass.EXPANDED,
+                    )
+                    LibraryContent(
+                        mode = LibraryContentMode.GRID,
+                        entries = emptyList(),
+                        modifier = Modifier.weight(1f).testTag("library-content"),
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("library-top-bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("library-search-input").assertIsDisplayed()
+        val topBar = composeRule.onNodeWithTag("library-top-bar").fetchSemanticsNode().boundsInRoot
+        val content = composeRule.onNodeWithTag("library-content").fetchSemanticsNode().boundsInRoot
+        assertTrue("library content starts above the top bar", content.top >= topBar.bottom)
+        composeRule.onAllNodesWithTag("library-search").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("library-action-search").assertCountEquals(0)
+    }
+
+    @Test
+    fun typingInPersistentSearchInvokesRouteCallbackImmediately() {
+        var query = ""
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LibraryTopBar(
+                    queryState = rememberTextFieldState(),
+                    searchBarState = rememberSearchBarWithGapState(),
+                    searchPlaceholder = "Search notes",
+                    onQueryChange = { query = it },
+                    mode = LibraryContentMode.GRID,
+                    onModeChange = {},
+                    sort = LibrarySort.NAME,
+                    onSortChange = {},
+                    windowWidthClass = LavaWindowWidthClass.EXPANDED,
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("library-search-input").performTextInput("project")
+        composeRule.runOnIdle { assertEquals("project", query) }
+    }
+
+    @Test
+    fun folderScopeIsVisibleInPersistentSearchPlaceholder() {
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LibraryTopBar(
+                    queryState = rememberTextFieldState(),
+                    searchBarState = rememberSearchBarWithGapState(),
+                    searchPlaceholder = "Search in Projects",
+                    onQueryChange = {},
+                    mode = LibraryContentMode.GRID,
+                    onModeChange = {},
+                    sort = LibrarySort.NAME,
+                    onSortChange = {},
+                    windowWidthClass = LavaWindowWidthClass.EXPANDED,
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Search in Projects").assertIsDisplayed()
+    }
+
+    @Test
+    fun compactTopBarKeepsSearchAndActionsInSeparateAccessibleTargets() {
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(
+                    Modifier
+                        .width(400.dp)
+                        .testTag("library-compact-host"),
+                ) {
+                    LibraryTopBar(
+                        queryState = rememberTextFieldState(),
+                        searchBarState = rememberSearchBarWithGapState(),
+                        searchPlaceholder = "Search notes",
+                        onQueryChange = {},
+                        mode = LibraryContentMode.GRID,
+                        onModeChange = {},
+                        sort = LibrarySort.NAME,
+                        onSortChange = {},
+                        windowWidthClass = LavaWindowWidthClass.COMPACT,
+                    )
+                }
+            }
+        }
+
+        val sort = composeRule.onNodeWithTag("library-action-sort").fetchSemanticsNode().boundsInRoot
+        val grid = composeRule.onNodeWithTag("library-action-grid").fetchSemanticsNode().boundsInRoot
+        val details = composeRule.onNodeWithTag("library-action-details").fetchSemanticsNode().boundsInRoot
+        val host = composeRule.onNodeWithTag("library-compact-host").fetchSemanticsNode().boundsInRoot
+
+        assertTrue("sort/grid targets overlap", sort.right <= grid.left)
+        assertTrue("grid/details targets overlap", grid.right <= details.left)
+        assertTrue("sort target leaves compact host", sort.right <= host.right)
+        assertTrue("details target leaves compact host", details.right <= host.right)
+    }
+
+    @Test
+    fun expandedTopBarUsesAvailableWidth() {
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(
+                    Modifier
+                        .requiredWidth(900.dp)
+                        .testTag("library-expanded-host"),
+                ) {
+                    LibraryTopBar(
+                        queryState = rememberTextFieldState(),
+                        searchBarState = rememberSearchBarWithGapState(),
+                        searchPlaceholder = "Search notes",
+                        onQueryChange = {},
+                        mode = LibraryContentMode.GRID,
+                        onModeChange = {},
+                        sort = LibrarySort.NAME,
+                        onSortChange = {},
+                        windowWidthClass = LavaWindowWidthClass.EXPANDED,
+                    )
+                }
+            }
+        }
+
+        val search = composeRule.onNodeWithTag("library-search-input").fetchSemanticsNode().boundsInRoot
+        val host = composeRule.onNodeWithTag("library-expanded-host").fetchSemanticsNode().boundsInRoot
+        val minimumSearchWidth = with(composeRule.density) { 360.dp.toPx() }
+        assertTrue("search input is not wide enough", search.width >= minimumSearchWidth)
+        assertTrue("search input leaves host", search.right <= host.right)
+    }
+
+    @Test
+    fun dockedSearchExpandsAndBackCollapsesItsMinimalScopeSurface() {
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.fillMaxSize()) {
+                    LibraryTopBar(
+                        queryState = rememberTextFieldState(),
+                        searchBarState = rememberSearchBarWithGapState(initialValue = SearchBarValue.Expanded),
+                        searchPlaceholder = "Search notes",
+                        onQueryChange = {},
+                        mode = LibraryContentMode.GRID,
+                        onModeChange = {},
+                        sort = LibrarySort.NAME,
+                        onSortChange = {},
+                        windowWidthClass = LavaWindowWidthClass.EXPANDED,
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("library-search-expanded-content", useUnmergedTree = true).assertIsDisplayed()
+
+        composeRule.activity.onBackPressedDispatcher.onBackPressed()
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithTag("library-search-expanded-content", useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun sortMenuUsesSharedSelectableActionsAndDismissesAfterOneCreatedSelection() {
+        var sort by mutableStateOf(LibrarySort.NAME)
+        var createdSelections = 0
+        val sortLabel = composeRule.activity.getString(R.string.home_sort_library)
+        val nameLabel = composeRule.activity.getString(R.string.home_sort_name)
+        val createdLabel = composeRule.activity.getString(R.string.home_sort_created)
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LibraryTopBar(
+                    queryState = rememberTextFieldState(),
+                    searchBarState = rememberSearchBarWithGapState(),
+                    searchPlaceholder = "Search notes",
+                    onQueryChange = {},
+                    mode = LibraryContentMode.GRID,
+                    onModeChange = {},
+                    sort = sort,
+                    onSortChange = {
+                        if (it == LibrarySort.CREATED) createdSelections++
+                        sort = it
+                    },
+                    windowWidthClass = LavaWindowWidthClass.EXPANDED,
+                )
+            }
+        }
+
+        composeRule.onNodeWithContentDescription(sortLabel).performClick()
+        composeRule.onNodeWithText(nameLabel).assertIsDisplayed()
+        composeRule.onNodeWithText(createdLabel).assertIsDisplayed()
+        composeRule.onNodeWithTag("lava-menu-item:sort-name").assertIsSelected()
+        composeRule.onNodeWithTag("lava-menu-item:sort-created").assertIsNotSelected().performClick()
+
+        composeRule.runOnIdle {
+            assertEquals(LibrarySort.CREATED, sort)
+            assertEquals(1, createdSelections)
+        }
+        composeRule.onAllNodesWithTag("lava-menu-item:sort-created").assertCountEquals(0)
+
+        composeRule.onNodeWithContentDescription(sortLabel).performClick()
+        composeRule.onNodeWithTag("lava-menu-item:sort-name").assertIsNotSelected()
+        composeRule.onNodeWithTag("lava-menu-item:sort-created").assertIsSelected()
+    }
+
+    @Test
+    fun detailsRowsReserveOverflowSlotAcrossCompactMediumAndExpandedWidths() {
+        val note = NoteEntity(id = 23L, title = "A reasonably long title that must stay clear of actions", folderId = null)
+        var hostWidth by mutableStateOf(400.dp)
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.fillMaxSize()) {
+                    Box(
+                        Modifier
+                            .width(hostWidth)
+                            .height(300.dp)
+                            .testTag("library-geometry-host"),
+                    ) {
+                        LibraryContent(
+                            mode = LibraryContentMode.DETAILS,
+                            entries = listOf(
+                                LibraryEntryUiModel(
+                                    id = "note:${note.id}",
+                                    kind = LibraryEntryKind.NOTE,
+                                    title = note.title,
+                                    createdAt = note.createdAt,
+                                    secondaryInfo = null,
+                                    note = note,
+                                    contextActions = listOf(LavaContextAction("rename", "Rename", {})),
+                                    onOpen = {},
+                                ),
+                            ),
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+            }
+        }
+
+        listOf(400.dp, 610.dp, 900.dp).forEach { width ->
+            composeRule.runOnIdle { hostWidth = width }
+            composeRule.waitForIdle()
+
+            val icon = composeRule
+                .onNodeWithTag("library-details-icon:note:${note.id}", useUnmergedTree = true)
+                .fetchSemanticsNode()
+                .boundsInRoot
+            val title = composeRule
+                .onNodeWithTag("library-details-title:note:${note.id}", useUnmergedTree = true)
+                .fetchSemanticsNode()
+                .boundsInRoot
+            val actions = composeRule
+                .onNodeWithTag("library-details-actions:note:${note.id}", useUnmergedTree = true)
+                .fetchSemanticsNode()
+                .boundsInRoot
+            val date = composeRule
+                .onNodeWithTag("library-details-date:note:${note.id}", useUnmergedTree = true)
+                .fetchSemanticsNode()
+                .boundsInRoot
+            val host = composeRule.onNodeWithTag("library-geometry-host").fetchSemanticsNode().boundsInRoot
+
+            assertTrue("icon/title overlap at $width", icon.right <= title.left)
+            assertTrue("title/actions overlap at $width", title.right <= actions.left)
+            assertTrue("date/actions overlap at $width", date.right <= actions.left)
+            assertTrue("actions extend past host at $width", actions.right <= host.right)
+        }
     }
 
     @Test

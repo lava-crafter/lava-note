@@ -4,16 +4,20 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsUiState
 import com.lavacrafter.notes.app.LavaNoteTheme
@@ -33,7 +37,7 @@ class CanvasToolbarLayerComposeUiTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
-    fun firstTapOnUnselectedBrushSelectsItAndOpensSettingsWithoutDragging() {
+    fun firstTapOnUnselectedBrushSelectsWithoutOpeningSettings() {
         lateinit var brushState: CanvasBrushState
         var selectedTool by mutableStateOf(ToolType.PEN)
         var activeMenuTool by mutableStateOf<ToolType?>(null)
@@ -93,14 +97,175 @@ class CanvasToolbarLayerComposeUiTest {
         assertEquals(36f, bounds.right.value - bounds.left.value, 0.5f)
         assertEquals(36f, bounds.bottom.value - bounds.top.value, 0.5f)
 
-        highlighter.performClick()
+        highlighter.performTouchInput {
+            down(center)
+            up()
+        }
 
         composeRule.runOnIdle {
             assertEquals(ToolType.HIGHLIGHTER, selectedTool)
-            assertEquals(ToolType.HIGHLIGHTER, activeMenuTool)
+            assertEquals(null, activeMenuTool)
+        }
+        composeRule.onAllNodesWithText(
+            composeRule.activity.getString(R.string.canvas_highlighter_settings),
+        ).assertCountEquals(0)
+    }
+
+    @Test
+    fun secondTapOnSelectedBrushOpensSettings() {
+        val harness = setToolbarContent(
+            visibleActions = listOf(ToolbarAction.PEN, ToolbarAction.HIGHLIGHTER),
+        )
+        val highlighter = composeRule.onNodeWithTag(AutomationTags.canvasActionHighlighter)
+
+        highlighter.performTouchInput {
+            down(center)
+            up()
+        }
+        composeRule.onAllNodesWithText(
+            composeRule.activity.getString(R.string.canvas_highlighter_settings),
+        ).assertCountEquals(0)
+
+        highlighter.performClick()
+
+        composeRule.runOnIdle {
+            assertEquals(ToolType.HIGHLIGHTER, harness.selectedTool.value)
+            assertEquals(ToolType.HIGHLIGHTER, harness.activeMenuTool.value)
         }
         composeRule.onNodeWithText(
             composeRule.activity.getString(R.string.canvas_highlighter_settings),
         ).assertIsDisplayed()
+    }
+
+    @Test
+    fun switchingToolClosesPreviouslyOpenSettings() {
+        val harness = setToolbarContent(
+            visibleActions = listOf(ToolbarAction.PEN, ToolbarAction.HIGHLIGHTER),
+        )
+
+        composeRule.onNodeWithTag(AutomationTags.canvasActionPen).performClick()
+        composeRule.onNodeWithTag(AutomationTags.canvasActionHighlighter).performClick()
+
+        composeRule.runOnIdle {
+            assertEquals(ToolType.HIGHLIGHTER, harness.selectedTool.value)
+            assertEquals(null, harness.activeMenuTool.value)
+        }
+        composeRule.onAllNodesWithText(
+            composeRule.activity.getString(R.string.canvas_highlighter_settings),
+        ).assertCountEquals(0)
+    }
+
+    @Test
+    fun eraserUsesSameTwoTapContract() {
+        val harness = setToolbarContent(
+            visibleActions = listOf(ToolbarAction.PEN, ToolbarAction.ERASER),
+        )
+        val eraser = composeRule.onNodeWithTag(AutomationTags.canvasActionEraser)
+        val settings = composeRule.activity.getString(R.string.canvas_eraser_settings)
+
+        eraser.performClick()
+        composeRule.runOnIdle {
+            assertEquals(ToolType.ERASER, harness.selectedTool.value)
+            assertEquals(null, harness.activeMenuTool.value)
+        }
+        composeRule.onAllNodesWithText(settings).assertCountEquals(0)
+
+        eraser.performClick()
+
+        composeRule.runOnIdle {
+            assertEquals(ToolType.ERASER, harness.selectedTool.value)
+            assertEquals(ToolType.ERASER, harness.activeMenuTool.value)
+        }
+        composeRule.onNodeWithText(settings).assertIsDisplayed()
+    }
+
+    @Test
+    fun shapesUsesSameTwoTapContract() {
+        var shapesModeEnabledCalls = 0
+        val harness = setToolbarContent(
+            visibleActions = listOf(ToolbarAction.PEN, ToolbarAction.SHAPES),
+            onShapesModeEnabled = { shapesModeEnabledCalls += 1 },
+        )
+        val shapes = composeRule.onNodeWithTag(AutomationTags.canvasActionShapes)
+        val settings = composeRule.activity.getString(R.string.shape_settings_title)
+
+        shapes.performClick()
+        composeRule.runOnIdle {
+            assertEquals(ToolType.SHAPES, harness.selectedTool.value)
+            assertEquals(null, harness.activeMenuTool.value)
+            assertEquals(1, shapesModeEnabledCalls)
+        }
+        composeRule.onAllNodesWithText(settings).assertCountEquals(0)
+
+        shapes.performClick()
+
+        composeRule.runOnIdle {
+            assertEquals(ToolType.SHAPES, harness.selectedTool.value)
+            assertEquals(ToolType.SHAPES, harness.activeMenuTool.value)
+            assertEquals(1, shapesModeEnabledCalls)
+        }
+        composeRule.onNodeWithText(settings).assertIsDisplayed()
+    }
+
+    private data class ToolbarHarness(
+        val selectedTool: MutableState<ToolType>,
+        val activeMenuTool: MutableState<ToolType?>,
+    )
+
+    private fun setToolbarContent(
+        visibleActions: List<ToolbarAction>,
+        initialSelectedTool: ToolType = ToolType.PEN,
+        onShapesModeEnabled: () -> Unit = {},
+    ): ToolbarHarness {
+        val selectedTool = mutableStateOf(initialSelectedTool)
+        val activeMenuTool = mutableStateOf<ToolType?>(null)
+        val brushState = CanvasBrushState()
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.fillMaxSize()) {
+                    CanvasToolbarLayer(
+                        toolbarConfig = ToolbarLayoutConfig(visibleActions = visibleActions),
+                        toolbarDockPolicy = ToolbarDockPolicy.DISABLED,
+                        onToolbarConfigChanged = {},
+                        onToolbarBoundsChanged = {},
+                        selectedToolType = selectedTool.value,
+                        activeMenuTool = activeMenuTool.value,
+                        onActiveMenuToolChange = { tool ->
+                            activeMenuTool.value = tool?.takeIf { it == selectedTool.value }
+                        },
+                        onSelectedToolTypeChange = { tool ->
+                            if (selectedTool.value != tool) {
+                                activeMenuTool.value = null
+                                selectedTool.value = tool
+                            }
+                        },
+                        onShapesModeEnabled = onShapesModeEnabled,
+                        selectedPenPresetId = brushState.selectedPenPresetId,
+                        onSelectedPenPresetIdChange = { brushState.selectedPenPresetId = it },
+                        selectedHighlighterPresetId = brushState.selectedHighlighterPresetId,
+                        onSelectedHighlighterPresetIdChange = { brushState.selectedHighlighterPresetId = it },
+                        penPresets = brushState.penPresets,
+                        highlighterPresets = brushState.highlighterPresets,
+                        onAddPenPreset = {},
+                        onDeletePenPreset = {},
+                        eraserSize = brushState.eraserSize,
+                        onEraserSizeChange = { brushState.eraserSize = it },
+                        pdfImportInFlight = false,
+                        onOpenPdfImport = {},
+                        onNavigateToMathPage = {},
+                        onOpenMathEditor = {},
+                        selectedShapeMode = ShapeToolMode.AUTO,
+                        regularShapeEnabled = false,
+                        onSelectedShapeModeChange = {},
+                        onRegularShapeEnabledChange = {},
+                        onFlushPendingShapeStrokesForModeChange = {},
+                        onUndo = {},
+                        onRedo = {},
+                        onAddPage = {},
+                    )
+                }
+            }
+        }
+        return ToolbarHarness(selectedTool, activeMenuTool)
     }
 }
