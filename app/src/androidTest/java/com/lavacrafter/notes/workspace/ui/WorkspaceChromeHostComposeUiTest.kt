@@ -10,8 +10,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -20,6 +23,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -35,6 +39,7 @@ import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
 import com.lavacrafter.notes.ui.toolbar.FloatingNoteToolbar
 import com.lavacrafter.notes.ui.toolbar.ToolbarAction
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
+import com.lavacrafter.notes.ui.toolbar.ToolbarPosition
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -81,6 +86,91 @@ class WorkspaceChromeHostComposeUiTest {
         composeRule.onNodeWithText("sidebar-second").assertIsDisplayed()
         composeRule.onNodeWithText("chrome-second").assertIsDisplayed()
         composeRule.onAllNodesWithContentDescription("More options").assertCountEquals(1)
+    }
+
+    @Test
+    fun hostedToolbarRefreshesWhenSelectedToolSnapshotChanges() {
+        var selectedTool by mutableStateOf("PEN")
+
+        composeRule.setContent {
+            val chromeContents = remember { mutableStateMapOf<String, CanvasHostedChromeContent>() }
+            val selectedToolSnapshot = selectedTool
+            val hostedChrome = remember("pane", selectedToolSnapshot) {
+                CanvasHostedChromeContent(
+                    dockEdge = ToolbarDockEdge.NONE,
+                    toolbarContent = { Text("selected-$selectedToolSnapshot") },
+                    overlayContent = {},
+                )
+            }
+            SideEffect { chromeContents["pane"] = hostedChrome }
+
+            LavaNoteTheme(SettingsUiState()) {
+                WorkspaceChromeHost(
+                    sidebarContent = null,
+                    chromeContent = chromeContents["pane"],
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("selected-PEN").assertIsDisplayed()
+
+        composeRule.runOnIdle { selectedTool = "HIGHLIGHTER" }
+
+        composeRule.onAllNodesWithText("selected-PEN").assertCountEquals(0)
+        composeRule.onNodeWithText("selected-HIGHLIGHTER").assertIsDisplayed()
+    }
+
+    @Test
+    fun hostedToolbarWaitsForSavedConfigAndUsesItOnFirstMount() {
+        var savedConfig by mutableStateOf<ToolbarLayoutConfig?>(null)
+
+        composeRule.setContent {
+            val chromeContents = remember { mutableStateMapOf<String, CanvasHostedChromeContent>() }
+            val configSnapshot = savedConfig
+            if (configSnapshot != null) {
+                val hostedChrome = remember("pane", configSnapshot) {
+                    CanvasHostedChromeContent(
+                        dockEdge = configSnapshot.dockEdge,
+                        toolbarContent = {
+                            FloatingNoteToolbar(
+                                config = configSnapshot,
+                                dockPolicy = com.lavacrafter.notes.data.ToolbarDockPolicy.DISABLED,
+                                onConfigChanged = {},
+                                moveToolbarContentDescription = "Move toolbar",
+                                modifier = Modifier.testTag("saved-toolbar"),
+                            ) {
+                                Box(Modifier.requiredSize(48.dp))
+                            }
+                        },
+                        overlayContent = {},
+                    )
+                }
+                SideEffect { chromeContents["pane"] = hostedChrome }
+            }
+
+            LavaNoteTheme(SettingsUiState()) {
+                WorkspaceChromeHost(
+                    sidebarContent = null,
+                    chromeContent = chromeContents["pane"],
+                    modifier = Modifier.requiredSize(800.dp, 600.dp).testTag("workspace-host"),
+                )
+            }
+        }
+
+        composeRule.onAllNodesWithTag("saved-toolbar").assertCountEquals(0)
+
+        composeRule.runOnIdle {
+            savedConfig = ToolbarLayoutConfig(
+                visibleActions = listOf(ToolbarAction.PEN),
+                position = ToolbarPosition(x = 1f, y = 1f),
+            )
+        }
+        composeRule.waitForIdle()
+
+        val host = composeRule.onNodeWithTag("workspace-host").getUnclippedBoundsInRoot()
+        val toolbar = composeRule.onNodeWithTag("saved-toolbar").getUnclippedBoundsInRoot()
+        assertTrue(toolbar.left.value + toolbar.right.value > host.left.value + host.right.value)
+        assertTrue(toolbar.top.value + toolbar.bottom.value > host.top.value + host.bottom.value)
     }
 
     @Test

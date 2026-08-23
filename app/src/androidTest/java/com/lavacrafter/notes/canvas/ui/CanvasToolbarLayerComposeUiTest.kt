@@ -11,6 +11,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -106,6 +108,8 @@ class CanvasToolbarLayerComposeUiTest {
             assertEquals(ToolType.HIGHLIGHTER, selectedTool)
             assertEquals(null, activeMenuTool)
         }
+        composeRule.onNodeWithTag(AutomationTags.canvasActionPen).assertIsNotSelected()
+        highlighter.assertIsSelected()
         composeRule.onAllNodesWithText(
             composeRule.activity.getString(R.string.canvas_highlighter_settings),
         ).assertCountEquals(0)

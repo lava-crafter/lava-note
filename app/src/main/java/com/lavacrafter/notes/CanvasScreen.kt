@@ -246,7 +246,7 @@ internal fun CanvasScreen(
     val defaultCanvasConfig by appPreferences.defaultCanvasConfig.collectAsState(
         initial = CanvasConfig(CanvasFormat.A4, CanvasOrientation.PORTRAIT),
     )
-    val toolbarConfig by appPreferences.toolbarConfig.collectAsState(initial = ToolbarLayoutConfig())
+    val toolbarConfig: ToolbarLayoutConfig? by appPreferences.toolbarConfig.collectAsState(initial = null)
     val toolbarDockPolicy by appPreferences.toolbarDockPolicy.collectAsState(
         initial = ToolbarDockPolicy.DISABLED,
     )
@@ -285,7 +285,7 @@ internal fun CanvasScreen(
             isEnabled = { !readingMode },
         )
     }
-    val effectiveToolbarConfig = toolbarConfig
+    val effectiveToolbarConfig = toolbarConfig ?: ToolbarLayoutConfig()
     val viewportScroller = remember(context.applicationContext) { OverScroller(context.applicationContext) }
     val notePdfExporter = remember(context.applicationContext) { NotePdfExporter(context.applicationContext) }
     val noteContentFileStore = remember(contentRepository) { contentRepository.noteContentFileStore() }
@@ -2248,7 +2248,7 @@ internal fun CanvasScreen(
             }
         },
         chromeLayer = {
-            if (!showWorkspaceChrome && !hostWorkspaceChrome) {
+            if ((!showWorkspaceChrome && !hostWorkspaceChrome) || toolbarConfig == null) {
                 return@CanvasRouteSlots
             }
             val toolbarActions = rememberCanvasToolbarActions(
@@ -2398,20 +2398,36 @@ internal fun CanvasScreen(
                 }
             }
             if (hostWorkspaceChrome) {
-                val latestToolbarChrome by rememberUpdatedState(toolbarChrome)
                 val latestMenuChrome by rememberUpdatedState(menuChrome)
                 val latestOverlayChrome by rememberUpdatedState(overlayChrome)
-                val hostedWorkspaceChrome = remember(workspaceChromeIdentity, effectiveToolbarConfig.dockEdge) {
+                val latestCanvasController by rememberUpdatedState(canvasController)
+                val latestWorkspaceChromeContent by rememberUpdatedState(onWorkspaceChromeContent)
+                val toolbarUiStateSnapshot = toolbarUiState
+                val readingModeSnapshot = readingMode
+                // Workspace retains this content outside the canvas composition. Render from an
+                // immutable toolbar snapshot and re-publish whenever any toolbar visual input
+                // changes; a gesture must never be required to refresh the hosted subtree.
+                val hostedWorkspaceChrome = remember(
+                    workspaceChromeIdentity,
+                    toolbarUiStateSnapshot,
+                    readingModeSnapshot,
+                ) {
                     CanvasHostedChromeContent(
-                        dockEdge = effectiveToolbarConfig.dockEdge,
-                        toolbarContent = { latestToolbarChrome() },
+                        dockEdge = toolbarUiStateSnapshot.toolbarConfig.dockEdge,
+                        toolbarContent = {
+                            if (!readingModeSnapshot) {
+                                CanvasToolbarChrome(latestCanvasController, toolbarUiStateSnapshot)
+                            }
+                        },
                         menuContent = { latestMenuChrome() },
                         overlayContent = { latestOverlayChrome() },
                     )
                 }
-                DisposableEffect(hostedWorkspaceChrome) {
-                    onWorkspaceChromeContent(hostedWorkspaceChrome)
-                    onDispose { onWorkspaceChromeContent(null) }
+                SideEffect {
+                    latestWorkspaceChromeContent(hostedWorkspaceChrome)
+                }
+                DisposableEffect(workspaceChromeIdentity) {
+                    onDispose { latestWorkspaceChromeContent(null) }
                 }
             } else {
                 if (showWorkspaceChrome) {
