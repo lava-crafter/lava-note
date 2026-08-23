@@ -59,7 +59,6 @@ import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -74,7 +73,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.canvas.tools.BrushPresetId
 import com.lavacrafter.notes.canvas.tools.BrushPresetState
+import com.lavacrafter.notes.canvas.tools.brushSizeForSlider
+import com.lavacrafter.notes.canvas.tools.changeBrightness
+import com.lavacrafter.notes.canvas.tools.changeHueSaturation
+import com.lavacrafter.notes.canvas.tools.colorBrightness
+import com.lavacrafter.notes.canvas.tools.formatBrushSize
+import com.lavacrafter.notes.canvas.tools.formatRgbHex
 import com.lavacrafter.notes.canvas.tools.fountainPenStatusStrokeWidth
+import com.lavacrafter.notes.canvas.tools.sizeFamily
+import com.lavacrafter.notes.canvas.tools.sliderForBrushSize
 import com.lavacrafter.notes.canvas.tools.supportsOpacity
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.ui.design.LavaSpacing
@@ -119,7 +126,7 @@ private fun BrushColorSwatches(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 rowColors.forEach { color ->
                     val isSelected = color == selectedColor
-                    val colorDescription = stringResource(R.string.canvas_pen_color_swatch, color.toHexString())
+                    val colorDescription = stringResource(R.string.canvas_pen_color_swatch, formatRgbHex(color))
                     Box(
                 modifier = Modifier
                     .size(24.dp)
@@ -307,14 +314,14 @@ private fun FountainPenSettingsPanel(
                 },
             )
         }
-        BrushSettingsSection(stringResource(R.string.canvas_thickness_value, selectedPreset.size.toInt())) {
+        BrushSettingsSection(stringResource(R.string.canvas_thickness_value, formatBrushSize(selectedPreset.size))) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(LavaSpacing.small),
             ) {
-                listOf(2.5f, 5f, 10f, 18f).forEach { size ->
+                listOf(0.5f, 1f, 2f, 5f).forEach { size ->
                     ThicknessPresetChip(
                         presetSize = size,
                         color = selectedPreset.effectiveColor,
@@ -324,9 +331,8 @@ private fun FountainPenSettingsPanel(
                 }
             }
             Slider(
-                value = selectedPreset.size,
-                onValueChange = { selectedPreset.size = it },
-                valueRange = 1f..30f,
+                value = sliderForBrushSize(selectedPreset.kind.sizeFamily(), selectedPreset.size),
+                onValueChange = { selectedPreset.size = brushSizeForSlider(selectedPreset.kind.sizeFamily(), it) },
             )
         }
         BrushColorSection(
@@ -358,11 +364,10 @@ private fun HighlighterSettingsPanel(
                 onPresetSelected = onSelectedPresetIdChange,
             )
         }
-        BrushSettingsSection(stringResource(R.string.canvas_thickness_value, selectedPreset.size.toInt())) {
+        BrushSettingsSection(stringResource(R.string.canvas_thickness_value, formatBrushSize(selectedPreset.size))) {
             Slider(
-                value = selectedPreset.size,
-                onValueChange = { selectedPreset.size = it },
-                valueRange = 10f..80f,
+                value = sliderForBrushSize(selectedPreset.kind.sizeFamily(), selectedPreset.size),
+                onValueChange = { selectedPreset.size = brushSizeForSlider(selectedPreset.kind.sizeFamily(), it) },
             )
         }
         if (selectedPreset.kind.supportsOpacity()) {
@@ -390,11 +395,17 @@ private fun BrushColorSection(
     showAdvancedColorControls: Boolean,
     onAdvancedColorControlsChange: (Boolean) -> Unit,
 ) {
+    var brightness by remember(selectedPreset.id) {
+        androidx.compose.runtime.mutableStateOf(colorBrightness(selectedPreset.color))
+    }
     BrushSettingsSection(stringResource(R.string.canvas_colors)) {
         BrushColorSwatches(
-            colors = selectedPreset.paletteColors,
+            colors = legacyBrushColorSwatches,
             selectedColor = selectedPreset.color,
-            onColorPick = selectedPreset::selectPaletteColor,
+            onColorPick = { color ->
+                selectedPreset.color = color.copy(alpha = 1f)
+                brightness = colorBrightness(color)
+            },
         )
         TextButton(onClick = { onAdvancedColorControlsChange(!showAdvancedColorControls) }) {
             Text(
@@ -411,18 +422,21 @@ private fun BrushColorSection(
             Text(stringResource(R.string.canvas_color_wheel), style = MaterialTheme.typography.labelLarge)
             ColorWheel(
                 selectedColor = selectedPreset.effectiveColor,
-                onColorPick = selectedPreset::updatePaletteBaseColor,
+                onColorPick = { selectedPreset.color = it },
             )
             Text(
                 stringResource(
                     R.string.canvas_brightness_value,
-                    (selectedPreset.paletteBrightness * 100).toInt(),
+                    (brightness * 100).toInt(),
                 ),
                 style = MaterialTheme.typography.labelLarge,
             )
             Slider(
-                value = selectedPreset.paletteBrightness,
-                onValueChange = selectedPreset::updatePaletteBrightness,
+                value = brightness,
+                onValueChange = {
+                    brightness = it
+                    selectedPreset.color = changeBrightness(selectedPreset.color, it)
+                },
                 valueRange = 0.1f..1f,
             )
         }
@@ -455,7 +469,18 @@ private fun ThicknessPresetChip(
     )
 }
 
-private fun ComposeColor.toHexString(): String = "#%06X".format(java.util.Locale.US, toArgb() and 0xFFFFFF)
+private val legacyBrushColorSwatches = listOf(
+    ComposeColor.Black,
+    ComposeColor.Red,
+    ComposeColor(0xFF1976D2),
+    ComposeColor(0xFF2E7D32),
+    ComposeColor(0xFFF9A825),
+    ComposeColor(0xFF6A1B9A),
+    ComposeColor(0xFF00897B),
+    ComposeColor(0xFF5D4037),
+    ComposeColor(0xFF424242),
+    ComposeColor(0xFF546E7A),
+)
 
 @OptIn(ExperimentalComposeUiApi::class)
 private fun createColorWheelBitmap(diameterPx: Int): android.graphics.Bitmap {
@@ -513,12 +538,7 @@ private fun ColorWheel(selectedColor: ComposeColor, onColorPick: (ComposeColor) 
                             val hue = (angle + 360) % 360
                             val saturation = (distance / wheelRadiusPx).coerceIn(0f, 1f)
 
-                            val hsv = FloatArray(3)
-                            Color.colorToHSV(selectedColor.toArgb(), hsv)
-                            hsv[0] = hue
-                            hsv[1] = saturation
-
-                            onColorPick(ComposeColor(Color.HSVToColor(hsv)))
+                            onColorPick(changeHueSaturation(selectedColor, hue, saturation))
                         }
                         true
                     }

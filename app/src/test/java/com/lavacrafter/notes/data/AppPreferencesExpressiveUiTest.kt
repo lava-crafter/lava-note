@@ -88,7 +88,7 @@ class AppPreferencesExpressiveUiTest {
             restore(AppPreferences(context).brushSettings.first())
         }
 
-        assertEquals(3, restored.penPresets.size)
+        assertEquals(4, restored.penPresets.size)
         assertEquals(added.id, restored.selectedPenPresetId)
         assertEquals(11f, restored.selectedPenPreset().size, 0f)
     }
@@ -105,7 +105,7 @@ class AppPreferencesExpressiveUiTest {
             restore(AppPreferences(context).brushSettings.first())
         }
 
-        assertEquals(2, restored.penPresets.size)
+        assertEquals(3, restored.penPresets.size)
         assertEquals(state.selectedPenPresetId, restored.selectedPenPresetId)
     }
 
@@ -132,6 +132,24 @@ class AppPreferencesExpressiveUiTest {
 
         assertEquals(2, decoded.version)
         assertEquals(emptyList<BrushPresetSnapshot>(), decoded.penPresets)
+    }
+
+    @Test
+    fun quickColorsPersistAcrossInstancesAndMalformedDataUsesDefaults() = runBlocking {
+        val context = isolatedContext()
+        val settings = QuickColorSettingsSnapshot(
+            penColors = listOf(0x00112233),
+            lastPenIndex = 0,
+            lastHighlighterIndex = 9,
+        )
+
+        AppPreferences(context).setQuickColorSettings(settings)
+        val restored = AppPreferences(context).quickColorSettings.first()
+
+        assertEquals(0xFF112233.toInt(), restored.penColors.first())
+        assertEquals(0, restored.lastPenIndex)
+        assertNull(restored.lastHighlighterIndex)
+        assertEquals(QuickColorSettingsSnapshot(), AppPreferences(context).decodeQuickColorSettings("not-base64"))
     }
 
     @OptIn(ExperimentalSerializationApi::class)

@@ -54,7 +54,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color as ComposeColor
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
@@ -71,6 +70,7 @@ import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.canvas.tools.BrushPresetId
 import com.lavacrafter.notes.canvas.tools.BrushPresetState
+import com.lavacrafter.notes.canvas.tools.formatRgbHex
 import com.lavacrafter.notes.canvas.tools.fountainPenStatusStrokeWidth
 import com.lavacrafter.notes.data.ToolbarDockPolicy
 import com.lavacrafter.notes.model.ToolType
@@ -165,8 +165,8 @@ internal fun BoxScope.CanvasToolbarLayer(
                     icon = ImageVector.vectorResource(com.lavacrafter.notes.R.drawable.ic_stylus_fountain_pen),
                     contentDescription = stringResource(
                         com.lavacrafter.notes.R.string.canvas_tool_fountain_pen_status,
-                        selectedPenPreset.effectiveColor.toHexString(),
-                        selectedPenPreset.size.toInt(),
+                        formatRgbHex(selectedPenPreset.effectiveColor),
+                        com.lavacrafter.notes.canvas.tools.formatBrushSize(selectedPenPreset.size),
                     ),
                     automationTag = AutomationTags.canvasActionPen,
                     isSelected = selectedToolType == ToolType.PEN,
@@ -562,7 +562,6 @@ internal fun ToolButtonWithMenu(
     }
 }
 
-private fun ComposeColor.toHexString(): String = "#%06X".format(java.util.Locale.US, toArgb() and 0xFFFFFF)
 
 @Composable
 private fun ToolbarActionIconButton(

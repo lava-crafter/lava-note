@@ -129,6 +129,7 @@ class AppPreferences(private val context: Context) {
         val GRID_TYPE = stringPreferencesKey("grid_type")
         val DEFAULT_CANVAS_CONFIG = stringPreferencesKey("default_canvas_config")
         val BRUSH_SETTINGS = stringPreferencesKey("brush_settings")
+        val QUICK_COLOR_SETTINGS = stringPreferencesKey("quick_color_settings")
         val TOOLBAR_CONFIG = stringPreferencesKey("toolbar_config")
         val ACCENT_COLOR = stringPreferencesKey("accent_color")
         val WORKSPACE_BACK_ACTION = stringPreferencesKey("workspace_back_action")
@@ -162,6 +163,11 @@ class AppPreferences(private val context: Context) {
     val brushSettings: Flow<BrushSettingsSnapshot> = context.dataStore.data
         .map { preferences ->
             decodeBrushSettings(preferences[BRUSH_SETTINGS])
+        }
+
+    val quickColorSettings: Flow<QuickColorSettingsSnapshot> = context.dataStore.data
+        .map { preferences ->
+            decodeQuickColorSettings(preferences[QUICK_COLOR_SETTINGS])
         }
 
     val toolbarConfig: Flow<ToolbarLayoutConfig> = context.dataStore.data
@@ -224,6 +230,12 @@ class AppPreferences(private val context: Context) {
     suspend fun setBrushSettings(settings: BrushSettingsSnapshot) {
         context.dataStore.edit { preferences ->
             preferences[BRUSH_SETTINGS] = encodeBrushSettings(settings)
+        }
+    }
+
+    suspend fun setQuickColorSettings(settings: QuickColorSettingsSnapshot) {
+        context.dataStore.edit { preferences ->
+            preferences[QUICK_COLOR_SETTINGS] = encodeQuickColorSettings(settings.sanitized())
         }
     }
 
@@ -294,6 +306,21 @@ class AppPreferences(private val context: Context) {
             val bytes = Base64.decode(encoded, Base64.NO_WRAP)
             ProtoBuf.decodeFromByteArray(BrushSettingsSnapshot.serializer(), bytes)
         }.getOrDefault(BrushSettingsSnapshot())
+    }
+
+    @OptIn(ExperimentalSerializationApi::class)
+    private fun encodeQuickColorSettings(settings: QuickColorSettingsSnapshot): String {
+        val bytes = ProtoBuf.encodeToByteArray(QuickColorSettingsSnapshot.serializer(), settings.sanitized())
+        return Base64.encodeToString(bytes, Base64.NO_WRAP)
+    }
+
+    @OptIn(ExperimentalSerializationApi::class)
+    internal fun decodeQuickColorSettings(encoded: String?): QuickColorSettingsSnapshot {
+        if (encoded.isNullOrBlank()) return QuickColorSettingsSnapshot()
+        return runCatching {
+            val bytes = Base64.decode(encoded, Base64.NO_WRAP)
+            ProtoBuf.decodeFromByteArray(QuickColorSettingsSnapshot.serializer(), bytes).sanitized()
+        }.getOrDefault(QuickColorSettingsSnapshot())
     }
 
     @OptIn(ExperimentalSerializationApi::class)

@@ -87,6 +87,7 @@ import com.lavacrafter.notes.canvas.input.TouchNavigationConfiguration
 import com.lavacrafter.notes.canvas.input.StylusInputPolicy
 import com.lavacrafter.notes.canvas.input.PalmInputPolicy
 import com.lavacrafter.notes.canvas.input.PalmInputDiagnostics
+import com.lavacrafter.notes.canvas.tools.QuickColorSettingsState
 import com.lavacrafter.notes.canvas.input.rememberStrokeInputState
 import com.lavacrafter.notes.canvas.rememberCanvasToolbarActions
 import com.lavacrafter.notes.canvas.rememberCanvasImportExportActions
@@ -355,6 +356,8 @@ internal fun CanvasScreen(
     val selectionSessionController = session.selectionSessionController
     val brushState = session.brushState
     val brushController = session.brushController
+    val quickColorSettingsState = remember(appPreferences) { QuickColorSettingsState() }
+    var quickColorSettingsLoaded by remember(appPreferences) { mutableStateOf(false) }
     val viewportState = canvasUiState.viewport
     val toolState = canvasUiState.tool
     val selectionState = canvasUiState.selection
@@ -809,6 +812,13 @@ internal fun CanvasScreen(
         brushSettingsLoaded = true
     }
 
+    LaunchedEffect(appPreferences) {
+        appPreferences.quickColorSettings.collect { settings ->
+            quickColorSettingsState.restore(settings)
+            quickColorSettingsLoaded = true
+        }
+    }
+
     val brushSettingsSnapshot = brushState.snapshot()
     LaunchedEffect(brushSettingsLoaded, brushSettingsSnapshot, brushState.eraserSize) {
         if (!brushSettingsLoaded) {
@@ -816,6 +826,13 @@ internal fun CanvasScreen(
         }
         delay(250)
         brushController.saveDebounced()
+    }
+
+    val quickColorSettingsSnapshot = quickColorSettingsState.snapshot
+    LaunchedEffect(quickColorSettingsLoaded, quickColorSettingsSnapshot) {
+        if (!quickColorSettingsLoaded) return@LaunchedEffect
+        delay(250)
+        appPreferences.setQuickColorSettings(quickColorSettingsSnapshot)
     }
 
     val currentBrush = brushController.currentBrush(selectedToolType)

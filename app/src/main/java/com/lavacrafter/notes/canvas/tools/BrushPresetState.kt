@@ -31,6 +31,7 @@ internal data class BrushPresetId(val value: String) {
     companion object {
         val DefaultPen1 = BrushPresetId("fountain-pen-1")
         val DefaultPen2 = BrushPresetId("fountain-pen-2")
+        val DefaultPencil = BrushPresetId("pencil")
         val DefaultHighlighter1 = BrushPresetId("highlighter-1")
         val DefaultHighlighter2 = BrushPresetId("highlighter-2")
     }
@@ -48,28 +49,8 @@ internal class BrushPresetState(
     var color by mutableStateOf(initialColor)
     var size by mutableStateOf(initialSize)
     var alpha by mutableStateOf(initialAlpha)
-    var paletteBaseColor by mutableStateOf(initialColor)
-    var paletteBrightness by mutableStateOf(colorBrightness(initialColor))
-    val paletteColors: List<ComposeColor> = defaultPaletteColors()
-
     val effectiveColor: ComposeColor
         get() = color.copy(alpha = if (kind.supportsOpacity()) alpha else 1f)
-
-    fun selectPaletteColor(selectedColor: ComposeColor) {
-        color = selectedColor.copy(alpha = 1f)
-        paletteBaseColor = color
-        paletteBrightness = colorBrightness(color)
-    }
-
-    fun updatePaletteBaseColor(baseColor: ComposeColor) {
-        paletteBaseColor = baseColor.copy(alpha = 1f)
-        color = applyBrightness(paletteBaseColor, paletteBrightness)
-    }
-
-    fun updatePaletteBrightness(brightness: Float) {
-        paletteBrightness = brightness.coerceIn(0f, 1f)
-        color = applyBrightness(paletteBaseColor, paletteBrightness)
-    }
 
     fun snapshot(): BrushPresetSnapshot {
         return BrushPresetSnapshot(
@@ -86,29 +67,33 @@ internal class BrushPresetState(
         color = ComposeColor(snapshot.colorArgb)
         size = snapshot.size
         alpha = snapshot.alpha
-        paletteBaseColor = color.copy(alpha = 1f)
-        paletteBrightness = colorBrightness(color)
     }
 }
 
 internal fun BrushKind.label(): String = when (this) {
     BrushKind.FOUNTAIN_PEN -> "钢笔"
+    BrushKind.BALLPOINT_PEN -> "圆珠笔"
+    BrushKind.PENCIL -> "铅笔"
     BrushKind.HIGHLIGHTER -> "荧光笔"
 }
 
 internal fun BrushKind.subtitle(): String = when (this) {
     BrushKind.FOUNTAIN_PEN -> "压感笔"
+    BrushKind.BALLPOINT_PEN -> "圆珠"
+    BrushKind.PENCIL -> "铅笔"
     BrushKind.HIGHLIGHTER -> "荧光"
 }
 
 internal fun BrushKind.penMode(): PenMode = when (this) {
     BrushKind.FOUNTAIN_PEN -> PenMode.FOUNTAIN_PEN
+    BrushKind.BALLPOINT_PEN -> PenMode.BALLPOINT_PEN
+    BrushKind.PENCIL -> PenMode.PENCIL
     BrushKind.HIGHLIGHTER -> PenMode.FIXED
 }
 
 internal fun BrushKind.supportsOpacity(): Boolean = this == BrushKind.HIGHLIGHTER
 
 internal fun BrushKind.toolType(): ToolType = when (this) {
-    BrushKind.FOUNTAIN_PEN -> ToolType.PEN
+    BrushKind.FOUNTAIN_PEN, BrushKind.BALLPOINT_PEN, BrushKind.PENCIL -> ToolType.PEN
     BrushKind.HIGHLIGHTER -> ToolType.HIGHLIGHTER
 }

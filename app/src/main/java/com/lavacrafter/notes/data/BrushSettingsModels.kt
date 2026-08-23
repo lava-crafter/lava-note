@@ -22,7 +22,10 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class BrushKind {
     FOUNTAIN_PEN,
+    // Keep the existing highlighter ordinal stable for ProtoBuf snapshots written before v3.
     HIGHLIGHTER,
+    BALLPOINT_PEN,
+    PENCIL,
 }
 
 @Serializable

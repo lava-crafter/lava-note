@@ -90,26 +90,42 @@ internal class CanvasBrushState {
 
     fun restore(snapshot: BrushSettingsSnapshot) {
         val restoredPens = snapshot.penPresets
-            .filter { it.kind == BrushKind.FOUNTAIN_PEN && it.id.isNotBlank() }
+            .filter { it.kind.isPenFamily() && it.id.isNotBlank() }
             .map(::stateFromSnapshot)
         val restoredHighlighters = snapshot.highlighterPresets
             .filter { it.kind == BrushKind.HIGHLIGHTER && it.id.isNotBlank() }
             .map(::stateFromSnapshot)
         if (snapshot.version >= 2 && (restoredPens.isNotEmpty() || restoredHighlighters.isNotEmpty())) {
-            replacePresets(mutablePenPresets, restoredPens.ifEmpty(::defaultPenPresets))
+            replacePresets(mutablePenPresets, completePenPresets(restoredPens))
             replacePresets(mutableHighlighterPresets, restoredHighlighters.ifEmpty(::defaultHighlighterPresets))
-            selectedPenPresetId = selectedIdOrFirst(snapshot.selectedPenPresetId, mutablePenPresets)
-            selectedHighlighterPresetId = selectedIdOrFirst(snapshot.selectedHighlighterPresetId, mutableHighlighterPresets)
+            selectedPenPresetId = selectedIdOrDefault(
+                snapshot.selectedPenPresetId,
+                mutablePenPresets,
+                BrushPresetId.DefaultPen1,
+                legacyIds = mapOf(
+                    "PEN_1" to BrushPresetId.DefaultPen1,
+                    "PEN_2" to BrushPresetId.DefaultPen2,
+                    "PENCIL" to BrushPresetId.DefaultPencil,
+                ),
+            )
+            selectedHighlighterPresetId = selectedIdOrDefault(
+                snapshot.selectedHighlighterPresetId,
+                mutableHighlighterPresets,
+                BrushPresetId.DefaultHighlighter1,
+                legacyIds = mapOf(
+                    "HIGHLIGHTER_1" to BrushPresetId.DefaultHighlighter1,
+                    "HIGHLIGHTER_2" to BrushPresetId.DefaultHighlighter2,
+                ),
+            )
             return
         }
 
-        // V1 had fixed IDs. Migrate only its two pressure-pen settings into the two
-        // Fountain Pen defaults; Pencil was never a Fountain Pen preset.
         replacePresets(
             mutablePenPresets,
             listOf(
                 stateFromLegacy(BrushPresetId.DefaultPen1, "Fountain Pen 1", snapshot.pen1),
-                stateFromLegacy(BrushPresetId.DefaultPen2, "Fountain Pen 2", snapshot.pen2),
+                stateFromLegacy(BrushPresetId.DefaultPen2, "Ballpoint Pen", snapshot.pen2, BrushKind.BALLPOINT_PEN),
+                stateFromLegacy(BrushPresetId.DefaultPencil, "Pencil", snapshot.pencil, BrushKind.PENCIL),
             ),
         )
         replacePresets(
@@ -119,45 +135,81 @@ internal class CanvasBrushState {
                 stateFromLegacy(BrushPresetId.DefaultHighlighter2, "Highlighter 2", snapshot.highlighter2, BrushKind.HIGHLIGHTER),
             ),
         )
-        selectedPenPresetId = if (snapshot.selectedPenPresetId == "PEN_2") {
-            BrushPresetId.DefaultPen2
-        } else {
-            BrushPresetId.DefaultPen1
-        }
-        selectedHighlighterPresetId = if (snapshot.selectedHighlighterPresetId == "HIGHLIGHTER_2") {
-            BrushPresetId.DefaultHighlighter2
-        } else {
-            BrushPresetId.DefaultHighlighter1
-        }
+        selectedPenPresetId = selectedIdOrDefault(
+            snapshot.selectedPenPresetId,
+            mutablePenPresets,
+            BrushPresetId.DefaultPen1,
+            legacyIds = mapOf(
+                "PEN_1" to BrushPresetId.DefaultPen1,
+                "PEN_2" to BrushPresetId.DefaultPen2,
+                "PENCIL" to BrushPresetId.DefaultPencil,
+            ),
+        )
+        selectedHighlighterPresetId = selectedIdOrDefault(
+            snapshot.selectedHighlighterPresetId,
+            mutableHighlighterPresets,
+            BrushPresetId.DefaultHighlighter1,
+            legacyIds = mapOf(
+                "HIGHLIGHTER_1" to BrushPresetId.DefaultHighlighter1,
+                "HIGHLIGHTER_2" to BrushPresetId.DefaultHighlighter2,
+            ),
+        )
     }
 
-    private fun selectedIdOrFirst(id: String, presets: List<BrushPresetState>): BrushPresetId =
-        presets.firstOrNull { it.id.value == id }?.id ?: presets.first().id
+    private fun selectedIdOrDefault(
+        id: String,
+        presets: List<BrushPresetState>,
+        defaultId: BrushPresetId,
+        legacyIds: Map<String, BrushPresetId>,
+    ): BrushPresetId {
+        val candidate = legacyIds[id] ?: BrushPresetId(id)
+        return presets.firstOrNull { it.id == candidate }?.id
+            ?: presets.firstOrNull { it.id == defaultId }?.id
+            ?: presets.first().id
+    }
 
     private fun replacePresets(target: MutableList<BrushPresetState>, values: List<BrushPresetState>) {
         target.clear()
         target.addAll(values)
     }
 
-    private fun stateFromSnapshot(snapshot: BrushPresetSnapshot): BrushPresetState = preset(
-        id = BrushPresetId(snapshot.id),
-        kind = snapshot.kind,
-        name = snapshot.name,
-        color = ComposeColor(snapshot.colorArgb),
-        size = snapshot.size,
-        alpha = snapshot.alpha,
-    )
+    private fun stateFromSnapshot(snapshot: BrushPresetSnapshot): BrushPresetState {
+        val id = BrushPresetId(snapshot.id)
+        val kind = canonicalKind(id, snapshot.kind)
+        return preset(
+            id = id,
+            kind = kind,
+            name = snapshot.name,
+            color = ComposeColor(snapshot.colorArgb),
+            size = clampBrushSize(kind, snapshot.size),
+            alpha = snapshot.alpha,
+        )
+    }
 
     private fun stateFromLegacy(
         id: BrushPresetId,
         name: String,
         snapshot: BrushPresetSnapshot,
         kind: BrushKind = BrushKind.FOUNTAIN_PEN,
-    ): BrushPresetState = preset(id, kind, name, ComposeColor(snapshot.colorArgb), snapshot.size, snapshot.alpha)
+    ): BrushPresetState = preset(id, kind, name, ComposeColor(snapshot.colorArgb), clampBrushSize(kind, snapshot.size), snapshot.alpha)
+
+    private fun completePenPresets(restored: List<BrushPresetState>): List<BrushPresetState> {
+        val restoredIds = restored.mapTo(mutableSetOf()) { it.id }
+        return restored + defaultPenPresets().filterNot { it.id in restoredIds }
+    }
+
+    private fun canonicalKind(id: BrushPresetId, fallback: BrushKind): BrushKind = when (id) {
+        BrushPresetId.DefaultPen1 -> BrushKind.FOUNTAIN_PEN
+        BrushPresetId.DefaultPen2 -> BrushKind.BALLPOINT_PEN
+        BrushPresetId.DefaultPencil -> BrushKind.PENCIL
+        BrushPresetId.DefaultHighlighter1, BrushPresetId.DefaultHighlighter2 -> BrushKind.HIGHLIGHTER
+        else -> fallback
+    }
 
     private fun defaultPenPresets() = listOf(
         preset(BrushPresetId.DefaultPen1, BrushKind.FOUNTAIN_PEN, "Fountain Pen 1", ComposeColor.Black, 5f, 1f),
-        preset(BrushPresetId.DefaultPen2, BrushKind.FOUNTAIN_PEN, "Fountain Pen 2", ComposeColor(0xFF1565C0), 5.5f, 1f),
+        preset(BrushPresetId.DefaultPen2, BrushKind.BALLPOINT_PEN, "Ballpoint Pen", ComposeColor(0xFF1565C0), 5.5f, 1f),
+        preset(BrushPresetId.DefaultPencil, BrushKind.PENCIL, "Pencil", ComposeColor(0xFF616161), 4.5f, 0.72f),
     )
 
     private fun defaultHighlighterPresets() = listOf(
@@ -173,6 +225,8 @@ internal class CanvasBrushState {
         size: Float,
         alpha: Float,
     ) = BrushPresetState(id, kind, name, color, size, alpha)
+
+    private fun BrushKind.isPenFamily(): Boolean = this != BrushKind.HIGHLIGHTER
 }
 
 @Composable
