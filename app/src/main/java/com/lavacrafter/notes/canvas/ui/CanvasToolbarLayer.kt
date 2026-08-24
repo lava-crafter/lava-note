@@ -213,6 +213,12 @@ internal fun BoxScope.CanvasToolbarLayer(
         }
     }
 
+    fun shouldShowToolMenu(tool: ToolType, action: ToolbarAction): Boolean = when (colorEditTarget) {
+        is ColorEditTarget.QuickColor ->
+            activeMenuTool == selectedToolType && action == lastWritingAction
+        else -> activeMenuTool == tool && selectedToolType == tool
+    }
+
     FloatingNoteToolbar(
         config = toolbarConfig,
         dockPolicy = toolbarDockPolicy,
@@ -235,8 +241,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                     automationTag = AutomationTags.canvasActionPen,
                     isSelected = selectedToolType == ToolType.PEN,
                     onClick = { onConfigurableToolTap(ToolType.PEN) },
-                    showMenu = (activeMenuTool == ToolType.PEN && selectedToolType == ToolType.PEN) ||
-                        (colorEditTarget != null && activeMenuTool == selectedToolType && lastWritingAction == ToolbarAction.PEN),
+                    showMenu = shouldShowToolMenu(ToolType.PEN, ToolbarAction.PEN),
                     onDismissMenu = { onActiveMenuToolChange(null) },
                     indicatorColor = selectedPenPreset.effectiveColor,
                     buttonSize = ToolbarActionMinSize,
@@ -255,8 +260,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                     automationTag = AutomationTags.canvasActionHighlighter,
                     isSelected = selectedToolType == ToolType.HIGHLIGHTER,
                     onClick = { onConfigurableToolTap(ToolType.HIGHLIGHTER) },
-                    showMenu = (activeMenuTool == ToolType.HIGHLIGHTER && selectedToolType == ToolType.HIGHLIGHTER) ||
-                        (colorEditTarget != null && activeMenuTool == selectedToolType && lastWritingAction == ToolbarAction.HIGHLIGHTER),
+                    showMenu = shouldShowToolMenu(ToolType.HIGHLIGHTER, ToolbarAction.HIGHLIGHTER),
                     onDismissMenu = { onActiveMenuToolChange(null) },
                     indicatorColor = highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }
                         ?.effectiveColor ?: highlighterPresets.first().effectiveColor,

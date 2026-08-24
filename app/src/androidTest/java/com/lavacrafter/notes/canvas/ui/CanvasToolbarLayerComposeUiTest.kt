@@ -229,7 +229,39 @@ class CanvasToolbarLayerComposeUiTest {
         }
 
         quickColor.performClick()
-        composeRule.onAllNodesWithText("Quick color 2").assertCountEquals(2)
+        composeRule.onAllNodesWithText("Quick color 2").assertCountEquals(1)
+    }
+
+    @Test
+    fun penBrushColorNavigationOpensOneEditor() {
+        setToolbarContent(visibleActions = listOf(ToolbarAction.PEN, ToolbarAction.HIGHLIGHTER))
+
+        composeRule.onNodeWithTag(AutomationTags.canvasActionPen).performClick()
+        composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(R.string.canvas_edit_color, "#000000"),
+        ).performClick()
+
+        composeRule.onAllNodesWithText(
+            composeRule.activity.getString(R.string.canvas_current_brush),
+        ).assertCountEquals(1)
+    }
+
+    @Test
+    fun reorderedToolbarKeepsHighlighterQuickColorEditorSingle() {
+        val harness = setToolbarContent(
+            visibleActions = listOf(ToolbarAction.HIGHLIGHTER, ToolbarAction.PEN),
+            initialSelectedTool = ToolType.HIGHLIGHTER,
+        )
+        val quickColor = composeRule.onNodeWithContentDescription("Quick color 2")
+
+        quickColor.performClick()
+        composeRule.runOnIdle {
+            assertEquals(QuickColorSettingsSnapshot.DefaultHighlighterColors[1], harness.brushState.selectedHighlighterPreset().color.toArgb())
+            assertEquals(1, harness.quickColors.value.lastHighlighterIndex)
+        }
+
+        quickColor.performClick()
+        composeRule.onAllNodesWithText("Quick color 2").assertCountEquals(1)
     }
 
     private data class ToolbarHarness(
