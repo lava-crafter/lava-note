@@ -33,11 +33,7 @@ class ToolbarPlacementController(
             ToolbarPlacement.Docked(config.dockEdge, config.dockedOffset.coerceIn(0f, 1f))
         }
 
-    fun resolvedOrientation(config: ToolbarLayoutConfig): ToolbarOrientation = when (config.dockEdge) {
-        ToolbarDockEdge.TOP, ToolbarDockEdge.BOTTOM -> ToolbarOrientation.HORIZONTAL
-        ToolbarDockEdge.LEFT, ToolbarDockEdge.RIGHT -> ToolbarOrientation.VERTICAL
-        ToolbarDockEdge.NONE -> config.orientation
-    }
+    fun resolvedOrientation(config: ToolbarLayoutConfig): ToolbarOrientation = config.resolvedOrientation()
 
     fun positionFor(
         config: ToolbarLayoutConfig,

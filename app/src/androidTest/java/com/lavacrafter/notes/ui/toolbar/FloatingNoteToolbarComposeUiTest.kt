@@ -18,6 +18,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -252,6 +253,31 @@ class FloatingNoteToolbarComposeUiTest {
         val semantics = composeRule.onNodeWithTag("docked-toolbar").fetchSemanticsNode().config
         assertEquals(ToolbarDockEdge.LEFT.name, semantics[ToolbarDockEdgeSemanticsKey])
         assertEquals(ToolbarOrientation.VERTICAL.name, semantics[ToolbarOrientationSemanticsKey])
+    }
+
+    @Test
+    fun dockedToolbarUsesTheSharedFortyFourDpCrossAxis() {
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.fillMaxSize()) {
+                    FloatingNoteToolbar(
+                        config = ToolbarLayoutConfig(
+                            visibleActions = listOf(ToolbarAction.PEN),
+                            dockEdge = ToolbarDockEdge.TOP,
+                        ),
+                        dockPolicy = ToolbarDockPolicy.AUTO_EDGE,
+                        onConfigChanged = {},
+                        moveToolbarContentDescription = "Move toolbar",
+                        modifier = Modifier.testTag("docked-toolbar"),
+                    ) {
+                        Box(Modifier.size(36.dp))
+                    }
+                }
+            }
+        }
+
+        val bounds = composeRule.onNodeWithTag("docked-toolbar").getUnclippedBoundsInRoot()
+        assertEquals(44f, bounds.bottom.value - bounds.top.value, 0.5f)
     }
 
     @Test

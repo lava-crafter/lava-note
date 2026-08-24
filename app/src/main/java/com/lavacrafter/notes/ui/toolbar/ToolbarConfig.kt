@@ -100,3 +100,10 @@ data class ToolbarLayoutConfig(
 
     fun undocked(): ToolbarLayoutConfig = copy(dockEdge = ToolbarDockEdge.NONE)
 }
+
+/** Resolves the presentation orientation, including the orientation imposed by a dock edge. */
+internal fun ToolbarLayoutConfig.resolvedOrientation(): ToolbarOrientation = when (dockEdge) {
+    ToolbarDockEdge.TOP, ToolbarDockEdge.BOTTOM -> ToolbarOrientation.HORIZONTAL
+    ToolbarDockEdge.LEFT, ToolbarDockEdge.RIGHT -> ToolbarOrientation.VERTICAL
+    ToolbarDockEdge.NONE -> orientation
+}

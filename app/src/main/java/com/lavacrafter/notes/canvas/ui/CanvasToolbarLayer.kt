@@ -86,6 +86,7 @@ import com.lavacrafter.notes.ui.toolbar.ToolbarActionIconSize
 import com.lavacrafter.notes.ui.toolbar.ToolbarActionMinSize
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import com.lavacrafter.notes.ui.toolbar.ToolbarStatusIndicatorWidth
+import com.lavacrafter.notes.ui.toolbar.resolvedOrientation
 import com.lavacrafter.notes.ui.design.component.LavaIconButton
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import com.lavacrafter.notes.ui.design.component.LavaMenu
@@ -148,6 +149,7 @@ internal fun BoxScope.CanvasToolbarLayer(
     val lastWritingAction = toolbarConfig.visibleActions.lastOrNull {
         it == ToolbarAction.PEN || it == ToolbarAction.HIGHLIGHTER
     }
+    val toolbarOrientation = toolbarConfig.resolvedOrientation()
     @Composable
     fun BrushOrColorPanel(tool: ToolType) {
         val target = colorEditTarget
@@ -428,7 +430,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                 QuickColorGroup(
                     colors = colors,
                     selectedIndex = selectedIndex,
-                    orientation = toolbarConfig.orientation,
+                    orientation = toolbarOrientation,
                     onColorClick = { index ->
                         if (selectedIndex == index) {
                             colorEditTarget = ColorEditTarget.QuickColor(family, index)

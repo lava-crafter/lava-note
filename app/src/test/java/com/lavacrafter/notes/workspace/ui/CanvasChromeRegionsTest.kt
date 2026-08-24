@@ -10,8 +10,8 @@ class CanvasChromeRegionsTest {
     fun sidebarVisibilityDoesNotChangeCanvasRegions() {
         val cases = listOf(
             Triple("no dock", false, ToolbarDockEdge.NONE) to CanvasChromeRegions(0.dp, 0.dp, 0.dp, 0.dp),
-            Triple("left dock", false, ToolbarDockEdge.LEFT) to CanvasChromeRegions(0.dp, 42.dp, 0.dp, 0.dp),
-            Triple("top dock", false, ToolbarDockEdge.TOP) to CanvasChromeRegions(42.dp, 0.dp, 0.dp, 0.dp),
+            Triple("left dock", false, ToolbarDockEdge.LEFT) to CanvasChromeRegions(0.dp, 44.dp, 0.dp, 0.dp),
+            Triple("top dock", false, ToolbarDockEdge.TOP) to CanvasChromeRegions(44.dp, 0.dp, 0.dp, 0.dp),
             Triple("tab bar", true, ToolbarDockEdge.NONE) to CanvasChromeRegions(56.dp, 0.dp, 0.dp, 0.dp),
         )
 
@@ -32,7 +32,7 @@ class CanvasChromeRegionsTest {
             dockEdge = ToolbarDockEdge.TOP,
         )
 
-        assertEquals(98.dp, regions.topChromeHeight)
+        assertEquals(100.dp, regions.topChromeHeight)
         assertEquals(0.dp, regions.leftChromeWidth)
         assertEquals(0.dp, regions.rightChromeWidth)
         assertEquals(0.dp, regions.bottomChromeHeight)
@@ -45,7 +45,7 @@ class CanvasChromeRegionsTest {
             dockEdge = ToolbarDockEdge.LEFT,
         )
 
-        assertEquals(42.dp, regions.leftChromeWidth)
+        assertEquals(44.dp, regions.leftChromeWidth)
         assertEquals(0.dp, regions.topChromeHeight)
     }
 
@@ -54,8 +54,8 @@ class CanvasChromeRegionsTest {
         val right = resolveCanvasChromeRegions(false, ToolbarDockEdge.RIGHT)
         val bottom = resolveCanvasChromeRegions(false, ToolbarDockEdge.BOTTOM)
 
-        assertEquals(42.dp, right.rightChromeWidth)
-        assertEquals(42.dp, bottom.bottomChromeHeight)
+        assertEquals(44.dp, right.rightChromeWidth)
+        assertEquals(44.dp, bottom.bottomChromeHeight)
     }
 
     @Test
@@ -65,7 +65,7 @@ class CanvasChromeRegionsTest {
         val right = resolveCanvasChromeRegions(false, ToolbarDockEdge.RIGHT)
         val bottom = resolveCanvasChromeRegions(false, ToolbarDockEdge.BOTTOM)
 
-        assertEquals(42.dp, top.topChromeHeight)
+        assertEquals(44.dp, top.topChromeHeight)
         assertEquals(0.dp, left.topChromeHeight)
         assertEquals(0.dp, right.topChromeHeight)
         assertEquals(0.dp, bottom.topChromeHeight)

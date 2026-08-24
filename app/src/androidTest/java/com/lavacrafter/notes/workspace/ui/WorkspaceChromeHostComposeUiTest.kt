@@ -123,6 +123,7 @@ class WorkspaceChromeHostComposeUiTest {
     @Test
     fun hostedToolbarWaitsForSavedConfigAndUsesItOnFirstMount() {
         var savedConfig by mutableStateOf<ToolbarLayoutConfig?>(null)
+        var reportedToolbarBounds: Rect? = null
 
         composeRule.setContent {
             val chromeContents = remember { mutableStateMapOf<String, CanvasHostedChromeContent>() }
@@ -137,6 +138,7 @@ class WorkspaceChromeHostComposeUiTest {
                                 dockPolicy = com.lavacrafter.notes.data.ToolbarDockPolicy.DISABLED,
                                 onConfigChanged = {},
                                 moveToolbarContentDescription = "Move toolbar",
+                                onBoundsChanged = { reportedToolbarBounds = it },
                                 modifier = Modifier.testTag("saved-toolbar"),
                             ) {
                                 Box(Modifier.requiredSize(48.dp))
@@ -152,7 +154,7 @@ class WorkspaceChromeHostComposeUiTest {
                 WorkspaceChromeHost(
                     sidebarContent = null,
                     chromeContent = chromeContents["pane"],
-                    modifier = Modifier.requiredSize(800.dp, 600.dp).testTag("workspace-host"),
+                    modifier = Modifier.fillMaxSize().testTag("workspace-host"),
                 )
             }
         }
@@ -167,10 +169,18 @@ class WorkspaceChromeHostComposeUiTest {
         }
         composeRule.waitForIdle()
 
+        val density = composeRule.activity.resources.displayMetrics.density
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            val hostBounds = composeRule.onNodeWithTag("workspace-host").getUnclippedBoundsInRoot()
+            val toolbarBounds = reportedToolbarBounds ?: return@waitUntil false
+            kotlin.math.abs(toolbarBounds.right / density - hostBounds.right.value) <= 0.5f &&
+                kotlin.math.abs(toolbarBounds.bottom / density - hostBounds.bottom.value) <= 0.5f
+        }
+
         val host = composeRule.onNodeWithTag("workspace-host").getUnclippedBoundsInRoot()
-        val toolbar = composeRule.onNodeWithTag("saved-toolbar").getUnclippedBoundsInRoot()
-        assertTrue(toolbar.left.value + toolbar.right.value > host.left.value + host.right.value)
-        assertTrue(toolbar.top.value + toolbar.bottom.value > host.top.value + host.bottom.value)
+        val toolbar = requireNotNull(reportedToolbarBounds)
+        assertEquals(host.right.value, toolbar.right / density, 0.5f)
+        assertEquals(host.bottom.value, toolbar.bottom / density, 0.5f)
     }
 
     @Test
@@ -188,7 +198,7 @@ class WorkspaceChromeHostComposeUiTest {
                     chromeContent = CanvasHostedChromeContent(
                         dockEdge = ToolbarDockEdge.TOP,
                         toolbarContent = {
-                            Box(Modifier.requiredSize(800.dp, 42.dp).testTag("toolbar-region"))
+                            Box(Modifier.requiredSize(800.dp, 44.dp).testTag("toolbar-region"))
                         },
                         overlayContent = {},
                     ),

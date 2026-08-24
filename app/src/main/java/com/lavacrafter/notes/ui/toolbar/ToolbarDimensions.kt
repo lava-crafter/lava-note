@@ -22,4 +22,4 @@ import androidx.compose.ui.unit.dp
 internal val ToolbarActionMinSize = 36.dp
 internal val ToolbarActionIconSize = 16.5.dp
 internal val ToolbarStatusIndicatorWidth = 18.dp
-internal val ToolbarDockedRegionThickness = 42.dp
+internal val ToolbarDockedRegionThickness = 44.dp

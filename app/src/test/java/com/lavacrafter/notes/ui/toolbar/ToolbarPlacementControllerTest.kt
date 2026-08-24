@@ -153,15 +153,25 @@ class ToolbarPlacementControllerTest {
     @Test
     fun dockEdgesResolveToExpectedOrientation() {
         listOf(ToolbarDockEdge.TOP, ToolbarDockEdge.BOTTOM).forEach { edge ->
+            val config = ToolbarLayoutConfig(orientation = ToolbarOrientation.VERTICAL, dockEdge = edge)
             assertEquals(
                 ToolbarOrientation.HORIZONTAL,
-                controller.resolvedOrientation(ToolbarLayoutConfig(orientation = ToolbarOrientation.VERTICAL, dockEdge = edge)),
+                config.resolvedOrientation(),
+            )
+            assertEquals(
+                config.resolvedOrientation(),
+                controller.resolvedOrientation(config),
             )
         }
         listOf(ToolbarDockEdge.LEFT, ToolbarDockEdge.RIGHT).forEach { edge ->
+            val config = ToolbarLayoutConfig(orientation = ToolbarOrientation.HORIZONTAL, dockEdge = edge)
             assertEquals(
                 ToolbarOrientation.VERTICAL,
-                controller.resolvedOrientation(ToolbarLayoutConfig(orientation = ToolbarOrientation.HORIZONTAL, dockEdge = edge)),
+                config.resolvedOrientation(),
+            )
+            assertEquals(
+                config.resolvedOrientation(),
+                controller.resolvedOrientation(config),
             )
         }
     }

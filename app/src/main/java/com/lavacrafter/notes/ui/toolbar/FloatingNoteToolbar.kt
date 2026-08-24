@@ -47,6 +47,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -152,7 +154,15 @@ fun FloatingNoteToolbar(
         )
         val isDocked = presentationConfig.dockEdge != ToolbarDockEdge.NONE
         val dragVisualState = resolveToolbarDragVisualState(isDragging, isDocked)
-        val toolbarShape = MaterialTheme.shapes.medium
+        val toolbarShape = if (isDocked) RectangleShape else MaterialTheme.shapes.medium
+        val dockedCrossAxisModifier = if (!isDocked) {
+            Modifier
+        } else {
+            when (orientation) {
+                ToolbarOrientation.HORIZONTAL -> Modifier.height(ToolbarDockedRegionThickness)
+                ToolbarOrientation.VERTICAL -> Modifier.width(ToolbarDockedRegionThickness)
+            }
+        }
         val primaryHalo = MaterialTheme.colorScheme.primary.copy(alpha = dragVisualState.haloAlpha)
 
         fun nudgeToolbar(delta: Offset): Boolean {
@@ -176,6 +186,7 @@ fun FloatingNoteToolbar(
             Surface(
                 modifier = modifier
                     .offset { IntOffset(offsetX, offsetY) }
+                    .then(dockedCrossAxisModifier)
                     .shadow(
                         elevation = dragVisualState.haloElevationDp.dp,
                         shape = toolbarShape,
@@ -294,7 +305,9 @@ fun FloatingNoteToolbar(
                         )
                     },
                 shape = toolbarShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                color = if (isDocked) Color.Transparent else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
+                },
                 contentColor = MaterialTheme.colorScheme.onSurface,
                 tonalElevation = dragVisualState.tonalElevationDp.dp,
                 shadowElevation = dragVisualState.shadowElevationDp.dp,

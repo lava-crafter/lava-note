@@ -33,7 +33,9 @@ import com.lavacrafter.notes.data.ToolbarDockPolicy
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.shape.ShapeToolMode
 import com.lavacrafter.notes.ui.toolbar.ToolbarAction
+import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
+import com.lavacrafter.notes.ui.toolbar.ToolbarOrientation
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -264,6 +266,26 @@ class CanvasToolbarLayerComposeUiTest {
         composeRule.onAllNodesWithText("Quick color 2").assertCountEquals(1)
     }
 
+    @Test
+    fun dockedQuickColorsUseTheEdgeResolvedOrientationAndStayWithinTheDockWidth() {
+        setToolbarContent(
+            toolbarConfig = ToolbarLayoutConfig(
+                orientation = ToolbarOrientation.HORIZONTAL,
+                visibleActions = listOf(ToolbarAction.PEN),
+                dockEdge = ToolbarDockEdge.LEFT,
+            ),
+            toolbarDockPolicy = ToolbarDockPolicy.AUTO_EDGE,
+        )
+
+        val bounds = composeRule.onNodeWithTag(AutomationTags.canvasToolbar).getUnclippedBoundsInRoot()
+        assertEquals(44f, bounds.right.value - bounds.left.value, 0.5f)
+        assertEquals(
+            ToolbarOrientation.VERTICAL.name,
+            composeRule.onNodeWithTag(AutomationTags.canvasToolbar)
+                .fetchSemanticsNode().config[com.lavacrafter.notes.ui.toolbar.ToolbarOrientationSemanticsKey],
+        )
+    }
+
     private data class ToolbarHarness(
         val selectedTool: MutableState<ToolType>,
         val activeMenuTool: MutableState<ToolType?>,
@@ -272,9 +294,11 @@ class CanvasToolbarLayerComposeUiTest {
     )
 
     private fun setToolbarContent(
-        visibleActions: List<ToolbarAction>,
+        visibleActions: List<ToolbarAction> = ToolbarLayoutConfig.defaultActions,
         initialSelectedTool: ToolType = ToolType.PEN,
         onShapesModeEnabled: () -> Unit = {},
+        toolbarConfig: ToolbarLayoutConfig = ToolbarLayoutConfig(visibleActions = visibleActions),
+        toolbarDockPolicy: ToolbarDockPolicy = ToolbarDockPolicy.DISABLED,
     ): ToolbarHarness {
         val selectedTool = mutableStateOf(initialSelectedTool)
         val activeMenuTool = mutableStateOf<ToolType?>(null)
@@ -284,8 +308,8 @@ class CanvasToolbarLayerComposeUiTest {
             LavaNoteTheme(SettingsUiState()) {
                 Box(Modifier.fillMaxSize()) {
                     CanvasToolbarLayer(
-                        toolbarConfig = ToolbarLayoutConfig(visibleActions = visibleActions),
-                        toolbarDockPolicy = ToolbarDockPolicy.DISABLED,
+                        toolbarConfig = toolbarConfig,
+                        toolbarDockPolicy = toolbarDockPolicy,
                         onToolbarConfigChanged = {},
                         onToolbarBoundsChanged = {},
                         selectedToolType = selectedTool.value,
