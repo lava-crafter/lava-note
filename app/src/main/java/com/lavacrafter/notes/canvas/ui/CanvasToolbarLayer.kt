@@ -54,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
@@ -73,6 +74,8 @@ import com.lavacrafter.notes.canvas.tools.BrushPresetState
 import com.lavacrafter.notes.canvas.tools.formatRgbHex
 import com.lavacrafter.notes.canvas.tools.fountainPenStatusStrokeWidth
 import com.lavacrafter.notes.data.ToolbarDockPolicy
+import com.lavacrafter.notes.data.QuickColorFamily
+import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.shape.ShapeToolMode
 import com.lavacrafter.notes.ui.toolbar.FloatingNoteToolbar
@@ -120,8 +123,9 @@ internal fun BoxScope.CanvasToolbarLayer(
     onSelectedHighlighterPresetIdChange: (BrushPresetId) -> Unit,
     penPresets: List<BrushPresetState>,
     highlighterPresets: List<BrushPresetState>,
-    onAddPenPreset: () -> Unit,
-    onDeletePenPreset: (BrushPresetId) -> Unit,
+    quickColorSettings: QuickColorSettingsSnapshot,
+    onQuickColorSelect: (QuickColorFamily, Int?) -> Unit,
+    onQuickColorUpdate: (QuickColorFamily, Int, Int) -> Unit,
     eraserSize: Float,
     onEraserSizeChange: (Float) -> Unit,
     pdfImportInFlight: Boolean,
@@ -137,6 +141,66 @@ internal fun BoxScope.CanvasToolbarLayer(
     onRedo: () -> Unit,
     onAddPage: () -> Unit,
 ) {
+    var colorEditTarget by remember { mutableStateOf<ColorEditTarget?>(null) }
+    LaunchedEffect(activeMenuTool) {
+        if (activeMenuTool == null) colorEditTarget = null
+    }
+    val lastWritingAction = toolbarConfig.visibleActions.lastOrNull {
+        it == ToolbarAction.PEN || it == ToolbarAction.HIGHLIGHTER
+    }
+    @Composable
+    fun BrushOrColorPanel(tool: ToolType) {
+        val target = colorEditTarget
+        if (target == null) {
+            BrushSettingsPanel(
+                toolType = tool,
+                selectedPenPresetId = selectedPenPresetId,
+                onSelectedPenPresetIdChange = onSelectedPenPresetIdChange,
+                selectedHighlighterPresetId = selectedHighlighterPresetId,
+                onSelectedHighlighterPresetIdChange = onSelectedHighlighterPresetIdChange,
+                penPresets = penPresets,
+                highlighterPresets = highlighterPresets,
+                onOpenColor = { colorEditTarget = ColorEditTarget.Brush(it) },
+                onClose = { onActiveMenuToolChange(null) },
+            )
+        } else {
+            val targetColor = when (target) {
+                is ColorEditTarget.Brush -> (penPresets + highlighterPresets)
+                    .firstOrNull { it.id == target.presetId }?.color ?: ComposeColor.Black
+                is ColorEditTarget.QuickColor -> ComposeColor(
+                    quickColorSettings.colors(target.family).getOrElse(target.index) { 0xFF000000.toInt() },
+                )
+            }
+            ColorSettingsPanel(
+                target = target,
+                color = targetColor,
+                onColorChange = { color ->
+                    when (target) {
+                        is ColorEditTarget.Brush -> {
+                            (penPresets + highlighterPresets).firstOrNull { it.id == target.presetId }?.color = color
+                            val family = if (penPresets.any { it.id == target.presetId }) {
+                                QuickColorFamily.PEN
+                            } else {
+                                QuickColorFamily.HIGHLIGHTER
+                            }
+                            onQuickColorSelect(family, null)
+                        }
+                        is ColorEditTarget.QuickColor -> {
+                            onQuickColorUpdate(target.family, target.index, color.toArgb())
+                            val preset = when (target.family) {
+                                QuickColorFamily.PEN -> penPresets.firstOrNull { it.id == selectedPenPresetId }
+                                QuickColorFamily.HIGHLIGHTER -> highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }
+                            }
+                            preset?.color = color
+                        }
+                    }
+                },
+                onBack = (target as? ColorEditTarget.Brush)?.let { { colorEditTarget = null } },
+                onClose = { onActiveMenuToolChange(null) },
+            )
+        }
+    }
+
     fun onConfigurableToolTap(tappedTool: ToolType) {
         when (resolveToolTap(selectedToolType, tappedTool)) {
             ToolTapResult.SelectOnly -> {
@@ -171,7 +235,8 @@ internal fun BoxScope.CanvasToolbarLayer(
                     automationTag = AutomationTags.canvasActionPen,
                     isSelected = selectedToolType == ToolType.PEN,
                     onClick = { onConfigurableToolTap(ToolType.PEN) },
-                    showMenu = activeMenuTool == ToolType.PEN && selectedToolType == ToolType.PEN,
+                    showMenu = (activeMenuTool == ToolType.PEN && selectedToolType == ToolType.PEN) ||
+                        (colorEditTarget != null && activeMenuTool == selectedToolType && lastWritingAction == ToolbarAction.PEN),
                     onDismissMenu = { onActiveMenuToolChange(null) },
                     indicatorColor = selectedPenPreset.effectiveColor,
                     buttonSize = ToolbarActionMinSize,
@@ -179,18 +244,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                     indicatorWidth = ToolbarStatusIndicatorWidth,
                     indicatorThickness = fountainPenStatusStrokeWidth(selectedPenPreset.size) * 0.75f,
                 ) {
-                    BrushSettingsPanel(
-                        toolType = ToolType.PEN,
-                        selectedPenPresetId = selectedPenPresetId,
-                        onSelectedPenPresetIdChange = onSelectedPenPresetIdChange,
-                        selectedHighlighterPresetId = selectedHighlighterPresetId,
-                        onSelectedHighlighterPresetIdChange = onSelectedHighlighterPresetIdChange,
-                        penPresets = penPresets,
-                        highlighterPresets = highlighterPresets,
-                        onAddPenPreset = onAddPenPreset,
-                        onDeletePenPreset = onDeletePenPreset,
-                        onClose = { onActiveMenuToolChange(null) }
-                    )
+                    BrushOrColorPanel(ToolType.PEN)
                 }
             }
 
@@ -201,7 +255,8 @@ internal fun BoxScope.CanvasToolbarLayer(
                     automationTag = AutomationTags.canvasActionHighlighter,
                     isSelected = selectedToolType == ToolType.HIGHLIGHTER,
                     onClick = { onConfigurableToolTap(ToolType.HIGHLIGHTER) },
-                    showMenu = activeMenuTool == ToolType.HIGHLIGHTER && selectedToolType == ToolType.HIGHLIGHTER,
+                    showMenu = (activeMenuTool == ToolType.HIGHLIGHTER && selectedToolType == ToolType.HIGHLIGHTER) ||
+                        (colorEditTarget != null && activeMenuTool == selectedToolType && lastWritingAction == ToolbarAction.HIGHLIGHTER),
                     onDismissMenu = { onActiveMenuToolChange(null) },
                     indicatorColor = highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }
                         ?.effectiveColor ?: highlighterPresets.first().effectiveColor,
@@ -210,18 +265,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                     indicatorWidth = ToolbarStatusIndicatorWidth,
                     indicatorThickness = 2.25.dp,
                 ) {
-                    BrushSettingsPanel(
-                        toolType = ToolType.HIGHLIGHTER,
-                        selectedPenPresetId = selectedPenPresetId,
-                        onSelectedPenPresetIdChange = onSelectedPenPresetIdChange,
-                        selectedHighlighterPresetId = selectedHighlighterPresetId,
-                        onSelectedHighlighterPresetIdChange = onSelectedHighlighterPresetIdChange,
-                        penPresets = penPresets,
-                        highlighterPresets = highlighterPresets,
-                        onAddPenPreset = onAddPenPreset,
-                        onDeletePenPreset = onDeletePenPreset,
-                        onClose = { onActiveMenuToolChange(null) }
-                    )
+                    BrushOrColorPanel(ToolType.HIGHLIGHTER)
                 }
             }
 
@@ -356,6 +400,44 @@ internal fun BoxScope.CanvasToolbarLayer(
                     modifier = Modifier.automationTag(AutomationTags.canvasActionRedo),
                     buttonSize = ToolbarActionMinSize,
                     iconSize = ToolbarActionIconSize,
+                )
+            }
+        }
+        if (action == lastWritingAction) {
+            val family = when (selectedToolType) {
+                ToolType.PEN -> QuickColorFamily.PEN
+                ToolType.HIGHLIGHTER -> QuickColorFamily.HIGHLIGHTER
+                else -> null
+            }
+            if (family != null) {
+                val colors = quickColorSettings.colors(family)
+                val selectedIndex = when (family) {
+                    QuickColorFamily.PEN -> quickColorSettings.lastPenIndex
+                    QuickColorFamily.HIGHLIGHTER -> quickColorSettings.lastHighlighterIndex
+                }?.takeIf { index ->
+                    val brushColor = when (family) {
+                        QuickColorFamily.PEN -> penPresets.firstOrNull { it.id == selectedPenPresetId }?.color
+                        QuickColorFamily.HIGHLIGHTER -> highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }?.color
+                    }
+                    brushColor?.toArgb() == colors.getOrNull(index)
+                }
+                QuickColorGroup(
+                    colors = colors,
+                    selectedIndex = selectedIndex,
+                    orientation = toolbarConfig.orientation,
+                    onColorClick = { index ->
+                        if (selectedIndex == index) {
+                            colorEditTarget = ColorEditTarget.QuickColor(family, index)
+                            onActiveMenuToolChange(selectedToolType)
+                        } else {
+                            val color = ComposeColor(colors[index])
+                            when (family) {
+                                QuickColorFamily.PEN -> penPresets.firstOrNull { it.id == selectedPenPresetId }?.color = color
+                                QuickColorFamily.HIGHLIGHTER -> highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }?.color = color
+                            }
+                            onQuickColorSelect(family, index)
+                        }
+                    },
                 )
             }
         }

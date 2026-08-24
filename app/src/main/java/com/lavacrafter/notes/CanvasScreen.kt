@@ -2375,6 +2375,13 @@ internal fun CanvasScreen(
                 toolbarDockPolicy = toolbarDockPolicy,
                 routeBindings = toolbarRouteBindings,
                 brushState = brushState,
+                quickColorSettings = quickColorSettingsSnapshot,
+                onQuickColorSelect = { family, index ->
+                    quickColorSettingsState.select(family, index)
+                },
+                onQuickColorUpdate = { family, index, colorArgb ->
+                    quickColorSettingsState.updateColor(family, index, colorArgb)
+                },
                 interactionKey = workspaceChromeIdentity,
                 pdfImportInFlight = pdfImport.inFlight,
                 imageImportInFlight = imageImport.inFlight,

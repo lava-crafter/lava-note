@@ -18,6 +18,8 @@ import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import com.lavacrafter.notes.data.ToolbarDockPolicy
+import com.lavacrafter.notes.data.QuickColorFamily
+import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
 
 internal data class CanvasRouteSurfaceLayerState(
     val content: CanvasSurfaceContentState,
@@ -179,6 +181,9 @@ internal object CanvasRouteLayerStateFactory {
         toolbarDockPolicy: ToolbarDockPolicy,
         routeBindings: CanvasToolbarRouteBindings,
         brushState: CanvasBrushState,
+        quickColorSettings: QuickColorSettingsSnapshot,
+        onQuickColorSelect: (QuickColorFamily, Int?) -> Unit,
+        onQuickColorUpdate: (QuickColorFamily, Int, Int) -> Unit,
         interactionKey: Any?,
         pdfImportInFlight: Boolean,
         imageImportInFlight: Boolean,
@@ -189,6 +194,9 @@ internal object CanvasRouteLayerStateFactory {
             toolbarDockPolicy = toolbarDockPolicy,
             routeBindings = routeBindings,
             brushState = brushState,
+            quickColorSettings = quickColorSettings,
+            onQuickColorSelect = onQuickColorSelect,
+            onQuickColorUpdate = onQuickColorUpdate,
             interactionKey = interactionKey,
             pdfImportInFlight = pdfImportInFlight,
             imageImportInFlight = imageImportInFlight,

@@ -6,8 +6,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.lavacrafter.notes.SettingsUiState
@@ -24,38 +24,37 @@ class FountainPenPaletteComposeUiTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
-    fun paletteProvidesScrollablePresetRowAndAddsSelectedClone() {
+    fun penPanelProvidesThreeFixedPresetTypesAndColorNavigation() {
+        var openedPresetId: String? = null
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 val brushState = remember { CanvasBrushState() }
                 Box(Modifier.fillMaxSize()) {
-                    FountainPenPalette(brushState)
+                    FountainPenPalette(brushState) { openedPresetId = it.value }
                 }
             }
         }
 
-        assertTrue(
-            composeRule.onAllNodesWithText(text(R.string.canvas_fountain_pen_settings)).fetchSemanticsNodes().isNotEmpty(),
-        )
-        composeRule.onNodeWithContentDescription(text(R.string.canvas_add_fountain_pen_preset)).performClick()
-
-        assertTrue(composeRule.onAllNodesWithText("Fountain Pen 3").fetchSemanticsNodes().isNotEmpty())
+        composeRule.onNodeWithText(text(R.string.canvas_brush_pen_1)).performClick()
+        composeRule.onNodeWithText(text(R.string.canvas_brush_pen_2)).assertIsDisplayed()
+        composeRule.onNodeWithText(text(R.string.canvas_brush_pencil)).assertIsDisplayed()
+        composeRule.onNodeWithText("#000000").performClick()
+        assertTrue(openedPresetId != null)
     }
 
     @Test
-    fun advancedColorWheelRemainsCollapsedUntilMoreColorsIsRequested() {
+    fun penPanelDoesNotContainCompleteColorPicker() {
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 val brushState = remember { CanvasBrushState() }
                 Box(Modifier.fillMaxSize()) {
-                    FountainPenPalette(brushState)
+                    FountainPenPalette(brushState) {}
                 }
             }
         }
 
         assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_color_wheel)).fetchSemanticsNodes().isEmpty())
-        composeRule.onNodeWithText(text(R.string.canvas_more_colors)).performClick()
-        assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_color_wheel)).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_more_colors)).fetchSemanticsNodes().isEmpty())
     }
 
     @Test
@@ -72,8 +71,6 @@ class FountainPenPaletteComposeUiTest {
                         onSelectedHighlighterPresetIdChange = { brushState.selectedHighlighterPresetId = it },
                         penPresets = brushState.penPresets,
                         highlighterPresets = brushState.highlighterPresets,
-                        onAddPenPreset = brushState::addPenPreset,
-                        onDeletePenPreset = brushState::deletePenPreset,
                         onClose = {},
                     )
                 }
@@ -81,9 +78,9 @@ class FountainPenPaletteComposeUiTest {
         }
 
         assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_highlighter_settings)).fetchSemanticsNodes().isNotEmpty())
-        assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_presets)).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_brush_type)).fetchSemanticsNodes().isNotEmpty())
         assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_colors)).fetchSemanticsNodes().isNotEmpty())
-        assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_opacity_value, 40)).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_transparency_value, 60)).fetchSemanticsNodes().isNotEmpty())
     }
 }
 
@@ -91,7 +88,7 @@ private fun FountainPenPaletteComposeUiTest.text(resourceId: Int, vararg formatA
     composeRule.activity.getString(resourceId, *formatArgs)
 
 @androidx.compose.runtime.Composable
-private fun FountainPenPalette(brushState: CanvasBrushState) {
+private fun FountainPenPalette(brushState: CanvasBrushState, onOpenColor: (com.lavacrafter.notes.canvas.tools.BrushPresetId) -> Unit) {
     BrushSettingsPanel(
         toolType = ToolType.PEN,
         selectedPenPresetId = brushState.selectedPenPresetId,
@@ -100,8 +97,7 @@ private fun FountainPenPalette(brushState: CanvasBrushState) {
         onSelectedHighlighterPresetIdChange = { brushState.selectedHighlighterPresetId = it },
         penPresets = brushState.penPresets,
         highlighterPresets = brushState.highlighterPresets,
-        onAddPenPreset = brushState::addPenPreset,
-        onDeletePenPreset = brushState::deletePenPreset,
+        onOpenColor = onOpenColor,
         onClose = {},
     )
 }

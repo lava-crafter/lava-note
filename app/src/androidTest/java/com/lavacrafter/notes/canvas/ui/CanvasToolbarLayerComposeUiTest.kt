@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
@@ -18,6 +19,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import com.lavacrafter.notes.R
@@ -25,6 +27,8 @@ import com.lavacrafter.notes.SettingsUiState
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.canvas.tools.CanvasBrushState
+import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
+import com.lavacrafter.notes.data.QuickColorFamily
 import com.lavacrafter.notes.data.ToolbarDockPolicy
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.shape.ShapeToolMode
@@ -73,8 +77,9 @@ class CanvasToolbarLayerComposeUiTest {
                         onSelectedHighlighterPresetIdChange = { brushState.selectedHighlighterPresetId = it },
                         penPresets = brushState.penPresets,
                         highlighterPresets = brushState.highlighterPresets,
-                        onAddPenPreset = {},
-                        onDeletePenPreset = {},
+                        quickColorSettings = QuickColorSettingsSnapshot(),
+                        onQuickColorSelect = { _, _ -> },
+                        onQuickColorUpdate = { _, _, _ -> },
                         eraserSize = brushState.eraserSize,
                         onEraserSizeChange = { brushState.eraserSize = it },
                         pdfImportInFlight = false,
@@ -211,9 +216,27 @@ class CanvasToolbarLayerComposeUiTest {
         composeRule.onNodeWithText(settings).assertIsDisplayed()
     }
 
+    @Test
+    fun quickColorFirstTapAssignsBrushAndSecondTapOpensEditor() {
+        val harness = setToolbarContent(visibleActions = listOf(ToolbarAction.PEN, ToolbarAction.HIGHLIGHTER))
+        val quickColor = composeRule.onNodeWithContentDescription("Quick color 2")
+
+        quickColor.performClick()
+        composeRule.runOnIdle {
+            assertEquals(QuickColorSettingsSnapshot.DefaultPenColors[1], harness.brushState.selectedPenPreset().color.toArgb())
+            assertEquals(1, harness.quickColors.value.lastPenIndex)
+            assertEquals(null, harness.activeMenuTool.value)
+        }
+
+        quickColor.performClick()
+        composeRule.onAllNodesWithText("Quick color 2").assertCountEquals(2)
+    }
+
     private data class ToolbarHarness(
         val selectedTool: MutableState<ToolType>,
         val activeMenuTool: MutableState<ToolType?>,
+        val brushState: CanvasBrushState,
+        val quickColors: MutableState<QuickColorSettingsSnapshot>,
     )
 
     private fun setToolbarContent(
@@ -224,6 +247,7 @@ class CanvasToolbarLayerComposeUiTest {
         val selectedTool = mutableStateOf(initialSelectedTool)
         val activeMenuTool = mutableStateOf<ToolType?>(null)
         val brushState = CanvasBrushState()
+        val quickColors = mutableStateOf(QuickColorSettingsSnapshot())
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 Box(Modifier.fillMaxSize()) {
@@ -250,8 +274,20 @@ class CanvasToolbarLayerComposeUiTest {
                         onSelectedHighlighterPresetIdChange = { brushState.selectedHighlighterPresetId = it },
                         penPresets = brushState.penPresets,
                         highlighterPresets = brushState.highlighterPresets,
-                        onAddPenPreset = {},
-                        onDeletePenPreset = {},
+                        quickColorSettings = quickColors.value,
+                        onQuickColorSelect = { family, index ->
+                            quickColors.value = when (family) {
+                                QuickColorFamily.PEN -> quickColors.value.copy(lastPenIndex = index)
+                                QuickColorFamily.HIGHLIGHTER -> quickColors.value.copy(lastHighlighterIndex = index)
+                            }
+                        },
+                        onQuickColorUpdate = { family, index, color ->
+                            val colors = quickColors.value.colors(family).toMutableList().apply { this[index] = color }
+                            quickColors.value = when (family) {
+                                QuickColorFamily.PEN -> quickColors.value.copy(penColors = colors, lastPenIndex = index)
+                                QuickColorFamily.HIGHLIGHTER -> quickColors.value.copy(highlighterColors = colors, lastHighlighterIndex = index)
+                            }
+                        },
                         eraserSize = brushState.eraserSize,
                         onEraserSizeChange = { brushState.eraserSize = it },
                         pdfImportInFlight = false,
@@ -270,6 +306,6 @@ class CanvasToolbarLayerComposeUiTest {
                 }
             }
         }
-        return ToolbarHarness(selectedTool, activeMenuTool)
+        return ToolbarHarness(selectedTool, activeMenuTool, brushState, quickColors)
     }
 }

@@ -34,6 +34,8 @@ import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.shape.ShapeToolMode
 import com.lavacrafter.notes.data.ToolbarDockPolicy
+import com.lavacrafter.notes.data.QuickColorFamily
+import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 
 internal data class CanvasToolbarUiState(
@@ -45,6 +47,9 @@ internal data class CanvasToolbarUiState(
     val selectedHighlighterPresetId: BrushPresetId,
     val penPresets: List<BrushPresetState>,
     val highlighterPresets: List<BrushPresetState>,
+    val quickColorSettings: QuickColorSettingsSnapshot,
+    val onQuickColorSelect: (QuickColorFamily, Int?) -> Unit,
+    val onQuickColorUpdate: (QuickColorFamily, Int, Int) -> Unit,
     val eraserSize: Float,
     val interactionKey: Any?,
     val pdfImportInFlight: Boolean,
@@ -59,6 +64,9 @@ internal data class CanvasToolbarUiState(
             toolbarDockPolicy: ToolbarDockPolicy,
             routeBindings: CanvasToolbarRouteBindings,
             brushState: CanvasBrushState,
+            quickColorSettings: QuickColorSettingsSnapshot,
+            onQuickColorSelect: (QuickColorFamily, Int?) -> Unit,
+            onQuickColorUpdate: (QuickColorFamily, Int, Int) -> Unit,
             interactionKey: Any?,
             pdfImportInFlight: Boolean,
             imageImportInFlight: Boolean,
@@ -73,6 +81,9 @@ internal data class CanvasToolbarUiState(
                 selectedHighlighterPresetId = routeBindings.selectedHighlighterPresetId,
                 penPresets = brushState.penPresets,
                 highlighterPresets = brushState.highlighterPresets,
+                quickColorSettings = quickColorSettings,
+                onQuickColorSelect = onQuickColorSelect,
+                onQuickColorUpdate = onQuickColorUpdate,
                 eraserSize = routeBindings.eraserSize,
                 interactionKey = interactionKey,
                 pdfImportInFlight = pdfImportInFlight,
@@ -158,8 +169,9 @@ internal fun BoxScope.CanvasToolbarChrome(
         onSelectedHighlighterPresetIdChange = controller.toolbarActions.onSelectedHighlighterPresetIdChange,
         penPresets = toolbarUiState.penPresets,
         highlighterPresets = toolbarUiState.highlighterPresets,
-        onAddPenPreset = controller.toolbarActions.onAddPenPreset,
-        onDeletePenPreset = controller.toolbarActions.onDeletePenPreset,
+        quickColorSettings = toolbarUiState.quickColorSettings,
+        onQuickColorSelect = toolbarUiState.onQuickColorSelect,
+        onQuickColorUpdate = toolbarUiState.onQuickColorUpdate,
         eraserSize = toolbarUiState.eraserSize,
         onEraserSizeChange = controller.toolbarActions.onEraserSizeChange,
         pdfImportInFlight = toolbarUiState.pdfImportInFlight,
