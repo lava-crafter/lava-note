@@ -10,10 +10,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -284,6 +286,32 @@ class CanvasToolbarLayerComposeUiTest {
             composeRule.onNodeWithTag(AutomationTags.canvasToolbar)
                 .fetchSemanticsNode().config[com.lavacrafter.notes.ui.toolbar.ToolbarOrientationSemanticsKey],
         )
+    }
+
+    @Test
+    fun brushIndicatorsKeepFixedGeometryAndReflectQuickColorSelection() {
+        setToolbarContent(visibleActions = listOf(ToolbarAction.PEN, ToolbarAction.HIGHLIGHTER))
+
+        assertIndicatorBounds(AutomationTags.canvasActionPenIndicator)
+        assertIndicatorBounds(AutomationTags.canvasActionHighlighterIndicator)
+
+        composeRule.onNodeWithContentDescription("Quick color 2").performClick()
+        composeRule.waitForIdle()
+
+        val image = composeRule.onNodeWithTag(
+            AutomationTags.canvasActionPenIndicator,
+            useUnmergedTree = true,
+        ).captureToImage()
+        assertEquals(
+            QuickColorSettingsSnapshot.DefaultPenColors[1],
+            image.toPixelMap()[image.width / 2, image.height / 2].toArgb(),
+        )
+    }
+
+    private fun assertIndicatorBounds(tag: String) {
+        val bounds = composeRule.onNodeWithTag(tag, useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertEquals(22f, bounds.right.value - bounds.left.value, 0.5f)
+        assertEquals(3f, bounds.bottom.value - bounds.top.value, 0.5f)
     }
 
     private data class ToolbarHarness(

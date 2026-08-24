@@ -21,6 +21,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -84,6 +85,38 @@ class LavaComponentsComposeUiTest {
         composeRule.onNodeWithContentDescription("Selected tool")
             .assertIsSelected()
             .assertHasClickAction()
+    }
+
+    @Test
+    fun selectedIconButtonKeepsItsHitTargetWhenItsVisualsAreInset() {
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LavaSelectableIconButton(
+                    selected = true,
+                    onClick = {},
+                    contentDescription = "Inset selected tool",
+                    minimumSize = 36.dp,
+                    visualInset = 2.dp,
+                ) {
+                    androidx.compose.material3.Icon(
+                        Icons.Default.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp).testTag("inset-selected-icon"),
+                    )
+                }
+            }
+        }
+
+        val buttonBounds = composeRule.onNodeWithContentDescription("Inset selected tool")
+            .assertIsSelected()
+            .getUnclippedBoundsInRoot()
+        val iconBounds = composeRule.onNodeWithTag("inset-selected-icon", useUnmergedTree = true)
+            .getUnclippedBoundsInRoot()
+
+        assertEquals(36f, (buttonBounds.right - buttonBounds.left).value, 0.5f)
+        assertEquals(36f, (buttonBounds.bottom - buttonBounds.top).value, 0.5f)
+        assertEquals(20f, (iconBounds.right - iconBounds.left).value, 0.5f)
+        assertEquals(20f, (iconBounds.bottom - iconBounds.top).value, 0.5f)
     }
 
     @Test

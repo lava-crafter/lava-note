@@ -36,6 +36,8 @@ internal object AutomationTags {
     const val canvasToolbar = "canvas-toolbar"
     const val canvasActionPen = "canvas-action-pen"
     const val canvasActionHighlighter = "canvas-action-highlighter"
+    const val canvasActionPenIndicator = "canvas-action-pen-indicator"
+    const val canvasActionHighlighterIndicator = "canvas-action-highlighter-indicator"
     const val canvasActionEraser = "canvas-action-eraser"
     const val canvasActionAddPage = "canvas-action-add-page"
     const val canvasActionImportPdf = "canvas-action-import-pdf"

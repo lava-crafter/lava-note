@@ -21,6 +21,7 @@ fun LavaSelectableIconButton(
     containerColor: Color = Color.Transparent,
     contentColor: Color? = null,
     minimumSize: Dp = 48.dp,
+    visualInset: Dp = 0.dp,
     content: @Composable BoxScope.() -> Unit,
 ) {
     LavaInteractiveSurface(
@@ -35,6 +36,7 @@ fun LavaSelectableIconButton(
         contentColor = contentColor,
         minWidth = minimumSize,
         minHeight = minimumSize,
+        visualInset = visualInset,
         content = content,
     )
 }

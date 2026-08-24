@@ -56,6 +56,7 @@ internal fun LavaInteractiveSurface(
     containerColor: Color = Color.Transparent,
     contentColor: Color? = null,
     contentPadding: PaddingValues = PaddingValues(LavaSpacing.small),
+    visualInset: Dp = 0.dp,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -110,8 +111,6 @@ internal fun LavaInteractiveSurface(
         modifier = modifier
             .sizeIn(minWidth = minWidth, minHeight = minHeight)
             .then(interactionModifier)
-            .background(animatedColor, shape)
-            .border(borderWidth, borderColor, shape)
             .semantics(mergeDescendants = true) {
                 if (contentDescription != null) {
                     this.contentDescription = contentDescription
@@ -122,13 +121,25 @@ internal fun LavaInteractiveSurface(
                 if (onClick != null) {
                     this.role = Role.Button
                 }
-            }
-            .padding(contentPadding),
+            },
         contentAlignment = Alignment.Center,
         content = {
-            androidx.compose.runtime.CompositionLocalProvider(
-                LocalContentColor provides resolvedContentColor,
-            ) { content() }
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .padding(visualInset)
+                    .background(animatedColor, shape)
+                    .border(borderWidth, borderColor, shape),
+            )
+            Box(
+                modifier = Modifier
+                    .padding(contentPadding),
+                contentAlignment = Alignment.Center,
+            ) {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    LocalContentColor provides resolvedContentColor,
+                ) { content() }
+            }
         },
     )
 }

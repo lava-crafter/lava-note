@@ -17,10 +17,12 @@ limitations under the License.
 */
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -85,6 +87,11 @@ import com.lavacrafter.notes.ui.toolbar.ToolbarAction
 import com.lavacrafter.notes.ui.toolbar.ToolbarActionIconSize
 import com.lavacrafter.notes.ui.toolbar.ToolbarActionMinSize
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
+import com.lavacrafter.notes.ui.toolbar.ToolbarSelectionVisualInset
+import com.lavacrafter.notes.ui.toolbar.ToolbarStatusIndicatorBorderWidth
+import com.lavacrafter.notes.ui.toolbar.ToolbarStatusIndicatorBottomInset
+import com.lavacrafter.notes.ui.toolbar.ToolbarStatusIndicatorMaxThickness
+import com.lavacrafter.notes.ui.toolbar.ToolbarStatusIndicatorMinThickness
 import com.lavacrafter.notes.ui.toolbar.ToolbarStatusIndicatorWidth
 import com.lavacrafter.notes.ui.toolbar.resolvedOrientation
 import com.lavacrafter.notes.ui.design.component.LavaIconButton
@@ -249,7 +256,11 @@ internal fun BoxScope.CanvasToolbarLayer(
                     buttonSize = ToolbarActionMinSize,
                     iconSize = ToolbarActionIconSize,
                     indicatorWidth = ToolbarStatusIndicatorWidth,
-                    indicatorThickness = fountainPenStatusStrokeWidth(selectedPenPreset.size) * 0.75f,
+                    indicatorThickness = fountainPenStatusStrokeWidth(selectedPenPreset.size).coerceIn(
+                        ToolbarStatusIndicatorMinThickness,
+                        ToolbarStatusIndicatorMaxThickness,
+                    ),
+                    indicatorAutomationTag = AutomationTags.canvasActionPenIndicator,
                 ) {
                     BrushOrColorPanel(ToolType.PEN)
                 }
@@ -269,7 +280,8 @@ internal fun BoxScope.CanvasToolbarLayer(
                     buttonSize = ToolbarActionMinSize,
                     iconSize = ToolbarActionIconSize,
                     indicatorWidth = ToolbarStatusIndicatorWidth,
-                    indicatorThickness = 2.25.dp,
+                    indicatorThickness = ToolbarStatusIndicatorMinThickness,
+                    indicatorAutomationTag = AutomationTags.canvasActionHighlighterIndicator,
                 ) {
                     BrushOrColorPanel(ToolType.HIGHLIGHTER)
                 }
@@ -600,6 +612,7 @@ internal fun ToolButtonWithMenu(
     showMenu: Boolean,
     onDismissMenu: () -> Unit,
     indicatorColor: ComposeColor? = null,
+    indicatorAutomationTag: String? = null,
     indicatorThickness: androidx.compose.ui.unit.Dp = 3.dp,
     indicatorWidth: androidx.compose.ui.unit.Dp = 24.dp,
     buttonSize: androidx.compose.ui.unit.Dp = 48.dp,
@@ -619,6 +632,7 @@ internal fun ToolButtonWithMenu(
                     MaterialTheme.colorScheme.onSurface
                 },
                 minimumSize = buttonSize,
+                visualInset = ToolbarSelectionVisualInset,
                 modifier = Modifier.automationTag(automationTag),
             ) {
                 Icon(
@@ -632,8 +646,15 @@ internal fun ToolButtonWithMenu(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .offset(y = -ToolbarStatusIndicatorBottomInset)
                     .size(width = indicatorWidth, height = indicatorThickness)
                     .background(indicatorColor, androidx.compose.foundation.shape.CircleShape)
+                    .border(
+                        width = ToolbarStatusIndicatorBorderWidth,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f),
+                        shape = androidx.compose.foundation.shape.CircleShape,
+                    )
+                    .automationTag(indicatorAutomationTag)
             )
         }
         DropdownMenu(
@@ -690,6 +711,7 @@ private fun ToolbarActionIconButton(
                     MaterialTheme.colorScheme.onSurface
                 },
                 minimumSize = buttonSize,
+                visualInset = ToolbarSelectionVisualInset,
                 modifier = modifier,
             ) {
                 Icon(
