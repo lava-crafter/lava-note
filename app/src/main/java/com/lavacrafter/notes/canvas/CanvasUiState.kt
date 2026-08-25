@@ -71,6 +71,8 @@ internal class CanvasToolState(private val state: CanvasUiState) {
     var shapesModeEnabled by state::shapesModeEnabled
     var sidebarVisible by state::sidebarVisible
     var selectedToolType by state::selectedToolType
+    val lastWritingToolType: ToolType
+        get() = state.lastWritingToolType
     var selectedShapeMode by state::selectedShapeMode
     var regularShapeEnabled by state::regularShapeEnabled
     var selectedPenPresetId by state::selectedPenPresetId
@@ -197,7 +199,17 @@ internal class CanvasUiState(
     var savedCanvasWidth by mutableStateOf<Float?>(null)
     var savedCanvasHeight by mutableStateOf<Float?>(null)
 
-    var selectedToolType by mutableStateOf(ToolType.PEN)
+    private var selectedToolTypeState by mutableStateOf(ToolType.PEN)
+    var selectedToolType: ToolType
+        get() = selectedToolTypeState
+        set(value) {
+            selectedToolTypeState = value
+            if (value == ToolType.PEN || value == ToolType.HIGHLIGHTER) {
+                lastWritingToolType = value
+            }
+        }
+    var lastWritingToolType by mutableStateOf(ToolType.PEN)
+        private set
     var selectedPenPresetId by mutableStateOf(BrushPresetId.DefaultPen1)
     var selectedHighlighterPresetId by mutableStateOf(BrushPresetId.DefaultHighlighter1)
     var selectedShapeMode by mutableStateOf(ShapeToolMode.AUTO)

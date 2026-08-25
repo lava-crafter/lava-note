@@ -114,6 +114,20 @@ internal fun resolveToolTap(
     ToolTapResult.SelectOnly
 }
 
+internal fun quickColorToolType(
+    selectedToolType: ToolType,
+    lastWritingToolType: ToolType,
+): ToolType = when (selectedToolType) {
+    ToolType.PEN, ToolType.HIGHLIGHTER -> selectedToolType
+    else -> lastWritingToolType
+}
+
+internal fun ToolType.quickColorFamily(): QuickColorFamily = when (this) {
+    ToolType.PEN -> QuickColorFamily.PEN
+    ToolType.HIGHLIGHTER -> QuickColorFamily.HIGHLIGHTER
+    else -> error("Quick colors require a writing tool")
+}
+
 @Composable
 internal fun BoxScope.CanvasToolbarLayer(
     toolbarConfig: ToolbarLayoutConfig,
@@ -121,6 +135,7 @@ internal fun BoxScope.CanvasToolbarLayer(
     onToolbarConfigChanged: (ToolbarLayoutConfig) -> Unit,
     onToolbarBoundsChanged: (androidx.compose.ui.geometry.Rect?) -> Unit,
     selectedToolType: ToolType,
+    lastWritingToolType: ToolType,
     activeMenuTool: ToolType?,
     onActiveMenuToolChange: (ToolType?) -> Unit,
     onSelectedToolTypeChange: (ToolType) -> Unit,
@@ -422,42 +437,38 @@ internal fun BoxScope.CanvasToolbarLayer(
             }
         }
         if (action == lastWritingAction) {
-            val family = when (selectedToolType) {
-                ToolType.PEN -> QuickColorFamily.PEN
-                ToolType.HIGHLIGHTER -> QuickColorFamily.HIGHLIGHTER
-                else -> null
-            }
-            if (family != null) {
-                val colors = quickColorSettings.colors(family)
-                val selectedIndex = when (family) {
-                    QuickColorFamily.PEN -> quickColorSettings.lastPenIndex
-                    QuickColorFamily.HIGHLIGHTER -> quickColorSettings.lastHighlighterIndex
-                }?.takeIf { index ->
-                    val brushColor = when (family) {
-                        QuickColorFamily.PEN -> penPresets.firstOrNull { it.id == selectedPenPresetId }?.color
-                        QuickColorFamily.HIGHLIGHTER -> highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }?.color
-                    }
-                    brushColor?.toArgb() == colors.getOrNull(index)
+            val displayedWritingToolType = quickColorToolType(selectedToolType, lastWritingToolType)
+            val family = displayedWritingToolType.quickColorFamily()
+            val colors = quickColorSettings.colors(family)
+            val selectedIndex = when (family) {
+                QuickColorFamily.PEN -> quickColorSettings.lastPenIndex
+                QuickColorFamily.HIGHLIGHTER -> quickColorSettings.lastHighlighterIndex
+            }?.takeIf { index ->
+                val brushColor = when (family) {
+                    QuickColorFamily.PEN -> penPresets.firstOrNull { it.id == selectedPenPresetId }?.color
+                    QuickColorFamily.HIGHLIGHTER -> highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }?.color
                 }
-                QuickColorGroup(
-                    colors = colors,
-                    selectedIndex = selectedIndex,
-                    orientation = toolbarOrientation,
-                    onColorClick = { index ->
-                        if (selectedIndex == index) {
-                            colorEditTarget = ColorEditTarget.QuickColor(family, index)
-                            onActiveMenuToolChange(selectedToolType)
-                        } else {
-                            val color = ComposeColor(colors[index])
-                            when (family) {
-                                QuickColorFamily.PEN -> penPresets.firstOrNull { it.id == selectedPenPresetId }?.color = color
-                                QuickColorFamily.HIGHLIGHTER -> highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }?.color = color
-                            }
-                            onQuickColorSelect(family, index)
-                        }
-                    },
-                )
+                brushColor?.toArgb() == colors.getOrNull(index)
             }
+            QuickColorGroup(
+                colors = colors,
+                selectedIndex = selectedIndex,
+                orientation = toolbarOrientation,
+                onColorClick = { index ->
+                    if (selectedToolType == displayedWritingToolType && selectedIndex == index) {
+                        colorEditTarget = ColorEditTarget.QuickColor(family, index)
+                        onActiveMenuToolChange(selectedToolType)
+                    } else {
+                        val color = ComposeColor(colors[index])
+                        when (family) {
+                            QuickColorFamily.PEN -> penPresets.firstOrNull { it.id == selectedPenPresetId }?.color = color
+                            QuickColorFamily.HIGHLIGHTER -> highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }?.color = color
+                        }
+                        onQuickColorSelect(family, index)
+                        onSelectedToolTypeChange(displayedWritingToolType)
+                    }
+                },
+            )
         }
     }
 

@@ -1,0 +1,27 @@
+package com.lavacrafter.notes.canvas
+
+import com.lavacrafter.notes.model.ToolType
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class CanvasUiStateTest {
+    @Test
+    fun writingToolRemainsAvailableWhileUsingNonWritingTools() {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null)
+
+        assertEquals(ToolType.PEN, state.selectedToolType)
+        assertEquals(ToolType.PEN, state.lastWritingToolType)
+
+        state.selectedToolType = ToolType.HIGHLIGHTER
+        state.selectedToolType = ToolType.ERASER
+        assertEquals(ToolType.ERASER, state.selectedToolType)
+        assertEquals(ToolType.HIGHLIGHTER, state.lastWritingToolType)
+
+        state.selectedToolType = ToolType.LASSO
+        state.selectedToolType = ToolType.SHAPES
+        assertEquals(ToolType.HIGHLIGHTER, state.lastWritingToolType)
+
+        state.selectedToolType = ToolType.PEN
+        assertEquals(ToolType.PEN, state.lastWritingToolType)
+    }
+}

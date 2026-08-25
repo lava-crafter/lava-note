@@ -50,6 +50,7 @@ class CanvasToolbarLayerComposeUiTest {
     fun firstTapOnUnselectedBrushSelectsWithoutOpeningSettings() {
         lateinit var brushState: CanvasBrushState
         var selectedTool by mutableStateOf(ToolType.PEN)
+        var lastWritingTool by mutableStateOf(ToolType.PEN)
         var activeMenuTool by mutableStateOf<ToolType?>(null)
 
         composeRule.setContent {
@@ -64,6 +65,7 @@ class CanvasToolbarLayerComposeUiTest {
                         onToolbarConfigChanged = {},
                         onToolbarBoundsChanged = {},
                         selectedToolType = selectedTool,
+                        lastWritingToolType = lastWritingTool,
                         activeMenuTool = activeMenuTool,
                         onActiveMenuToolChange = { tool ->
                             activeMenuTool = tool?.takeIf { it == selectedTool }
@@ -72,6 +74,9 @@ class CanvasToolbarLayerComposeUiTest {
                             if (selectedTool != tool) {
                                 activeMenuTool = null
                                 selectedTool = tool
+                                if (tool == ToolType.PEN || tool == ToolType.HIGHLIGHTER) {
+                                    lastWritingTool = tool
+                                }
                             }
                         },
                         onShapesModeEnabled = {},
@@ -269,6 +274,48 @@ class CanvasToolbarLayerComposeUiTest {
     }
 
     @Test
+    fun quickColorFromEraserSelectsTheLastWritingBrush() {
+        val harness = setToolbarContent(
+            visibleActions = listOf(ToolbarAction.PEN, ToolbarAction.HIGHLIGHTER, ToolbarAction.ERASER),
+        )
+
+        composeRule.onNodeWithTag(AutomationTags.canvasActionHighlighter).performClick()
+        composeRule.onNodeWithTag(AutomationTags.canvasActionEraser).performClick()
+        composeRule.onNodeWithContentDescription("Quick color 2").performClick()
+
+        composeRule.runOnIdle {
+            assertEquals(ToolType.HIGHLIGHTER, harness.selectedTool.value)
+            assertEquals(ToolType.HIGHLIGHTER, harness.lastWritingTool.value)
+            assertEquals(
+                QuickColorSettingsSnapshot.DefaultHighlighterColors[1],
+                harness.brushState.selectedHighlighterPreset().color.toArgb(),
+            )
+            assertEquals(1, harness.quickColors.value.lastHighlighterIndex)
+            assertEquals(null, harness.activeMenuTool.value)
+        }
+        composeRule.onAllNodesWithText("Quick color 2").assertCountEquals(0)
+    }
+
+    @Test
+    fun selectedQuickColorFromEraserSelectsPenInsteadOfOpeningEditor() {
+        val harness = setToolbarContent(
+            visibleActions = listOf(ToolbarAction.PEN, ToolbarAction.ERASER),
+        )
+
+        composeRule.onNodeWithContentDescription("Quick color 2").performClick()
+        composeRule.onNodeWithTag(AutomationTags.canvasActionEraser).performClick()
+        composeRule.onNodeWithContentDescription("Quick color 2").performClick()
+
+        composeRule.runOnIdle {
+            assertEquals(ToolType.PEN, harness.selectedTool.value)
+            assertEquals(ToolType.PEN, harness.lastWritingTool.value)
+            assertEquals(1, harness.quickColors.value.lastPenIndex)
+            assertEquals(null, harness.activeMenuTool.value)
+        }
+        composeRule.onAllNodesWithText("Quick color 2").assertCountEquals(0)
+    }
+
+    @Test
     fun dockedQuickColorsUseTheEdgeResolvedOrientationAndStayWithinTheDockWidth() {
         setToolbarContent(
             toolbarConfig = ToolbarLayoutConfig(
@@ -316,6 +363,7 @@ class CanvasToolbarLayerComposeUiTest {
 
     private data class ToolbarHarness(
         val selectedTool: MutableState<ToolType>,
+        val lastWritingTool: MutableState<ToolType>,
         val activeMenuTool: MutableState<ToolType?>,
         val brushState: CanvasBrushState,
         val quickColors: MutableState<QuickColorSettingsSnapshot>,
@@ -329,6 +377,9 @@ class CanvasToolbarLayerComposeUiTest {
         toolbarDockPolicy: ToolbarDockPolicy = ToolbarDockPolicy.DISABLED,
     ): ToolbarHarness {
         val selectedTool = mutableStateOf(initialSelectedTool)
+        val lastWritingTool = mutableStateOf(
+            initialSelectedTool.takeIf { it == ToolType.PEN || it == ToolType.HIGHLIGHTER } ?: ToolType.PEN,
+        )
         val activeMenuTool = mutableStateOf<ToolType?>(null)
         val brushState = CanvasBrushState()
         val quickColors = mutableStateOf(QuickColorSettingsSnapshot())
@@ -341,6 +392,7 @@ class CanvasToolbarLayerComposeUiTest {
                         onToolbarConfigChanged = {},
                         onToolbarBoundsChanged = {},
                         selectedToolType = selectedTool.value,
+                        lastWritingToolType = lastWritingTool.value,
                         activeMenuTool = activeMenuTool.value,
                         onActiveMenuToolChange = { tool ->
                             activeMenuTool.value = tool?.takeIf { it == selectedTool.value }
@@ -349,6 +401,9 @@ class CanvasToolbarLayerComposeUiTest {
                             if (selectedTool.value != tool) {
                                 activeMenuTool.value = null
                                 selectedTool.value = tool
+                                if (tool == ToolType.PEN || tool == ToolType.HIGHLIGHTER) {
+                                    lastWritingTool.value = tool
+                                }
                             }
                         },
                         onShapesModeEnabled = onShapesModeEnabled,
@@ -390,6 +445,6 @@ class CanvasToolbarLayerComposeUiTest {
                 }
             }
         }
-        return ToolbarHarness(selectedTool, activeMenuTool, brushState, quickColors)
+        return ToolbarHarness(selectedTool, lastWritingTool, activeMenuTool, brushState, quickColors)
     }
 }

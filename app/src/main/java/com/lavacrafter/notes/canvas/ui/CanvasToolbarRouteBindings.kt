@@ -31,6 +31,8 @@ internal class CanvasToolbarRouteBindings(
     var activeMenuTool by toolState::activeMenuTool
     var shapesModeEnabled by toolState::shapesModeEnabled
     var sidebarVisible by toolState::sidebarVisible
+    val lastWritingToolType: com.lavacrafter.notes.model.ToolType
+        get() = toolState.lastWritingToolType
     var selectedShapeMode by toolState::selectedShapeMode
     var regularShapeEnabled by toolState::regularShapeEnabled
 
