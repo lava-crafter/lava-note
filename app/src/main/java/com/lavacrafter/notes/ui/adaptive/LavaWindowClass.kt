@@ -22,19 +22,13 @@ data class LavaWindowClass(
             LavaWindowWidthClass.EXPANDED -> LavaNavigationLayout.PERMANENT
         }
 
-    /**
-     * Medium layouts gain a category pane only when the content area can
-     * support it; expanded layouts always retain the two-pane presentation.
-     */
-    fun settingsLayout(availableWidth: Dp): LavaSettingsLayout = when (width) {
-        LavaWindowWidthClass.COMPACT -> LavaSettingsLayout.SINGLE_PANE
-        LavaWindowWidthClass.MEDIUM -> if (availableWidth >= SETTINGS_TWO_PANE_MIN_WIDTH) {
+    /** Settings presentation follows the feature's actual available width. */
+    fun settingsLayout(availableWidth: Dp): LavaSettingsLayout =
+        if (availableWidth >= SETTINGS_TWO_PANE_MIN_WIDTH) {
             LavaSettingsLayout.TWO_PANE
         } else {
             LavaSettingsLayout.SINGLE_PANE
         }
-        LavaWindowWidthClass.EXPANDED -> LavaSettingsLayout.TWO_PANE
-    }
 
     companion object {
         val Compact = LavaWindowClass(LavaWindowWidthClass.COMPACT)

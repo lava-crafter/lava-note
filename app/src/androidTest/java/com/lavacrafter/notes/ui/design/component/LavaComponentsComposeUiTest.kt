@@ -91,12 +91,12 @@ class LavaComponentsComposeUiTest {
     fun selectedIconButtonKeepsItsHitTargetWhenItsVisualsAreInset() {
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
-                LavaSelectableIconButton(
-                    selected = true,
-                    onClick = {},
-                    contentDescription = "Inset selected tool",
-                    minimumSize = 36.dp,
-                    visualInset = 2.dp,
+                    LavaSelectableIconButton(
+                        selected = true,
+                        onClick = {},
+                        contentDescription = "Inset selected tool",
+                        minimumSize = 48.dp,
+                        visualInset = 6.dp,
                 ) {
                     androidx.compose.material3.Icon(
                         Icons.Default.Check,
@@ -113,8 +113,8 @@ class LavaComponentsComposeUiTest {
         val iconBounds = composeRule.onNodeWithTag("inset-selected-icon", useUnmergedTree = true)
             .getUnclippedBoundsInRoot()
 
-        assertEquals(36f, (buttonBounds.right - buttonBounds.left).value, 0.5f)
-        assertEquals(36f, (buttonBounds.bottom - buttonBounds.top).value, 0.5f)
+        assertEquals(48f, (buttonBounds.right - buttonBounds.left).value, 0.5f)
+        assertEquals(48f, (buttonBounds.bottom - buttonBounds.top).value, 0.5f)
         assertEquals(20f, (iconBounds.right - iconBounds.left).value, 0.5f)
         assertEquals(20f, (iconBounds.bottom - iconBounds.top).value, 0.5f)
     }

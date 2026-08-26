@@ -29,22 +29,22 @@ class LavaWindowClassTest {
     }
 
     @Test
-    fun settingsPresentationUsesAvailableWidthOnlyForMedium() {
-        assertEquals(
-            LavaSettingsLayout.SINGLE_PANE,
-            LavaWindowClass(LavaWindowWidthClass.COMPACT).settingsLayout(900.dp),
+    fun settingsPresentationUsesAvailableWidthForEveryWindowClass() {
+        val expectedByWidth = mapOf(
+            500 to LavaSettingsLayout.SINGLE_PANE,
+            719 to LavaSettingsLayout.SINGLE_PANE,
+            720 to LavaSettingsLayout.TWO_PANE,
+            900 to LavaSettingsLayout.TWO_PANE,
         )
-        assertEquals(
-            LavaSettingsLayout.SINGLE_PANE,
-            LavaWindowClass(LavaWindowWidthClass.MEDIUM).settingsLayout(719.dp),
-        )
-        assertEquals(
-            LavaSettingsLayout.TWO_PANE,
-            LavaWindowClass(LavaWindowWidthClass.MEDIUM).settingsLayout(720.dp),
-        )
-        assertEquals(
-            LavaSettingsLayout.TWO_PANE,
-            LavaWindowClass(LavaWindowWidthClass.EXPANDED).settingsLayout(500.dp),
-        )
+
+        LavaWindowWidthClass.entries.forEach { windowWidthClass ->
+            expectedByWidth.forEach { (availableWidth, expectedLayout) ->
+                assertEquals(
+                    "$windowWidthClass at ${availableWidth}dp",
+                    expectedLayout,
+                    LavaWindowClass(windowWidthClass).settingsLayout(availableWidth.dp),
+                )
+            }
+        }
     }
 }

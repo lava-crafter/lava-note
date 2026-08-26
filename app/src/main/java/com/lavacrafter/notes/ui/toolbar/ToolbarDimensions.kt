@@ -19,12 +19,16 @@ limitations under the License.
 import androidx.compose.ui.unit.dp
 
 /** Shared physical dimensions for the canvas drawing toolbar. */
-internal val ToolbarActionMinSize = 36.dp
+internal val ToolbarActionHitSize = 48.dp
+internal val ToolbarActionVisualSize = 36.dp
 internal val ToolbarActionIconSize = 20.dp
-internal val ToolbarSelectionVisualInset = 2.dp
+internal val ToolbarQuickColorHitSize = 48.dp
+internal val ToolbarQuickColorDotSize = 24.dp
+internal val ToolbarQuickColorSelectedDotSize = 28.dp
+internal val ToolbarSelectionVisualInset = (ToolbarActionHitSize - ToolbarActionVisualSize) / 2
 internal val ToolbarStatusIndicatorWidth = 22.dp
 internal val ToolbarStatusIndicatorMinThickness = 3.dp
 internal val ToolbarStatusIndicatorMaxThickness = 4.dp
 internal val ToolbarStatusIndicatorBottomInset = 3.dp
 internal val ToolbarStatusIndicatorBorderWidth = 0.75.dp
-internal val ToolbarDockedRegionThickness = 44.dp
+internal val ToolbarDockedRegionThickness = 48.dp

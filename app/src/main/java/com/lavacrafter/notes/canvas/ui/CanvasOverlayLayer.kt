@@ -121,6 +121,7 @@ import com.lavacrafter.notes.ui.design.component.LavaMenu
 import com.lavacrafter.notes.ui.design.component.LavaTooltip
 import com.lavacrafter.notes.model.PageSpec
 import com.lavacrafter.notes.ui.toolbar.RightFastScrollIndicator
+import com.lavacrafter.notes.workspace.ui.resolveWorkspaceSidebarWidth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -313,16 +314,29 @@ internal fun BoxScope.CanvasOverlayLayer(
             onDispose { onWorkspaceSidebarContent(null) }
         }
     } else {
-        if (state.sidebarVisible) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val sidebarWidth = resolveWorkspaceSidebarWidth(
+                availableWidth = maxWidth,
+                leftReservedWidth = 0.dp,
+                rightReservedWidth = 0.dp,
+            )
+            if (state.sidebarVisible) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = sidebarWidth)
+                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
+                        .clickable { onSidebarVisibleChange(false) },
+                )
+            }
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(start = 280.dp)
-                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
-                    .clickable { onSidebarVisibleChange(false) },
-            )
+                    .fillMaxHeight()
+                    .width(sidebarWidth),
+            ) {
+                sidebarContent()
+            }
         }
-        sidebarContent()
     }
 
     if (pageLayout != null && pageCount > 0 && fastScrollVisible) {
@@ -553,7 +567,7 @@ internal fun BoxScope.CanvasSidebarLayer(
         Surface(
             modifier = Modifier
                 .fillMaxHeight()
-                .width(280.dp)
+                .fillMaxWidth()
                 // During a drag the host keeps this content composed but hidden.
                 // A normal close must remain opaque so AnimatedVisibility can show its exit motion.
                 .alpha(if (keepSidebarComposed && !sidebarVisible) 0f else 1f),
@@ -968,7 +982,7 @@ private fun PageThumbnailItem(
                             label = stringResource(R.string.canvas_delete),
                             onClick = onDelete,
                             destructive = true,
-                            requiresConfirmation = false,
+                            confirmation = null,
                         ),
                     ),
                 )

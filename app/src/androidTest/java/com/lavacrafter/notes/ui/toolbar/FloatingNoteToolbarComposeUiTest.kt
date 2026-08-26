@@ -86,11 +86,11 @@ class FloatingNoteToolbarComposeUiTest {
                         onConfigChanged = {},
                         moveToolbarContentDescription = "Move toolbar",
                         modifier = Modifier.testTag("floating-toolbar"),
-                    ) { action ->
+                    ) {
                         Box(
                             Modifier
                                 .size(48.dp)
-                                .testTag("toolbar-action-${action.name}")
+                                .testTag("toolbar-action-PEN")
                                 .clickable { clickCount += 1 },
                         )
                     }
@@ -118,17 +118,11 @@ class FloatingNoteToolbarComposeUiTest {
                         moveToolbarContentDescription = "Move toolbar",
                         onDragStarted = { dragStartCount += 1 },
                         modifier = Modifier.testTag("floating-toolbar"),
-                    ) { action ->
+                    ) {
                         Box(
                             Modifier
                                 .size(48.dp)
-                                .then(
-                                    if (action == ToolbarAction.PEN) {
-                                        Modifier.testTag("toolbar-action-PEN")
-                                    } else {
-                                        Modifier
-                                    },
-                                ),
+                                .testTag("toolbar-action-PEN"),
                         )
                     }
                 }
@@ -162,17 +156,11 @@ class FloatingNoteToolbarComposeUiTest {
                         moveToolbarContentDescription = "Move toolbar",
                         onDragStarted = { dragStartCount += 1 },
                         modifier = Modifier.testTag("floating-toolbar"),
-                    ) { action ->
+                    ) {
                         Box(
                             Modifier
                                 .size(48.dp)
-                                .then(
-                                    if (action == ToolbarAction.PEN) {
-                                        Modifier.testTag("toolbar-action-PEN")
-                                    } else {
-                                        Modifier
-                                    },
-                                ),
+                                .testTag("toolbar-action-PEN"),
                         )
                     }
                 }
@@ -205,11 +193,11 @@ class FloatingNoteToolbarComposeUiTest {
                         onConfigChanged = {},
                         moveToolbarContentDescription = "Move toolbar",
                         modifier = Modifier.testTag("floating-toolbar"),
-                    ) { action ->
+                    ) {
                         Box(
                             Modifier
                                 .size(48.dp)
-                                .testTag("toolbar-action-${action.name}")
+                                .testTag("toolbar-action-PEN")
                                 .clickable { clickCount += 1 },
                         )
                     }
@@ -256,7 +244,7 @@ class FloatingNoteToolbarComposeUiTest {
     }
 
     @Test
-    fun dockedToolbarUsesTheSharedFortyFourDpCrossAxis() {
+    fun dockedToolbarUsesTheSharedFortyEightDpCrossAxis() {
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 Box(Modifier.fillMaxSize()) {
@@ -277,7 +265,7 @@ class FloatingNoteToolbarComposeUiTest {
         }
 
         val bounds = composeRule.onNodeWithTag("docked-toolbar").getUnclippedBoundsInRoot()
-        assertEquals(44f, bounds.bottom.value - bounds.top.value, 0.5f)
+        assertEquals(48f, bounds.bottom.value - bounds.top.value, 0.5f)
     }
 
     @Test
@@ -346,11 +334,11 @@ class FloatingNoteToolbarComposeUiTest {
                         onConfigChanged = {},
                         moveToolbarContentDescription = "Move toolbar",
                         modifier = Modifier.testTag("floating-toolbar"),
-                    ) { action ->
+                    ) {
                         Box(
                             Modifier
                                 .size(48.dp)
-                                .testTag("toolbar-action-${action.name}")
+                                .testTag("toolbar-action-PEN")
                                 .clickable {},
                         )
                     }
@@ -382,19 +370,21 @@ class FloatingNoteToolbarComposeUiTest {
                         onConfigChanged = { configCommitCount += 1 },
                         moveToolbarContentDescription = "Move toolbar",
                         modifier = Modifier.testTag("floating-toolbar"),
-                    ) { action ->
-                        Box(
-                            Modifier
-                                .size(48.dp)
-                                .testTag("toolbar-action-${action.name}")
-                                .clickable {
-                                    when (action) {
-                                        ToolbarAction.PEN -> penClickCount += 1
-                                        ToolbarAction.UNDO -> undoClickCount += 1
-                                        else -> error("Unexpected test action: $action")
-                                    }
-                                },
-                        )
+                    ) {
+                        Row {
+                            Box(
+                                Modifier
+                                    .size(48.dp)
+                                    .testTag("toolbar-action-PEN")
+                                    .clickable { penClickCount += 1 },
+                            )
+                            Box(
+                                Modifier
+                                    .size(48.dp)
+                                    .testTag("toolbar-action-UNDO")
+                                    .clickable { undoClickCount += 1 },
+                            )
+                        }
                     }
                 }
             }
@@ -437,12 +427,12 @@ class FloatingNoteToolbarComposeUiTest {
                         onConfigChanged = { configCommitCount += 1 },
                         moveToolbarContentDescription = "Move toolbar",
                         modifier = Modifier.testTag("floating-toolbar"),
-                    ) { action ->
+                    ) {
                         Box(
                             Modifier
                                 .size(48.dp)
-                                .testTag("toolbar-action-${action.name}")
-                                .clickable { if (action == ToolbarAction.PEN) penClickCount += 1 },
+                                .testTag("toolbar-action-PEN")
+                                .clickable { penClickCount += 1 },
                         )
                     }
                 }
@@ -480,19 +470,21 @@ class FloatingNoteToolbarComposeUiTest {
                         moveToolbarContentDescription = "Move toolbar",
                         onDragStarted = { dragStartCount += 1 },
                         modifier = Modifier.testTag("floating-toolbar"),
-                    ) { action ->
-                        Box(
-                            Modifier
-                                .size(48.dp)
-                                .testTag("toolbar-action-${action.name}")
-                                .clickable {
-                                    when (action) {
-                                        ToolbarAction.PEN -> penClickCount += 1
-                                        ToolbarAction.UNDO -> undoClickCount += 1
-                                        else -> error("Unexpected test action: $action")
-                                    }
-                                },
-                        )
+                    ) {
+                        Row {
+                            Box(
+                                Modifier
+                                    .size(48.dp)
+                                    .testTag("toolbar-action-PEN")
+                                    .clickable { penClickCount += 1 },
+                            )
+                            Box(
+                                Modifier
+                                    .size(48.dp)
+                                    .testTag("toolbar-action-UNDO")
+                                    .clickable { undoClickCount += 1 },
+                            )
+                        }
                     }
                 }
             }
@@ -616,20 +608,16 @@ class FloatingNoteToolbarComposeUiTest {
                         onConfigChanged = { commitCount += 1 },
                         moveToolbarContentDescription = "Move toolbar",
                         onDragStarted = { activeMenuTool.value = null },
-                    ) { action ->
-                        if (action == ToolbarAction.PEN) {
-                            ToolButtonWithMenu(
-                                icon = Icons.Default.Brush,
-                                contentDescription = "PEN",
-                                isSelected = true,
-                                onClick = { activeMenuTool.value = ToolType.PEN },
-                                showMenu = activeMenuTool.value == ToolType.PEN,
-                                onDismissMenu = { activeMenuTool.value = null },
-                            ) {
-                                Box(Modifier.size(48.dp).testTag("pen-menu"))
-                            }
-                        } else {
-                            Box(Modifier.size(48.dp))
+                    ) {
+                        ToolButtonWithMenu(
+                            icon = Icons.Default.Brush,
+                            contentDescription = "PEN",
+                            isSelected = true,
+                            onClick = { activeMenuTool.value = ToolType.PEN },
+                            showMenu = activeMenuTool.value == ToolType.PEN,
+                            onDismissMenu = { activeMenuTool.value = null },
+                        ) {
+                            Box(Modifier.size(48.dp).testTag("pen-menu"))
                         }
                     }
                 }

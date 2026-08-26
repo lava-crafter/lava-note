@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,7 +37,20 @@ internal data class CanvasChromeRegions(
 
 private val WorkspaceTabRegionHeight = 56.dp
 private val DrawingToolbarRegionThickness = ToolbarDockedRegionThickness
-private val NoteSidebarRegionWidth = 280.dp
+private val WorkspaceSidebarPreferredWidth = 280.dp
+private val WorkspaceSidebarDismissGutter = 48.dp
+
+internal fun resolveWorkspaceSidebarWidth(
+    availableWidth: Dp,
+    leftReservedWidth: Dp,
+    rightReservedWidth: Dp,
+): Dp {
+    val usableSidebarExtent = availableWidth - leftReservedWidth - rightReservedWidth
+    return minOf(
+        WorkspaceSidebarPreferredWidth,
+        (usableSidebarExtent - WorkspaceSidebarDismissGutter).coerceAtLeast(0.dp),
+    )
+}
 
 internal fun resolveCanvasChromeRegions(
     tabBarExpanded: Boolean,
@@ -75,7 +89,13 @@ internal fun WorkspaceChromeHost(
     val workspaceTabsHeight = if (tabBarExpanded) WorkspaceTabRegionHeight else 0.dp
     val leftToolbarWidth = if (dockEdge == ToolbarDockEdge.LEFT) DrawingToolbarRegionThickness else 0.dp
 
-    Box(modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val sidebarWidth = resolveWorkspaceSidebarWidth(
+            availableWidth = maxWidth,
+            leftReservedWidth = leftToolbarWidth,
+            rightReservedWidth = regions.rightChromeWidth,
+        )
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -105,7 +125,7 @@ internal fun WorkspaceChromeHost(
                         .align(Alignment.TopStart)
                         .fillMaxSize()
                         .padding(
-                            start = leftToolbarWidth + NoteSidebarRegionWidth,
+                            start = leftToolbarWidth + sidebarWidth,
                             top = regions.topChromeHeight,
                             end = regions.rightChromeWidth,
                             bottom = regions.bottomChromeHeight,
@@ -122,7 +142,7 @@ internal fun WorkspaceChromeHost(
                         top = regions.topChromeHeight,
                         bottom = regions.bottomChromeHeight,
                     )
-                    .width(NoteSidebarRegionWidth)
+                    .width(sidebarWidth)
                     .fillMaxHeight(),
                 content = sidebarContent,
             )

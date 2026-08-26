@@ -17,9 +17,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -61,8 +62,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -229,16 +232,18 @@ private fun SettingsTwoPane(
             }
         }
         VerticalDivider()
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight(),
         ) {
+            val bodyWidth = minOf(maxWidth, 760.dp)
             LazyColumn(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .widthIn(max = 760.dp)
-                    .align(Alignment.TopCenter),
+                    .width(bodyWidth)
+                    .fillMaxHeight()
+                    .align(Alignment.TopCenter)
+                    .testTag("settings-content-body"),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
                     horizontal = 16.dp,
                     vertical = 8.dp,
@@ -553,55 +558,111 @@ private fun AccentColorSettingsItem(
     currentColor: String,
     onColorSelected: (String) -> Unit,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Palette, contentDescription = null)
-            Spacer(Modifier.width(16.dp))
-            Column {
-                Text(stringResource(R.string.settings_accent_color), style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    stringResource(R.string.settings_accent_color_description),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        Row(
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val useCompactOptions = maxWidth < 480.dp
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
         ) {
-            accentColorOptions.forEach { option ->
-                val label = stringResource(option.labelResource)
-                LavaCard(
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Palette, contentDescription = null)
+                Spacer(Modifier.width(16.dp))
+                Column {
+                    Text(stringResource(R.string.settings_accent_color), style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        stringResource(R.string.settings_accent_color_description),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (useCompactOptions) {
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .automationTag(
-                            if (option.value.equals(currentColor, ignoreCase = true)) {
-                                AutomationTags.settingsAccentColor
-                            } else {
-                                null
-                            },
-                        ),
-                    onClick = { onColorSelected(option.value) },
-                    selected = option.value.equals(currentColor, ignoreCase = true),
-                    contentDescription = label,
-                    content = {
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(top = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    accentColorOptions.forEach { option ->
+                        val label = stringResource(option.labelResource)
+                        val selected = option.value.equals(currentColor, ignoreCase = true)
                         Box(
                             modifier = Modifier
-                                .size(28.dp)
-                                .background(Color(android.graphics.Color.parseColor(option.value)), MaterialTheme.shapes.small)
-                                .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.small),
+                                .size(48.dp)
+                                .automationTag(if (selected) AutomationTags.settingsAccentColor else null)
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = { onColorSelected(option.value) },
+                                )
+                                .semantics { contentDescription = label },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .border(
+                                        width = if (selected) 2.dp else 0.dp,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            Color.Transparent
+                                        },
+                                        shape = MaterialTheme.shapes.small,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .background(
+                                            Color(android.graphics.Color.parseColor(option.value)),
+                                            MaterialTheme.shapes.small,
+                                        )
+                                        .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.small),
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    accentColorOptions.forEach { option ->
+                        val label = stringResource(option.labelResource)
+                        LavaCard(
+                            modifier = Modifier
+                                .weight(1f)
+                                .automationTag(
+                                    if (option.value.equals(currentColor, ignoreCase = true)) {
+                                        AutomationTags.settingsAccentColor
+                                    } else {
+                                        null
+                                    },
+                                ),
+                            onClick = { onColorSelected(option.value) },
+                            selected = option.value.equals(currentColor, ignoreCase = true),
+                            contentDescription = label,
+                            content = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .background(Color(android.graphics.Color.parseColor(option.value)), MaterialTheme.shapes.small)
+                                        .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.small),
+                                )
+                                Spacer(Modifier.size(4.dp))
+                                Text(label, style = MaterialTheme.typography.labelSmall)
+                            },
                         )
-                        Spacer(Modifier.size(4.dp))
-                        Text(label, style = MaterialTheme.typography.labelSmall)
-                    },
-                )
+                    }
+                }
             }
         }
     }
@@ -798,15 +859,24 @@ fun SettingsSwitchItem(
         headlineContent = { Text(title) },
         supportingContent = { Text(description) },
         leadingContent = { Icon(icon, null) },
-        trailingContent = { Switch(checked, onCheckedChange) },
+        trailingContent = {
+            Switch(
+                checked = checked,
+                onCheckedChange = null,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
+        },
         modifier = Modifier
             .automationTag(tag)
             .lavaFocusIndicator()
             .semantics {
                 contentDescription = title
-                role = Role.Switch
             }
-            .clickable(role = Role.Switch) { onCheckedChange(!checked) },
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            ),
     )
 }
 

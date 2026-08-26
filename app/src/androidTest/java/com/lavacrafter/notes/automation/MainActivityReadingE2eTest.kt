@@ -47,11 +47,11 @@ class MainActivityReadingE2eTest {
             composeRule.onNodeWithTag(actionTag).assertIsDisplayed()
         }
         composeRule.waitUntil(timeoutMillis = 30_000L) {
-            composeRule.onAllNodesWithTag("reading-enter").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("lava-menu-item:reading-mode").fetchSemanticsNodes().isNotEmpty()
         }
 
         DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "reading", "enter-requested")
-        composeRule.onNodeWithTag("reading-enter").performClick()
+        composeRule.onNodeWithTag("lava-menu-item:reading-mode").performClick()
         composeRule.onNodeWithTag("reading-surface").assertIsDisplayed()
         composeRule.onNodeWithTag("reading-exit").assertIsDisplayed()
         assertReadingPage(1)
@@ -83,9 +83,9 @@ class MainActivityReadingE2eTest {
         }
         composeRule.onNodeWithContentDescription("More options").performClick()
         composeRule.waitUntil(timeoutMillis = 30_000L) {
-            composeRule.onAllNodesWithTag("reading-enter").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("lava-menu-item:reading-mode").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithTag("reading-enter").assertIsDisplayed()
+        composeRule.onNodeWithTag("lava-menu-item:reading-mode").assertIsDisplayed()
         DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "reading", "exit-confirmed")
         fixture.writeStateSnapshot(TestRun.runId, testId, "reading-e2e")
     }

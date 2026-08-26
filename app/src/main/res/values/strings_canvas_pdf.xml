@@ -59,6 +59,10 @@
     <string name="canvas_hex">Hex</string>
     <string name="canvas_pen_color_swatch">Color %1$s</string>
     <string name="canvas_toolbar_move">Move toolbar</string>
+    <string name="canvas_toolbar_move_left">Move toolbar left</string>
+    <string name="canvas_toolbar_move_right">Move toolbar right</string>
+    <string name="canvas_toolbar_move_up">Move toolbar up</string>
+    <string name="canvas_toolbar_move_down">Move toolbar down</string>
     <string name="canvas_tool_highlighter">Highlighter</string>
     <string name="canvas_tool_eraser">Eraser</string>
     <string name="canvas_tool_lasso">Lasso</string>

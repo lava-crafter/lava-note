@@ -1,20 +1,28 @@
 package com.lavacrafter.notes.workspace.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsUiState
 import com.lavacrafter.notes.app.LavaNoteTheme
@@ -29,6 +37,7 @@ import com.lavacrafter.notes.workspace.WorkspaceId
 import com.lavacrafter.notes.workspace.WorkspaceManagerState
 import com.lavacrafter.notes.automation.AutomationTags
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -68,26 +77,31 @@ class WorkspaceTabBarComposeUiTest {
 
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
-                WorkspaceTabBar(
-                    state = state,
-                    managerState = WorkspaceManagerState(workspaceId, mapOf(workspaceId to state)),
-                    collapsed = false,
-                    onActivate = { activatedTab = it },
-                    onClose = { closedTab = it },
-                    onDuplicate = {},
-                    onTabReorder = { tab, target ->
-                        reorderedTab = tab
-                        reorderedTarget = target
-                    },
-                    onTabDragStart = { _, _, _ -> },
-                    onTabDrag = {},
-                    onTabDragEnd = {},
-                    onTabDragCancel = {},
-                    onCollapsedChange = {},
-                )
+                Box(Modifier.fillMaxWidth().height(56.dp)) {
+                    WorkspaceTabBar(
+                        state = state,
+                        managerState = WorkspaceManagerState(workspaceId, mapOf(workspaceId to state)),
+                        collapsed = false,
+                        onActivate = { activatedTab = it },
+                        onClose = { closedTab = it },
+                        onDuplicate = {},
+                        onTabReorder = { tab, target ->
+                            reorderedTab = tab
+                            reorderedTarget = target
+                        },
+                        onTabDragStart = { _, _, _ -> },
+                        onTabDrag = {},
+                        onTabDragEnd = {},
+                        onTabDragCancel = {},
+                        onCollapsedChange = {},
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
 
+        val actualWidth = composeRule.onRoot().getUnclippedBoundsInRoot().let { it.right - it.left }
+        val actualPresentation = resolveWorkspaceTabPresentation(actualWidth)
         composeRule.onNodeWithText("First note").assertIsDisplayed()
         composeRule.onNodeWithTag(AutomationTags.workspaceTab(firstTabId.value)).assertIsSelected()
         composeRule.onNodeWithText("Second note")
@@ -96,7 +110,7 @@ class WorkspaceTabBarComposeUiTest {
         composeRule.onAllNodesWithContentDescription(
             composeRule.activity.getString(R.string.workspace_close_tab),
         )
-            .assertCountEquals(2)[0]
+            .assertCountEquals(if (actualPresentation.showCloseForInactiveTabs) 2 else 1)[0]
             .performClick()
 
         composeRule.onNodeWithTag(AutomationTags.workspaceTab(secondTabId.value)).performTouchInput {
@@ -140,19 +154,22 @@ class WorkspaceTabBarComposeUiTest {
 
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
-                WorkspaceTabBar(
-                    state = state,
-                    managerState = WorkspaceManagerState(workspaceId, mapOf(workspaceId to state)),
-                    collapsed = false,
-                    onActivate = {},
-                    onClose = {},
-                    onDuplicate = { duplicated = it },
-                    onTabDragStart = { _, _, _ -> },
-                    onTabDrag = {},
-                    onTabDragEnd = {},
-                    onTabDragCancel = {},
-                    onCollapsedChange = {},
-                )
+                Box(Modifier.requiredWidth(1200.dp).height(56.dp)) {
+                    WorkspaceTabBar(
+                        state = state,
+                        managerState = WorkspaceManagerState(workspaceId, mapOf(workspaceId to state)),
+                        collapsed = false,
+                        onActivate = {},
+                        onClose = {},
+                        onDuplicate = { duplicated = it },
+                        onTabDragStart = { _, _, _ -> },
+                        onTabDrag = {},
+                        onTabDragEnd = {},
+                        onTabDragCancel = {},
+                        onCollapsedChange = {},
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
 
@@ -182,13 +199,14 @@ class WorkspaceTabBarComposeUiTest {
     }
 
     @Test
-    fun collapsedRevealRequiresTwoTapsToExpandAndThenDisappears() {
+    fun collapsedAndExpandedTabBarsToggleWithOneActivation() {
         val workspaceId = WorkspaceId("workspace")
         val firstTabId = TabId("first")
         val secondTabId = TabId("second")
         val state = twoTabWorkspaceState(workspaceId, firstTabId, secondTabId)
         var collapsed by mutableStateOf(true)
         var expandCount = 0
+        var collapseCount = 0
 
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
@@ -205,7 +223,7 @@ class WorkspaceTabBarComposeUiTest {
                     onTabDragCancel = {},
                     onCollapsedChange = {
                         collapsed = it
-                        if (!it) expandCount += 1
+                        if (it) collapseCount += 1 else expandCount += 1
                     },
                 )
             }
@@ -214,35 +232,43 @@ class WorkspaceTabBarComposeUiTest {
         composeRule.onAllNodesWithTag(AutomationTags.workspaceTab(firstTabId.value)).assertCountEquals(0)
         composeRule.onNodeWithTag(AutomationTags.workspaceActionExpandTabs).assertIsDisplayed().performClick()
         composeRule.runOnIdle {
-            assertEquals(true, collapsed)
-            assertEquals(0, expandCount)
-        }
-
-        composeRule.onNodeWithTag(AutomationTags.workspaceActionExpandTabs).performClick()
-        composeRule.runOnIdle {
             assertEquals(false, collapsed)
             assertEquals(1, expandCount)
+            assertEquals(0, collapseCount)
         }
+
         composeRule.onNodeWithTag(AutomationTags.workspaceTab(firstTabId.value)).assertIsDisplayed()
         composeRule.onAllNodesWithTag(AutomationTags.workspaceActionExpandTabs).assertCountEquals(0)
+        composeRule.onNodeWithTag(AutomationTags.workspaceActionCollapseTabs).assertIsDisplayed().performClick()
+        composeRule.runOnIdle {
+            assertEquals(true, collapsed)
+            assertEquals(1, expandCount)
+            assertEquals(1, collapseCount)
+        }
     }
 
     @Test
-    fun collapsedRevealDisarmsAfterThreeSecondsWithoutExpanding() {
+    fun tabPresentationUsesActualWidthForControlsAndBounds() {
         val workspaceId = WorkspaceId("workspace")
         val firstTabId = TabId("first")
         val secondTabId = TabId("second")
         val state = twoTabWorkspaceState(workspaceId, firstTabId, secondTabId)
-        var expandCount = 0
+        var hostWidth by mutableStateOf(360.dp)
+        val cases = listOf(
+            360.dp to WorkspaceTabPresentation.COMPACT,
+            600.dp to WorkspaceTabPresentation.MEDIUM,
+            839.dp to WorkspaceTabPresentation.MEDIUM,
+            840.dp to WorkspaceTabPresentation.EXPANDED,
+            1200.dp to WorkspaceTabPresentation.EXPANDED,
+        )
 
-        composeRule.mainClock.autoAdvance = false
-        try {
-            composeRule.setContent {
-                LavaNoteTheme(SettingsUiState()) {
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.requiredWidth(hostWidth).height(56.dp)) {
                     WorkspaceTabBar(
                         state = state,
                         managerState = WorkspaceManagerState(workspaceId, mapOf(workspaceId to state)),
-                        collapsed = true,
+                        collapsed = false,
                         onActivate = {},
                         onClose = {},
                         onDuplicate = {},
@@ -250,18 +276,31 @@ class WorkspaceTabBarComposeUiTest {
                         onTabDrag = {},
                         onTabDragEnd = {},
                         onTabDragCancel = {},
-                        onCollapsedChange = { if (!it) expandCount += 1 },
+                        onCollapsedChange = {},
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
+        }
 
-            composeRule.onNodeWithTag(AutomationTags.workspaceActionExpandTabs).performClick()
-            composeRule.mainClock.advanceTimeBy(3_001)
+        val closeDescription = composeRule.activity.getString(R.string.workspace_close_tab)
+        val moreDescription = composeRule.activity.getString(R.string.workspace_tab_actions)
+        cases.forEach { (width, presentation) ->
+            composeRule.runOnIdle { hostWidth = width }
             composeRule.waitForIdle()
-            composeRule.onNodeWithTag(AutomationTags.workspaceActionExpandTabs).performClick()
-            composeRule.runOnIdle { assertEquals(0, expandCount) }
-        } finally {
-            composeRule.mainClock.autoAdvance = true
+
+            composeRule.onAllNodesWithContentDescription(closeDescription).assertCountEquals(
+                if (presentation.showCloseForInactiveTabs) 2 else 1,
+            )
+            composeRule.onAllNodesWithContentDescription(moreDescription).assertCountEquals(
+                if (presentation.showMoreAction) 2 else 0,
+            )
+            val firstTabBounds = composeRule
+                .onNodeWithTag(AutomationTags.workspaceTab(firstTabId.value))
+                .getUnclippedBoundsInRoot()
+            val firstTabWidth = (firstTabBounds.right - firstTabBounds.left).value
+            assertTrue(firstTabWidth >= presentation.minTabWidth.value - 1f)
+            assertTrue(firstTabWidth <= presentation.maxTabWidth.value + 1f)
         }
     }
 

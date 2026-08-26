@@ -19,8 +19,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.R
 
 /**
  * Hosts a visible overflow button and a long-click surface backed by one [actions] list.
@@ -32,13 +34,15 @@ import androidx.compose.ui.unit.dp
 fun LavaContextActions(
     actions: List<LavaContextAction>,
     modifier: Modifier = Modifier,
-    overflowContentDescription: String = "More actions",
+    overflowContentDescription: String? = null,
     onClick: (() -> Unit)? = null,
     actionSlotWidth: Dp = 48.dp,
     overflowModifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val resolvedOverflowContentDescription = overflowContentDescription
+        ?: stringResource(R.string.common_more_actions)
     val resolvedActionSlotWidth = if (actions.isNotEmpty()) {
         actionSlotWidth.coerceAtLeast(48.dp)
     } else {
@@ -76,12 +80,12 @@ fun LavaContextActions(
                     .fillMaxHeight(),
             ) {
                 LavaTooltip(
-                    text = overflowContentDescription,
+                    text = resolvedOverflowContentDescription,
                     modifier = Modifier.align(Alignment.Center),
                 ) {
                     LavaIconButton(
                         onClick = { expanded = true },
-                        contentDescription = overflowContentDescription,
+                        contentDescription = resolvedOverflowContentDescription,
                         modifier = overflowModifier,
                     ) {
                         Icon(

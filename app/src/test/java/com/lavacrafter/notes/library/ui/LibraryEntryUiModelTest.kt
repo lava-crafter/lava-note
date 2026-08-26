@@ -5,6 +5,7 @@ import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import androidx.compose.ui.unit.dp
 
 class LibraryEntryUiModelTest {
     @Test
@@ -53,6 +54,22 @@ class LibraryEntryUiModelTest {
             listOf("folder:1", "folder:2", "note:4", "note:3"),
             results.map(LibraryEntryUiModel::id),
         )
+    }
+
+    @Test
+    fun libraryDetailsPresentationUsesActualWidth() {
+        assertEquals(LibraryDetailsPresentation.COMPACT_LIST, resolveLibraryDetailsPresentation(719.dp))
+        assertEquals(LibraryDetailsPresentation.TABLE, resolveLibraryDetailsPresentation(720.dp))
+    }
+
+    @Test
+    fun libraryGridAndToolbarPresentationsUseActualWidthBreakpoints() {
+        assertEquals(160.dp, resolveLibraryGridMinCellWidth(599.dp))
+        assertEquals(180.dp, resolveLibraryGridMinCellWidth(600.dp))
+        assertEquals(180.dp, resolveLibraryGridMinCellWidth(839.dp))
+        assertEquals(220.dp, resolveLibraryGridMinCellWidth(840.dp))
+        assertEquals(LibraryToolbarPresentation.COMPACT, resolveLibraryToolbarPresentation(599.dp))
+        assertEquals(LibraryToolbarPresentation.INLINE, resolveLibraryToolbarPresentation(600.dp))
     }
 
     private companion object {

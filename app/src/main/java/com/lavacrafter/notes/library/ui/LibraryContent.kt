@@ -9,6 +9,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -43,6 +44,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.LibraryContentMode
@@ -53,6 +55,24 @@ import com.lavacrafter.notes.ui.design.component.LavaEmptyState
 import com.lavacrafter.notes.ui.design.LocalLavaMotion
 import java.text.DateFormat
 import java.util.Date
+
+internal enum class LibraryDetailsPresentation {
+    COMPACT_LIST,
+    TABLE,
+}
+
+internal fun resolveLibraryDetailsPresentation(maxWidth: Dp): LibraryDetailsPresentation =
+    if (maxWidth < 720.dp) {
+        LibraryDetailsPresentation.COMPACT_LIST
+    } else {
+        LibraryDetailsPresentation.TABLE
+    }
+
+internal fun resolveLibraryGridMinCellWidth(maxWidth: Dp): Dp = when {
+    maxWidth < 600.dp -> 160.dp
+    maxWidth < 840.dp -> 180.dp
+    else -> 220.dp
+}
 
 @Composable
 fun LibraryContent(
@@ -80,17 +100,21 @@ fun LibraryContent(
     val folders = entries.filter { it.kind == LibraryEntryKind.FOLDER }
     val notes = entries.filter { it.kind == LibraryEntryKind.NOTE }
     val motion = LocalLavaMotion.current
-    AnimatedContent(
-        targetState = mode,
-        modifier = modifier,
-        transitionSpec = {
-            fadeIn(tween(motion.standardMillis)) togetherWith fadeOut(tween(motion.microMillis))
-        },
-        label = "libraryContentMode",
-    ) { currentMode ->
-        when (currentMode) {
-            LibraryContentMode.GRID -> LibraryGrid(folders, notes, Modifier.fillMaxSize())
-            LibraryContentMode.DETAILS -> LibraryDetails(folders, notes, Modifier.fillMaxSize())
+    BoxWithConstraints(modifier = modifier) {
+        val detailsPresentation = resolveLibraryDetailsPresentation(maxWidth)
+        val gridMinCellWidth = resolveLibraryGridMinCellWidth(maxWidth)
+        AnimatedContent(
+            targetState = mode,
+            modifier = Modifier.fillMaxSize(),
+            transitionSpec = {
+                fadeIn(tween(motion.standardMillis)) togetherWith fadeOut(tween(motion.microMillis))
+            },
+            label = "libraryContentMode",
+        ) { currentMode ->
+            when (currentMode) {
+                LibraryContentMode.GRID -> LibraryGrid(folders, notes, gridMinCellWidth, Modifier.fillMaxSize())
+                LibraryContentMode.DETAILS -> LibraryDetails(folders, notes, detailsPresentation, Modifier.fillMaxSize())
+            }
         }
     }
 }
@@ -99,10 +123,11 @@ fun LibraryContent(
 private fun LibraryGrid(
     folders: List<LibraryEntryUiModel>,
     notes: List<LibraryEntryUiModel>,
+    minCellWidth: Dp,
     modifier: Modifier,
 ) {
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(160.dp),
+        columns = GridCells.Adaptive(minCellWidth),
         contentPadding = PaddingValues(16.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -250,6 +275,7 @@ private fun EntryPreview(entry: LibraryEntryUiModel, modifier: Modifier) {
 private fun LibraryDetails(
     folders: List<LibraryEntryUiModel>,
     notes: List<LibraryEntryUiModel>,
+    presentation: LibraryDetailsPresentation,
     modifier: Modifier,
 ) {
     LazyColumn(modifier = modifier, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
@@ -263,55 +289,115 @@ private fun LibraryDetails(
                     Modifier.padding(top = if (folders.isNotEmpty()) 20.dp else 0.dp).testTag("library-notes-section"),
                 )
             }
-            item(key = "details-header") { LibraryDetailsHeader() }
+            if (presentation == LibraryDetailsPresentation.TABLE) {
+                item(key = "details-header") { LibraryDetailsHeader() }
+            }
         }
         items(notes, key = LibraryEntryUiModel::id) { entry ->
-            LavaContextActions(
-                actions = entry.contextActions,
-                overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
-                onClick = entry.onOpen,
-                overflowModifier = Modifier.testTag("library-details-actions:${entry.id}"),
-                modifier = Modifier.fillMaxWidth().testTag("library-entry:${entry.id}"),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 10.dp, bottom = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        Icons.Default.Description,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(24.dp).testTag("library-details-icon:${entry.id}"),
-                    )
-                    Text(
-                        entry.title,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1.5f)
-                            .padding(start = 12.dp)
-                            .testTag("library-details-title:${entry.id}"),
-                    )
-                    Text(
-                        stringResource(R.string.home_entry_type_note),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(0.7f),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        entry.createdAt?.let { DateFormat.getDateInstance().format(Date(it)) } ?: "—",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(0.8f).testTag("library-details-date:${entry.id}"),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            if (presentation == LibraryDetailsPresentation.COMPACT_LIST) {
+                LibraryDetailsCompactRow(entry)
+            } else {
+                LibraryDetailsTableRow(entry)
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
     }
 }
+
+@Composable
+private fun LibraryDetailsCompactRow(entry: LibraryEntryUiModel) {
+    LavaContextActions(
+        actions = entry.contextActions,
+        overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
+        onClick = entry.onOpen,
+        overflowModifier = Modifier.testTag("library-details-actions:${entry.id}"),
+        modifier = Modifier.fillMaxWidth().testTag("library-entry:${entry.id}"),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Default.Description,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(24.dp).testTag("library-details-icon:${entry.id}"),
+            )
+            Column(
+                modifier = Modifier.weight(1f).padding(start = 12.dp),
+            ) {
+                Text(
+                    entry.title,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("library-details-title:${entry.id}"),
+                )
+                entry.detailsSecondaryText(stringResource(R.string.home_details_separator))?.let { secondaryText ->
+                    Text(
+                        secondaryText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("library-details-date:${entry.id}"),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryDetailsTableRow(entry: LibraryEntryUiModel) {
+    LavaContextActions(
+        actions = entry.contextActions,
+        overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
+        onClick = entry.onOpen,
+        overflowModifier = Modifier.testTag("library-details-actions:${entry.id}"),
+        modifier = Modifier.fillMaxWidth().testTag("library-entry:${entry.id}"),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Default.Description,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(24.dp).testTag("library-details-icon:${entry.id}"),
+            )
+            Text(
+                entry.title,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1.5f)
+                    .padding(start = 12.dp)
+                    .testTag("library-details-title:${entry.id}"),
+            )
+            Text(
+                stringResource(R.string.home_entry_type_note),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(0.7f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                entry.createdAt?.let { DateFormat.getDateInstance().format(Date(it)) }
+                    ?: stringResource(R.string.home_details_unknown),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(0.8f).testTag("library-details-date:${entry.id}"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+private fun LibraryEntryUiModel.detailsSecondaryText(separator: String): String? = buildList {
+    createdAt?.let { add(DateFormat.getDateInstance().format(Date(it))) }
+    secondaryInfo?.takeIf(String::isNotBlank)?.let(::add)
+}.joinToString(separator).takeIf(String::isNotBlank)
 
 @Composable
 private fun LibraryDetailsHeader() {

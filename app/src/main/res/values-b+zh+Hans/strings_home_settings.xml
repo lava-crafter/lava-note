@@ -1,12 +1,15 @@
 <resources>
     <string name="common_back">返回</string>
     <string name="common_cancel">取消</string>
+    <string name="common_confirm">确认</string>
+    <string name="common_more_actions">更多操作</string>
     <string name="common_save">保存</string>
 
     <string name="home_app_name">Lava Note</string>
     <string name="home_all_notes">所有笔记</string>
     <string name="home_recent">最近</string>
     <string name="home_trash">回收站</string>
+    <string name="home_trash_retention_notice">回收站中的笔记将在 7 天后永久删除。</string>
     <string name="home_folders">文件夹</string>
     <string name="home_notes">笔记</string>
     <string name="home_unfiled_notes">未分类笔记</string>
@@ -20,6 +23,8 @@
     <string name="home_details_type">类型</string>
     <string name="home_details_created">创建时间</string>
     <string name="home_details_actions">操作</string>
+    <string name="home_details_unknown">—</string>
+    <string name="home_details_separator">&#160;·&#160;</string>
     <string name="home_add_folder">添加文件夹</string>
     <string name="home_add_subfolder">向 %1$s 添加子文件夹</string>
     <string name="home_expand_folder">展开 %1$s</string>
@@ -38,6 +43,9 @@
     <string name="home_search_recent">搜索最近笔记</string>
     <string name="home_search_trash">搜索回收站</string>
     <string name="home_sort_library">排序资料库</string>
+    <string name="home_library_actions">资料库视图和排序</string>
+    <string name="home_library_view_section">视图</string>
+    <string name="home_library_sort_section">排序</string>
     <string name="home_grid_view">网格视图</string>
     <string name="home_details_view">详细信息视图</string>
     <string name="home_sort_name">名称</string>
@@ -65,6 +73,9 @@
     <string name="home_move_to_trash">移至回收站</string>
     <string name="home_restore">恢复</string>
     <string name="home_delete_permanently">永久删除</string>
+    <string name="home_delete_permanently_confirmation_title">永久删除笔记？</string>
+    <string name="home_delete_permanently_confirmation_message">此笔记将被永久删除，且无法恢复。</string>
+    <string name="home_delete_permanently_confirmation_confirm">永久删除</string>
     <string name="home_folder_options">文件夹选项</string>
     <string name="home_folder_options_for">“%1$s”的文件夹选项</string>
     <string name="home_change_icon_color">更改图标/颜色</string>

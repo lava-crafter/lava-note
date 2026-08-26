@@ -35,6 +35,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.stringResource
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.automation.AutomationTags
@@ -110,7 +112,7 @@ fun NoteCard(note: NoteEntity, onClick: () -> Unit, onLongClick: () -> Unit) {
                     modifier = Modifier.padding(12.dp).fillMaxWidth(),
                 )
             }
-            val optionsDescription = "More actions for ${note.title}"
+            val optionsDescription = stringResource(R.string.home_entry_actions_for, note.title)
             LavaTooltip(text = optionsDescription) {
                 LavaIconButton(
                     onClick = onLongClick,
@@ -132,7 +134,7 @@ fun TrashRetentionNotice() {
     ) {
         Box(modifier = Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
             Text(
-                text = "Notes in Trash will be permanently deleted after 7 days.",
+                text = stringResource(R.string.home_trash_retention_notice),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

@@ -59,7 +59,6 @@ import kotlinx.coroutines.launch
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
-import com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass
 
 private const val WORKSPACE_DRAG_LOG_TAG = "WorkspaceDrag"
 
@@ -73,6 +72,7 @@ internal fun WorkspaceRoute(
     onPreviewPathUpdated: (Long, String?) -> Unit,
     onWorkspaceEmpty: () -> Unit,
     libraryViewModel: WorkspaceLibraryViewModel,
+    @Suppress("UNUSED_PARAMETER")
     windowClass: LavaWindowClass,
 ) {
     val state by workspaceViewModel.state.collectAsState()
@@ -268,7 +268,6 @@ internal fun WorkspaceRoute(
                     onTabDragEnd = { finishDrag(commit = true) },
                     onTabDragCancel = { finishDrag(commit = false) },
                     onCollapsedChange = workspaceViewModel::setTabBarCollapsed,
-                    compact = windowClass.width == LavaWindowWidthClass.COMPACT,
                     modifier = Modifier.fillMaxSize(),
                 )
             },
@@ -286,7 +285,6 @@ internal fun WorkspaceRoute(
                     onTabDragEnd = { },
                     onTabDragCancel = { },
                     onCollapsedChange = workspaceViewModel::setTabBarCollapsed,
-                    compact = windowClass.width == LavaWindowWidthClass.COMPACT,
                 )
             },
             onSidebarDismissRequest = { workspaceSidebarState.visible = false },

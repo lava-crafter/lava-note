@@ -21,4 +21,6 @@
     <string name="math_circle_settings_title">圆设置</string>
     <string name="math_circle_current_mode_radius">当前模式：半径圆</string>
     <string name="math_circle_current_mode_three_point">当前模式：三点圆</string>
+    <string name="lava_menu_submenu_expanded">已展开</string>
+    <string name="lava_menu_submenu_collapsed">已收起</string>
 </resources>

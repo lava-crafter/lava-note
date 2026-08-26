@@ -59,6 +59,10 @@
     <string name="canvas_hex">十六进制</string>
     <string name="canvas_pen_color_swatch">颜色 %1$s</string>
     <string name="canvas_toolbar_move">移动工具栏</string>
+    <string name="canvas_toolbar_move_left">将工具栏向左移动</string>
+    <string name="canvas_toolbar_move_right">将工具栏向右移动</string>
+    <string name="canvas_toolbar_move_up">将工具栏向上移动</string>
+    <string name="canvas_toolbar_move_down">将工具栏向下移动</string>
     <string name="canvas_tool_highlighter">荧光笔</string>
     <string name="canvas_tool_eraser">橡皮擦</string>
     <string name="canvas_tool_lasso">套索</string>

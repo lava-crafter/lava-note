@@ -64,6 +64,7 @@ import com.lavacrafter.notes.library.ui.LibraryEntryUiModel
 import com.lavacrafter.notes.library.ui.LibrarySort
 import com.lavacrafter.notes.library.ui.LibraryTopBar
 import com.lavacrafter.notes.library.ui.filteredAndSorted
+import com.lavacrafter.notes.ui.design.component.LavaActionConfirmation
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import com.lavacrafter.notes.ui.design.component.LavaFabMenu
 import com.lavacrafter.notes.ui.design.component.LavaFabMenuAction
@@ -145,12 +146,28 @@ fun HomeRoute(
             LavaContextAction("duplicate", stringResource(R.string.home_duplicate), { viewModel.duplicateNote(note) }),
             LavaContextAction("move", stringResource(R.string.home_move), { noteForFolderPicker = note; folderPickerMode = PickerMode.Move; showFolderPicker = true }),
             LavaContextAction("copy", stringResource(R.string.home_copy_to_folder), { noteForFolderPicker = note; folderPickerMode = PickerMode.Copy; showFolderPicker = true }),
-            LavaContextAction("trash", stringResource(R.string.home_move_to_trash), { viewModel.deleteNote(note) }, destructive = true),
+            LavaContextAction(
+                id = "trash",
+                label = stringResource(R.string.home_move_to_trash),
+                onClick = { viewModel.deleteNote(note) },
+                destructive = true,
+                confirmation = null,
+            ),
         )
     } else {
         listOf(
             LavaContextAction("restore", stringResource(R.string.home_restore), { viewModel.restoreNote(note) }),
-            LavaContextAction("delete", stringResource(R.string.home_delete_permanently), { viewModel.deleteNote(note) }, destructive = true),
+            LavaContextAction(
+                id = "delete",
+                label = stringResource(R.string.home_delete_permanently),
+                onClick = { viewModel.deleteNote(note) },
+                destructive = true,
+                confirmation = LavaActionConfirmation(
+                    title = stringResource(R.string.home_delete_permanently_confirmation_title),
+                    message = stringResource(R.string.home_delete_permanently_confirmation_message),
+                    confirmLabel = stringResource(R.string.home_delete_permanently_confirmation_confirm),
+                ),
+            ),
         )
     }
     @Composable
@@ -159,7 +176,13 @@ fun HomeRoute(
         LavaContextAction("appearance", stringResource(R.string.home_change_icon_color), { folderForAppearance = folder }),
         LavaContextAction("move", stringResource(R.string.home_move), { folderForMove = folder }),
         LavaContextAction("duplicate", stringResource(R.string.home_duplicate), { viewModel.duplicateFolder(folder.id) }, enabled = folder.id !in duplicatingFolderIds),
-        LavaContextAction("delete", stringResource(R.string.home_delete), { folderForDelete = folder }, destructive = true),
+        LavaContextAction(
+            id = "delete",
+            label = stringResource(R.string.home_delete),
+            onClick = { folderForDelete = folder },
+            destructive = true,
+            confirmation = null,
+        ),
     )
 
     HomeSidebar(
@@ -273,6 +296,14 @@ fun HomeRoute(
                             }
                         }
                     }
+                    HomeScopeTitle(
+                        selectedFolderId = selectedFolderId,
+                        folders = folders,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .testTag("library-scope-title"),
+                    )
                     val selectedFolder = selectedFolderId
                     val childFolders = folders
                         .filter { folder ->
@@ -510,6 +541,31 @@ fun HomeRoute(
             },
         )
     }
+}
+
+@Composable
+internal fun HomeScopeTitle(
+    selectedFolderId: Long?,
+    folders: List<FolderEntity>,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = homeScopeTitle(selectedFolderId, folders),
+        style = MaterialTheme.typography.titleMedium,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun homeScopeTitle(
+    selectedFolderId: Long?,
+    folders: List<FolderEntity>,
+): String = when (selectedFolderId) {
+    null -> stringResource(R.string.home_all_notes)
+    RECENT_FOLDER_ID -> stringResource(R.string.home_recent)
+    TRASH_FOLDER_ID -> stringResource(R.string.home_trash)
+    else -> folders.find { it.id == selectedFolderId }?.name
+        ?: stringResource(R.string.home_folder_fallback)
 }
 
 @Composable

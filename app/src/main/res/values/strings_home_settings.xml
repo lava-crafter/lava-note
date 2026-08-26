@@ -1,12 +1,15 @@
 <resources>
     <string name="common_back">Back</string>
     <string name="common_cancel">Cancel</string>
+    <string name="common_confirm">Confirm</string>
+    <string name="common_more_actions">More actions</string>
     <string name="common_save">Save</string>
 
     <string name="home_app_name">Lava Note</string>
     <string name="home_all_notes">All Notes</string>
     <string name="home_recent">Recent</string>
     <string name="home_trash">Trash</string>
+    <string name="home_trash_retention_notice">Notes in Trash will be permanently deleted after 7 days.</string>
     <string name="home_folders">Folders</string>
     <string name="home_notes">Notes</string>
     <string name="home_unfiled_notes">Unfiled notes</string>
@@ -20,6 +23,8 @@
     <string name="home_details_type">Type</string>
     <string name="home_details_created">Created</string>
     <string name="home_details_actions">Actions</string>
+    <string name="home_details_unknown">—</string>
+    <string name="home_details_separator">&#160;·&#160;</string>
     <string name="home_add_folder">Add Folder</string>
     <string name="home_add_subfolder">Add subfolder to %1$s</string>
     <string name="home_expand_folder">Expand %1$s</string>
@@ -38,6 +43,9 @@
     <string name="home_search_recent">Search recent notes</string>
     <string name="home_search_trash">Search trash</string>
     <string name="home_sort_library">Sort library</string>
+    <string name="home_library_actions">Library view and sort</string>
+    <string name="home_library_view_section">View</string>
+    <string name="home_library_sort_section">Sort</string>
     <string name="home_grid_view">Grid view</string>
     <string name="home_details_view">Details view</string>
     <string name="home_sort_name">Name</string>
@@ -65,6 +73,9 @@
     <string name="home_move_to_trash">Move to Trash</string>
     <string name="home_restore">Restore</string>
     <string name="home_delete_permanently">Delete Permanently</string>
+    <string name="home_delete_permanently_confirmation_title">Delete note permanently?</string>
+    <string name="home_delete_permanently_confirmation_message">This note will be permanently deleted and cannot be restored.</string>
+    <string name="home_delete_permanently_confirmation_confirm">Delete permanently</string>
     <string name="home_folder_options">Folder Options</string>
     <string name="home_folder_options_for">Folder options for %1$s</string>
     <string name="home_change_icon_color">Change icon/color</string>

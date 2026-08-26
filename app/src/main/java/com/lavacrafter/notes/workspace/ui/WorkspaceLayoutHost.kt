@@ -26,9 +26,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.offset
+import kotlin.math.roundToInt
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.DocumentSource
@@ -84,11 +87,8 @@ internal fun WorkspaceLayoutHost(
             workspaceSidebarState, workspaceToolbarBounds, onWorkspaceToolbarBoundsChanged,
             onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged,
         )
-        is WorkspaceLayoutNode.Split -> BoxWithConstraints(Modifier.fillMaxSize()) {
-            val extentPx = with(LocalDensity.current) {
-                if (node.orientation == SplitOrientation.Horizontal) maxWidth.toPx() else maxHeight.toPx()
-            }
-            val first: @Composable () -> Unit = {
+        is WorkspaceLayoutNode.Split -> {
+            val first: @Composable BoxScope.() -> Unit = {
                 WorkspaceLayoutHost(
                     node.first, WorkspaceLayoutPath(path.childIndices + 0), state, workspaceViewModel,
                     strokeManager, contentRepository, appPreferences, noteDao, folders, notes, selectedFolderId,
@@ -97,7 +97,7 @@ internal fun WorkspaceLayoutHost(
                     onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged,
                 )
             }
-            val second: @Composable () -> Unit = {
+            val second: @Composable BoxScope.() -> Unit = {
                 WorkspaceLayoutHost(
                     node.second, WorkspaceLayoutPath(path.childIndices + 1), state, workspaceViewModel,
                     strokeManager, contentRepository, appPreferences, noteDao, folders, notes, selectedFolderId,
@@ -106,23 +106,63 @@ internal fun WorkspaceLayoutHost(
                     onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged,
                 )
             }
-            if (node.orientation == SplitOrientation.Horizontal) {
+            WorkspaceSplitContainer(
+                orientation = node.orientation,
+                ratio = node.ratio,
+                onDeltaPx = { deltaPx, extentPx ->
+                    workspaceViewModel.updateSplitRatio(
+                        path,
+                        node.ratio + deltaPx / extentPx.coerceAtLeast(1f),
+                    )
+                },
+                first = first,
+                second = second,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun WorkspaceSplitContainer(
+    orientation: SplitOrientation,
+    ratio: Float,
+    onDeltaPx: (deltaPx: Float, extentPx: Float) -> Unit,
+    first: @Composable BoxScope.() -> Unit,
+    second: @Composable BoxScope.() -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val density = LocalDensity.current
+        val extentPx = with(density) {
+            if (orientation == SplitOrientation.Horizontal) maxWidth.toPx() else maxHeight.toPx()
+        }
+        val geometry = resolveWorkspaceSplitGeometry(extentPx, ratio)
+        val handleOffsetPx = (geometry.boundaryPx - with(density) { 24.dp.toPx() }).roundToInt()
+
+        Box(Modifier.fillMaxSize()) {
+            if (orientation == SplitOrientation.Horizontal) {
                 Row(Modifier.fillMaxSize()) {
-                    Box(Modifier.weight(node.ratio).fillMaxHeight()) { first() }
-                    WorkspaceSplitDivider(horizontal = true, keyboardStepPx = extentPx * 0.05f) { delta ->
-                        workspaceViewModel.updateSplitRatio(path, node.ratio + delta / extentPx.coerceAtLeast(1f))
-                    }
-                    Box(Modifier.weight(1f - node.ratio).fillMaxHeight()) { second() }
+                    Box(Modifier.weight(ratio).fillMaxHeight(), content = first)
+                    Box(Modifier.weight(1f - ratio).fillMaxHeight(), content = second)
                 }
             } else {
                 Column(Modifier.fillMaxSize()) {
-                    Box(Modifier.weight(node.ratio).fillMaxWidth()) { first() }
-                    WorkspaceSplitDivider(horizontal = false, keyboardStepPx = extentPx * 0.05f) { delta ->
-                        workspaceViewModel.updateSplitRatio(path, node.ratio + delta / extentPx.coerceAtLeast(1f))
-                    }
-                    Box(Modifier.weight(1f - node.ratio).fillMaxWidth()) { second() }
+                    Box(Modifier.weight(ratio).fillMaxWidth(), content = first)
+                    Box(Modifier.weight(1f - ratio).fillMaxWidth(), content = second)
                 }
             }
+
+            WorkspaceSplitDivider(
+                horizontal = orientation == SplitOrientation.Horizontal,
+                keyboardStepPx = geometry.keyboardStepPx,
+                onDelta = { deltaPx -> onDeltaPx(deltaPx, extentPx) },
+                modifier = Modifier.offset {
+                    if (orientation == SplitOrientation.Horizontal) {
+                        IntOffset(handleOffsetPx, 0)
+                    } else {
+                        IntOffset(0, handleOffsetPx)
+                    }
+                },
+            )
         }
     }
 }
@@ -132,6 +172,7 @@ private fun WorkspaceSplitDivider(
     horizontal: Boolean,
     keyboardStepPx: Float,
     onDelta: (Float) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val dividerColor = MaterialTheme.colorScheme.outlineVariant
     val resizeDescription = stringResource(R.string.workspace_resize_split)
@@ -144,6 +185,7 @@ private fun WorkspaceSplitDivider(
                     Modifier.fillMaxWidth().height(48.dp)
                 },
             )
+            .then(modifier)
             .drawBehind {
                 if (horizontal) {
                     drawRect(

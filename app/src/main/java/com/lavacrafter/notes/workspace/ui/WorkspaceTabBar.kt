@@ -9,11 +9,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,7 +30,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +51,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.automation.AutomationTags
@@ -67,7 +67,42 @@ import com.lavacrafter.notes.workspace.WorkspaceManagerState
 import com.lavacrafter.notes.workspace.WorkspaceState
 import com.lavacrafter.notes.workspace.WorkspaceTabRef
 import com.lavacrafter.notes.workspace.leafPaneIdsInVisualOrder
-import kotlinx.coroutines.delay
+
+internal enum class WorkspaceTabPresentation(
+    val minTabWidth: Dp,
+    val maxTabWidth: Dp,
+    val workspaceLabelMaxWidth: Dp,
+    val showCloseForInactiveTabs: Boolean,
+    val showMoreAction: Boolean,
+) {
+    COMPACT(
+        minTabWidth = 104.dp,
+        maxTabWidth = 160.dp,
+        workspaceLabelMaxWidth = 64.dp,
+        showCloseForInactiveTabs = false,
+        showMoreAction = false,
+    ),
+    MEDIUM(
+        minTabWidth = 120.dp,
+        maxTabWidth = 210.dp,
+        workspaceLabelMaxWidth = 96.dp,
+        showCloseForInactiveTabs = true,
+        showMoreAction = false,
+    ),
+    EXPANDED(
+        minTabWidth = 140.dp,
+        maxTabWidth = 240.dp,
+        workspaceLabelMaxWidth = 112.dp,
+        showCloseForInactiveTabs = true,
+        showMoreAction = true,
+    ),
+}
+
+internal fun resolveWorkspaceTabPresentation(width: Dp): WorkspaceTabPresentation = when {
+    width < 600.dp -> WorkspaceTabPresentation.COMPACT
+    width < 840.dp -> WorkspaceTabPresentation.MEDIUM
+    else -> WorkspaceTabPresentation.EXPANDED
+}
 
 /** A document-first workspace strip. Workspace names are deliberately secondary grouping labels. */
 @Composable
@@ -84,7 +119,6 @@ internal fun WorkspaceTabBar(
     onTabDragEnd: () -> Unit,
     onTabDragCancel: () -> Unit,
     onCollapsedChange: (Boolean) -> Unit,
-    compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     var menuTab by remember { mutableStateOf<WorkspaceTabRef?>(null) }
@@ -94,39 +128,15 @@ internal fun WorkspaceTabBar(
     val touchSlop = LocalViewConfiguration.current.touchSlop
     val motion = LocalLavaMotion.current
     if (managerState.globalTabCount <= 1) return
-    var revealArmed by remember { mutableStateOf(false) }
-    LaunchedEffect(collapsed, state.workspaceId, managerState.activeWorkspaceId) {
-        revealArmed = false
-    }
-    LaunchedEffect(revealArmed) {
-        if (revealArmed) {
-            delay(3_000)
-            revealArmed = false
-        }
-    }
     if (collapsed) {
-        val revealAlpha by animateFloatAsState(
-            targetValue = if (revealArmed) 1f else 0.45f,
-            animationSpec = tween(motion.microMillis),
-            label = "workspaceTabRevealAlpha",
-        )
         Surface(
-            modifier = modifier
-                .padding(top = 6.dp)
-                .graphicsLayer { alpha = revealAlpha },
+            modifier = modifier.padding(top = 6.dp),
             shape = MaterialTheme.shapes.large,
             tonalElevation = 2.dp,
         ) {
             LavaTooltip(text = stringResource(R.string.workspace_expand_tab_bar)) {
                 LavaIconButton(
-                    onClick = {
-                        if (revealArmed) {
-                            revealArmed = false
-                            onCollapsedChange(false)
-                        } else {
-                            revealArmed = true
-                        }
-                    },
+                    onClick = { onCollapsedChange(false) },
                     contentDescription = stringResource(R.string.workspace_expand_tab_bar),
                     modifier = Modifier.automationTag(AutomationTags.workspaceActionExpandTabs),
                 ) {
@@ -136,6 +146,8 @@ internal fun WorkspaceTabBar(
         }
         return
     }
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val presentation = resolveWorkspaceTabPresentation(maxWidth)
     val workspaceGroups = managerState.workspaces.values.sortedWith(
         compareByDescending<WorkspaceState> { it.workspaceId == managerState.activeWorkspaceId }
             .thenByDescending { it.metadata.lastActivatedAtUtcMillis },
@@ -147,20 +159,21 @@ internal fun WorkspaceTabBar(
         }
     }
 
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 1.dp,
         ) {
-            workspaceGroups.forEachIndexed { groupIndex, (workspace, tabs) ->
+            Box(Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 8.dp, end = 64.dp, top = 4.dp, bottom = 4.dp)
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    workspaceGroups.forEachIndexed { groupIndex, (workspace, tabs) ->
                 if (groupIndex > 0) {
                     Box(
                         Modifier
@@ -182,7 +195,8 @@ internal fun WorkspaceTabBar(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
-                        modifier = Modifier.widthIn(max = 96.dp),
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = presentation.workspaceLabelMaxWidth),
                     )
                     tabs.forEach { tab ->
                         val pane = workspace.panes.getValue(tab.paneId)
@@ -195,7 +209,6 @@ internal fun WorkspaceTabBar(
                             ?.takeIf(String::isNotBlank)
                             ?: stringResource(R.string.workspace_note_fallback, tab.noteId)
                         val interactionSource = remember(tab.tabId) { MutableInteractionSource() }
-                        val hovered by interactionSource.collectIsHoveredAsState()
                         val isDragged = draggedReorderTab == tab
                         val lift by animateDpAsState(
                             targetValue = if (isDragged) 6.dp else 0.dp,
@@ -216,7 +229,7 @@ internal fun WorkspaceTabBar(
                             reorderTargetIndex == remainingIndex
                         Row(
                             modifier = Modifier
-                                .widthIn(min = if (compact) 96.dp else 116.dp, max = 230.dp)
+                                .widthIn(min = presentation.minTabWidth, max = presentation.maxTabWidth)
                                 .automationTag(AutomationTags.workspaceTab(tab.tabId.value))
                                 .graphicsLayer {
                                     scaleX = scale
@@ -240,7 +253,6 @@ internal fun WorkspaceTabBar(
                                     },
                                     shape = MaterialTheme.shapes.small,
                                 )
-                                .hoverable(interactionSource)
                                 .lavaFocusIndicator()
                                 .combinedClickable(
                                     interactionSource = interactionSource,
@@ -321,6 +333,7 @@ internal fun WorkspaceTabBar(
                             Text(
                                 title,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f).padding(start = 6.dp),
                                 color = when {
                                     focused -> MaterialTheme.colorScheme.onPrimaryContainer
@@ -328,23 +341,34 @@ internal fun WorkspaceTabBar(
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                             )
-                            LavaTooltip(text = stringResource(R.string.workspace_close_tab)) {
-                                LavaIconButton(
-                                    onClick = { onClose(tab) },
-                                    contentDescription = stringResource(R.string.workspace_close_tab),
-                                    modifier = Modifier
-                                        .graphicsLayer { alpha = if (focused || hovered) 1f else 0.72f }
-                                        .automationTag(AutomationTags.workspaceTabClose(tab.tabId.value)),
-                                ) {
-                                    Icon(Icons.Default.Close, contentDescription = null)
+                            Box(
+                                modifier = Modifier
+                                    .width(48.dp)
+                                    .height(48.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (focused || presentation.showCloseForInactiveTabs) {
+                                    LavaTooltip(text = stringResource(R.string.workspace_close_tab)) {
+                                        LavaIconButton(
+                                            onClick = { onClose(tab) },
+                                            contentDescription = stringResource(R.string.workspace_close_tab),
+                                            modifier = Modifier
+                                                .graphicsLayer { alpha = if (focused) 1f else 0.72f }
+                                                .automationTag(AutomationTags.workspaceTabClose(tab.tabId.value)),
+                                        ) {
+                                            Icon(Icons.Default.Close, contentDescription = null)
+                                        }
+                                    }
                                 }
                             }
-                            LavaTooltip(text = stringResource(R.string.workspace_tab_actions)) {
-                                LavaIconButton(
-                                    onClick = { menuTab = tab },
-                                    contentDescription = stringResource(R.string.workspace_tab_actions),
-                                ) {
-                                    Icon(Icons.Default.MoreVert, contentDescription = null)
+                            if (presentation.showMoreAction) {
+                                LavaTooltip(text = stringResource(R.string.workspace_tab_actions)) {
+                                    LavaIconButton(
+                                        onClick = { menuTab = tab },
+                                        contentDescription = stringResource(R.string.workspace_tab_actions),
+                                    ) {
+                                        Icon(Icons.Default.MoreVert, contentDescription = null)
+                                    }
                                 }
                             }
                         }
@@ -403,14 +427,25 @@ internal fun WorkspaceTabBar(
                         }
                     }
                 }
-            }
-            LavaTooltip(text = stringResource(R.string.workspace_collapse_tab_bar)) {
-                LavaIconButton(
-                    onClick = { onCollapsedChange(true) },
-                    contentDescription = stringResource(R.string.workspace_collapse_tab_bar),
-                    modifier = Modifier.automationTag(AutomationTags.workspaceActionCollapseTabs),
+                }
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 8.dp)
+                        .width(48.dp)
+                        .height(48.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Default.KeyboardArrowUp, contentDescription = null)
+                    LavaTooltip(text = stringResource(R.string.workspace_collapse_tab_bar)) {
+                        LavaIconButton(
+                            onClick = { onCollapsedChange(true) },
+                            contentDescription = stringResource(R.string.workspace_collapse_tab_bar),
+                            modifier = Modifier.automationTag(AutomationTags.workspaceActionCollapseTabs),
+                        ) {
+                            Icon(Icons.Default.KeyboardArrowUp, contentDescription = null)
+                        }
+                    }
                 }
             }
         }

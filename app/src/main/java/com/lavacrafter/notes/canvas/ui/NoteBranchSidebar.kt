@@ -314,7 +314,7 @@ private fun BranchRow(
                         onClick = onDelete,
                         enabled = enabled && canDelete,
                         destructive = true,
-                        requiresConfirmation = false,
+                        confirmation = null,
                     ),
                 ),
             )

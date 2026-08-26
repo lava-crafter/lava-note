@@ -19,19 +19,18 @@ limitations under the License.
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -52,6 +51,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
@@ -60,6 +60,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.ToolbarDockPolicy
 import kotlin.math.roundToInt
 
@@ -96,6 +97,16 @@ internal fun resolveToolbarDragVisualState(
     )
 }
 
+/**
+ * The constrained content slot supplied by [FloatingNoteToolbar]. Placement owns the measured
+ * space; the caller owns action and presentation policy inside this scope.
+ */
+class FloatingToolbarContentScope internal constructor(
+    val orientation: ToolbarOrientation,
+    val availableMainAxis: androidx.compose.ui.unit.Dp,
+    val config: ToolbarLayoutConfig,
+)
+
 @Composable
 fun FloatingNoteToolbar(
     config: ToolbarLayoutConfig,
@@ -105,7 +116,7 @@ fun FloatingNoteToolbar(
     onDragStarted: () -> Unit = {},
     onBoundsChanged: (Rect) -> Unit = {},
     modifier: Modifier = Modifier,
-    content: @Composable (ToolbarAction) -> Unit,
+    content: @Composable FloatingToolbarContentScope.() -> Unit,
 ) {
     val density = LocalDensity.current
     val placementController = remember(density) {
@@ -126,6 +137,10 @@ fun FloatingNoteToolbar(
     var dockPreviewEdge by remember { mutableStateOf<ToolbarDockEdge?>(null) }
     var toolbarWidthPx by remember { mutableStateOf(0) }
     var toolbarHeightPx by remember { mutableStateOf(0) }
+    val moveToolbarLeftActionLabel = stringResource(R.string.canvas_toolbar_move_left)
+    val moveToolbarRightActionLabel = stringResource(R.string.canvas_toolbar_move_right)
+    val moveToolbarUpActionLabel = stringResource(R.string.canvas_toolbar_move_up)
+    val moveToolbarDownActionLabel = stringResource(R.string.canvas_toolbar_move_down)
 
     LaunchedEffect(config, dockPolicy) {
         if (!isDragging) {
@@ -136,6 +151,8 @@ fun FloatingNoteToolbar(
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
+        val availableWidthPx = constraints.maxWidth
+        val availableHeightPx = constraints.maxHeight
         val viewport = ToolbarPixelSize(
             width = constraints.maxWidth.coerceAtLeast(1).toFloat(),
             height = constraints.maxHeight.coerceAtLeast(1).toFloat(),
@@ -290,16 +307,16 @@ fun FloatingNoteToolbar(
                         toolbarOrientation = orientation.name
                         contentDescription = moveToolbarContentDescription
                         customActions = if (isDocked) emptyList() else listOf(
-                            CustomAccessibilityAction("$moveToolbarContentDescription left") {
+                            CustomAccessibilityAction(moveToolbarLeftActionLabel) {
                                 nudgeToolbar(Offset(-with(density) { 24.dp.toPx() }, 0f))
                             },
-                            CustomAccessibilityAction("$moveToolbarContentDescription right") {
+                            CustomAccessibilityAction(moveToolbarRightActionLabel) {
                                 nudgeToolbar(Offset(with(density) { 24.dp.toPx() }, 0f))
                             },
-                            CustomAccessibilityAction("$moveToolbarContentDescription up") {
+                            CustomAccessibilityAction(moveToolbarUpActionLabel) {
                                 nudgeToolbar(Offset(0f, -with(density) { 24.dp.toPx() }))
                             },
-                            CustomAccessibilityAction("$moveToolbarContentDescription down") {
+                            CustomAccessibilityAction(moveToolbarDownActionLabel) {
                                 nudgeToolbar(Offset(0f, with(density) { 24.dp.toPx() }))
                             },
                         )
@@ -312,19 +329,30 @@ fun FloatingNoteToolbar(
                 tonalElevation = dragVisualState.tonalElevationDp.dp,
                 shadowElevation = dragVisualState.shadowElevationDp.dp,
             ) {
-                if (orientation == ToolbarOrientation.HORIZONTAL) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(0.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        presentationConfig.visibleActions.forEach { action -> content(action) }
-                    }
+                val availableMainAxis = if (orientation == ToolbarOrientation.HORIZONTAL) {
+                    availableWidthPx.coerceAtLeast(1).let { with(density) { it.toDp() } }
                 } else {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(0.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                    availableHeightPx.coerceAtLeast(1).let { with(density) { it.toDp() } }
+                }
+                val constrainedContentModifier = if (orientation == ToolbarOrientation.HORIZONTAL) {
+                    Modifier.widthIn(max = availableMainAxis)
+                } else {
+                    Modifier.heightIn(max = availableMainAxis)
+                }
+                BoxWithConstraints(modifier = constrainedContentModifier) {
+                    val measuredMainAxis = if (orientation == ToolbarOrientation.HORIZONTAL) {
+                        maxWidth
+                    } else {
+                        maxHeight
+                    }
+                    with(
+                        FloatingToolbarContentScope(
+                            orientation = orientation,
+                            availableMainAxis = measuredMainAxis,
+                            config = presentationConfig,
+                        ),
                     ) {
-                        presentationConfig.visibleActions.forEach { action -> content(action) }
+                        content()
                     }
                 }
             }

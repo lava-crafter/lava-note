@@ -4,6 +4,8 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -25,6 +27,7 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
@@ -32,9 +35,11 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsUiState
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
+import com.lavacrafter.notes.workspace.SplitOrientation
 import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
 import com.lavacrafter.notes.ui.toolbar.FloatingNoteToolbar
 import com.lavacrafter.notes.ui.toolbar.ToolbarAction
@@ -398,5 +403,71 @@ class WorkspaceChromeHostComposeUiTest {
             assertEquals(1, commitCount)
             assertEquals(ToolbarDockEdge.NONE, committed?.dockEdge)
         }
+    }
+
+    @Test
+    fun horizontalSplitUsesFullExtentAndCentersResizeTarget() {
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.fillMaxWidth().height(300.dp)) {
+                    WorkspaceSplitContainer(
+                        orientation = SplitOrientation.Horizontal,
+                        ratio = 0.5f,
+                        onDeltaPx = { _, _ -> },
+                        first = { Box(Modifier.fillMaxSize().testTag("split-first")) },
+                        second = { Box(Modifier.fillMaxSize().testTag("split-second")) },
+                    )
+                }
+            }
+        }
+
+        val first = composeRule.onNodeWithTag("split-first").getUnclippedBoundsInRoot()
+        val second = composeRule.onNodeWithTag("split-second").getUnclippedBoundsInRoot()
+        val resizeTarget = composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(R.string.workspace_resize_split),
+        ).getUnclippedBoundsInRoot()
+        val root = composeRule.onRoot().getUnclippedBoundsInRoot()
+        val availableWidth = (root.right - root.left).value
+
+        assertEquals(availableWidth * 0.5f, (first.right - first.left).value, 1f)
+        assertEquals(availableWidth * 0.5f, (second.right - second.left).value, 1f)
+        assertEquals(root.left.value, first.left.value, 1f)
+        assertEquals(first.right.value, second.left.value, 1f)
+        assertEquals(root.right.value, second.right.value, 1f)
+        assertEquals(48f, (resizeTarget.right - resizeTarget.left).value, 1f)
+        assertEquals(
+            (root.left.value + root.right.value) * 0.5f,
+            (resizeTarget.left.value + resizeTarget.right.value) * 0.5f,
+            1f,
+        )
+    }
+
+    @Test
+    fun verticalSplitUsesFullExtentAndCentersResizeTarget() {
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.requiredSize(300.dp, 600.dp)) {
+                    WorkspaceSplitContainer(
+                        orientation = SplitOrientation.Vertical,
+                        ratio = 0.5f,
+                        onDeltaPx = { _, _ -> },
+                        first = { Box(Modifier.fillMaxSize().testTag("split-top")) },
+                        second = { Box(Modifier.fillMaxSize().testTag("split-bottom")) },
+                    )
+                }
+            }
+        }
+
+        val first = composeRule.onNodeWithTag("split-top").getUnclippedBoundsInRoot()
+        val second = composeRule.onNodeWithTag("split-bottom").getUnclippedBoundsInRoot()
+        val resizeTarget = composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(R.string.workspace_resize_split),
+        ).getUnclippedBoundsInRoot()
+
+        assertEquals(300f, (first.bottom - first.top).value, 1f)
+        assertEquals(300f, (second.bottom - second.top).value, 1f)
+        assertEquals(first.bottom.value, second.top.value, 1f)
+        assertEquals(48f, (resizeTarget.bottom - resizeTarget.top).value, 1f)
+        assertEquals(300f, (resizeTarget.top.value + resizeTarget.bottom.value) * 0.5f, 1f)
     }
 }

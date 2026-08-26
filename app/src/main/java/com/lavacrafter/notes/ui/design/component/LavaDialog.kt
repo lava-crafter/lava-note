@@ -7,6 +7,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import com.lavacrafter.notes.R
 
 /** Shared confirmation/dialog surface with consistent shape and destructive action semantics. */
 @Composable
@@ -16,12 +18,14 @@ fun LavaDialog(
     onConfirm: () -> Unit,
     modifier: Modifier = Modifier,
     text: String? = null,
-    confirmLabel: String = "Confirm",
+    confirmLabel: String? = null,
     confirmEnabled: Boolean = true,
-    dismissLabel: String? = "Cancel",
+    dismissLabel: String? = null,
     destructive: Boolean = false,
     content: (@Composable () -> Unit)? = null,
 ) {
+    val resolvedConfirmLabel = confirmLabel ?: stringResource(R.string.common_confirm)
+    val resolvedDismissLabel = dismissLabel ?: stringResource(R.string.common_cancel)
     AlertDialog(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
@@ -35,7 +39,7 @@ fun LavaDialog(
         } else {
             null
         },
-        dismissButton = dismissLabel?.let { label ->
+        dismissButton = resolvedDismissLabel.let { label ->
             {
                 TextButton(
                     onClick = onDismissRequest,
@@ -58,7 +62,7 @@ fun LavaDialog(
                     ButtonDefaults.textButtonColors()
                 },
             ) {
-                Text(confirmLabel)
+                Text(resolvedConfirmLabel)
             }
         },
     )

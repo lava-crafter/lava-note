@@ -20,4 +20,6 @@
     <string name="math_circle_settings_title">Circle settings</string>
     <string name="math_circle_current_mode_radius">Current mode: radius circle</string>
     <string name="math_circle_current_mode_three_point">Current mode: three-point circle</string>
+    <string name="lava_menu_submenu_expanded">Expanded</string>
+    <string name="lava_menu_submenu_collapsed">Collapsed</string>
 </resources>
