@@ -405,24 +405,26 @@ class HomeComposeUiTest {
 
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
-                Column {
-                    LibraryTopBar(
-                        queryState = rememberTextFieldState(),
-                        searchBarState = rememberSearchBarWithGapState(),
-                        searchPlaceholder = "Search notes",
-                        onQueryChange = {},
-                        mode = selectedMode,
-                        onModeChange = { selectedMode = it },
-                        sort = LibrarySort.NAME,
-                        onSortChange = {},
-                        windowWidthClass = LavaWindowWidthClass.EXPANDED,
-                    )
-                    LibraryContent(
-                        mode = selectedMode,
-                        entries = emptyList(),
-                        emptyActionLabel = composeRule.activity.getString(R.string.home_new_note),
-                        onEmptyAction = { emptyActionCount++ },
-                    )
+                Box(Modifier.requiredWidth(320.dp)) {
+                    Column {
+                        LibraryTopBar(
+                            queryState = rememberTextFieldState(),
+                            searchBarState = rememberSearchBarWithGapState(),
+                            searchPlaceholder = "Search notes",
+                            onQueryChange = {},
+                            mode = selectedMode,
+                            onModeChange = { selectedMode = it },
+                            sort = LibrarySort.NAME,
+                            onSortChange = {},
+                            windowWidthClass = LavaWindowWidthClass.EXPANDED,
+                        )
+                        LibraryContent(
+                            mode = selectedMode,
+                            entries = emptyList(),
+                            emptyActionLabel = composeRule.activity.getString(R.string.home_new_note),
+                            onEmptyAction = { emptyActionCount++ },
+                        )
+                    }
                 }
             }
         }

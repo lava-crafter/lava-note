@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.workspace.ui
 
+import android.view.MotionEvent
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -28,6 +30,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -150,10 +153,15 @@ internal fun WorkspaceSplitContainer(
         val currentOnDelta by androidx.compose.runtime.rememberUpdatedState(onDeltaPx)
         val currentExtentPx by rememberUpdatedState(extentPx)
         val resizeHitHalfExtentPx = with(density) { 24.dp.toPx() }
+        val rawToolTypesByPointerId = remember { mutableMapOf<Long, Int>() }
 
         Box(
             Modifier
                 .fillMaxSize()
+                .pointerInteropFilter { event ->
+                    recordWorkspaceSplitRawToolTypes(event, rawToolTypesByPointerId)
+                    false
+                }
                 .pointerInput(orientation) {
                     awaitEachGesture {
                         val down = awaitFirstDown(
@@ -166,17 +174,21 @@ internal fun WorkspaceSplitContainer(
                                 horizontal = horizontal,
                                 boundaryPx = currentBoundaryPx,
                                 hitHalfExtentPx = resizeHitHalfExtentPx,
+                                rawToolType = rawToolTypesByPointerId[down.id.value]
+                                    ?: MotionEvent.TOOL_TYPE_UNKNOWN,
                             )
                         ) {
+                            rawToolTypesByPointerId.remove(down.id.value)
                             return@awaitEachGesture
                         }
 
-                        down.consume()
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val change = event.changes.firstOrNull { it.id == down.id }
-                                ?: break
-                            if (change.changedToUpIgnoreConsumed()) break
+                        try {
+                            down.consume()
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                    ?: break
+                                if (change.changedToUpIgnoreConsumed()) break
                                 val delta = change.positionChange()
                                 if (delta != Offset.Zero) {
                                     change.consume()
@@ -185,6 +197,9 @@ internal fun WorkspaceSplitContainer(
                                         currentExtentPx,
                                     )
                                 }
+                            }
+                        } finally {
+                            rawToolTypesByPointerId.remove(down.id.value)
                         }
                     }
                 },
@@ -223,11 +238,44 @@ internal fun isWorkspaceSplitResizeStart(
     horizontal: Boolean,
     boundaryPx: Float,
     hitHalfExtentPx: Float,
+    rawToolType: Int? = null,
 ): Boolean {
     if (StylusInputPolicy.isStylusLike(pointerType)) return false
     if (pointerType != PointerType.Touch && pointerType != PointerType.Mouse) return false
+    if (rawToolType != null && !isWorkspaceSplitResizeRawToolAllowed(rawToolType)) return false
     val axisPosition = if (horizontal) position.x else position.y
     return kotlin.math.abs(axisPosition - boundaryPx) <= hitHalfExtentPx
+}
+
+internal fun isWorkspaceSplitResizeRawToolAllowed(rawToolType: Int): Boolean {
+    if (StylusInputPolicy.isStylusLike(rawToolType)) return false
+    return rawToolType == MotionEvent.TOOL_TYPE_FINGER || rawToolType == MotionEvent.TOOL_TYPE_MOUSE
+}
+
+private fun recordWorkspaceSplitRawToolTypes(
+    event: MotionEvent,
+    toolTypesByPointerId: MutableMap<Long, Int>,
+) {
+    when (event.actionMasked) {
+        MotionEvent.ACTION_DOWN -> toolTypesByPointerId.clear()
+        MotionEvent.ACTION_UP,
+        MotionEvent.ACTION_CANCEL -> {
+            toolTypesByPointerId.clear()
+            return
+        }
+    }
+
+    for (pointerIndex in 0 until event.pointerCount) {
+        toolTypesByPointerId[event.getPointerId(pointerIndex).toLong()] =
+            event.getToolType(pointerIndex)
+    }
+
+    if (event.actionMasked == MotionEvent.ACTION_POINTER_UP) {
+        val actionIndex = event.actionIndex
+        if (actionIndex in 0 until event.pointerCount) {
+            toolTypesByPointerId.remove(event.getPointerId(actionIndex).toLong())
+        }
+    }
 }
 
 @Composable

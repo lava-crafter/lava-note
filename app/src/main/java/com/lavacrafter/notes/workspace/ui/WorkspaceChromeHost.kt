@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
@@ -113,38 +114,13 @@ internal fun WorkspaceChromeHost(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .fillMaxWidth()
-                    .height(WorkspaceTabRegionHeight),
+                    .height(WorkspaceTabRegionHeight)
+                    // Canvas chrome is composed later so its full-size input hosts can draw
+                    // above the content region. Keep the tab strip above those hosts as well;
+                    // otherwise they swallow tab clicks and long presses despite being padded
+                    // below the strip visually.
+                    .zIndex(1f),
                 content = workspaceTabsContent,
-            )
-        }
-
-        if (sidebarContent != null) {
-            if (sidebarVisible) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .fillMaxSize()
-                        .padding(
-                            start = leftToolbarWidth + sidebarWidth,
-                            top = regions.topChromeHeight,
-                            end = regions.rightChromeWidth,
-                            bottom = regions.bottomChromeHeight,
-                        )
-                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
-                        .clickable(onClick = onSidebarDismissRequest),
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(
-                        start = leftToolbarWidth,
-                        top = regions.topChromeHeight,
-                        bottom = regions.bottomChromeHeight,
-                    )
-                    .width(sidebarWidth)
-                    .fillMaxHeight(),
-                content = sidebarContent,
             )
         }
 
@@ -220,6 +196,30 @@ internal fun WorkspaceChromeHost(
                     .align(Alignment.TopCenter)
                     .padding(top = if (dockEdge == ToolbarDockEdge.TOP) DrawingToolbarRegionThickness else 0.dp),
                 content = workspaceTabsOverlayContent,
+            )
+        }
+
+        if (sidebarContent != null) {
+            if (sidebarVisible) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
+                        .clickable(onClick = onSidebarDismissRequest),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(
+                        start = leftToolbarWidth,
+                        top = regions.topChromeHeight,
+                        bottom = regions.bottomChromeHeight,
+                    )
+                    .width(sidebarWidth)
+                    .fillMaxHeight(),
+                content = sidebarContent,
             )
         }
     }

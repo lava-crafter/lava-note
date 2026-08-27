@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
@@ -52,7 +53,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -102,6 +102,24 @@ internal fun resolveToolbarDragVisualState(
         tonalElevationDp = if (isDocked) 2f else 6f,
         shadowElevationDp = if (isDocked) 4f else 10f,
     )
+}
+
+internal fun resolveToolbarCornerRadiusProgress(isDocked: Boolean): Float =
+    if (isDocked) 0f else 1f
+
+internal fun resolveToolbarCornerShape(
+    mediumShape: RoundedCornerShape,
+    cornerRadiusProgress: Float,
+): RoundedCornerShape {
+    val progress = cornerRadiusProgress.coerceIn(0f, 1f)
+    if (mediumShape == RoundedCornerShape(0.dp)) return mediumShape
+    return when (progress) {
+        0f -> RoundedCornerShape(0.dp)
+        1f -> mediumShape
+        // Lava's only non-square profile uses the 16dp medium corner.  Keep the
+        // interpolation explicit because Compose's shape lerp is internal.
+        else -> RoundedCornerShape((16f * progress).dp)
+    }
 }
 
 /**
@@ -211,6 +229,15 @@ fun FloatingNoteToolbar(
         )
         val isDocked = presentationConfig.dockEdge != ToolbarDockEdge.NONE
         val dragVisualState = resolveToolbarDragVisualState(isDragging, isDocked)
+        val animatedCornerRadiusProgress by animateFloatAsState(
+            targetValue = resolveToolbarCornerRadiusProgress(isDocked),
+            animationSpec = if (isDragging) snap() else tween(motion.standardMillis),
+            label = "floatingToolbarCornerRadius",
+        )
+        val toolbarShape = resolveToolbarCornerShape(
+            mediumShape = MaterialTheme.shapes.medium as RoundedCornerShape,
+            cornerRadiusProgress = animatedCornerRadiusProgress,
+        )
         val animatedHaloAlpha by animateFloatAsState(
             targetValue = dragVisualState.haloAlpha,
             animationSpec = if (isDragging) snap() else tween(motion.standardMillis),
@@ -231,7 +258,6 @@ fun FloatingNoteToolbar(
             animationSpec = if (isDragging) snap() else tween(motion.standardMillis),
             label = "floatingToolbarShadowElevation",
         )
-        val toolbarShape = if (isDocked) RectangleShape else MaterialTheme.shapes.medium
         val targetToolbarColor = if (isDocked) Color.Transparent else {
             MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
         }

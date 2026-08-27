@@ -18,6 +18,8 @@ limitations under the License.
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -50,16 +52,26 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.contentDescription
@@ -134,6 +146,42 @@ internal fun ToolType.quickColorFamily(): QuickColorFamily = when (this) {
     else -> error("Quick colors require a writing tool")
 }
 
+internal fun shouldGateCanvasFingerInteraction(
+    activeStylusStroke: Boolean,
+    pointerType: PointerType,
+): Boolean = activeStylusStroke && pointerType == PointerType.Touch
+
+/** Gates only newly-started finger gestures; stylus and hover streams remain untouched. */
+internal fun Modifier.gateCanvasFingerInteraction(activeStylusStroke: Boolean): Modifier {
+    if (!activeStylusStroke) return this
+    return pointerInput(activeStylusStroke) {
+        awaitEachGesture {
+            val down = awaitFirstDown(
+                requireUnconsumed = false,
+                pass = PointerEventPass.Initial,
+            )
+            if (shouldGateCanvasFingerInteraction(activeStylusStroke, down.type)) {
+                val gatedPointerIds = mutableSetOf<PointerId>(down.id)
+                down.consume()
+                while (gatedPointerIds.isNotEmpty()) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                event.changes.forEach { change ->
+                    if (change.changedToDownIgnoreConsumed() && shouldGateCanvasFingerInteraction(activeStylusStroke, change.type)) {
+                        gatedPointerIds += change.id
+                    }
+                    if (change.id in gatedPointerIds) {
+                        change.consume()
+                        if (change.changedToUpIgnoreConsumed()) {
+                            gatedPointerIds -= change.id
+                        }
+                    }
+                }
+            }
+            }
+        }
+    }
+}
+
 private fun toolbarActionLabelResource(action: ToolbarAction): Int = when (action) {
     ToolbarAction.PEN -> R.string.toolbar_action_pen
     ToolbarAction.HIGHLIGHTER -> R.string.toolbar_action_highlighter
@@ -183,6 +231,7 @@ internal fun BoxScope.CanvasToolbarLayer(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onAddPage: () -> Unit,
+    activeStylusStroke: Boolean = false,
 ) {
     var colorEditTarget by remember { mutableStateOf<ColorEditTarget?>(null) }
     LaunchedEffect(activeMenuTool) {
@@ -271,6 +320,7 @@ internal fun BoxScope.CanvasToolbarLayer(
 
     /** One dispatcher is shared by inline buttons and toolbar-overflow menu items. */
     fun performToolbarAction(action: ToolbarAction) {
+        if (activeStylusStroke) return
         when (action) {
             ToolbarAction.PEN -> onConfigurableToolTap(ToolType.PEN)
             ToolbarAction.HIGHLIGHTER -> onConfigurableToolTap(ToolType.HIGHLIGHTER)
@@ -295,7 +345,7 @@ internal fun BoxScope.CanvasToolbarLayer(
             id = "toolbar-overflow-${action.name.lowercase()}",
             label = label,
             contentDescription = label,
-            enabled = action != ToolbarAction.PDF_IMPORT || !pdfImportInFlight,
+            enabled = !activeStylusStroke && (action != ToolbarAction.PDF_IMPORT || !pdfImportInFlight),
             onClick = { performToolbarAction(action) },
             leadingIcon = {
                 if (action == ToolbarAction.PDF_IMPORT && pdfImportInFlight) {
@@ -311,16 +361,21 @@ internal fun BoxScope.CanvasToolbarLayer(
         tool: ToolType,
         action: ToolbarAction,
         quickColorHostAction: ToolbarAction? = null,
-    ): Boolean = when (colorEditTarget) {
-        is ColorEditTarget.QuickColor ->
-            activeMenuTool == selectedToolType && action == quickColorHostAction
-        else -> activeMenuTool == tool && selectedToolType == tool
+    ): Boolean {
+        if (activeStylusStroke) return false
+        return when (colorEditTarget) {
+            is ColorEditTarget.QuickColor ->
+                activeMenuTool == selectedToolType && action == quickColorHostAction
+            else -> activeMenuTool == tool && selectedToolType == tool
+        }
     }
 
     FloatingNoteToolbar(
         config = toolbarConfig,
         dockPolicy = toolbarDockPolicy,
-        modifier = Modifier.automationTag(AutomationTags.canvasToolbar),
+        modifier = Modifier
+            .automationTag(AutomationTags.canvasToolbar)
+            .gateCanvasFingerInteraction(activeStylusStroke),
         onConfigChanged = onToolbarConfigChanged,
         moveToolbarContentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_toolbar_move),
         onDragStarted = { onActiveMenuToolChange(null) },
@@ -360,6 +415,7 @@ internal fun BoxScope.CanvasToolbarLayer(
         }
 
         fun onQuickColorClick(colorIndex: Int) {
+            if (activeStylusStroke) return
             if (colorIndex !in quickColorValues.indices) return
             if (selectedToolType == displayedWritingToolType && selectedQuickColorIndex == colorIndex) {
                 colorEditTarget = ColorEditTarget.QuickColor(quickColorFamily, colorIndex)
@@ -598,6 +654,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                     ToolbarOverflowButton(
                         actions = buildOverflowActions(presentation.overflowActions),
                         onOpen = { onActiveMenuToolChange(null) },
+                        activeStylusStroke = activeStylusStroke,
                     )
                 }
             }
@@ -617,6 +674,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                     ToolbarOverflowButton(
                         actions = buildOverflowActions(presentation.overflowActions),
                         onOpen = { onActiveMenuToolChange(null) },
+                        activeStylusStroke = activeStylusStroke,
                     )
                 }
             }
@@ -629,27 +687,36 @@ internal fun BoxScope.CanvasToolbarLayer(
 private fun ToolbarOverflowButton(
     actions: List<LavaContextAction>,
     onOpen: () -> Unit,
+    activeStylusStroke: Boolean,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val description = stringResource(R.string.canvas_more_options)
+    LaunchedEffect(activeStylusStroke) {
+        if (activeStylusStroke) expanded = false
+    }
     Box {
         LavaTooltip(text = description) {
             LavaIconButton(
                 onClick = {
-                    onOpen()
-                    expanded = true
+                    if (!activeStylusStroke) {
+                        onOpen()
+                        expanded = true
+                    }
                 },
                 contentDescription = description,
                 minimumSize = ToolbarActionHitSize,
-                modifier = Modifier.automationTag("canvas-toolbar-action-overflow"),
+                modifier = Modifier
+                    .automationTag("canvas-toolbar-action-overflow")
+                    .gateCanvasFingerInteraction(activeStylusStroke),
             ) {
                 Icon(Icons.Default.MoreVert, contentDescription = null)
             }
         }
         LavaMenu(
-            expanded = expanded,
+            expanded = expanded && !activeStylusStroke,
             onDismissRequest = { expanded = false },
             actions = actions,
+            modifier = Modifier.gateCanvasFingerInteraction(activeStylusStroke),
         )
     }
 }
@@ -657,6 +724,8 @@ private fun ToolbarOverflowButton(
 @Composable
 internal fun BoxScope.CanvasMoreMenuLayer(
     interactionKey: Any?,
+    activeStylusStroke: Boolean = false,
+    onBoundsChanged: (androidx.compose.ui.geometry.Rect?) -> Unit = {},
     pdfImportInFlight: Boolean,
     onOpenPdfImport: () -> Unit,
     imageImportInFlight: Boolean,
@@ -667,7 +736,13 @@ internal fun BoxScope.CanvasMoreMenuLayer(
     onNavigateToMathPage: () -> Unit,
 ) {
     var showMoreMenu by remember { mutableStateOf(false) }
-    LaunchedEffect(interactionKey) { showMoreMenu = false }
+    val latestOnBoundsChanged = rememberUpdatedState(onBoundsChanged)
+    DisposableEffect(Unit) {
+        onDispose { latestOnBoundsChanged.value(null) }
+    }
+    LaunchedEffect(interactionKey, activeStylusStroke) {
+        showMoreMenu = false
+    }
     Box(
         modifier = Modifier
             .align(Alignment.TopEnd)
@@ -676,12 +751,14 @@ internal fun BoxScope.CanvasMoreMenuLayer(
         val moreDescription = stringResource(com.lavacrafter.notes.R.string.canvas_more_options)
         LavaTooltip(text = moreDescription) {
             LavaIconButton(
-                onClick = { showMoreMenu = true },
+                onClick = { if (!activeStylusStroke) showMoreMenu = true },
                 contentDescription = moreDescription,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier
-                .size(48.dp)
-                .automationTag(AutomationTags.canvasActionMore)
+                    .size(48.dp)
+                    .automationTag(AutomationTags.canvasActionMore)
+                    .gateCanvasFingerInteraction(activeStylusStroke)
+                    .onGloballyPositioned { latestOnBoundsChanged.value(it.boundsInRoot()) },
             ) {
                 Icon(
                     Icons.Default.MoreVert,
@@ -691,8 +768,9 @@ internal fun BoxScope.CanvasMoreMenuLayer(
         }
 
         LavaMenu(
-            expanded = showMoreMenu,
+            expanded = showMoreMenu && !activeStylusStroke,
             onDismissRequest = { showMoreMenu = false },
+            modifier = Modifier.gateCanvasFingerInteraction(activeStylusStroke),
             actions = listOf(
                 LavaContextAction(
                     id = "add",

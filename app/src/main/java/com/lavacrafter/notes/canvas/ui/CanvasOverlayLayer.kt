@@ -20,6 +20,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.RectF
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -51,7 +53,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ViewSidebar
 import androidx.compose.material.icons.filled.Description
@@ -83,11 +84,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
@@ -145,6 +148,7 @@ internal data class CanvasOverlayUiState(
     val fastScrollVisibleDocumentHeightPx: Float,
     val sidebarVisible: Boolean,
     val keepSidebarComposed: Boolean,
+    val activeStylusStroke: Boolean,
     val drawingData: DrawingData,
     val canvasConfig: CanvasConfig,
     val canvasPageGapPx: Float,
@@ -209,6 +213,7 @@ internal data class CanvasOverlayUiState(
                 fastScrollVisibleDocumentHeightPx = fastScrollVisibleDocumentHeightPx,
                 sidebarVisible = sidebarVisible,
                 keepSidebarComposed = keepSidebarComposed,
+                activeStylusStroke = inputRouteState.activeStylusStroke,
                 drawingData = drawingData,
                 canvasConfig = canvasConfig,
                 canvasPageGapPx = canvasPageGapPx,
@@ -253,8 +258,10 @@ internal fun BoxScope.CanvasOverlayLayer(
     onCreateEmptyNoteBranch: (String) -> Unit,
     notesContent: (@Composable () -> Unit)? = null,
     showSidebarToggle: Boolean = true,
+    readingModeActive: Boolean = false,
     workspaceSidebarState: CanvasSidebarHostState? = null,
     onWorkspaceSidebarContent: (CanvasSidebarContent?) -> Unit = {},
+    onSidebarToggleBoundsChanged: (androidx.compose.ui.geometry.Rect?) -> Unit = {},
 ) {
     val pageLayout = state.pageLayout
     val pageCount = state.pageCount
@@ -313,7 +320,7 @@ internal fun BoxScope.CanvasOverlayLayer(
             onWorkspaceSidebarContent(hostedSidebarContent)
             onDispose { onWorkspaceSidebarContent(null) }
         }
-    } else {
+    } else if (!readingModeActive) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val sidebarWidth = resolveWorkspaceSidebarWidth(
                 availableWidth = maxWidth,
@@ -339,7 +346,7 @@ internal fun BoxScope.CanvasOverlayLayer(
         }
     }
 
-    if (pageLayout != null && pageCount > 0 && fastScrollVisible) {
+    if (!readingModeActive && pageLayout != null && pageCount > 0 && fastScrollVisible) {
         val density = LocalDensity.current
         BoxWithConstraints(
             modifier = Modifier
@@ -361,7 +368,7 @@ internal fun BoxScope.CanvasOverlayLayer(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 28.dp, bottom = 28.dp)
-                        .background(ComposeColor(0xCC5F6368), RoundedCornerShape(14.dp))
+                        .background(ComposeColor(0xCC5F6368), MaterialTheme.shapes.large)
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -375,7 +382,7 @@ internal fun BoxScope.CanvasOverlayLayer(
         }
     }
 
-    if (isEraserActive && cursorPosition != null) {
+    if (!readingModeActive && isEraserActive && cursorPosition != null) {
         val screenCursorRadius = EraserRadius.screenRadiusPx(eraserSize = eraserSize)
         val screenCursorCenter = viewportTransform.documentToScreen(cursorPosition)
         ComposeCanvas(
@@ -386,7 +393,7 @@ internal fun BoxScope.CanvasOverlayLayer(
         }
     }
 
-    if (selectionMenuVisible && selectionMenuAnchor != null) {
+    if (!readingModeActive && selectionMenuVisible && selectionMenuAnchor != null) {
         ConstrainedSelectionActionMenu(
             anchor = selectionMenuAnchor,
             onCutSelection = onCutSelection,
@@ -398,7 +405,7 @@ internal fun BoxScope.CanvasOverlayLayer(
         )
     }
 
-    if (pasteMenuState != null) {
+    if (!readingModeActive && pasteMenuState != null) {
         CanvasPasteContextMenu(
             state = pasteMenuState,
             onPaste = onPasteFromContextMenu,
@@ -406,19 +413,23 @@ internal fun BoxScope.CanvasOverlayLayer(
         )
     }
 
-    RightFastScrollIndicator(
-        visible = fastScrollVisible,
-        progress = scrollProgress,
-        documentHeightPx = state.fastScrollDocumentHeightPx,
-        visibleDocumentHeightPx = state.fastScrollVisibleDocumentHeightPx,
-        modifier = Modifier
-            .fillMaxSize()
-    )
+    if (!readingModeActive) {
+        RightFastScrollIndicator(
+            visible = fastScrollVisible,
+            progress = scrollProgress,
+            documentHeightPx = state.fastScrollDocumentHeightPx,
+            visibleDocumentHeightPx = state.fastScrollVisibleDocumentHeightPx,
+            modifier = Modifier
+                .fillMaxSize()
+        )
+    }
 
-    if (showSidebarToggle && workspaceSidebarState == null) {
+    if (!readingModeActive && showSidebarToggle && workspaceSidebarState == null) {
         CanvasSidebarToggle(
             sidebarVisible = state.sidebarVisible,
             onSidebarVisibleChange = onSidebarVisibleChange,
+            activeStylusStroke = state.activeStylusStroke,
+            onBoundsChanged = onSidebarToggleBoundsChanged,
         )
     }
 }
@@ -458,7 +469,7 @@ internal fun BoxScope.CanvasPasteContextMenu(
                 .offset { androidx.compose.ui.unit.IntOffset(menuOffset.x.toInt(), menuOffset.y.toInt()) }
                 .alpha(if (menuSize == IntSize.Zero) 0f else 1f)
                 .onSizeChanged { menuSize = it },
-            shape = RoundedCornerShape(8.dp),
+            shape = MaterialTheme.shapes.extraSmall,
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 3.dp,
             shadowElevation = 6.dp,
@@ -512,7 +523,7 @@ internal fun BoxScope.ConstrainedSelectionActionMenu(
                 .onSizeChanged { menuSize = it },
         ) {
             Surface(
-                shape = RoundedCornerShape(8.dp),
+                shape = MaterialTheme.shapes.extraSmall,
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 3.dp,
                 shadowElevation = 6.dp,
@@ -573,12 +584,22 @@ internal fun BoxScope.CanvasSidebarLayer(
                 .alpha(if (keepSidebarComposed && !sidebarVisible) 0f else 1f),
             color = MaterialTheme.colorScheme.surface,
         ) {
-            CanvasSidebar(
-                mode = sidebarMode,
-                onModeChange = onSidebarModeChange,
-                notesContent = notesContent ?: {},
-                pagesContent = {
-                    PageThumbnailList(
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (sidebarVisible) {
+                    // Keep blank panel space out of the Android canvas hit path without
+                    // putting a click target in front of the sidebar controls.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) { detectTapGestures(onTap = {}) },
+                    )
+                }
+                CanvasSidebar(
+                    mode = sidebarMode,
+                    onModeChange = onSidebarModeChange,
+                    notesContent = notesContent ?: {},
+                    pagesContent = {
+                        PageThumbnailList(
                         pageLayout = state.pageLayout,
                         drawingData = state.drawingData,
                         canvasConfig = state.canvasConfig,
@@ -610,8 +631,9 @@ internal fun BoxScope.CanvasSidebarLayer(
                         onCreateFromCurrent = onCreateNoteBranchFromCurrent,
                         onCreateEmpty = onCreateEmptyNoteBranch,
                     )
-                },
-            )
+                    },
+                )
+            }
         }
     }
 }
@@ -620,18 +642,40 @@ internal fun BoxScope.CanvasSidebarLayer(
 internal fun BoxScope.CanvasSidebarToggle(
     sidebarVisible: Boolean,
     onSidebarVisibleChange: (Boolean) -> Unit,
+    activeStylusStroke: Boolean = false,
+    onBoundsChanged: (androidx.compose.ui.geometry.Rect?) -> Unit = {},
 ) {
     val description = stringResource(R.string.canvas_toggle_sidebar)
-    LavaTooltip(text = description) {
-        LavaIconButton(
-            onClick = { onSidebarVisibleChange(!sidebarVisible) },
-            contentDescription = description,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(top = 12.dp, start = 12.dp),
-        ) {
-            Icon(Icons.AutoMirrored.Filled.ViewSidebar, contentDescription = null)
+    val motion = LocalLavaMotion.current
+    val latestOnBoundsChanged = rememberUpdatedState(onBoundsChanged)
+    DisposableEffect(Unit) {
+        onDispose { latestOnBoundsChanged.value(null) }
+    }
+    if (sidebarVisible) {
+        androidx.compose.runtime.SideEffect { latestOnBoundsChanged.value(null) }
+    }
+    AnimatedVisibility(
+        visible = !sidebarVisible,
+        enter = fadeIn(animationSpec = tween(motion.standardMillis)),
+        exit = fadeOut(animationSpec = tween(motion.standardMillis)),
+        modifier = Modifier
+            .align(Alignment.TopStart)
+            .padding(top = 12.dp, start = 12.dp)
+            .then(if (sidebarVisible) Modifier.clearAndSetSemantics {} else Modifier),
+    ) {
+        LavaTooltip(text = description) {
+            LavaIconButton(
+                onClick = {
+                    if (!activeStylusStroke) onSidebarVisibleChange(!sidebarVisible)
+                },
+                contentDescription = description,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier
+                    .gateCanvasFingerInteraction(activeStylusStroke)
+                    .onGloballyPositioned { latestOnBoundsChanged.value(it.boundsInRoot()) },
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ViewSidebar, contentDescription = null)
+            }
         }
     }
 }

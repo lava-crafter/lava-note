@@ -59,11 +59,37 @@ internal fun RectF.toScreenClipBounds(viewportTransform: CanvasViewportTransform
     )
 }
 
-internal fun Rect?.toInProgressStrokeMaskPath(viewWidth: Int, viewHeight: Int): Path? {
+internal fun androidx.compose.ui.geometry.Rect.toInProgressStrokeMaskBounds(): Rect {
+    return Rect(
+        floor(left).toInt(),
+        floor(top).toInt(),
+        ceil(right).toInt(),
+        ceil(bottom).toInt(),
+    )
+}
+
+/** Returns only occlusion pixels that are inside the visible page clip. */
+internal fun Rect?.clipInProgressStrokeMaskOcclusions(
+    occlusionBounds: List<Rect>,
+): List<Rect> {
+    val visibleBounds = this ?: return emptyList()
+    return occlusionBounds.mapNotNull { bounds ->
+        Rect(bounds).takeIf { clipped ->
+            clipped.intersect(visibleBounds) && !clipped.isEmpty
+        }
+    }
+}
+
+internal fun Rect?.toInProgressStrokeMaskPath(
+    viewWidth: Int,
+    viewHeight: Int,
+    occlusionBounds: List<Rect> = emptyList(),
+): Path? {
     val visibleBounds = this ?: return null
     if (viewWidth <= 0 || viewHeight <= 0) {
         return null
     }
+    val clippedOcclusionBounds = visibleBounds.clipInProgressStrokeMaskOcclusions(occlusionBounds)
 
     return Path().apply {
         fillType = Path.FillType.EVEN_ODD
@@ -81,5 +107,14 @@ internal fun Rect?.toInProgressStrokeMaskPath(viewWidth: Int, viewHeight: Int): 
             visibleBounds.bottom.toFloat(),
             Path.Direction.CW
         )
+        clippedOcclusionBounds.forEach { bounds ->
+            addRect(
+                bounds.left.toFloat(),
+                bounds.top.toFloat(),
+                bounds.right.toFloat(),
+                bounds.bottom.toFloat(),
+                Path.Direction.CW,
+            )
+        }
     }
 }

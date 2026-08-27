@@ -6,6 +6,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.longClick
 import com.lavacrafter.notes.MainActivity
 import com.lavacrafter.notes.workspace.WorkspaceSnapshotCodec
 import kotlinx.coroutines.runBlocking
@@ -34,10 +35,18 @@ class MainActivityWorkspaceRecoveryE2eTest {
         }
 
         val originalTabId = com.lavacrafter.notes.workspace.TabId("test-tab-0-$workspaceId")
-        composeRule.onNodeWithTag("workspace-tab:${originalTabId.value}").performTouchInput {
-            down(center)
-            advanceEventTime(700L)
-            up()
+        val originalTabTag = "workspace-tab:${originalTabId.value}"
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            runCatching { composeRule.onNodeWithTag(originalTabTag).assertIsDisplayed() }.isSuccess
+        }
+        composeRule.onNodeWithTag(originalTabTag).assertIsDisplayed().performTouchInput {
+            longClick()
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            runCatching {
+                composeRule.onNodeWithTag("workspace-tab-duplicate:${originalTabId.value}")
+                    .assertIsDisplayed()
+            }.isSuccess
         }
         composeRule.onNodeWithTag("workspace-tab-duplicate:${originalTabId.value}").assertIsDisplayed().performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) {

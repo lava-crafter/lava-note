@@ -190,7 +190,9 @@ class LavaComponentsComposeUiTest {
 
         composeRule.onNodeWithTag("lava-menu-item:add").performClick()
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-        device.click(device.displayWidth - 2, device.displayHeight - 2)
+        // Keep the tap in the app content area; the display's final pixels can belong to the
+        // navigation bar and therefore never reach the popup window.
+        device.click(device.displayWidth - 8, device.displayHeight / 2)
         composeRule.waitForIdle()
 
         composeRule.runOnIdle { assertEquals(false, expanded) }

@@ -2,6 +2,7 @@ package com.lavacrafter.notes.canvas.ui
 
 import android.graphics.RectF
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import com.lavacrafter.notes.canvas.math.CanvasMathState
 import com.lavacrafter.notes.canvas.scene.CanvasSceneSnapshot
 import com.lavacrafter.notes.canvas.tools.CanvasBrushState
@@ -20,6 +21,7 @@ import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import com.lavacrafter.notes.data.ToolbarDockPolicy
 import com.lavacrafter.notes.data.QuickColorFamily
 import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
+import com.lavacrafter.notes.canvas.viewport.toInProgressStrokeMaskBounds
 
 internal data class CanvasRouteSurfaceLayerState(
     val content: CanvasSurfaceContentState,
@@ -89,6 +91,9 @@ internal object CanvasRouteLayerStateFactory {
         runtimeActive: Boolean,
         minimumReachableViewportScale: Float,
         historyZoomGestureActive: Boolean = false,
+        toolbarBoundsPx: Rect? = null,
+        canvasMoreBoundsPx: Rect? = null,
+        sidebarToggleBoundsPx: Rect? = null,
     ): CanvasRouteSurfaceLayerState {
         return CanvasRouteSurfaceLayerState(
             content = CanvasSurfaceContentState.from(
@@ -108,6 +113,11 @@ internal object CanvasRouteLayerStateFactory {
                 runtimeActive = runtimeActive,
                 minimumReachableViewportScale = minimumReachableViewportScale,
                 historyZoomGestureActive = historyZoomGestureActive,
+                inProgressStrokeMaskOcclusionBounds = listOfNotNull(
+                    toolbarBoundsPx,
+                    canvasMoreBoundsPx,
+                    sidebarToggleBoundsPx,
+                ).map(Rect::toInProgressStrokeMaskBounds),
             ),
         )
     }
@@ -188,6 +198,8 @@ internal object CanvasRouteLayerStateFactory {
         pdfImportInFlight: Boolean,
         imageImportInFlight: Boolean,
         pdfExportInFlight: Boolean,
+        activeStylusStroke: Boolean = false,
+        onMoreBoundsChanged: (Rect?) -> Unit = {},
     ): CanvasToolbarUiState {
         return CanvasToolbarUiState.from(
             toolbarConfig = toolbarConfig,
@@ -201,6 +213,8 @@ internal object CanvasRouteLayerStateFactory {
             pdfImportInFlight = pdfImportInFlight,
             imageImportInFlight = imageImportInFlight,
             pdfExportInFlight = pdfExportInFlight,
+            activeStylusStroke = activeStylusStroke,
+            onMoreBoundsChanged = onMoreBoundsChanged,
         )
     }
 }

@@ -39,6 +39,10 @@ internal class StrokeInputState(private val uiState: CanvasUiState) {
         get() = uiState.inProgressInkId
         set(value) { uiState.inProgressInkId = value }
 
+    var activeStylusStroke: Boolean
+        get() = uiState.activeStylusStroke
+        set(value) { uiState.activeStylusStroke = value }
+
     var activePredictionSession: StrokePredictionSession?
         get() = uiState.activePredictionSession
         set(value) { uiState.activePredictionSession = value }

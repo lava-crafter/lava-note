@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.workspace.ui
 
+import android.view.MotionEvent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
@@ -93,6 +94,7 @@ class WorkspaceSplitGeometryTest {
                 horizontal = true,
                 boundaryPx = 300f,
                 hitHalfExtentPx = 24f,
+                rawToolType = MotionEvent.TOOL_TYPE_FINGER,
             ),
         )
         assertTrue(
@@ -102,6 +104,7 @@ class WorkspaceSplitGeometryTest {
                 horizontal = true,
                 boundaryPx = 300f,
                 hitHalfExtentPx = 24f,
+                rawToolType = MotionEvent.TOOL_TYPE_MOUSE,
             ),
         )
         assertFalse(
@@ -111,8 +114,30 @@ class WorkspaceSplitGeometryTest {
                 horizontal = true,
                 boundaryPx = 300f,
                 hitHalfExtentPx = 24f,
+                rawToolType = MotionEvent.TOOL_TYPE_FINGER,
             ),
         )
+    }
+
+    @Test
+    fun rawStylusEraserAndUnknownPointersRemainUnclaimed() {
+        listOf(
+            MotionEvent.TOOL_TYPE_STYLUS,
+            MotionEvent.TOOL_TYPE_ERASER,
+            MotionEvent.TOOL_TYPE_UNKNOWN,
+        ).forEach { rawToolType ->
+            assertFalse(
+                rawToolType.toString(),
+                isWorkspaceSplitResizeStart(
+                    pointerType = PointerType.Touch,
+                    position = Offset(300f, 20f),
+                    horizontal = true,
+                    boundaryPx = 300f,
+                    hitHalfExtentPx = 24f,
+                    rawToolType = rawToolType,
+                ),
+            )
+        }
     }
 
     @Test

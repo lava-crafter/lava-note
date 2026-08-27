@@ -28,6 +28,7 @@ import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -303,17 +304,26 @@ class SettingsComposeUiTest {
     }
 
     private fun scrollCompactSettingsToDisplay() {
-        composeRule.onNodeWithText(
-            composeRule.activity.getString(R.string.settings_display),
-        ).performScrollTo()
-
         val verticalScroll = composeRule.onNode(
             SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),
             useUnmergedTree = true,
         )
-        val blue = composeRule.onNodeWithContentDescription(
-            composeRule.activity.getString(R.string.settings_color_blue),
-        )
+        val blueDescription = composeRule.activity.getString(R.string.settings_color_blue)
+        repeat(8) {
+            if (composeRule.onAllNodesWithContentDescription(blueDescription).fetchSemanticsNodes().isNotEmpty()) {
+                return@repeat
+            }
+            val viewport = verticalScroll.getUnclippedBoundsInRoot()
+            val distancePx = with(composeRule.density) {
+                (viewport.bottom - viewport.top).toPx() * 0.8f
+            }
+            verticalScroll.performSemanticsAction(SemanticsActions.ScrollBy) { action ->
+                action(0f, distancePx)
+            }
+            composeRule.waitForIdle()
+        }
+
+        val blue = composeRule.onNodeWithContentDescription(blueDescription)
         val target = blue.getUnclippedBoundsInRoot()
         val viewport = verticalScroll.getUnclippedBoundsInRoot()
         val distanceDp = (target.bottom - viewport.bottom).value.coerceAtLeast(0f)

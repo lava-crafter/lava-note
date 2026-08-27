@@ -1,7 +1,10 @@
 package com.lavacrafter.notes.canvas.ui
 
 import com.lavacrafter.notes.model.ToolType
+import androidx.compose.ui.input.pointer.PointerType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CanvasToolbarInteractionTest {
@@ -46,5 +49,13 @@ class CanvasToolbarInteractionTest {
     @Test
     fun selectedShapesOpensSettings() {
         assertEquals(ToolTapResult.OpenSettings, resolveToolTap(ToolType.SHAPES, ToolType.SHAPES))
+    }
+
+    @Test
+    fun activeStrokeGatesOnlyNewFingerInteraction() {
+        assertTrue(shouldGateCanvasFingerInteraction(true, PointerType.Touch))
+        assertFalse(shouldGateCanvasFingerInteraction(true, PointerType.Mouse))
+        assertFalse(shouldGateCanvasFingerInteraction(true, PointerType.Stylus))
+        assertFalse(shouldGateCanvasFingerInteraction(false, PointerType.Touch))
     }
 }

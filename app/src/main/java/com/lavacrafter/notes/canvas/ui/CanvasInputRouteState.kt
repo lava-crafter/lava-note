@@ -31,6 +31,7 @@ internal class CanvasInputRouteState(
     private val transientState: CanvasTransientState,
 ) {
     var activePointerId by inputState::activePointerId
+    val activeStylusStroke: Boolean get() = inputState.activeStylusStroke
     val touchNavigationActive: Boolean get() = inputState.touchNavigationActive
     val inProgressOverlayVisible: Boolean get() = inputState.inProgressOverlayVisible
     val cursorPosition: Offset? get() = transientState.cursorPosition

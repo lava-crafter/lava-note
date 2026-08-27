@@ -18,6 +18,7 @@ limitations under the License.
 
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.geometry.Rect
 import com.lavacrafter.notes.canvas.CanvasController
 import com.lavacrafter.notes.PdfImportInsertionPoint
 import com.lavacrafter.notes.canvas.tools.BrushPresetId
@@ -58,6 +59,8 @@ internal data class CanvasToolbarUiState(
     val regularShapeEnabled: Boolean,
     val imageImportInFlight: Boolean,
     val pdfExportInFlight: Boolean,
+    val activeStylusStroke: Boolean = false,
+    val onMoreBoundsChanged: (Rect?) -> Unit = {},
 ) {
     companion object {
         fun from(
@@ -72,6 +75,8 @@ internal data class CanvasToolbarUiState(
             pdfImportInFlight: Boolean,
             imageImportInFlight: Boolean,
             pdfExportInFlight: Boolean,
+            activeStylusStroke: Boolean = false,
+            onMoreBoundsChanged: (Rect?) -> Unit = {},
         ): CanvasToolbarUiState {
             return CanvasToolbarUiState(
                 toolbarConfig = toolbarConfig,
@@ -93,6 +98,8 @@ internal data class CanvasToolbarUiState(
                 regularShapeEnabled = routeBindings.regularShapeEnabled,
                 imageImportInFlight = imageImportInFlight,
                 pdfExportInFlight = pdfExportInFlight,
+                activeStylusStroke = activeStylusStroke,
+                onMoreBoundsChanged = onMoreBoundsChanged,
             )
         }
     }
@@ -161,6 +168,7 @@ internal fun BoxScope.CanvasToolbarChrome(
         onToolbarConfigChanged = controller.toolbarActions.onToolbarConfigChanged,
         onToolbarBoundsChanged = controller.toolbarActions.onToolbarBoundsChanged,
         selectedToolType = toolbarUiState.selectedToolType,
+        activeStylusStroke = toolbarUiState.activeStylusStroke,
         lastWritingToolType = toolbarUiState.lastWritingToolType,
         activeMenuTool = toolbarUiState.activeMenuTool,
         onActiveMenuToolChange = controller.toolbarActions.onActiveMenuToolChange,
@@ -199,6 +207,8 @@ internal fun BoxScope.CanvasMoreMenuChrome(
 ) {
     CanvasMoreMenuLayer(
         interactionKey = toolbarUiState.interactionKey,
+        activeStylusStroke = toolbarUiState.activeStylusStroke,
+        onBoundsChanged = toolbarUiState.onMoreBoundsChanged,
         pdfImportInFlight = toolbarUiState.pdfImportInFlight,
         onOpenPdfImport = controller.importExportActions.onOpenPdfImport,
         imageImportInFlight = toolbarUiState.imageImportInFlight,
