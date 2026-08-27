@@ -1,7 +1,8 @@
 package com.lavacrafter.notes.workspace.ui
 
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -12,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -21,7 +24,11 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -33,6 +40,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.offset
 import kotlin.math.roundToInt
 import com.lavacrafter.notes.R
+import com.lavacrafter.notes.canvas.input.StylusInputPolicy
 import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.FolderEntity
@@ -137,9 +145,51 @@ internal fun WorkspaceSplitContainer(
         }
         val geometry = resolveWorkspaceSplitGeometry(extentPx, ratio)
         val handleOffsetPx = (geometry.boundaryPx - with(density) { 24.dp.toPx() }).roundToInt()
+        val horizontal = orientation == SplitOrientation.Horizontal
+        val currentBoundaryPx by androidx.compose.runtime.rememberUpdatedState(geometry.boundaryPx)
+        val currentOnDelta by androidx.compose.runtime.rememberUpdatedState(onDeltaPx)
+        val currentExtentPx by rememberUpdatedState(extentPx)
+        val resizeHitHalfExtentPx = with(density) { 24.dp.toPx() }
 
-        Box(Modifier.fillMaxSize()) {
-            if (orientation == SplitOrientation.Horizontal) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .pointerInput(orientation) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(
+                            requireUnconsumed = false,
+                            pass = PointerEventPass.Initial,
+                        )
+                        if (!isWorkspaceSplitResizeStart(
+                                pointerType = down.type,
+                                position = down.position,
+                                horizontal = horizontal,
+                                boundaryPx = currentBoundaryPx,
+                                hitHalfExtentPx = resizeHitHalfExtentPx,
+                            )
+                        ) {
+                            return@awaitEachGesture
+                        }
+
+                        down.consume()
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                                ?: break
+                            if (change.changedToUpIgnoreConsumed()) break
+                                val delta = change.positionChange()
+                                if (delta != Offset.Zero) {
+                                    change.consume()
+                                    currentOnDelta(
+                                        if (horizontal) delta.x else delta.y,
+                                        currentExtentPx,
+                                    )
+                                }
+                        }
+                    }
+                },
+        ) {
+            if (horizontal) {
                 Row(Modifier.fillMaxSize()) {
                     Box(Modifier.weight(ratio).fillMaxHeight(), content = first)
                     Box(Modifier.weight(1f - ratio).fillMaxHeight(), content = second)
@@ -152,7 +202,7 @@ internal fun WorkspaceSplitContainer(
             }
 
             WorkspaceSplitDivider(
-                horizontal = orientation == SplitOrientation.Horizontal,
+                horizontal = horizontal,
                 keyboardStepPx = geometry.keyboardStepPx,
                 onDelta = { deltaPx -> onDeltaPx(deltaPx, extentPx) },
                 modifier = Modifier.offset {
@@ -165,6 +215,19 @@ internal fun WorkspaceSplitContainer(
             )
         }
     }
+}
+
+internal fun isWorkspaceSplitResizeStart(
+    pointerType: PointerType,
+    position: Offset,
+    horizontal: Boolean,
+    boundaryPx: Float,
+    hitHalfExtentPx: Float,
+): Boolean {
+    if (StylusInputPolicy.isStylusLike(pointerType)) return false
+    if (pointerType != PointerType.Touch && pointerType != PointerType.Mouse) return false
+    val axisPosition = if (horizontal) position.x else position.y
+    return kotlin.math.abs(axisPosition - boundaryPx) <= hitHalfExtentPx
 }
 
 @Composable
@@ -223,11 +286,5 @@ private fun WorkspaceSplitDivider(
                     } ?: false
                 }
             }
-            .pointerInput(horizontal) {
-                detectDragGestures { change, dragAmount ->
-                    change.consume()
-                    onDelta(if (horizontal) dragAmount.x else dragAmount.y)
-                }
-            },
     )
 }

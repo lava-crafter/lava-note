@@ -45,6 +45,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -104,6 +105,11 @@ internal fun resolveWorkspaceTabPresentation(width: Dp): WorkspaceTabPresentatio
     else -> WorkspaceTabPresentation.EXPANDED
 }
 
+private enum class WorkspaceTabMenuSource {
+    MORE,
+    LONG_PRESS,
+}
+
 /** A document-first workspace strip. Workspace names are deliberately secondary grouping labels. */
 @Composable
 internal fun WorkspaceTabBar(
@@ -122,11 +128,23 @@ internal fun WorkspaceTabBar(
     modifier: Modifier = Modifier,
 ) {
     var menuTab by remember { mutableStateOf<WorkspaceTabRef?>(null) }
+    var menuSource by remember { mutableStateOf<WorkspaceTabMenuSource?>(null) }
     var draggedReorderTab by remember { mutableStateOf<WorkspaceTabRef?>(null) }
     var reorderTargetIndex by remember { mutableStateOf<Int?>(null) }
     val tabBounds = remember { mutableStateMapOf<String, Rect>() }
     val touchSlop = LocalViewConfiguration.current.touchSlop
     val motion = LocalLavaMotion.current
+
+    fun openMenu(tab: WorkspaceTabRef, source: WorkspaceTabMenuSource) {
+        menuTab = tab
+        menuSource = source
+    }
+
+    fun dismissMenu() {
+        menuTab = null
+        menuSource = null
+    }
+
     if (managerState.globalTabCount <= 1) return
     if (collapsed) {
         Surface(
@@ -227,6 +245,41 @@ internal fun WorkspaceTabBar(
                             draggedReorderTab?.workspaceId == tab.workspaceId &&
                             draggedReorderTab?.paneId == tab.paneId &&
                             reorderTargetIndex == remainingIndex
+                        val tabActions = buildList {
+                            if (tabIndex > 0) {
+                                add(
+                                    LavaContextAction(
+                                        id = "move-left-${tab.tabId.value}",
+                                        label = stringResource(R.string.workspace_move_tab_left),
+                                        onClick = { onTabReorder(tab, tabIndex - 1) },
+                                    ),
+                                )
+                            }
+                            if (tabIndex >= 0 && tabIndex < pane.tabIds.lastIndex) {
+                                add(
+                                    LavaContextAction(
+                                        id = "move-right-${tab.tabId.value}",
+                                        label = stringResource(R.string.workspace_move_tab_right),
+                                        onClick = { onTabReorder(tab, tabIndex + 1) },
+                                    ),
+                                )
+                            }
+                            add(
+                                LavaContextAction(
+                                    id = "duplicate-${tab.tabId.value}",
+                                    label = stringResource(R.string.workspace_duplicate),
+                                    onClick = { onDuplicate(tab) },
+                                    modifier = Modifier.automationTag(AutomationTags.workspaceTabDuplicate(tab.tabId.value)),
+                                ),
+                            )
+                            add(
+                                LavaContextAction(
+                                    id = "close-${tab.tabId.value}",
+                                    label = stringResource(R.string.workspace_close_tab),
+                                    onClick = { onClose(tab) },
+                                ),
+                            )
+                        }
                         Row(
                             modifier = Modifier
                                 .widthIn(min = presentation.minTabWidth, max = presentation.maxTabWidth)
@@ -257,7 +310,7 @@ internal fun WorkspaceTabBar(
                                 .combinedClickable(
                                     interactionSource = interactionSource,
                                     onClick = { onActivate(tab) },
-                                    onLongClick = { menuTab = tab },
+                                    onLongClick = { openMenu(tab, WorkspaceTabMenuSource.LONG_PRESS) },
                                 )
                                 .semantics {
                                     role = Role.Tab
@@ -281,7 +334,7 @@ internal fun WorkspaceTabBar(
                                             dragDistance += amount.getDistance()
                                             if (!dragStarted && dragDistance > touchSlop) {
                                                 dragStarted = true
-                                                menuTab = null
+                                                dismissMenu()
                                                 if (tab.workspaceId == state.workspaceId) {
                                                     draggedReorderTab = tab
                                                 } else {
@@ -306,7 +359,7 @@ internal fun WorkspaceTabBar(
                                                     onTabDragEnd()
                                                 }
                                             } else {
-                                                menuTab = tab
+                                                openMenu(tab, WorkspaceTabMenuSource.LONG_PRESS)
                                             }
                                         },
                                         onDragCancel = {
@@ -341,13 +394,14 @@ internal fun WorkspaceTabBar(
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                             )
-                            Box(
-                                modifier = Modifier
-                                    .width(48.dp)
-                                    .height(48.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (focused || presentation.showCloseForInactiveTabs) {
+                            if (focused || presentation.showCloseForInactiveTabs) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(48.dp)
+                                        .height(48.dp)
+                                        .testTag("workspace-tab-close-slot:${tab.tabId.value}"),
+                                    contentAlignment = Alignment.Center,
+                                ) {
                                     LavaTooltip(text = stringResource(R.string.workspace_close_tab)) {
                                         LavaIconButton(
                                             onClick = { onClose(tab) },
@@ -362,55 +416,36 @@ internal fun WorkspaceTabBar(
                                 }
                             }
                             if (presentation.showMoreAction) {
-                                LavaTooltip(text = stringResource(R.string.workspace_tab_actions)) {
-                                    LavaIconButton(
-                                        onClick = { menuTab = tab },
-                                        contentDescription = stringResource(R.string.workspace_tab_actions),
-                                    ) {
-                                        Icon(Icons.Default.MoreVert, contentDescription = null)
+                                Box(
+                                    modifier = Modifier
+                                        .width(48.dp)
+                                        .height(48.dp)
+                                        .testTag("workspace-tab-more-anchor:${tab.tabId.value}"),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    LavaTooltip(text = stringResource(R.string.workspace_tab_actions)) {
+                                        LavaIconButton(
+                                            onClick = { openMenu(tab, WorkspaceTabMenuSource.MORE) },
+                                            contentDescription = stringResource(R.string.workspace_tab_actions),
+                                        ) {
+                                            Icon(Icons.Default.MoreVert, contentDescription = null)
+                                        }
                                     }
+                                    LavaMenu(
+                                        expanded = menuTab == tab && menuSource == WorkspaceTabMenuSource.MORE,
+                                        onDismissRequest = ::dismissMenu,
+                                        actions = tabActions,
+                                        modifier = Modifier.testTag("workspace-tab-more-menu:${tab.tabId.value}"),
+                                    )
                                 }
                             }
+                            LavaMenu(
+                                expanded = menuTab == tab && menuSource == WorkspaceTabMenuSource.LONG_PRESS,
+                                onDismissRequest = ::dismissMenu,
+                                actions = tabActions,
+                                modifier = Modifier.testTag("workspace-tab-long-press-menu:${tab.tabId.value}"),
+                            )
                         }
-                        LavaMenu(
-                            expanded = menuTab == tab,
-                            onDismissRequest = { menuTab = null },
-                            actions = buildList {
-                                if (tabIndex > 0) {
-                                    add(
-                                        LavaContextAction(
-                                            id = "move-left-${tab.tabId.value}",
-                                            label = stringResource(R.string.workspace_move_tab_left),
-                                            onClick = { onTabReorder(tab, tabIndex - 1) },
-                                        ),
-                                    )
-                                }
-                                if (tabIndex >= 0 && tabIndex < pane.tabIds.lastIndex) {
-                                    add(
-                                        LavaContextAction(
-                                            id = "move-right-${tab.tabId.value}",
-                                            label = stringResource(R.string.workspace_move_tab_right),
-                                            onClick = { onTabReorder(tab, tabIndex + 1) },
-                                        ),
-                                    )
-                                }
-                                add(
-                                    LavaContextAction(
-                                        id = "duplicate-${tab.tabId.value}",
-                                        label = stringResource(R.string.workspace_duplicate),
-                                        onClick = { onDuplicate(tab) },
-                                        modifier = Modifier.automationTag(AutomationTags.workspaceTabDuplicate(tab.tabId.value)),
-                                    ),
-                                )
-                                add(
-                                    LavaContextAction(
-                                        id = "close-${tab.tabId.value}",
-                                        label = stringResource(R.string.workspace_close_tab),
-                                        onClick = { onClose(tab) },
-                                    ),
-                                )
-                            },
-                        )
                     }
                     val draggedInGroup = draggedReorderTab?.takeIf {
                         it.workspaceId == workspace.workspaceId && it.paneId in workspace.panes

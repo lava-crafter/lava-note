@@ -1,12 +1,13 @@
 package com.lavacrafter.notes
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -40,8 +41,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.automation.AutomationTags
@@ -103,47 +106,98 @@ fun HomeSidebar(
             collapsedFolderIds = collapsedFolderIds.intersect(currentFolderIds)
         }
         val motion = LocalLavaMotion.current
-        Row(modifier = Modifier.fillMaxSize()) {
-            HomeNavigationRail(
-                selectedFolderId = selectedFolderId,
-                onFolderSelected = onFolderSelected,
-                onSettingsClick = onSettingsClick,
-            )
-            VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-            AnimatedVisibility(
-                visible = isFolderPaneExpanded,
-                enter = expandHorizontally(animationSpec = tween(motion.expressiveMillis)) + fadeIn(),
-                exit = shrinkHorizontally(animationSpec = tween(motion.expressiveMillis)) + fadeOut(),
-            ) {
-                Row {
-                    Box(
-                        modifier = Modifier
-                            .width(300.dp)
-                            .fillMaxHeight()
-                            .background(MaterialTheme.colorScheme.surfaceContainerLow),
-                    ) {
-                        FolderPane(
-                            folders = folders,
-                            selectedFolderId = selectedFolderId,
-                            collapsedFolderIds = collapsedFolderIds,
-                            onCollapsedFolderIdsChange = { collapsedFolderIds = it },
-                            onFolderSelected = onFolderSelected,
-                            onAddFolder = onAddFolder,
-                            onFolderLongClick = onFolderLongClick,
-                        )
+        if (isRail) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                HomeNavigationRail(
+                    selectedFolderId = selectedFolderId,
+                    onFolderSelected = onFolderSelected,
+                    onSettingsClick = onSettingsClick,
+                )
+                VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                ) {
+                    content { isFolderPaneExpanded = !isFolderPaneExpanded }
+                    val folderPaneWidth = maxWidth.coerceAtMost(300.dp)
+
+                    if (isFolderPaneExpanded) {
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            Spacer(modifier = Modifier.width(folderPaneWidth))
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
+                                    .clickable { isFolderPaneExpanded = false }
+                                    .testTag("home-folder-pane-scrim"),
+                            )
+                        }
                     }
-                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = isFolderPaneExpanded,
+                        enter = expandHorizontally(animationSpec = tween(motion.expressiveMillis)) + fadeIn(),
+                        exit = shrinkHorizontally(animationSpec = tween(motion.expressiveMillis)) + fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .width(folderPaneWidth)
+                            .fillMaxHeight(),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                .testTag("home-folder-pane"),
+                        ) {
+                            FolderPane(
+                                folders = folders,
+                                selectedFolderId = selectedFolderId,
+                                collapsedFolderIds = collapsedFolderIds,
+                                onCollapsedFolderIdsChange = { collapsedFolderIds = it },
+                                onFolderSelected = onFolderSelected,
+                                onAddFolder = onAddFolder,
+                                onFolderLongClick = onFolderLongClick,
+                            )
+                            VerticalDivider(
+                                modifier = Modifier.align(Alignment.CenterEnd),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                            )
+                        }
+                    }
                 }
             }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-            ) {
-                content {
-                    if (isRail) {
-                        isFolderPaneExpanded = !isFolderPaneExpanded
-                    }
+        } else {
+            Row(modifier = Modifier.fillMaxSize()) {
+                HomeNavigationRail(
+                    selectedFolderId = selectedFolderId,
+                    onFolderSelected = onFolderSelected,
+                    onSettingsClick = onSettingsClick,
+                )
+                VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                Box(
+                    modifier = Modifier
+                        .width(300.dp)
+                        .fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow),
+                ) {
+                    FolderPane(
+                        folders = folders,
+                        selectedFolderId = selectedFolderId,
+                        collapsedFolderIds = collapsedFolderIds,
+                        onCollapsedFolderIdsChange = { collapsedFolderIds = it },
+                        onFolderSelected = onFolderSelected,
+                        onAddFolder = onAddFolder,
+                        onFolderLongClick = onFolderLongClick,
+                    )
+                }
+                VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                ) {
+                    content {}
                 }
             }
         }

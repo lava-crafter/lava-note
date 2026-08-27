@@ -74,6 +74,17 @@ internal fun resolveLibraryGridMinCellWidth(maxWidth: Dp): Dp = when {
     else -> 220.dp
 }
 
+internal data class LibraryFolderCellSize(
+    val width: Dp,
+    val height: Dp,
+)
+
+internal fun resolveLibraryFolderCellSize(maxWidth: Dp): LibraryFolderCellSize = when {
+    maxWidth < 600.dp -> LibraryFolderCellSize(width = 108.dp, height = 112.dp)
+    maxWidth < 840.dp -> LibraryFolderCellSize(width = 132.dp, height = 120.dp)
+    else -> LibraryFolderCellSize(width = 160.dp, height = 128.dp)
+}
+
 @Composable
 fun LibraryContent(
     mode: LibraryContentMode,
@@ -103,6 +114,7 @@ fun LibraryContent(
     BoxWithConstraints(modifier = modifier) {
         val detailsPresentation = resolveLibraryDetailsPresentation(maxWidth)
         val gridMinCellWidth = resolveLibraryGridMinCellWidth(maxWidth)
+        val folderCellSize = resolveLibraryFolderCellSize(maxWidth)
         AnimatedContent(
             targetState = mode,
             modifier = Modifier.fillMaxSize(),
@@ -112,8 +124,8 @@ fun LibraryContent(
             label = "libraryContentMode",
         ) { currentMode ->
             when (currentMode) {
-                LibraryContentMode.GRID -> LibraryGrid(folders, notes, gridMinCellWidth, Modifier.fillMaxSize())
-                LibraryContentMode.DETAILS -> LibraryDetails(folders, notes, detailsPresentation, Modifier.fillMaxSize())
+                LibraryContentMode.GRID -> LibraryGrid(folders, notes, gridMinCellWidth, folderCellSize, Modifier.fillMaxSize())
+                LibraryContentMode.DETAILS -> LibraryDetails(folders, notes, detailsPresentation, folderCellSize, Modifier.fillMaxSize())
             }
         }
     }
@@ -124,6 +136,7 @@ private fun LibraryGrid(
     folders: List<LibraryEntryUiModel>,
     notes: List<LibraryEntryUiModel>,
     minCellWidth: Dp,
+    folderCellSize: LibraryFolderCellSize,
     modifier: Modifier,
 ) {
     LazyVerticalGrid(
@@ -135,7 +148,7 @@ private fun LibraryGrid(
     ) {
         if (folders.isNotEmpty()) {
             item(key = "folders-section", span = { GridItemSpan(maxLineSpan) }) {
-                LibraryFolderSection(folders)
+                LibraryFolderSection(folders, folderCellSize)
             }
         }
         if (notes.isNotEmpty()) {
@@ -148,14 +161,17 @@ private fun LibraryGrid(
 }
 
 @Composable
-private fun LibraryFolderSection(folders: List<LibraryEntryUiModel>) {
+private fun LibraryFolderSection(
+    folders: List<LibraryEntryUiModel>,
+    folderCellSize: LibraryFolderCellSize,
+) {
     Column(modifier = Modifier.testTag("library-folders-section")) {
         LibrarySectionTitle(R.string.home_folders)
         LazyRow(
             contentPadding = PaddingValues(top = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(folders, key = LibraryEntryUiModel::id) { entry -> LibraryFolderItem(entry) }
+            items(folders, key = LibraryEntryUiModel::id) { entry -> LibraryFolderItem(entry, folderCellSize) }
         }
     }
 }
@@ -171,7 +187,10 @@ private fun LibrarySectionTitle(titleRes: Int, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun LibraryFolderItem(entry: LibraryEntryUiModel) {
+private fun LibraryFolderItem(
+    entry: LibraryEntryUiModel,
+    cellSize: LibraryFolderCellSize,
+) {
     val folder = requireNotNull(entry.folder) { "Folder entries must include their folder data." }
     Box(modifier = Modifier.testTag("library-folder:${folder.id}")) {
         LavaContextActions(
@@ -179,8 +198,8 @@ private fun LibraryFolderItem(entry: LibraryEntryUiModel) {
             overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
             onClick = entry.onOpen,
             modifier = Modifier
-                .width(108.dp)
-                .height(112.dp)
+                .width(cellSize.width)
+                .height(cellSize.height)
                 .testTag("library-entry:${entry.id}"),
         ) {
             Column(
@@ -276,11 +295,12 @@ private fun LibraryDetails(
     folders: List<LibraryEntryUiModel>,
     notes: List<LibraryEntryUiModel>,
     presentation: LibraryDetailsPresentation,
+    folderCellSize: LibraryFolderCellSize,
     modifier: Modifier,
 ) {
     LazyColumn(modifier = modifier, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
         if (folders.isNotEmpty()) {
-            item(key = "folders-section") { LibraryFolderSection(folders) }
+            item(key = "folders-section") { LibraryFolderSection(folders, folderCellSize) }
         }
         if (notes.isNotEmpty()) {
             item(key = "notes-heading") {

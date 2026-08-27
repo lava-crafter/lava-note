@@ -21,6 +21,11 @@ data class ToolbarPixelSize(
     val height: Float,
 )
 
+internal data class ToolbarPlacementTransition(
+    val from: ToolbarPixelPosition,
+    val to: ToolbarPixelPosition,
+)
+
 /** Pure geometry for toolbar dragging, edge previews, and docking. */
 class ToolbarPlacementController(
     private val snapThresholdPx: Float,
@@ -52,6 +57,33 @@ class ToolbarPlacementController(
             ToolbarDockEdge.LEFT -> ToolbarPixelPosition(0f, maxY / 2f)
             ToolbarDockEdge.RIGHT -> ToolbarPixelPosition(maxX, maxY / 2f)
         }
+    }
+
+    /** Captures a placement change so the caller can animate it without changing live drag math. */
+    internal fun placementTransition(
+        from: ToolbarLayoutConfig,
+        to: ToolbarLayoutConfig,
+        viewport: ToolbarPixelSize,
+        toolbar: ToolbarPixelSize,
+    ): ToolbarPlacementTransition? {
+        val transition = ToolbarPlacementTransition(
+            from = positionFor(from, viewport, toolbar),
+            to = positionFor(to, viewport, toolbar),
+        )
+        return transition.takeIf { it.from != it.to }
+    }
+
+    /** Interpolates pixel placement while retaining the controller's clamped endpoints. */
+    internal fun interpolatePosition(
+        from: ToolbarPixelPosition,
+        to: ToolbarPixelPosition,
+        fraction: Float,
+    ): ToolbarPixelPosition {
+        val progress = fraction.coerceIn(0f, 1f)
+        return ToolbarPixelPosition(
+            x = from.x + (to.x - from.x) * progress,
+            y = from.y + (to.y - from.y) * progress,
+        )
     }
 
     fun dragFloating(

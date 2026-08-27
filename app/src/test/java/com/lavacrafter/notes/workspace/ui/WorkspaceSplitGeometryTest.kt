@@ -3,7 +3,9 @@ package com.lavacrafter.notes.workspace.ui
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -13,6 +15,8 @@ import com.lavacrafter.notes.SettingsUiState
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.workspace.SplitOrientation
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -78,5 +82,52 @@ class WorkspaceSplitGeometryTest {
         ).getUnclippedBoundsInRoot()
 
         assertEquals(48f, (resizeTarget.right - resizeTarget.left).value, 1f)
+    }
+
+    @Test
+    fun splitResizeClaimsOnlyTouchOrMouseInThe24PxBoundaryBand() {
+        assertTrue(
+            isWorkspaceSplitResizeStart(
+                pointerType = PointerType.Touch,
+                position = Offset(324f, 20f),
+                horizontal = true,
+                boundaryPx = 300f,
+                hitHalfExtentPx = 24f,
+            ),
+        )
+        assertTrue(
+            isWorkspaceSplitResizeStart(
+                pointerType = PointerType.Mouse,
+                position = Offset(280f, 20f),
+                horizontal = true,
+                boundaryPx = 300f,
+                hitHalfExtentPx = 24f,
+            ),
+        )
+        assertFalse(
+            isWorkspaceSplitResizeStart(
+                pointerType = PointerType.Touch,
+                position = Offset(324.1f, 20f),
+                horizontal = true,
+                boundaryPx = 300f,
+                hitHalfExtentPx = 24f,
+            ),
+        )
+    }
+
+    @Test
+    fun stylusEraserAndUnknownPointersRemainUnclaimed() {
+        listOf(PointerType.Stylus, PointerType.Eraser, PointerType.Unknown).forEach { pointerType ->
+            assertFalse(
+                pointerType.toString(),
+                isWorkspaceSplitResizeStart(
+                    pointerType = pointerType,
+                    position = Offset(300f, 20f),
+                    horizontal = true,
+                    boundaryPx = 300f,
+                    hitHalfExtentPx = 24f,
+                ),
+            )
+        }
     }
 }

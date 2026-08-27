@@ -128,6 +128,41 @@ class ToolbarPlacementControllerTest {
     }
 
     @Test
+    fun dockTransitionCapturesLivePositionAndDockTarget() {
+        val floating = ToolbarLayoutConfig(position = ToolbarPosition(x = 0.5f, y = 0.5f))
+        val docked = floating.copy(dockEdge = ToolbarDockEdge.TOP)
+
+        val transition = requireNotNull(
+            controller.placementTransition(floating, docked, viewport, horizontalToolbar),
+        )
+
+        assertEquals(ToolbarPixelPosition(300f, 326f), transition.from)
+        assertEquals(ToolbarPixelPosition(300f, 0f), transition.to)
+        assertEquals(
+            ToolbarPixelPosition(300f, 163f),
+            controller.interpolatePosition(transition.from, transition.to, 0.5f),
+        )
+    }
+
+    @Test
+    fun unchangedPixelPlacementDoesNotCreateTransition() {
+        val config = ToolbarLayoutConfig(dockEdge = ToolbarDockEdge.TOP)
+
+        assertEquals(
+            null,
+            controller.placementTransition(config, config.copy(dockedOffset = 0.9f), viewport, horizontalToolbar),
+        )
+        assertEquals(
+            ToolbarPixelPosition(300f, 326f),
+            controller.interpolatePosition(
+                ToolbarPixelPosition(300f, 0f),
+                ToolbarPixelPosition(300f, 326f),
+                fraction = 2f,
+            ),
+        )
+    }
+
+    @Test
     fun keyboardNudgeMovesOnlyFloatingToolbar() {
         val floating = controller.nudge(
             config = ToolbarLayoutConfig(position = ToolbarPosition(0.5f, 0.5f)),

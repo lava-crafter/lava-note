@@ -145,10 +145,12 @@ class LavaComponentsComposeUiTest {
         }
 
         composeRule.onNodeWithContentDescription("More actions").performClick()
+        composeRule.onNodeWithTag("lava-context-menu-overflow").assertIsDisplayed()
         composeRule.onNodeWithText("Archive").assertIsDisplayed().performClick()
         composeRule.runOnIdle { assertEquals(1, archiveCount) }
 
         composeRule.onNodeWithTag("context-host").performTouchInput { longClick() }
+        composeRule.onNodeWithTag("lava-context-menu-long-press").assertIsDisplayed()
         composeRule.onNodeWithText("Archive").assertIsDisplayed().performClick()
         composeRule.runOnIdle { assertEquals(2, archiveCount) }
     }

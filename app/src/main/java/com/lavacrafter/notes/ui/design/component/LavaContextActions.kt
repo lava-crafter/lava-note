@@ -4,9 +4,9 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
@@ -19,10 +19,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
+
+private enum class LavaContextMenuSource {
+    OVERFLOW,
+    LONG_PRESS,
+}
 
 /**
  * Hosts a visible overflow button and a long-click surface backed by one [actions] list.
@@ -40,7 +46,7 @@ fun LavaContextActions(
     overflowModifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var menuSource by remember { mutableStateOf<LavaContextMenuSource?>(null) }
     val resolvedOverflowContentDescription = overflowContentDescription
         ?: stringResource(R.string.common_more_actions)
     val resolvedActionSlotWidth = if (actions.isNotEmpty()) {
@@ -48,34 +54,43 @@ fun LavaContextActions(
     } else {
         0.dp
     }
-
-    Box(modifier) {
+    Row(modifier) {
+        val contextWidthModifier = if (actions.isNotEmpty()) {
+            Modifier.weight(1f)
+        } else {
+            Modifier.fillMaxWidth()
+        }
         val contextModifier = if (onClick != null) {
-            Modifier
-                .fillMaxSize()
-                .padding(end = resolvedActionSlotWidth)
+            contextWidthModifier
+                .fillMaxHeight()
                 .lavaFocusIndicator()
                 .combinedClickable(
                     onClick = { onClick() },
-                    onLongClick = { expanded = true },
+                    onLongClick = { menuSource = LavaContextMenuSource.LONG_PRESS },
                 )
         } else {
-            Modifier
-                .fillMaxSize()
-                .padding(end = resolvedActionSlotWidth)
+            contextWidthModifier
+                .fillMaxHeight()
                 .pointerInput(actions) {
-                    detectTapGestures(onLongPress = { expanded = true })
+                    detectTapGestures(onLongPress = { menuSource = LavaContextMenuSource.LONG_PRESS })
                 }
         }
 
         Box(modifier = contextModifier) {
             content()
+            if (actions.isNotEmpty()) {
+                LavaMenu(
+                    expanded = menuSource == LavaContextMenuSource.LONG_PRESS,
+                    onDismissRequest = { menuSource = null },
+                    actions = actions,
+                    modifier = Modifier.testTag("lava-context-menu-long-press"),
+                )
+            }
         }
 
         if (actions.isNotEmpty()) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.CenterEnd)
                     .width(resolvedActionSlotWidth)
                     .fillMaxHeight(),
             ) {
@@ -84,7 +99,7 @@ fun LavaContextActions(
                     modifier = Modifier.align(Alignment.Center),
                 ) {
                     LavaIconButton(
-                        onClick = { expanded = true },
+                        onClick = { menuSource = LavaContextMenuSource.OVERFLOW },
                         contentDescription = resolvedOverflowContentDescription,
                         modifier = overflowModifier,
                     ) {
@@ -94,12 +109,13 @@ fun LavaContextActions(
                         )
                     }
                 }
+                LavaMenu(
+                    expanded = menuSource == LavaContextMenuSource.OVERFLOW,
+                    onDismissRequest = { menuSource = null },
+                    actions = actions,
+                    modifier = Modifier.testTag("lava-context-menu-overflow"),
+                )
             }
-            LavaMenu(
-                expanded = expanded,
-                onDismissRequest = { expanded = false },
-                actions = actions,
-            )
         }
     }
 }

@@ -1,20 +1,33 @@
 package com.lavacrafter.notes
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -58,17 +71,24 @@ class HomeSidebarComposeUiTest {
     fun mediumLayoutTogglesFolderPaneWithoutRemovingRail() {
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
-                HomeSidebar(
-                    folders = testFolders,
-                    selectedFolderId = null,
-                    windowClass = LavaWindowClass(LavaWindowWidthClass.MEDIUM),
-                    onFolderSelected = {},
-                    onAddFolder = { _, _, _, _ -> },
-                    onFolderLongClick = {},
-                    onSettingsClick = {},
-                ) { onToggleFolderPane ->
-                    Button(onClick = onToggleFolderPane) {
-                        Text("Toggle folders")
+                Box(
+                    modifier = Modifier
+                        .requiredWidth(500.dp)
+                        .height(400.dp)
+                        .testTag("medium-sidebar-host"),
+                ) {
+                    HomeSidebar(
+                        folders = testFolders,
+                        selectedFolderId = null,
+                        windowClass = LavaWindowClass(LavaWindowWidthClass.MEDIUM),
+                        onFolderSelected = {},
+                        onAddFolder = { _, _, _, _ -> },
+                        onFolderLongClick = {},
+                        onSettingsClick = {},
+                    ) { onToggleFolderPane ->
+                        Button(onClick = onToggleFolderPane) {
+                            Text("Toggle folders")
+                        }
                     }
                 }
             }
@@ -76,21 +96,32 @@ class HomeSidebarComposeUiTest {
 
         composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_recent)).assertIsDisplayed()
         composeRule.onAllNodesWithText("Root").assertCountEquals(0)
+        val railBoundsBefore = composeRule
+            .onNodeWithText(composeRule.activity.getString(R.string.home_recent))
+            .getUnclippedBoundsInRoot()
 
         composeRule.onNodeWithText("Toggle folders").performClick()
         composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_folders)).assertIsDisplayed()
         composeRule.onNodeWithText("Root").assertIsDisplayed()
+        composeRule.onNodeWithTag("home-folder-pane-scrim").assertIsDisplayed()
+        val paneBounds = composeRule.onNodeWithTag("home-folder-pane").getUnclippedBoundsInRoot()
+        val hostBounds = composeRule.onNodeWithTag("medium-sidebar-host").getUnclippedBoundsInRoot()
+        assertTrue("folder pane must stay within available content", paneBounds.right <= hostBounds.right)
+        val railBoundsAfter = composeRule
+            .onNodeWithText(composeRule.activity.getString(R.string.home_recent))
+            .getUnclippedBoundsInRoot()
+        assertEquals(railBoundsBefore.left.value, railBoundsAfter.left.value, 0.5f)
+        assertEquals(railBoundsBefore.right.value, railBoundsAfter.right.value, 0.5f)
         composeRule.onNodeWithContentDescription(
             composeRule.activity.getString(R.string.home_collapse_folder, "Root"),
         ).performClick()
         composeRule.onAllNodesWithText("Child").assertCountEquals(0)
 
-        composeRule.onNodeWithText("Toggle folders").performClick()
-        composeRule.onNodeWithText("Toggle folders").performClick()
-        composeRule.onNodeWithContentDescription(
-            composeRule.activity.getString(R.string.home_expand_folder, "Root"),
-        ).assertIsDisplayed()
-        composeRule.onAllNodesWithText("Child").assertCountEquals(0)
+        composeRule.onNodeWithTag("home-folder-pane-scrim").performTouchInput {
+            click(Offset(right - 4f, centerY))
+        }
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithTag("home-folder-pane-scrim", useUnmergedTree = true).assertCountEquals(0)
     }
 
     @Test

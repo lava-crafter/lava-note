@@ -571,6 +571,7 @@ class HomeComposeUiTest {
             assertNoPermanentLibraryToolbarActions()
 
             composeRule.onNodeWithTag("library-action-compact").performClick()
+            composeRule.onNodeWithTag("library-menu-compact").assertIsDisplayed()
             composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_library_view_section))
                 .assertIsDisplayed()
             composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_library_sort_section))
@@ -813,6 +814,7 @@ class HomeComposeUiTest {
         }
 
         composeRule.onNodeWithContentDescription(sortLabel).performClick()
+        composeRule.onNodeWithTag("library-menu-sort").assertIsDisplayed()
         composeRule.onNodeWithText(nameLabel).assertIsDisplayed()
         composeRule.onNodeWithText(createdLabel).assertIsDisplayed()
         composeRule.onNodeWithTag("lava-menu-item:sort-name").assertIsSelected()

@@ -72,6 +72,14 @@ class LibraryEntryUiModelTest {
         assertEquals(LibraryToolbarPresentation.INLINE, resolveLibraryToolbarPresentation(600.dp))
     }
 
+    @Test
+    fun folderRibbonCellSizeScalesWithTheActualContentWidth() {
+        assertEquals(LibraryFolderCellSize(108.dp, 112.dp), resolveLibraryFolderCellSize(599.dp))
+        assertEquals(LibraryFolderCellSize(132.dp, 120.dp), resolveLibraryFolderCellSize(600.dp))
+        assertEquals(LibraryFolderCellSize(132.dp, 120.dp), resolveLibraryFolderCellSize(839.dp))
+        assertEquals(LibraryFolderCellSize(160.dp, 128.dp), resolveLibraryFolderCellSize(840.dp))
+    }
+
     private companion object {
         val entries = listOf(
             folderEntry(id = 1L, title = "Projects"),

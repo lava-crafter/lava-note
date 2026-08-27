@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.library.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -146,6 +147,9 @@ fun LibraryTopBar(
                     showNavigationIcon = showNavigationIcon,
                     searchLabel = searchLabel,
                     onCompactActionsClick = { showCompactActions = true },
+                    compactActionsExpanded = showCompactActions,
+                    compactActionsSections = compactSections,
+                    onCompactActionsDismiss = { showCompactActions = false },
                     onToggleSidebar = onToggleSidebar,
                     onSearch = onSearch,
                 )
@@ -174,6 +178,9 @@ fun LibraryTopBar(
                         gridLabel = gridLabel,
                         detailsLabel = detailsLabel,
                         onSortClick = { showSort = true },
+                        sortExpanded = showSort,
+                        onSortDismiss = { showSort = false },
+                        sortActions = sortActions,
                     )
                 }
             } else {
@@ -212,15 +219,6 @@ fun LibraryTopBar(
             )
         }
 
-        LavaMenu(
-            expanded = if (isCompact) showCompactActions else showSort,
-            onDismissRequest = {
-                showCompactActions = false
-                showSort = false
-            },
-            sections = if (isCompact) compactSections else emptyList(),
-            actions = if (isCompact) emptyList() else sortActions,
-        )
     }
 }
 
@@ -235,6 +233,9 @@ private fun LibrarySearchInput(
     showNavigationIcon: Boolean,
     searchLabel: String,
     onCompactActionsClick: () -> Unit,
+    compactActionsExpanded: Boolean = false,
+    compactActionsSections: List<LavaMenuSection> = emptyList(),
+    onCompactActionsDismiss: () -> Unit = {},
     onToggleSidebar: () -> Unit,
     onSearch: (String) -> Unit,
 ) {
@@ -271,7 +272,14 @@ private fun LibrarySearchInput(
             }
         },
         trailingIcon = if (isCompact) {
-            { LibraryCompactActionsButton(onClick = onCompactActionsClick) }
+            {
+                LibraryCompactActionsButton(
+                    expanded = compactActionsExpanded,
+                    sections = compactActionsSections,
+                    onDismissRequest = onCompactActionsDismiss,
+                    onClick = onCompactActionsClick,
+                )
+            }
         } else {
             null
         },
@@ -280,16 +288,29 @@ private fun LibrarySearchInput(
 }
 
 @Composable
-private fun LibraryCompactActionsButton(onClick: () -> Unit) {
+private fun LibraryCompactActionsButton(
+    expanded: Boolean,
+    sections: List<LavaMenuSection>,
+    onDismissRequest: () -> Unit,
+    onClick: () -> Unit,
+) {
     val actionsLabel = stringResource(R.string.home_library_actions)
-    LavaTooltip(text = actionsLabel) {
-        LavaIconButton(
-            onClick = onClick,
-            contentDescription = actionsLabel,
-            modifier = Modifier.testTag("library-action-compact"),
-        ) {
-            Icon(Icons.Default.MoreVert, contentDescription = null)
+    Box(modifier = Modifier.testTag("library-menu-anchor-compact")) {
+        LavaTooltip(text = actionsLabel) {
+            LavaIconButton(
+                onClick = onClick,
+                contentDescription = actionsLabel,
+                modifier = Modifier.testTag("library-action-compact"),
+            ) {
+                Icon(Icons.Default.MoreVert, contentDescription = null)
+            }
         }
+        LavaMenu(
+            expanded = expanded,
+            onDismissRequest = onDismissRequest,
+            sections = sections,
+            modifier = Modifier.testTag("library-menu-compact"),
+        )
     }
 }
 
@@ -301,19 +322,30 @@ private fun LibraryActionButtons(
     gridLabel: String,
     detailsLabel: String,
     onSortClick: () -> Unit,
+    sortExpanded: Boolean,
+    onSortDismiss: () -> Unit,
+    sortActions: List<LavaContextAction>,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(0.dp),
     ) {
-        LavaTooltip(text = sortLabel) {
-            LavaIconButton(
-                onClick = onSortClick,
-                contentDescription = sortLabel,
-                modifier = Modifier.testTag("library-action-sort"),
-            ) {
-                Icon(Icons.Default.Sort, contentDescription = null)
+        Box(modifier = Modifier.testTag("library-menu-anchor-sort")) {
+            LavaTooltip(text = sortLabel) {
+                LavaIconButton(
+                    onClick = onSortClick,
+                    contentDescription = sortLabel,
+                    modifier = Modifier.testTag("library-action-sort"),
+                ) {
+                    Icon(Icons.Default.Sort, contentDescription = null)
+                }
             }
+            LavaMenu(
+                expanded = sortExpanded,
+                onDismissRequest = onSortDismiss,
+                actions = sortActions,
+                modifier = Modifier.testTag("library-menu-sort"),
+            )
         }
         LavaTooltip(text = gridLabel) {
             LavaSelectableIconButton(

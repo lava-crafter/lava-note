@@ -31,6 +31,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -62,6 +67,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.ToolbarDockPolicy
+import com.lavacrafter.notes.ui.design.LocalLavaMotion
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 val ToolbarDockEdgeSemanticsKey = SemanticsPropertyKey<String>("ToolbarDockEdge")
@@ -119,6 +126,7 @@ fun FloatingNoteToolbar(
     content: @Composable FloatingToolbarContentScope.() -> Unit,
 ) {
     val density = LocalDensity.current
+    val motion = LocalLavaMotion.current
     val placementController = remember(density) {
         with(density) {
             ToolbarPlacementController(
@@ -135,12 +143,37 @@ fun FloatingNoteToolbar(
     var dragTotal by remember { mutableStateOf(Offset.Zero) }
     var releasedFromDock by remember { mutableStateOf(false) }
     var dockPreviewEdge by remember { mutableStateOf<ToolbarDockEdge?>(null) }
+    var dockPreviewVisible by remember { mutableStateOf(false) }
+    var placementTransition by remember { mutableStateOf<ToolbarPlacementTransition?>(null) }
+    var placementAnimationProgress by remember { mutableStateOf(1f) }
     var toolbarWidthPx by remember { mutableStateOf(0) }
     var toolbarHeightPx by remember { mutableStateOf(0) }
     val moveToolbarLeftActionLabel = stringResource(R.string.canvas_toolbar_move_left)
     val moveToolbarRightActionLabel = stringResource(R.string.canvas_toolbar_move_right)
     val moveToolbarUpActionLabel = stringResource(R.string.canvas_toolbar_move_up)
     val moveToolbarDownActionLabel = stringResource(R.string.canvas_toolbar_move_down)
+
+    LaunchedEffect(placementTransition, motion.standardMillis) {
+        val transition = placementTransition ?: return@LaunchedEffect
+        animate(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = tween(motion.standardMillis),
+        ) { value, _ ->
+            placementAnimationProgress = value
+        }
+        if (placementTransition == transition) {
+            placementAnimationProgress = 1f
+            placementTransition = null
+        }
+    }
+
+    LaunchedEffect(dockPreviewVisible, motion.microMillis) {
+        if (!dockPreviewVisible && dockPreviewEdge != null) {
+            delay(motion.microMillis.toLong())
+            dockPreviewEdge = null
+        }
+    }
 
     LaunchedEffect(config, dockPolicy) {
         if (!isDragging) {
@@ -163,7 +196,14 @@ fun FloatingNoteToolbar(
         )
         val currentViewport by rememberUpdatedState(viewport)
         val currentToolbar by rememberUpdatedState(toolbar)
-        val toolbarPosition = placementController.positionFor(presentationConfig, viewport, toolbar)
+        val targetToolbarPosition = placementController.positionFor(presentationConfig, viewport, toolbar)
+        val toolbarPosition = placementTransition?.let { transition ->
+            placementController.interpolatePosition(
+                from = transition.from,
+                to = targetToolbarPosition,
+                fraction = placementAnimationProgress,
+            )
+        } ?: targetToolbarPosition
         val offsetX = toolbarPosition.x.roundToInt()
         val offsetY = toolbarPosition.y.roundToInt()
         val orientation = placementController.resolvedOrientation(
@@ -171,7 +211,35 @@ fun FloatingNoteToolbar(
         )
         val isDocked = presentationConfig.dockEdge != ToolbarDockEdge.NONE
         val dragVisualState = resolveToolbarDragVisualState(isDragging, isDocked)
+        val animatedHaloAlpha by animateFloatAsState(
+            targetValue = dragVisualState.haloAlpha,
+            animationSpec = if (isDragging) snap() else tween(motion.standardMillis),
+            label = "floatingToolbarHaloAlpha",
+        )
+        val animatedHaloElevationDp by animateFloatAsState(
+            targetValue = dragVisualState.haloElevationDp,
+            animationSpec = if (isDragging) snap() else tween(motion.standardMillis),
+            label = "floatingToolbarHaloElevation",
+        )
+        val animatedTonalElevationDp by animateFloatAsState(
+            targetValue = dragVisualState.tonalElevationDp,
+            animationSpec = if (isDragging) snap() else tween(motion.standardMillis),
+            label = "floatingToolbarTonalElevation",
+        )
+        val animatedShadowElevationDp by animateFloatAsState(
+            targetValue = dragVisualState.shadowElevationDp,
+            animationSpec = if (isDragging) snap() else tween(motion.standardMillis),
+            label = "floatingToolbarShadowElevation",
+        )
         val toolbarShape = if (isDocked) RectangleShape else MaterialTheme.shapes.medium
+        val targetToolbarColor = if (isDocked) Color.Transparent else {
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
+        }
+        val toolbarColor by animateColorAsState(
+            targetValue = targetToolbarColor,
+            animationSpec = if (isDragging) snap() else tween(motion.standardMillis),
+            label = "floatingToolbarBackground",
+        )
         val dockedCrossAxisModifier = if (!isDocked) {
             Modifier
         } else {
@@ -180,7 +248,12 @@ fun FloatingNoteToolbar(
                 ToolbarOrientation.VERTICAL -> Modifier.width(ToolbarDockedRegionThickness)
             }
         }
-        val primaryHalo = MaterialTheme.colorScheme.primary.copy(alpha = dragVisualState.haloAlpha)
+        val primaryHalo = MaterialTheme.colorScheme.primary.copy(alpha = animatedHaloAlpha)
+        val dockPreviewAlpha by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (dockPreviewVisible) 1f else 0f,
+            animationSpec = if (isDragging) snap() else tween(motion.microMillis),
+            label = "floatingToolbarDockPreview",
+        )
 
         fun nudgeToolbar(delta: Offset): Boolean {
             val next = placementController.nudge(
@@ -199,20 +272,20 @@ fun FloatingNoteToolbar(
         Box(
             modifier = Modifier.fillMaxSize()
         ) {
-            dockPreviewEdge?.let { DockTargetPreview(it) }
+            dockPreviewEdge?.let { DockTargetPreview(it, dockPreviewAlpha) }
             Surface(
                 modifier = modifier
                     .offset { IntOffset(offsetX, offsetY) }
                     .then(dockedCrossAxisModifier)
                     .shadow(
-                        elevation = dragVisualState.haloElevationDp.dp,
+                        elevation = animatedHaloElevationDp.dp,
                         shape = toolbarShape,
                         clip = false,
                         ambientColor = primaryHalo,
                         spotColor = primaryHalo,
                     )
                     .then(
-                        if (isDragging) {
+                        if (isDragging || animatedHaloAlpha > 0f) {
                             Modifier.border(2.dp, primaryHalo, toolbarShape)
                         } else {
                             Modifier
@@ -228,28 +301,48 @@ fun FloatingNoteToolbar(
                         detectDragGesturesAfterLongPress(
                             onDragStart = {
                                 currentOnDragStarted()
+                                placementTransition = null
+                                placementAnimationProgress = 1f
                                 dragStartConfig = presentationConfig
                                 gestureViewport = currentViewport
                                 gestureToolbar = currentToolbar
                                 dragTotal = Offset.Zero
                                 releasedFromDock = false
+                                dockPreviewEdge = null
+                                dockPreviewVisible = false
                                 isDragging = true
                             },
                             onDragEnd = {
+                                val liveConfig = presentationConfig
                                 val committed = if (
-                                    presentationConfig.dockEdge == ToolbarDockEdge.NONE && !releasedFromDock
+                                    liveConfig.dockEdge == ToolbarDockEdge.NONE && !releasedFromDock
                                 ) {
                                     placementController.finishFloatingDrag(
-                                        presentationConfig,
+                                        liveConfig,
                                         gestureViewport,
                                         gestureToolbar,
                                         dockPolicy,
                                     )
                                 } else {
-                                    presentationConfig.sanitized()
+                                    liveConfig.sanitized()
+                                }
+                                val transition = if (
+                                    liveConfig.dockEdge == ToolbarDockEdge.NONE &&
+                                    committed.dockEdge != ToolbarDockEdge.NONE
+                                ) {
+                                    placementController.placementTransition(
+                                        from = liveConfig,
+                                        to = committed,
+                                        viewport = gestureViewport,
+                                        toolbar = gestureToolbar,
+                                    )
+                                } else {
+                                    null
                                 }
                                 presentationConfig = committed
-                                dockPreviewEdge = null
+                                placementAnimationProgress = if (transition == null) 1f else 0f
+                                placementTransition = transition
+                                dockPreviewVisible = false
                                 isDragging = false
                                 releasedFromDock = false
                                 if (committed != dragStartConfig.sanitized()) {
@@ -258,7 +351,9 @@ fun FloatingNoteToolbar(
                             },
                             onDragCancel = {
                                 presentationConfig = dragStartConfig
-                                dockPreviewEdge = null
+                                placementTransition = null
+                                placementAnimationProgress = 1f
+                                dockPreviewVisible = false
                                 isDragging = false
                                 releasedFromDock = false
                             },
@@ -298,6 +393,7 @@ fun FloatingNoteToolbar(
                                         dockPolicy,
                                     )
                                 }
+                                dockPreviewVisible = dockPreviewEdge != null
                             },
                         )
                     }
@@ -322,12 +418,10 @@ fun FloatingNoteToolbar(
                         )
                     },
                 shape = toolbarShape,
-                color = if (isDocked) Color.Transparent else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
-                },
+                color = toolbarColor,
                 contentColor = MaterialTheme.colorScheme.onSurface,
-                tonalElevation = dragVisualState.tonalElevationDp.dp,
-                shadowElevation = dragVisualState.shadowElevationDp.dp,
+                tonalElevation = animatedTonalElevationDp.dp,
+                shadowElevation = animatedShadowElevationDp.dp,
             ) {
                 val availableMainAxis = if (orientation == ToolbarOrientation.HORIZONTAL) {
                     availableWidthPx.coerceAtLeast(1).let { with(density) { it.toDp() } }
@@ -371,8 +465,8 @@ fun FloatingNoteToolbar(
 }
 
 @Composable
-private fun BoxScope.DockTargetPreview(edge: ToolbarDockEdge) {
-    val color = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+private fun BoxScope.DockTargetPreview(edge: ToolbarDockEdge, alpha: Float) {
+    val color = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f * alpha.coerceIn(0f, 1f))
     val edgeModifier = when (edge) {
         ToolbarDockEdge.TOP -> Modifier.align(Alignment.TopCenter).fillMaxWidth().height(4.dp)
         ToolbarDockEdge.BOTTOM -> Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(4.dp)

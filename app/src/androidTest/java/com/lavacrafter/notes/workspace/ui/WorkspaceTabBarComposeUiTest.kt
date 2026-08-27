@@ -176,6 +176,7 @@ class WorkspaceTabBarComposeUiTest {
         composeRule.onAllNodesWithContentDescription(
             composeRule.activity.getString(R.string.workspace_tab_actions),
         ).assertCountEquals(2)[0].performClick()
+        composeRule.onNodeWithTag("workspace-tab-more-menu:${firstTabId.value}").assertIsDisplayed()
         composeRule.onNodeWithText(
             composeRule.activity.getString(R.string.workspace_duplicate),
         ).assertIsDisplayed().performClick()
@@ -189,6 +190,7 @@ class WorkspaceTabBarComposeUiTest {
             advanceEventTime(700L)
             up()
         }
+        composeRule.onNodeWithTag("workspace-tab-long-press-menu:${firstTabId.value}").assertIsDisplayed()
         composeRule.onNodeWithText(
             composeRule.activity.getString(R.string.workspace_duplicate),
         ).assertIsDisplayed().performClick()
@@ -292,6 +294,17 @@ class WorkspaceTabBarComposeUiTest {
             composeRule.onAllNodesWithContentDescription(closeDescription).assertCountEquals(
                 if (presentation.showCloseForInactiveTabs) 2 else 1,
             )
+            if (presentation.showCloseForInactiveTabs) {
+                composeRule.onNodeWithTag(
+                    "workspace-tab-close-slot:${secondTabId.value}",
+                    useUnmergedTree = true,
+                ).assertExists()
+            } else {
+                composeRule.onAllNodesWithTag(
+                    "workspace-tab-close-slot:${secondTabId.value}",
+                    useUnmergedTree = true,
+                ).assertCountEquals(0)
+            }
             composeRule.onAllNodesWithContentDescription(moreDescription).assertCountEquals(
                 if (presentation.showMoreAction) 2 else 0,
             )
