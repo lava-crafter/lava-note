@@ -639,11 +639,8 @@ internal fun BoxScope.CanvasToolbarLayer(
         }
 
         if (orientation == ToolbarOrientation.HORIZONTAL) {
-            Row(
-                modifier = mainAxisModifier,
-                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(0.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            @Composable
+            fun Actions() {
                 presentation.inlineActions.forEachIndexed { index, action ->
                     ToolbarActionContent(action)
                     if (showQuickColors && index == inlineWritingActionIndex) {
@@ -658,6 +655,12 @@ internal fun BoxScope.CanvasToolbarLayer(
                     )
                 }
             }
+
+            Row(
+                modifier = mainAxisModifier,
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(0.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) { Actions() }
         } else {
             Column(
                 modifier = mainAxisModifier,
@@ -734,6 +737,8 @@ internal fun BoxScope.CanvasMoreMenuLayer(
     onOpenPdfExport: () -> Unit,
     onEnterReading: () -> Unit,
     onNavigateToMathPage: () -> Unit,
+    modifier: Modifier = Modifier,
+    embedded: Boolean = false,
 ) {
     var showMoreMenu by remember { mutableStateOf(false) }
     val latestOnBoundsChanged = rememberUpdatedState(onBoundsChanged)
@@ -744,16 +749,26 @@ internal fun BoxScope.CanvasMoreMenuLayer(
         showMoreMenu = false
     }
     Box(
-        modifier = Modifier
-            .align(Alignment.TopEnd)
-            .padding(16.dp)
+        modifier = modifier.then(
+            if (embedded) {
+                Modifier
+            } else {
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(16.dp)
+            },
+        )
     ) {
         val moreDescription = stringResource(com.lavacrafter.notes.R.string.canvas_more_options)
         LavaTooltip(text = moreDescription) {
             LavaIconButton(
                 onClick = { if (!activeStylusStroke) showMoreMenu = true },
                 contentDescription = moreDescription,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                containerColor = if (embedded) {
+                    androidx.compose.ui.graphics.Color.Transparent
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
                 modifier = Modifier
                     .size(48.dp)
                     .automationTag(AutomationTags.canvasActionMore)

@@ -198,8 +198,12 @@ internal object CanvasRouteLayerStateFactory {
         pdfImportInFlight: Boolean,
         imageImportInFlight: Boolean,
         pdfExportInFlight: Boolean,
+        sidebarVisible: Boolean,
+        onSidebarVisibleChange: (Boolean) -> Unit,
+        sidebarToggleEligible: Boolean,
         activeStylusStroke: Boolean = false,
         onMoreBoundsChanged: (Rect?) -> Unit = {},
+        onSidebarToggleBoundsChanged: (Rect?) -> Unit = {},
     ): CanvasToolbarUiState {
         return CanvasToolbarUiState.from(
             toolbarConfig = toolbarConfig,
@@ -213,8 +217,12 @@ internal object CanvasRouteLayerStateFactory {
             pdfImportInFlight = pdfImportInFlight,
             imageImportInFlight = imageImportInFlight,
             pdfExportInFlight = pdfExportInFlight,
+            sidebarVisible = sidebarVisible,
+            onSidebarVisibleChange = onSidebarVisibleChange,
+            sidebarToggleEligible = sidebarToggleEligible,
             activeStylusStroke = activeStylusStroke,
             onMoreBoundsChanged = onMoreBoundsChanged,
+            onSidebarToggleBoundsChanged = onSidebarToggleBoundsChanged,
         )
     }
 }

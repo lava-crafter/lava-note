@@ -144,6 +144,7 @@ import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.automation.AutomationTags
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
+import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
@@ -290,6 +291,8 @@ internal fun CanvasScreen(
         )
     }
     val effectiveToolbarConfig = toolbarConfig ?: ToolbarLayoutConfig()
+    val isHorizontalToolbarDocked = effectiveToolbarConfig.dockEdge == ToolbarDockEdge.TOP ||
+        effectiveToolbarConfig.dockEdge == ToolbarDockEdge.BOTTOM
     val viewportScroller = remember(context.applicationContext) { OverScroller(context.applicationContext) }
     val notePdfExporter = remember(context.applicationContext) { NotePdfExporter(context.applicationContext) }
     val noteContentFileStore = remember(contentRepository) { contentRepository.noteContentFileStore() }
@@ -2185,7 +2188,7 @@ internal fun CanvasScreen(
                     }
                 },
                 notesContent = notesSidebarContent,
-                showSidebarToggle = !hostWorkspaceChrome,
+                showSidebarToggle = !hostWorkspaceChrome && !isHorizontalToolbarDocked,
                 readingModeActive = readingMode,
                 workspaceSidebarState = workspaceSidebarState,
                 onWorkspaceSidebarContent = onWorkspaceSidebarContent,
@@ -2394,8 +2397,12 @@ internal fun CanvasScreen(
                 pdfImportInFlight = pdfImport.inFlight,
                 imageImportInFlight = imageImport.inFlight,
                 pdfExportInFlight = pdfExport.inFlight,
+                sidebarVisible = effectiveSidebarVisible,
+                onSidebarVisibleChange = ::setSidebarVisible,
+                sidebarToggleEligible = hostWorkspaceChrome || workspaceSidebarState == null,
                 activeStylusStroke = inputRouteState.activeStylusStroke,
                 onMoreBoundsChanged = { canvasMoreBoundsInRoot = it },
+                onSidebarToggleBoundsChanged = { sidebarToggleBoundsInRoot = it },
             )
             val dialogsUiState = dialogState.toCanvasDialogsUiState(
                 noteId = noteId,
@@ -2417,11 +2424,13 @@ internal fun CanvasScreen(
                 }
             }
             val menuChrome: @Composable BoxScope.() -> Unit = {
-                if (!readingMode) CanvasMoreMenuChrome(canvasController, toolbarUiState)
+                if (!readingMode && !isHorizontalToolbarDocked) {
+                    CanvasMoreMenuChrome(canvasController, toolbarUiState)
+                }
             }
             val overlayChrome: @Composable BoxScope.() -> Unit = {
                 if (!readingMode) {
-                    if (hostWorkspaceChrome) {
+                    if (hostWorkspaceChrome && !isHorizontalToolbarDocked) {
                         CanvasSidebarToggle(
                             sidebarVisible = effectiveSidebarVisible,
                             onSidebarVisibleChange = ::setSidebarVisible,

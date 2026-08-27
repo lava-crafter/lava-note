@@ -644,6 +644,8 @@ internal fun BoxScope.CanvasSidebarToggle(
     onSidebarVisibleChange: (Boolean) -> Unit,
     activeStylusStroke: Boolean = false,
     onBoundsChanged: (androidx.compose.ui.geometry.Rect?) -> Unit = {},
+    modifier: Modifier = Modifier,
+    embedded: Boolean = false,
 ) {
     val description = stringResource(R.string.canvas_toggle_sidebar)
     val motion = LocalLavaMotion.current
@@ -658,9 +660,16 @@ internal fun BoxScope.CanvasSidebarToggle(
         visible = !sidebarVisible,
         enter = fadeIn(animationSpec = tween(motion.standardMillis)),
         exit = fadeOut(animationSpec = tween(motion.standardMillis)),
-        modifier = Modifier
-            .align(Alignment.TopStart)
-            .padding(top = 12.dp, start = 12.dp)
+        modifier = modifier
+            .then(
+                if (embedded) {
+                    Modifier
+                } else {
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .padding(top = 12.dp, start = 12.dp)
+                },
+            )
             .then(if (sidebarVisible) Modifier.clearAndSetSemantics {} else Modifier),
     ) {
         LavaTooltip(text = description) {
@@ -669,7 +678,11 @@ internal fun BoxScope.CanvasSidebarToggle(
                     if (!activeStylusStroke) onSidebarVisibleChange(!sidebarVisible)
                 },
                 contentDescription = description,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                containerColor = if (embedded) {
+                    ComposeColor.Transparent
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
                 modifier = Modifier
                     .gateCanvasFingerInteraction(activeStylusStroke)
                     .onGloballyPositioned { latestOnBoundsChanged.value(it.boundsInRoot()) },

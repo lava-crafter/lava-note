@@ -18,7 +18,9 @@ limitations under the License.
 
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.Modifier
 import com.lavacrafter.notes.canvas.CanvasController
 import com.lavacrafter.notes.PdfImportInsertionPoint
 import com.lavacrafter.notes.canvas.tools.BrushPresetId
@@ -38,6 +40,7 @@ import com.lavacrafter.notes.data.ToolbarDockPolicy
 import com.lavacrafter.notes.data.QuickColorFamily
 import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
+import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
 
 internal data class CanvasToolbarUiState(
     val toolbarConfig: ToolbarLayoutConfig,
@@ -59,8 +62,12 @@ internal data class CanvasToolbarUiState(
     val regularShapeEnabled: Boolean,
     val imageImportInFlight: Boolean,
     val pdfExportInFlight: Boolean,
+    val sidebarVisible: Boolean,
+    val onSidebarVisibleChange: (Boolean) -> Unit,
+    val sidebarToggleEligible: Boolean,
     val activeStylusStroke: Boolean = false,
     val onMoreBoundsChanged: (Rect?) -> Unit = {},
+    val onSidebarToggleBoundsChanged: (Rect?) -> Unit = {},
 ) {
     companion object {
         fun from(
@@ -75,8 +82,12 @@ internal data class CanvasToolbarUiState(
             pdfImportInFlight: Boolean,
             imageImportInFlight: Boolean,
             pdfExportInFlight: Boolean,
+            sidebarVisible: Boolean,
+            onSidebarVisibleChange: (Boolean) -> Unit,
+            sidebarToggleEligible: Boolean,
             activeStylusStroke: Boolean = false,
             onMoreBoundsChanged: (Rect?) -> Unit = {},
+            onSidebarToggleBoundsChanged: (Rect?) -> Unit = {},
         ): CanvasToolbarUiState {
             return CanvasToolbarUiState(
                 toolbarConfig = toolbarConfig,
@@ -98,8 +109,12 @@ internal data class CanvasToolbarUiState(
                 regularShapeEnabled = routeBindings.regularShapeEnabled,
                 imageImportInFlight = imageImportInFlight,
                 pdfExportInFlight = pdfExportInFlight,
+                sidebarVisible = sidebarVisible,
+                onSidebarVisibleChange = onSidebarVisibleChange,
+                sidebarToggleEligible = sidebarToggleEligible,
                 activeStylusStroke = activeStylusStroke,
                 onMoreBoundsChanged = onMoreBoundsChanged,
+                onSidebarToggleBoundsChanged = onSidebarToggleBoundsChanged,
             )
         }
     }
@@ -147,10 +162,13 @@ internal fun BoxScope.CanvasChromeLayer(
         controller = controller,
         toolbarUiState = toolbarUiState,
     )
-    CanvasMoreMenuChrome(
-        controller = controller,
-        toolbarUiState = toolbarUiState,
-    )
+    if (toolbarUiState.toolbarConfig.dockEdge != ToolbarDockEdge.TOP &&
+        toolbarUiState.toolbarConfig.dockEdge != ToolbarDockEdge.BOTTOM) {
+        CanvasMoreMenuChrome(
+            controller = controller,
+            toolbarUiState = toolbarUiState,
+        )
+    }
     CanvasDialogsChrome(
         controller = controller,
         dialogsUiState = dialogsUiState,
@@ -162,6 +180,8 @@ internal fun BoxScope.CanvasToolbarChrome(
     controller: CanvasController,
     toolbarUiState: CanvasToolbarUiState,
 ) {
+    val isHorizontalDocked = toolbarUiState.toolbarConfig.dockEdge == ToolbarDockEdge.TOP ||
+        toolbarUiState.toolbarConfig.dockEdge == ToolbarDockEdge.BOTTOM
     CanvasToolbarLayer(
         toolbarConfig = toolbarUiState.toolbarConfig,
         toolbarDockPolicy = toolbarUiState.toolbarDockPolicy,
@@ -198,6 +218,45 @@ internal fun BoxScope.CanvasToolbarChrome(
         onRedo = controller.toolbarActions.onRedo,
         onAddPage = controller.toolbarActions.onAddPage,
     )
+    if (isHorizontalDocked && toolbarUiState.sidebarToggleEligible) {
+        CanvasSidebarToggle(
+            sidebarVisible = toolbarUiState.sidebarVisible,
+            onSidebarVisibleChange = toolbarUiState.onSidebarVisibleChange,
+            activeStylusStroke = toolbarUiState.activeStylusStroke,
+            onBoundsChanged = toolbarUiState.onSidebarToggleBoundsChanged,
+            modifier = Modifier.align(
+                if (toolbarUiState.toolbarConfig.dockEdge == ToolbarDockEdge.TOP) {
+                    Alignment.TopStart
+                } else {
+                    Alignment.BottomStart
+                },
+            ),
+            embedded = true,
+        )
+    }
+    if (isHorizontalDocked) {
+        CanvasMoreMenuLayer(
+            interactionKey = toolbarUiState.interactionKey,
+            activeStylusStroke = toolbarUiState.activeStylusStroke,
+            onBoundsChanged = toolbarUiState.onMoreBoundsChanged,
+            pdfImportInFlight = toolbarUiState.pdfImportInFlight,
+            onOpenPdfImport = controller.importExportActions.onOpenPdfImport,
+            imageImportInFlight = toolbarUiState.imageImportInFlight,
+            onImportImage = controller.importExportActions.onImportImage,
+            pdfExportInFlight = toolbarUiState.pdfExportInFlight,
+            onOpenPdfExport = controller.importExportActions.onOpenPdfExport,
+            onEnterReading = controller.toolbarActions.onEnterReading,
+            onNavigateToMathPage = controller.mathActions.onNavigateToMathPage,
+            modifier = Modifier.align(
+                if (toolbarUiState.toolbarConfig.dockEdge == ToolbarDockEdge.TOP) {
+                    Alignment.TopEnd
+                } else {
+                    Alignment.BottomEnd
+                },
+            ),
+            embedded = true,
+        )
+    }
 }
 
 @Composable
