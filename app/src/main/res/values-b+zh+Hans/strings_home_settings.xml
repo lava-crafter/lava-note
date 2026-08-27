@@ -163,9 +163,16 @@
     <string name="toolbar_customize_title">自定义工具栏</string>
     <string name="toolbar_preview">预览</string>
     <string name="toolbar_configuration">配置</string>
+    <string name="toolbar_appearance">外观</string>
+    <string name="toolbar_layout">布局</string>
+    <string name="toolbar_tools">工具</string>
+    <string name="toolbar_size">工具栏大小</string>
+    <string name="toolbar_icon_size">工具图标大小</string>
+    <string name="toolbar_icon_size_description">仅改变工具图标的视觉大小，不改变工具栏本身。</string>
     <string name="toolbar_active_buttons">启用的按钮</string>
     <string name="toolbar_available_buttons">可用的按钮</string>
     <string name="toolbar_default_position">默认位置</string>
+    <string name="toolbar_default_position_description">工具栏浮动时使用此位置。</string>
     <string name="toolbar_horizontal_x">水平（X）</string>
     <string name="toolbar_vertical_y">垂直（Y）</string>
     <string name="toolbar_reset_defaults">恢复默认设置</string>
@@ -175,6 +182,8 @@
     <string name="toolbar_horizontal">水平</string>
     <string name="toolbar_vertical">垂直</string>
     <string name="toolbar_essential">必需</string>
+    <string name="toolbar_required">必需</string>
+    <string name="toolbar_remove">移除</string>
     <string name="toolbar_hidden">隐藏</string>
     <string name="toolbar_active">启用</string>
     <string name="toolbar_move_up">上移</string>

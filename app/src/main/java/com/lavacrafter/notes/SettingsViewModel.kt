@@ -113,6 +113,14 @@ class SettingsViewModel(
         persistToolbarConfig(current.copy(orientation = orientation))
     }
 
+    fun setToolbarScale(scale: Float) {
+        persistToolbarConfig(uiState.value.toolbarConfig.copy(toolbarScale = scale))
+    }
+
+    fun setToolbarIconScale(scale: Float) {
+        persistToolbarConfig(uiState.value.toolbarConfig.copy(iconScale = scale))
+    }
+
     fun setToolbarActionVisible(action: ToolbarAction, visible: Boolean) {
         val current = uiState.value.toolbarConfig
         val updatedActions = if (visible) {

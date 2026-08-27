@@ -22,6 +22,11 @@ internal object AutomationTags {
     inline val settingsUiShape: String? get() = null
     inline val settingsToolbarDocking: String? get() = null
     inline val settingsToolbarReset: String? get() = null
+    inline val settingsToolbarPreview: String? get() = null
+    inline val settingsToolbarSize: String? get() = null
+    inline val settingsToolbarIconSize: String? get() = null
+    inline val settingsToolbarActiveTools: String? get() = null
+    inline val settingsToolbarAvailableTools: String? get() = null
     inline val settingsLanguage: String? get() = null
     inline val settingsPaperStyle: String? get() = null
     inline val settingsAccentColor: String? get() = null

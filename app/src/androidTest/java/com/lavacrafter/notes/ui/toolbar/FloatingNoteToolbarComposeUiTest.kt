@@ -265,7 +265,11 @@ class FloatingNoteToolbarComposeUiTest {
         }
 
         val bounds = composeRule.onNodeWithTag("docked-toolbar").getUnclippedBoundsInRoot()
-        assertEquals(48f, bounds.bottom.value - bounds.top.value, 0.5f)
+        assertEquals(
+            resolveToolbarMetrics(ToolbarLayoutConfig()).dockedRegionThickness.value,
+            bounds.bottom.value - bounds.top.value,
+            0.5f,
+        )
     }
 
     @Test

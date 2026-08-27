@@ -121,8 +121,8 @@ class CanvasToolbarLayerComposeUiTest {
 
         val highlighter = composeRule.onNodeWithTag(AutomationTags.canvasActionHighlighter)
         val bounds = highlighter.getUnclippedBoundsInRoot()
-        assertEquals(48f, bounds.right.value - bounds.left.value, 0.5f)
-        assertEquals(48f, bounds.bottom.value - bounds.top.value, 0.5f)
+        assertEquals(defaultMetrics.actionSlotSize.value, bounds.right.value - bounds.left.value, 0.5f)
+        assertEquals(defaultMetrics.actionSlotSize.value, bounds.bottom.value - bounds.top.value, 0.5f)
 
         highlighter.performTouchInput {
             down(center)
@@ -261,8 +261,8 @@ class CanvasToolbarLayerComposeUiTest {
         assertEquals(Role.RadioButton, quickColor.fetchSemanticsNode().config[SemanticsProperties.Role])
 
         val bounds = quickColor.getUnclippedBoundsInRoot()
-        assertEquals(48f, bounds.right.value - bounds.left.value, 0.5f)
-        assertEquals(48f, bounds.bottom.value - bounds.top.value, 0.5f)
+        assertEquals(defaultMetrics.quickColorHitSize.value, bounds.right.value - bounds.left.value, 0.5f)
+        assertEquals(defaultMetrics.quickColorHitSize.value, bounds.bottom.value - bounds.top.value, 0.5f)
     }
 
     @Test
@@ -271,16 +271,16 @@ class CanvasToolbarLayerComposeUiTest {
 
         var dot = composeRule.onNodeWithTag("canvas-quick-color-dot:0", useUnmergedTree = true)
             .getUnclippedBoundsInRoot()
-        assertEquals(24f, dot.right.value - dot.left.value, 0.5f)
-        assertEquals(24f, dot.bottom.value - dot.top.value, 0.5f)
+        assertEquals(defaultMetrics.quickColorDotSize.value, dot.right.value - dot.left.value, 0.5f)
+        assertEquals(defaultMetrics.quickColorDotSize.value, dot.bottom.value - dot.top.value, 0.5f)
 
         composeRule.onNodeWithContentDescription("Quick color 1").performClick()
         composeRule.waitForIdle()
 
         dot = composeRule.onNodeWithTag("canvas-quick-color-dot:0", useUnmergedTree = true)
             .getUnclippedBoundsInRoot()
-        assertEquals(28f, dot.right.value - dot.left.value, 0.5f)
-        assertEquals(28f, dot.bottom.value - dot.top.value, 0.5f)
+        assertEquals(defaultMetrics.quickColorSelectedDotSize.value, dot.right.value - dot.left.value, 0.5f)
+        assertEquals(defaultMetrics.quickColorSelectedDotSize.value, dot.bottom.value - dot.top.value, 0.5f)
     }
 
     @Test
@@ -393,7 +393,7 @@ class CanvasToolbarLayerComposeUiTest {
         )
 
         val bounds = composeRule.onNodeWithTag(AutomationTags.canvasToolbar).getUnclippedBoundsInRoot()
-        assertEquals(48f, bounds.right.value - bounds.left.value, 0.5f)
+        assertEquals(defaultMetrics.dockedRegionThickness.value, bounds.right.value - bounds.left.value, 0.5f)
         assertEquals(
             ToolbarOrientation.VERTICAL.name,
             composeRule.onNodeWithTag(AutomationTags.canvasToolbar)
@@ -450,11 +450,13 @@ class CanvasToolbarLayerComposeUiTest {
                 configuredActions = ToolbarLayoutConfig.defaultActions,
                 selectedToolType = ToolType.PEN,
                 availableMainAxis = width.dp,
+                slotSize = com.lavacrafter.notes.ui.toolbar
+                    .resolveToolbarMetrics(ToolbarLayoutConfig()).actionSlotSize,
             )
             expected.inlineActions.forEach { action ->
                 val bounds = composeRule.onNodeWithTag(toolbarActionTag(action)).getUnclippedBoundsInRoot()
-                assertEquals("action=$action width=$width", 48f, bounds.right.value - bounds.left.value, 0.5f)
-                assertEquals("action=$action height=$width", 48f, bounds.bottom.value - bounds.top.value, 0.5f)
+                assertEquals("action=$action width=$width", defaultMetrics.actionSlotSize.value, bounds.right.value - bounds.left.value, 0.5f)
+                assertEquals("action=$action height=$width", defaultMetrics.actionSlotSize.value, bounds.bottom.value - bounds.top.value, 0.5f)
                 assertTrue(
                     "action=$action leaves host at $width",
                     bounds.left.value >= host.left.value - 1f && bounds.right.value <= host.right.value + 1f,
@@ -478,8 +480,8 @@ class CanvasToolbarLayerComposeUiTest {
                 val bounds = composeRule.onNodeWithContentDescription(
                     composeRule.activity.getString(R.string.canvas_quick_color_number, index + 1),
                 ).getUnclippedBoundsInRoot()
-                assertEquals("quick color=$index width=$width", 48f, bounds.right.value - bounds.left.value, 0.5f)
-                assertEquals("quick color=$index height=$width", 48f, bounds.bottom.value - bounds.top.value, 0.5f)
+                assertEquals("quick color=$index width=$width", defaultMetrics.quickColorHitSize.value, bounds.right.value - bounds.left.value, 0.5f)
+                assertEquals("quick color=$index height=$width", defaultMetrics.quickColorHitSize.value, bounds.bottom.value - bounds.top.value, 0.5f)
                 assertTrue(
                     "quick color=$index leaves host at $width",
                     bounds.left.value >= host.left.value - 1f && bounds.right.value <= host.right.value + 1f,
@@ -532,8 +534,8 @@ class CanvasToolbarLayerComposeUiTest {
 
     private fun assertIndicatorBounds(tag: String) {
         val bounds = composeRule.onNodeWithTag(tag, useUnmergedTree = true).getUnclippedBoundsInRoot()
-        assertEquals(22f, bounds.right.value - bounds.left.value, 0.5f)
-        assertEquals(3f, bounds.bottom.value - bounds.top.value, 0.5f)
+        assertEquals(defaultMetrics.statusIndicatorWidth.value, bounds.right.value - bounds.left.value, 0.5f)
+        assertEquals(defaultMetrics.statusIndicatorMinThickness.value, bounds.bottom.value - bounds.top.value, 0.5f)
     }
 
     private data class ToolbarHarness(
@@ -649,4 +651,6 @@ class CanvasToolbarLayerComposeUiTest {
 
     private fun toolbarOverflowActionTag(action: ToolbarAction): String =
         "lava-menu-item:toolbar-overflow-${action.name.lowercase()}"
+
+    private val defaultMetrics get() = com.lavacrafter.notes.ui.toolbar.resolveToolbarMetrics(ToolbarLayoutConfig())
 }

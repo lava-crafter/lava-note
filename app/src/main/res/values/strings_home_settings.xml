@@ -163,9 +163,16 @@
     <string name="toolbar_customize_title">Customize Toolbar</string>
     <string name="toolbar_preview">Preview</string>
     <string name="toolbar_configuration">Configuration</string>
+    <string name="toolbar_appearance">Appearance</string>
+    <string name="toolbar_layout">Layout</string>
+    <string name="toolbar_tools">Tools</string>
+    <string name="toolbar_size">Toolbar size</string>
+    <string name="toolbar_icon_size">Tool icon size</string>
+    <string name="toolbar_icon_size_description">Changes the visual size of tool icons without changing the toolbar.</string>
     <string name="toolbar_active_buttons">Active Buttons</string>
     <string name="toolbar_available_buttons">Available Buttons</string>
     <string name="toolbar_default_position">Default Position</string>
+    <string name="toolbar_default_position_description">Used when the toolbar is floating.</string>
     <string name="toolbar_horizontal_x">Horizontal (X)</string>
     <string name="toolbar_vertical_y">Vertical (Y)</string>
     <string name="toolbar_reset_defaults">Reset to Defaults</string>
@@ -175,6 +182,8 @@
     <string name="toolbar_horizontal">Horizontal</string>
     <string name="toolbar_vertical">Vertical</string>
     <string name="toolbar_essential">Essential</string>
+    <string name="toolbar_required">Required</string>
+    <string name="toolbar_remove">Remove</string>
     <string name="toolbar_hidden">Hidden</string>
     <string name="toolbar_active">Active</string>
     <string name="toolbar_move_up">Move Up</string>

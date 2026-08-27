@@ -25,7 +25,8 @@ import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
-import com.lavacrafter.notes.ui.toolbar.ToolbarDockedRegionThickness
+import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
+import com.lavacrafter.notes.ui.toolbar.resolveToolbarMetrics
 
 internal typealias WorkspaceChromeContent = CanvasHostedChromeContent
 
@@ -37,7 +38,6 @@ internal data class CanvasChromeRegions(
 )
 
 private val WorkspaceTabRegionHeight = 56.dp
-private val DrawingToolbarRegionThickness = ToolbarDockedRegionThickness
 private val WorkspaceSidebarPreferredWidth = 280.dp
 private val WorkspaceSidebarDismissGutter = 48.dp
 
@@ -56,12 +56,13 @@ internal fun resolveWorkspaceSidebarWidth(
 internal fun resolveCanvasChromeRegions(
     tabBarExpanded: Boolean,
     dockEdge: ToolbarDockEdge,
+    dockedRegionThickness: Dp = resolveToolbarMetrics(ToolbarLayoutConfig()).dockedRegionThickness,
 ): CanvasChromeRegions = CanvasChromeRegions(
     topChromeHeight = (if (tabBarExpanded) WorkspaceTabRegionHeight else 0.dp) +
-        (if (dockEdge == ToolbarDockEdge.TOP) DrawingToolbarRegionThickness else 0.dp),
-    leftChromeWidth = if (dockEdge == ToolbarDockEdge.LEFT) DrawingToolbarRegionThickness else 0.dp,
-    rightChromeWidth = if (dockEdge == ToolbarDockEdge.RIGHT) DrawingToolbarRegionThickness else 0.dp,
-    bottomChromeHeight = if (dockEdge == ToolbarDockEdge.BOTTOM) DrawingToolbarRegionThickness else 0.dp,
+        (if (dockEdge == ToolbarDockEdge.TOP) dockedRegionThickness else 0.dp),
+    leftChromeWidth = if (dockEdge == ToolbarDockEdge.LEFT) dockedRegionThickness else 0.dp,
+    rightChromeWidth = if (dockEdge == ToolbarDockEdge.RIGHT) dockedRegionThickness else 0.dp,
+    bottomChromeHeight = if (dockEdge == ToolbarDockEdge.BOTTOM) dockedRegionThickness else 0.dp,
 )
 
 /**
@@ -83,12 +84,15 @@ internal fun WorkspaceChromeHost(
     content: @Composable BoxScope.() -> Unit = {},
 ) {
     val dockEdge = chromeContent?.dockEdge ?: ToolbarDockEdge.NONE
+    val dockedRegionThickness = chromeContent?.dockedRegionThickness
+        ?: resolveToolbarMetrics(ToolbarLayoutConfig()).dockedRegionThickness
     val regions = resolveCanvasChromeRegions(
         tabBarExpanded = tabBarExpanded,
         dockEdge = dockEdge,
+        dockedRegionThickness = dockedRegionThickness,
     )
     val workspaceTabsHeight = if (tabBarExpanded) WorkspaceTabRegionHeight else 0.dp
-    val leftToolbarWidth = if (dockEdge == ToolbarDockEdge.LEFT) DrawingToolbarRegionThickness else 0.dp
+    val leftToolbarWidth = if (dockEdge == ToolbarDockEdge.LEFT) dockedRegionThickness else 0.dp
 
     BoxWithConstraints(modifier.fillMaxSize()) {
         val sidebarWidth = resolveWorkspaceSidebarWidth(
@@ -133,20 +137,20 @@ internal fun WorkspaceChromeHost(
                     .align(Alignment.TopStart)
                     .padding(top = workspaceTabsHeight)
                     .fillMaxWidth()
-                    .height(DrawingToolbarRegionThickness)
+                    .height(dockedRegionThickness)
                 ToolbarDockEdge.BOTTOM -> Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .height(DrawingToolbarRegionThickness)
+                    .height(dockedRegionThickness)
                 ToolbarDockEdge.LEFT -> Modifier
                     .align(Alignment.TopStart)
                     .padding(top = workspaceTabsHeight)
-                    .width(DrawingToolbarRegionThickness)
+                    .width(dockedRegionThickness)
                     .fillMaxHeight()
                 ToolbarDockEdge.RIGHT -> Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = workspaceTabsHeight)
-                    .width(DrawingToolbarRegionThickness)
+                    .width(dockedRegionThickness)
                     .fillMaxHeight()
                 ToolbarDockEdge.NONE -> null
             }
@@ -194,7 +198,7 @@ internal fun WorkspaceChromeHost(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = if (dockEdge == ToolbarDockEdge.TOP) DrawingToolbarRegionThickness else 0.dp),
+                    .padding(top = if (dockEdge == ToolbarDockEdge.TOP) dockedRegionThickness else 0.dp),
                 content = workspaceTabsOverlayContent,
             )
         }

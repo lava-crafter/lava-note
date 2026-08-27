@@ -47,7 +47,7 @@ internal fun resolveToolbarPresentation(
     configuredActions: List<ToolbarAction>,
     selectedToolType: ToolType,
     availableMainAxis: Dp,
-    slotSize: Dp = ToolbarActionHitSize,
+    slotSize: Dp,
     selectedQuickColorIndex: Int? = null,
     lastQuickColorIndex: Int? = null,
     quickColorCount: Int = 5,
@@ -165,7 +165,7 @@ internal fun resolveToolbarPresentation(
 /** Number of complete toolbar slots available on the measured main axis. */
 internal fun toolbarSlotCapacity(
     availableMainAxis: Dp,
-    slotSize: Dp = ToolbarActionHitSize,
+    slotSize: Dp,
 ): Int {
     val available = availableMainAxis.value
     val slot = slotSize.value

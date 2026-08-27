@@ -16,23 +16,68 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-/** Shared physical dimensions for the canvas drawing toolbar. */
-internal const val ToolbarScale = 0.85f
-internal val ToolbarActionHitSize = 48.dp * ToolbarScale
-internal val ToolbarActionVisualSize = 36.dp * ToolbarScale
-internal val ToolbarActionIconSize = 20.dp * ToolbarScale
-internal val ToolbarQuickColorHitSize = 48.dp * ToolbarScale
-internal val ToolbarQuickColorDotSize = 24.dp * ToolbarScale
-internal val ToolbarQuickColorSelectedDotSize = 28.dp * ToolbarScale
-internal val ToolbarQuickColorSelectedRingSize = 32.dp * ToolbarScale
-internal val ToolbarQuickColorSelectedRingBorderWidth = 2.dp * ToolbarScale
-internal val ToolbarQuickColorSelectedRingPadding = 2.dp * ToolbarScale
-internal val ToolbarSelectionVisualInset = (ToolbarActionHitSize - ToolbarActionVisualSize) / 2
-internal val ToolbarStatusIndicatorWidth = 22.dp * ToolbarScale
-internal val ToolbarStatusIndicatorMinThickness = 3.dp * ToolbarScale
-internal val ToolbarStatusIndicatorMaxThickness = 4.dp * ToolbarScale
-internal val ToolbarStatusIndicatorBottomInset = 3.dp * ToolbarScale
-internal val ToolbarStatusIndicatorBorderWidth = 0.75.dp * ToolbarScale
-internal val ToolbarDockedRegionThickness = 48.dp * ToolbarScale
+/** Defaults and bounds for the two independent toolbar sizing controls. */
+internal const val DEFAULT_TOOLBAR_SCALE = 0.85f
+internal const val DEFAULT_TOOLBAR_ICON_SCALE = 1f
+internal const val MIN_TOOLBAR_SCALE = 0.85f
+internal const val MAX_TOOLBAR_SCALE = 1.20f
+internal const val MIN_TOOLBAR_ICON_SCALE = 0.80f
+internal const val MAX_TOOLBAR_ICON_SCALE = 1.25f
+
+/**
+ * All physical dimensions used by the canvas toolbar. Structural dimensions depend only on
+ * [ToolbarLayoutConfig.toolbarScale]; [nominalIconSize] is intentionally glyph-only.
+ */
+data class ToolbarMetrics(
+    val actionSlotSize: Dp,
+    val actionVisualSize: Dp,
+    val nominalIconSize: Dp,
+    val quickColorHitSize: Dp,
+    val quickColorDotSize: Dp,
+    val quickColorSelectedDotSize: Dp,
+    val quickColorSelectedRingSize: Dp,
+    val quickColorSelectedRingBorderWidth: Dp,
+    val quickColorSelectedRingPadding: Dp,
+    val selectionVisualInset: Dp,
+    val statusIndicatorWidth: Dp,
+    val statusIndicatorMinThickness: Dp,
+    val statusIndicatorMaxThickness: Dp,
+    val statusIndicatorBottomInset: Dp,
+    val statusIndicatorBorderWidth: Dp,
+    val dockedRegionThickness: Dp,
+)
+
+/** Resolves dimensions from a sanitized configuration without reading Compose or persistence. */
+internal fun resolveToolbarMetrics(config: ToolbarLayoutConfig): ToolbarMetrics {
+    val safeConfig = config.sanitized()
+    val structure = safeConfig.toolbarScale
+    val slot = 48.dp * structure
+    val visual = 40.dp * structure
+    return ToolbarMetrics(
+        actionSlotSize = slot,
+        actionVisualSize = visual,
+        nominalIconSize = 24.dp * safeConfig.iconScale,
+        quickColorHitSize = slot,
+        quickColorDotSize = 26.dp * structure,
+        quickColorSelectedDotSize = 30.dp * structure,
+        quickColorSelectedRingSize = 34.dp * structure,
+        quickColorSelectedRingBorderWidth = 2.dp * structure,
+        quickColorSelectedRingPadding = 2.dp * structure,
+        selectionVisualInset = (slot - visual) / 2,
+        statusIndicatorWidth = 22.dp * structure,
+        statusIndicatorMinThickness = 3.dp * structure,
+        statusIndicatorMaxThickness = 4.dp * structure,
+        statusIndicatorBottomInset = 3.dp * structure,
+        statusIndicatorBorderWidth = 0.75.dp * structure,
+        dockedRegionThickness = 48.dp * structure,
+    )
+}
+
+/** Bounds a glyph inside its selection visual without affecting its layout slot. */
+internal fun ToolbarMetrics.glyphSize(opticalScale: Float = 1f): Dp = minOf(
+    nominalIconSize * opticalScale.coerceIn(0.90f, 1.12f),
+    actionVisualSize - 4.dp,
+)

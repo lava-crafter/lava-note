@@ -130,11 +130,13 @@ class FloatingToolbarContentScope internal constructor(
     val orientation: ToolbarOrientation,
     val availableMainAxis: androidx.compose.ui.unit.Dp,
     val config: ToolbarLayoutConfig,
+    val metrics: ToolbarMetrics,
 )
 
 @Composable
 fun FloatingNoteToolbar(
     config: ToolbarLayoutConfig,
+    metrics: ToolbarMetrics = resolveToolbarMetrics(config),
     dockPolicy: ToolbarDockPolicy,
     onConfigChanged: (ToolbarLayoutConfig) -> Unit,
     moveToolbarContentDescription: String,
@@ -270,8 +272,8 @@ fun FloatingNoteToolbar(
             Modifier
         } else {
             when (orientation) {
-                ToolbarOrientation.HORIZONTAL -> Modifier.height(ToolbarDockedRegionThickness)
-                ToolbarOrientation.VERTICAL -> Modifier.width(ToolbarDockedRegionThickness)
+                ToolbarOrientation.HORIZONTAL -> Modifier.height(metrics.dockedRegionThickness)
+                ToolbarOrientation.VERTICAL -> Modifier.width(metrics.dockedRegionThickness)
             }
         }
         val primaryHalo = MaterialTheme.colorScheme.primary.copy(alpha = animatedHaloAlpha)
@@ -470,6 +472,7 @@ fun FloatingNoteToolbar(
                             orientation = orientation,
                             availableMainAxis = measuredMainAxis,
                             config = presentationConfig,
+                            metrics = metrics,
                         ),
                     ) {
                         content()

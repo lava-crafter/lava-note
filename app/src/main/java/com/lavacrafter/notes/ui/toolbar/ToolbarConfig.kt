@@ -70,6 +70,10 @@ data class ToolbarLayoutConfig(
     val dockEdge: ToolbarDockEdge = ToolbarDockEdge.NONE,
     /** Normalized offset along the docked edge. */
     val dockedOffset: Float = 0.5f,
+    /** Structural toolbar size. This affects slots, placement bounds, and docking thickness. */
+    val toolbarScale: Float = DEFAULT_TOOLBAR_SCALE,
+    /** Glyph-only size. This must not affect slots, placement, or hit targets. */
+    val iconScale: Float = DEFAULT_TOOLBAR_ICON_SCALE,
 ) {
     companion object {
         val defaultActions = listOf(
@@ -95,6 +99,10 @@ data class ToolbarLayoutConfig(
             visibleActions = if (withEssentials.isEmpty()) defaultActions else withEssentials,
             position = position.clamped(),
             dockedOffset = dockedOffset.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: 0.5f,
+            toolbarScale = toolbarScale.takeIf(Float::isFinite)
+                ?.coerceIn(MIN_TOOLBAR_SCALE, MAX_TOOLBAR_SCALE) ?: DEFAULT_TOOLBAR_SCALE,
+            iconScale = iconScale.takeIf(Float::isFinite)
+                ?.coerceIn(MIN_TOOLBAR_ICON_SCALE, MAX_TOOLBAR_ICON_SCALE) ?: DEFAULT_TOOLBAR_ICON_SCALE,
         )
     }
 

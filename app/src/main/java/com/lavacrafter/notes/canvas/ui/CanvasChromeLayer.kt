@@ -147,6 +147,10 @@ internal data class CanvasDialogsUiState(
 
 internal data class CanvasHostedChromeContent(
     val dockEdge: com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge,
+    val dockedRegionThickness: androidx.compose.ui.unit.Dp =
+        com.lavacrafter.notes.ui.toolbar.resolveToolbarMetrics(
+            com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig(),
+        ).dockedRegionThickness,
     val toolbarContent: @Composable BoxScope.() -> Unit,
     val overlayContent: @Composable BoxScope.() -> Unit,
     val menuContent: @Composable BoxScope.() -> Unit = {},

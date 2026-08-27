@@ -79,11 +79,28 @@ class ToolbarPresentationTest {
     }
 
     @Test
-    fun toolbarDimensionsAreScaledToEightyFivePercent() {
-        assertEquals(0.85f, ToolbarScale, 0f)
-        assertEquals(40.8f, ToolbarActionHitSize.value, 0.01f)
-        assertEquals(40.8f, ToolbarQuickColorHitSize.value, 0.01f)
-        assertEquals(40.8f, ToolbarDockedRegionThickness.value, 0.01f)
+    fun defaultMetricsKeepCompactSlotsWhileUsingFullNominalGlyphs() {
+        val metrics = resolveToolbarMetrics(ToolbarLayoutConfig())
+        assertEquals(40.8f, metrics.actionSlotSize.value, 0.01f)
+        assertEquals(34f, metrics.actionVisualSize.value, 0.01f)
+        assertEquals(24f, metrics.nominalIconSize.value, 0.01f)
+        assertEquals(40.8f, metrics.quickColorHitSize.value, 0.01f)
+        assertEquals(40.8f, metrics.dockedRegionThickness.value, 0.01f)
+    }
+
+    @Test
+    fun iconScaleOnlyChangesGlyphMetricsAndToolbarScaleChangesCapacity() {
+        val compact = resolveToolbarMetrics(ToolbarLayoutConfig(toolbarScale = 0.85f, iconScale = 0.8f))
+        val largeIcon = resolveToolbarMetrics(ToolbarLayoutConfig(toolbarScale = 0.85f, iconScale = 1.25f))
+        val largeToolbar = resolveToolbarMetrics(ToolbarLayoutConfig(toolbarScale = 1.2f, iconScale = 1.25f))
+
+        assertEquals(compact.actionSlotSize, largeIcon.actionSlotSize)
+        assertEquals(compact.dockedRegionThickness, largeIcon.dockedRegionThickness)
+        assertEquals(toolbarSlotCapacity(360.dp, compact.actionSlotSize), toolbarSlotCapacity(360.dp, largeIcon.actionSlotSize))
+        assertTrue(largeIcon.nominalIconSize > compact.nominalIconSize)
+        assertTrue(largeToolbar.actionSlotSize > compact.actionSlotSize)
+        assertTrue(toolbarSlotCapacity(360.dp, largeToolbar.actionSlotSize) < toolbarSlotCapacity(360.dp, compact.actionSlotSize))
+        assertTrue(largeToolbar.glyphSize() <= largeToolbar.actionVisualSize - 4.dp)
     }
 
     @Test
@@ -245,3 +262,26 @@ class ToolbarPresentationTest {
         }
     }
 }
+
+private val defaultTestMetrics = resolveToolbarMetrics(ToolbarLayoutConfig())
+
+/** Existing presentation behavior is exercised at the default structural slot size. */
+private fun resolveToolbarPresentation(
+    configuredActions: List<ToolbarAction>,
+    selectedToolType: ToolType,
+    availableMainAxis: androidx.compose.ui.unit.Dp,
+    selectedQuickColorIndex: Int? = null,
+    lastQuickColorIndex: Int? = null,
+    quickColorCount: Int = 5,
+): ToolbarPresentationPlan = com.lavacrafter.notes.ui.toolbar.resolveToolbarPresentation(
+    configuredActions = configuredActions,
+    selectedToolType = selectedToolType,
+    availableMainAxis = availableMainAxis,
+    slotSize = defaultTestMetrics.actionSlotSize,
+    selectedQuickColorIndex = selectedQuickColorIndex,
+    lastQuickColorIndex = lastQuickColorIndex,
+    quickColorCount = quickColorCount,
+)
+
+private fun toolbarSlotCapacity(availableMainAxis: androidx.compose.ui.unit.Dp): Int =
+    com.lavacrafter.notes.ui.toolbar.toolbarSlotCapacity(availableMainAxis, defaultTestMetrics.actionSlotSize)

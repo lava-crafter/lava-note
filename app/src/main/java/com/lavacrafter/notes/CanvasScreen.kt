@@ -2462,6 +2462,9 @@ internal fun CanvasScreen(
                 ) {
                     CanvasHostedChromeContent(
                         dockEdge = toolbarUiStateSnapshot.toolbarConfig.dockEdge,
+                        dockedRegionThickness = com.lavacrafter.notes.ui.toolbar
+                            .resolveToolbarMetrics(toolbarUiStateSnapshot.toolbarConfig)
+                            .dockedRegionThickness,
                         toolbarContent = {
                             if (!readingModeSnapshot) {
                                 key(toolbarUiStateSnapshot.interactionKey) {

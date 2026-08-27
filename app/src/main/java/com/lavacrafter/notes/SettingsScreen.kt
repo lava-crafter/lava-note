@@ -22,6 +22,7 @@ fun SettingsScreen(
         FloatingToolbarSettingsScreen(
             onNavigateBack = { currentPage = SettingsPage.Main },
             viewModel = viewModel,
+            windowClass = windowClass,
         )
     } else {
         SettingsMainScreen(

@@ -26,12 +26,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
-import com.lavacrafter.notes.ui.toolbar.ToolbarQuickColorDotSize
-import com.lavacrafter.notes.ui.toolbar.ToolbarQuickColorHitSize
-import com.lavacrafter.notes.ui.toolbar.ToolbarQuickColorSelectedDotSize
-import com.lavacrafter.notes.ui.toolbar.ToolbarQuickColorSelectedRingBorderWidth
-import com.lavacrafter.notes.ui.toolbar.ToolbarQuickColorSelectedRingPadding
-import com.lavacrafter.notes.ui.toolbar.ToolbarQuickColorSelectedRingSize
+import com.lavacrafter.notes.ui.toolbar.ToolbarMetrics
 import com.lavacrafter.notes.ui.toolbar.ToolbarOrientation
 
 @Composable
@@ -40,15 +35,16 @@ internal fun QuickColorGroup(
     selectedIndex: Int?,
     orientation: ToolbarOrientation,
     visibleIndices: List<Int> = colors.indices.take(5).toList(),
+    metrics: ToolbarMetrics,
     onColorClick: (Int) -> Unit,
 ) {
     if (orientation == ToolbarOrientation.HORIZONTAL) {
         Row(horizontalArrangement = Arrangement.spacedBy(0.dp), verticalAlignment = Alignment.CenterVertically) {
-            QuickColorDots(colors, visibleIndices, selectedIndex, onColorClick)
+            QuickColorDots(colors, visibleIndices, selectedIndex, metrics, onColorClick)
         }
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(0.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            QuickColorDots(colors, visibleIndices, selectedIndex, onColorClick)
+            QuickColorDots(colors, visibleIndices, selectedIndex, metrics, onColorClick)
         }
     }
 }
@@ -58,6 +54,7 @@ private fun QuickColorDots(
     colors: List<Int>,
     visibleIndices: List<Int>,
     selectedIndex: Int?,
+    metrics: ToolbarMetrics,
     onColorClick: (Int) -> Unit,
 ) {
     visibleIndices.filter { it in colors.indices }.forEach { index ->
@@ -65,13 +62,13 @@ private fun QuickColorDots(
         val color = Color(argb)
         val selected = selectedIndex == index
         val dotSize by animateDpAsState(
-            if (selected) ToolbarQuickColorSelectedDotSize else ToolbarQuickColorDotSize,
+            if (selected) metrics.quickColorSelectedDotSize else metrics.quickColorDotSize,
             label = "quick-color-size",
         )
         val description = androidx.compose.ui.res.stringResource(R.string.canvas_quick_color_number, index + 1)
         Box(
             modifier = Modifier
-                .size(ToolbarQuickColorHitSize)
+                .size(metrics.quickColorHitSize)
                 .semantics {
                     contentDescription = description
                     this.selected = selected
@@ -83,13 +80,13 @@ private fun QuickColorDots(
             if (selected) {
                 Box(
                     modifier = Modifier
-                        .size(ToolbarQuickColorSelectedRingSize)
+                        .size(metrics.quickColorSelectedRingSize)
                         .border(
-                            ToolbarQuickColorSelectedRingBorderWidth,
+                            metrics.quickColorSelectedRingBorderWidth,
                             MaterialTheme.colorScheme.onSurface,
                             CircleShape,
                         )
-                        .padding(ToolbarQuickColorSelectedRingPadding),
+                        .padding(metrics.quickColorSelectedRingPadding),
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
