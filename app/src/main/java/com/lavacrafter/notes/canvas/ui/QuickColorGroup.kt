@@ -29,6 +29,9 @@ import com.lavacrafter.notes.R
 import com.lavacrafter.notes.ui.toolbar.ToolbarQuickColorDotSize
 import com.lavacrafter.notes.ui.toolbar.ToolbarQuickColorHitSize
 import com.lavacrafter.notes.ui.toolbar.ToolbarQuickColorSelectedDotSize
+import com.lavacrafter.notes.ui.toolbar.ToolbarQuickColorSelectedRingBorderWidth
+import com.lavacrafter.notes.ui.toolbar.ToolbarQuickColorSelectedRingPadding
+import com.lavacrafter.notes.ui.toolbar.ToolbarQuickColorSelectedRingSize
 import com.lavacrafter.notes.ui.toolbar.ToolbarOrientation
 
 @Composable
@@ -80,9 +83,13 @@ private fun QuickColorDots(
             if (selected) {
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
-                        .border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                        .padding(2.dp),
+                        .size(ToolbarQuickColorSelectedRingSize)
+                        .border(
+                            ToolbarQuickColorSelectedRingBorderWidth,
+                            MaterialTheme.colorScheme.onSurface,
+                            CircleShape,
+                        )
+                        .padding(ToolbarQuickColorSelectedRingPadding),
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(

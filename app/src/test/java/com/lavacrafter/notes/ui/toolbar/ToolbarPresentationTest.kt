@@ -67,12 +67,23 @@ class ToolbarPresentationTest {
                         colorCount = 5,
                     ).size +
                     if (plan.overflowActions.isEmpty()) 0 else 1
-                assertTrue("width=$width required=$requiredSlots", requiredSlots <= width / 48)
+                assertTrue(
+                    "width=$width required=$requiredSlots",
+                    requiredSlots <= toolbarSlotCapacity(width.dp),
+                )
             }
             if (plan.overflowActions.isNotEmpty()) {
-                assertTrue(plan.inlineActions.size + 1 <= width / 48)
+                assertTrue(plan.inlineActions.size + 1 <= toolbarSlotCapacity(width.dp))
             }
         }
+    }
+
+    @Test
+    fun toolbarDimensionsAreScaledToEightyFivePercent() {
+        assertEquals(0.85f, ToolbarScale, 0f)
+        assertEquals(40.8f, ToolbarActionHitSize.value, 0.01f)
+        assertEquals(40.8f, ToolbarQuickColorHitSize.value, 0.01f)
+        assertEquals(40.8f, ToolbarDockedRegionThickness.value, 0.01f)
     }
 
     @Test
@@ -206,9 +217,9 @@ class ToolbarPresentationTest {
         val vertical = resolveToolbarPresentation(defaultActions, ToolType.PEN, 360.dp)
 
         assertEquals(horizontal, vertical)
-        assertEquals(7, toolbarSlotCapacity(359.dp))
-        assertEquals(7, toolbarSlotCapacity(360.dp))
-        assertEquals(8, toolbarSlotCapacity(384.dp))
+        assertEquals(8, toolbarSlotCapacity(359.dp))
+        assertEquals(8, toolbarSlotCapacity(360.dp))
+        assertEquals(9, toolbarSlotCapacity(384.dp))
     }
 
     @Test

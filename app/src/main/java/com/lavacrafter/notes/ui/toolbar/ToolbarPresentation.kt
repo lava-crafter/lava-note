@@ -158,7 +158,7 @@ internal fun resolveToolbarPresentation(
 
     // The protected actions plus an overflow slot cannot fit.  Keep every action at its real
     // target size and let the caller scroll the main axis rather than hiding an action or
-    // shrinking a target below 48dp.
+    // shrinking a target below its configured toolbar size.
     return plan(allIndices, QuickColorPresentation.HIDDEN, requiresScrollFallback = true)
 }
 

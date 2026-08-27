@@ -380,7 +380,10 @@ fun ToolbarPreview(config: ToolbarLayoutConfig) {
             ToolbarDockEdge.NONE -> Modifier.align(Alignment.Center)
         }
         Surface(
-            modifier = edgeModifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            modifier = edgeModifier.padding(
+                horizontal = 4.dp * ToolbarScale,
+                vertical = 2.dp * ToolbarScale,
+            ),
             shape = MaterialTheme.shapes.medium,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             contentColor = MaterialTheme.colorScheme.onSurface,
@@ -388,28 +391,28 @@ fun ToolbarPreview(config: ToolbarLayoutConfig) {
             if (orientation == ToolbarOrientation.HORIZONTAL) {
                 Row(
                     modifier = if (docked) Modifier.fillMaxWidth() else Modifier,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp * ToolbarScale),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     config.visibleActions.forEach { action ->
                         Icon(
                             imageVector = getToolbarActionIcon(action),
                             contentDescription = null,
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(24.dp * ToolbarScale)
                         )
                     }
                 }
             } else {
                 Column(
                     modifier = if (docked) Modifier.fillMaxHeight() else Modifier,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp * ToolbarScale),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     config.visibleActions.forEach { action ->
                         Icon(
                             imageVector = getToolbarActionIcon(action),
                             contentDescription = null,
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(24.dp * ToolbarScale)
                         )
                     }
                 }
