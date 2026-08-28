@@ -57,6 +57,7 @@
     <string name="home_workspaces">工作区</string>
     <string name="home_saved">已保存</string>
     <string name="home_workspace_summary">%1$d 个窗格 · %2$s</string>
+    <string name="home_workspace_tab_count">%1$d 个标签页</string>
     <string name="home_unpin">取消固定</string>
     <string name="home_pin">固定</string>
     <string name="home_rename">重命名</string>

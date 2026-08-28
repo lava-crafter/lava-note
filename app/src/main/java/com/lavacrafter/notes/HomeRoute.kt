@@ -3,21 +3,25 @@ package com.lavacrafter.notes
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -68,6 +72,7 @@ import com.lavacrafter.notes.ui.design.component.LavaActionConfirmation
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import com.lavacrafter.notes.ui.design.component.LavaFabMenu
 import com.lavacrafter.notes.ui.design.component.LavaFabMenuAction
+import com.lavacrafter.notes.ui.design.component.LavaMenu
 import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 
@@ -220,81 +225,18 @@ fun HomeRoute(
                     .background(MaterialTheme.colorScheme.surface),
             ) {
                 val canCreateInCurrentLocation = selectedFolderId?.let { it >= 0L } ?: true
-                Column(modifier = Modifier.fillMaxSize()) {
-                    if (selectedFolderId == null && workspaceManager.workspaces.isNotEmpty()) {
-                        val orderedWorkspaces = workspaceManager.workspaces.values.sortedWith(
-                            compareByDescending<com.lavacrafter.notes.workspace.WorkspaceState> { it.metadata.isPinned }
-                                .thenByDescending { it.metadata.updatedAtUtcMillis }
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val compactWorkspaceLayout = maxHeight <= 400.dp
+                    Column(modifier = Modifier.fillMaxSize()) {
+                    if (selectedFolderId == null) {
+                        HomeWorkspaceSection(
+                            workspaces = workspaceManager.workspaces.values.toList(),
+                            compact = compactWorkspaceLayout,
+                            onOpen = onNavigateToWorkspace,
+                            onSetPinned = workspaceViewModel::setWorkspacePinned,
+                            onRename = { workspaceForRename = it },
+                            onDelete = workspaceViewModel::deleteWorkspace,
                         )
-                        Text(
-                            stringResource(R.string.home_workspaces),
-                            style = MaterialTheme.typography.titleLarge,
-                            modifier = Modifier.padding(16.dp, 12.dp, 16.dp, 4.dp),
-                        )
-                        listOf(true to R.string.home_saved, false to R.string.home_recent).forEach { (pinned, headingRes) ->
-                            val section = orderedWorkspaces.filter { it.metadata.isPinned == pinned }
-                            if (section.isNotEmpty()) {
-                                Text(
-                                    stringResource(headingRes),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                                )
-                                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)) {
-                                    items(section, key = { it.workspaceId.value }) { workspace ->
-                                        val workspaceName = workspace.metadata.name
-                                            .takeIf(String::isNotBlank)
-                                            ?: stringResource(R.string.workspace_default_name)
-                                        Card(
-                                            modifier = Modifier
-                                                .padding(end = 10.dp)
-                                                .automationTag(AutomationTags.workspaceCard(workspace.workspaceId.value))
-                                                .lavaFocusIndicator()
-                                                .semantics {
-                                                    contentDescription = workspaceName
-                                                    role = Role.Button
-                                                }
-                                                .clickable { onNavigateToWorkspace(workspace.workspaceId) },
-                                        ) {
-                                            Column(modifier = Modifier.padding(14.dp)) {
-                                                Text(workspaceName, style = MaterialTheme.typography.titleMedium)
-                                                Text(DateFormat.getDateTimeInstance().format(Date(workspace.metadata.updatedAtUtcMillis)))
-                                                Text(
-                                                    stringResource(
-                                                        R.string.home_workspace_summary,
-                                                        workspace.panes.size,
-                                                        workspace.tabs.values.joinToString { it.title }.take(80),
-                                                    ),
-                                                    maxLines = 2,
-                                                )
-                                                androidx.compose.foundation.layout.Row {
-                                                    androidx.compose.material3.TextButton(onClick = {
-                                                        workspaceViewModel.setWorkspacePinned(workspace.workspaceId, !workspace.metadata.isPinned)
-                                                    }) {
-                                                        Text(
-                                                            stringResource(
-                                                                if (workspace.metadata.isPinned) {
-                                                                    R.string.home_unpin
-                                                                } else {
-                                                                    R.string.home_pin
-                                                                }
-                                                            )
-                                                        )
-                                                    }
-                                                    if (workspace.metadata.isPinned) {
-                                                        androidx.compose.material3.TextButton(onClick = { workspaceForRename = workspace }) {
-                                                            Text(stringResource(R.string.home_rename))
-                                                        }
-                                                    }
-                                                    androidx.compose.material3.TextButton(onClick = { workspaceViewModel.deleteWorkspace(workspace.workspaceId) }) {
-                                                        Text(stringResource(R.string.home_delete))
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
                     HomeScopeTitle(
                         selectedFolderId = selectedFolderId,
@@ -344,6 +286,7 @@ fun HomeRoute(
                         },
                     )
                     if (selectedFolderId == TRASH_FOLDER_ID) TrashRetentionNotice()
+                }
                 }
                 if (canCreateInCurrentLocation) {
                     LavaFabMenu(
@@ -540,6 +483,175 @@ fun HomeRoute(
                 workspaceForRename = null
             },
         )
+    }
+}
+
+/** Presents only workspaces that can still be opened by the user. */
+@Composable
+internal fun HomeWorkspaceSection(
+    workspaces: List<com.lavacrafter.notes.workspace.WorkspaceState>,
+    compact: Boolean,
+    onOpen: (WorkspaceId) -> Unit,
+    onSetPinned: (WorkspaceId, Boolean) -> Unit,
+    onRename: (com.lavacrafter.notes.workspace.WorkspaceState) -> Unit,
+    onDelete: (WorkspaceId) -> Unit,
+) {
+    val orderedWorkspaces = workspaces
+        .filter { it.tabs.isNotEmpty() }
+        .sortedWith(
+            compareByDescending<com.lavacrafter.notes.workspace.WorkspaceState> { it.metadata.isPinned }
+                .thenByDescending { it.metadata.updatedAtUtcMillis },
+        )
+    if (orderedWorkspaces.isEmpty()) return
+
+    Text(
+        stringResource(R.string.home_workspaces),
+        style = MaterialTheme.typography.titleLarge,
+        modifier = Modifier.padding(16.dp, 12.dp, 16.dp, 4.dp),
+    )
+    if (compact) {
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            modifier = Modifier.testTag("home-workspaces-compact"),
+        ) {
+            items(orderedWorkspaces, key = { it.workspaceId.value }) { workspace ->
+                CompactWorkspaceCard(
+                    workspace = workspace,
+                    onOpen = onOpen,
+                    onSetPinned = onSetPinned,
+                    onRename = onRename,
+                    onDelete = onDelete,
+                )
+            }
+        }
+    } else {
+        listOf(true to R.string.home_saved, false to R.string.home_recent).forEach { (pinned, headingRes) ->
+            val section = orderedWorkspaces.filter { it.metadata.isPinned == pinned }
+            if (section.isNotEmpty()) {
+                Text(
+                    stringResource(headingRes),
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)) {
+                    items(section, key = { it.workspaceId.value }) { workspace ->
+                        FullWorkspaceCard(
+                            workspace = workspace,
+                            onOpen = onOpen,
+                            onSetPinned = onSetPinned,
+                            onRename = onRename,
+                            onDelete = onDelete,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullWorkspaceCard(
+    workspace: com.lavacrafter.notes.workspace.WorkspaceState,
+    onOpen: (WorkspaceId) -> Unit,
+    onSetPinned: (WorkspaceId, Boolean) -> Unit,
+    onRename: (com.lavacrafter.notes.workspace.WorkspaceState) -> Unit,
+    onDelete: (WorkspaceId) -> Unit,
+) {
+    val workspaceName = workspace.metadata.name.takeIf(String::isNotBlank)
+        ?: stringResource(R.string.workspace_default_name)
+    Card(
+        modifier = Modifier
+            .padding(end = 10.dp)
+            .automationTag(AutomationTags.workspaceCard(workspace.workspaceId.value))
+            .lavaFocusIndicator()
+            .semantics { contentDescription = workspaceName; role = Role.Button }
+            .clickable { onOpen(workspace.workspaceId) },
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(workspaceName, style = MaterialTheme.typography.titleMedium)
+            Text(DateFormat.getDateTimeInstance().format(Date(workspace.metadata.updatedAtUtcMillis)))
+            Text(
+                stringResource(
+                    R.string.home_workspace_summary,
+                    workspace.panes.size,
+                    workspace.tabs.values.joinToString { it.title }.take(80),
+                ),
+                maxLines = 2,
+            )
+            Row {
+                androidx.compose.material3.TextButton(
+                    onClick = { onSetPinned(workspace.workspaceId, !workspace.metadata.isPinned) },
+                ) {
+                    Text(stringResource(if (workspace.metadata.isPinned) R.string.home_unpin else R.string.home_pin))
+                }
+                if (workspace.metadata.isPinned) {
+                    androidx.compose.material3.TextButton(onClick = { onRename(workspace) }) {
+                        Text(stringResource(R.string.home_rename))
+                    }
+                }
+                androidx.compose.material3.TextButton(onClick = { onDelete(workspace.workspaceId) }) {
+                    Text(stringResource(R.string.home_delete))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactWorkspaceCard(
+    workspace: com.lavacrafter.notes.workspace.WorkspaceState,
+    onOpen: (WorkspaceId) -> Unit,
+    onSetPinned: (WorkspaceId, Boolean) -> Unit,
+    onRename: (com.lavacrafter.notes.workspace.WorkspaceState) -> Unit,
+    onDelete: (WorkspaceId) -> Unit,
+) {
+    val workspaceName = workspace.metadata.name.takeIf(String::isNotBlank)
+        ?: stringResource(R.string.workspace_default_name)
+    var menuExpanded by remember { mutableStateOf(false) }
+    Card(
+        modifier = Modifier
+            .padding(end = 10.dp)
+            .automationTag(AutomationTags.workspaceCard(workspace.workspaceId.value))
+            .lavaFocusIndicator()
+            .semantics { contentDescription = workspaceName; role = Role.Button }
+            .clickable { onOpen(workspace.workspaceId) },
+    ) {
+        Row(modifier = Modifier.padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 4.dp)) {
+            Column {
+                Text(workspaceName, style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.home_workspace_tab_count, workspace.tabs.size))
+            }
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.testTag("workspace-actions:${workspace.workspaceId.value}"),
+                ) {
+                    Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.workspace_tab_actions))
+                }
+                LavaMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    actions = listOf(
+                        LavaContextAction(
+                            id = "workspace-pin:${workspace.workspaceId.value}",
+                            label = stringResource(if (workspace.metadata.isPinned) R.string.home_unpin else R.string.home_pin),
+                            onClick = { onSetPinned(workspace.workspaceId, !workspace.metadata.isPinned) },
+                        ),
+                        LavaContextAction(
+                            id = "workspace-rename:${workspace.workspaceId.value}",
+                            label = stringResource(R.string.home_rename),
+                            onClick = { onRename(workspace) },
+                        ),
+                        LavaContextAction(
+                            id = "workspace-delete:${workspace.workspaceId.value}",
+                            label = stringResource(R.string.home_delete),
+                            onClick = { onDelete(workspace.workspaceId) },
+                            destructive = true,
+                        ),
+                    ),
+                )
+            }
+        }
     }
 }
 

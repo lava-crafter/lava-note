@@ -22,6 +22,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -103,31 +104,47 @@ fun AppSidebar(
     LaunchedEffect(currentFolderIds) {
         collapsedFolderIds = collapsedFolderIds.intersect(currentFolderIds)
     }
+    val openRootAddFolderDialog = {
+        addFolderParentId = null
+        showAddFolderDialog = true
+    }
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxHeight()
             .fillMaxWidth()
             .padding(vertical = 16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        val isCompactHeight = maxHeight < CompactSidebarHeight
+
+        Column(
+            modifier = Modifier.fillMaxHeight().fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 24.dp, start = if (isExpanded) 16.dp else 0.dp),
+                .padding(
+                    bottom = if (isCompactHeight) 8.dp else 24.dp,
+                    start = if (isExpanded) 16.dp else 0.dp,
+                ),
             contentAlignment = if (isExpanded) Alignment.CenterStart else Alignment.Center,
         ) {
             if (isExpanded) {
                 Text(
                     text = stringResource(R.string.home_app_name),
-                    style = MaterialTheme.typography.headlineSmall,
+                    style = if (isCompactHeight) {
+                        MaterialTheme.typography.titleLarge
+                    } else {
+                        MaterialTheme.typography.headlineSmall
+                    },
                     color = MaterialTheme.colorScheme.onSurface,
                 )
             } else {
                 Icon(
                     Icons.AutoMirrored.Filled.Note,
                     contentDescription = null,
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(if (isCompactHeight) 24.dp else 28.dp),
                     tint = MaterialTheme.colorScheme.onSurface,
                 )
             }
@@ -150,7 +167,7 @@ fun AppSidebar(
                         contentDescription = stringResource(R.string.home_all_notes),
                     )
                 },
-                modifier = itemsPadding,
+                modifier = itemsPadding.heightIn(min = 48.dp),
             )
         }
 
@@ -160,7 +177,7 @@ fun AppSidebar(
                 selected = selectedFolderId == -1L,
                 onClick = { onFolderSelected(-1L) },
                 icon = { Icon(Icons.Default.Schedule, contentDescription = stringResource(R.string.home_recent)) },
-                modifier = itemsPadding,
+                modifier = itemsPadding.heightIn(min = 48.dp),
             )
         }
 
@@ -170,42 +187,14 @@ fun AppSidebar(
                 selected = selectedFolderId == -2L,
                 onClick = { onFolderSelected(-2L) },
                 icon = { Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.home_trash)) },
-                modifier = itemsPadding,
+                modifier = itemsPadding.heightIn(min = 48.dp),
             )
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(if (isCompactHeight) 8.dp else 24.dp))
 
-        if (isExpanded) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.home_folders),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                LavaTooltip(text = stringResource(R.string.home_add_folder)) {
-                    LavaIconButton(
-                        onClick = {
-                            addFolderParentId = null
-                            showAddFolderDialog = true
-                        },
-                        contentDescription = stringResource(R.string.home_add_folder),
-                        modifier = Modifier.automationTag(AutomationTags.homeNewFolder),
-                    ) {
-                        Icon(
-                            Icons.Default.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-            }
+        if (isExpanded && !isCompactHeight) {
+            FolderSectionHeader(onAddFolder = openRootAddFolderDialog)
         }
 
         val folderTree = remember(folders, collapsedFolderIds) {
@@ -218,6 +207,11 @@ fun AppSidebar(
                 .background(MaterialTheme.colorScheme.surfaceContainerLow),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            if (isExpanded && isCompactHeight) {
+                item(key = "folder-header") {
+                    FolderSectionHeader(onAddFolder = openRootAddFolderDialog)
+                }
+            }
             items(folderTree, key = { it.folder.id }) { node ->
                 FolderTreeRow(
                     node = node,
@@ -248,8 +242,7 @@ fun AppSidebar(
                     LavaTooltip(text = stringResource(R.string.home_add_folder)) {
                         LavaIconButton(
                             onClick = {
-                                addFolderParentId = null
-                                showAddFolderDialog = true
+                                openRootAddFolderDialog()
                             },
                             contentDescription = stringResource(R.string.home_add_folder),
                             modifier = Modifier.automationTag(AutomationTags.homeNewFolder),
@@ -268,9 +261,11 @@ fun AppSidebar(
                 onClick = onSettingsClick,
                 icon = { Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.settings_title)) },
                 modifier = itemsPadding
+                    .heightIn(min = 48.dp)
                     .automationTag(AutomationTags.homeSettings)
                     .padding(bottom = 8.dp),
             )
+        }
         }
     }
 
@@ -286,6 +281,38 @@ fun AppSidebar(
         )
     }
 }
+
+@Composable
+private fun FolderSectionHeader(onAddFolder: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.home_folders),
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        LavaTooltip(text = stringResource(R.string.home_add_folder)) {
+            LavaIconButton(
+                onClick = onAddFolder,
+                contentDescription = stringResource(R.string.home_add_folder),
+                modifier = Modifier.automationTag(AutomationTags.homeNewFolder),
+            ) {
+                Icon(
+                    Icons.Default.Add,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+private val CompactSidebarHeight = 480.dp
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -598,7 +625,7 @@ private fun AddFolderDialog(
         text = {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 420.dp)
+                    .heightIn(max = folderDialogContentMaxHeight())
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {

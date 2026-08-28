@@ -1,6 +1,8 @@
 import importlib.util
 import json
 from pathlib import Path
+import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -520,6 +522,175 @@ class PdfPerformanceParserTest(unittest.TestCase):
         with patch.object(run, "command", return_value=Result()) as command:
             self.assertTrue(run.restore_log_tags("adb", "serial", {"PageBackgroundRenderer": "INFO"}))
             command.assert_called_once()
+
+
+class DeviceEnvironmentTest(unittest.TestCase):
+    def test_suite_orientation_defaults_and_landscape_mapping(self):
+        self.assertEqual("portrait", run.orientation_for_suite("all"))
+        self.assertEqual("portrait", run.orientation_for_suite("smoke"))
+        self.assertEqual("landscape", run.orientation_for_suite("landscape"))
+        self.assertEqual("landscape", run.orientation_for_suite("SomeTest", "landscape"))
+        self.assertEqual("portrait", run.parse_display_orientation("mRotation=ROTATION_0"))
+        self.assertEqual("landscape", run.parse_display_orientation("mRotation=ROTATION_1"))
+        with patch.object(run, "read_display_orientation", side_effect=["portrait", "landscape"]), \
+                patch.object(run.time, "sleep"):
+            run.wait_for_orientation("adb", "serial", "landscape")
+
+        all_args = run.instrumentation_args("run", "all")
+        landscape_args = run.instrumentation_args("run", "landscape")
+        self.assertNotIn("landscape", all_args)
+        self.assertIn("-e", landscape_args)
+        self.assertIn("class", landscape_args)
+        landscape_classes = landscape_args[-1]
+        for test_class in run.LANDSCAPE_TEST_CLASSES:
+            self.assertIn(test_class, landscape_classes)
+
+    def test_snapshot_apply_verify_and_restore_all_device_settings(self):
+        values = {
+            ("system", "accelerometer_rotation"): "1",
+            ("system", "user_rotation"): "3",
+            ("global", "stay_on_while_plugged_in"): "0",
+            ("secure", "screensaver_enabled"): "1",
+            ("system", "screen_off_timeout"): "600000",
+        }
+        calls = []
+
+        def fake_command(adb, serial, *args, **kwargs):
+            calls.append(args)
+            if args[:3] == ("shell", "settings", "get"):
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout=values.get((args[3], args[4]), "null"),
+                    stderr="",
+                )
+            if args[:3] == ("shell", "settings", "put"):
+                values[(args[3], args[4])] = args[5]
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            if args[:3] == ("shell", "settings", "delete"):
+                values.pop((args[3], args[4]), None)
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            if args[:4] == ("shell", "dumpsys", "window", "displays"):
+                return SimpleNamespace(returncode=0, stdout="mRotation=ROTATION_1", stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with patch.object(run, "command", side_effect=fake_command):
+            original = run.snapshot_device_settings("adb", "serial")
+            portrait_requested = run.apply_device_settings(
+                "adb", "serial", "portrait", keep_screen_awake=True
+            )
+            self.assertEqual("0", portrait_requested["user_rotation"])
+            requested = run.apply_device_settings("adb", "serial", "landscape", keep_screen_awake=True)
+            self.assertEqual("0", requested["accelerometer_rotation"])
+            self.assertEqual("1", requested["user_rotation"])
+            self.assertEqual("7", requested["stay_on_while_plugged_in"])
+            self.assertEqual("0", requested["screensaver_enabled"])
+            self.assertEqual("1800000", requested["screen_off_timeout"])
+            self.assertTrue(run.verify_device_settings("adb", "serial", requested))
+
+            restored = {}
+            self.assertTrue(run.restore_device_settings("adb", "serial", original, restored))
+
+        expected_values = {
+            run.DEVICE_SETTING_SPECS[name]: value
+            for name, value in original.items()
+        }
+        self.assertEqual(expected_values, values)
+        self.assertEqual(set(run.DEVICE_SETTING_NAMES), set(restored))
+        self.assertTrue(all(restored.values()))
+        self.assertTrue(any(call == ("shell", "settings", "put", "system", "user_rotation", "1") for call in calls))
+
+    def test_restore_attempts_each_setting_and_reports_one_failure(self):
+        original = {
+            "accelerometer_rotation": "1",
+            "user_rotation": "0",
+            "stay_on_while_plugged_in": "0",
+            "screensaver_enabled": "1",
+            "screen_off_timeout": "600000",
+        }
+        original_by_setting = {
+            run.DEVICE_SETTING_SPECS[name]: value
+            for name, value in original.items()
+        }
+        restore_calls = []
+
+        def fake_command(adb, serial, *args, **kwargs):
+            if args[:3] == ("shell", "settings", "put"):
+                restore_calls.append((args[3], args[4]))
+                if (args[3], args[4]) == ("system", "user_rotation"):
+                    return SimpleNamespace(returncode=1, stdout="", stderr="denied")
+            if args[:3] == ("shell", "settings", "get"):
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout=original_by_setting.get((args[3], args[4]), "null"),
+                    stderr="",
+                )
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        statuses = {}
+        with patch.object(run, "command", side_effect=fake_command):
+            self.assertFalse(run.restore_device_settings("adb", "serial", original, statuses))
+
+        self.assertEqual(
+            {run.DEVICE_SETTING_SPECS[name] for name in run.DEVICE_SETTING_NAMES},
+            set(restore_calls),
+        )
+        self.assertFalse(statuses["user_rotation"])
+        self.assertTrue(all(statuses[name] for name in run.DEVICE_SETTING_NAMES if name != "user_rotation"))
+
+    def test_main_restores_after_instrumentation_and_artifact_failure(self):
+        original = {name: str(index) for index, name in enumerate(run.DEVICE_SETTING_NAMES)}
+        args = SimpleNamespace(
+            adb="adb",
+            serial="serial",
+            suite="all",
+            orientation=None,
+            artifacts=None,
+            guided_stylus=False,
+            screenshot_on_failure=False,
+        )
+
+        class FakeProcess:
+            def terminate(self):
+                pass
+
+            def wait(self, timeout=None):
+                return 0
+
+        def fake_restore(adb, serial, settings, restored_status=None):
+            assert restored_status is not None
+            restored_status.update({name: name != "user_rotation" for name in run.DEVICE_SETTING_NAMES})
+            return False
+
+        with tempfile.TemporaryDirectory() as temp_dir, \
+                patch.object(run, "parse_args", return_value=args), \
+                patch.object(run.shutil, "which", return_value="/usr/bin/adb"), \
+                patch.object(run, "select_serial", return_value="serial"), \
+                patch.object(run, "snapshot_device_settings", return_value=original), \
+                patch.object(run, "device_metadata", return_value={}), \
+                patch.object(run, "install_debug_apks"), \
+                patch.object(run, "prepare_device"), \
+                patch.object(run, "resolve_uid", return_value=None), \
+                patch.object(run, "run_instrumentation", return_value=False), \
+                patch.object(run, "capture_text", side_effect=RuntimeError("artifact failed")), \
+                patch.object(run, "collect_run_as_artifacts", side_effect=RuntimeError("archive failed")), \
+                patch.object(run, "restore_device_settings", side_effect=fake_restore) as restore_mock, \
+                patch.object(run.subprocess, "Popen", return_value=FakeProcess()), \
+                patch.object(
+                    run,
+                    "command",
+                    return_value=SimpleNamespace(returncode=0, stdout="", stderr=""),
+                ):
+            args.artifacts = temp_dir
+            self.assertEqual(1, run.main())
+            restore_mock.assert_called_once()
+            report = json.loads((Path(temp_dir) / "report.json").read_text(encoding="utf-8"))
+            settings_artifact = json.loads(
+                (Path(temp_dir) / "device-settings.json").read_text(encoding="utf-8")
+            )
+            self.assertFalse(report["passed"])
+            self.assertFalse(report["deviceSettingsRestored"])
+            self.assertFalse(settings_artifact["deviceSettingsRestored"])
+            self.assertFalse(settings_artifact["restored"]["user_rotation"])
 
 
 if __name__ == "__main__":

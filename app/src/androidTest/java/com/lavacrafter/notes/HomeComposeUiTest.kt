@@ -55,6 +55,11 @@ import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import com.lavacrafter.notes.ui.design.component.LavaFabMenu
 import com.lavacrafter.notes.ui.design.component.LavaFabMenuAction
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
+import com.lavacrafter.notes.workspace.WorkspaceId
+import com.lavacrafter.notes.workspace.WorkspaceMetadata
+import com.lavacrafter.notes.workspace.WorkspaceState
+import com.lavacrafter.notes.workspace.WorkspaceTabState
+import com.lavacrafter.notes.workspace.TabId
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -64,6 +69,114 @@ import org.junit.Test
 class HomeComposeUiTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun emptyRuntimeWorkspaceIsNotPresented() {
+        val emptyWorkspace = WorkspaceState(
+            workspaceId = WorkspaceId("empty-runtime"),
+            metadata = WorkspaceMetadata(name = "Empty runtime"),
+        )
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Column {
+                    HomeWorkspaceSection(
+                        workspaces = listOf(emptyWorkspace),
+                        compact = false,
+                        onOpen = {},
+                        onSetPinned = { _, _ -> },
+                        onRename = {},
+                        onDelete = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.onAllNodesWithText(composeRule.activity.getString(R.string.home_workspaces)).assertCountEquals(0)
+        composeRule.onAllNodesWithTag(AutomationTags.workspaceCard(emptyWorkspace.workspaceId.value)).assertCountEquals(0)
+    }
+
+    @Test
+    fun validPinnedAndRecentWorkspacesRemainOpenable() {
+        val pinned = workspace("pinned", "Saved workspace", pinned = true)
+        val recent = workspace("recent", "Recent workspace")
+        var opened: WorkspaceId? = null
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.requiredWidth(810.dp).height(332.dp)) {
+                    Column {
+                        HomeWorkspaceSection(
+                            workspaces = listOf(recent, pinned),
+                            compact = true,
+                            onOpen = { opened = it },
+                            onSetPinned = { _, _ -> },
+                            onRename = {},
+                            onDelete = {},
+                        )
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Saved workspace").performClick()
+        composeRule.runOnIdle { assertEquals(pinned.workspaceId, opened) }
+        composeRule.onNodeWithText("Recent workspace").performClick()
+        composeRule.runOnIdle { assertEquals(recent.workspaceId, opened) }
+    }
+
+    @Test
+    fun compactWorkspaceSectionLeavesLibraryContentReachable() {
+        val workspace = workspace("compact", "Compact workspace", pinned = true)
+        val note = NoteEntity(id = 77L, title = "Seeded compact note", folderId = null)
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.requiredWidth(810.dp).height(332.dp)) {
+                    Column(Modifier.fillMaxSize()) {
+                        HomeWorkspaceSection(
+                            workspaces = listOf(workspace),
+                            compact = true,
+                            onOpen = {},
+                            onSetPinned = { _, _ -> },
+                            onRename = {},
+                            onDelete = {},
+                        )
+                        LibraryContent(
+                            mode = LibraryContentMode.DETAILS,
+                            entries = listOf(
+                                LibraryEntryUiModel(
+                                    id = "note:${note.id}",
+                                    kind = LibraryEntryKind.NOTE,
+                                    title = note.title,
+                                    createdAt = note.createdAt,
+                                    secondaryInfo = null,
+                                    note = note,
+                                    contextActions = emptyList(),
+                                    onOpen = {},
+                                ),
+                            ),
+                            modifier = Modifier.weight(1f).testTag("library-content"),
+                        )
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("home-workspaces-compact").assertIsDisplayed()
+        composeRule.onNodeWithTag(AutomationTags.workspaceCard(workspace.workspaceId.value)).assertIsDisplayed()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_workspace_tab_count, 1)).assertIsDisplayed()
+        composeRule.onNodeWithTag("library-entry:note:${note.id}").assertIsDisplayed()
+    }
+
+    private fun workspace(id: String, name: String, pinned: Boolean = false): WorkspaceState {
+        val tabId = TabId("tab-$id")
+        return WorkspaceState(
+            workspaceId = WorkspaceId(id),
+            metadata = WorkspaceMetadata(name = name, isPinned = pinned),
+            tabs = mapOf(tabId to WorkspaceTabState(tabId = tabId, noteId = 1L, title = "Note $id")),
+        )
+    }
 
     @Test
     fun noteGridRendersMinimalNoteCardAndInvokesClick() {

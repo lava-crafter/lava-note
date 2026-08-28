@@ -309,29 +309,40 @@ class SettingsComposeUiTest {
             useUnmergedTree = true,
         )
         val blueDescription = composeRule.activity.getString(R.string.settings_color_blue)
-        repeat(8) {
-            if (composeRule.onAllNodesWithContentDescription(blueDescription).fetchSemanticsNodes().isNotEmpty()) {
-                return@repeat
+        for (step in 0 until 8) {
+            try {
+                composeRule.onNodeWithContentDescription(blueDescription).assertIsDisplayed()
+                return
+            } catch (_: AssertionError) {
+                val viewport = verticalScroll.getUnclippedBoundsInRoot()
+                val blueNodes = composeRule
+                    .onAllNodesWithContentDescription(blueDescription)
+                    .fetchSemanticsNodes()
+                val distanceDp = if (blueNodes.isNotEmpty()) {
+                    val target = composeRule.onNodeWithContentDescription(blueDescription)
+                        .getUnclippedBoundsInRoot()
+                    when {
+                        target.bottom > viewport.bottom -> (target.bottom - viewport.bottom).value
+                        target.top < viewport.top -> (target.top - viewport.top).value
+                        else -> 0f
+                    }
+                } else {
+                    0f
+                }
+                val distancePx = if (distanceDp == 0f) {
+                    with(composeRule.density) {
+                        (viewport.bottom - viewport.top).toPx() * 0.8f
+                    }
+                } else {
+                    with(composeRule.density) { distanceDp.dp.toPx() }
+                }
+                verticalScroll.performSemanticsAction(SemanticsActions.ScrollBy) { action ->
+                    action(0f, distancePx)
+                }
+                composeRule.waitForIdle()
             }
-            val viewport = verticalScroll.getUnclippedBoundsInRoot()
-            val distancePx = with(composeRule.density) {
-                (viewport.bottom - viewport.top).toPx() * 0.8f
-            }
-            verticalScroll.performSemanticsAction(SemanticsActions.ScrollBy) { action ->
-                action(0f, distancePx)
-            }
-            composeRule.waitForIdle()
         }
 
-        val blue = composeRule.onNodeWithContentDescription(blueDescription)
-        val target = blue.getUnclippedBoundsInRoot()
-        val viewport = verticalScroll.getUnclippedBoundsInRoot()
-        val distanceDp = (target.bottom - viewport.bottom).value.coerceAtLeast(0f)
-        if (distanceDp > 0f) {
-            val distancePx = with(composeRule.density) { distanceDp.dp.toPx() }
-            verticalScroll.performSemanticsAction(SemanticsActions.ScrollBy) { action ->
-                action(0f, distancePx)
-            }
-        }
+        composeRule.onNodeWithContentDescription(blueDescription).performScrollTo()
     }
 }

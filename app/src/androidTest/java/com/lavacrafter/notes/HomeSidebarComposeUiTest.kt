@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.ui.test.assertCountEquals
@@ -11,18 +12,25 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.app.LavaNoteTheme
+import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass
@@ -148,12 +156,78 @@ class HomeSidebarComposeUiTest {
         }
 
         composeRule.onNodeWithText("Open navigation").performClick()
-        composeRule.onNodeWithText("Root").assertIsDisplayed().performClick()
+        scrollDrawerFoldersUntilDisplayed { composeRule.onNodeWithText("Root").assertIsDisplayed() }
+        composeRule.onNodeWithText("Root").performClick()
         composeRule.runOnIdle { assertEquals(7L, selectedFolderId) }
 
         composeRule.onNodeWithText("Open navigation").performClick()
         composeRule.onNodeWithText(composeRule.activity.getString(R.string.settings_title)).assertIsDisplayed().performClick()
         composeRule.runOnIdle { assertEquals(1, settingsClicks) }
+    }
+
+    @Test
+    fun compactModalDrawerKeepsFolderLongPressReachableAtSmallHeight() {
+        var longPressedFolderId: Long? = null
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(
+                    modifier = Modifier
+                        .width(360.dp)
+                        .height(332.dp),
+                ) {
+                    HomeSidebar(
+                        folders = testFolders,
+                        selectedFolderId = null,
+                        windowClass = LavaWindowClass(LavaWindowWidthClass.COMPACT),
+                        onFolderSelected = {},
+                        onAddFolder = { _, _, _, _ -> },
+                        onFolderLongClick = { longPressedFolderId = it.id },
+                        onSettingsClick = {},
+                    ) { onOpenNavigation ->
+                        Button(onClick = onOpenNavigation) {
+                            Text("Open navigation")
+                        }
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Open navigation").performClick()
+        val folderScroll = composeRule.onNode(
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),
+            useUnmergedTree = true,
+        )
+        folderScroll.performSemanticsAction(SemanticsActions.ScrollBy) { action ->
+            action(0f, 10_000f)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(AutomationTags.folderItem(8L))
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performTouchInput { longClick() }
+
+        composeRule.runOnIdle { assertEquals(8L, longPressedFolderId) }
+    }
+
+    private fun scrollDrawerFoldersUntilDisplayed(assertTarget: () -> Unit) {
+        val folderScroll = composeRule.onNode(
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),
+            useUnmergedTree = true,
+        )
+        val distancePx = with(composeRule.density) { 48.dp.toPx() }
+        for (step in 0 until 8) {
+            try {
+                assertTarget()
+                return
+            } catch (_: AssertionError) {
+                folderScroll.performSemanticsAction(SemanticsActions.ScrollBy) { action ->
+                    action(0f, distancePx)
+                }
+                composeRule.waitForIdle()
+            }
+        }
+        assertTarget()
     }
 
     private companion object {

@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -77,77 +78,78 @@ internal fun ColorSettingsPanel(
         is ColorEditTarget.QuickColor -> stringResource(R.string.canvas_quick_color_number, target.index + 1)
     }
 
+    val availableScreenHeight = (LocalConfiguration.current.screenHeightDp.dp - 32.dp).coerceAtLeast(200.dp)
     Column(
         modifier = Modifier
             .widthIn(min = 280.dp, max = 460.dp)
-            .heightIn(max = 620.dp)
+            .heightIn(max = availableScreenHeight)
             .verticalScroll(rememberScrollState())
             .padding(LavaSpacing.large),
         verticalArrangement = Arrangement.spacedBy(LavaSpacing.medium),
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            if (onBack != null) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.canvas_back))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (onBack != null) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.canvas_back))
+                    }
+                }
+                Text(stringResource(R.string.canvas_color), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.canvas_close))
                 }
             }
-            Text(stringResource(R.string.canvas_color), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            IconButton(onClick = onClose) {
-                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.canvas_close))
-            }
-        }
-        HorizontalDivider()
-        Text(heading, style = MaterialTheme.typography.labelLarge)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(LavaSpacing.medium)) {
-            Box(Modifier.size(40.dp).background(color, CircleShape))
-            OutlinedTextField(
-                value = hexText,
-                onValueChange = { input ->
-                    hexText = input
-                    parseRgbHex(input)?.let { parsed ->
-                        hueSaturation = parsed.hueSaturation()
-                        brightness = colorBrightness(parsed)
-                        onColorChange(parsed)
-                    }
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .onFocusChanged { focus ->
-                        if (!focus.isFocused) parseRgbHex(hexText)?.let { hexText = formatRgbHex(it) }
+            HorizontalDivider()
+            Text(heading, style = MaterialTheme.typography.labelLarge)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(LavaSpacing.medium)) {
+                Box(Modifier.size(40.dp).background(color, CircleShape))
+                OutlinedTextField(
+                    value = hexText,
+                    onValueChange = { input ->
+                        hexText = input
+                        parseRgbHex(input)?.let { parsed ->
+                            hueSaturation = parsed.hueSaturation()
+                            brightness = colorBrightness(parsed)
+                            onColorChange(parsed)
+                        }
                     },
-                singleLine = true,
-                isError = hexText.isNotEmpty() && parseRgbHex(hexText) == null,
-                label = { Text(stringResource(R.string.canvas_hex)) },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(
-                    onDone = { parseRgbHex(hexText)?.let { hexText = formatRgbHex(it) } },
-                ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .onFocusChanged { focus ->
+                            if (!focus.isFocused) parseRgbHex(hexText)?.let { hexText = formatRgbHex(it) }
+                        },
+                    singleLine = true,
+                    isError = hexText.isNotEmpty() && parseRgbHex(hexText) == null,
+                    label = { Text(stringResource(R.string.canvas_hex)) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = { parseRgbHex(hexText)?.let { hexText = formatRgbHex(it) } },
+                    ),
+                )
+            }
+            Text(stringResource(R.string.canvas_color_wheel), style = MaterialTheme.typography.labelLarge)
+            HueSaturationWheel(
+                hue = hueSaturation.first,
+                saturation = hueSaturation.second,
+                onPick = { hue, saturation ->
+                    hueSaturation = hue to saturation
+                    val changed = colorForHsv(hue, saturation, brightness)
+                    hexText = formatRgbHex(changed)
+                    onColorChange(changed)
+                },
             )
-        }
-        Text(stringResource(R.string.canvas_color_wheel), style = MaterialTheme.typography.labelLarge)
-        HueSaturationWheel(
-            hue = hueSaturation.first,
-            saturation = hueSaturation.second,
-            onPick = { hue, saturation ->
-                hueSaturation = hue to saturation
-                val changed = colorForHsv(hue, saturation, brightness)
-                hexText = formatRgbHex(changed)
-                onColorChange(changed)
-            },
-        )
-        Text(
-            stringResource(R.string.canvas_brightness_value, (brightness * 100).toInt()),
-            style = MaterialTheme.typography.labelLarge,
-        )
-        Slider(
-            value = brightness,
-            onValueChange = { next ->
-                brightness = next
-                val changed = colorForHsv(hueSaturation.first, hueSaturation.second, next)
-                hexText = formatRgbHex(changed)
-                onColorChange(changed.copy(alpha = 1f))
-            },
-        )
+            Text(
+                stringResource(R.string.canvas_brightness_value, (brightness * 100).toInt()),
+                style = MaterialTheme.typography.labelLarge,
+            )
+            Slider(
+                value = brightness,
+                onValueChange = { next ->
+                    brightness = next
+                    val changed = colorForHsv(hueSaturation.first, hueSaturation.second, next)
+                    hexText = formatRgbHex(changed)
+                    onColorChange(changed.copy(alpha = 1f))
+                },
+            )
     }
 }
 

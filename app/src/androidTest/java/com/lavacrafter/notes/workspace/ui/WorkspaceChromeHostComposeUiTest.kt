@@ -45,6 +45,7 @@ import com.lavacrafter.notes.ui.toolbar.FloatingNoteToolbar
 import com.lavacrafter.notes.ui.toolbar.ToolbarAction
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import com.lavacrafter.notes.ui.toolbar.ToolbarPosition
+import com.lavacrafter.notes.ui.toolbar.resolveToolbarMetrics
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -192,6 +193,7 @@ class WorkspaceChromeHostComposeUiTest {
     fun topToolbarReservesRegionWhileSidebarOverlaysCanvas() {
         var sidebarVisible by mutableStateOf(false)
         var reportedToolbarRegion: Rect? = null
+        val toolbarThickness = resolveToolbarMetrics(ToolbarLayoutConfig()).dockedRegionThickness
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 WorkspaceChromeHost(
@@ -202,8 +204,13 @@ class WorkspaceChromeHostComposeUiTest {
                     },
                     chromeContent = CanvasHostedChromeContent(
                         dockEdge = ToolbarDockEdge.TOP,
+                        dockedRegionThickness = toolbarThickness,
                         toolbarContent = {
-                            Box(Modifier.requiredSize(800.dp, 44.dp).testTag("toolbar-region"))
+                            Box(
+                                Modifier
+                                    .requiredSize(800.dp, toolbarThickness)
+                                    .testTag("toolbar-region"),
+                            )
                         },
                         overlayContent = {},
                     ),
@@ -228,6 +235,8 @@ class WorkspaceChromeHostComposeUiTest {
 
         assertTrue(toolbar.top >= tabs.bottom)
         val density = composeRule.activity.resources.displayMetrics.density
+        assertEquals(toolbarThickness.value, (toolbar.bottom - toolbar.top).value, 0.5f)
+        assertEquals(tabs.bottom.value + toolbarThickness.value, closedCanvas.top.value, 1f)
         assertEquals(toolbar.top.value, requireNotNull(reportedToolbarRegion).top / density, 0.5f)
 
         composeRule.runOnIdle { sidebarVisible = true }
@@ -245,6 +254,60 @@ class WorkspaceChromeHostComposeUiTest {
         assertTrue(openCanvas.top >= toolbar.bottom)
         assertTrue(sidebar.left < openCanvas.right)
         assertTrue(sidebar.right > openCanvas.left)
+    }
+
+    @Test
+    fun topToolbarUsesResolvedThicknessForNonDefaultScale() {
+        val toolbarConfig = ToolbarLayoutConfig(toolbarScale = 1.2f)
+        val toolbarThickness = resolveToolbarMetrics(toolbarConfig).dockedRegionThickness
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                WorkspaceChromeHost(
+                    sidebarContent = null,
+                    chromeContent = CanvasHostedChromeContent(
+                        dockEdge = ToolbarDockEdge.TOP,
+                        dockedRegionThickness = toolbarThickness,
+                        toolbarContent = {
+                            Box(
+                                Modifier
+                                    .requiredSize(800.dp, toolbarThickness)
+                                    .testTag("scaled-toolbar"),
+                            )
+                        },
+                        overlayContent = {},
+                    ),
+                    tabBarExpanded = true,
+                    workspaceTabsContent = {
+                        Box(Modifier.fillMaxSize().testTag("scaled-tabs"))
+                    },
+                    modifier = Modifier.fillMaxSize().testTag("scaled-host"),
+                    content = {
+                        Box(Modifier.fillMaxSize().testTag("scaled-canvas"))
+                    },
+                )
+            }
+        }
+
+        val host = composeRule.onNodeWithTag("scaled-host").getUnclippedBoundsInRoot()
+        val tabs = composeRule.onNodeWithTag("scaled-tabs").getUnclippedBoundsInRoot()
+        val toolbar = composeRule.onNodeWithTag("scaled-toolbar").getUnclippedBoundsInRoot()
+        val canvas = composeRule.onNodeWithTag("scaled-canvas").getUnclippedBoundsInRoot()
+
+        assertEquals(host.top.value, tabs.top.value, 1f)
+        assertEquals(tabs.bottom.value, toolbar.top.value, 1f)
+        assertEquals(toolbarThickness.value, (toolbar.bottom - toolbar.top).value, 0.5f)
+        assertEquals(tabs.bottom.value + toolbarThickness.value, canvas.top.value, 1f)
+        assertEquals(host.bottom.value, canvas.bottom.value, 1f)
+    }
+
+    @Test
+    fun defaultToolbarDockedThicknessRemains40Point8Dp() {
+        assertEquals(
+            40.8f,
+            resolveToolbarMetrics(ToolbarLayoutConfig()).dockedRegionThickness.value,
+            0.01f,
+        )
     }
 
     @Test
@@ -409,7 +472,12 @@ class WorkspaceChromeHostComposeUiTest {
     fun horizontalSplitUsesFullExtentAndCentersResizeTarget() {
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
-                Box(Modifier.fillMaxWidth().height(300.dp)) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(300.dp)
+                        .testTag("split-host"),
+                ) {
                     WorkspaceSplitContainer(
                         orientation = SplitOrientation.Horizontal,
                         ratio = 0.5f,
@@ -426,17 +494,18 @@ class WorkspaceChromeHostComposeUiTest {
         val resizeTarget = composeRule.onNodeWithContentDescription(
             composeRule.activity.getString(R.string.workspace_resize_split),
         ).getUnclippedBoundsInRoot()
-        val root = composeRule.onRoot().getUnclippedBoundsInRoot()
-        val availableWidth = (root.right - root.left).value
+        val host = composeRule.onNodeWithTag("split-host").getUnclippedBoundsInRoot()
+        val availableWidth = (host.right - host.left).value
 
         assertEquals(availableWidth * 0.5f, (first.right - first.left).value, 1f)
         assertEquals(availableWidth * 0.5f, (second.right - second.left).value, 1f)
-        assertEquals(root.left.value, first.left.value, 1f)
+        assertEquals(availableWidth, (first.right - first.left).value + (second.right - second.left).value, 1f)
+        assertEquals(host.left.value, first.left.value, 1f)
         assertEquals(first.right.value, second.left.value, 1f)
-        assertEquals(root.right.value, second.right.value, 1f)
+        assertEquals(host.right.value, second.right.value, 1f)
         assertEquals(48f, (resizeTarget.right - resizeTarget.left).value, 1f)
         assertEquals(
-            (root.left.value + root.right.value) * 0.5f,
+            (host.left.value + host.right.value) * 0.5f,
             (resizeTarget.left.value + resizeTarget.right.value) * 0.5f,
             1f,
         )
@@ -446,7 +515,7 @@ class WorkspaceChromeHostComposeUiTest {
     fun verticalSplitUsesFullExtentAndCentersResizeTarget() {
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
-                Box(Modifier.requiredSize(300.dp, 600.dp)) {
+                Box(Modifier.requiredSize(300.dp, 600.dp).testTag("split-host")) {
                     WorkspaceSplitContainer(
                         orientation = SplitOrientation.Vertical,
                         ratio = 0.5f,
@@ -463,11 +532,20 @@ class WorkspaceChromeHostComposeUiTest {
         val resizeTarget = composeRule.onNodeWithContentDescription(
             composeRule.activity.getString(R.string.workspace_resize_split),
         ).getUnclippedBoundsInRoot()
+        val host = composeRule.onNodeWithTag("split-host").getUnclippedBoundsInRoot()
+        val availableHeight = (host.bottom - host.top).value
 
-        assertEquals(300f, (first.bottom - first.top).value, 1f)
-        assertEquals(300f, (second.bottom - second.top).value, 1f)
+        assertEquals(availableHeight * 0.5f, (first.bottom - first.top).value, 1f)
+        assertEquals(availableHeight * 0.5f, (second.bottom - second.top).value, 1f)
+        assertEquals(availableHeight, (first.bottom - first.top).value + (second.bottom - second.top).value, 1f)
+        assertEquals(host.top.value, first.top.value, 1f)
         assertEquals(first.bottom.value, second.top.value, 1f)
+        assertEquals(host.bottom.value, second.bottom.value, 1f)
         assertEquals(48f, (resizeTarget.bottom - resizeTarget.top).value, 1f)
-        assertEquals(300f, (resizeTarget.top.value + resizeTarget.bottom.value) * 0.5f, 1f)
+        assertEquals(
+            (host.top.value + host.bottom.value) * 0.5f,
+            (resizeTarget.top.value + resizeTarget.bottom.value) * 0.5f,
+            1f,
+        )
     }
 }

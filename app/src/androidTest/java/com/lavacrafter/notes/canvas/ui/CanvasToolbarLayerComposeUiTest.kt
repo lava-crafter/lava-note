@@ -268,19 +268,25 @@ class CanvasToolbarLayerComposeUiTest {
     @Test
     fun quickColorDotsUseTwentyFourDpNormalAndTwentyEightDpSelectedVisuals() {
         setToolbarContent(visibleActions = listOf(ToolbarAction.PEN))
+        // Nested ring border/padding rounds at two physical-pixel boundaries. Permit up to
+        // 1.5 pixels while still asserting the resolved Dp contract across densities.
+        val nestedRoundingToleranceDp = 1.5f / composeRule.density.density
 
         var dot = composeRule.onNodeWithTag("canvas-quick-color-dot:0", useUnmergedTree = true)
             .getUnclippedBoundsInRoot()
-        assertEquals(defaultMetrics.quickColorDotSize.value, dot.right.value - dot.left.value, 0.5f)
-        assertEquals(defaultMetrics.quickColorDotSize.value, dot.bottom.value - dot.top.value, 0.5f)
+        assertEquals(defaultMetrics.quickColorDotSize.value, dot.right.value - dot.left.value, nestedRoundingToleranceDp)
+        assertEquals(defaultMetrics.quickColorDotSize.value, dot.bottom.value - dot.top.value, nestedRoundingToleranceDp)
 
         composeRule.onNodeWithContentDescription("Quick color 1").performClick()
+        // Compose idling does not wait for finite animations; advance past the dot-size tween
+        // before measuring its selected geometry.
+        composeRule.mainClock.advanceTimeBy(500L)
         composeRule.waitForIdle()
 
         dot = composeRule.onNodeWithTag("canvas-quick-color-dot:0", useUnmergedTree = true)
             .getUnclippedBoundsInRoot()
-        assertEquals(defaultMetrics.quickColorSelectedDotSize.value, dot.right.value - dot.left.value, 0.5f)
-        assertEquals(defaultMetrics.quickColorSelectedDotSize.value, dot.bottom.value - dot.top.value, 0.5f)
+        assertEquals(defaultMetrics.quickColorSelectedDotSize.value, dot.right.value - dot.left.value, nestedRoundingToleranceDp)
+        assertEquals(defaultMetrics.quickColorSelectedDotSize.value, dot.bottom.value - dot.top.value, nestedRoundingToleranceDp)
     }
 
     @Test

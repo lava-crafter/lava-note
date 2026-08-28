@@ -57,6 +57,7 @@
     <string name="home_workspaces">Workspaces</string>
     <string name="home_saved">Saved</string>
     <string name="home_workspace_summary">%1$d panes · %2$s</string>
+    <string name="home_workspace_tab_count">%1$d tabs</string>
     <string name="home_unpin">Unpin</string>
     <string name="home_pin">Pin</string>
     <string name="home_rename">Rename</string>

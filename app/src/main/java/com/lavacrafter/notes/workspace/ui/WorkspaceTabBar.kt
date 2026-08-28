@@ -327,6 +327,10 @@ internal fun WorkspaceTabBar(
                                             dragPointer = tabBounds[tab.tabId.value]?.topLeft?.plus(local) ?: local
                                             dragDistance = 0f
                                             dragStarted = false
+                                            // A long press without movement may not dispatch onDragEnd on every
+                                            // device. Open the context menu at recognition time; a real drag
+                                            // immediately dismisses it once it crosses touch slop below.
+                                            openMenu(tab, WorkspaceTabMenuSource.LONG_PRESS)
                                         },
                                         onDrag = { change, amount ->
                                             change.consume()

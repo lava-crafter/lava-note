@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material3.AlertDialog
@@ -107,11 +108,16 @@ fun FolderOptionsDialog(
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val contentMaxHeight = folderDialogContentMaxHeight()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.home_folder_options)) },
         text = {
-            Column {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = contentMaxHeight)
+                    .verticalScroll(rememberScrollState()),
+            ) {
                 Text(folder.name, style = MaterialTheme.typography.titleMedium)
                 DialogOption(stringResource(R.string.home_rename), onRename)
                 DialogOption(stringResource(R.string.home_change_icon_color), onChangeAppearance)
@@ -290,13 +296,14 @@ fun FolderAppearanceDialog(
     var selectedIconColor by remember(folder.id, folder.iconColor) {
         mutableStateOf(folder.iconColor)
     }
+    val contentMaxHeight = folderDialogContentMaxHeight()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.home_change_folder_appearance)) },
         text = {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 420.dp)
+                    .heightIn(max = contentMaxHeight)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -318,6 +325,11 @@ fun FolderAppearanceDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     )
+}
+
+@Composable
+internal fun folderDialogContentMaxHeight(): androidx.compose.ui.unit.Dp {
+    return (LocalConfiguration.current.screenHeightDp.dp - 160.dp).coerceAtLeast(200.dp)
 }
 
 @Composable
