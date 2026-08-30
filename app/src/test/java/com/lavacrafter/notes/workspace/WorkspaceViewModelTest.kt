@@ -220,6 +220,111 @@ class WorkspaceViewModelTest {
         assertFalse(database.workspaceDao().getWorkspacesSnapshot().any { it.workspaceId == secondWorkspaceId.value })
     }
 
+    @Test
+    fun closingMultiTabWorkspaceKeepsCleanRecentSnapshot() = runBlocking {
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
+        assertEquals(OpenNoteResult.Opened, viewModel.openNote(2L))
+        val workspaceId = viewModel.state.value.workspaceId
+
+        viewModel.closeWorkspaceAfterViewportFlush()
+        awaitMain {
+            workspaceId !in viewModel.managerState.value.workspaces &&
+                database.workspaceDao().getWorkspacesSnapshot().any { it.workspaceId == workspaceId.value }
+        }
+
+        val row = database.workspaceDao().getWorkspacesSnapshot().single { it.workspaceId == workspaceId.value }
+        val saved = requireNotNull(WorkspaceSnapshotCodec.decode(row.snapshotBlob))
+        assertEquals(2, saved.tabs.size)
+        assertFalse(row.foregroundDirty)
+    }
+
+    @Test
+    fun closingTransientSingleTabWorkspaceLeavesNoCatalogRow() = runBlocking {
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
+        val workspaceId = viewModel.state.value.workspaceId
+
+        viewModel.closeWorkspaceAfterViewportFlush()
+        awaitMain { workspaceId !in viewModel.managerState.value.workspaces }
+
+        assertTrue(database.workspaceDao().getWorkspacesSnapshot().isEmpty())
+    }
+
+    @Test
+    fun closingPersistedWorkspaceAfterShrinkingToOneTabDeletesCatalogRow() = runBlocking {
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
+        assertEquals(OpenNoteResult.Opened, viewModel.openNote(2L))
+        val workspaceId = viewModel.state.value.workspaceId
+        awaitMain { database.workspaceDao().getWorkspacesSnapshot().any { it.workspaceId == workspaceId.value } }
+        val secondTab = viewModel.state.value.tabs.values.single { it.noteId == 2L }
+
+        viewModel.close(WorkspaceTabRef(workspaceId, ROOT_PANE_ID, secondTab.tabId, secondTab.noteId))
+        assertEquals(1, viewModel.state.value.tabs.size)
+        viewModel.closeWorkspaceAfterViewportFlush()
+        awaitMain { workspaceId !in viewModel.managerState.value.workspaces }
+
+        assertFalse(database.workspaceDao().getWorkspacesSnapshot().any { it.workspaceId == workspaceId.value })
+    }
+
+    @Test
+    fun closingPinnedSingleTabWorkspaceKeepsCatalogRow() = runBlocking {
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
+        val workspaceId = viewModel.state.value.workspaceId
+        viewModel.pinCurrent()
+        awaitMain { database.workspaceDao().getWorkspacesSnapshot().any { it.workspaceId == workspaceId.value } }
+
+        viewModel.closeWorkspaceAfterViewportFlush()
+        awaitMain { workspaceId !in viewModel.managerState.value.workspaces }
+
+        assertTrue(database.workspaceDao().getWorkspacesSnapshot().single { it.workspaceId == workspaceId.value }.isPinned)
+    }
+
+    @Test
+    fun closingWorkspaceActivatesAnotherOpenWorkspace() = runBlocking {
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
+        assertEquals(OpenNoteResult.Opened, viewModel.openNote(2L))
+        val firstWorkspaceId = viewModel.state.value.workspaceId
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(3L))
+        val secondWorkspaceId = viewModel.state.value.workspaceId
+
+        viewModel.closeWorkspaceAfterViewportFlush()
+        awaitMain { secondWorkspaceId !in viewModel.managerState.value.workspaces }
+
+        assertEquals(firstWorkspaceId, viewModel.managerState.value.activeWorkspaceId)
+        assertTrue(viewModel.state.value.tabs.isNotEmpty())
+    }
+
+    @Test
+    fun deletingOpenWorkspaceRemovesRuntimeAndCatalogRow() = runBlocking {
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
+        assertEquals(OpenNoteResult.Opened, viewModel.openNote(2L))
+        val workspaceId = viewModel.state.value.workspaceId
+        awaitMain { database.workspaceDao().getWorkspacesSnapshot().any { it.workspaceId == workspaceId.value } }
+
+        viewModel.deleteWorkspace(workspaceId)
+        awaitMain {
+            workspaceId !in viewModel.managerState.value.workspaces &&
+                database.workspaceDao().getWorkspacesSnapshot().none { it.workspaceId == workspaceId.value }
+        }
+
+        assertTrue(viewModel.state.value.tabs.isEmpty())
+    }
+
+    @Test
+    fun deletingClosedCatalogWorkspaceRemovesCatalogRow() = runBlocking {
+        insertNotes(1L, 2L)
+        val persisted = workspaceWithNotes(1L, 2L)
+        repository.save(persisted)
+        awaitMain { viewModel.catalogWorkspaces.value.any { it.workspaceId == persisted.workspaceId } }
+
+        viewModel.deleteWorkspace(persisted.workspaceId)
+        awaitMain {
+            database.workspaceDao().getWorkspacesSnapshot().none { it.workspaceId == persisted.workspaceId.value } &&
+                viewModel.catalogWorkspaces.value.none { it.workspaceId == persisted.workspaceId }
+        }
+
+        assertTrue(viewModel.managerState.value.workspaces.isEmpty())
+    }
+
     private fun workspaceWithNotes(vararg noteIds: Long): WorkspaceState {
         val controller = WorkspaceController(WorkspaceState())
         noteIds.forEach { noteId ->

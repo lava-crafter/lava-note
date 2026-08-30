@@ -248,7 +248,8 @@ class WorkspaceViewModel(
         publish()
     }
     fun closeWorkspace() {
-        removeCurrentWorkspace()
+        val workspaceId = controller.state.workspaceId
+        viewModelScope.launch { finalizeWorkspaceClose(workspaceId) }
     }
     fun activateWorkspace(workspaceId: WorkspaceId): Boolean {
         val manager = _managerState.value
@@ -294,9 +295,9 @@ class WorkspaceViewModel(
         }
     }
     fun closeWorkspaceAfterViewportFlush() {
+        val workspaceId = controller.state.workspaceId
         viewModelScope.launch {
-            flushRuntimeViewports()
-            closeWorkspace()
+            finalizeWorkspaceClose(workspaceId)
         }
     }
     fun pinCurrent(pinned: Boolean = true) {
@@ -352,14 +353,8 @@ class WorkspaceViewModel(
         viewModelScope.launch { persistRuntimeWorkspaceIfEligible(updated, foregroundDirty) }
     }
     fun deleteWorkspace(workspaceId: WorkspaceId) {
-        val deletingCurrent = controller.state.workspaceId == workspaceId
-        removeWorkspace(workspaceId)
-        if (deletingCurrent) {
-            val replacement = _managerState.value.activeWorkspaceId?.let { _managerState.value.workspaces[it] }
-            val next = replacement ?: WorkspaceState()
-            controller = WorkspaceController(next)
-            _state.value = next
-        }
+        removeWorkspaceFromRuntime(workspaceId)
+        viewModelScope.launch { deleteWorkspacePersistently(workspaceId) }
     }
     fun rememberBackAction(action: WorkspaceBackAction) {
         _rememberedBackAction.value = action
@@ -387,7 +382,8 @@ class WorkspaceViewModel(
             val otherController = WorkspaceController(workspace)
             if (!otherController.closeTab(tab)) return
             if (otherController.state.tabs.isEmpty()) {
-                removeWorkspace(tab.workspaceId)
+                removeWorkspaceFromRuntime(tab.workspaceId)
+                viewModelScope.launch { deletePersistedWorkspaceIfPresent(tab.workspaceId) }
             } else {
                 val workspaces = _managerState.value.workspaces + (tab.workspaceId to otherController.state)
                 _managerState.value = WorkspaceManagerState(controller.state.workspaceId, workspaces)
@@ -399,7 +395,13 @@ class WorkspaceViewModel(
             return
         }
         controller.closeTab(tab)
-        if (controller.state.tabs.isEmpty()) removeCurrentWorkspace() else publish()
+        if (controller.state.tabs.isEmpty()) {
+            val workspaceId = controller.state.workspaceId
+            removeWorkspaceFromRuntime(workspaceId)
+            viewModelScope.launch { deletePersistedWorkspaceIfPresent(workspaceId) }
+        } else {
+            publish()
+        }
     }
     fun openMath(paneId: PaneId, noteId: Long, target: MathEmbedReturnTarget) {
         controller.updateViewState(paneId, noteId) {
@@ -457,28 +459,22 @@ class WorkspaceViewModel(
         }
     }
 
-    private fun removeCurrentWorkspace() {
-        removeWorkspace(controller.state.workspaceId)
-        val replacement = _managerState.value.activeWorkspaceId?.let { _managerState.value.workspaces[it] }
-        if (replacement != null) {
-            controller = WorkspaceController(replacement)
-            _state.value = replacement
-        } else {
-            val empty = WorkspaceState()
-            controller = WorkspaceController(empty)
-            _state.value = empty
-        }
-    }
-
-    private fun removeWorkspace(workspaceId: WorkspaceId) {
+    private fun removeWorkspaceFromRuntime(workspaceId: WorkspaceId): WorkspaceState? {
+        val manager = _managerState.value
+        val removed = manager.workspaces[workspaceId] ?: return null
         cancelScheduledSave(workspaceId)
-        val remaining = _managerState.value.workspaces - workspaceId
-        val nextId = _managerState.value.activeWorkspaceId
+        val remaining = manager.workspaces - workspaceId
+        val nextId = manager.activeWorkspaceId
             ?.takeIf { it != workspaceId && it in remaining }
             ?: remaining.values.maxByOrNull { it.metadata.lastActivatedAtUtcMillis }?.workspaceId
         _managerState.value = WorkspaceManagerState(nextId, remaining)
         sessionRegistry.prune(_managerState.value)
-        viewModelScope.launch { deletePersistedWorkspaceIfPresent(workspaceId) }
+        if (controller.state.workspaceId == workspaceId) {
+            val replacement = nextId?.let(remaining::get) ?: WorkspaceState()
+            controller = WorkspaceController(replacement)
+            _state.value = replacement
+        }
+        return removed
     }
 
     private suspend fun flushNow(clearDirty: Boolean) {
@@ -528,13 +524,44 @@ class WorkspaceViewModel(
         }
     }
 
-    private suspend fun flushRuntimeViewports() {
-        val capture = captureRuntimeViewports(controller.state)
+    private suspend fun flushRuntimeViewports(workspaceId: WorkspaceId = controller.state.workspaceId): WorkspaceState? {
+        val workspace = _managerState.value.workspaces[workspaceId] ?: return null
+        val capture = captureRuntimeViewports(workspace)
         persistCapturedNoteSessions(capture.noteSessions)
-        if (capture.workspace != controller.state) {
-            controller = WorkspaceController(capture.workspace)
-            publish(schedule = false)
+        val latestWorkspace = _managerState.value.workspaces[workspaceId] ?: return null
+        val updatedWorkspace = rebaseCapturedViewports(latestWorkspace, capture.workspace)
+        if (updatedWorkspace != latestWorkspace) {
+            _managerState.value = WorkspaceManagerState(
+                _managerState.value.activeWorkspaceId,
+                _managerState.value.workspaces + (workspaceId to updatedWorkspace),
+            )
+            if (controller.state.workspaceId == workspaceId) {
+                controller = WorkspaceController(updatedWorkspace)
+                _state.value = updatedWorkspace
+            }
         }
+        return updatedWorkspace
+    }
+
+    private fun rebaseCapturedViewports(
+        latestWorkspace: WorkspaceState,
+        capturedWorkspace: WorkspaceState,
+    ): WorkspaceState {
+        var updated = latestWorkspace
+        capturedWorkspace.tabs.forEach { (tabId, capturedTab) ->
+            val viewport = capturedTab.persistedViewState.canvasViewport ?: return@forEach
+            val latestTab = updated.tabs[tabId]?.takeIf { it.noteId == capturedTab.noteId } ?: return@forEach
+            if (latestTab.persistedViewState.canvasViewport != viewport) {
+                updated = updated.copy(
+                    tabs = updated.tabs + (
+                        tabId to latestTab.copy(
+                            persistedViewState = latestTab.persistedViewState.copy(canvasViewport = viewport),
+                        )
+                    ),
+                )
+            }
+        }
+        return updated
     }
 
     private fun runtimeCanvasViewport(tabId: TabId): CanvasViewportSnapshot? {
@@ -585,6 +612,17 @@ class WorkspaceViewModel(
     private fun isRetainableWorkspace(state: WorkspaceState): Boolean =
         state.metadata.isPinned || state.tabs.size > 1
 
+    private suspend fun finalizeWorkspaceClose(workspaceId: WorkspaceId) {
+        cancelScheduledSave(workspaceId)
+        val finalWorkspace = flushRuntimeViewports(workspaceId) ?: return
+        if (isRetainableWorkspace(finalWorkspace)) {
+            persistWorkspaceExplicitly(finalWorkspace, foregroundDirty = false)
+        } else {
+            deletePersistedWorkspaceIfPresent(workspaceId)
+        }
+        removeWorkspaceFromRuntime(workspaceId)
+    }
+
     private fun cancelScheduledSave(workspaceId: WorkspaceId) {
         if (saveJobWorkspaceId != workspaceId) return
         saveJob?.cancel()
@@ -613,9 +651,13 @@ class WorkspaceViewModel(
 
     private suspend fun deletePersistedWorkspaceIfPresent(workspaceId: WorkspaceId) =
         workspacePersistenceMutex.withLock {
-            if (workspaceId !in persistedWorkspaceIds &&
-                _catalogWorkspaces.value.none { it.workspaceId == workspaceId }
-            ) return@withLock
+            if (workspaceRepository.load(workspaceId) == null) return@withLock
+            workspaceRepository.delete(workspaceId)
+            refreshPersistedWorkspaceIds()
+        }
+
+    private suspend fun deleteWorkspacePersistently(workspaceId: WorkspaceId) =
+        workspacePersistenceMutex.withLock {
             workspaceRepository.delete(workspaceId)
             refreshPersistedWorkspaceIds()
         }
