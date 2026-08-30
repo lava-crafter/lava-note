@@ -344,7 +344,7 @@ class HomeComposeUiTest {
 
     @Test
     fun foldersAndNotesRenderInSeparateSectionsWithFolderAppearanceAndActions() {
-        val folder = FolderEntity(id = 8L, name = "Projects", iconName = "work", iconColor = "#D32F2F")
+        val folder = FolderEntity(id = 8L, name = "Projects", iconName = "biology", iconColor = "#D32F2F")
         val note = NoteEntity(id = 9L, title = "Meeting notes", folderId = null)
         var openedFolderId: Long? = null
         var openedNoteId: Long? = null
@@ -382,7 +382,7 @@ class HomeComposeUiTest {
         composeRule.onNodeWithTag("library-folders-section").assertIsDisplayed()
         composeRule.onNodeWithTag("library-notes-section").assertIsDisplayed()
         composeRule.onNodeWithTag("library-folder:${folder.id}").assertIsDisplayed()
-        composeRule.onNodeWithTag("library-folder-icon:${folder.id}:work", useUnmergedTree = true)
+        composeRule.onNodeWithTag("library-folder-icon:${folder.id}:biology", useUnmergedTree = true)
             .assertIsDisplayed()
         composeRule.onNodeWithTag("library-entry:folder:${folder.id}").performClick()
         composeRule.onNodeWithTag("library-entry:note:${note.id}").performClick()

@@ -104,6 +104,21 @@
     <string name="home_folder_icon_science">Science</string>
     <string name="home_folder_icon_home">Home</string>
     <string name="home_folder_icon_favorite">Favorite</string>
+    <string name="home_folder_icon_math">Mathematics</string>
+    <string name="home_folder_icon_biology">Biology</string>
+    <string name="home_folder_icon_physics">Physics</string>
+    <string name="home_folder_icon_history">History</string>
+    <string name="home_folder_icon_geography">Geography</string>
+    <string name="home_folder_icon_language">Language</string>
+    <string name="home_folder_icon_literature">Literature</string>
+    <string name="home_folder_icon_computer">Computer Science</string>
+    <string name="home_folder_icon_engineering">Engineering</string>
+    <string name="home_folder_icon_architecture">Architecture</string>
+    <string name="home_folder_icon_art">Art</string>
+    <string name="home_folder_icon_music">Music</string>
+    <string name="home_folder_icon_sports">Physical Education</string>
+    <string name="home_folder_icon_medicine">Medicine</string>
+    <string name="home_folder_icon_psychology">Psychology</string>
 
     <string name="settings_title">Settings</string>
     <string name="settings_input">Input</string>

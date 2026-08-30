@@ -18,6 +18,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
@@ -43,6 +44,37 @@ import org.junit.Test
 class FolderDialogsComposeUiTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun folderAppearancePickerUsesAdaptiveIconGrid() {
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(modifier = Modifier.width(320.dp)) {
+                    FolderAppearancePicker(
+                        selectedIconName = "folder",
+                        selectedIconColor = "#1976D2",
+                        onIconSelected = {},
+                        onColorSelected = {},
+                    )
+                }
+            }
+        }
+
+        val folderBounds = composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(
+                R.string.home_folder_icon_description,
+                composeRule.activity.getString(R.string.home_folder_icon_folder),
+            ),
+        ).getUnclippedBoundsInRoot()
+        val schoolBounds = composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(
+                R.string.home_folder_icon_description,
+                composeRule.activity.getString(R.string.home_folder_icon_school),
+            ),
+        ).getUnclippedBoundsInRoot()
+
+        assertEquals(folderBounds.top.value, schoolBounds.top.value, 0.5f)
+    }
 
     @Test
     fun sidebarLongPressShowsAllFolderActions() {
@@ -161,7 +193,7 @@ class FolderDialogsComposeUiTest {
         composeRule.onNodeWithContentDescription(
             composeRule.activity.getString(
                 R.string.home_folder_icon_description,
-                composeRule.activity.getString(R.string.home_folder_icon_work),
+                composeRule.activity.getString(R.string.home_folder_icon_psychology),
             ),
         ).performScrollTo().performClick()
         composeRule.onNodeWithContentDescription(
@@ -169,7 +201,7 @@ class FolderDialogsComposeUiTest {
         ).performScrollTo().performClick()
         composeRule.onNodeWithText(composeRule.activity.getString(R.string.common_save)).performClick()
 
-        composeRule.runOnIdle { assertEquals("work" to "#7B1FA2", result) }
+        composeRule.runOnIdle { assertEquals("psychology" to "#7B1FA2", result) }
     }
 
     @Test

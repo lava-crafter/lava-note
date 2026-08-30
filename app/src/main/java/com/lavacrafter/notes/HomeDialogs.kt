@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -340,32 +341,32 @@ internal fun FolderAppearancePicker(
     onColorSelected: (String) -> Unit,
 ) {
     Text(stringResource(R.string.home_icon), style = MaterialTheme.typography.labelMedium)
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        FolderIconOptions.chunked(2).forEach { rowOptions ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                rowOptions.forEach { option ->
-                    val iconDescription = stringResource(
-                        R.string.home_folder_icon_description,
-                        stringResource(option.label),
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FolderIconOptions.forEach { option ->
+            val iconDescription = stringResource(
+                R.string.home_folder_icon_description,
+                stringResource(option.label),
+            )
+            FilterChip(
+                selected = selectedIconName == option.name,
+                onClick = { onIconSelected(option.name) },
+                label = {},
+                leadingIcon = {
+                    Icon(
+                        option.icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp),
+                        tint = folderIconColor(selectedIconColor),
                     )
-                    FilterChip(
-                        selected = selectedIconName == option.name,
-                        onClick = { onIconSelected(option.name) },
-                        label = {},
-                        leadingIcon = {
-                            Icon(
-                                option.icon,
-                                contentDescription = null,
-                                modifier = Modifier.size(22.dp),
-                                tint = folderIconColor(selectedIconColor),
-                            )
-                        },
-                        modifier = Modifier.semantics {
-                            contentDescription = iconDescription
-                        },
-                    )
-                }
-            }
+                },
+                modifier = Modifier.semantics {
+                    contentDescription = iconDescription
+                },
+            )
         }
     }
     Text(stringResource(R.string.home_color), style = MaterialTheme.typography.labelMedium)

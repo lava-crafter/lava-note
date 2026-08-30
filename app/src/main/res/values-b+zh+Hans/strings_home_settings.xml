@@ -104,6 +104,21 @@
     <string name="home_folder_icon_science">科学</string>
     <string name="home_folder_icon_home">主页</string>
     <string name="home_folder_icon_favorite">收藏</string>
+    <string name="home_folder_icon_math">数学</string>
+    <string name="home_folder_icon_biology">生物</string>
+    <string name="home_folder_icon_physics">物理</string>
+    <string name="home_folder_icon_history">历史</string>
+    <string name="home_folder_icon_geography">地理</string>
+    <string name="home_folder_icon_language">语言</string>
+    <string name="home_folder_icon_literature">文学</string>
+    <string name="home_folder_icon_computer">计算机科学</string>
+    <string name="home_folder_icon_engineering">工程</string>
+    <string name="home_folder_icon_architecture">建筑</string>
+    <string name="home_folder_icon_art">艺术</string>
+    <string name="home_folder_icon_music">音乐</string>
+    <string name="home_folder_icon_sports">体育</string>
+    <string name="home_folder_icon_medicine">医学</string>
+    <string name="home_folder_icon_psychology">心理学</string>
 
     <string name="settings_title">设置</string>
     <string name="settings_input">输入</string>

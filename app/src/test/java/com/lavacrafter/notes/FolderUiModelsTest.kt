@@ -40,6 +40,12 @@ class FolderUiModelsTest {
     }
 
     @Test
+    fun academicFolderIconOptionsResolveByName() {
+        assertEquals("math", folderIconOption("math").name)
+        assertEquals("psychology", folderIconOption("psychology").name)
+    }
+
+    @Test
     fun legacyTreeKeepsStableOrderAndDepth() {
         val tree = buildFolderTree(folders)
 

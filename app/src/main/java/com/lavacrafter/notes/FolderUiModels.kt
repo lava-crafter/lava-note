@@ -17,15 +17,30 @@ limitations under the License.
 */
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Architecture
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Biotech
 import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.Calculate
+import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.Engineering
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.HistoryEdu
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.MedicalServices
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Science
+import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Work
 import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.Color
@@ -62,6 +77,21 @@ internal val FolderIconOptions = listOf(
     FolderIconOption("science", R.string.home_folder_icon_science, Icons.Default.Science),
     FolderIconOption("home", R.string.home_folder_icon_home, Icons.Default.Home),
     FolderIconOption("favorite", R.string.home_folder_icon_favorite, Icons.Default.Favorite),
+    FolderIconOption("math", R.string.home_folder_icon_math, Icons.Default.Calculate),
+    FolderIconOption("biology", R.string.home_folder_icon_biology, Icons.Default.Biotech),
+    FolderIconOption("physics", R.string.home_folder_icon_physics, Icons.Default.Functions),
+    FolderIconOption("history", R.string.home_folder_icon_history, Icons.Default.HistoryEdu),
+    FolderIconOption("geography", R.string.home_folder_icon_geography, Icons.Default.Public),
+    FolderIconOption("language", R.string.home_folder_icon_language, Icons.Default.Translate),
+    FolderIconOption("literature", R.string.home_folder_icon_literature, Icons.AutoMirrored.Filled.MenuBook),
+    FolderIconOption("computer", R.string.home_folder_icon_computer, Icons.Default.Computer),
+    FolderIconOption("engineering", R.string.home_folder_icon_engineering, Icons.Default.Engineering),
+    FolderIconOption("architecture", R.string.home_folder_icon_architecture, Icons.Default.Architecture),
+    FolderIconOption("art", R.string.home_folder_icon_art, Icons.Default.Brush),
+    FolderIconOption("music", R.string.home_folder_icon_music, Icons.Default.MusicNote),
+    FolderIconOption("sports", R.string.home_folder_icon_sports, Icons.Default.SportsSoccer),
+    FolderIconOption("medicine", R.string.home_folder_icon_medicine, Icons.Default.MedicalServices),
+    FolderIconOption("psychology", R.string.home_folder_icon_psychology, Icons.Default.Psychology),
 )
 
 internal fun folderIconOption(iconName: String?): FolderIconOption {

@@ -32,6 +32,21 @@ internal val SUPPORTED_FOLDER_ICON_NAMES = setOf(
     "science",
     "home",
     "favorite",
+    "math",
+    "biology",
+    "physics",
+    "history",
+    "geography",
+    "language",
+    "literature",
+    "computer",
+    "engineering",
+    "architecture",
+    "art",
+    "music",
+    "sports",
+    "medicine",
+    "psychology",
 )
 
 internal val FOLDER_ICON_COLOR_PATTERN = Regex("#[0-9A-Fa-f]{6}")
