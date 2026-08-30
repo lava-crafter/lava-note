@@ -15,6 +15,7 @@ object RenderMemoryCoordinator {
         val pdfCacheBytes: Int,
         val historyCacheBytes: Int,
         val historyScratchBytes: Int,
+        val imageCacheBytes: Int,
         val reserveBytes: Int,
     )
 
@@ -22,9 +23,10 @@ object RenderMemoryCoordinator {
         val totalMb = (memoryClassMb.coerceAtLeast(128) / 2).coerceIn(96, 384)
         val total = totalMb * 1024 * 1024
         val pdf = (total * 0.30f).toInt()
-        val history = (total * 0.45f).toInt()
-        val scratch = (total * 0.20f).toInt()
-        return Budget(total, pdf, history, scratch, total - pdf - history - scratch)
+        val history = (total * 0.40f).toInt()
+        val scratch = (total * 0.15f).toInt()
+        val image = (total * 0.10f).toInt()
+        return Budget(total, pdf, history, scratch, image, total - pdf - history - scratch - image)
     }
 
     fun resolveBudget(context: Context): Budget {

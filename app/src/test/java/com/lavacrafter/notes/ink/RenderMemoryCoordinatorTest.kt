@@ -11,10 +11,12 @@ class RenderMemoryCoordinatorTest {
 
         assertEquals(
             budget.totalBytes,
-            budget.pdfCacheBytes + budget.historyCacheBytes + budget.historyScratchBytes + budget.reserveBytes,
+            budget.pdfCacheBytes + budget.historyCacheBytes + budget.historyScratchBytes +
+                budget.imageCacheBytes + budget.reserveBytes,
         )
         assertTrue(budget.totalBytes <= 384 * 1024 * 1024)
         assertTrue(budget.historyCacheBytes > budget.pdfCacheBytes)
+        assertTrue(budget.imageCacheBytes > 0)
     }
 
     @Test
