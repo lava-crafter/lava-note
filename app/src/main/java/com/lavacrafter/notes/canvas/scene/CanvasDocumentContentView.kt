@@ -23,8 +23,8 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
     defStyleAttr: Int = 0,
 ) : View(context, attrs, defStyleAttr) {
     private val compositor = CanvasDocumentCompositor()
-    private val imageRenderer = ImageObjectRenderer()
     private val mathRenderer = MathWidgetRenderer()
+    private var imageRenderer: ImageObjectRenderer? = null
     private var snapshot: CanvasSceneSnapshot? = null
     private var presentedViewportTransformBase: CanvasViewportTransform? = null
 
@@ -48,6 +48,12 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
         this.snapshot = snapshot
         postInvalidateOnAnimation()
         return true
+    }
+
+    fun setImageRenderer(renderer: ImageObjectRenderer) {
+        if (imageRenderer === renderer) return
+        imageRenderer = renderer
+        postInvalidateOnAnimation()
     }
 
     internal fun mathWidgetScreenBounds(widgetId: Long): RectF? {
@@ -116,11 +122,6 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
         CanvasSceneDiagnostics.record("document-content", scene)
     }
 
-    override fun onDetachedFromWindow() {
-        imageRenderer.clearCache()
-        super.onDetachedFromWindow()
-    }
-
     private fun drawImageNode(
         canvas: Canvas,
         scene: CanvasSceneSnapshot,
@@ -138,11 +139,10 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
         val saveCount = canvas.save()
         try {
             pageSpec?.let { canvas.clipRect(scene.pageLayout.pageRect(it)) }
-            imageRenderer.renderImage(
+            imageRenderer?.renderImage(
                 canvas = canvas,
                 imageObject = image,
                 noteId = scene.noteId,
-                fileStore = scene.noteContentFileStore,
                 pageTopPx = pageTop,
                 pageLeftPx = pageLeft,
                 scale = scene.viewport.transform.safeScale,

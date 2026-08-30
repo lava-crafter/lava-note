@@ -21,8 +21,15 @@ import com.lavacrafter.notes.canvas.render.CanvasRenderUiUpdate
 import com.lavacrafter.notes.canvas.render.CanvasRenderWorkClass
 import com.lavacrafter.notes.canvas.render.CanvasViewportMotionInput
 import com.lavacrafter.notes.canvas.render.HistoryRenderParticipant
+import com.lavacrafter.notes.canvas.render.ImageRenderParticipant
+import com.lavacrafter.notes.canvas.render.ImageRenderPlanner
 import com.lavacrafter.notes.canvas.render.PdfRenderParticipant
+import com.lavacrafter.notes.canvas.scene.CanvasSceneLayerKind
+import com.lavacrafter.notes.ink.ImageObjectRenderer
 import com.lavacrafter.notes.ink.InkBackendFactory
+import com.lavacrafter.notes.ink.RenderMemoryCoordinator
+import com.lavacrafter.notes.ink.image.ImageRenderCoordinator
+import com.lavacrafter.notes.ink.image.ImageResourceReady
 import com.lavacrafter.notes.ink.pdf.PdfSnapshotUiUpdate
 import com.lavacrafter.notes.ink.pdf.PdfSnapshotUiUpdatePolicy
 import com.lavacrafter.notes.ink.HistorySnapshotUiUpdate
@@ -31,7 +38,7 @@ import com.lavacrafter.notes.model.CanvasViewportTransform
 
 /**
  * Owns the physical order of persistent document surfaces. All three children are dispatched by
- * one AndroidView host, while resource-specific views retain their independent caches.
+ * one AndroidView host, while resource-specific backends retain their independent caches.
  */
 internal class CanvasPersistentLayerHost(
     context: Context,
@@ -45,7 +52,18 @@ internal class CanvasPersistentLayerHost(
         configurePassiveLayer()
     }
 
-    val contentView = CanvasDocumentContentView(context)
+    private val imageCacheBytes = RenderMemoryCoordinator.resolveBudget(context).imageCacheBytes.toLong()
+    private val imageRenderCoordinator = ImageRenderCoordinator.create(
+        context = context,
+        onResourceReady = ::enqueueImageResourceReady,
+    )
+    private val imageRenderer = ImageObjectRenderer(imageCacheBytes) { sourceKey, targetBucket ->
+        imageRenderCoordinator.bestCachedBitmap(sourceKey, targetBucket)?.bitmap
+    }
+
+    val contentView = CanvasDocumentContentView(context).apply {
+        setImageRenderer(imageRenderer)
+    }
 
     val historyView = historyViewFactory(context).apply {
         setBackgroundColor(Color.TRANSPARENT)
@@ -69,6 +87,10 @@ internal class CanvasPersistentLayerHost(
         onEvent = ::applyPdfRenderContext,
         onTrimMemory = backgroundView::trimMemory,
     )
+    private val imageParticipant: CanvasRenderParticipant = ImageRenderParticipant(
+        planner = ImageRenderPlanner(imageCacheBytes),
+        coordinator = imageRenderCoordinator,
+    )
     internal val renderCoordinator = CanvasRenderCoordinator(
         postToUi = ::post,
         postToFrame = ::postOnAnimation,
@@ -90,6 +112,7 @@ internal class CanvasPersistentLayerHost(
         historyView.onHistorySnapshotUiUpdate = ::enqueueHistorySnapshotUiUpdate
         renderCoordinator.register(historyParticipant)
         renderCoordinator.register(pdfParticipant)
+        renderCoordinator.register(imageParticipant)
     }
 
     /** Supplies both persistent renderers with one common viewport-motion snapshot per session. */
@@ -311,6 +334,31 @@ internal class CanvasPersistentLayerHost(
         renderCoordinator.dispatch(CanvasRenderEvent.ResourceReady(identity, CanvasRenderWorkClass.VisibleExact))
     }
 
+    private fun enqueueImageResourceReady(update: ImageResourceReady) {
+        post {
+            val scene = lastDispatchedScene ?: return@post
+            val consumerIds = update.consumerImageIds
+            scene.layers.asSequence()
+                .filter { layer ->
+                    layer.kind == CanvasSceneLayerKind.Image && layer.contentId?.toString() in consumerIds
+                }
+                .forEach { layer ->
+                    val identity = CanvasRenderIdentity(
+                        noteId = scene.noteId,
+                        branchId = scene.branchId,
+                        sceneGeneration = scene.generation.value,
+                        anchorGeneration = renderCoordinator.currentAnchorGeneration(),
+                        resourceKind = CanvasRenderResourceKind.Image,
+                        stableResourceId = layer.stableResourceId,
+                        resourceRevision = layer.revision,
+                    )
+                    renderCoordinator.dispatch(
+                        CanvasRenderEvent.ResourceReady(identity, CanvasRenderWorkClass.VisibleExact),
+                    )
+                }
+        }
+    }
+
     private fun currentPdfIdentity(): CanvasRenderIdentity? {
         val scene = lastDispatchedScene ?: return null
         val layer = scene.layers.firstOrNull { it.kind.name == "Pdf" } ?: return null
@@ -342,6 +390,7 @@ internal class CanvasPersistentLayerHost(
     private fun invalidatePersistentLayers(resources: Set<CanvasRenderResourceKind>) {
         if (CanvasRenderResourceKind.Pdf in resources) backgroundView.postInvalidateOnAnimation()
         if (CanvasRenderResourceKind.InkHistory in resources) historyView.postInvalidateOnAnimation()
+        if (CanvasRenderResourceKind.Image in resources) contentView.postInvalidateOnAnimation()
     }
 
     private fun addFullSize(view: View) {

@@ -5,6 +5,7 @@ import com.lavacrafter.notes.canvas.scene.CanvasSceneCoordinator
 import com.lavacrafter.notes.canvas.scene.CanvasSceneInput
 import com.lavacrafter.notes.canvas.scene.CanvasSceneLayerKind
 import com.lavacrafter.notes.data.DrawingData
+import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.model.CanvasConfig
@@ -146,6 +147,47 @@ class CanvasRenderCoordinatorTest {
     }
 
     @Test
+    fun currentImageResourceReadyReachesImageParticipantAndInvalidatesContent() {
+        val fixture = fixture(withImage = true)
+        val participant = RecordingParticipant(
+            resourceKind = CanvasRenderResourceKind.Image,
+            invalidates = setOf(CanvasRenderResourceKind.Image),
+        )
+        fixture.coordinator.register(participant)
+        fixture.coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+
+        fixture.coordinator.dispatch(
+            CanvasRenderEvent.ResourceReady(fixture.imageIdentity(), CanvasRenderWorkClass.VisibleExact),
+        )
+        fixture.runUi()
+        fixture.runFrames()
+
+        assertEquals(2, participant.cycles)
+        assertTrue(participant.events.last().single() is CanvasRenderEvent.ResourceReady)
+        assertEquals(listOf(setOf(CanvasRenderResourceKind.Image)), fixture.invalidations)
+    }
+
+    @Test
+    fun staleImageResourceReadyIsDroppedBeforeImageParticipant() {
+        val fixture = fixture(withImage = true)
+        val participant = RecordingParticipant(CanvasRenderResourceKind.Image)
+        fixture.coordinator.register(participant)
+        fixture.coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+
+        fixture.coordinator.dispatch(
+            CanvasRenderEvent.ResourceReady(
+                fixture.imageIdentity(resourceRevision = fixture.imageIdentity().resourceRevision + 1L),
+                CanvasRenderWorkClass.VisibleExact,
+            ),
+        )
+        fixture.runUi()
+
+        assertEquals(1, participant.cycles)
+    }
+
+    @Test
     fun historyAndPdfReceiveTheSameCoordinatorMotionSnapshot() {
         val fixture = fixture(withPdf = true)
         val history = RecordingParticipant(CanvasRenderResourceKind.InkHistory)
@@ -215,7 +257,7 @@ class CanvasRenderCoordinatorTest {
         assertEquals(listOf(10), pdf.trimLevels)
     }
 
-    private class Fixture(withPdf: Boolean = false) {
+    private class Fixture(withPdf: Boolean = false, withImage: Boolean = false) {
         val ui = ArrayDeque<Runnable>()
         val frames = ArrayDeque<Runnable>()
         val invalidations = mutableListOf<Set<CanvasRenderResourceKind>>()
@@ -244,7 +286,23 @@ class CanvasRenderCoordinatorTest {
             CanvasSceneInput(
                 noteId = 1L, branchId = "main", drawingData = DrawingData(), layoutRevision = 0L,
                 canvasConfig = CanvasConfig(), canvasDimensions = null, pageLayout = pageLayout, pageGapPx = 0f,
-                pageContents = pageContents, imageObjects = emptyList(), mathWidgets = emptyList(), noteContentFileStore = null,
+                pageContents = pageContents,
+                imageObjects = if (withImage) {
+                    listOf(
+                        ImageObjectData(
+                            id = 7L,
+                            pageIndex = 0,
+                            sourcePath = "image.png",
+                            xOnPage = 10f,
+                            yOnPage = 10f,
+                            width = 20f,
+                            height = 20f,
+                        ),
+                    )
+                } else {
+                    emptyList()
+                },
+                mathWidgets = emptyList(), noteContentFileStore = null,
                 viewportTransform = CanvasViewportTransform(1f, 0f, 0f), viewportRect = RectF(0f, 0f, 100f, 100f), isInteracting = false,
             ),
         )
@@ -262,9 +320,21 @@ class CanvasRenderCoordinatorTest {
             val layer = scene.layers.single { it.kind.name == "InkHistory" }
             return CanvasRenderIdentity(1L, "main", sceneGeneration, 1L, CanvasRenderResourceKind.InkHistory, layer.stableResourceId, layer.revision)
         }
+        fun imageIdentity(resourceRevision: Long? = null): CanvasRenderIdentity {
+            val layer = scene.layers.single { it.kind == CanvasSceneLayerKind.Image }
+            return CanvasRenderIdentity(
+                1L,
+                "main",
+                scene.generation.value,
+                1L,
+                CanvasRenderResourceKind.Image,
+                layer.stableResourceId,
+                resourceRevision ?: layer.revision,
+            )
+        }
     }
 
-    private fun fixture(withPdf: Boolean = false) = Fixture(withPdf)
+    private fun fixture(withPdf: Boolean = false, withImage: Boolean = false) = Fixture(withPdf, withImage)
 
     private class RecordingParticipant(
         override val resourceKind: CanvasRenderResourceKind,

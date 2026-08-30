@@ -107,7 +107,7 @@ import com.lavacrafter.notes.data.PageBackgroundData
 import com.lavacrafter.notes.data.PageBackgroundKind
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageSizeData
-import com.lavacrafter.notes.ink.ImageObjectRenderer
+import com.lavacrafter.notes.ink.FileImageObjectRenderer
 import com.lavacrafter.notes.ink.InkBackendFactory
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.InkHistoryRenderer
@@ -887,7 +887,7 @@ private fun PageThumbnailItem(
     onDelete: () -> Unit,
 ) {
     val context = LocalContext.current
-    val thumbnailImageRenderer = remember { ImageObjectRenderer() }
+    val thumbnailImageRenderer = remember { FileImageObjectRenderer() }
     val bitmapState = produceState<Bitmap?>(
         initialValue = null,
         spec,
