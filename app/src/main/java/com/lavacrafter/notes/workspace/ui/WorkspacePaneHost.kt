@@ -143,6 +143,7 @@ internal fun WorkspacePaneHost(
                         workspaceViewModel.initializePaneBranch(paneId, noteId, branchId)
                     }
                     workspaceViewModel.restoreNoteCanvasViewportIfNeeded(
+                        workspaceId = state.workspaceId,
                         tabId = tabId,
                         noteId = noteId,
                         retainedRuntimeHasViewport = { retainedPane.canvasUiState.initialViewportSet },
@@ -192,7 +193,12 @@ internal fun WorkspacePaneHost(
                         retainedCanvasUiState = retainedPane.canvasUiState,
                         initialCanvasViewport = viewState.canvasViewport,
                         onCanvasViewportPersisted = { viewport ->
-                            workspaceViewModel.persistCanvasViewport(tabId, noteId, viewport)
+                            workspaceViewModel.persistCanvasViewport(
+                                workspaceId = state.workspaceId,
+                                tabId = tabId,
+                                noteId = noteId,
+                                viewport = viewport,
+                            )
                         },
                         retainedLoadCoordinator = retainedDocument.loadCoordinator(viewState.activeBranchId),
                         retainedHistoryStateProvider = { branchId ->

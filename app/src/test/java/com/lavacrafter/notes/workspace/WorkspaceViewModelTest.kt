@@ -8,6 +8,8 @@ import com.lavacrafter.notes.data.NoteLastSessionEntity
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.WorkspaceDao
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -143,7 +145,7 @@ class WorkspaceViewModelTest {
         val tab = viewModel.state.value.tabs.values.single()
         val viewport = CanvasViewportSnapshot(scale = 1.5f, originX = 20.0, originY = 30.0)
 
-        viewModel.persistCanvasViewport(tab.tabId, tab.noteId, viewport)
+        viewModel.persistCanvasViewport(viewModel.state.value.workspaceId, tab.tabId, tab.noteId, viewport)
 
         val noteSession = database.workspaceDao().getNoteLastSessionsSnapshot().single()
         assertEquals(tab.noteId, noteSession.noteId)
@@ -152,6 +154,116 @@ class WorkspaceViewModelTest {
             WorkspaceSnapshotCodec.decodeTabViewState(noteSession.stateBlob)?.canvasViewport,
         )
         assertTrue(database.workspaceDao().getWorkspacesSnapshot().isEmpty())
+    }
+
+    @Test
+    fun inactiveTransientWorkspaceViewportUpdatesItsRuntimeAndNoteSessionOnly() = runBlocking {
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
+        val firstWorkspace = viewModel.state.value
+        val firstTab = firstWorkspace.tabs.values.single()
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(2L))
+        val activeWorkspace = viewModel.state.value
+        val viewport = CanvasViewportSnapshot(scale = 1.5f, originX = 20.0, originY = 30.0)
+
+        val persistence = async(Dispatchers.Main) {
+            viewModel.persistCanvasViewport(firstWorkspace.workspaceId, firstTab.tabId, firstTab.noteId, viewport)
+        }
+        awaitMain { persistence.isCompleted }
+        persistence.await()
+
+        assertEquals(
+            viewport,
+            viewModel.managerState.value.workspaces[firstWorkspace.workspaceId]
+                ?.tabs?.get(firstTab.tabId)?.persistedViewState?.canvasViewport,
+        )
+        assertEquals(activeWorkspace, viewModel.state.value)
+        assertEquals(activeWorkspace, viewModel.managerState.value.workspaces[activeWorkspace.workspaceId])
+        val noteSession = database.workspaceDao().getNoteLastSessionsSnapshot().single()
+        assertEquals(firstTab.noteId, noteSession.noteId)
+        assertEquals(
+            viewport,
+            WorkspaceSnapshotCodec.decodeTabViewState(noteSession.stateBlob)?.canvasViewport,
+        )
+        assertTrue(database.workspaceDao().getWorkspacesSnapshot().isEmpty())
+    }
+
+    @Test
+    fun inactiveEligibleWorkspaceViewportPersistsTheSourceWorkspace() = runBlocking {
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
+        assertEquals(OpenNoteResult.Opened, viewModel.openNote(2L))
+        val firstWorkspace = viewModel.state.value
+        val firstTab = firstWorkspace.tabs.values.single { it.noteId == 1L }
+        awaitMain { database.workspaceDao().getWorkspacesSnapshot().any { it.workspaceId == firstWorkspace.workspaceId.value } }
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(3L))
+        val activeWorkspace = viewModel.state.value
+        val viewport = CanvasViewportSnapshot(scale = 2f, originX = 40.0, originY = 50.0)
+        settleMain()
+
+        val persistence = async(Dispatchers.Main) {
+            viewModel.persistCanvasViewport(firstWorkspace.workspaceId, firstTab.tabId, firstTab.noteId, viewport)
+        }
+        awaitMain { persistence.isCompleted }
+        persistence.await()
+
+        val saved = requireNotNull(
+            database.workspaceDao().getWorkspacesSnapshot()
+                .single { it.workspaceId == firstWorkspace.workspaceId.value }
+                .let { WorkspaceSnapshotCodec.decode(it.snapshotBlob) },
+        )
+        assertEquals(viewport, saved.tabs.getValue(firstTab.tabId).persistedViewState.canvasViewport)
+        assertEquals(activeWorkspace, viewModel.state.value)
+        assertEquals(activeWorkspace, viewModel.managerState.value.workspaces[activeWorkspace.workspaceId])
+    }
+
+    @Test
+    fun inactiveWorkspaceRestoreUpdatesTheSourceWorkspaceOnly() = runBlocking {
+        val viewport = CanvasViewportSnapshot(scale = 1.25f, originX = 12.0, originY = 24.0)
+        repository.saveNoteLastSession(1L, PaneDocumentViewState(canvasViewport = viewport))
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
+        val firstWorkspace = viewModel.state.value
+        val firstTab = firstWorkspace.tabs.values.single()
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(2L))
+        val activeWorkspace = viewModel.state.value
+
+        viewModel.restoreNoteCanvasViewportIfNeeded(
+            workspaceId = firstWorkspace.workspaceId,
+            tabId = firstTab.tabId,
+            noteId = firstTab.noteId,
+            retainedRuntimeHasViewport = { false },
+        )
+
+        awaitMain {
+            viewModel.managerState.value.workspaces[firstWorkspace.workspaceId]
+                ?.tabs?.get(firstTab.tabId)?.persistedViewState?.canvasViewport == viewport
+        }
+        assertEquals(activeWorkspace, viewModel.state.value)
+        assertEquals(activeWorkspace, viewModel.managerState.value.workspaces[activeWorkspace.workspaceId])
+        assertTrue(database.workspaceDao().getWorkspacesSnapshot().isEmpty())
+    }
+
+    @Test
+    fun lateViewportCallbackDoesNotResurrectClosedWorkspace() = runBlocking {
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
+        val workspace = viewModel.state.value
+        val tab = workspace.tabs.values.single()
+        viewModel.closeWorkspaceAfterViewportFlush()
+        awaitMain { workspace.workspaceId !in viewModel.managerState.value.workspaces }
+        val viewport = CanvasViewportSnapshot(scale = 1.5f, originX = 20.0, originY = 30.0)
+
+        viewModel.persistCanvasViewport(
+            workspace.workspaceId,
+            tab.tabId,
+            tab.noteId,
+            viewport,
+        )
+
+        assertFalse(workspace.workspaceId in viewModel.managerState.value.workspaces)
+        assertTrue(database.workspaceDao().getWorkspacesSnapshot().isEmpty())
+        assertEquals(
+            viewport,
+            database.workspaceDao().getNoteLastSessionsSnapshot().single()
+                .let { WorkspaceSnapshotCodec.decodeTabViewState(it.stateBlob)?.canvasViewport },
+        )
     }
 
     @Test
