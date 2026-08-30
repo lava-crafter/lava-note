@@ -64,7 +64,7 @@ class NoteContentRepository(
         scanner = NoteAssetReferenceScanner(branchPageContentStore, imageBranchStore),
     )
     private val appendMutexByNote = mutableMapOf<Long, Mutex>()
-    private val previewGenerator = NotePreviewGenerator(fileStore)
+    private val previewGenerator = NotePreviewGenerator(context, fileStore)
     private val documentLoader = NoteDocumentLoader(
         branchContentMutationCoordinator = branchContentMutationCoordinator,
         strokeBranchStore = strokeBranchStore,
@@ -120,7 +120,6 @@ class NoteContentRepository(
         strokeManager = strokeManager,
         strokeBranchStore = strokeBranchStore,
         branchPageContentStore = branchPageContentStore,
-        documentLoader = documentLoader,
     )
 
     private fun mutexFor(noteId: Long): Mutex = synchronized(appendMutexByNote) {
@@ -179,7 +178,7 @@ class NoteContentRepository(
             val previewContent = mathWorkspaceService.saveMathWidgets(noteId, branchId, widgets)
             android.util.Log.d(
                 TAG,
-                "saveMathWidgets noteId=$noteId branchId=$branchId full=${previewContent.mathWidgets.size} strokesForPreview=${previewContent.strokes.size}"
+                "saveMathWidgets noteId=$noteId branchId=$branchId pagesForPreview=${previewContent.pageContents.size} strokesForPreview=${previewContent.strokes.size}"
             )
             generatePreviewSafely(noteId, branchId, "full math save", previewContent)
         }
@@ -427,7 +426,7 @@ class NoteContentRepository(
             val previewContent = mathWorkspaceService.saveMathWidgetsForPage(noteId, branchId, pageIndex, widgets)
             android.util.Log.d(
                 TAG,
-                "saveMathWidgets noteId=$noteId branchId=$branchId pageIndex=$pageIndex incoming=${widgets.size} merged=${previewContent.mathWidgets.size} strokesForPreview=${previewContent.strokes.size}",
+                "saveMathWidgets noteId=$noteId branchId=$branchId pageIndex=$pageIndex incoming=${widgets.size} pagesForPreview=${previewContent.pageContents.size} strokesForPreview=${previewContent.strokes.size}",
             )
             generatePreviewSafely(noteId, branchId, "math", previewContent)
         }
@@ -437,9 +436,16 @@ class NoteContentRepository(
         noteId: Long,
         branchId: String,
         operation: String,
-        previewContent: PreviewContent,
+        previewContent: NotePreviewContent,
     ): String? = try {
-        previewGenerator.generate(noteId, previewContent.strokes, previewContent.mathWidgets)
+        when (val result = previewGenerator.generate(noteId, previewContent)) {
+            is NotePreviewGenerationResult.Generated -> result.path
+            NotePreviewGenerationResult.Empty -> null
+            is NotePreviewGenerationResult.Failed -> {
+                android.util.Log.w(TAG, "generatePreview for $operation failed noteId=$noteId branchId=$branchId", result.cause)
+                null
+            }
+        }
     } catch (error: Throwable) {
         if (error is java.util.concurrent.CancellationException) throw error
         android.util.Log.w(TAG, "generatePreview for $operation failed noteId=$noteId branchId=$branchId", error)

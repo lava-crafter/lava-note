@@ -1,17 +1,25 @@
 package com.lavacrafter.notes.data
 
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.RectF
-import com.lavacrafter.notes.math.GeoObject
-import com.lavacrafter.notes.math.MathWidget
-import com.lavacrafter.notes.math.MathWidgetStorageRole
-import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
+import com.lavacrafter.notes.NotePreviewPagePainter
+import com.lavacrafter.notes.PdfBackgroundRenderStatus
+import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
+import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.manager.StrokePoint
+import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.CanvasConfig
+import com.lavacrafter.notes.model.PageLayout
+import com.lavacrafter.notes.model.PageSpec
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import com.lavacrafter.notes.model.ToolType
 import java.io.File
 import java.nio.file.Files
+import androidx.ink.strokes.Stroke as InkStroke
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -25,13 +33,15 @@ import org.robolectric.annotation.Config
 class NotePreviewGeneratorTest {
     private lateinit var notesRoot: File
     private lateinit var fileStore: NoteContentFileStore
+    private lateinit var painter: RecordingPainter
     private lateinit var generator: NotePreviewGenerator
 
     @Before
     fun setUp() {
         notesRoot = Files.createTempDirectory("note-preview-generator").toFile()
         fileStore = NoteContentFileStore(RuntimeEnvironment.getApplication(), notesRoot)
-        generator = NotePreviewGenerator(fileStore)
+        painter = RecordingPainter()
+        generator = NotePreviewGenerator(RuntimeEnvironment.getApplication(), fileStore, painter)
     }
 
     @After
@@ -40,32 +50,161 @@ class NotePreviewGeneratorTest {
     }
 
     @Test
-    fun emptyContentDoesNotCreatePreview() {
+    fun emptyStandardFirstPageDoesNotCreatePreview() {
         val noteId = 101L
 
-        val result = generator.generate(noteId, strokes = emptyList())
+        val result = generator.generate(noteId, NotePreviewContent(emptyList(), listOf(standardPage())))
 
-        assertEquals(null, result)
+        assertEquals(NotePreviewGenerationResult.Empty, result)
+        assertFalse(fileStore.previewFile(noteId).exists())
+        assertEquals(0, painter.callCount)
+    }
+
+    @Test
+    fun mathOnlyContentDoesNotCreatePreview() {
+        val result = generator.generate(102L, NotePreviewContent(emptyList(), listOf(standardPage())))
+
+        assertEquals(NotePreviewGenerationResult.Empty, result)
+    }
+
+    @Test
+    fun firstPageStrokeCreatesPreviewUsingPageFrame() {
+        val result = generator.generate(
+            103L,
+            NotePreviewContent(
+                strokes = listOf(testStroke(pageIndex = 0, pageId = 1L)),
+                pageContents = listOf(standardPage(width = 200f, height = 100f)),
+            ),
+        )
+
+        assertTrue(result is NotePreviewGenerationResult.Generated)
+        val frame = resolvePreviewPageFrame(pageWidth = 200f, pageHeight = 100f)
+        assertEquals(2.56f, frame.scale, 0.01f)
+        assertEquals(0f, frame.offsetX, 0.01f)
+        assertEquals(128f, frame.offsetY, 0.01f)
+        assertEquals(0, painter.lastPageSpec?.index)
+    }
+
+    @Test
+    fun secondPageStrokeDoesNotAffectPreview() {
+        val result = generator.generate(
+            104L,
+            NotePreviewContent(
+                strokes = listOf(testStroke(pageIndex = 1, pageId = 2L)),
+                pageContents = listOf(standardPage(pageId = 1L), standardPage(pageId = 2L, pageIndex = 1)),
+            ),
+        )
+
+        assertEquals(NotePreviewGenerationResult.Empty, result)
+        assertEquals(0, painter.callCount)
+    }
+
+    @Test
+    fun laterPageWidthIsRetainedWhenRenderingFirstPage() {
+        val result = generator.generate(
+            105L,
+            NotePreviewContent(
+                strokes = listOf(testStroke(pageIndex = 0, pageId = 1L)),
+                pageContents = listOf(
+                    standardPage(pageId = 1L, width = 100f),
+                    standardPage(pageId = 2L, pageIndex = 1, width = 200f),
+                ),
+            ),
+        )
+
+        assertTrue(result is NotePreviewGenerationResult.Generated)
+        assertEquals(50f, requireNotNull(painter.lastPageRect).left)
+    }
+
+    @Test
+    fun emptyRegenerationRemovesOldPreviewFile() {
+        val noteId = 106L
+        assertTrue(
+            generator.generate(
+                noteId,
+                NotePreviewContent(listOf(testStroke(pageIndex = 0, pageId = 1L)), listOf(standardPage())),
+            ) is NotePreviewGenerationResult.Generated,
+        )
+
+        val result = generator.generate(noteId, NotePreviewContent(emptyList(), listOf(standardPage())))
+
+        assertEquals(NotePreviewGenerationResult.Empty, result)
         assertFalse(fileStore.previewFile(noteId).exists())
     }
 
     @Test
-    fun mathOnlyContentCreatesPngPreview() {
-        val noteId = 102L
-        val widget = MathWidget(
-            id = 1L,
-            geoObjects = listOf(GeoObject.Point(x = 50f, y = 50f, radius = 12f, color = Color.BLACK)),
-            bounds = RectF(20f, 20f, 100f, 100f),
-            storageRole = MathWidgetStorageRole.NOTE_PAGE,
-            pageIndex = notePageIndexToStoredMathPageIndex(0),
+    fun failedRenderDoesNotReplaceExistingPreview() {
+        val noteId = 107L
+        val preview = fileStore.previewFile(noteId)
+        preview.parentFile?.mkdirs()
+        preview.writeBytes(byteArrayOf(1, 2, 3))
+        painter.status = PdfBackgroundRenderStatus.Failed
+
+        val result = generator.generate(
+            noteId,
+            NotePreviewContent(emptyList(), listOf(pdfPage())),
         )
 
-        val result = generator.generate(noteId, strokes = emptyList(), mathWidgets = listOf(widget))
+        assertTrue(result is NotePreviewGenerationResult.Failed)
+        assertTrue(preview.readBytes().contentEquals(byteArrayOf(1, 2, 3)))
+    }
 
-        assertNotNull(result)
-        val preview = fileStore.previewFile(noteId)
-        assertTrue(preview.isFile)
-        assertTrue(preview.length() > 0L)
-        assertEquals(preview.absolutePath, result)
+    private fun standardPage(
+        pageId: Long = 1L,
+        pageIndex: Int = 0,
+        width: Float = 100f,
+        height: Float = 100f,
+    ) = PageContentData(pageId = pageId, pageIndex = pageIndex, pageSize = PageSizeData(width, height))
+
+    private fun pdfPage() = PageContentData(
+        pageIndex = 0,
+        type = PageContentType.PDF,
+        sourcePath = "missing.pdf",
+        sourcePageWidth = 100f,
+        sourcePageHeight = 100f,
+    ).copy(pageId = 1L)
+
+    private fun testStroke(pageIndex: Int, pageId: Long): Stroke = Stroke(
+        id = pageIndex + 1,
+        brush = Brush(type = ToolType.PEN, color = Color.BLACK, size = 4f),
+        inkStroke = allocateWithoutConstructor(InkStroke::class.java),
+        bounds = RectF(10f, 10f, 20f, 20f),
+        points = listOf(StrokePoint(10f, 10f, 1f, 0L)),
+        pageIndex = pageIndex,
+        coordinateSpace = StrokeCoordinateSpace.PageLocal,
+        pageId = pageId,
+    )
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> allocateWithoutConstructor(clazz: Class<T>): T {
+        val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
+        unsafeField.isAccessible = true
+        val unsafe = unsafeField.get(null) as sun.misc.Unsafe
+        return unsafe.allocateInstance(clazz) as T
+    }
+
+    private class RecordingPainter : NotePreviewPagePainter {
+        var status: PdfBackgroundRenderStatus = PdfBackgroundRenderStatus.NotRequested
+        var callCount = 0
+        var lastPageSpec: PageSpec? = null
+        var lastPageRect: RectF? = null
+
+        override fun drawPdfAndInkPage(
+            canvas: Canvas,
+            noteId: Long,
+            drawingData: DrawingData,
+            pageLayout: PageLayout,
+            pageSpec: PageSpec,
+            canvasConfig: CanvasConfig,
+            pageContents: List<PageContentData>,
+            noteContentFileStore: NoteContentFileStore?,
+            handlesByPath: MutableMap<String, PdfiumDocumentHandle>,
+            outputScale: Float,
+        ): PdfBackgroundRenderStatus {
+            callCount += 1
+            lastPageSpec = pageSpec
+            lastPageRect = pageLayout.pageRect(pageSpec)
+            return status
+        }
     }
 }
