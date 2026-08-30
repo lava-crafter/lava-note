@@ -4,9 +4,12 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
 import com.lavacrafter.notes.MainActivity
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.workspace.WorkspaceSnapshotCodec
 import kotlinx.coroutines.runBlocking
 import androidx.test.platform.app.InstrumentationRegistry
@@ -34,16 +37,37 @@ class MainActivityWorkspaceRecoveryE2eTest {
         }
 
         val originalTabId = com.lavacrafter.notes.workspace.TabId("test-tab-0-$workspaceId")
-        composeRule.onNodeWithTag("workspace-tab:${originalTabId.value}").performTouchInput {
-            down(center)
-            advanceEventTime(700L)
-            up()
+        val originalTabTag = "workspace-tab:${originalTabId.value}"
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            runCatching { composeRule.onNodeWithTag(originalTabTag).assertIsDisplayed() }.isSuccess
         }
-        composeRule.onNodeWithTag("workspace-tab-duplicate:${originalTabId.value}").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag(originalTabTag).assertIsDisplayed().performSemanticsAction(
+            SemanticsActions.OnLongClick,
+        ) { action ->
+            action()
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            runCatching {
+                composeRule.onNodeWithText(composeRule.activity.getString(R.string.workspace_duplicate))
+                    .assertIsDisplayed()
+            }.isSuccess
+        }
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.workspace_duplicate))
+            .assertIsDisplayed()
+            .performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             restoredTabCount(fixture) == 3
         }
-        composeRule.onNodeWithTag("workspace-tab-close:${originalTabId.value}").performClick()
+        composeRule.onNodeWithTag(originalTabTag).performSemanticsAction(SemanticsActions.OnLongClick) { action ->
+            action()
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            runCatching {
+                composeRule.onNodeWithText(composeRule.activity.getString(R.string.workspace_close_tab))
+                    .assertIsDisplayed()
+            }.isSuccess
+        }
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.workspace_close_tab)).performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             restoredTabCount(fixture) == 2
         }

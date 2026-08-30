@@ -12,6 +12,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -29,12 +30,13 @@ fun BackupSettingsGroup(
         contract = ActivityResultContracts.OpenDocument(),
         onResult = onImport,
     )
-    SettingsGroup(title = "Backup") {
+    SettingsGroup(title = stringResource(R.string.settings_backup)) {
         SettingsClickableItem(
             title = "Export Note Library",
             description = "Create a .zip backup of notes and folders",
             icon = Icons.Default.Download,
             enabled = !uiState.isBusy,
+            tag = com.lavacrafter.notes.automation.AutomationTags.settingsExportBackup,
             onClick = { exportBackupLauncher.launch(suggestedFileName()) },
         )
         SettingsClickableItem(
@@ -42,6 +44,7 @@ fun BackupSettingsGroup(
             description = "Add notes and folders from a .zip backup",
             icon = Icons.Default.Upload,
             enabled = !uiState.isBusy,
+            tag = com.lavacrafter.notes.automation.AutomationTags.settingsImportBackup,
             onClick = { importBackupLauncher.launch(arrayOf("application/zip")) },
         )
         if (uiState.isBusy) {

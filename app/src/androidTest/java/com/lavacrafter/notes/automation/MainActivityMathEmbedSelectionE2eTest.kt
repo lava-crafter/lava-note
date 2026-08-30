@@ -49,8 +49,11 @@ class MainActivityMathEmbedSelectionE2eTest {
         val center = Offset(initialScreenBounds.centerX(), initialScreenBounds.centerY())
 
         composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_lasso)).performClick()
-        composeRule.waitForIdle()
-        SystemClock.sleep(300L)
+        composeRule.waitUntil(5_000L) {
+            composeRule.runOnUiThread {
+                findSelectionOverlayView(composeRule.activity.window.decorView)?.isShown == true
+            }
+        }
         injectPath(
             toolType = MotionEvent.TOOL_TYPE_STYLUS,
             source = InputDevice.SOURCE_STYLUS,
@@ -147,7 +150,7 @@ class MainActivityMathEmbedSelectionE2eTest {
 
         // A successful mixed-element selection used to leave a separate full-screen
         // input target behind. Switch with the S Pen and verify the very next stroke.
-        val penButtonCenter = composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_pen))
+        val penButtonCenter = composeRule.onNodeWithTag("canvas-action-pen")
             .fetchSemanticsNode().boundsInRoot.center
             .let(::screenPoint)
         injectPath(
@@ -170,9 +173,9 @@ class MainActivityMathEmbedSelectionE2eTest {
 
     private fun openNote(noteId: Long) {
         composeRule.waitUntil(15_000L) {
-            composeRule.onAllNodesWithTag("note-card:$noteId").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithTag("note-card:$noteId").performClick()
+        composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
         composeRule.waitUntil(30_000L) {
             composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
                 composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()

@@ -8,6 +8,8 @@ import com.lavacrafter.notes.data.NoteContentRepository
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.backup.NoteLibraryBackupService
 import com.lavacrafter.notes.library.LibraryRepository
+import com.lavacrafter.notes.library.DocumentLibraryPdfImportGateway
+import com.lavacrafter.notes.library.LibraryPdfImportCoordinator
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
@@ -33,6 +35,25 @@ class AppContainer(context: Context) {
 
     val strokeManager = StrokeManager()
     val noteContentRepository = NoteContentRepository(applicationContext, strokeManager)
+    val libraryPdfImportCoordinator = LibraryPdfImportCoordinator(
+        store = libraryRepository,
+        gateway = DocumentLibraryPdfImportGateway(noteContentRepository, noteContentRepository),
+        displayNameForUri = { uri ->
+            runCatching {
+                applicationContext.contentResolver.query(
+                    uri,
+                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    val displayNameColumn = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    cursor.takeIf { displayNameColumn >= 0 && it.moveToFirst() }
+                        ?.getString(displayNameColumn)
+                }
+            }.getOrNull()
+        },
+    )
     val viewModelFactory = AppViewModelFactory(
         libraryRepository = libraryRepository,
         noteDao = noteDao,

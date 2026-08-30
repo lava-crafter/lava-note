@@ -48,6 +48,8 @@ import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
 import com.lavacrafter.notes.canvas.viewport.PreciseViewport
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.WindowInsets
@@ -87,6 +89,7 @@ import com.lavacrafter.notes.canvas.input.TouchNavigationConfiguration
 import com.lavacrafter.notes.canvas.input.StylusInputPolicy
 import com.lavacrafter.notes.canvas.input.PalmInputPolicy
 import com.lavacrafter.notes.canvas.input.PalmInputDiagnostics
+import com.lavacrafter.notes.canvas.tools.QuickColorSettingsState
 import com.lavacrafter.notes.canvas.input.rememberStrokeInputState
 import com.lavacrafter.notes.canvas.rememberCanvasToolbarActions
 import com.lavacrafter.notes.canvas.rememberCanvasImportExportActions
@@ -98,13 +101,17 @@ import com.lavacrafter.notes.canvas.rememberCanvasViewRefs
 import com.lavacrafter.notes.canvas.selection.CanvasSelectionOverlayTouchInput
 import com.lavacrafter.notes.canvas.selection.singleSelectedMathEmbedId
 import com.lavacrafter.notes.canvas.selection.rememberCanvasSelectionSession
-import com.lavacrafter.notes.canvas.ui.CanvasChromeLayer
+import com.lavacrafter.notes.canvas.ui.CanvasDialogsChrome
+import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarToggle
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
+import com.lavacrafter.notes.canvas.ui.CanvasToolbarChrome
+import com.lavacrafter.notes.canvas.ui.CanvasMoreMenuChrome
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceCallbacks
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceContentState
 import com.lavacrafter.notes.canvas.ui.CanvasOverlayLayer
+import com.lavacrafter.notes.canvas.ui.ReadingModeControls
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceLayer
 import com.lavacrafter.notes.canvas.ui.CanvasFastScrollInteraction
 import com.lavacrafter.notes.canvas.ui.canvasFastScrollTrack
@@ -137,6 +144,7 @@ import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.automation.AutomationTags
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
+import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
@@ -174,7 +182,7 @@ internal fun CanvasScreen(
     manageWindowExperience: Boolean = true,
     keepSidebarComposed: Boolean = false,
     hostWorkspaceChrome: Boolean = false,
-    onWorkspaceChromeContent: ((@Composable BoxScope.() -> Unit)?) -> Unit = {},
+    onWorkspaceChromeContent: (CanvasHostedChromeContent?) -> Unit = {},
     workspaceSidebarState: CanvasSidebarHostState? = null,
     onWorkspaceSidebarContent: (CanvasSidebarContent?) -> Unit = {},
     workspaceChromeIdentity: Any? = null,
@@ -243,7 +251,10 @@ internal fun CanvasScreen(
     val defaultCanvasConfig by appPreferences.defaultCanvasConfig.collectAsState(
         initial = CanvasConfig(CanvasFormat.A4, CanvasOrientation.PORTRAIT),
     )
-    val toolbarConfig by appPreferences.toolbarConfig.collectAsState(initial = ToolbarLayoutConfig())
+    val toolbarConfig: ToolbarLayoutConfig? by appPreferences.toolbarConfig.collectAsState(initial = null)
+    val toolbarDockPolicy by appPreferences.toolbarDockPolicy.collectAsState(
+        initial = ToolbarDockPolicy.DISABLED,
+    )
     val isStylusOnlyFlow by appPreferences.isStylusOnly.collectAsState(initial = true)
     val strokePredictionEnabled by appPreferences.strokePredictionEnabled.collectAsState(initial = true)
     val latestStrokePredictionEnabled = rememberUpdatedState(strokePredictionEnabled)
@@ -253,6 +264,7 @@ internal fun CanvasScreen(
     )
     val canvasUiState = retainedCanvasUiState ?: rememberedCanvasUiState
     var readingMode by remember(noteId) { mutableStateOf(readingModeActive) }
+    var pendingReadingFit by remember(noteId) { mutableStateOf(readingModeActive) }
     val latestViewportPersistence = rememberUpdatedState(onCanvasViewportPersisted)
     val viewportPersistenceCoordinator = remember(noteId, canvasUiState) {
         CanvasViewportPersistenceCoordinator(
@@ -278,7 +290,9 @@ internal fun CanvasScreen(
             isEnabled = { !readingMode },
         )
     }
-    val effectiveToolbarConfig = toolbarConfig
+    val effectiveToolbarConfig = toolbarConfig ?: ToolbarLayoutConfig()
+    val isHorizontalToolbarDocked = effectiveToolbarConfig.dockEdge == ToolbarDockEdge.TOP ||
+        effectiveToolbarConfig.dockEdge == ToolbarDockEdge.BOTTOM
     val viewportScroller = remember(context.applicationContext) { OverScroller(context.applicationContext) }
     val notePdfExporter = remember(context.applicationContext) { NotePdfExporter(context.applicationContext) }
     val noteContentFileStore = remember(contentRepository) { contentRepository.noteContentFileStore() }
@@ -348,6 +362,8 @@ internal fun CanvasScreen(
     val selectionSessionController = session.selectionSessionController
     val brushState = session.brushState
     val brushController = session.brushController
+    val quickColorSettingsState = remember(appPreferences) { QuickColorSettingsState() }
+    var quickColorSettingsLoaded by remember(appPreferences) { mutableStateOf(false) }
     val viewportState = canvasUiState.viewport
     val toolState = canvasUiState.tool
     val selectionState = canvasUiState.selection
@@ -373,6 +389,7 @@ internal fun CanvasScreen(
 
     val toolbarRouteBindings = CanvasToolbarRouteBindings.from(toolState, brushState)
     var shapesModeEnabled by toolbarRouteBindings::shapesModeEnabled
+    val effectiveSidebarVisible = workspaceSidebarState?.visible ?: toolbarRouteBindings.sidebarVisible
 
     val useAndroidxInkBackend = true
     val inkBackend = remember(noteId) { InkBackendFactory.createInputBackend(strokeManager) }
@@ -412,7 +429,7 @@ internal fun CanvasScreen(
     var viewportFlingJob by routeViewportState::viewportFlingJob
     val historyPrefetchJobRef = remember(noteId) { AtomicReference<Job?>(null) }
     var historyZoomPresentationActive by remember(noteId) { mutableStateOf(false) }
-    val toolbarHeightDp = 45.dp
+    val toolbarHeightDp = if (hostWorkspaceChrome) 0.dp else 45.dp
     val toolbarHeightPx = with(density) { toolbarHeightDp.toPx() }
     val canvasTopGapPx = with(density) { 12.dp.toPx() }
     val selectionHandleTouchRadiusPx = with(density) { 48.dp.toPx() }
@@ -441,10 +458,31 @@ internal fun CanvasScreen(
             pdfImport.errorMessage != null ||
             imageImport.errorMessage != null ||
             pdfExport.errorMessage != null ||
-            showMathEditor
+            showMathEditor ||
+            effectiveSidebarVisible
+    var sidebarOpenResetToken by remember(noteId) { mutableIntStateOf(0) }
     var pendingPdfExportOptions by routeViewportState::pendingPdfExportOptions
     var toolbarBoundsPx by routeViewportState::toolbarBoundsPx
     var statusBarHeightPx by routeViewportState::statusBarHeightPx
+    var canvasLayerBoundsInRoot by remember(noteId) { mutableStateOf<Rect?>(null) }
+    var canvasMoreBoundsInRoot by remember(noteId) { mutableStateOf<Rect?>(null) }
+    var sidebarToggleBoundsInRoot by remember(noteId) { mutableStateOf<Rect?>(null) }
+
+    fun toCanvasLocalBounds(boundsInRoot: Rect?): Rect? {
+        val origin = if (hostWorkspaceChrome) workspacePaneBounds else canvasLayerBoundsInRoot
+        return if (boundsInRoot == null || origin == null) {
+            null
+        } else {
+            Rect(
+                left = boundsInRoot.left - origin.left,
+                top = boundsInRoot.top - origin.top,
+                right = boundsInRoot.right - origin.left,
+                bottom = boundsInRoot.bottom - origin.top,
+            )
+        }
+    }
+    val canvasMoreBounds = toCanvasLocalBounds(canvasMoreBoundsInRoot)
+    val sidebarToggleBounds = toCanvasLocalBounds(sidebarToggleBoundsInRoot)
 
     LaunchedEffect(hostWorkspaceChrome, workspaceToolbarBounds, workspacePaneBounds) {
         if (hostWorkspaceChrome) {
@@ -542,7 +580,8 @@ internal fun CanvasScreen(
                 val unstable = snapshotState.isInteracting ||
                     snapshotState.pdfZoomingOutActive ||
                     snapshotState.viewportScaleUnsettled ||
-                    isTransforming
+                    isTransforming ||
+                    viewportFlingJob != null
                 if (!unstable) {
                     val targetScale = snapshotState.viewportTransform.safeScale
                     if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
@@ -550,6 +589,15 @@ internal fun CanvasScreen(
                             "CanvasScreen",
                             "historyPrefetch: execute targetScale=$targetScale renderScaleBucket=${snapshotState.renderScaleBucket} historyRenderScaleBucket=${snapshotState.historyRenderScaleBucket} viewportRect=${snapshotState.viewportRect} interacting=${snapshotState.isInteracting} zoomOut=${snapshotState.pdfZoomingOutActive} scaleUnsettled=${snapshotState.viewportScaleUnsettled} viewportGeneration=${snapshotState.viewportGeneration} attempt=$attempt"
                         )
+                    }
+                    // The prefetch stability probe is also the terminal signal for the PDF
+                    // renderer. For a user interaction it is a reliable fallback when a touch
+                    // or fling terminal callback was missed; initial-load prefetch must not
+                    // persist an untouched viewport.
+                    if (canvasUiState.hasUserInteractedWithViewport) {
+                        publishSettledViewportMotion(reason = "history_prefetch_settled")
+                    } else {
+                        publishFinalViewportMotion(reason = "history_prefetch_settled")
                     }
                     view.prefetchHistoryCache(listOf(targetScale))
                     session.historyRedrawScheduler.requestRedraw(
@@ -590,13 +638,13 @@ internal fun CanvasScreen(
         cancelHistoryPrefetch()
     }
 
-    fun endViewportTouchInteraction() {
-        isTransforming = false
-        setHistoryCanvasInteracting(false)
-        scheduleHistoryPrefetch()
-    }
+        fun endViewportTouchInteraction() {
+            isTransforming = false
+            setHistoryCanvasInteracting(false)
+            scheduleHistoryPrefetch()
+        }
 
-    fun markRealtimeInputActive() {
+        fun markRealtimeInputActive() {
         historyCanvasViewRef.value?.markRealtimeInputActive()
     }
 
@@ -743,8 +791,8 @@ internal fun CanvasScreen(
     }
 
     val statusBarHeight = with(density) { WindowInsets.systemBars.asPaddingValues().calculateTopPadding().toPx() }
-    LaunchedEffect(statusBarHeight) {
-        statusBarHeightPx = statusBarHeight
+    LaunchedEffect(statusBarHeight, applySystemBarsInsets) {
+        statusBarHeightPx = if (applySystemBarsInsets) statusBarHeight else 0f
     }
     CanvasWindowExperienceEffect(activity, manageWindowExperience)
     CanvasDocumentLoadEffect(
@@ -792,32 +840,27 @@ internal fun CanvasScreen(
         brushSettingsLoaded = true
     }
 
-    LaunchedEffect(
-        brushSettingsLoaded,
-        brushState.selectedPenPresetId,
-        brushState.selectedHighlighterPresetId,
-        brushState.penPreset1.color,
-        brushState.penPreset1.size,
-        brushState.penPreset1.alpha,
-        brushState.penPreset2.color,
-        brushState.penPreset2.size,
-        brushState.penPreset2.alpha,
-        brushState.pencilPreset.color,
-        brushState.pencilPreset.size,
-        brushState.pencilPreset.alpha,
-        brushState.highlighterPreset1.color,
-        brushState.highlighterPreset1.size,
-        brushState.highlighterPreset1.alpha,
-        brushState.highlighterPreset2.color,
-        brushState.highlighterPreset2.size,
-        brushState.highlighterPreset2.alpha,
-        brushState.eraserSize,
-    ) {
+    LaunchedEffect(appPreferences) {
+        appPreferences.quickColorSettings.collect { settings ->
+            quickColorSettingsState.restore(settings)
+            quickColorSettingsLoaded = true
+        }
+    }
+
+    val brushSettingsSnapshot = brushState.snapshot()
+    LaunchedEffect(brushSettingsLoaded, brushSettingsSnapshot, brushState.eraserSize) {
         if (!brushSettingsLoaded) {
             return@LaunchedEffect
         }
         delay(250)
         brushController.saveDebounced()
+    }
+
+    val quickColorSettingsSnapshot = quickColorSettingsState.snapshot
+    LaunchedEffect(quickColorSettingsLoaded, quickColorSettingsSnapshot) {
+        if (!quickColorSettingsLoaded) return@LaunchedEffect
+        delay(250)
+        appPreferences.setQuickColorSettings(quickColorSettingsSnapshot)
     }
 
     val currentBrush = brushController.currentBrush(selectedToolType)
@@ -956,12 +999,25 @@ internal fun CanvasScreen(
         resetLassoInputState = selectionOverlayController::resetInputState,
     )
 
+    fun setSidebarVisible(visible: Boolean) {
+        if (visible) {
+            toolbarRouteBindings.activeMenuTool = null
+            sidebarOpenResetToken += 1
+            selectionMenuVisible = false
+            selectionMenuAnchor = null
+            pasteMenuState = null
+        }
+        if (workspaceSidebarState != null) workspaceSidebarState.visible = visible
+        else toolbarRouteBindings.sidebarVisible = visible
+    }
+
     // Every tool transition must pass through this single synchronous path.  In
     // particular, do not repeat this work from a LaunchedEffect keyed by the
     // selected tool: that effect can run after the first stylus DOWN and clear
     // the just-created low-latency stroke, making the first pen stroke vanish.
     fun selectCanvasTool(toolType: ToolType) {
         if (selectedToolType == toolType) return
+        toolbarRouteBindings.activeMenuTool = null
         toolChangeActions.onToolChanged(toolType)
         selectedToolType = toolType
     }
@@ -1105,7 +1161,10 @@ internal fun CanvasScreen(
         mutableStateMapOf<Long, ReadingPageViewportState>().apply { putAll(initialReadingViewports) }
     }
 
-    LaunchedEffect(readingModeActive) { readingMode = readingModeActive }
+    LaunchedEffect(readingModeActive) {
+        if (readingModeActive && !readingMode) pendingReadingFit = true
+        readingMode = readingModeActive
+    }
 
     fun setReadingMode(enabled: Boolean) {
         if (enabled && !readingMode) {
@@ -1180,6 +1239,13 @@ internal fun CanvasScreen(
                     screenOriginDocumentY = viewport.originY,
                 )
             )
+        }
+
+        LaunchedEffect(readingMode, pageLayout?.renderSignature, maxWidth, maxHeight) {
+            if (readingMode && pendingReadingFit && pageLayout != null) {
+                showReadingPage(readingPageIndex)
+                pendingReadingFit = false
+            }
         }
 
         val fastScrollState = rememberCanvasFastScrollState()
@@ -1529,7 +1595,8 @@ internal fun CanvasScreen(
     CanvasRouteSlots(
         modifier = Modifier
             .fillMaxSize()
-            .then(if (applySystemBarsInsets) Modifier.windowInsetsPadding(WindowInsets.systemBars) else Modifier),
+            .then(if (applySystemBarsInsets) Modifier.windowInsetsPadding(WindowInsets.systemBars) else Modifier)
+            .onGloballyPositioned { canvasLayerBoundsInRoot = it.boundsInRoot() },
         contentAlignment = Alignment.TopStart,
         surfaceLayer = {
             val sceneSnapshot = sceneCoordinator.snapshot(
@@ -1562,6 +1629,9 @@ internal fun CanvasScreen(
                 runtimeActive = runtimeActive,
                 minimumReachableViewportScale = minCanvasScale,
                 historyZoomGestureActive = historyZoomPresentationActive,
+                toolbarBoundsPx = toolbarBoundsPx,
+                canvasMoreBoundsPx = canvasMoreBounds,
+                sidebarToggleBoundsPx = sidebarToggleBounds,
             )
             CanvasSurfaceLayer(
                 modifier = drawingSurfaceModifier.automationTag(AutomationTags.canvasSurface),
@@ -1822,7 +1892,9 @@ internal fun CanvasScreen(
                     selectedImageObjectId = selectedImageObjectId,
                     fastScrollVisible = fastScrollState.visible,
                     scrollProgress = scrollProgress,
-                    sidebarVisible = toolbarRouteBindings.sidebarVisible,
+                    fastScrollDocumentHeightPx = fastScrollDocumentHeightPx,
+                    fastScrollVisibleDocumentHeightPx = visibleDocumentHeightPx,
+                    sidebarVisible = effectiveSidebarVisible,
                     keepSidebarComposed = keepSidebarComposed,
                     drawingData = drawingData,
                     canvasConfig = canvasConfig,
@@ -1975,8 +2047,7 @@ internal fun CanvasScreen(
                     { openMathWorkspaceFromCanvas(editingEmbedId = embedId) }
                 },
                 onSidebarVisibleChange = { visible ->
-                    if (workspaceSidebarState != null) workspaceSidebarState.visible = visible
-                    else toolbarRouteBindings.sidebarVisible = visible
+                    setSidebarVisible(visible)
                 },
                 onPageSelected = { index ->
                     viewportController.markUserViewportInteraction()
@@ -1990,8 +2061,7 @@ internal fun CanvasScreen(
                         viewportController = viewportController,
                         applyViewportPosition = { position -> canvasUiState.updateViewport(position) },
                         onPageSelectedCallback = {
-                            if (workspaceSidebarState != null) workspaceSidebarState.visible = false
-                            else toolbarRouteBindings.sidebarVisible = false
+                            setSidebarVisible(false)
                         },
                     )
                 },
@@ -2118,9 +2188,11 @@ internal fun CanvasScreen(
                     }
                 },
                 notesContent = notesSidebarContent,
-                showSidebarToggle = !hostWorkspaceChrome,
+                showSidebarToggle = !hostWorkspaceChrome && !isHorizontalToolbarDocked,
+                readingModeActive = readingMode,
                 workspaceSidebarState = workspaceSidebarState,
                 onWorkspaceSidebarContent = onWorkspaceSidebarContent,
+                onSidebarToggleBoundsChanged = { sidebarToggleBoundsInRoot = it },
             )
             if (readingMode) {
                 Box(
@@ -2189,58 +2261,22 @@ internal fun CanvasScreen(
                             )
                         },
                 ) {
-                    if (readingControlsVisible) {
-                        Surface(
-                            modifier = Modifier.align(Alignment.TopCenter).padding(16.dp),
-                            color = ComposeColor(0xDD303030),
-                            shape = MaterialTheme.shapes.large,
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Button(onClick = { setReadingMode(false) }, modifier = Modifier.automationTag(AutomationTags.readingExit)) {
-                                        Text(stringResource(R.string.canvas_reading_exit))
-                                    }
-                                    Text(
-                                        stringResource(R.string.canvas_reading_page_indicator, readingPageIndex + 1, pageCount),
-                                        color = ComposeColor.White,
-                                        modifier = Modifier.automationTag(AutomationTags.readingPageIndicator),
-                                    )
-                                    FilledTonalButton(
-                                        onClick = { showReadingPage(readingPageIndex, forceFit = true) },
-                                        modifier = Modifier.automationTag(AutomationTags.readingFit),
-                                    ) { Text(stringResource(R.string.canvas_reading_fit_page)) }
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Button(
-                                        onClick = { if (readingPageIndex > 0) showReadingPage(readingPageIndex - 1) },
-                                        modifier = Modifier.automationTag(AutomationTags.readingPrevious),
-                                    ) { Text(stringResource(R.string.canvas_reading_previous_page)) }
-                                    Button(
-                                        onClick = { if (readingPageIndex + 1 < pageCount) showReadingPage(readingPageIndex + 1) },
-                                        modifier = Modifier.automationTag(AutomationTags.readingNext),
-                                    ) { Text(stringResource(R.string.canvas_reading_next_page)) }
-                                }
-                            }
-                        }
-                    }
+                    ReadingModeControls(
+                        visible = readingControlsVisible,
+                        pageIndex = readingPageIndex,
+                        pageCount = pageCount,
+                        onExit = { setReadingMode(false) },
+                        onPrevious = { if (readingPageIndex > 0) showReadingPage(readingPageIndex - 1) },
+                        onNext = { if (readingPageIndex + 1 < pageCount) showReadingPage(readingPageIndex + 1) },
+                        onFit = { showReadingPage(readingPageIndex, forceFit = true) },
+                    )
                 }
             }
         },
         chromeLayer = {
-            if (!showWorkspaceChrome && !hostWorkspaceChrome) {
+            if ((!showWorkspaceChrome && !hostWorkspaceChrome) || toolbarConfig == null) {
                 return@CanvasRouteSlots
             }
-            val workspaceChrome: @Composable BoxScope.() -> Unit = {
             val toolbarActions = rememberCanvasToolbarActions(
                 toolbarConfig = effectiveToolbarConfig,
                 onToolbarConfigChange = { newConfig ->
@@ -2255,9 +2291,10 @@ internal fun CanvasScreen(
                 onRedo = historyActions::performRedo,
                 onAddPage = ::addNextPage,
                 onEnterReading = {
+                    readingPageIndex = currentPageIndex
+                    pendingReadingFit = true
                     setReadingMode(true)
                     readingControlsVisible = true
-                    showReadingPage(currentPageIndex)
                 },
                 documentMutationBlocked = documentMutationBlocked,
                 documentMutationBlockedMessage = documentMutationBlockedMessage,
@@ -2342,54 +2379,115 @@ internal fun CanvasScreen(
                 mathActions = mathActions,
                 dialogActions = dialogActions,
             )
-
-            if (!readingMode) CanvasSidebarToggle(
-                sidebarVisible = workspaceSidebarState?.visible ?: toolbarRouteBindings.sidebarVisible,
-                onSidebarVisibleChange = { visible ->
-                    if (workspaceSidebarState != null) workspaceSidebarState.visible = visible
-                    else toolbarRouteBindings.sidebarVisible = visible
+            val toolbarUiState = CanvasRouteLayerStateFactory.toolbar(
+                toolbarConfig = effectiveToolbarConfig,
+                toolbarDockPolicy = toolbarDockPolicy,
+                routeBindings = toolbarRouteBindings,
+                brushState = brushState,
+                quickColorSettings = quickColorSettingsSnapshot,
+                onQuickColorSelect = { family, index ->
+                    quickColorSettingsState.select(family, index)
                 },
+                onQuickColorUpdate = { family, index, colorArgb ->
+                    quickColorSettingsState.updateColor(family, index, colorArgb)
+                },
+                interactionKey = remember(workspaceChromeIdentity, sidebarOpenResetToken) {
+                    workspaceChromeIdentity to sidebarOpenResetToken
+                },
+                pdfImportInFlight = pdfImport.inFlight,
+                imageImportInFlight = imageImport.inFlight,
+                pdfExportInFlight = pdfExport.inFlight,
+                sidebarVisible = effectiveSidebarVisible,
+                onSidebarVisibleChange = ::setSidebarVisible,
+                sidebarToggleEligible = hostWorkspaceChrome || workspaceSidebarState == null,
+                activeStylusStroke = inputRouteState.activeStylusStroke,
+                onMoreBoundsChanged = { canvasMoreBoundsInRoot = it },
+                onSidebarToggleBoundsChanged = { sidebarToggleBoundsInRoot = it },
             )
-            if (!readingMode) CanvasChromeLayer(
-                controller = canvasController,
-                toolbarUiState = CanvasRouteLayerStateFactory.toolbar(
-                    toolbarConfig = effectiveToolbarConfig,
-                    routeBindings = toolbarRouteBindings,
-                    brushState = brushState,
-                    interactionKey = workspaceChromeIdentity,
-                    pdfImportInFlight = pdfImport.inFlight,
-                    imageImportInFlight = imageImport.inFlight,
-                    pdfExportInFlight = pdfExport.inFlight,
-                ),
-                dialogsUiState = dialogState.toCanvasDialogsUiState(
-                    noteId = noteId,
-                    pageLayout = pageLayout,
-                    drawingData = drawingData,
-                    canvasConfig = canvasConfig,
-                    pageContents = pageContents,
-                    imageObjects = imageObjects,
-                    mathWidgets = mathWidgets.toList(),
-                    noteContentFileStore = noteContentFileStore,
-                    mathState = mathState,
-                    currentMathPageWidgets = mathController.currentMathPageWidgets(),
-                ),
+            val dialogsUiState = dialogState.toCanvasDialogsUiState(
+                noteId = noteId,
+                pageLayout = pageLayout,
+                drawingData = drawingData,
+                canvasConfig = canvasConfig,
+                pageContents = pageContents,
+                imageObjects = imageObjects,
+                mathWidgets = mathWidgets.toList(),
+                noteContentFileStore = noteContentFileStore,
+                mathState = mathState,
+                currentMathPageWidgets = mathController.currentMathPageWidgets(),
             )
-            when {
-                noteLoading -> CanvasBlockingStatusOverlay(stringResource(R.string.canvas_note_loading))
-                pdfImport.inFlight -> CanvasBlockingStatusOverlay(stringResource(R.string.canvas_pdf_importing))
+            val toolbarChrome: @Composable BoxScope.() -> Unit = {
+                if (!readingMode) {
+                    key(toolbarUiState.interactionKey) {
+                        CanvasToolbarChrome(canvasController, toolbarUiState)
+                    }
+                }
             }
+            val menuChrome: @Composable BoxScope.() -> Unit = {
+                if (!readingMode && !isHorizontalToolbarDocked) {
+                    CanvasMoreMenuChrome(canvasController, toolbarUiState)
+                }
+            }
+            val overlayChrome: @Composable BoxScope.() -> Unit = {
+                if (!readingMode) {
+                    if (hostWorkspaceChrome && !isHorizontalToolbarDocked) {
+                        CanvasSidebarToggle(
+                            sidebarVisible = effectiveSidebarVisible,
+                            onSidebarVisibleChange = ::setSidebarVisible,
+                            activeStylusStroke = inputRouteState.activeStylusStroke,
+                            onBoundsChanged = { sidebarToggleBoundsInRoot = it },
+                        )
+                    }
+                    CanvasDialogsChrome(canvasController, dialogsUiState)
+                }
+                when {
+                    noteLoading -> CanvasBlockingStatusOverlay(stringResource(R.string.canvas_note_loading))
+                    pdfImport.inFlight -> CanvasBlockingStatusOverlay(stringResource(R.string.canvas_pdf_importing))
+                }
             }
             if (hostWorkspaceChrome) {
-                val latestWorkspaceChrome by rememberUpdatedState(workspaceChrome)
-                val hostedWorkspaceChrome: @Composable BoxScope.() -> Unit = remember {
-                    { latestWorkspaceChrome() }
+                val latestMenuChrome by rememberUpdatedState(menuChrome)
+                val latestOverlayChrome by rememberUpdatedState(overlayChrome)
+                val latestCanvasController by rememberUpdatedState(canvasController)
+                val latestWorkspaceChromeContent by rememberUpdatedState(onWorkspaceChromeContent)
+                val toolbarUiStateSnapshot = toolbarUiState
+                val readingModeSnapshot = readingMode
+                // Workspace retains this content outside the canvas composition. Render from an
+                // immutable toolbar snapshot and re-publish whenever any toolbar visual input
+                // changes; a gesture must never be required to refresh the hosted subtree.
+                val hostedWorkspaceChrome = remember(
+                    workspaceChromeIdentity,
+                    toolbarUiStateSnapshot,
+                    readingModeSnapshot,
+                ) {
+                    CanvasHostedChromeContent(
+                        dockEdge = toolbarUiStateSnapshot.toolbarConfig.dockEdge,
+                        dockedRegionThickness = com.lavacrafter.notes.ui.toolbar
+                            .resolveToolbarMetrics(toolbarUiStateSnapshot.toolbarConfig)
+                            .dockedRegionThickness,
+                        toolbarContent = {
+                            if (!readingModeSnapshot) {
+                                key(toolbarUiStateSnapshot.interactionKey) {
+                                    CanvasToolbarChrome(latestCanvasController, toolbarUiStateSnapshot)
+                                }
+                            }
+                        },
+                        menuContent = { latestMenuChrome() },
+                        overlayContent = { latestOverlayChrome() },
+                    )
                 }
-                DisposableEffect(hostedWorkspaceChrome) {
-                    onWorkspaceChromeContent(hostedWorkspaceChrome)
-                    onDispose { onWorkspaceChromeContent(null) }
+                SideEffect {
+                    latestWorkspaceChromeContent(hostedWorkspaceChrome)
+                }
+                DisposableEffect(workspaceChromeIdentity) {
+                    onDispose { latestWorkspaceChromeContent(null) }
                 }
             } else {
-                if (showWorkspaceChrome) workspaceChrome()
+                if (showWorkspaceChrome) {
+                    toolbarChrome()
+                    menuChrome()
+                    overlayChrome()
+                }
             }
         },
     )

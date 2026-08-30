@@ -9,13 +9,22 @@ import org.junit.Test
 
 class CanvasFastScrollInteractionTest {
     @Test
-    fun trackMatchesTheVisibleIndicatorBounds() {
+    fun trackAndVisibleIndicatorUseTheSameInsetsAndRightEdge() {
         val track = canvasFastScrollTrack(viewportWidth = 300f, viewportHeight = 500f, density = Density(1f))
+        val indicator = fastScrollIndicatorGeometry(
+            viewportWidth = 300f,
+            viewportHeight = 500f,
+            density = Density(1f),
+            progress = 0.5f,
+        )
 
         assertEquals(242f, track.left)
         assertEquals(290f, track.right)
         assertEquals(12f, track.top)
         assertEquals(488f, track.bottom)
+        assertEquals(track.top, indicator.track.top)
+        assertEquals(track.bottom, indicator.track.bottom)
+        assertEquals(track.right, indicator.track.right)
         assertTrue(track.contains(Offset(250f, 20f)))
         assertFalse(track.contains(Offset(295f, 20f)))
         assertFalse(track.contains(Offset(250f, 10f)))
@@ -49,6 +58,46 @@ class CanvasFastScrollInteractionTest {
 
         assertTrue(shortDocument.thumbHeight > longDocument.thumbHeight)
         assertEquals(42f, longDocument.thumbHeight, 0.001f)
+    }
+
+    @Test
+    fun indicatorThumbMapsProgressToTrackEndpoints() {
+        val top = fastScrollIndicatorGeometry(
+            viewportWidth = 300f,
+            viewportHeight = 500f,
+            density = Density(1f),
+            visibleDocumentHeightPx = 400f,
+            documentHeightPx = 800f,
+            progress = 0f,
+        )
+        val bottom = fastScrollIndicatorGeometry(
+            viewportWidth = 300f,
+            viewportHeight = 500f,
+            density = Density(1f),
+            visibleDocumentHeightPx = 400f,
+            documentHeightPx = 800f,
+            progress = 1f,
+        )
+
+        assertEquals(top.track.top, top.thumbBounds.top)
+        assertEquals(bottom.track.bottom, bottom.thumbBounds.bottom)
+        assertTrue(top.thumbBounds.height >= 42f)
+    }
+
+    @Test
+    fun shortTrackKeepsThumbWithinTrackAndDoesNotDivideByZero() {
+        val track = canvasFastScrollTrack(
+            viewportWidth = 300f,
+            viewportHeight = 8f,
+            density = Density(1f),
+        )
+        val interaction = CanvasFastScrollInteraction()
+
+        assertEquals(0f, track.thumbTravel)
+        assertEquals(track.top, track.thumbBounds(1f).top)
+        assertEquals(track.bottom, track.thumbBounds(1f).bottom)
+        interaction.start(4, Offset(track.left, track.top), track, 0f)
+        assertEquals(0f, interaction.move(4, Offset(track.left, track.bottom), track))
     }
 
     @Test

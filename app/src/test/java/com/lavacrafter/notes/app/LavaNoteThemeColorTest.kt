@@ -1,6 +1,12 @@
 package com.lavacrafter.notes.app
 
 import androidx.compose.ui.graphics.Color
+import com.lavacrafter.notes.ui.design.LavaMotion
+import com.lavacrafter.notes.data.UiShapeProfile
+import com.lavacrafter.notes.ui.design.LavaShapes
+import com.lavacrafter.notes.ui.design.buildLavaDarkColorScheme
+import com.lavacrafter.notes.ui.design.buildLavaLightColorScheme
+import com.lavacrafter.notes.ui.design.normalizeAccent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -9,8 +15,8 @@ import org.junit.Test
 class LavaNoteThemeColorTest {
     @Test
     fun lightContainerColors_followAccentAndIncreaseInTintStrength() {
-        val lightBlue = buildLavaNoteLightColorScheme(Color(0xFF42A5F5))
-        val deepBlue = buildLavaNoteLightColorScheme(Color(0xFF0D47A1))
+        val lightBlue = buildLavaLightColorScheme(Color(0xFF42A5F5))
+        val deepBlue = buildLavaLightColorScheme(Color(0xFF0D47A1))
 
         assertNotEquals(lightBlue.surfaceContainer, deepBlue.surfaceContainer)
         assertTrue(
@@ -25,8 +31,8 @@ class LavaNoteThemeColorTest {
 
     @Test
     fun darkContainerColors_followAccentAndIncreaseInTintStrength() {
-        val cyan = buildLavaNoteDarkColorScheme(Color(0xFF0097A7))
-        val indigo = buildLavaNoteDarkColorScheme(Color(0xFF3F51B5))
+        val cyan = buildLavaDarkColorScheme(Color(0xFF0097A7))
+        val indigo = buildLavaDarkColorScheme(Color(0xFF3F51B5))
 
         assertNotEquals(cyan.surfaceContainer, indigo.surfaceContainer)
         assertTrue(
@@ -41,8 +47,8 @@ class LavaNoteThemeColorTest {
 
     @Test
     fun accentDependentRoles_changeWithAccent() {
-        val first = buildLavaNoteLightColorScheme(Color(0xFF1976D2))
-        val second = buildLavaNoteLightColorScheme(Color(0xFF0097A7))
+        val first = buildLavaLightColorScheme(Color(0xFF1976D2))
+        val second = buildLavaLightColorScheme(Color(0xFF0097A7))
 
         assertNotEquals(first.primaryContainer, second.primaryContainer)
         assertNotEquals(first.secondary, second.secondary)
@@ -51,9 +57,25 @@ class LavaNoteThemeColorTest {
     }
 
     @Test
-    fun unsupportedAccentFallsBackToDefaultBlue() {
-        assertEquals("#1976D2", normalizeBlueAccent("#FF00FF"))
-        assertEquals("#42a5f5", normalizeBlueAccent("#42a5f5"))
+    fun invalidAccentFallsBackWhileValidCustomAccentIsPreserved() {
+        assertEquals("#1976D2", normalizeAccent("invalid"))
+        assertEquals("#FF00FF", normalizeAccent("#FF00FF"))
+    }
+
+    @Test
+    fun shapeProfilesExposeDistinctMaterialShapeScales() {
+        assertNotEquals(
+            LavaShapes.forProfile(UiShapeProfile.EXPRESSIVE).medium,
+            LavaShapes.forProfile(UiShapeProfile.SQUARE).medium,
+        )
+    }
+
+    @Test
+    fun shapeProfilesExposeMaterialMotionSchemesThroughLavaFacade() {
+        assertNotEquals(
+            LavaMotion.materialSchemeFor(UiShapeProfile.EXPRESSIVE),
+            LavaMotion.materialSchemeFor(UiShapeProfile.SQUARE),
+        )
     }
 
     private fun colorDistance(first: Color, second: Color): Float =

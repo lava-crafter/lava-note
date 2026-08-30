@@ -26,6 +26,7 @@ internal class CanvasFastScrollInteraction {
         track: CanvasFastScrollTrack,
     ): Float? {
         if (pointerId != activePointerId) return null
+        if (track.thumbTravel == 0f) return 0f
         return ((position.y - dragAnchorOffsetPx - track.top) / track.thumbTravel).coerceIn(0f, 1f)
     }
 

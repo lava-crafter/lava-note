@@ -2,6 +2,7 @@ package com.lavacrafter.notes.canvas.ui
 
 import android.graphics.RectF
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import com.lavacrafter.notes.canvas.math.CanvasMathState
 import com.lavacrafter.notes.canvas.scene.CanvasSceneSnapshot
 import com.lavacrafter.notes.canvas.tools.CanvasBrushState
@@ -17,6 +18,10 @@ import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
+import com.lavacrafter.notes.data.ToolbarDockPolicy
+import com.lavacrafter.notes.data.QuickColorFamily
+import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
+import com.lavacrafter.notes.canvas.viewport.toInProgressStrokeMaskBounds
 
 internal data class CanvasRouteSurfaceLayerState(
     val content: CanvasSurfaceContentState,
@@ -86,6 +91,9 @@ internal object CanvasRouteLayerStateFactory {
         runtimeActive: Boolean,
         minimumReachableViewportScale: Float,
         historyZoomGestureActive: Boolean = false,
+        toolbarBoundsPx: Rect? = null,
+        canvasMoreBoundsPx: Rect? = null,
+        sidebarToggleBoundsPx: Rect? = null,
     ): CanvasRouteSurfaceLayerState {
         return CanvasRouteSurfaceLayerState(
             content = CanvasSurfaceContentState.from(
@@ -105,6 +113,11 @@ internal object CanvasRouteLayerStateFactory {
                 runtimeActive = runtimeActive,
                 minimumReachableViewportScale = minimumReachableViewportScale,
                 historyZoomGestureActive = historyZoomGestureActive,
+                inProgressStrokeMaskOcclusionBounds = listOfNotNull(
+                    toolbarBoundsPx,
+                    canvasMoreBoundsPx,
+                    sidebarToggleBoundsPx,
+                ).map(Rect::toInProgressStrokeMaskBounds),
             ),
         )
     }
@@ -123,6 +136,8 @@ internal object CanvasRouteLayerStateFactory {
         selectedImageObjectId: Long?,
         fastScrollVisible: Boolean,
         scrollProgress: Float,
+        fastScrollDocumentHeightPx: Float?,
+        fastScrollVisibleDocumentHeightPx: Float,
         sidebarVisible: Boolean,
         keepSidebarComposed: Boolean,
         drawingData: DrawingData,
@@ -152,6 +167,8 @@ internal object CanvasRouteLayerStateFactory {
             selectedImageObjectId = selectedImageObjectId,
             fastScrollVisible = fastScrollVisible,
             scrollProgress = scrollProgress,
+            fastScrollDocumentHeightPx = fastScrollDocumentHeightPx,
+            fastScrollVisibleDocumentHeightPx = fastScrollVisibleDocumentHeightPx,
             sidebarVisible = sidebarVisible,
             keepSidebarComposed = keepSidebarComposed,
             drawingData = drawingData,
@@ -171,21 +188,41 @@ internal object CanvasRouteLayerStateFactory {
 
     fun toolbar(
         toolbarConfig: ToolbarLayoutConfig,
+        toolbarDockPolicy: ToolbarDockPolicy,
         routeBindings: CanvasToolbarRouteBindings,
         brushState: CanvasBrushState,
+        quickColorSettings: QuickColorSettingsSnapshot,
+        onQuickColorSelect: (QuickColorFamily, Int?) -> Unit,
+        onQuickColorUpdate: (QuickColorFamily, Int, Int) -> Unit,
         interactionKey: Any?,
         pdfImportInFlight: Boolean,
         imageImportInFlight: Boolean,
         pdfExportInFlight: Boolean,
+        sidebarVisible: Boolean,
+        onSidebarVisibleChange: (Boolean) -> Unit,
+        sidebarToggleEligible: Boolean,
+        activeStylusStroke: Boolean = false,
+        onMoreBoundsChanged: (Rect?) -> Unit = {},
+        onSidebarToggleBoundsChanged: (Rect?) -> Unit = {},
     ): CanvasToolbarUiState {
         return CanvasToolbarUiState.from(
             toolbarConfig = toolbarConfig,
+            toolbarDockPolicy = toolbarDockPolicy,
             routeBindings = routeBindings,
             brushState = brushState,
+            quickColorSettings = quickColorSettings,
+            onQuickColorSelect = onQuickColorSelect,
+            onQuickColorUpdate = onQuickColorUpdate,
             interactionKey = interactionKey,
             pdfImportInFlight = pdfImportInFlight,
             imageImportInFlight = imageImportInFlight,
             pdfExportInFlight = pdfExportInFlight,
+            sidebarVisible = sidebarVisible,
+            onSidebarVisibleChange = onSidebarVisibleChange,
+            sidebarToggleEligible = sidebarToggleEligible,
+            activeStylusStroke = activeStylusStroke,
+            onMoreBoundsChanged = onMoreBoundsChanged,
+            onSidebarToggleBoundsChanged = onSidebarToggleBoundsChanged,
         )
     }
 }

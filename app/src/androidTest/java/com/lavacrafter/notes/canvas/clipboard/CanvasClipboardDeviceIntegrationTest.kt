@@ -3,9 +3,12 @@ package com.lavacrafter.notes.canvas.clipboard
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.os.Process
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.MediumTest
 import androidx.test.platform.app.InstrumentationRegistry
@@ -18,6 +21,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -26,10 +30,16 @@ import org.junit.runner.RunWith
 class CanvasClipboardDeviceIntegrationTest {
     @Test
     fun copiedNoteImageRemainsReadableThroughSystemClipboardAfterSourceRemoval() {
-        val scenario = ActivityScenario.launch(MainActivity::class.java)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val originalClip = runCatching { clipboard.primaryClip }.getOrNull()
+        val originalClipResult = runCatching { clipboard.primaryClip }
+        assumeTrue("Cannot read the existing clipboard without replacing it", originalClipResult.isSuccess)
+        val originalClip = originalClipResult.getOrThrow()
+        assumeTrue(
+            "Cannot safely restore a clipboard URI this test process cannot read",
+            originalClip.isRestorableBy(context),
+        )
+        val scenario = ActivityScenario.launch(MainActivity::class.java)
         val fileStore = NoteContentFileStore(context)
         val noteId = 9_001L
         val source = File(fileStore.ensureImageAssetsDir(noteId), "device-clipboard-source.png")
@@ -88,4 +98,17 @@ class CanvasClipboardDeviceIntegrationTest {
         }
         bitmap.recycle()
     }
+
+    private fun ClipData?.isRestorableBy(context: Context): Boolean =
+        this == null || (0 until itemCount).all { index ->
+            val item = getItemAt(index)
+            listOfNotNull(item.uri, item.intent?.data).all { uri ->
+                context.checkUriPermission(
+                    uri,
+                    Process.myPid(),
+                    Process.myUid(),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                ) == PackageManager.PERMISSION_GRANTED
+            }
+        }
 }

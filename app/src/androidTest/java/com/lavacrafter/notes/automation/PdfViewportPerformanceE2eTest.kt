@@ -84,9 +84,9 @@ class PdfViewportPerformanceE2eTest {
         record(fixture, testId, "seeded", mapOf("noteId" to noteId, "pdfPages" to PDF_PAGE_COUNT))
 
         composeRule.waitUntil(timeoutMillis = 15_000L) {
-            composeRule.onAllNodesWithTag("note-card:$noteId").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithTag("note-card:$noteId").performClick()
+        composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
         composeRule.waitUntil(timeoutMillis = 30_000L) {
             composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty()
         }

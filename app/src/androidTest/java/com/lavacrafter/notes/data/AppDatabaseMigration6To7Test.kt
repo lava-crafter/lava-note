@@ -4,11 +4,23 @@ import android.database.sqlite.SQLiteDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
+import org.junit.After
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class AppDatabaseMigration6To7Test {
+    @Before
+    fun resetDatabaseBeforeFixture() {
+        AppDatabase.closeAndClearForTesting()
+    }
+
+    @After
+    fun resetDatabaseAfterTest() {
+        AppDatabase.closeAndClearForTesting()
+    }
+
     @Test
     fun migrationTruncatesNamesAndMovesNotesOutOfDeletedDeepFolders() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -39,7 +51,6 @@ class AppDatabaseMigration6To7Test {
         assertEquals(10, folders.size)
         assertEquals(30, folders.first { it.id == 1L }.name.codePointCount(0, folders.first { it.id == 1L }.name.length))
         assertEquals(10L, requireNotNull(note).folderId)
-        database.close()
     }
 
     private fun createVersionSixSchema(db: SQLiteDatabase) {

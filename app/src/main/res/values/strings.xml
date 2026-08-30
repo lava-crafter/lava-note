@@ -1,3 +1,25 @@
 <resources>
     <string name="app_name">Lava Note</string>
+    <string name="shape_settings_title">Shape settings</string>
+    <string name="shape_regular">Regular</string>
+    <string name="shape_done">Done</string>
+    <string name="shape_type">Shape type</string>
+    <string name="shape_mode_auto">Auto recognition</string>
+    <string name="shape_mode_line">Line</string>
+    <string name="shape_mode_arrow">Arrow</string>
+    <string name="shape_mode_rectangle">Rectangle</string>
+    <string name="shape_mode_ellipse">Ellipse</string>
+    <string name="shape_mode_triangle">Triangle</string>
+    <string name="shape_mode_pentagon">Pentagon</string>
+    <string name="shape_mode_hexagon">Hexagon</string>
+    <string name="shape_regular_note">Regular only affects rectangles, ellipses, and triangles; pentagons and hexagons are always regular polygons.</string>
+    <string name="math_point_settings_title">Point settings</string>
+    <string name="math_point_coordinate_display">Coordinate display</string>
+    <string name="math_selected_option">[%1$s]</string>
+    <string name="math_line_settings_title">%1$s settings</string>
+    <string name="math_circle_settings_title">Circle settings</string>
+    <string name="math_circle_current_mode_radius">Current mode: radius circle</string>
+    <string name="math_circle_current_mode_three_point">Current mode: three-point circle</string>
+    <string name="lava_menu_submenu_expanded">Expanded</string>
+    <string name="lava_menu_submenu_collapsed">Collapsed</string>
 </resources>

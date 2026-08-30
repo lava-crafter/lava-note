@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.canvas.tools
 
 import android.graphics.Color
+import com.lavacrafter.notes.data.BrushKind
 import com.lavacrafter.notes.data.BrushPresetSnapshot
 import com.lavacrafter.notes.data.BrushSettingsSnapshot
 import org.junit.Assert.assertEquals
@@ -13,77 +14,145 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class CanvasBrushStateTest {
     @Test
-    fun restoreMigratesSelectedPen2SettingsIntoTheVisiblePressurePen() {
+    fun defaultsContainAllFiveFixedPresets() {
         val state = CanvasBrushState()
-        val snapshot = settings(
-            selectedPenPresetId = BrushPresetId.PEN_2.name,
-            pen1 = preset(Color.BLACK, 5f, 1f),
-            pen2 = preset(Color.BLUE, 8f, 0.25f),
+
+        assertEquals(
+            listOf(BrushPresetId.DefaultPen1, BrushPresetId.DefaultPen2, BrushPresetId.DefaultPencil),
+            state.penPresets.map { it.id },
         )
-
-        state.restore(snapshot)
-
-        assertEquals(BrushPresetId.PEN_1, state.selectedPenPresetId)
-        assertPreset(state.penPreset1.snapshot(), Color.BLUE, 8f, 0.25f)
-        assertPreset(state.penPreset2.snapshot(), Color.BLUE, 8f, 0.25f)
-        assertEquals(BrushPresetId.PEN_1.name, state.snapshot().selectedPenPresetId)
+        assertEquals(
+            listOf(BrushPresetId.DefaultHighlighter1, BrushPresetId.DefaultHighlighter2),
+            state.highlighterPresets.map { it.id },
+        )
+        assertEquals(BrushKind.BALLPOINT_PEN, state.penPresets[1].kind)
+        assertEquals(BrushKind.PENCIL, state.penPresets[2].kind)
     }
 
     @Test
-    fun restoreMigratesSelectedPencilColorAndSizeButNormalizesOpacity() {
+    fun restorePreservesPen2AndPencilSelectionAndIndependentStates() {
         val state = CanvasBrushState()
-        val snapshot = settings(
-            selectedPenPresetId = BrushPresetId.PENCIL.name,
-            pencil = preset(Color.DKGRAY, 7f, 0.35f),
+        val snapshot = state.snapshot().copy(
+            selectedPenPresetId = BrushPresetId.DefaultPen2.value,
+            penPresets = listOf(
+                preset(BrushPresetId.DefaultPen1, BrushKind.FOUNTAIN_PEN, Color.BLACK, 1f, 1f),
+                preset(BrushPresetId.DefaultPen2, BrushKind.BALLPOINT_PEN, Color.BLUE, 2f, 1f),
+                preset(BrushPresetId.DefaultPencil, BrushKind.PENCIL, Color.DKGRAY, 3f, 0.72f),
+            ),
         )
 
         state.restore(snapshot)
 
-        assertEquals(BrushPresetId.PEN_1, state.selectedPenPresetId)
-        assertPreset(state.penPreset1.snapshot(), Color.DKGRAY, 7f, 1f)
-        assertPreset(state.pencilPreset.snapshot(), Color.DKGRAY, 7f, 0.35f)
+        assertEquals(BrushPresetId.DefaultPen2, state.selectedPenPresetId)
+        assertPreset(state.selectedPenPreset().snapshot(), Color.BLUE, 2f, 1f)
+        assertPreset(state.presetState(BrushPresetId.DefaultPencil).snapshot(), Color.DKGRAY, 3f, 0.72f)
+
+        state.selectedPenPresetId = BrushPresetId.DefaultPencil
+        assertEquals(BrushPresetId.DefaultPencil, state.selectedPenPresetId)
+        assertPreset(state.selectedPenPreset().snapshot(), Color.DKGRAY, 3f, 0.72f)
     }
 
     @Test
-    fun restoreMigratesSelectedHighlighter2IncludingOpacity() {
+    fun restorePreservesHighlighter2SelectionAndIndependentStates() {
         val state = CanvasBrushState()
-        val snapshot = settings(
-            selectedHighlighterPresetId = BrushPresetId.HIGHLIGHTER_2.name,
-            highlighter1 = preset(Color.YELLOW, 20f, 0.4f),
-            highlighter2 = preset(Color.CYAN, 32f, 0.62f),
+        val snapshot = state.snapshot().copy(
+            selectedHighlighterPresetId = BrushPresetId.DefaultHighlighter2.value,
+            highlighterPresets = listOf(
+                preset(BrushPresetId.DefaultHighlighter1, BrushKind.HIGHLIGHTER, Color.YELLOW, 10f, 0.4f),
+                preset(BrushPresetId.DefaultHighlighter2, BrushKind.HIGHLIGHTER, Color.CYAN, 20f, 0.6f),
+            ),
         )
 
         state.restore(snapshot)
 
-        assertEquals(BrushPresetId.HIGHLIGHTER_1, state.selectedHighlighterPresetId)
-        assertPreset(state.highlighterPreset1.snapshot(), Color.CYAN, 32f, 0.62f)
-        assertPreset(state.highlighterPreset2.snapshot(), Color.CYAN, 32f, 0.62f)
-        assertEquals(BrushPresetId.HIGHLIGHTER_1.name, state.snapshot().selectedHighlighterPresetId)
+        assertEquals(BrushPresetId.DefaultHighlighter2, state.selectedHighlighterPresetId)
+        assertPreset(state.selectedHighlighterPreset().snapshot(), Color.CYAN, 20f, 0.6f)
+        assertPreset(state.presetState(BrushPresetId.DefaultHighlighter1).snapshot(), Color.YELLOW, 10f, 0.4f)
     }
 
-    private fun settings(
-        selectedPenPresetId: String = BrushPresetId.PEN_1.name,
-        selectedHighlighterPresetId: String = BrushPresetId.HIGHLIGHTER_1.name,
-        pen1: BrushPresetSnapshot = preset(Color.BLACK, 5f, 1f),
-        pen2: BrushPresetSnapshot = preset(Color.BLUE, 6f, 1f),
-        pencil: BrushPresetSnapshot = preset(Color.DKGRAY, 4f, 0.7f),
-        highlighter1: BrushPresetSnapshot = preset(Color.YELLOW, 20f, 0.4f),
-        highlighter2: BrushPresetSnapshot = preset(Color.CYAN, 30f, 0.5f),
-    ): BrushSettingsSnapshot {
-        return BrushSettingsSnapshot(
-            selectedPenPresetId = selectedPenPresetId,
-            selectedHighlighterPresetId = selectedHighlighterPresetId,
-            pen1 = pen1,
-            pen2 = pen2,
-            pencil = pencil,
-            highlighter1 = highlighter1,
-            highlighter2 = highlighter2,
+    @Test
+    fun restoreRejectsSelectedPresetFromTheWrongFamily() {
+        val state = CanvasBrushState()
+        val snapshot = state.snapshot().copy(
+            selectedPenPresetId = BrushPresetId.DefaultHighlighter2.value,
+            selectedHighlighterPresetId = BrushPresetId.DefaultPencil.value,
         )
+
+        state.restore(snapshot)
+
+        assertEquals(BrushPresetId.DefaultPen1, state.selectedPenPresetId)
+        assertEquals(BrushPresetId.DefaultHighlighter1, state.selectedHighlighterPresetId)
     }
 
-    private fun preset(color: Int, size: Float, alpha: Float): BrushPresetSnapshot {
-        return BrushPresetSnapshot(colorArgb = color, size = size, alpha = alpha)
+    @Test
+    fun snapshotRestoreRoundTripPreservesAllFivePresets() {
+        val state = CanvasBrushState()
+        state.presetState(BrushPresetId.DefaultPen1).size = 0.5f
+        state.presetState(BrushPresetId.DefaultPen2).size = 1f
+        state.presetState(BrushPresetId.DefaultPencil).size = 2f
+        state.presetState(BrushPresetId.DefaultHighlighter1).size = 8f
+        state.presetState(BrushPresetId.DefaultHighlighter2).size = 12f
+        state.selectedPenPresetId = BrushPresetId.DefaultPencil
+        state.selectedHighlighterPresetId = BrushPresetId.DefaultHighlighter2
+
+        val restored = CanvasBrushState().apply { restore(state.snapshot()) }
+
+        assertEquals(3, restored.penPresets.size)
+        assertEquals(2, restored.highlighterPresets.size)
+        assertEquals(BrushPresetId.DefaultPencil, restored.selectedPenPresetId)
+        assertEquals(BrushPresetId.DefaultHighlighter2, restored.selectedHighlighterPresetId)
+        assertEquals(0.5f, restored.presetState(BrushPresetId.DefaultPen1).size, 0f)
+        assertEquals(1f, restored.presetState(BrushPresetId.DefaultPen2).size, 0f)
+        assertEquals(2f, restored.presetState(BrushPresetId.DefaultPencil).size, 0f)
+        assertEquals(8f, restored.presetState(BrushPresetId.DefaultHighlighter1).size, 0f)
+        assertEquals(12f, restored.presetState(BrushPresetId.DefaultHighlighter2).size, 0f)
     }
+
+    @Test
+    fun restoreMigratesAllFiveLegacyPresetSnapshots() {
+        val state = CanvasBrushState()
+
+        state.restore(
+            BrushSettingsSnapshot(
+                version = 1,
+                selectedPenPresetId = "PENCIL",
+                selectedHighlighterPresetId = "HIGHLIGHTER_2",
+                pen1 = legacyPreset(Color.BLACK, 1f, 1f),
+                pen2 = legacyPreset(Color.BLUE, 2f, 1f),
+                pencil = legacyPreset(Color.DKGRAY, 3f, 0.72f),
+                highlighter1 = legacyPreset(Color.YELLOW, 8f, 0.4f),
+                highlighter2 = legacyPreset(Color.CYAN, 12f, 0.6f),
+            ),
+        )
+
+        assertEquals(BrushPresetId.DefaultPencil, state.selectedPenPresetId)
+        assertEquals(BrushPresetId.DefaultHighlighter2, state.selectedHighlighterPresetId)
+        assertPreset(state.presetState(BrushPresetId.DefaultPen2).snapshot(), Color.BLUE, 2f, 1f)
+        assertPreset(state.selectedPenPreset().snapshot(), Color.DKGRAY, 3f, 0.72f)
+        assertPreset(state.selectedHighlighterPreset().snapshot(), Color.CYAN, 12f, 0.6f)
+    }
+
+    @Test
+    fun pencilOpacityReachesTheActualBrush() {
+        val state = CanvasBrushState()
+        val pencil = state.presetState(BrushPresetId.DefaultPencil)
+
+        val brush = brushFromPreset(pencil)
+
+        assertEquals(0.72f, brush.alpha, 0f)
+        assertEquals(184, Color.alpha(brush.color))
+    }
+
+    private fun preset(
+        id: BrushPresetId,
+        kind: BrushKind,
+        color: Int,
+        size: Float,
+        alpha: Float,
+    ) = BrushPresetSnapshot(id = id.value, kind = kind, colorArgb = color, size = size, alpha = alpha)
+
+    private fun legacyPreset(color: Int, size: Float, alpha: Float): BrushPresetSnapshot =
+        BrushPresetSnapshot(colorArgb = color, size = size, alpha = alpha)
 
     private fun assertPreset(actual: BrushPresetSnapshot, color: Int, size: Float, alpha: Float) {
         assertEquals(color, actual.colorArgb)

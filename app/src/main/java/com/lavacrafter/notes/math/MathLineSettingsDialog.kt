@@ -24,7 +24,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.R
 
 data class MathLineSettingsDraft(
     val nameText: String,
@@ -106,15 +108,21 @@ fun MathLineSettingsDialog(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(lineSettingsTitle(line.representation), style = MaterialTheme.typography.titleMedium)
+            Text(
+                stringResource(
+                    R.string.math_line_settings_title,
+                    stringResource(lineSettingsRepresentationResId(line.representation)),
+                ),
+                style = MaterialTheme.typography.titleMedium,
+            )
 
-            Text("显示标签", style = MaterialTheme.typography.labelLarge)
+            Text(stringResource(R.string.math_display_labels), style = MaterialTheme.typography.labelLarge)
             LineSettingsModeRow(
                 current = displayMode,
                 labels = listOf(
-                    MathMeasurementDisplayMode.ALWAYS_ON to "常驻",
-                    MathMeasurementDisplayMode.HOVER_TAP_ONLY to "悬浮",
-                    MathMeasurementDisplayMode.OFF to "隐藏"
+                    MathMeasurementDisplayMode.ALWAYS_ON to stringResource(R.string.math_display_always_on),
+                    MathMeasurementDisplayMode.HOVER_TAP_ONLY to stringResource(R.string.math_display_hover_tap),
+                    MathMeasurementDisplayMode.OFF to stringResource(R.string.math_display_off)
                 ),
                 onSelect = {
                     displayMode = it
@@ -128,7 +136,7 @@ fun MathLineSettingsDialog(
                     nameText = it
                     onDraftStateChange(currentDraft())
                 },
-                label = { Text("名称") },
+                label = { Text(stringResource(R.string.math_name)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -143,7 +151,7 @@ fun MathLineSettingsDialog(
                     onPreviewChange(null)
                     onDelete()
                 }) {
-                    Text("删除")
+                    Text(stringResource(R.string.math_delete))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(onClick = {
@@ -152,7 +160,7 @@ fun MathLineSettingsDialog(
                         onPreviewChange(null)
                         onDismiss()
                     }) {
-                        Text("取消")
+                        Text(stringResource(R.string.math_cancel))
                     }
                     Button(
                         enabled = isDirty,
@@ -163,7 +171,7 @@ fun MathLineSettingsDialog(
                             onConfirm(updatedWidget)
                         }
                     ) {
-                        Text("确认修改")
+                        Text(stringResource(R.string.math_confirm_changes))
                     }
                 }
             }
@@ -183,17 +191,23 @@ private fun <T> LineSettingsModeRow(
     ) {
         labels.forEach { (value, label) ->
             TextButton(onClick = { onSelect(value) }) {
-                Text(if (value == current) "[$label]" else label)
+                Text(
+                    if (value == current) {
+                        stringResource(R.string.math_selected_option, label)
+                    } else {
+                        label
+                    }
+                )
             }
         }
     }
 }
 
-private fun lineSettingsTitle(representation: LineRepresentation): String {
+private fun lineSettingsRepresentationResId(representation: LineRepresentation): Int {
     return when (representation) {
-        LineRepresentation.SEGMENT -> "线段设置"
-        LineRepresentation.RAY -> "射线设置"
-        LineRepresentation.LINE -> "直线设置"
+        LineRepresentation.SEGMENT -> R.string.math_line_mode_segment
+        LineRepresentation.RAY -> R.string.math_line_mode_ray
+        LineRepresentation.LINE -> R.string.math_line_mode_line
     }
 }
 

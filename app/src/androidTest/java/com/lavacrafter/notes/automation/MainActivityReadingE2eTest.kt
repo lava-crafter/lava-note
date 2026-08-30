@@ -31,20 +31,31 @@ class MainActivityReadingE2eTest {
         val noteId = fixture.seedMultiPageNote(TestRun.runId, testId, "Reading automation note", pageCount = 3)
 
         composeRule.waitUntil(timeoutMillis = 15_000L) {
-            composeRule.onAllNodesWithTag("note-card:$noteId").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithTag("note-card:$noteId").performClick()
+        composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
         composeRule.waitUntil(timeoutMillis = 30_000L) {
             composeRule.onAllNodesWithContentDescription("More options").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithContentDescription("More options").performClick()
+        listOf(
+            "lava-menu-item:add",
+            "lava-menu-item:export-pdf",
+            "lava-menu-item:reading-mode",
+            "lava-menu-item:math-workspace",
+        ).forEach { actionTag ->
+            composeRule.onNodeWithTag(actionTag).assertIsDisplayed()
+        }
         composeRule.waitUntil(timeoutMillis = 30_000L) {
-            composeRule.onAllNodesWithTag("reading-enter").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("lava-menu-item:reading-mode").fetchSemanticsNodes().isNotEmpty()
         }
 
         DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "reading", "enter-requested")
-        composeRule.onNodeWithTag("reading-enter").performClick()
+        composeRule.onNodeWithTag("lava-menu-item:reading-mode").performClick()
         composeRule.onNodeWithTag("reading-surface").assertIsDisplayed()
+        composeRule.onAllNodesWithContentDescription("More options").assertCountEquals(0)
+        composeRule.onAllNodesWithContentDescription("Toggle sidebar").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("fast-scroll-thumb").assertCountEquals(0)
         composeRule.onNodeWithTag("reading-exit").assertIsDisplayed()
         assertReadingPage(1)
         composeRule.onNodeWithTag("reading-next")
@@ -75,9 +86,9 @@ class MainActivityReadingE2eTest {
         }
         composeRule.onNodeWithContentDescription("More options").performClick()
         composeRule.waitUntil(timeoutMillis = 30_000L) {
-            composeRule.onAllNodesWithTag("reading-enter").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("lava-menu-item:reading-mode").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithTag("reading-enter").assertIsDisplayed()
+        composeRule.onNodeWithTag("lava-menu-item:reading-mode").assertIsDisplayed()
         DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "reading", "exit-confirmed")
         fixture.writeStateSnapshot(TestRun.runId, testId, "reading-e2e")
     }

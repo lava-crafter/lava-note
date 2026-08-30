@@ -22,6 +22,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -43,12 +45,12 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.RadioButton
@@ -67,6 +69,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.automation.AutomationTags
@@ -74,6 +81,9 @@ import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_COLOR
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_NAME
+import com.lavacrafter.notes.ui.design.component.LavaIconButton
+import com.lavacrafter.notes.ui.design.component.LavaTooltip
+import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -94,33 +104,47 @@ fun AppSidebar(
     LaunchedEffect(currentFolderIds) {
         collapsedFolderIds = collapsedFolderIds.intersect(currentFolderIds)
     }
+    val openRootAddFolderDialog = {
+        addFolderParentId = null
+        showAddFolderDialog = true
+    }
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxHeight()
             .fillMaxWidth()
             .padding(vertical = 16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 24.dp, start = if (isExpanded) 16.dp else 0.dp),
-            contentAlignment = if (isExpanded) Alignment.CenterStart else Alignment.Center,
+        val isCompactHeight = maxHeight < CompactSidebarHeight
+
+        Column(
+            modifier = Modifier.fillMaxHeight().fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (isExpanded) {
-                Text(
-                    text = stringResource(R.string.home_app_name),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            } else {
-                Icon(
-                    Icons.AutoMirrored.Filled.Note,
-                    contentDescription = null,
-                    modifier = Modifier.size(28.dp),
-                    tint = MaterialTheme.colorScheme.onSurface,
-                )
+        if (!isCompactHeight || !isExpanded) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        bottom = if (isCompactHeight) 8.dp else 24.dp,
+                        start = if (isExpanded) 16.dp else 0.dp,
+                    ),
+                contentAlignment = if (isExpanded) Alignment.CenterStart else Alignment.Center,
+            ) {
+                if (isExpanded) {
+                    Text(
+                        text = stringResource(R.string.home_app_name),
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                } else {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Note,
+                        contentDescription = null,
+                        modifier = Modifier.size(if (isCompactHeight) 24.dp else 28.dp),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
             }
         }
 
@@ -130,61 +154,45 @@ fun AppSidebar(
             Modifier.padding(horizontal = 4.dp)
         }
 
-        NavigationDrawerItem(
-            label = { if (isExpanded) Text(stringResource(R.string.home_all_notes)) },
-            selected = selectedFolderId == null,
-            onClick = { onFolderSelected(null) },
-            icon = {
-                Icon(
-                    Icons.AutoMirrored.Filled.Note,
-                    contentDescription = stringResource(R.string.home_all_notes),
-                )
-            },
-            modifier = itemsPadding,
-        )
-
-        NavigationDrawerItem(
-            label = { if (isExpanded) Text(stringResource(R.string.home_recent)) },
-            selected = selectedFolderId == -1L,
-            onClick = { onFolderSelected(-1L) },
-            icon = { Icon(Icons.Default.Schedule, contentDescription = stringResource(R.string.home_recent)) },
-            modifier = itemsPadding,
-        )
-
-        NavigationDrawerItem(
-            label = { if (isExpanded) Text(stringResource(R.string.home_trash)) },
-            selected = selectedFolderId == -2L,
-            onClick = { onFolderSelected(-2L) },
-            icon = { Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.home_trash)) },
-            modifier = itemsPadding,
-        )
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        if (isExpanded) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.home_folders),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = {
-                    addFolderParentId = null
-                    showAddFolderDialog = true
-                }) {
+        LavaTooltip(text = stringResource(R.string.home_all_notes)) {
+            NavigationDrawerItem(
+                label = { if (isExpanded) Text(stringResource(R.string.home_all_notes)) },
+                selected = selectedFolderId == null,
+                onClick = { onFolderSelected(null) },
+                icon = {
                     Icon(
-                        Icons.Default.Add,
-                        contentDescription = stringResource(R.string.home_add_folder),
-                        modifier = Modifier.size(18.dp),
+                        Icons.AutoMirrored.Filled.Note,
+                        contentDescription = stringResource(R.string.home_all_notes),
                     )
-                }
-            }
+                },
+                modifier = itemsPadding.heightIn(min = 48.dp),
+            )
+        }
+
+        LavaTooltip(text = stringResource(R.string.home_recent)) {
+            NavigationDrawerItem(
+                label = { if (isExpanded) Text(stringResource(R.string.home_recent)) },
+                selected = selectedFolderId == -1L,
+                onClick = { onFolderSelected(-1L) },
+                icon = { Icon(Icons.Default.Schedule, contentDescription = stringResource(R.string.home_recent)) },
+                modifier = itemsPadding.heightIn(min = 48.dp),
+            )
+        }
+
+        LavaTooltip(text = stringResource(R.string.home_trash)) {
+            NavigationDrawerItem(
+                label = { if (isExpanded) Text(stringResource(R.string.home_trash)) },
+                selected = selectedFolderId == -2L,
+                onClick = { onFolderSelected(-2L) },
+                icon = { Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.home_trash)) },
+                modifier = itemsPadding.heightIn(min = 48.dp),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(if (isCompactHeight) 0.dp else 24.dp))
+
+        if (isExpanded && !isCompactHeight) {
+            FolderSectionHeader(onAddFolder = openRootAddFolderDialog)
         }
 
         val folderTree = remember(folders, collapsedFolderIds) {
@@ -192,12 +200,39 @@ fun AppSidebar(
         }
         LazyColumn(
             modifier = Modifier
+                .heightIn(min = if (isCompactHeight) 48.dp else 0.dp)
                 .weight(1f)
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                .automationTag(AutomationTags.homeFolderList),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            if (isExpanded && isCompactHeight) {
+                item(key = "settings") {
+                    LavaTooltip(text = stringResource(R.string.settings_title)) {
+                        NavigationDrawerItem(
+                            label = { Text(stringResource(R.string.settings_title)) },
+                            selected = false,
+                            onClick = onSettingsClick,
+                            icon = {
+                                Icon(
+                                    Icons.Default.Settings,
+                                    contentDescription = stringResource(R.string.settings_title),
+                                )
+                            },
+                            modifier = itemsPadding
+                                .heightIn(min = 48.dp)
+                                .automationTag(AutomationTags.homeSettings)
+                                .padding(bottom = 8.dp),
+                        )
+                    }
+                }
+            }
+            if (isExpanded && isCompactHeight) {
+                item(key = "folder-header") {
+                    FolderSectionHeader(onAddFolder = openRootAddFolderDialog)
+                }
+            }
             items(folderTree, key = { it.folder.id }) { node ->
                 FolderTreeRow(
                     node = node,
@@ -225,23 +260,36 @@ fun AppSidebar(
             }
             if (!isExpanded) {
                 item {
-                    IconButton(onClick = {
-                        addFolderParentId = null
-                        showAddFolderDialog = true
-                    }) {
-                        Icon(Icons.Default.Add, contentDescription = stringResource(R.string.home_add_folder))
+                    LavaTooltip(text = stringResource(R.string.home_add_folder)) {
+                        LavaIconButton(
+                            onClick = {
+                                openRootAddFolderDialog()
+                            },
+                            contentDescription = stringResource(R.string.home_add_folder),
+                            modifier = Modifier.automationTag(AutomationTags.homeNewFolder),
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null)
+                        }
                     }
                 }
             }
         }
 
-        NavigationDrawerItem(
-            label = { if (isExpanded) Text(stringResource(R.string.settings_title)) },
-            selected = false,
-            onClick = onSettingsClick,
-            icon = { Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.settings_title)) },
-            modifier = itemsPadding.padding(bottom = 8.dp),
-        )
+        if (!isExpanded || !isCompactHeight) {
+            LavaTooltip(text = stringResource(R.string.settings_title)) {
+                NavigationDrawerItem(
+                    label = { if (isExpanded) Text(stringResource(R.string.settings_title)) },
+                    selected = false,
+                    onClick = onSettingsClick,
+                    icon = { Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.settings_title)) },
+                    modifier = itemsPadding
+                        .heightIn(min = 48.dp)
+                        .automationTag(AutomationTags.homeSettings)
+                        .padding(bottom = 8.dp),
+                )
+            }
+        }
+        }
     }
 
     if (showAddFolderDialog) {
@@ -257,9 +305,41 @@ fun AppSidebar(
     }
 }
 
+@Composable
+private fun FolderSectionHeader(onAddFolder: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.home_folders),
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        LavaTooltip(text = stringResource(R.string.home_add_folder)) {
+            LavaIconButton(
+                onClick = onAddFolder,
+                contentDescription = stringResource(R.string.home_add_folder),
+                modifier = Modifier.automationTag(AutomationTags.homeNewFolder),
+            ) {
+                Icon(
+                    Icons.Default.Add,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+private val CompactSidebarHeight = 480.dp
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FolderTreeRow(
+internal fun FolderTreeRow(
     node: SidebarFolderTreeNode,
     isExpanded: Boolean,
     isCollapsed: Boolean,
@@ -281,6 +361,12 @@ private fun FolderTreeRow(
             .clip(RoundedCornerShape(24.dp))
             .background(rowBackground)
             .automationTag(AutomationTags.folderItem(node.folder.id))
+            .lavaFocusIndicator()
+            .semantics {
+                role = Role.Button
+                this.selected = selected
+                if (!isExpanded) contentDescription = node.folder.name
+            }
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick,
@@ -315,18 +401,38 @@ private fun FolderTreeRow(
                 overflow = TextOverflow.Ellipsis,
             )
             if (onAddSubfolder != null) {
-                IconButton(
-                    onClick = onAddSubfolder,
-                    modifier = Modifier.size(32.dp),
+                val addSubfolderDescription = stringResource(
+                    R.string.home_add_subfolder,
+                    node.folder.name,
+                )
+                LavaTooltip(text = addSubfolderDescription) {
+                    LavaIconButton(
+                        onClick = onAddSubfolder,
+                        contentDescription = addSubfolderDescription,
+                        contentColor = contentColor,
+                    ) {
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+            val folderOptionsDescription = stringResource(
+                R.string.home_folder_options_for,
+                node.folder.name,
+            )
+            LavaTooltip(text = folderOptionsDescription) {
+                LavaIconButton(
+                    onClick = onLongClick,
+                    contentDescription = folderOptionsDescription,
+                    contentColor = contentColor,
                 ) {
                     Icon(
-                        Icons.Default.Add,
-                        contentDescription = stringResource(
-                            R.string.home_add_subfolder,
-                            node.folder.name,
-                        ),
-                        modifier = Modifier.size(16.dp),
-                        tint = contentColor,
+                        Icons.Default.MoreVert,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
@@ -342,82 +448,42 @@ private fun FolderTreeGuide(
     iconColor: Color,
     onToggleExpanded: () -> Unit,
 ) {
-    val indent = 16.dp
-    val toggleSlot = 28.dp
-    val guideWidth = (node.depth * 16).dp + toggleSlot
+    val layout = folderTreeGuideLayout(node.depth)
 
     Box(
         modifier = Modifier
-            .width(guideWidth)
+            .width(layout.width)
             .height(48.dp)
             .drawBehind {
-                val indentPx = indent.toPx()
-                val centerY = size.height / 2f
-                val strokeWidth = 1.dp.toPx()
-
-                node.ancestorGuideMask
-                    .forEachIndexed { index, continues ->
-                        if (continues) {
-                            val x = (index + 0.5f) * indentPx
-                            drawLine(
-                                color = lineColor,
-                                start = androidx.compose.ui.geometry.Offset(x, 0f),
-                                end = androidx.compose.ui.geometry.Offset(x, size.height),
-                                strokeWidth = strokeWidth,
-                            )
-                        }
-                    }
-
-                if (node.depth > 0) {
-                    val branchX = (node.depth + 0.5f) * indentPx
+                layout.verticalLineX?.let { lineX ->
                     drawLine(
                         color = lineColor,
-                        start = androidx.compose.ui.geometry.Offset(branchX, 0f),
-                        end = androidx.compose.ui.geometry.Offset(branchX, centerY),
-                        strokeWidth = strokeWidth,
-                    )
-                    if (!node.isLastSibling) {
-                        drawLine(
-                            color = lineColor,
-                            start = androidx.compose.ui.geometry.Offset(branchX, centerY),
-                            end = androidx.compose.ui.geometry.Offset(branchX, size.height),
-                            strokeWidth = strokeWidth,
-                        )
-                    }
-                    drawLine(
-                        color = lineColor,
-                        start = androidx.compose.ui.geometry.Offset(branchX, centerY),
-                        end = androidx.compose.ui.geometry.Offset(
-                            node.depth * indentPx + toggleSlot.toPx() / 2f,
-                            centerY,
+                        start = androidx.compose.ui.geometry.Offset(
+                            lineX.toPx(),
+                            FolderTreeGuideVerticalInset.toPx(),
                         ),
-                        strokeWidth = strokeWidth,
-                    )
-                }
-
-                if (node.hasChildren && !isCollapsed) {
-                    val toggleCenterX = node.depth * indentPx + toggleSlot.toPx() / 2f
-                    val childBranchX = (node.depth + 1.5f) * indentPx
-                    drawLine(
-                        color = lineColor,
-                        start = androidx.compose.ui.geometry.Offset(toggleCenterX, centerY),
-                        end = androidx.compose.ui.geometry.Offset(childBranchX, centerY),
-                        strokeWidth = strokeWidth,
-                    )
-                    drawLine(
-                        color = lineColor,
-                        start = androidx.compose.ui.geometry.Offset(childBranchX, centerY),
-                        end = androidx.compose.ui.geometry.Offset(childBranchX, size.height),
-                        strokeWidth = strokeWidth,
+                        end = androidx.compose.ui.geometry.Offset(
+                            lineX.toPx(),
+                            size.height - FolderTreeGuideVerticalInset.toPx(),
+                        ),
+                        strokeWidth = FolderTreeGuideStrokeWidth.toPx(),
                     )
                 }
             },
         contentAlignment = Alignment.CenterEnd,
     ) {
         if (node.hasChildren) {
-            IconButton(
+            val toggleDescription = stringResource(
+                if (isCollapsed) R.string.home_expand_folder else R.string.home_collapse_folder,
+                node.folder.name,
+            )
+            LavaIconButton(
                 onClick = onToggleExpanded,
-                modifier = Modifier.size(toggleSlot),
+                contentDescription = toggleDescription,
+                contentColor = iconColor,
+                modifier = Modifier
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .lavaFocusIndicator(),
             ) {
                 Icon(
                     imageVector = if (isCollapsed) {
@@ -425,16 +491,137 @@ private fun FolderTreeGuide(
                     } else {
                         Icons.Default.KeyboardArrowDown
                     },
-                    contentDescription = if (isCollapsed) {
-                        stringResource(R.string.home_expand_folder, node.folder.name)
-                    } else {
-                        stringResource(R.string.home_collapse_folder, node.folder.name)
-                    },
+                    contentDescription = null,
                     modifier = Modifier.size(20.dp),
                     tint = iconColor,
                 )
             }
         }
+    }
+}
+
+internal data class FolderTreeGuideLayout(
+    val width: androidx.compose.ui.unit.Dp,
+    val verticalLineX: androidx.compose.ui.unit.Dp?,
+)
+
+internal fun folderTreeGuideLayout(depth: Int): FolderTreeGuideLayout {
+    require(depth >= 0)
+    return FolderTreeGuideLayout(
+        width = FolderTreeToggleSlot + FolderTreeIndent * depth,
+        verticalLineX = if (depth == 0) null else FolderTreeIndent * (depth - 0.5f),
+    )
+}
+
+private val FolderTreeIndent = 16.dp
+private val FolderTreeToggleSlot = 28.dp
+private val FolderTreeGuideVerticalInset = 8.dp
+private val FolderTreeGuideStrokeWidth = 1.dp
+
+/**
+ * The library hierarchy pane used beside the top-level navigation rail on
+ * medium and expanded windows. App-level destinations intentionally remain
+ * outside this pane.
+ */
+@Composable
+internal fun FolderPane(
+    folders: List<FolderEntity>,
+    selectedFolderId: Long?,
+    collapsedFolderIds: Set<Long>,
+    onCollapsedFolderIdsChange: (Set<Long>) -> Unit,
+    onFolderSelected: (Long?) -> Unit,
+    onAddFolder: (String, Long?, String, String) -> Unit,
+    onFolderLongClick: (FolderEntity) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var showAddFolderDialog by remember { mutableStateOf(false) }
+    var addFolderParentId by remember { mutableStateOf<Long?>(null) }
+
+    Column(
+        modifier = modifier
+            .fillMaxHeight()
+            .fillMaxWidth()
+            .padding(vertical = 16.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.home_folders),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            LavaTooltip(text = stringResource(R.string.home_add_folder)) {
+                LavaIconButton(
+                    onClick = {
+                        addFolderParentId = null
+                        showAddFolderDialog = true
+                    },
+                    contentDescription = stringResource(R.string.home_add_folder),
+                    modifier = Modifier.automationTag(AutomationTags.homeNewFolder),
+                ) {
+                    Icon(
+                        Icons.Default.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+
+        val folderTree = remember(folders, collapsedFolderIds) {
+            buildSidebarFolderTree(folders, collapsedFolderIds)
+        }
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceContainerLow),
+        ) {
+            items(folderTree, key = { it.folder.id }) { node ->
+                FolderTreeRow(
+                    node = node,
+                    isExpanded = true,
+                    isCollapsed = node.folder.id in collapsedFolderIds,
+                    selected = selectedFolderId == node.folder.id,
+                    onToggleExpanded = {
+                        onCollapsedFolderIdsChange(
+                            if (node.folder.id in collapsedFolderIds) {
+                                collapsedFolderIds - node.folder.id
+                            } else {
+                                collapsedFolderIds + node.folder.id
+                            },
+                        )
+                    },
+                    onClick = { onFolderSelected(node.folder.id) },
+                    onLongClick = { onFolderLongClick(node.folder) },
+                    onAddSubfolder = if (node.depth < 9) {
+                        {
+                            addFolderParentId = node.folder.id
+                            showAddFolderDialog = true
+                        }
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+    }
+
+    if (showAddFolderDialog) {
+        AddFolderDialog(
+            folders = folders,
+            initialParentId = addFolderParentId,
+            onDismiss = { showAddFolderDialog = false },
+            onAddFolder = { name, parentId, iconName, iconColor ->
+                onAddFolder(name, parentId, iconName, iconColor)
+                showAddFolderDialog = false
+            },
+        )
     }
 }
 
@@ -461,7 +648,7 @@ private fun AddFolderDialog(
         text = {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 420.dp)
+                    .heightIn(max = folderDialogContentMaxHeight())
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {

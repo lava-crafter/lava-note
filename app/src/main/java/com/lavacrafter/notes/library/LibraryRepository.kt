@@ -27,7 +27,7 @@ class LibraryRepository(
     private val appPreferences: AppPreferences,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clearPdfOverviewCache: (Long) -> Unit = {},
-) {
+) : LibraryPdfImportStore {
     val folders: Flow<List<FolderEntity>> = noteDao.getAllFolders()
     val allNotes: Flow<List<NoteEntity>> = noteDao.getAllNotes()
 
@@ -164,7 +164,7 @@ class LibraryRepository(
         return folderIds.toSet()
     }
 
-    suspend fun createNote(title: String, folderId: Long?): Long {
+    override suspend fun createNote(title: String, folderId: Long?): Long {
         val config = appPreferences.defaultCanvasConfig.first()
         val paperStyle = PaperStyle.fromStored(appPreferences.gridType.first())
         val width = config.dimensions?.width?.toFloat()
@@ -192,8 +192,23 @@ class LibraryRepository(
                 }
             ),
         )
-        withContext(ioDispatcher) {
-            PageMetadataStore(contentFileStore).initializeNote(noteId, defaults)
+        try {
+            withContext(ioDispatcher) {
+                PageMetadataStore(contentFileStore).initializeNote(noteId, defaults)
+            }
+        } catch (failure: Throwable) {
+            withContext(NonCancellable) {
+                try {
+                    noteDao.deleteNotesByIds(listOf(noteId))
+                    withContext(ioDispatcher) {
+                        contentFileStore.deleteNoteFiles(noteId)
+                        clearPdfOverviewCache(noteId)
+                    }
+                } catch (cleanupFailure: Throwable) {
+                    failure.addSuppressed(cleanupFailure)
+                }
+            }
+            throw failure
         }
         return noteId
     }
@@ -207,6 +222,15 @@ class LibraryRepository(
                 contentFileStore.deleteNoteFiles(note.id)
                 clearPdfOverviewCache(note.id)
             }
+        }
+    }
+
+    /** Removes a note created by an unfinished coordinator operation; it never enters Trash. */
+    override suspend fun discardCreatedNote(noteId: Long) = withContext(NonCancellable) {
+        noteDao.deleteNotesByIds(listOf(noteId))
+        withContext(ioDispatcher) {
+            contentFileStore.deleteNoteFiles(noteId)
+            clearPdfOverviewCache(noteId)
         }
     }
 

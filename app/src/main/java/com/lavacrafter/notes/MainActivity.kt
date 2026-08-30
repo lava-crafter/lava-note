@@ -20,13 +20,11 @@ import android.os.Bundle
 import android.util.Log
 import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
-import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
-import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import com.lavacrafter.notes.app.AppContainer
 import com.lavacrafter.notes.app.LavaNoteApp
+import com.lavacrafter.notes.ui.adaptive.calculateLavaWindowClass
 
 class MainActivity : AppCompatActivity() {
-    @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Log.d("LavaNote", "MainActivity: onCreate")
@@ -36,7 +34,7 @@ class MainActivity : AppCompatActivity() {
             setContent {
                 LavaNoteApp(
                     appContainer = appContainer,
-                    windowWidthSizeClass = calculateWindowSizeClass(this).widthSizeClass,
+                    windowClass = calculateLavaWindowClass(this),
                 )
             }
         } catch (error: Exception) {

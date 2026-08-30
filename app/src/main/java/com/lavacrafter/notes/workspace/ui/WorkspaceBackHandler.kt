@@ -9,6 +9,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.WorkspaceBackAction
 import com.lavacrafter.notes.workspace.PaneDestination
 import com.lavacrafter.notes.workspace.PaneId
@@ -31,6 +33,8 @@ internal fun WorkspaceBackHandler(
     onCloseWorkspace: () -> Unit = workspaceViewModel::closeWorkspace,
 ) {
     val context = LocalContext.current
+    val backAgainToClose = stringResource(R.string.workspace_back_again_to_close)
+    val backAgainToContinue = stringResource(R.string.workspace_back_again_to_continue)
     val stateMachine = remember { WorkspaceBackStateMachine() }
     var singleTabFirstBackAt by remember { androidx.compose.runtime.mutableLongStateOf(Long.MIN_VALUE) }
     LaunchedEffect(resetSignal) {
@@ -52,12 +56,20 @@ internal fun WorkspaceBackHandler(
                 singleTabFirstBackAt = Long.MIN_VALUE
             } else {
                 singleTabFirstBackAt = now
-                Toast.makeText(context, "再次返回以关闭", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    context,
+                    backAgainToClose,
+                    Toast.LENGTH_SHORT,
+                ).show()
             }
             return@ComposeBackHandler
         }
         when (val result = stateMachine.onBack(SystemClock.uptimeMillis(), rememberedAction)) {
-            WorkspaceBackResult.FirstBackArmed -> Toast.makeText(context, "再次返回以继续", Toast.LENGTH_SHORT).show()
+            WorkspaceBackResult.FirstBackArmed -> Toast.makeText(
+                context,
+                backAgainToContinue,
+                Toast.LENGTH_SHORT,
+            ).show()
             WorkspaceBackResult.ShowChoiceDialog -> onShowChoiceDialog()
             is WorkspaceBackResult.Execute -> executeWorkspaceBackAction(
                 result.action, focusedTab, workspaceViewModel,

@@ -125,7 +125,7 @@ class WorkspaceViewModel(
         if (_managerState.value.globalTabCount >= MAX_OPEN_TABS) return null
         val newPaneId = controller.splitPaneWithNote(paneId, direction, noteId)
         publish()
-        if (newPaneId != null && state.value.documents[noteId]?.title == "笔记 $noteId") {
+        if (newPaneId != null) {
             viewModelScope.launch {
                 noteDao.getNoteById(noteId)?.title?.let {
                     controller.updateDocumentTitle(noteId, it)
@@ -343,6 +343,10 @@ class WorkspaceViewModel(
         if (_managerState.value.globalTabCount >= MAX_OPEN_TABS) return null
         if (tab.workspaceId != controller.state.workspaceId) activateWorkspace(tab.workspaceId)
         return controller.duplicateTab(tab).also { publish() }
+    }
+    fun reorder(tab: WorkspaceTabRef, targetIndex: Int) {
+        if (tab.workspaceId != controller.state.workspaceId) activateWorkspace(tab.workspaceId)
+        if (controller.reorderTab(tab, targetIndex)) publish()
     }
     fun setTabBarCollapsed(collapsed: Boolean) { controller.setTabBarCollapsed(collapsed); publish() }
     fun close(tab: WorkspaceTabRef) {

@@ -40,6 +40,15 @@ enum class ToolbarOrientation {
 }
 
 @Serializable
+enum class ToolbarDockEdge {
+    NONE,
+    TOP,
+    BOTTOM,
+    LEFT,
+    RIGHT,
+}
+
+@Serializable
 data class ToolbarPosition(
     val x: Float = 0.5f,
     val y: Float = 0.06f,
@@ -57,6 +66,14 @@ data class ToolbarLayoutConfig(
     val orientation: ToolbarOrientation = ToolbarOrientation.HORIZONTAL,
     val visibleActions: List<ToolbarAction> = defaultActions,
     val position: ToolbarPosition = ToolbarPosition(),
+    /** The docked edge. NONE preserves the legacy floating behavior. */
+    val dockEdge: ToolbarDockEdge = ToolbarDockEdge.NONE,
+    /** Normalized offset along the docked edge. */
+    val dockedOffset: Float = 0.5f,
+    /** Structural toolbar size. This affects slots, placement bounds, and docking thickness. */
+    val toolbarScale: Float = DEFAULT_TOOLBAR_SCALE,
+    /** Glyph-only size. This must not affect slots, placement, or hit targets. */
+    val iconScale: Float = DEFAULT_TOOLBAR_ICON_SCALE,
 ) {
     companion object {
         val defaultActions = listOf(
@@ -81,6 +98,20 @@ data class ToolbarLayoutConfig(
         return copy(
             visibleActions = if (withEssentials.isEmpty()) defaultActions else withEssentials,
             position = position.clamped(),
+            dockedOffset = dockedOffset.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: 0.5f,
+            toolbarScale = toolbarScale.takeIf(Float::isFinite)
+                ?.coerceIn(MIN_TOOLBAR_SCALE, MAX_TOOLBAR_SCALE) ?: DEFAULT_TOOLBAR_SCALE,
+            iconScale = iconScale.takeIf(Float::isFinite)
+                ?.coerceIn(MIN_TOOLBAR_ICON_SCALE, MAX_TOOLBAR_ICON_SCALE) ?: DEFAULT_TOOLBAR_ICON_SCALE,
         )
     }
+
+    fun undocked(): ToolbarLayoutConfig = copy(dockEdge = ToolbarDockEdge.NONE)
+}
+
+/** Resolves the presentation orientation, including the orientation imposed by a dock edge. */
+internal fun ToolbarLayoutConfig.resolvedOrientation(): ToolbarOrientation = when (dockEdge) {
+    ToolbarDockEdge.TOP, ToolbarDockEdge.BOTTOM -> ToolbarOrientation.HORIZONTAL
+    ToolbarDockEdge.LEFT, ToolbarDockEdge.RIGHT -> ToolbarOrientation.VERTICAL
+    ToolbarDockEdge.NONE -> orientation
 }

@@ -154,12 +154,12 @@ class LibraryRepositoryTest {
         )
         val noteId = repository.createNote("Inside", folderId)
 
-        repository.updateFolderAppearance(folderId, "school", "#abcdef")
+        repository.updateFolderAppearance(folderId, "math", "#abcdef")
 
         val updated = requireNotNull(database.noteDao().getFolderById(folderId))
         assertEquals("Child", updated.name)
         assertEquals(parentId, updated.parentId)
-        assertEquals("school", updated.iconName)
+        assertEquals("math", updated.iconName)
         assertEquals("#abcdef", updated.iconColor)
         assertEquals(folderId, database.noteDao().getNoteById(noteId)?.folderId)
     }

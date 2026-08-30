@@ -358,6 +358,10 @@ internal class InkStrokeInputHandler(
                         throw error
                     }
                     onInProgressInkIdChanged(inkId)
+                    // This barrier is local to the canvas route. Publish it only after the
+                    // AndroidX start succeeds; clearActiveStrokeState handles every terminal
+                    // and failed-start path.
+                    state.activeStylusStroke = isStylusLikeTool
                     inProgressInkBrushes[inkId] = activeBrush
                     pendingInkStrokeMetadataByInkId[inkId] = PendingInkStrokeMetadata(
                         noteId = noteId,
@@ -514,6 +518,7 @@ internal class InkStrokeInputHandler(
     }
 
     private fun clearActiveStrokeState(clearClip: Boolean) {
+        state.activeStylusStroke = false
         onActivePredictionSessionChanged(null)
         onInProgressInkIdChanged(null)
         onInProgressStrokeIdChanged(null)

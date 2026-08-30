@@ -13,8 +13,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.R
 import kotlin.math.roundToInt
 
 internal data class WorkspaceNoteDrag(
@@ -65,7 +67,7 @@ internal fun BoxScope.WorkspaceDragLayer(
         shape = MaterialTheme.shapes.small,
     ) { Text(drag.title, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) }
     Text(
-        text = "取消",
+        text = stringResource(R.string.common_cancel),
         color = Color.White,
         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp),
     )

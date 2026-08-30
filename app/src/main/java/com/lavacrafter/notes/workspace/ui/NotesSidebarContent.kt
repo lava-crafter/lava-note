@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.workspace.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Row
@@ -25,11 +26,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.stringResource
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.buildFolderTree
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 
 @Composable
 fun NotesSidebarContent(
@@ -48,19 +57,20 @@ fun NotesSidebarContent(
 
     LazyColumn(Modifier.fillMaxSize()) {
         notesByFolder[null].orEmpty().takeIf { it.isNotEmpty() }?.let { unfiledNotes ->
-            item { SidebarSectionLabel("未分类笔记") }
+            item { SidebarSectionLabel(stringResource(R.string.home_unfiled_notes)) }
             items(unfiledNotes, key = { "note-${it.id}" }) { note ->
                 NoteRow(note, 0, { onNoteSelected(note.id) }, onNoteDragStart, onNoteDrag, onNoteDragEnd, onNoteDragCancel)
             }
         }
 
         if (folderTree.isNotEmpty()) {
-            item { SidebarSectionLabel("文件夹") }
+            item { SidebarSectionLabel(stringResource(R.string.home_folders)) }
             folderTree.forEach { node ->
                 item(key = "folder-${node.folder.id}") {
                     FolderRow(
                         folder = node.folder,
                         depth = node.depth,
+                        selected = selectedFolderId == node.folder.id,
                         onClick = { onFolderSelected(node.folder.id) },
                     )
                 }
@@ -86,11 +96,22 @@ private fun SidebarSectionLabel(label: String) {
 private fun FolderRow(
     folder: FolderEntity,
     depth: Int,
+    selected: Boolean,
     onClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .lavaFocusIndicator()
+            .semantics {
+                role = Role.Button
+                contentDescription = folder.name
+                this.selected = selected
+            }
+            .background(
+                if (selected) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent,
+                MaterialTheme.shapes.small,
+            )
             .clickable(onClick = onClick)
             .padding(start = 16.dp + 16.dp * depth, end = 16.dp, top = 9.dp, bottom = 9.dp),
     ) {
@@ -119,6 +140,11 @@ private fun NoteRow(
         modifier = Modifier
             .fillMaxWidth()
             .onGloballyPositioned { coordinates = it }
+            .lavaFocusIndicator()
+            .semantics {
+                role = Role.Button
+                contentDescription = note.title
+            }
             .pointerInput(note.id) {
                 detectDragGesturesAfterLongPress(
                     onDragStart = { localOffset ->

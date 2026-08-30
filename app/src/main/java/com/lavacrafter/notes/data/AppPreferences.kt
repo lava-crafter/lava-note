@@ -37,6 +37,74 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 
 enum class WorkspaceBackAction { CloseFocusedTab, CloseWorkspace }
 
+enum class UiShapeProfile {
+    EXPRESSIVE,
+    SQUARE;
+
+    companion object {
+        fun fromStored(value: String?): UiShapeProfile =
+            entries.firstOrNull { it.name == value } ?: EXPRESSIVE
+    }
+}
+
+enum class ToolbarDockPolicy {
+    DISABLED,
+    AUTO_EDGE;
+
+    companion object {
+        fun fromStored(value: String?): ToolbarDockPolicy =
+            entries.firstOrNull { it.name == value } ?: DISABLED
+    }
+}
+
+sealed interface LibraryLocationKey {
+    val storageKey: String
+
+    data object All : LibraryLocationKey {
+        override val storageKey = "all"
+    }
+
+    data object Recent : LibraryLocationKey {
+        override val storageKey = "recent"
+    }
+
+    data object Trash : LibraryLocationKey {
+        override val storageKey = "trash"
+    }
+
+    data class Folder(val id: Long) : LibraryLocationKey {
+        init {
+            require(id >= 0L) { "Library folder ids must be non-negative." }
+        }
+
+        override val storageKey = "folder:$id"
+    }
+
+    companion object {
+        fun fromStorageKey(value: String?): LibraryLocationKey? = when (value) {
+            All.storageKey -> All
+            Recent.storageKey -> Recent
+            Trash.storageKey -> Trash
+            else -> value
+                ?.takeIf { it.startsWith("folder:") }
+                ?.removePrefix("folder:")
+                ?.toLongOrNull()
+                ?.takeIf { it >= 0L }
+                ?.let(::Folder)
+        }
+    }
+}
+
+enum class LibraryContentMode {
+    GRID,
+    DETAILS;
+
+    companion object {
+        fun fromStored(value: String?): LibraryContentMode =
+            entries.firstOrNull { it.name == value } ?: GRID
+    }
+}
+
 enum class PaperStyle(val storageId: String, val displayName: String) {
     Blank("blank", "Blank"),
     Lined("lined", "Lined"),
@@ -61,11 +129,15 @@ class AppPreferences(private val context: Context) {
         val GRID_TYPE = stringPreferencesKey("grid_type")
         val DEFAULT_CANVAS_CONFIG = stringPreferencesKey("default_canvas_config")
         val BRUSH_SETTINGS = stringPreferencesKey("brush_settings")
+        val QUICK_COLOR_SETTINGS = stringPreferencesKey("quick_color_settings")
         val TOOLBAR_CONFIG = stringPreferencesKey("toolbar_config")
         val ACCENT_COLOR = stringPreferencesKey("accent_color")
         val WORKSPACE_BACK_ACTION = stringPreferencesKey("workspace_back_action")
         val POST_STROKE_CORRECTION_ENABLED = booleanPreferencesKey("post_stroke_correction_enabled")
         val STROKE_PREDICTION_ENABLED = booleanPreferencesKey("stroke_prediction_enabled")
+        val UI_SHAPE_PROFILE = stringPreferencesKey("ui_shape_profile")
+        val TOOLBAR_DOCK_POLICY = stringPreferencesKey("toolbar_dock_policy")
+        private const val LIBRARY_VIEW_MODE_PREFIX = "library_view_mode:"
     }
 
     val isStylusOnly: Flow<Boolean> = context.dataStore.data
@@ -93,6 +165,11 @@ class AppPreferences(private val context: Context) {
             decodeBrushSettings(preferences[BRUSH_SETTINGS])
         }
 
+    val quickColorSettings: Flow<QuickColorSettingsSnapshot> = context.dataStore.data
+        .map { preferences ->
+            decodeQuickColorSettings(preferences[QUICK_COLOR_SETTINGS])
+        }
+
     val toolbarConfig: Flow<ToolbarLayoutConfig> = context.dataStore.data
         .map { preferences ->
             decodeToolbarConfig(preferences[TOOLBAR_CONFIG])
@@ -114,6 +191,17 @@ class AppPreferences(private val context: Context) {
 
     val strokePredictionEnabled: Flow<Boolean> = context.dataStore.data
         .map { preferences -> preferences[STROKE_PREDICTION_ENABLED] ?: true }
+
+    val uiShapeProfile: Flow<UiShapeProfile> = context.dataStore.data
+        .map { preferences -> UiShapeProfile.fromStored(preferences[UI_SHAPE_PROFILE]) }
+
+    val toolbarDockPolicy: Flow<ToolbarDockPolicy> = context.dataStore.data
+        .map { preferences -> ToolbarDockPolicy.fromStored(preferences[TOOLBAR_DOCK_POLICY]) }
+
+    fun libraryContentMode(location: LibraryLocationKey): Flow<LibraryContentMode> = context.dataStore.data
+        .map { preferences ->
+            LibraryContentMode.fromStored(preferences[libraryViewModeKey(location)])
+        }
 
     suspend fun setStylusOnly(enabled: Boolean) {
         context.dataStore.edit { preferences ->
@@ -142,6 +230,12 @@ class AppPreferences(private val context: Context) {
     suspend fun setBrushSettings(settings: BrushSettingsSnapshot) {
         context.dataStore.edit { preferences ->
             preferences[BRUSH_SETTINGS] = encodeBrushSettings(settings)
+        }
+    }
+
+    suspend fun setQuickColorSettings(settings: QuickColorSettingsSnapshot) {
+        context.dataStore.edit { preferences ->
+            preferences[QUICK_COLOR_SETTINGS] = encodeQuickColorSettings(settings.sanitized())
         }
     }
 
@@ -176,6 +270,27 @@ class AppPreferences(private val context: Context) {
         }
     }
 
+    suspend fun setUiShapeProfile(profile: UiShapeProfile) {
+        context.dataStore.edit { preferences ->
+            preferences[UI_SHAPE_PROFILE] = profile.name
+        }
+    }
+
+    suspend fun setToolbarDockPolicy(policy: ToolbarDockPolicy) {
+        context.dataStore.edit { preferences ->
+            preferences[TOOLBAR_DOCK_POLICY] = policy.name
+        }
+    }
+
+    suspend fun setLibraryContentMode(location: LibraryLocationKey, mode: LibraryContentMode) {
+        context.dataStore.edit { preferences ->
+            preferences[libraryViewModeKey(location)] = mode.name
+        }
+    }
+
+    private fun libraryViewModeKey(location: LibraryLocationKey) =
+        stringPreferencesKey("$LIBRARY_VIEW_MODE_PREFIX${location.storageKey}")
+
     @OptIn(ExperimentalSerializationApi::class)
     private fun encodeBrushSettings(settings: BrushSettingsSnapshot): String {
         val bytes = ProtoBuf.encodeToByteArray(BrushSettingsSnapshot.serializer(), settings)
@@ -183,7 +298,7 @@ class AppPreferences(private val context: Context) {
     }
 
     @OptIn(ExperimentalSerializationApi::class)
-    private fun decodeBrushSettings(encoded: String?): BrushSettingsSnapshot {
+    internal fun decodeBrushSettings(encoded: String?): BrushSettingsSnapshot {
         if (encoded.isNullOrBlank()) {
             return BrushSettingsSnapshot()
         }
@@ -191,6 +306,21 @@ class AppPreferences(private val context: Context) {
             val bytes = Base64.decode(encoded, Base64.NO_WRAP)
             ProtoBuf.decodeFromByteArray(BrushSettingsSnapshot.serializer(), bytes)
         }.getOrDefault(BrushSettingsSnapshot())
+    }
+
+    @OptIn(ExperimentalSerializationApi::class)
+    private fun encodeQuickColorSettings(settings: QuickColorSettingsSnapshot): String {
+        val bytes = ProtoBuf.encodeToByteArray(QuickColorSettingsSnapshot.serializer(), settings.sanitized())
+        return Base64.encodeToString(bytes, Base64.NO_WRAP)
+    }
+
+    @OptIn(ExperimentalSerializationApi::class)
+    internal fun decodeQuickColorSettings(encoded: String?): QuickColorSettingsSnapshot {
+        if (encoded.isNullOrBlank()) return QuickColorSettingsSnapshot()
+        return runCatching {
+            val bytes = Base64.decode(encoded, Base64.NO_WRAP)
+            ProtoBuf.decodeFromByteArray(QuickColorSettingsSnapshot.serializer(), bytes).sanitized()
+        }.getOrDefault(QuickColorSettingsSnapshot())
     }
 
     @OptIn(ExperimentalSerializationApi::class)

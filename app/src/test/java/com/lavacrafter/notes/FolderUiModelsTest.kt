@@ -18,8 +18,10 @@ limitations under the License.
 
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.library.SUPPORTED_FOLDER_ICON_NAMES
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -38,6 +40,12 @@ class FolderUiModelsTest {
     }
 
     @Test
+    fun academicFolderIconOptionsResolveByName() {
+        assertEquals("math", folderIconOption("math").name)
+        assertEquals("psychology", folderIconOption("psychology").name)
+    }
+
+    @Test
     fun legacyTreeKeepsStableOrderAndDepth() {
         val tree = buildFolderTree(folders)
 
@@ -46,32 +54,41 @@ class FolderUiModelsTest {
     }
 
     @Test
-    fun sidebarTreeContainsGuideAndSiblingMetadata() {
+    fun sidebarTreeRetainsHierarchyForIndentationAndExpansion() {
         val tree = buildSidebarFolderTree(folders)
         val rootA = tree.single { it.folder.id == 1L }
         val childA = tree.single { it.folder.id == 2L }
         val grandchild = tree.single { it.folder.id == 5L }
-        val childB = tree.single { it.folder.id == 3L }
-        val rootB = tree.single { it.folder.id == 4L }
 
         assertTrue(rootA.hasChildren)
-        assertFalse(rootA.isLastSibling)
+        assertEquals(0, rootA.depth)
         assertEquals(emptyList<Long>(), rootA.ancestorIds)
-        assertEquals(emptyList<Boolean>(), rootA.ancestorGuideMask)
 
         assertTrue(childA.hasChildren)
-        assertFalse(childA.isLastSibling)
+        assertEquals(1, childA.depth)
         assertEquals(listOf(1L), childA.ancestorIds)
-        assertEquals(listOf(true), childA.ancestorGuideMask)
 
         assertFalse(grandchild.hasChildren)
-        assertTrue(grandchild.isLastSibling)
+        assertEquals(2, grandchild.depth)
         assertEquals(listOf(1L, 2L), grandchild.ancestorIds)
-        assertEquals(listOf(true, true), grandchild.ancestorGuideMask)
+    }
 
-        assertTrue(childB.isLastSibling)
-        assertEquals(listOf(true), childB.ancestorGuideMask)
-        assertTrue(rootB.isLastSibling)
+    @Test
+    fun folderTreeGuideUsesFixedIndentationAndOnlyVerticalLevelIndicators() {
+        assertEquals(
+            FolderTreeGuideLayout(width = 28.dp, verticalLineX = null),
+            folderTreeGuideLayout(0),
+        )
+        assertEquals(
+            FolderTreeGuideLayout(width = 44.dp, verticalLineX = 8.dp),
+            folderTreeGuideLayout(1),
+        )
+        assertEquals(
+            FolderTreeGuideLayout(width = 60.dp, verticalLineX = 24.dp),
+            folderTreeGuideLayout(2),
+        )
+
+        assertNull(folderTreeGuideLayout(0).verticalLineX)
     }
 
     @Test

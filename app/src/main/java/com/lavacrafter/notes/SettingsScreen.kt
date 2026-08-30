@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.lavacrafter.notes.ui.toolbar.FloatingToolbarSettingsScreen
+import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 
 private enum class SettingsPage { Main, ToolbarCustomization }
 
@@ -14,12 +15,14 @@ fun SettingsScreen(
     onNavigateBack: () -> Unit,
     viewModel: SettingsViewModel,
     backupViewModel: BackupViewModel,
+    windowClass: LavaWindowClass = LavaWindowClass.Compact,
 ) {
     var currentPage by remember { mutableStateOf(SettingsPage.Main) }
     if (currentPage == SettingsPage.ToolbarCustomization) {
         FloatingToolbarSettingsScreen(
             onNavigateBack = { currentPage = SettingsPage.Main },
             viewModel = viewModel,
+            windowClass = windowClass,
         )
     } else {
         SettingsMainScreen(
@@ -27,6 +30,7 @@ fun SettingsScreen(
             onNavigateToToolbarCustomization = { currentPage = SettingsPage.ToolbarCustomization },
             viewModel = viewModel,
             backupViewModel = backupViewModel,
+            windowClass = windowClass,
         )
     }
 }

@@ -17,15 +17,21 @@ limitations under the License.
 */
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
@@ -41,51 +47,159 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.PopupProperties
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.math.MathEditorOperation
 import com.lavacrafter.notes.PdfImportInsertionPoint
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.canvas.tools.BrushPresetId
 import com.lavacrafter.notes.canvas.tools.BrushPresetState
+import com.lavacrafter.notes.canvas.tools.formatRgbHex
+import com.lavacrafter.notes.canvas.tools.fountainPenStatusStrokeWidth
+import com.lavacrafter.notes.data.ToolbarDockPolicy
+import com.lavacrafter.notes.data.QuickColorFamily
+import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.shape.ShapeToolMode
 import com.lavacrafter.notes.ui.toolbar.FloatingNoteToolbar
+import com.lavacrafter.notes.ui.toolbar.getToolbarActionIcon
 import com.lavacrafter.notes.ui.toolbar.MaterialLassoSelect
 import com.lavacrafter.notes.ui.toolbar.MaterialInkEraser
 import com.lavacrafter.notes.ui.toolbar.ToolbarAction
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
-import com.lavacrafter.notes.ui.toolbar.ToolbarPosition
+import com.lavacrafter.notes.ui.toolbar.QuickColorPresentation
+import com.lavacrafter.notes.ui.toolbar.ToolbarOrientation
+import com.lavacrafter.notes.ui.toolbar.resolveQuickColorIndices
+import com.lavacrafter.notes.ui.toolbar.glyphSize
+import com.lavacrafter.notes.ui.toolbar.resolveToolbarMetrics
+import com.lavacrafter.notes.ui.toolbar.resolveToolbarPresentation
+import com.lavacrafter.notes.ui.design.component.LavaIconButton
+import com.lavacrafter.notes.ui.design.component.LavaContextAction
+import com.lavacrafter.notes.ui.design.component.LavaMenu
+import com.lavacrafter.notes.ui.design.component.LavaSelectableIconButton
+import com.lavacrafter.notes.ui.design.component.LavaTooltip
+
+internal enum class ToolTapResult {
+    SelectOnly,
+    OpenSettings,
+}
+
+internal fun resolveToolTap(
+    selected: ToolType,
+    tapped: ToolType,
+): ToolTapResult = if (selected == tapped) {
+    ToolTapResult.OpenSettings
+} else {
+    ToolTapResult.SelectOnly
+}
+
+internal fun quickColorToolType(
+    selectedToolType: ToolType,
+    lastWritingToolType: ToolType,
+): ToolType = when (selectedToolType) {
+    ToolType.PEN, ToolType.HIGHLIGHTER -> selectedToolType
+    else -> lastWritingToolType
+}
+
+internal fun ToolType.quickColorFamily(): QuickColorFamily = when (this) {
+    ToolType.PEN -> QuickColorFamily.PEN
+    ToolType.HIGHLIGHTER -> QuickColorFamily.HIGHLIGHTER
+    else -> error("Quick colors require a writing tool")
+}
+
+internal fun shouldGateCanvasFingerInteraction(
+    activeStylusStroke: Boolean,
+    pointerType: PointerType,
+): Boolean = activeStylusStroke && pointerType == PointerType.Touch
+
+/** Gates only newly-started finger gestures; stylus and hover streams remain untouched. */
+internal fun Modifier.gateCanvasFingerInteraction(activeStylusStroke: Boolean): Modifier {
+    if (!activeStylusStroke) return this
+    return pointerInput(activeStylusStroke) {
+        awaitEachGesture {
+            val down = awaitFirstDown(
+                requireUnconsumed = false,
+                pass = PointerEventPass.Initial,
+            )
+            if (shouldGateCanvasFingerInteraction(activeStylusStroke, down.type)) {
+                val gatedPointerIds = mutableSetOf<PointerId>(down.id)
+                down.consume()
+                while (gatedPointerIds.isNotEmpty()) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                event.changes.forEach { change ->
+                    if (change.changedToDownIgnoreConsumed() && shouldGateCanvasFingerInteraction(activeStylusStroke, change.type)) {
+                        gatedPointerIds += change.id
+                    }
+                    if (change.id in gatedPointerIds) {
+                        change.consume()
+                        if (change.changedToUpIgnoreConsumed()) {
+                            gatedPointerIds -= change.id
+                        }
+                    }
+                }
+            }
+            }
+        }
+    }
+}
+
+private fun toolbarActionLabelResource(action: ToolbarAction): Int = when (action) {
+    ToolbarAction.PEN -> R.string.toolbar_action_pen
+    ToolbarAction.HIGHLIGHTER -> R.string.toolbar_action_highlighter
+    ToolbarAction.ERASER -> R.string.toolbar_action_eraser
+    ToolbarAction.LASSO -> R.string.toolbar_action_lasso
+    ToolbarAction.ADD_PAGE -> R.string.toolbar_action_add_page
+    ToolbarAction.PDF_IMPORT -> R.string.toolbar_action_pdf_import
+    ToolbarAction.MATH_PAGE -> R.string.toolbar_action_math_page
+    ToolbarAction.MATH_EDITOR -> R.string.toolbar_action_math_editor
+    ToolbarAction.SHAPES -> R.string.toolbar_action_shapes
+    ToolbarAction.UNDO -> R.string.toolbar_action_undo
+    ToolbarAction.REDO -> R.string.toolbar_action_redo
+}
 
 @Composable
 internal fun BoxScope.CanvasToolbarLayer(
     toolbarConfig: ToolbarLayoutConfig,
-    onToolbarPositionChanged: (ToolbarPosition) -> Unit,
+    toolbarDockPolicy: ToolbarDockPolicy,
+    onToolbarConfigChanged: (ToolbarLayoutConfig) -> Unit,
     onToolbarBoundsChanged: (androidx.compose.ui.geometry.Rect?) -> Unit,
     selectedToolType: ToolType,
+    lastWritingToolType: ToolType,
     activeMenuTool: ToolType?,
     onActiveMenuToolChange: (ToolType?) -> Unit,
     onSelectedToolTypeChange: (ToolType) -> Unit,
@@ -94,13 +208,12 @@ internal fun BoxScope.CanvasToolbarLayer(
     onSelectedPenPresetIdChange: (BrushPresetId) -> Unit,
     selectedHighlighterPresetId: BrushPresetId,
     onSelectedHighlighterPresetIdChange: (BrushPresetId) -> Unit,
-    penPreset1: BrushPresetState,
-    penPreset2: BrushPresetState,
-    pencilPreset: BrushPresetState,
-    highlighterPreset1: BrushPresetState,
-    highlighterPreset2: BrushPresetState,
+    penPresets: List<BrushPresetState>,
+    highlighterPresets: List<BrushPresetState>,
+    quickColorSettings: QuickColorSettingsSnapshot,
+    onQuickColorSelect: (QuickColorFamily, Int?) -> Unit,
+    onQuickColorUpdate: (QuickColorFamily, Int, Int) -> Unit,
     eraserSize: Float,
-    interactionKey: Any?,
     onEraserSizeChange: (Float) -> Unit,
     pdfImportInFlight: Boolean,
     onOpenPdfImport: () -> Unit,
@@ -114,49 +227,262 @@ internal fun BoxScope.CanvasToolbarLayer(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onAddPage: () -> Unit,
-    onEnterReading: () -> Unit,
-    imageImportInFlight: Boolean,
-    onImportImage: () -> Unit,
-    pdfExportInFlight: Boolean,
-    onOpenPdfExport: () -> Unit,
+    activeStylusStroke: Boolean = false,
+    horizontalDockLeadingInset: Dp = 0.dp,
+    horizontalDockTrailingInset: Dp = 0.dp,
 ) {
+    var colorEditTarget by remember { mutableStateOf<ColorEditTarget?>(null) }
+    LaunchedEffect(activeMenuTool) {
+        if (activeMenuTool == null) colorEditTarget = null
+    }
+    val displayedWritingToolType = quickColorToolType(selectedToolType, lastWritingToolType)
+        .takeIf { it == ToolType.PEN || it == ToolType.HIGHLIGHTER }
+        ?: ToolType.PEN
+    val quickColorFamily = displayedWritingToolType.quickColorFamily()
+    val quickColorValues = quickColorSettings.colors(quickColorFamily)
+    val savedQuickColorIndex = when (quickColorFamily) {
+        QuickColorFamily.PEN -> quickColorSettings.lastPenIndex
+        QuickColorFamily.HIGHLIGHTER -> quickColorSettings.lastHighlighterIndex
+    }
+    val selectedQuickColorIndex = savedQuickColorIndex?.takeIf { index ->
+        val brushColor = when (quickColorFamily) {
+            QuickColorFamily.PEN -> penPresets.firstOrNull { it.id == selectedPenPresetId }?.color
+            QuickColorFamily.HIGHLIGHTER -> highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }?.color
+        }
+        brushColor?.toArgb() == quickColorValues.getOrNull(index)
+    }
+    val toolbarMetrics = resolveToolbarMetrics(toolbarConfig)
+    @Composable
+    fun BrushOrColorPanel(tool: ToolType) {
+        val target = colorEditTarget
+        if (target == null) {
+            BrushSettingsPanel(
+                toolType = tool,
+                selectedPenPresetId = selectedPenPresetId,
+                onSelectedPenPresetIdChange = onSelectedPenPresetIdChange,
+                selectedHighlighterPresetId = selectedHighlighterPresetId,
+                onSelectedHighlighterPresetIdChange = onSelectedHighlighterPresetIdChange,
+                penPresets = penPresets,
+                highlighterPresets = highlighterPresets,
+                onOpenColor = { colorEditTarget = ColorEditTarget.Brush(it) },
+                onClose = { onActiveMenuToolChange(null) },
+            )
+        } else {
+            val targetColor = when (target) {
+                is ColorEditTarget.Brush -> (penPresets + highlighterPresets)
+                    .firstOrNull { it.id == target.presetId }?.color ?: ComposeColor.Black
+                is ColorEditTarget.QuickColor -> ComposeColor(
+                    quickColorSettings.colors(target.family).getOrElse(target.index) { 0xFF000000.toInt() },
+                )
+            }
+            ColorSettingsPanel(
+                target = target,
+                color = targetColor,
+                onColorChange = { color ->
+                    when (target) {
+                        is ColorEditTarget.Brush -> {
+                            (penPresets + highlighterPresets).firstOrNull { it.id == target.presetId }?.color = color
+                            val family = if (penPresets.any { it.id == target.presetId }) {
+                                QuickColorFamily.PEN
+                            } else {
+                                QuickColorFamily.HIGHLIGHTER
+                            }
+                            onQuickColorSelect(family, null)
+                        }
+                        is ColorEditTarget.QuickColor -> {
+                            onQuickColorUpdate(target.family, target.index, color.toArgb())
+                            val preset = when (target.family) {
+                                QuickColorFamily.PEN -> penPresets.firstOrNull { it.id == selectedPenPresetId }
+                                QuickColorFamily.HIGHLIGHTER -> highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }
+                            }
+                            preset?.color = color
+                        }
+                    }
+                },
+                onBack = (target as? ColorEditTarget.Brush)?.let { { colorEditTarget = null } },
+                onClose = { onActiveMenuToolChange(null) },
+            )
+        }
+    }
+
+    fun onConfigurableToolTap(tappedTool: ToolType) {
+        when (resolveToolTap(selectedToolType, tappedTool)) {
+            ToolTapResult.SelectOnly -> {
+                onActiveMenuToolChange(null)
+                if (tappedTool == ToolType.SHAPES) onShapesModeEnabled()
+                onSelectedToolTypeChange(tappedTool)
+            }
+
+            ToolTapResult.OpenSettings -> onActiveMenuToolChange(tappedTool)
+        }
+    }
+
+    /** One dispatcher is shared by inline buttons and toolbar-overflow menu items. */
+    fun performToolbarAction(action: ToolbarAction) {
+        if (activeStylusStroke) return
+        when (action) {
+            ToolbarAction.PEN -> onConfigurableToolTap(ToolType.PEN)
+            ToolbarAction.HIGHLIGHTER -> onConfigurableToolTap(ToolType.HIGHLIGHTER)
+            ToolbarAction.ERASER -> onConfigurableToolTap(ToolType.ERASER)
+            ToolbarAction.SHAPES -> onConfigurableToolTap(ToolType.SHAPES)
+            ToolbarAction.LASSO -> onSelectedToolTypeChange(
+                if (selectedToolType == ToolType.LASSO) ToolType.PEN else ToolType.LASSO,
+            )
+            ToolbarAction.ADD_PAGE -> onAddPage()
+            ToolbarAction.PDF_IMPORT -> if (!pdfImportInFlight) onOpenPdfImport()
+            ToolbarAction.MATH_PAGE -> onNavigateToMathPage()
+            ToolbarAction.MATH_EDITOR -> onOpenMathEditor(MathEditorOperation.FUNCTION)
+            ToolbarAction.UNDO -> onUndo()
+            ToolbarAction.REDO -> onRedo()
+        }
+    }
+
+    @Composable
+    fun buildOverflowActions(actions: List<ToolbarAction>): List<LavaContextAction> = actions.map { action ->
+        val label = stringResource(toolbarActionLabelResource(action))
+        LavaContextAction(
+            id = "toolbar-overflow-${action.name.lowercase()}",
+            label = label,
+            contentDescription = label,
+            enabled = !activeStylusStroke && (action != ToolbarAction.PDF_IMPORT || !pdfImportInFlight),
+            onClick = { performToolbarAction(action) },
+            leadingIcon = {
+                if (action == ToolbarAction.PDF_IMPORT && pdfImportInFlight) {
+                    CircularProgressIndicator(Modifier.size(toolbarMetrics.glyphSize()), strokeWidth = 2.dp)
+                } else {
+                    Icon(getToolbarActionIcon(action), contentDescription = null)
+                }
+            },
+        )
+    }
+
+    fun shouldShowToolMenu(
+        tool: ToolType,
+        action: ToolbarAction,
+        quickColorHostAction: ToolbarAction? = null,
+    ): Boolean {
+        if (activeStylusStroke) return false
+        return when (colorEditTarget) {
+            is ColorEditTarget.QuickColor ->
+                activeMenuTool == selectedToolType && action == quickColorHostAction
+            else -> activeMenuTool == tool && selectedToolType == tool
+        }
+    }
+
     FloatingNoteToolbar(
         config = toolbarConfig,
-        onPositionChanged = onToolbarPositionChanged,
+        metrics = toolbarMetrics,
+        dockPolicy = toolbarDockPolicy,
+        modifier = Modifier
+            .automationTag(AutomationTags.canvasToolbar)
+            .gateCanvasFingerInteraction(activeStylusStroke),
+        onConfigChanged = onToolbarConfigChanged,
+        moveToolbarContentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_toolbar_move),
+        onDragStarted = { onActiveMenuToolChange(null) },
         onBoundsChanged = onToolbarBoundsChanged,
-    ) { action ->
-        when (action) {
+        horizontalDockLeadingInset = horizontalDockLeadingInset,
+        horizontalDockTrailingInset = horizontalDockTrailingInset,
+    ) {
+        val presentation = resolveToolbarPresentation(
+            configuredActions = config.visibleActions,
+            selectedToolType = selectedToolType,
+            availableMainAxis = availableMainAxis,
+            slotSize = metrics.actionSlotSize,
+            selectedQuickColorIndex = selectedQuickColorIndex,
+            lastQuickColorIndex = savedQuickColorIndex,
+        )
+        val inlineWritingActionIndex = presentation.inlineActions.indexOfLast {
+            it == ToolbarAction.PEN || it == ToolbarAction.HIGHLIGHTER
+        }
+        val showQuickColors =
+            inlineWritingActionIndex >= 0 && presentation.quickColorPresentation != QuickColorPresentation.HIDDEN
+        val quickColorIndices = if (showQuickColors) {
+            resolveQuickColorIndices(
+                presentation = presentation.quickColorPresentation,
+                colorCount = quickColorValues.size,
+                selectedIndex = selectedQuickColorIndex,
+                lastIndex = savedQuickColorIndex,
+            )
+        } else {
+            emptyList()
+        }
+        val scrollState = rememberScrollState()
+        val mainAxisModifier = if (presentation.requiresScrollFallback) {
+            if (orientation == ToolbarOrientation.HORIZONTAL) {
+                Modifier.horizontalScroll(scrollState)
+            } else {
+                Modifier.verticalScroll(scrollState)
+            }
+        } else {
+            Modifier
+        }
+
+        fun onQuickColorClick(colorIndex: Int) {
+            if (activeStylusStroke) return
+            if (colorIndex !in quickColorValues.indices) return
+            if (selectedToolType == displayedWritingToolType && selectedQuickColorIndex == colorIndex) {
+                colorEditTarget = ColorEditTarget.QuickColor(quickColorFamily, colorIndex)
+                onActiveMenuToolChange(selectedToolType)
+            } else {
+                val color = ComposeColor(quickColorValues[colorIndex])
+                when (quickColorFamily) {
+                    QuickColorFamily.PEN -> penPresets.firstOrNull { it.id == selectedPenPresetId }?.color = color
+                    QuickColorFamily.HIGHLIGHTER -> highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }?.color = color
+                }
+                onQuickColorSelect(quickColorFamily, colorIndex)
+                onSelectedToolTypeChange(displayedWritingToolType)
+            }
+        }
+
+        @Composable
+        fun QuickColors() {
+            if (showQuickColors) {
+                QuickColorGroup(
+                    colors = quickColorValues,
+                    visibleIndices = quickColorIndices,
+                    selectedIndex = selectedQuickColorIndex,
+                    orientation = orientation,
+                    metrics = metrics,
+                    onColorClick = ::onQuickColorClick,
+                )
+            }
+        }
+
+        @Composable
+        fun ToolbarActionContent(action: ToolbarAction) {
+            when (action) {
             ToolbarAction.PEN -> {
+                val selectedPenPreset = penPresets.firstOrNull { it.id == selectedPenPresetId } ?: penPresets.first()
                 ToolButtonWithMenu(
-                    icon = Icons.Default.Draw,
-                    contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_pen),
+                    icon = ImageVector.vectorResource(com.lavacrafter.notes.R.drawable.ic_stylus_fountain_pen),
+                    contentDescription = stringResource(
+                        com.lavacrafter.notes.R.string.canvas_tool_fountain_pen_status,
+                        formatRgbHex(selectedPenPreset.effectiveColor),
+                        com.lavacrafter.notes.canvas.tools.formatBrushSize(selectedPenPreset.size),
+                    ),
+                    automationTag = AutomationTags.canvasActionPen,
                     isSelected = selectedToolType == ToolType.PEN,
-                    onClick = {
-                        if (selectedToolType == ToolType.PEN) onActiveMenuToolChange(ToolType.PEN)
-                        onSelectedToolTypeChange(ToolType.PEN)
-                    },
-                    showMenu = activeMenuTool == ToolType.PEN,
+                    onClick = { performToolbarAction(ToolbarAction.PEN) },
+                    showMenu = shouldShowToolMenu(
+                        tool = ToolType.PEN,
+                        action = ToolbarAction.PEN,
+                        quickColorHostAction = presentation.inlineActions.getOrNull(inlineWritingActionIndex),
+                    ),
                     onDismissMenu = { onActiveMenuToolChange(null) },
-                    indicatorColor = when (selectedPenPresetId) {
-                        BrushPresetId.PEN_1 -> penPreset1.effectiveColor
-                        BrushPresetId.PEN_2 -> penPreset2.effectiveColor
-                        BrushPresetId.PENCIL -> penPreset1.effectiveColor
-                        BrushPresetId.HIGHLIGHTER_1, BrushPresetId.HIGHLIGHTER_2 -> penPreset1.effectiveColor
-                    },
+                    indicatorColor = selectedPenPreset.effectiveColor,
+                    buttonSize = metrics.actionSlotSize,
+                    iconSize = metrics.glyphSize(),
+                    visualInset = metrics.selectionVisualInset,
+                    indicatorWidth = metrics.statusIndicatorWidth,
+                    indicatorThickness = fountainPenStatusStrokeWidth(selectedPenPreset.size).coerceIn(
+                        metrics.statusIndicatorMinThickness,
+                        metrics.statusIndicatorMaxThickness,
+                    ),
+                    indicatorBottomInset = metrics.statusIndicatorBottomInset,
+                    indicatorBorderWidth = metrics.statusIndicatorBorderWidth,
+                    indicatorAutomationTag = AutomationTags.canvasActionPenIndicator,
                 ) {
-                    BrushSettingsPanel(
-                        toolType = ToolType.PEN,
-                        selectedPenPresetId = selectedPenPresetId,
-                        onSelectedPenPresetIdChange = onSelectedPenPresetIdChange,
-                        selectedHighlighterPresetId = selectedHighlighterPresetId,
-                        onSelectedHighlighterPresetIdChange = onSelectedHighlighterPresetIdChange,
-                        penPreset1 = penPreset1,
-                        penPreset2 = penPreset2,
-                        pencilPreset = pencilPreset,
-                        highlighterPreset1 = highlighterPreset1,
-                        highlighterPreset2 = highlighterPreset2,
-                        onClose = { onActiveMenuToolChange(null) }
-                    )
+                    BrushOrColorPanel(ToolType.PEN)
                 }
             }
 
@@ -164,32 +490,27 @@ internal fun BoxScope.CanvasToolbarLayer(
                 ToolButtonWithMenu(
                     icon = Icons.Default.Brush,
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_highlighter),
+                    automationTag = AutomationTags.canvasActionHighlighter,
                     isSelected = selectedToolType == ToolType.HIGHLIGHTER,
-                    onClick = {
-                        if (selectedToolType == ToolType.HIGHLIGHTER) onActiveMenuToolChange(ToolType.HIGHLIGHTER)
-                        onSelectedToolTypeChange(ToolType.HIGHLIGHTER)
-                    },
-                    showMenu = activeMenuTool == ToolType.HIGHLIGHTER,
+                    onClick = { performToolbarAction(ToolbarAction.HIGHLIGHTER) },
+                    showMenu = shouldShowToolMenu(
+                        tool = ToolType.HIGHLIGHTER,
+                        action = ToolbarAction.HIGHLIGHTER,
+                        quickColorHostAction = presentation.inlineActions.getOrNull(inlineWritingActionIndex),
+                    ),
                     onDismissMenu = { onActiveMenuToolChange(null) },
-                    indicatorColor = when (selectedHighlighterPresetId) {
-                        BrushPresetId.HIGHLIGHTER_1 -> highlighterPreset1.effectiveColor
-                        BrushPresetId.HIGHLIGHTER_2 -> highlighterPreset1.effectiveColor
-                        BrushPresetId.PEN_1, BrushPresetId.PEN_2, BrushPresetId.PENCIL -> highlighterPreset1.effectiveColor
-                    },
+                    indicatorColor = highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }
+                        ?.effectiveColor ?: highlighterPresets.first().effectiveColor,
+                    buttonSize = metrics.actionSlotSize,
+                    iconSize = metrics.glyphSize(),
+                    visualInset = metrics.selectionVisualInset,
+                    indicatorWidth = metrics.statusIndicatorWidth,
+                    indicatorThickness = metrics.statusIndicatorMinThickness,
+                    indicatorBottomInset = metrics.statusIndicatorBottomInset,
+                    indicatorBorderWidth = metrics.statusIndicatorBorderWidth,
+                    indicatorAutomationTag = AutomationTags.canvasActionHighlighterIndicator,
                 ) {
-                    BrushSettingsPanel(
-                        toolType = ToolType.HIGHLIGHTER,
-                        selectedPenPresetId = selectedPenPresetId,
-                        onSelectedPenPresetIdChange = onSelectedPenPresetIdChange,
-                        selectedHighlighterPresetId = selectedHighlighterPresetId,
-                        onSelectedHighlighterPresetIdChange = onSelectedHighlighterPresetIdChange,
-                        penPreset1 = penPreset1,
-                        penPreset2 = penPreset2,
-                        pencilPreset = pencilPreset,
-                        highlighterPreset1 = highlighterPreset1,
-                        highlighterPreset2 = highlighterPreset2,
-                        onClose = { onActiveMenuToolChange(null) }
-                    )
+                    BrushOrColorPanel(ToolType.HIGHLIGHTER)
                 }
             }
 
@@ -197,87 +518,98 @@ internal fun BoxScope.CanvasToolbarLayer(
                 ToolButtonWithMenu(
                     icon = MaterialInkEraser,
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_eraser),
+                    automationTag = AutomationTags.canvasActionEraser,
                     isSelected = selectedToolType == ToolType.ERASER,
-                    onClick = {
-                        if (selectedToolType == ToolType.ERASER) onActiveMenuToolChange(ToolType.ERASER)
-                        onSelectedToolTypeChange(ToolType.ERASER)
-                    },
-                    showMenu = activeMenuTool == ToolType.ERASER,
-                    onDismissMenu = { onActiveMenuToolChange(null) }
+                    onClick = { performToolbarAction(ToolbarAction.ERASER) },
+                    showMenu = activeMenuTool == ToolType.ERASER && selectedToolType == ToolType.ERASER,
+                    onDismissMenu = { onActiveMenuToolChange(null) },
+                    buttonSize = metrics.actionSlotSize,
+                    iconSize = metrics.glyphSize(),
+                    visualInset = metrics.selectionVisualInset,
                 ) {
                     EraserSettingsPanel(eraserSize = eraserSize, onEraserSizeChange = onEraserSizeChange)
                 }
             }
 
             ToolbarAction.ADD_PAGE -> {
-                IconButton(onClick = onAddPage) {
-                    Icon(
-                        Icons.Default.Add,
-                        contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_add_next_page),
-                        tint = ComposeColor.White,
-                    )
-                }
+                ToolbarActionIconButton(
+                    icon = Icons.Default.Add,
+                    contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_add_next_page),
+                    onClick = { performToolbarAction(ToolbarAction.ADD_PAGE) },
+                    modifier = Modifier.automationTag(AutomationTags.canvasActionAddPage),
+                    buttonSize = metrics.actionSlotSize,
+                    iconSize = metrics.glyphSize(),
+                )
             }
 
             ToolbarAction.PDF_IMPORT -> {
                 if (pdfImportInFlight) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp, color = ComposeColor.White)
-                } else {
-                    IconButton(onClick = onOpenPdfImport) {
-                        Icon(
-                            Icons.Filled.PictureAsPdf,
-                            contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_import_pdf),
-                            tint = ComposeColor.White,
+                    Box(Modifier.size(metrics.actionSlotSize), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(metrics.glyphSize()),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onSurface,
                         )
                     }
+                } else {
+                    ToolbarActionIconButton(
+                        icon = Icons.Filled.PictureAsPdf,
+                        contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_import_pdf),
+                        onClick = { performToolbarAction(ToolbarAction.PDF_IMPORT) },
+                        modifier = Modifier.automationTag(AutomationTags.canvasActionImportPdf),
+                        buttonSize = metrics.actionSlotSize,
+                        iconSize = metrics.glyphSize(),
+                    )
                 }
             }
 
             ToolbarAction.LASSO -> {
-                IconToggleButton(
-                    checked = selectedToolType == ToolType.LASSO,
-                    onCheckedChange = { checked -> onSelectedToolTypeChange(if (checked) ToolType.LASSO else ToolType.PEN) }
-                ) {
-                    Icon(
-                        imageVector = MaterialLassoSelect,
-                        contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_lasso),
-                        tint = if (selectedToolType == ToolType.LASSO) MaterialTheme.colorScheme.primary else ComposeColor.White,
-                    )
-                }
+                ToolbarActionIconButton(
+                    icon = MaterialLassoSelect,
+                    contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_lasso),
+                    selected = selectedToolType == ToolType.LASSO,
+                    onClick = { performToolbarAction(ToolbarAction.LASSO) },
+                    modifier = Modifier.automationTag(AutomationTags.canvasActionLasso),
+                    buttonSize = metrics.actionSlotSize,
+                    iconSize = metrics.glyphSize(),
+                    visualInset = metrics.selectionVisualInset,
+                )
             }
 
             ToolbarAction.MATH_PAGE -> {
-                IconButton(onClick = onNavigateToMathPage) {
-                    Icon(
-                        Icons.Default.Functions,
-                        contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_math_page),
-                        tint = ComposeColor.White,
-                    )
-                }
+                ToolbarActionIconButton(
+                    icon = Icons.Default.Functions,
+                    contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_math_page),
+                    onClick = { performToolbarAction(ToolbarAction.MATH_PAGE) },
+                    modifier = Modifier.automationTag(AutomationTags.canvasActionMathPage),
+                    buttonSize = metrics.actionSlotSize,
+                    iconSize = metrics.glyphSize(),
+                )
             }
 
             ToolbarAction.MATH_EDITOR -> {
-                IconButton(onClick = { onOpenMathEditor(MathEditorOperation.FUNCTION) }) {
-                    Icon(
-                        Icons.Default.Calculate,
-                        contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_math_editor),
-                        tint = ComposeColor.White,
-                    )
-                }
+                ToolbarActionIconButton(
+                    icon = Icons.Default.Calculate,
+                    contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_math_editor),
+                    onClick = { performToolbarAction(ToolbarAction.MATH_EDITOR) },
+                    modifier = Modifier.automationTag(AutomationTags.canvasActionMathEditor),
+                    buttonSize = metrics.actionSlotSize,
+                    iconSize = metrics.glyphSize(),
+                )
             }
 
             ToolbarAction.SHAPES -> {
                 ToolButtonWithMenu(
                     icon = Icons.Default.Hexagon,
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_shapes),
+                    automationTag = AutomationTags.canvasActionShapes,
                     isSelected = selectedToolType == ToolType.SHAPES,
-                    onClick = {
-                        if (selectedToolType == ToolType.SHAPES) onActiveMenuToolChange(ToolType.SHAPES)
-                        onShapesModeEnabled()
-                        onSelectedToolTypeChange(ToolType.SHAPES)
-                    },
-                    showMenu = activeMenuTool == ToolType.SHAPES,
-                    onDismissMenu = { onActiveMenuToolChange(null) }
+                    onClick = { performToolbarAction(ToolbarAction.SHAPES) },
+                    showMenu = activeMenuTool == ToolType.SHAPES && selectedToolType == ToolType.SHAPES,
+                    onDismissMenu = { onActiveMenuToolChange(null) },
+                    buttonSize = metrics.actionSlotSize,
+                    iconSize = metrics.glyphSize(),
+                    visualInset = metrics.selectionVisualInset,
                 ) {
                     ShapeSettingsPanel(
                         selectedMode = selectedShapeMode,
@@ -296,114 +628,252 @@ internal fun BoxScope.CanvasToolbarLayer(
             }
 
             ToolbarAction.UNDO -> {
-                IconButton(onClick = onUndo) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Undo,
-                        contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_undo),
-                        tint = ComposeColor.White,
+                ToolbarActionIconButton(
+                    icon = Icons.AutoMirrored.Filled.Undo,
+                    contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_undo),
+                    onClick = { performToolbarAction(ToolbarAction.UNDO) },
+                    modifier = Modifier.automationTag(AutomationTags.canvasActionUndo),
+                    buttonSize = metrics.actionSlotSize,
+                    iconSize = metrics.glyphSize(),
+                )
+            }
+
+            ToolbarAction.REDO -> {
+                ToolbarActionIconButton(
+                    icon = Icons.AutoMirrored.Filled.Redo,
+                    contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_redo),
+                    onClick = { performToolbarAction(ToolbarAction.REDO) },
+                    modifier = Modifier.automationTag(AutomationTags.canvasActionRedo),
+                    buttonSize = metrics.actionSlotSize,
+                    iconSize = metrics.glyphSize(),
+                )
+            }
+        }
+        }
+
+        if (orientation == ToolbarOrientation.HORIZONTAL) {
+            @Composable
+            fun Actions() {
+                presentation.inlineActions.forEachIndexed { index, action ->
+                    ToolbarActionContent(action)
+                    if (showQuickColors && index == inlineWritingActionIndex) {
+                        QuickColors()
+                    }
+                }
+                if (presentation.overflowActions.isNotEmpty()) {
+                    ToolbarOverflowButton(
+                        actions = buildOverflowActions(presentation.overflowActions),
+                        onOpen = { onActiveMenuToolChange(null) },
+                        activeStylusStroke = activeStylusStroke,
+                        buttonSize = metrics.actionSlotSize,
+                        iconSize = metrics.glyphSize(),
                     )
                 }
             }
 
-            ToolbarAction.REDO -> {
-                IconButton(onClick = onRedo) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Redo,
-                        contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_redo),
-                        tint = ComposeColor.White,
+            Row(
+                modifier = mainAxisModifier,
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(0.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) { Actions() }
+        } else {
+            Column(
+                modifier = mainAxisModifier,
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(0.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                presentation.inlineActions.forEachIndexed { index, action ->
+                    ToolbarActionContent(action)
+                    if (showQuickColors && index == inlineWritingActionIndex) {
+                        QuickColors()
+                    }
+                }
+                if (presentation.overflowActions.isNotEmpty()) {
+                    ToolbarOverflowButton(
+                        actions = buildOverflowActions(presentation.overflowActions),
+                        onOpen = { onActiveMenuToolChange(null) },
+                        activeStylusStroke = activeStylusStroke,
+                        buttonSize = metrics.actionSlotSize,
+                        iconSize = metrics.glyphSize(),
                     )
                 }
             }
         }
     }
 
+}
+
+@Composable
+private fun ToolbarOverflowButton(
+    actions: List<LavaContextAction>,
+    onOpen: () -> Unit,
+    activeStylusStroke: Boolean,
+    buttonSize: androidx.compose.ui.unit.Dp,
+    iconSize: androidx.compose.ui.unit.Dp,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val description = stringResource(R.string.canvas_more_options)
+    LaunchedEffect(activeStylusStroke) {
+        if (activeStylusStroke) expanded = false
+    }
+    Box {
+        LavaTooltip(text = description) {
+            LavaIconButton(
+                onClick = {
+                    if (!activeStylusStroke) {
+                        onOpen()
+                        expanded = true
+                    }
+                },
+                contentDescription = description,
+                minimumSize = buttonSize,
+                contentPadding = PaddingValues(0.dp),
+                modifier = Modifier
+                    .automationTag("canvas-toolbar-action-overflow")
+                    .gateCanvasFingerInteraction(activeStylusStroke),
+            ) {
+                Icon(Icons.Default.MoreVert, contentDescription = null, modifier = Modifier.size(iconSize))
+            }
+        }
+        LavaMenu(
+            expanded = expanded && !activeStylusStroke,
+            onDismissRequest = { expanded = false },
+            actions = actions,
+            modifier = Modifier.gateCanvasFingerInteraction(activeStylusStroke),
+        )
+    }
+}
+
+@Composable
+internal fun BoxScope.CanvasMoreMenuLayer(
+    interactionKey: Any?,
+    activeStylusStroke: Boolean = false,
+    onBoundsChanged: (androidx.compose.ui.geometry.Rect?) -> Unit = {},
+    pdfImportInFlight: Boolean,
+    onOpenPdfImport: () -> Unit,
+    imageImportInFlight: Boolean,
+    onImportImage: () -> Unit,
+    pdfExportInFlight: Boolean,
+    onOpenPdfExport: () -> Unit,
+    onEnterReading: () -> Unit,
+    onNavigateToMathPage: () -> Unit,
+    modifier: Modifier = Modifier,
+    embedded: Boolean = false,
+) {
     var showMoreMenu by remember { mutableStateOf(false) }
-    LaunchedEffect(interactionKey) { showMoreMenu = false }
+    val latestOnBoundsChanged = rememberUpdatedState(onBoundsChanged)
+    DisposableEffect(Unit) {
+        onDispose { latestOnBoundsChanged.value(null) }
+    }
+    LaunchedEffect(interactionKey, activeStylusStroke) {
+        showMoreMenu = false
+    }
     Box(
-        modifier = Modifier
-            .align(Alignment.TopEnd)
-            .padding(16.dp)
+        modifier = modifier.then(
+            if (embedded) {
+                Modifier
+            } else {
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(16.dp)
+            },
+        )
     ) {
-        FloatingActionButton(
-            onClick = { showMoreMenu = true },
-            shape = CircleShape,
-            containerColor = ComposeColor(0xD9303030),
-            contentColor = ComposeColor.White,
-            modifier = Modifier.size(48.dp)
-        ) {
-            Icon(
-                Icons.Default.MoreVert,
-                contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_more_options),
-            )
+        val moreDescription = stringResource(com.lavacrafter.notes.R.string.canvas_more_options)
+        LavaTooltip(text = moreDescription) {
+            LavaIconButton(
+                onClick = { if (!activeStylusStroke) showMoreMenu = true },
+                contentDescription = moreDescription,
+                containerColor = if (embedded) {
+                    androidx.compose.ui.graphics.Color.Transparent
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                modifier = Modifier
+                    .size(48.dp)
+                    .automationTag(AutomationTags.canvasActionMore)
+                    .gateCanvasFingerInteraction(activeStylusStroke)
+                    .onGloballyPositioned { latestOnBoundsChanged.value(it.boundsInRoot()) },
+            ) {
+                Icon(
+                    Icons.Default.MoreVert,
+                    contentDescription = null,
+                )
+            }
         }
 
-        DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
-            DropdownMenuItem(
-                text = { Text(stringResource(com.lavacrafter.notes.R.string.canvas_tool_add_page)) },
-                onClick = { onAddPage(); showMoreMenu = false },
-                leadingIcon = { Icon(Icons.Default.Add, null) },
-            )
-            DropdownMenuItem(
-                text = { Text(stringResource(com.lavacrafter.notes.R.string.canvas_menu_reading)) },
-                onClick = { onEnterReading(); showMoreMenu = false },
-                leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, null) },
-                modifier = Modifier.automationTag(AutomationTags.readingEnter),
-            )
-            DropdownMenuItem(
-                text = { Text(stringResource(com.lavacrafter.notes.R.string.canvas_tool_import_pdf)) },
-                onClick = { onOpenPdfImport(); showMoreMenu = false },
-                leadingIcon = { Icon(Icons.Default.PictureAsPdf, null) },
-            )
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        stringResource(
-                            if (imageImportInFlight) {
-                                com.lavacrafter.notes.R.string.canvas_menu_importing_image
-                            } else {
-                                com.lavacrafter.notes.R.string.canvas_menu_import_image
+        LavaMenu(
+            expanded = showMoreMenu && !activeStylusStroke,
+            onDismissRequest = { showMoreMenu = false },
+            modifier = Modifier.gateCanvasFingerInteraction(activeStylusStroke),
+            actions = listOf(
+                LavaContextAction(
+                    id = "add",
+                    label = stringResource(R.string.canvas_menu_add),
+                    onClick = {},
+                    leadingIcon = { Icon(Icons.Default.Add, null) },
+                    children = listOf(
+                        LavaContextAction(
+                            id = "image",
+                            label = stringResource(
+                                if (imageImportInFlight) {
+                                    R.string.canvas_menu_importing_image
+                                } else {
+                                    R.string.canvas_menu_add_image
+                                },
+                            ),
+                            onClick = onImportImage,
+                            enabled = !imageImportInFlight,
+                            leadingIcon = {
+                                if (imageImportInFlight) {
+                                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Default.Add, null)
+                                }
                             },
                         ),
-                    )
-                },
-                onClick = { onImportImage(); showMoreMenu = false },
-                enabled = !imageImportInFlight,
-                leadingIcon = {
-                    if (imageImportInFlight) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Default.Add, null)
-                    }
-                }
-            )
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        stringResource(
-                            if (pdfExportInFlight) {
-                                com.lavacrafter.notes.R.string.canvas_menu_exporting_pdf
-                            } else {
-                                com.lavacrafter.notes.R.string.canvas_menu_export_pdf
+                        LavaContextAction(
+                            id = "pdf",
+                            label = stringResource(R.string.canvas_menu_add_pdf),
+                            onClick = onOpenPdfImport,
+                            enabled = !pdfImportInFlight,
+                            leadingIcon = {
+                                if (pdfImportInFlight) {
+                                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Default.PictureAsPdf, null)
+                                }
                             },
                         ),
-                    )
-                },
-                onClick = { onOpenPdfExport(); showMoreMenu = false },
-                enabled = !pdfExportInFlight,
-                leadingIcon = {
-                    if (pdfExportInFlight) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Default.PictureAsPdf, null)
-                    }
-                }
-            )
-            DropdownMenuItem(
-                text = { Text(stringResource(com.lavacrafter.notes.R.string.canvas_tool_math_page)) },
-                onClick = { onNavigateToMathPage(); showMoreMenu = false },
-                leadingIcon = { Icon(Icons.Default.Functions, null) },
-            )
-        }
+                    ),
+                ),
+                LavaContextAction(
+                    id = "export-pdf",
+                    label = stringResource(
+                        if (pdfExportInFlight) R.string.canvas_menu_exporting_pdf else R.string.canvas_menu_export_pdf,
+                    ),
+                    onClick = onOpenPdfExport,
+                    enabled = !pdfExportInFlight,
+                    leadingIcon = {
+                        if (pdfExportInFlight) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        else Icon(Icons.Default.PictureAsPdf, null)
+                    },
+                ),
+                LavaContextAction(
+                    id = "reading-mode",
+                    label = stringResource(R.string.canvas_menu_reading),
+                    onClick = onEnterReading,
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, null) },
+                    modifier = Modifier.automationTag(AutomationTags.readingEnter),
+                ),
+                LavaContextAction(
+                    id = "math-workspace",
+                    label = stringResource(R.string.canvas_menu_math_workspace),
+                    onClick = onNavigateToMathPage,
+                    leadingIcon = { Icon(Icons.Default.Functions, null) },
+                ),
+            ),
+        )
     }
 }
 
@@ -440,32 +910,127 @@ private fun EraserSettingsPanel(
 internal fun ToolButtonWithMenu(
     icon: ImageVector,
     contentDescription: String? = null,
+    automationTag: String? = null,
     isSelected: Boolean,
     onClick: () -> Unit,
     showMenu: Boolean,
     onDismissMenu: () -> Unit,
     indicatorColor: ComposeColor? = null,
+    indicatorAutomationTag: String? = null,
+    indicatorThickness: androidx.compose.ui.unit.Dp = 3.dp,
+    indicatorWidth: androidx.compose.ui.unit.Dp = 24.dp,
+    indicatorBottomInset: androidx.compose.ui.unit.Dp = 3.dp,
+    indicatorBorderWidth: androidx.compose.ui.unit.Dp = 0.75.dp,
+    buttonSize: androidx.compose.ui.unit.Dp = resolveToolbarMetrics(ToolbarLayoutConfig()).actionSlotSize,
+    iconSize: androidx.compose.ui.unit.Dp = resolveToolbarMetrics(ToolbarLayoutConfig()).glyphSize(),
+    visualInset: androidx.compose.ui.unit.Dp = resolveToolbarMetrics(ToolbarLayoutConfig()).selectionVisualInset,
     menuContent: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
     Box {
-        IconButton(onClick = onClick) {
-            Icon(imageVector = icon, contentDescription = contentDescription, tint = if (isSelected) MaterialTheme.colorScheme.primary else ComposeColor.White)
+        val description = contentDescription.orEmpty()
+        LavaTooltip(text = description) {
+            LavaSelectableIconButton(
+                selected = isSelected,
+                onClick = onClick,
+                contentDescription = description,
+                contentColor = if (isSelected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                minimumSize = buttonSize,
+                visualInset = visualInset,
+                contentPadding = PaddingValues(0.dp),
+                modifier = Modifier.automationTag(automationTag),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(iconSize),
+                )
+            }
         }
         if (indicatorColor != null) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .size(width = 24.dp, height = 3.dp)
-                    .background(indicatorColor, CircleShape)
+                    .offset(y = -indicatorBottomInset)
+                    .size(width = indicatorWidth, height = indicatorThickness)
+                    .background(indicatorColor, androidx.compose.foundation.shape.CircleShape)
+                    .border(
+                        width = indicatorBorderWidth,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f),
+                        shape = androidx.compose.foundation.shape.CircleShape,
+                    )
+                    .automationTag(indicatorAutomationTag)
             )
         }
         DropdownMenu(
             expanded = showMenu,
             onDismissRequest = onDismissMenu,
             offset = DpOffset(0.dp, 10.dp),
-            properties = PopupProperties(focusable = true)
+            properties = PopupProperties(
+                focusable = true,
+                dismissOnClickOutside = true,
+            )
         ) {
             menuContent()
+        }
+    }
+}
+
+
+@Composable
+private fun ToolbarActionIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    selected: Boolean? = null,
+    enabled: Boolean = true,
+    buttonSize: androidx.compose.ui.unit.Dp = resolveToolbarMetrics(ToolbarLayoutConfig()).actionSlotSize,
+    iconSize: androidx.compose.ui.unit.Dp = resolveToolbarMetrics(ToolbarLayoutConfig()).glyphSize(),
+    visualInset: androidx.compose.ui.unit.Dp = resolveToolbarMetrics(ToolbarLayoutConfig()).selectionVisualInset,
+) {
+    LavaTooltip(text = contentDescription) {
+        if (selected == null) {
+            LavaIconButton(
+                onClick = onClick,
+                contentDescription = contentDescription,
+                enabled = enabled,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                minimumSize = buttonSize,
+                contentPadding = PaddingValues(0.dp),
+                modifier = modifier,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(iconSize),
+                )
+            }
+        } else {
+            LavaSelectableIconButton(
+                selected = selected,
+                onClick = onClick,
+                contentDescription = contentDescription,
+                enabled = enabled,
+                contentColor = if (selected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                minimumSize = buttonSize,
+                visualInset = visualInset,
+                contentPadding = PaddingValues(0.dp),
+                modifier = modifier,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(iconSize),
+                )
+            }
         }
     }
 }

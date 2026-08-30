@@ -1,6 +1,6 @@
 package com.lavacrafter.notes.workspace.ui
 
-import androidx.compose.foundation.border
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,11 +20,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.CanvasScreen
 import com.lavacrafter.notes.MathPageScreen
 import com.lavacrafter.notes.data.AppPreferences
@@ -43,11 +47,10 @@ import com.lavacrafter.notes.workspace.WorkspaceTabAvailability
 import com.lavacrafter.notes.workspace.TabId
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
+import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
 import kotlinx.coroutines.launch
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
-
-private val workspacePaneColors = listOf(Color(0xFF4EA3FF), Color(0xFFFF8A4E), Color(0xFF70D68C))
 
 @Composable
 internal fun WorkspacePaneHost(
@@ -71,7 +74,7 @@ internal fun WorkspacePaneHost(
     workspaceSidebarState: CanvasSidebarHostState,
     workspaceToolbarBounds: Rect?,
     onWorkspaceToolbarBoundsChanged: (Rect?) -> Unit,
-    onWorkspaceChromeContent: (PaneId, WorkspaceChromeContent?) -> Unit,
+    onWorkspaceChromeContent: (PaneId, CanvasHostedChromeContent?) -> Unit,
     onWorkspaceSidebarContent: (PaneId, CanvasSidebarContent?) -> Unit,
     readingTabId: TabId? = null,
     onReadingModeChanged: (TabId, Boolean) -> Unit = { _, _ -> },
@@ -81,19 +84,37 @@ internal fun WorkspacePaneHost(
     val activeTab = tabId?.let(state.tabs::get)
     val noteId = activeTab?.noteId
     val focused = state.focusedPaneId == paneId
+    val paneDescription = stringResource(R.string.workspace_pane_description, paneId.value)
+    val paneStateDescription = stringResource(
+        if (focused) R.string.workspace_pane_focused else R.string.workspace_pane_not_focused,
+    )
     val scope = rememberCoroutineScope()
-    val color = workspacePaneColors[pane.colorSlot.mod(workspacePaneColors.size)]
+    val color = with(androidx.compose.material3.MaterialTheme.colorScheme) {
+        listOf(primary, tertiary, secondary)[pane.colorSlot.mod(3)]
+    }
     var currentPaneBounds by remember(paneId) { mutableStateOf<Rect?>(null) }
     Box(
         Modifier
             .fillMaxSize()
             .automationTag(AutomationTags.workspacePane(paneId.value))
+            .semantics {
+                contentDescription = paneDescription
+                stateDescription = paneStateDescription
+            }
             .clipToBounds()
             .onGloballyPositioned {
                 currentPaneBounds = it.boundsInRoot()
                 onPaneBounds(paneId, it.boundsInRoot())
             }
-            .border(if (focused) 3.dp else 1.dp, color.copy(alpha = if (focused) 0.95f else 0.35f)),
+            .drawBehind {
+                drawRect(
+                    color = color.copy(alpha = if (focused) 0.9f else 0.35f),
+                    size = androidx.compose.ui.geometry.Size(
+                        width = if (focused) 3.dp.toPx() else 1.dp.toPx(),
+                        height = size.height,
+                    ),
+                )
+            },
     ) {
         if (noteId != null) key(tabId) {
             val tabState = requireNotNull(activeTab)
@@ -107,10 +128,10 @@ internal fun WorkspacePaneHost(
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Text("此笔记位于回收站")
+                        Text(stringResource(R.string.workspace_note_in_trash))
                         Button(onClick = {
                             workspaceViewModel.close(WorkspaceTabRef(state.workspaceId, paneId, tabId, noteId))
-                        }) { Text("从工作区移除") }
+                        }) { Text(stringResource(R.string.workspace_remove_from_workspace)) }
                     }
                 } else {
                     LaunchedEffect(paneId, noteId, viewState.branchInitialized) {

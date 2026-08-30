@@ -71,6 +71,7 @@ class InkStrokeInputHandlerTest {
         }
 
         assertEquals(1, backend.startInkStrokeCalls)
+        assertTrue(state.activeStylusStroke)
         assertEquals(42, state.inProgressStrokeId)
         assertEquals(backend.inkId, state.inProgressInkId)
         val stored = requireNotNull(metadata[backend.inkId])
@@ -190,6 +191,7 @@ class InkStrokeInputHandlerTest {
         assertEquals(1, dispatcher.scheduledTaskCount())
         assertNull(state.inProgressInkId)
         assertNull(state.inProgressStrokeId)
+        assertFalse(state.activeStylusStroke)
         assertEquals(-1, state.activePointerId)
         assertTrue(completionTracker.hasPendingAndroidxInkCompletion)
     }
@@ -250,6 +252,34 @@ class InkStrokeInputHandlerTest {
         assertNull(state.inProgressStrokeId)
         assertFalse(completionTracker.hasPendingAndroidxInkCompletion)
         assertEquals("finish-stroke-failed", completionTracker.currentFailure?.reason)
+        assertFalse(state.activeStylusStroke)
+    }
+
+    @Test
+    fun failedAndroidxStartClearsActiveStylusBarrier() {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null)
+        val backend = RecordingInkBackend().apply {
+            startInkStrokeError = IllegalStateException("start failed")
+        }
+        val handler = testHandler(state, backend)
+        val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
+        val down = motionEvent(0L, 0L, MotionEvent.ACTION_DOWN, 10f, 20f)
+        var thrown = false
+
+        try {
+            try {
+                dispatchInput(handler, inkView, down, activePointerId = -1, pageGeometry = pageGeometry())
+            } catch (error: IllegalStateException) {
+                thrown = true
+            }
+        } finally {
+            down.recycle()
+        }
+
+        assertTrue(thrown)
+        assertFalse(state.activeStylusStroke)
+        assertNull(state.inProgressInkId)
+        assertNull(state.inProgressStrokeId)
     }
 
     @Test
@@ -302,6 +332,7 @@ class InkStrokeInputHandlerTest {
         assertFalse(pendingFinished.containsKey(backend.inkId))
         assertNull(state.inProgressInkId)
         assertNull(state.inProgressStrokeId)
+        assertFalse(state.activeStylusStroke)
         assertNull(state.inProgressStrokeClipBounds)
     }
 
@@ -415,6 +446,7 @@ class InkStrokeInputHandlerTest {
 
         assertEquals(listOf(backend.inkId), backend.cancelInkStrokeCalls)
         assertFalse(completionTracker.hasPendingAndroidxInkCompletion)
+        assertFalse(state.activeStylusStroke)
         assertNull(state.inProgressInkId)
         assertNull(state.activePredictionSession)
     }
@@ -540,6 +572,7 @@ class InkStrokeInputHandlerTest {
         override val displayName: String = "Test"
         var startInkStrokeCalls = 0
         var prepareInProgressViewCalls = 0
+        var startInkStrokeError: Throwable? = null
         val addInkStrokeCalls = mutableListOf<AddInkStrokeCall>()
         val finishInkStrokeCalls = mutableListOf<InProgressStrokeId>()
         val cancelInkStrokeCalls = mutableListOf<InProgressStrokeId>()
@@ -587,6 +620,7 @@ class InkStrokeInputHandlerTest {
             strokeToWorldMatrix: Matrix,
         ): InProgressStrokeId {
             startInkStrokeCalls += 1
+            startInkStrokeError?.let { throw it }
             return inkId
         }
         override fun addToInkStroke(

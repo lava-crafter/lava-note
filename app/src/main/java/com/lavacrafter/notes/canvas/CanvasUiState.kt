@@ -71,6 +71,8 @@ internal class CanvasToolState(private val state: CanvasUiState) {
     var shapesModeEnabled by state::shapesModeEnabled
     var sidebarVisible by state::sidebarVisible
     var selectedToolType by state::selectedToolType
+    val lastWritingToolType: ToolType
+        get() = state.lastWritingToolType
     var selectedShapeMode by state::selectedShapeMode
     var regularShapeEnabled by state::regularShapeEnabled
     var selectedPenPresetId by state::selectedPenPresetId
@@ -91,6 +93,7 @@ internal class CanvasSelectionUiState(private val state: CanvasUiState) {
 internal class CanvasInputState(private val state: CanvasUiState) {
     var inProgressStrokeId by state::inProgressStrokeId
     var inProgressInkId by state::inProgressInkId
+    var activeStylusStroke by state::activeStylusStroke
     var activePredictionSession by state::activePredictionSession
     var activePointerId by state::activePointerId
     var activeStrokePageIndex by state::activeStrokePageIndex
@@ -154,9 +157,29 @@ internal class CanvasUiState(
     var sidebarVisible by mutableStateOf(false)
 
     var inProgressStrokeId by mutableStateOf<Int?>(null)
-    var inProgressInkId by mutableStateOf<InProgressStrokeId?>(null)
+    private var inProgressInkIdState by mutableStateOf<InProgressStrokeId?>(null)
+    var inProgressInkId: InProgressStrokeId?
+        get() = inProgressInkIdState
+        set(value) {
+            inProgressInkIdState = value
+            if (value == null) {
+                // All input-clear paths already clear the AndroidX id. Keep the local
+                // Compose interaction barrier coupled to that lifecycle as a safeguard.
+                activeStylusStroke = false
+            }
+        }
+    var activeStylusStroke by mutableStateOf(false)
     var activePredictionSession by mutableStateOf<StrokePredictionSession?>(null)
-    var activePointerId by mutableStateOf(-1)
+    private var activePointerIdState by mutableStateOf(-1)
+    var activePointerId: Int
+        get() = activePointerIdState
+        set(value) {
+            activePointerIdState = value
+            if (value == -1) {
+                // Input routing clears the active pointer for up, cancel, detach and reset.
+                activeStylusStroke = false
+            }
+        }
     var activeStrokePageIndex by mutableStateOf<Int?>(null)
     var activeStrokePageBounds by mutableStateOf<RectF?>(null)
     var activeStrokeCoordinateSpace by mutableStateOf<StrokeCoordinateSpace?>(null)
@@ -197,9 +220,19 @@ internal class CanvasUiState(
     var savedCanvasWidth by mutableStateOf<Float?>(null)
     var savedCanvasHeight by mutableStateOf<Float?>(null)
 
-    var selectedToolType by mutableStateOf(ToolType.PEN)
-    var selectedPenPresetId by mutableStateOf(BrushPresetId.PEN_1)
-    var selectedHighlighterPresetId by mutableStateOf(BrushPresetId.HIGHLIGHTER_1)
+    private var selectedToolTypeState by mutableStateOf(ToolType.PEN)
+    var selectedToolType: ToolType
+        get() = selectedToolTypeState
+        set(value) {
+            selectedToolTypeState = value
+            if (value == ToolType.PEN || value == ToolType.HIGHLIGHTER) {
+                lastWritingToolType = value
+            }
+        }
+    var lastWritingToolType by mutableStateOf(ToolType.PEN)
+        private set
+    var selectedPenPresetId by mutableStateOf(BrushPresetId.DefaultPen1)
+    var selectedHighlighterPresetId by mutableStateOf(BrushPresetId.DefaultHighlighter1)
     var selectedShapeMode by mutableStateOf(ShapeToolMode.AUTO)
     var regularShapeEnabled by mutableStateOf(false)
     var brushSettingsLoaded by mutableStateOf(false)

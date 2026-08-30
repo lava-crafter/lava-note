@@ -220,7 +220,25 @@ internal class CanvasPersistentLayerHost(
 
     private fun requestCoordinatedPdfViewportPlan() {
         val scene = lastDispatchedScene ?: return
-        val motionInput = lastMotionInput ?: return
+        val previousMotionInput = lastMotionInput ?: return
+        // Delayed scale settling happens inside HistoryCanvasView, after Compose has supplied
+        // the last render state. Reusing the previous input would keep its stale
+        // `zoomUnsettled`/interaction flags and republish an indefinitely deferred PDF plan.
+        // The callback is emitted by the PDF-capable background view. Its delayed stable-scale
+        // update can lead the history-only view by a frame, so use it as the authoritative
+        // motion sample for this PDF plan.
+        val renderState = backgroundView.snapshotRenderState() ?: historyView.snapshotRenderState()
+        val motionInput = previousMotionInput.copy(
+            isMoving = renderState?.isInteracting ?: previousMotionInput.isMoving,
+            isFastScrolling = renderState?.isFastScrolling ?: previousMotionInput.isFastScrolling,
+            zoomUnsettled = renderState?.let {
+                it.pdfZoomingOutActive || it.viewportScaleUnsettled
+            } ?: previousMotionInput.zoomUnsettled,
+            realtimeInk = historyView.isRealtimeInputActiveForCanvasRender(),
+            documentVelocityX = renderState?.viewportMotion?.velocityX ?: previousMotionInput.documentVelocityX,
+            documentVelocityY = renderState?.viewportMotion?.velocityY ?: previousMotionInput.documentVelocityY,
+        )
+        lastMotionInput = motionInput
         renderCoordinator.dispatch(CanvasRenderEvent.ViewportChanged(scene), motionInput)
     }
 

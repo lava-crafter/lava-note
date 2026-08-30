@@ -17,18 +17,34 @@ limitations under the License.
 */
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Architecture
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Biotech
 import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.Calculate
+import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.Engineering
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.HistoryEdu
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.MedicalServices
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Science
+import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Work
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_COLOR
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_NAME
@@ -46,21 +62,36 @@ internal fun folderIconColor(value: String?): Color = runCatching {
 
 internal data class FolderIconOption(
     val name: String,
-    val label: String,
+    @get:StringRes val label: Int,
     val icon: ImageVector,
 )
 
 internal val FolderIconOptions = listOf(
-    FolderIconOption(DEFAULT_FOLDER_ICON_NAME, "Folder", Icons.Default.Folder),
-    FolderIconOption("work", "Work", Icons.Default.Work),
-    FolderIconOption("school", "School", Icons.Default.School),
-    FolderIconOption("archive", "Archive", Icons.Default.Archive),
-    FolderIconOption("star", "Star", Icons.Default.Star),
-    FolderIconOption("book", "Book", Icons.Default.Book),
-    FolderIconOption("edit", "Edit", Icons.Default.Edit),
-    FolderIconOption("science", "Science", Icons.Default.Science),
-    FolderIconOption("home", "Home", Icons.Default.Home),
-    FolderIconOption("favorite", "Favorite", Icons.Default.Favorite),
+    FolderIconOption(DEFAULT_FOLDER_ICON_NAME, R.string.home_folder_icon_folder, Icons.Default.Folder),
+    FolderIconOption("work", R.string.home_folder_icon_work, Icons.Default.Work),
+    FolderIconOption("school", R.string.home_folder_icon_school, Icons.Default.School),
+    FolderIconOption("archive", R.string.home_folder_icon_archive, Icons.Default.Archive),
+    FolderIconOption("star", R.string.home_folder_icon_star, Icons.Default.Star),
+    FolderIconOption("book", R.string.home_folder_icon_book, Icons.Default.Book),
+    FolderIconOption("edit", R.string.home_folder_icon_edit, Icons.Default.Edit),
+    FolderIconOption("science", R.string.home_folder_icon_science, Icons.Default.Science),
+    FolderIconOption("home", R.string.home_folder_icon_home, Icons.Default.Home),
+    FolderIconOption("favorite", R.string.home_folder_icon_favorite, Icons.Default.Favorite),
+    FolderIconOption("math", R.string.home_folder_icon_math, Icons.Default.Calculate),
+    FolderIconOption("biology", R.string.home_folder_icon_biology, Icons.Default.Biotech),
+    FolderIconOption("physics", R.string.home_folder_icon_physics, Icons.Default.Functions),
+    FolderIconOption("history", R.string.home_folder_icon_history, Icons.Default.HistoryEdu),
+    FolderIconOption("geography", R.string.home_folder_icon_geography, Icons.Default.Public),
+    FolderIconOption("language", R.string.home_folder_icon_language, Icons.Default.Translate),
+    FolderIconOption("literature", R.string.home_folder_icon_literature, Icons.AutoMirrored.Filled.MenuBook),
+    FolderIconOption("computer", R.string.home_folder_icon_computer, Icons.Default.Computer),
+    FolderIconOption("engineering", R.string.home_folder_icon_engineering, Icons.Default.Engineering),
+    FolderIconOption("architecture", R.string.home_folder_icon_architecture, Icons.Default.Architecture),
+    FolderIconOption("art", R.string.home_folder_icon_art, Icons.Default.Brush),
+    FolderIconOption("music", R.string.home_folder_icon_music, Icons.Default.MusicNote),
+    FolderIconOption("sports", R.string.home_folder_icon_sports, Icons.Default.SportsSoccer),
+    FolderIconOption("medicine", R.string.home_folder_icon_medicine, Icons.Default.MedicalServices),
+    FolderIconOption("psychology", R.string.home_folder_icon_psychology, Icons.Default.Psychology),
 )
 
 internal fun folderIconOption(iconName: String?): FolderIconOption {
@@ -77,8 +108,6 @@ internal data class SidebarFolderTreeNode(
     val depth: Int,
     val hasChildren: Boolean,
     val ancestorIds: List<Long>,
-    val ancestorGuideMask: List<Boolean>,
-    val isLastSibling: Boolean,
 )
 
 internal fun buildFolderTree(folders: List<FolderEntity>): List<FolderTreeNode> {
@@ -120,8 +149,6 @@ internal fun buildSidebarFolderTree(
                 depth = node.depth,
                 hasChildren = node.hasChildren,
                 ancestorIds = node.ancestorIds,
-                ancestorGuideMask = node.ancestorGuideMask,
-                isLastSibling = node.isLastSibling,
             )
         }
         .toList()

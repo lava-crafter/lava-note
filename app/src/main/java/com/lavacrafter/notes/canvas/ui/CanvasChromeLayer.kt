@@ -18,6 +18,10 @@ limitations under the License.
 
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.canvas.CanvasController
 import com.lavacrafter.notes.PdfImportInsertionPoint
 import com.lavacrafter.notes.canvas.tools.BrushPresetId
@@ -33,19 +37,25 @@ import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.shape.ShapeToolMode
+import com.lavacrafter.notes.data.ToolbarDockPolicy
+import com.lavacrafter.notes.data.QuickColorFamily
+import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
+import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
 
 internal data class CanvasToolbarUiState(
     val toolbarConfig: ToolbarLayoutConfig,
+    val toolbarDockPolicy: ToolbarDockPolicy,
     val selectedToolType: ToolType,
+    val lastWritingToolType: ToolType,
     val activeMenuTool: ToolType?,
     val selectedPenPresetId: BrushPresetId,
     val selectedHighlighterPresetId: BrushPresetId,
-    val penPreset1: BrushPresetState,
-    val penPreset2: BrushPresetState,
-    val pencilPreset: BrushPresetState,
-    val highlighterPreset1: BrushPresetState,
-    val highlighterPreset2: BrushPresetState,
+    val penPresets: List<BrushPresetState>,
+    val highlighterPresets: List<BrushPresetState>,
+    val quickColorSettings: QuickColorSettingsSnapshot,
+    val onQuickColorSelect: (QuickColorFamily, Int?) -> Unit,
+    val onQuickColorUpdate: (QuickColorFamily, Int, Int) -> Unit,
     val eraserSize: Float,
     val interactionKey: Any?,
     val pdfImportInFlight: Boolean,
@@ -53,28 +63,46 @@ internal data class CanvasToolbarUiState(
     val regularShapeEnabled: Boolean,
     val imageImportInFlight: Boolean,
     val pdfExportInFlight: Boolean,
+    val sidebarVisible: Boolean,
+    val onSidebarVisibleChange: (Boolean) -> Unit,
+    val sidebarToggleEligible: Boolean,
+    val activeStylusStroke: Boolean = false,
+    val onMoreBoundsChanged: (Rect?) -> Unit = {},
+    val onSidebarToggleBoundsChanged: (Rect?) -> Unit = {},
 ) {
     companion object {
         fun from(
             toolbarConfig: ToolbarLayoutConfig,
+            toolbarDockPolicy: ToolbarDockPolicy,
             routeBindings: CanvasToolbarRouteBindings,
             brushState: CanvasBrushState,
+            quickColorSettings: QuickColorSettingsSnapshot,
+            onQuickColorSelect: (QuickColorFamily, Int?) -> Unit,
+            onQuickColorUpdate: (QuickColorFamily, Int, Int) -> Unit,
             interactionKey: Any?,
             pdfImportInFlight: Boolean,
             imageImportInFlight: Boolean,
             pdfExportInFlight: Boolean,
+            sidebarVisible: Boolean,
+            onSidebarVisibleChange: (Boolean) -> Unit,
+            sidebarToggleEligible: Boolean,
+            activeStylusStroke: Boolean = false,
+            onMoreBoundsChanged: (Rect?) -> Unit = {},
+            onSidebarToggleBoundsChanged: (Rect?) -> Unit = {},
         ): CanvasToolbarUiState {
             return CanvasToolbarUiState(
                 toolbarConfig = toolbarConfig,
+                toolbarDockPolicy = toolbarDockPolicy,
                 selectedToolType = routeBindings.selectedToolType,
+                lastWritingToolType = routeBindings.lastWritingToolType,
                 activeMenuTool = routeBindings.activeMenuTool,
                 selectedPenPresetId = routeBindings.selectedPenPresetId,
                 selectedHighlighterPresetId = routeBindings.selectedHighlighterPresetId,
-                penPreset1 = brushState.penPreset1,
-                penPreset2 = brushState.penPreset2,
-                pencilPreset = brushState.pencilPreset,
-                highlighterPreset1 = brushState.highlighterPreset1,
-                highlighterPreset2 = brushState.highlighterPreset2,
+                penPresets = brushState.penPresets,
+                highlighterPresets = brushState.highlighterPresets,
+                quickColorSettings = quickColorSettings,
+                onQuickColorSelect = onQuickColorSelect,
+                onQuickColorUpdate = onQuickColorUpdate,
                 eraserSize = routeBindings.eraserSize,
                 interactionKey = interactionKey,
                 pdfImportInFlight = pdfImportInFlight,
@@ -82,6 +110,12 @@ internal data class CanvasToolbarUiState(
                 regularShapeEnabled = routeBindings.regularShapeEnabled,
                 imageImportInFlight = imageImportInFlight,
                 pdfExportInFlight = pdfExportInFlight,
+                sidebarVisible = sidebarVisible,
+                onSidebarVisibleChange = onSidebarVisibleChange,
+                sidebarToggleEligible = sidebarToggleEligible,
+                activeStylusStroke = activeStylusStroke,
+                onMoreBoundsChanged = onMoreBoundsChanged,
+                onSidebarToggleBoundsChanged = onSidebarToggleBoundsChanged,
             )
         }
     }
@@ -112,17 +146,55 @@ internal data class CanvasDialogsUiState(
     val activeMathPageIndex: Int,
 )
 
+internal data class CanvasHostedChromeContent(
+    val dockEdge: com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge,
+    val dockedRegionThickness: androidx.compose.ui.unit.Dp =
+        com.lavacrafter.notes.ui.toolbar.resolveToolbarMetrics(
+            com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig(),
+        ).dockedRegionThickness,
+    val toolbarContent: @Composable BoxScope.() -> Unit,
+    val overlayContent: @Composable BoxScope.() -> Unit,
+    val menuContent: @Composable BoxScope.() -> Unit = {},
+)
+
 @Composable
 internal fun BoxScope.CanvasChromeLayer(
     controller: CanvasController,
     toolbarUiState: CanvasToolbarUiState,
     dialogsUiState: CanvasDialogsUiState,
 ) {
+    CanvasToolbarChrome(
+        controller = controller,
+        toolbarUiState = toolbarUiState,
+    )
+    if (toolbarUiState.toolbarConfig.dockEdge != ToolbarDockEdge.TOP &&
+        toolbarUiState.toolbarConfig.dockEdge != ToolbarDockEdge.BOTTOM) {
+        CanvasMoreMenuChrome(
+            controller = controller,
+            toolbarUiState = toolbarUiState,
+        )
+    }
+    CanvasDialogsChrome(
+        controller = controller,
+        dialogsUiState = dialogsUiState,
+    )
+}
+
+@Composable
+internal fun BoxScope.CanvasToolbarChrome(
+    controller: CanvasController,
+    toolbarUiState: CanvasToolbarUiState,
+) {
+    val isHorizontalDocked = toolbarUiState.toolbarConfig.dockEdge == ToolbarDockEdge.TOP ||
+        toolbarUiState.toolbarConfig.dockEdge == ToolbarDockEdge.BOTTOM
     CanvasToolbarLayer(
         toolbarConfig = toolbarUiState.toolbarConfig,
-        onToolbarPositionChanged = controller.toolbarActions.onToolbarPositionChanged,
+        toolbarDockPolicy = toolbarUiState.toolbarDockPolicy,
+        onToolbarConfigChanged = controller.toolbarActions.onToolbarConfigChanged,
         onToolbarBoundsChanged = controller.toolbarActions.onToolbarBoundsChanged,
         selectedToolType = toolbarUiState.selectedToolType,
+        activeStylusStroke = toolbarUiState.activeStylusStroke,
+        lastWritingToolType = toolbarUiState.lastWritingToolType,
         activeMenuTool = toolbarUiState.activeMenuTool,
         onActiveMenuToolChange = controller.toolbarActions.onActiveMenuToolChange,
         onSelectedToolTypeChange = controller.toolbarActions.onSelectedToolTypeChange,
@@ -131,13 +203,12 @@ internal fun BoxScope.CanvasChromeLayer(
         onSelectedPenPresetIdChange = controller.toolbarActions.onSelectedPenPresetIdChange,
         selectedHighlighterPresetId = toolbarUiState.selectedHighlighterPresetId,
         onSelectedHighlighterPresetIdChange = controller.toolbarActions.onSelectedHighlighterPresetIdChange,
-        penPreset1 = toolbarUiState.penPreset1,
-        penPreset2 = toolbarUiState.penPreset2,
-        pencilPreset = toolbarUiState.pencilPreset,
-        highlighterPreset1 = toolbarUiState.highlighterPreset1,
-        highlighterPreset2 = toolbarUiState.highlighterPreset2,
+        penPresets = toolbarUiState.penPresets,
+        highlighterPresets = toolbarUiState.highlighterPresets,
+        quickColorSettings = toolbarUiState.quickColorSettings,
+        onQuickColorSelect = toolbarUiState.onQuickColorSelect,
+        onQuickColorUpdate = toolbarUiState.onQuickColorUpdate,
         eraserSize = toolbarUiState.eraserSize,
-        interactionKey = toolbarUiState.interactionKey,
         onEraserSizeChange = controller.toolbarActions.onEraserSizeChange,
         pdfImportInFlight = toolbarUiState.pdfImportInFlight,
         onOpenPdfImport = controller.importExportActions.onOpenPdfImport,
@@ -151,13 +222,75 @@ internal fun BoxScope.CanvasChromeLayer(
         onUndo = controller.toolbarActions.onUndo,
         onRedo = controller.toolbarActions.onRedo,
         onAddPage = controller.toolbarActions.onAddPage,
-        onEnterReading = controller.toolbarActions.onEnterReading,
+        horizontalDockLeadingInset = if (isHorizontalDocked && toolbarUiState.sidebarToggleEligible) 48.dp else 0.dp,
+        horizontalDockTrailingInset = if (isHorizontalDocked) 48.dp else 0.dp,
+    )
+    if (isHorizontalDocked && toolbarUiState.sidebarToggleEligible) {
+        CanvasSidebarToggle(
+            sidebarVisible = toolbarUiState.sidebarVisible,
+            onSidebarVisibleChange = toolbarUiState.onSidebarVisibleChange,
+            activeStylusStroke = toolbarUiState.activeStylusStroke,
+            onBoundsChanged = toolbarUiState.onSidebarToggleBoundsChanged,
+            modifier = Modifier.align(
+                if (toolbarUiState.toolbarConfig.dockEdge == ToolbarDockEdge.TOP) {
+                    Alignment.TopStart
+                } else {
+                    Alignment.BottomStart
+                },
+            ),
+            embedded = true,
+        )
+    }
+    if (isHorizontalDocked) {
+        CanvasMoreMenuLayer(
+            interactionKey = toolbarUiState.interactionKey,
+            activeStylusStroke = toolbarUiState.activeStylusStroke,
+            onBoundsChanged = toolbarUiState.onMoreBoundsChanged,
+            pdfImportInFlight = toolbarUiState.pdfImportInFlight,
+            onOpenPdfImport = controller.importExportActions.onOpenPdfImport,
+            imageImportInFlight = toolbarUiState.imageImportInFlight,
+            onImportImage = controller.importExportActions.onImportImage,
+            pdfExportInFlight = toolbarUiState.pdfExportInFlight,
+            onOpenPdfExport = controller.importExportActions.onOpenPdfExport,
+            onEnterReading = controller.toolbarActions.onEnterReading,
+            onNavigateToMathPage = controller.mathActions.onNavigateToMathPage,
+            modifier = Modifier.align(
+                if (toolbarUiState.toolbarConfig.dockEdge == ToolbarDockEdge.TOP) {
+                    Alignment.TopEnd
+                } else {
+                    Alignment.BottomEnd
+                },
+            ),
+            embedded = true,
+        )
+    }
+}
+
+@Composable
+internal fun BoxScope.CanvasMoreMenuChrome(
+    controller: CanvasController,
+    toolbarUiState: CanvasToolbarUiState,
+) {
+    CanvasMoreMenuLayer(
+        interactionKey = toolbarUiState.interactionKey,
+        activeStylusStroke = toolbarUiState.activeStylusStroke,
+        onBoundsChanged = toolbarUiState.onMoreBoundsChanged,
+        pdfImportInFlight = toolbarUiState.pdfImportInFlight,
+        onOpenPdfImport = controller.importExportActions.onOpenPdfImport,
         imageImportInFlight = toolbarUiState.imageImportInFlight,
         onImportImage = controller.importExportActions.onImportImage,
         pdfExportInFlight = toolbarUiState.pdfExportInFlight,
         onOpenPdfExport = controller.importExportActions.onOpenPdfExport,
+        onEnterReading = controller.toolbarActions.onEnterReading,
+        onNavigateToMathPage = controller.mathActions.onNavigateToMathPage,
     )
+}
 
+@Composable
+internal fun BoxScope.CanvasDialogsChrome(
+    controller: CanvasController,
+    dialogsUiState: CanvasDialogsUiState,
+) {
     CanvasDialogs(
         showPdfImportDialog = dialogsUiState.showPdfImportDialog,
         pdfImportAnchorPageIndex = dialogsUiState.pdfImportAnchorPageIndex,

@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material3.AlertDialog
@@ -38,11 +40,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.library.MAX_FOLDER_NAME_CODE_POINTS
 import com.lavacrafter.notes.library.folderNameCodePointCount
+import com.lavacrafter.notes.ui.design.component.LavaDialog
+import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 
 enum class PickerMode { Move, Copy }
 
@@ -103,11 +109,16 @@ fun FolderOptionsDialog(
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val contentMaxHeight = folderDialogContentMaxHeight()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.home_folder_options)) },
         text = {
-            Column {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = contentMaxHeight)
+                    .verticalScroll(rememberScrollState()),
+            ) {
                 Text(folder.name, style = MaterialTheme.typography.titleMedium)
                 DialogOption(stringResource(R.string.home_rename), onRename)
                 DialogOption(stringResource(R.string.home_change_icon_color), onChangeAppearance)
@@ -149,10 +160,12 @@ private fun DialogOption(
             { Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         },
         modifier = Modifier
+            .lavaFocusIndicator(enabled = enabled)
             .semantics {
                 contentDescription = actionDescription
+                role = Role.Button
             }
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
     )
 }
 
@@ -233,6 +246,46 @@ fun FolderNameDialog(
 }
 
 @Composable
+fun NewFolderNameDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var folderName by remember { mutableStateOf("") }
+    val trimmedName = folderName.trim()
+    val nameCodePoints = trimmedName.folderNameCodePointCount()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.home_new_folder)) },
+        text = {
+            OutlinedTextField(
+                value = folderName,
+                onValueChange = { folderName = it },
+                label = { Text(stringResource(R.string.home_folder_name)) },
+                supportingText = {
+                    Text(
+                        stringResource(
+                            R.string.home_name_code_points,
+                            nameCodePoints,
+                            MAX_FOLDER_NAME_CODE_POINTS,
+                        )
+                    )
+                },
+                isError = nameCodePoints > MAX_FOLDER_NAME_CODE_POINTS,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(trimmedName) },
+                enabled = trimmedName.isNotBlank() && nameCodePoints <= MAX_FOLDER_NAME_CODE_POINTS,
+            ) { Text(stringResource(R.string.home_create)) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
+    )
+}
+
+@Composable
 fun FolderAppearanceDialog(
     folder: FolderEntity,
     onDismiss: () -> Unit,
@@ -244,13 +297,14 @@ fun FolderAppearanceDialog(
     var selectedIconColor by remember(folder.id, folder.iconColor) {
         mutableStateOf(folder.iconColor)
     }
+    val contentMaxHeight = folderDialogContentMaxHeight()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.home_change_folder_appearance)) },
         text = {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 420.dp)
+                    .heightIn(max = contentMaxHeight)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -275,6 +329,11 @@ fun FolderAppearanceDialog(
 }
 
 @Composable
+internal fun folderDialogContentMaxHeight(): androidx.compose.ui.unit.Dp {
+    return (LocalConfiguration.current.screenHeightDp.dp - 160.dp).coerceAtLeast(200.dp)
+}
+
+@Composable
 internal fun FolderAppearancePicker(
     selectedIconName: String,
     selectedIconColor: String,
@@ -282,32 +341,32 @@ internal fun FolderAppearancePicker(
     onColorSelected: (String) -> Unit,
 ) {
     Text(stringResource(R.string.home_icon), style = MaterialTheme.typography.labelMedium)
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        FolderIconOptions.chunked(2).forEach { rowOptions ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                rowOptions.forEach { option ->
-                    val iconDescription = stringResource(
-                        R.string.home_folder_icon_description,
-                        folderIconLabel(option.name),
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FolderIconOptions.forEach { option ->
+            val iconDescription = stringResource(
+                R.string.home_folder_icon_description,
+                stringResource(option.label),
+            )
+            FilterChip(
+                selected = selectedIconName == option.name,
+                onClick = { onIconSelected(option.name) },
+                label = {},
+                leadingIcon = {
+                    Icon(
+                        option.icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp),
+                        tint = folderIconColor(selectedIconColor),
                     )
-                    FilterChip(
-                        selected = selectedIconName == option.name,
-                        onClick = { onIconSelected(option.name) },
-                        label = {},
-                        leadingIcon = {
-                            Icon(
-                                option.icon,
-                                contentDescription = null,
-                                modifier = Modifier.size(22.dp),
-                                tint = folderIconColor(selectedIconColor),
-                            )
-                        },
-                        modifier = Modifier.semantics {
-                            contentDescription = iconDescription
-                        },
-                    )
-                }
-            }
+                },
+                modifier = Modifier.semantics {
+                    contentDescription = iconDescription
+                },
+            )
         }
     }
     Text(stringResource(R.string.home_color), style = MaterialTheme.typography.labelMedium)
@@ -415,20 +474,14 @@ fun DeleteFolderConfirmationDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    AlertDialog(
+    LavaDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.home_delete_folder_title, folder.name)) },
-        text = {
-            Text(
-                stringResource(R.string.home_delete_folder_message),
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text(stringResource(R.string.home_delete), color = MaterialTheme.colorScheme.error)
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
+        title = stringResource(R.string.home_delete_folder_title, folder.name),
+        text = stringResource(R.string.home_delete_folder_message),
+        confirmLabel = stringResource(R.string.home_delete),
+        dismissLabel = stringResource(R.string.common_cancel),
+        destructive = true,
+        onConfirm = onConfirm,
     )
 }
 
@@ -474,18 +527,4 @@ fun FolderPickerDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     )
-}
-
-@Composable
-private fun folderIconLabel(iconName: String): String = when (iconName) {
-    "work" -> stringResource(R.string.home_folder_icon_work)
-    "school" -> stringResource(R.string.home_folder_icon_school)
-    "archive" -> stringResource(R.string.home_folder_icon_archive)
-    "star" -> stringResource(R.string.home_folder_icon_star)
-    "book" -> stringResource(R.string.home_folder_icon_book)
-    "edit" -> stringResource(R.string.home_folder_icon_edit)
-    "science" -> stringResource(R.string.home_folder_icon_science)
-    "home" -> stringResource(R.string.home_folder_icon_home)
-    "favorite" -> stringResource(R.string.home_folder_icon_favorite)
-    else -> stringResource(R.string.home_folder_icon_folder)
 }

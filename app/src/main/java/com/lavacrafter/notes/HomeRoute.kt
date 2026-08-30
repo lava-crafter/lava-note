@@ -3,29 +3,32 @@ package com.lavacrafter.notes
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.NoteAdd
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.Card
-import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.material3.rememberSearchBarWithGapState
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -33,9 +36,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteEntity
@@ -43,27 +54,50 @@ import com.lavacrafter.notes.workspace.WorkspaceId
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
 import java.text.DateFormat
 import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
+import com.lavacrafter.notes.data.LibraryContentMode
+import com.lavacrafter.notes.library.LibraryPdfImportCoordinator
+import com.lavacrafter.notes.library.ui.LibraryContent
+import com.lavacrafter.notes.library.ui.LibraryEntryKind
+import com.lavacrafter.notes.library.ui.LibraryEntryUiModel
+import com.lavacrafter.notes.library.ui.LibrarySort
+import com.lavacrafter.notes.library.ui.LibraryTopBar
+import com.lavacrafter.notes.library.ui.filteredAndSorted
+import com.lavacrafter.notes.ui.design.component.LavaActionConfirmation
+import com.lavacrafter.notes.ui.design.component.LavaContextAction
+import com.lavacrafter.notes.ui.design.component.LavaFabMenu
+import com.lavacrafter.notes.ui.design.component.LavaFabMenuAction
+import com.lavacrafter.notes.ui.design.component.LavaMenu
+import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
+import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeRoute(
     onNavigateToCanvas: (Long) -> Unit,
     onNavigateToSettings: () -> Unit,
-    windowWidthSizeClass: WindowWidthSizeClass,
+    windowClass: LavaWindowClass,
     viewModel: LibraryViewModel,
+    pdfImportCoordinator: LibraryPdfImportCoordinator,
     workspaceViewModel: WorkspaceViewModel,
     onNavigateToWorkspace: (WorkspaceId) -> Unit,
 ) {
     val folders by viewModel.folders.collectAsState()
     val notes by viewModel.notes.collectAsState()
     val selectedFolderId by viewModel.selectedFolderId.collectAsState()
+    val contentMode by viewModel.contentMode.collectAsState()
     val duplicatingFolderIds by viewModel.duplicatingFolderIds.collectAsState()
     val workspaceManager by workspaceViewModel.managerState.collectAsState()
     val scope = rememberCoroutineScope()
+    val importSummaryTemplate = stringResource(R.string.home_import_summary)
+    val snackbarHostState = remember { SnackbarHostState() }
     var noteForOptions by remember { mutableStateOf<NoteEntity?>(null) }
+    var noteForFolderPicker by remember { mutableStateOf<NoteEntity?>(null) }
     var noteForRename by remember { mutableStateOf<NoteEntity?>(null) }
     var showCreateNoteDialog by remember { mutableStateOf(false) }
     var showFolderPicker by remember { mutableStateOf(false) }
@@ -74,151 +108,221 @@ fun HomeRoute(
     var folderForAppearance by remember { mutableStateOf<FolderEntity?>(null) }
     var folderForMove by remember { mutableStateOf<FolderEntity?>(null) }
     var folderForDelete by remember { mutableStateOf<FolderEntity?>(null) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var showCreateMenu by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    val searchTextFieldState = rememberTextFieldState()
+    val searchBarState = rememberSearchBarWithGapState()
+    var sort by remember { mutableStateOf(LibrarySort.NAME) }
+    var importingNoteIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    val pdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                val summary = pdfImportCoordinator.importPdfs(
+                    targetFolderId = selectedFolderId?.takeIf { it >= 0L },
+                    uris = uris,
+                    onNoteCreated = { noteId ->
+                        withContext(Dispatchers.Main.immediate) {
+                            importingNoteIds = importingNoteIds + noteId
+                        }
+                    },
+                    onNoteFinished = { noteId ->
+                        withContext(Dispatchers.Main.immediate) {
+                            importingNoteIds = importingNoteIds - noteId
+                        }
+                    },
+                )
+                snackbarHostState.showSnackbar(
+                    String.format(
+                        Locale.getDefault(),
+                        importSummaryTemplate,
+                        summary.importedCount,
+                        summary.failedCount,
+                    )
+                )
+            }
+        }
+    }
+
+    @Composable
+    fun noteContextActions(note: NoteEntity): List<LavaContextAction> = if (note.deletedAt == null) {
+        listOf(
+            LavaContextAction("rename", stringResource(R.string.home_rename), { noteForRename = note }),
+            LavaContextAction("duplicate", stringResource(R.string.home_duplicate), { viewModel.duplicateNote(note) }),
+            LavaContextAction("move", stringResource(R.string.home_move), { noteForFolderPicker = note; folderPickerMode = PickerMode.Move; showFolderPicker = true }),
+            LavaContextAction("copy", stringResource(R.string.home_copy_to_folder), { noteForFolderPicker = note; folderPickerMode = PickerMode.Copy; showFolderPicker = true }),
+            LavaContextAction(
+                id = "trash",
+                label = stringResource(R.string.home_move_to_trash),
+                onClick = { viewModel.deleteNote(note) },
+                destructive = true,
+                confirmation = null,
+            ),
+        )
+    } else {
+        listOf(
+            LavaContextAction("restore", stringResource(R.string.home_restore), { viewModel.restoreNote(note) }),
+            LavaContextAction(
+                id = "delete",
+                label = stringResource(R.string.home_delete_permanently),
+                onClick = { viewModel.deleteNote(note) },
+                destructive = true,
+                confirmation = LavaActionConfirmation(
+                    title = stringResource(R.string.home_delete_permanently_confirmation_title),
+                    message = stringResource(R.string.home_delete_permanently_confirmation_message),
+                    confirmLabel = stringResource(R.string.home_delete_permanently_confirmation_confirm),
+                ),
+            ),
+        )
+    }
+    @Composable
+    fun folderContextActions(folder: FolderEntity): List<LavaContextAction> = listOf(
+        LavaContextAction("rename", stringResource(R.string.home_rename), { folderForRename = folder }),
+        LavaContextAction("appearance", stringResource(R.string.home_change_icon_color), { folderForAppearance = folder }),
+        LavaContextAction("move", stringResource(R.string.home_move), { folderForMove = folder }),
+        LavaContextAction("duplicate", stringResource(R.string.home_duplicate), { viewModel.duplicateFolder(folder.id) }, enabled = folder.id !in duplicatingFolderIds),
+        LavaContextAction(
+            id = "delete",
+            label = stringResource(R.string.home_delete),
+            onClick = { folderForDelete = folder },
+            destructive = true,
+            confirmation = null,
+        ),
+    )
 
     HomeSidebar(
         folders = folders,
         selectedFolderId = selectedFolderId,
-        windowWidthSizeClass = windowWidthSizeClass,
+        windowClass = windowClass,
         onFolderSelected = viewModel::selectFolder,
         onAddFolder = viewModel::addFolder,
         onFolderLongClick = { folderForOptions = it },
         onSettingsClick = onNavigateToSettings,
     ) { onToggleSidebar ->
         Scaffold(
+            modifier = Modifier.automationTag(AutomationTags.homeRoot),
             topBar = {
-                LargeTopAppBar(
-                    title = { Text(homeTitle(selectedFolderId, folders)) },
-                    navigationIcon = {
-                        IconButton(onClick = onToggleSidebar) {
-                            Icon(
-                                Icons.Default.Menu,
-                                contentDescription = stringResource(R.string.home_toggle_sidebar),
-                            )
-                        }
-                    },
-                    colors = TopAppBarDefaults.largeTopAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                    ),
+                LibraryTopBar(
+                    queryState = searchTextFieldState,
+                    searchBarState = searchBarState,
+                    searchPlaceholder = homeSearchPlaceholder(selectedFolderId, folders),
+                    onQueryChange = { searchQuery = it },
+                    onSearch = { searchQuery = it },
+                    mode = contentMode,
+                    onModeChange = viewModel::setContentMode,
+                    sort = sort,
+                    onSortChange = { sort = it },
+                    windowWidthClass = windowClass.width,
+                    onToggleSidebar = onToggleSidebar,
                 )
             },
-            floatingActionButton = {
-                FloatingActionButton(onClick = { showCreateNoteDialog = true }) {
-                    Icon(Icons.Default.Add, contentDescription = stringResource(R.string.home_new_note))
-                }
-            },
+            snackbarHost = { SnackbarHost(snackbarHostState) },
         ) { padding ->
             Box(
                 modifier = Modifier
+                    .fillMaxSize()
                     .padding(padding)
                     .background(MaterialTheme.colorScheme.surface),
             ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    if (selectedFolderId == null && workspaceManager.workspaces.isNotEmpty()) {
-                        val orderedWorkspaces = workspaceManager.workspaces.values.sortedWith(
-                            compareByDescending<com.lavacrafter.notes.workspace.WorkspaceState> { it.metadata.isPinned }
-                                .thenByDescending { it.metadata.updatedAtUtcMillis }
+                val canCreateInCurrentLocation = selectedFolderId?.let { it >= 0L } ?: true
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val compactWorkspaceLayout = maxHeight <= 400.dp
+                    Column(modifier = Modifier.fillMaxSize()) {
+                    if (selectedFolderId == null) {
+                        HomeWorkspaceSection(
+                            workspaces = workspaceManager.workspaces.values.toList(),
+                            compact = compactWorkspaceLayout,
+                            onOpen = onNavigateToWorkspace,
+                            onSetPinned = workspaceViewModel::setWorkspacePinned,
+                            onRename = { workspaceForRename = it },
+                            onDelete = workspaceViewModel::deleteWorkspace,
                         )
-                        Text(
-                            stringResource(R.string.home_workspaces),
-                            style = MaterialTheme.typography.titleLarge,
-                            modifier = Modifier.padding(16.dp, 12.dp, 16.dp, 4.dp),
-                        )
-                        listOf(true to R.string.home_saved, false to R.string.home_recent).forEach { (pinned, headingRes) ->
-                            val section = orderedWorkspaces.filter { it.metadata.isPinned == pinned }
-                            if (section.isNotEmpty()) {
-                                Text(
-                                    stringResource(headingRes),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                                )
-                                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)) {
-                                    items(section, key = { it.workspaceId.value }) { workspace ->
-                                        val workspaceName = workspace.metadata.name
-                                            .takeIf(String::isNotBlank)
-                                            ?: stringResource(R.string.workspace_default_name)
-                                        Card(
-                                            modifier = Modifier
-                                                .padding(end = 10.dp)
-                                                .automationTag(AutomationTags.workspaceCard(workspace.workspaceId.value))
-                                                .clickable { onNavigateToWorkspace(workspace.workspaceId) },
-                                        ) {
-                                            Column(modifier = Modifier.padding(14.dp)) {
-                                                Text(workspaceName, style = MaterialTheme.typography.titleMedium)
-                                                Text(DateFormat.getDateTimeInstance().format(Date(workspace.metadata.updatedAtUtcMillis)))
-                                                Text(
-                                                    stringResource(
-                                                        R.string.home_workspace_summary,
-                                                        workspace.panes.size,
-                                                        workspace.tabs.values.joinToString { it.title }.take(80),
-                                                    ),
-                                                    maxLines = 2,
-                                                )
-                                                androidx.compose.foundation.layout.Row {
-                                                    androidx.compose.material3.TextButton(onClick = {
-                                                        workspaceViewModel.setWorkspacePinned(workspace.workspaceId, !workspace.metadata.isPinned)
-                                                    }) {
-                                                        Text(
-                                                            stringResource(
-                                                                if (workspace.metadata.isPinned) {
-                                                                    R.string.home_unpin
-                                                                } else {
-                                                                    R.string.home_pin
-                                                                }
-                                                            )
-                                                        )
-                                                    }
-                                                    if (workspace.metadata.isPinned) {
-                                                        androidx.compose.material3.TextButton(onClick = { workspaceForRename = workspace }) {
-                                                            Text(stringResource(R.string.home_rename))
-                                                        }
-                                                    }
-                                                    androidx.compose.material3.TextButton(onClick = { workspaceViewModel.deleteWorkspace(workspace.workspaceId) }) {
-                                                        Text(stringResource(R.string.home_delete))
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
+                    HomeScopeTitle(
+                        selectedFolderId = selectedFolderId,
+                        folders = folders,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .testTag("library-scope-title"),
+                    )
                     val selectedFolder = selectedFolderId
                     val childFolders = folders
-                        .filter { selectedFolder != null && selectedFolder >= 0L && it.parentId == selectedFolder }
-                        .sortedBy { it.name.lowercase() }
-                    if (childFolders.isNotEmpty()) {
-                        Text(
-                            stringResource(R.string.home_folders),
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.padding(16.dp, 12.dp, 16.dp, 4.dp),
-                        )
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                        ) {
-                            items(childFolders, key = { it.id }) { folder ->
-                                Card(
-                                    modifier = Modifier
-                                        .padding(end = 8.dp)
-                                        .combinedClickable(
-                                            onClick = { viewModel.selectFolder(folder.id) },
-                                            onLongClick = { folderForOptions = folder },
-                                        ),
-                                ) {
-                                    Text(folder.name, modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp), maxLines = 1)
-                                }
+                        .filter { folder ->
+                            when {
+                                selectedFolder == null -> folder.parentId == null
+                                selectedFolder >= 0L -> folder.parentId == selectedFolder
+                                else -> false
                             }
                         }
-                    }
-                    NoteGrid(
-                        notes = notes,
-                        onNoteClick = { note ->
-                            if (note.deletedAt == null) onNavigateToCanvas(note.id)
+                    val entries = (
+                        childFolders.map { folder ->
+                            LibraryEntryUiModel(
+                                id = "folder:${folder.id}", kind = LibraryEntryKind.FOLDER, title = folder.name,
+                                createdAt = null, secondaryInfo = null, folder = folder,
+                                contextActions = folderContextActions(folder), onOpen = { viewModel.selectFolder(folder.id) },
+                            )
+                        } + notes.filterNot { it.id in importingNoteIds }.map { note ->
+                            LibraryEntryUiModel(
+                                id = "note:${note.id}", kind = LibraryEntryKind.NOTE, title = note.title,
+                                createdAt = note.createdAt, secondaryInfo = null, note = note,
+                                contextActions = noteContextActions(note),
+                                onOpen = { if (note.deletedAt == null) onNavigateToCanvas(note.id) },
+                            )
+                        }
+                    ).filteredAndSorted(searchQuery, sort)
+                    LibraryContent(
+                        mode = contentMode,
+                        entries = entries,
+                        modifier = Modifier.weight(1f).testTag("library-content"),
+                        isSearchResult = searchQuery.isNotBlank(),
+                        emptyActionLabel = stringResource(
+                            if (canCreateInCurrentLocation) R.string.home_new_note else R.string.home_all_notes,
+                        ),
+                        onEmptyAction = if (canCreateInCurrentLocation) {
+                            { showCreateNoteDialog = true }
+                        } else {
+                            { viewModel.selectFolder(null) }
                         },
-                        onNoteLongClick = { noteForOptions = it },
-                        modifier = Modifier.weight(1f),
                     )
                     if (selectedFolderId == TRASH_FOLDER_ID) TrashRetentionNotice()
+                }
+                }
+                if (canCreateInCurrentLocation) {
+                    LavaFabMenu(
+                        expanded = showCreateMenu,
+                        onExpandedChange = { showCreateMenu = it },
+                        actions = listOf(
+                            LavaFabMenuAction(
+                                id = "new-note",
+                                label = stringResource(R.string.home_new_note),
+                                icon = Icons.Default.NoteAdd,
+                                onClick = { showCreateNoteDialog = true },
+                                modifier = Modifier.testTag("library-create-action:new-note"),
+                            ),
+                            LavaFabMenuAction(
+                                id = "new-folder",
+                                label = stringResource(R.string.home_new_folder),
+                                icon = Icons.Default.CreateNewFolder,
+                                onClick = { showCreateFolderDialog = true },
+                                modifier = Modifier.testTag("library-create-action:new-folder"),
+                            ),
+                            LavaFabMenuAction(
+                                id = "import-pdf",
+                                label = stringResource(R.string.home_import_pdf),
+                                icon = Icons.Default.PictureAsPdf,
+                                onClick = { pdfPicker.launch(arrayOf("application/pdf")) },
+                                modifier = Modifier.testTag("library-create-action:import-pdf"),
+                            ),
+                        ),
+                        fabContentDescription = stringResource(R.string.home_create),
+                        expandedStateDescription = stringResource(R.string.home_create_menu_expanded),
+                        collapsedStateDescription = stringResource(R.string.home_create_menu_collapsed),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(16.dp),
+                        fabTestTag = "library-create-fab",
+                    )
                 }
             }
         }
@@ -310,8 +414,8 @@ fun HomeRoute(
             onRename = { noteForRename = note; noteForOptions = null },
             onDelete = { viewModel.deleteNote(note); noteForOptions = null },
             onRestore = { viewModel.restoreNote(note); noteForOptions = null },
-            onMove = { folderPickerMode = PickerMode.Move; showFolderPicker = true },
-            onCopy = { folderPickerMode = PickerMode.Copy; showFolderPicker = true },
+            onMove = { noteForFolderPicker = note; noteForOptions = null; folderPickerMode = PickerMode.Move; showFolderPicker = true },
+            onCopy = { noteForFolderPicker = note; noteForOptions = null; folderPickerMode = PickerMode.Copy; showFolderPicker = true },
         )
     }
 
@@ -331,6 +435,16 @@ fun HomeRoute(
         )
     }
 
+    if (showCreateFolderDialog) {
+        NewFolderNameDialog(
+            onDismiss = { showCreateFolderDialog = false },
+            onConfirm = { name ->
+                viewModel.addFolder(name, selectedFolderId?.takeIf { it >= 0L })
+                showCreateFolderDialog = false
+            },
+        )
+    }
+
     noteForRename?.let { note ->
         NoteNameDialog(
             title = stringResource(R.string.home_rename_note),
@@ -342,10 +456,10 @@ fun HomeRoute(
     }
 
     if (showFolderPicker) {
-        noteForOptions?.let { note ->
+        noteForFolderPicker?.let { note ->
             FolderPickerDialog(
                 folders = folders,
-                onDismiss = { showFolderPicker = false; noteForOptions = null },
+                onDismiss = { showFolderPicker = false; noteForFolderPicker = null },
                 onFolderSelected = { targetFolderId ->
                     if (folderPickerMode == PickerMode.Move) {
                         viewModel.moveNote(note, targetFolderId)
@@ -353,7 +467,7 @@ fun HomeRoute(
                         viewModel.copyNoteToFolder(note, targetFolderId)
                     }
                     showFolderPicker = false
-                    noteForOptions = null
+                    noteForFolderPicker = null
                 },
             )
         }
@@ -372,8 +486,193 @@ fun HomeRoute(
     }
 }
 
+/** Presents only workspaces that can still be opened by the user. */
 @Composable
-private fun homeTitle(selectedFolderId: Long?, folders: List<com.lavacrafter.notes.data.FolderEntity>): String = when (selectedFolderId) {
+internal fun HomeWorkspaceSection(
+    workspaces: List<com.lavacrafter.notes.workspace.WorkspaceState>,
+    compact: Boolean,
+    onOpen: (WorkspaceId) -> Unit,
+    onSetPinned: (WorkspaceId, Boolean) -> Unit,
+    onRename: (com.lavacrafter.notes.workspace.WorkspaceState) -> Unit,
+    onDelete: (WorkspaceId) -> Unit,
+) {
+    val orderedWorkspaces = workspaces
+        .filter { it.tabs.isNotEmpty() }
+        .sortedWith(
+            compareByDescending<com.lavacrafter.notes.workspace.WorkspaceState> { it.metadata.isPinned }
+                .thenByDescending { it.metadata.updatedAtUtcMillis },
+        )
+    if (orderedWorkspaces.isEmpty()) return
+
+    Text(
+        stringResource(R.string.home_workspaces),
+        style = MaterialTheme.typography.titleLarge,
+        modifier = Modifier.padding(16.dp, 12.dp, 16.dp, 4.dp),
+    )
+    if (compact) {
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            modifier = Modifier.testTag("home-workspaces-compact"),
+        ) {
+            items(orderedWorkspaces, key = { it.workspaceId.value }) { workspace ->
+                CompactWorkspaceCard(
+                    workspace = workspace,
+                    onOpen = onOpen,
+                    onSetPinned = onSetPinned,
+                    onRename = onRename,
+                    onDelete = onDelete,
+                )
+            }
+        }
+    } else {
+        listOf(true to R.string.home_saved, false to R.string.home_recent).forEach { (pinned, headingRes) ->
+            val section = orderedWorkspaces.filter { it.metadata.isPinned == pinned }
+            if (section.isNotEmpty()) {
+                Text(
+                    stringResource(headingRes),
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)) {
+                    items(section, key = { it.workspaceId.value }) { workspace ->
+                        FullWorkspaceCard(
+                            workspace = workspace,
+                            onOpen = onOpen,
+                            onSetPinned = onSetPinned,
+                            onRename = onRename,
+                            onDelete = onDelete,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullWorkspaceCard(
+    workspace: com.lavacrafter.notes.workspace.WorkspaceState,
+    onOpen: (WorkspaceId) -> Unit,
+    onSetPinned: (WorkspaceId, Boolean) -> Unit,
+    onRename: (com.lavacrafter.notes.workspace.WorkspaceState) -> Unit,
+    onDelete: (WorkspaceId) -> Unit,
+) {
+    val workspaceName = workspace.metadata.name.takeIf(String::isNotBlank)
+        ?: stringResource(R.string.workspace_default_name)
+    Card(
+        modifier = Modifier
+            .padding(end = 10.dp)
+            .automationTag(AutomationTags.workspaceCard(workspace.workspaceId.value))
+            .lavaFocusIndicator()
+            .semantics { contentDescription = workspaceName; role = Role.Button }
+            .clickable { onOpen(workspace.workspaceId) },
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(workspaceName, style = MaterialTheme.typography.titleMedium)
+            Text(DateFormat.getDateTimeInstance().format(Date(workspace.metadata.updatedAtUtcMillis)))
+            Text(
+                stringResource(
+                    R.string.home_workspace_summary,
+                    workspace.panes.size,
+                    workspace.tabs.values.joinToString { it.title }.take(80),
+                ),
+                maxLines = 2,
+            )
+            Row {
+                androidx.compose.material3.TextButton(
+                    onClick = { onSetPinned(workspace.workspaceId, !workspace.metadata.isPinned) },
+                ) {
+                    Text(stringResource(if (workspace.metadata.isPinned) R.string.home_unpin else R.string.home_pin))
+                }
+                if (workspace.metadata.isPinned) {
+                    androidx.compose.material3.TextButton(onClick = { onRename(workspace) }) {
+                        Text(stringResource(R.string.home_rename))
+                    }
+                }
+                androidx.compose.material3.TextButton(onClick = { onDelete(workspace.workspaceId) }) {
+                    Text(stringResource(R.string.home_delete))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactWorkspaceCard(
+    workspace: com.lavacrafter.notes.workspace.WorkspaceState,
+    onOpen: (WorkspaceId) -> Unit,
+    onSetPinned: (WorkspaceId, Boolean) -> Unit,
+    onRename: (com.lavacrafter.notes.workspace.WorkspaceState) -> Unit,
+    onDelete: (WorkspaceId) -> Unit,
+) {
+    val workspaceName = workspace.metadata.name.takeIf(String::isNotBlank)
+        ?: stringResource(R.string.workspace_default_name)
+    var menuExpanded by remember { mutableStateOf(false) }
+    Card(
+        modifier = Modifier
+            .padding(end = 10.dp)
+            .automationTag(AutomationTags.workspaceCard(workspace.workspaceId.value))
+            .lavaFocusIndicator()
+            .semantics { contentDescription = workspaceName; role = Role.Button }
+            .clickable { onOpen(workspace.workspaceId) },
+    ) {
+        Row(modifier = Modifier.padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 4.dp)) {
+            Column {
+                Text(workspaceName, style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.home_workspace_tab_count, workspace.tabs.size))
+            }
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.testTag("workspace-actions:${workspace.workspaceId.value}"),
+                ) {
+                    Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.workspace_tab_actions))
+                }
+                LavaMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    actions = listOf(
+                        LavaContextAction(
+                            id = "workspace-pin:${workspace.workspaceId.value}",
+                            label = stringResource(if (workspace.metadata.isPinned) R.string.home_unpin else R.string.home_pin),
+                            onClick = { onSetPinned(workspace.workspaceId, !workspace.metadata.isPinned) },
+                        ),
+                        LavaContextAction(
+                            id = "workspace-rename:${workspace.workspaceId.value}",
+                            label = stringResource(R.string.home_rename),
+                            onClick = { onRename(workspace) },
+                        ),
+                        LavaContextAction(
+                            id = "workspace-delete:${workspace.workspaceId.value}",
+                            label = stringResource(R.string.home_delete),
+                            onClick = { onDelete(workspace.workspaceId) },
+                            destructive = true,
+                        ),
+                    ),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun HomeScopeTitle(
+    selectedFolderId: Long?,
+    folders: List<FolderEntity>,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = homeScopeTitle(selectedFolderId, folders),
+        style = MaterialTheme.typography.titleMedium,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun homeScopeTitle(
+    selectedFolderId: Long?,
+    folders: List<FolderEntity>,
+): String = when (selectedFolderId) {
     null -> stringResource(R.string.home_all_notes)
     RECENT_FOLDER_ID -> stringResource(R.string.home_recent)
     TRASH_FOLDER_ID -> stringResource(R.string.home_trash)
@@ -381,5 +680,20 @@ private fun homeTitle(selectedFolderId: Long?, folders: List<com.lavacrafter.not
         ?: stringResource(R.string.home_folder_fallback)
 }
 
-private const val RECENT_FOLDER_ID = -1L
-private const val TRASH_FOLDER_ID = -2L
+@Composable
+private fun homeSearchPlaceholder(
+    selectedFolderId: Long?,
+    folders: List<com.lavacrafter.notes.data.FolderEntity>,
+): String = when (selectedFolderId) {
+    null -> stringResource(R.string.home_search_notes)
+    RECENT_FOLDER_ID -> stringResource(R.string.home_search_recent)
+    TRASH_FOLDER_ID -> stringResource(R.string.home_search_trash)
+    else -> stringResource(
+        R.string.home_search_in_folder,
+        folders.find { it.id == selectedFolderId }?.name
+            ?: stringResource(R.string.home_folder_fallback),
+    )
+}
+
+internal const val RECENT_FOLDER_ID = -1L
+internal const val TRASH_FOLDER_ID = -2L

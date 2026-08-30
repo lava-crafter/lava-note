@@ -22,61 +22,26 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.toArgb
+import com.lavacrafter.notes.data.BrushKind
 import com.lavacrafter.notes.data.BrushPresetSnapshot
 import com.lavacrafter.notes.model.PenMode
 import com.lavacrafter.notes.model.ToolType
 
-internal enum class BrushPresetId {
-    PEN_1,
-    PEN_2,
-    PENCIL,
-    HIGHLIGHTER_1,
-    HIGHLIGHTER_2
-}
-
-internal fun BrushPresetId.label(): String {
-    return when (this) {
-        BrushPresetId.PEN_1 -> "钢笔1"
-        BrushPresetId.PEN_2 -> "钢笔2"
-        BrushPresetId.PENCIL -> "铅笔"
-        BrushPresetId.HIGHLIGHTER_1 -> "荧光笔1"
-        BrushPresetId.HIGHLIGHTER_2 -> "荧光笔2"
-    }
-}
-
-internal fun BrushPresetId.subtitle(): String {
-    return when (this) {
-        BrushPresetId.PEN_1, BrushPresetId.PEN_2 -> "压感笔"
-        BrushPresetId.PENCIL -> "透明度"
-        BrushPresetId.HIGHLIGHTER_1, BrushPresetId.HIGHLIGHTER_2 -> "荧光"
-    }
-}
-
-internal fun BrushPresetId.penMode(): PenMode {
-    return when (this) {
-        BrushPresetId.PEN_1 -> PenMode.FOUNTAIN_PEN
-        BrushPresetId.PEN_2 -> PenMode.BALLPOINT_PEN
-        BrushPresetId.PENCIL -> PenMode.PENCIL
-        BrushPresetId.HIGHLIGHTER_1, BrushPresetId.HIGHLIGHTER_2 -> PenMode.FIXED
-    }
-}
-
-internal fun BrushPresetId.supportsOpacity(): Boolean {
-    return this == BrushPresetId.PENCIL ||
-        this == BrushPresetId.HIGHLIGHTER_1 ||
-        this == BrushPresetId.HIGHLIGHTER_2
-}
-
-internal fun BrushPresetId.toolType(): ToolType {
-    return when (this) {
-        BrushPresetId.PEN_1, BrushPresetId.PEN_2, BrushPresetId.PENCIL -> ToolType.PEN
-        BrushPresetId.HIGHLIGHTER_1, BrushPresetId.HIGHLIGHTER_2 -> ToolType.HIGHLIGHTER
+internal data class BrushPresetId(val value: String) {
+    companion object {
+        val DefaultPen1 = BrushPresetId("fountain-pen-1")
+        val DefaultPen2 = BrushPresetId("fountain-pen-2")
+        val DefaultPencil = BrushPresetId("pencil")
+        val DefaultHighlighter1 = BrushPresetId("highlighter-1")
+        val DefaultHighlighter2 = BrushPresetId("highlighter-2")
     }
 }
 
 @Stable
 internal class BrushPresetState(
     val id: BrushPresetId,
+    val kind: BrushKind,
+    val name: String?,
     initialColor: ComposeColor,
     initialSize: Float,
     initialAlpha: Float,
@@ -84,31 +49,14 @@ internal class BrushPresetState(
     var color by mutableStateOf(initialColor)
     var size by mutableStateOf(initialSize)
     var alpha by mutableStateOf(initialAlpha)
-    var paletteBaseColor by mutableStateOf(initialColor)
-    var paletteBrightness by mutableStateOf(colorBrightness(initialColor))
-    val paletteColors: List<ComposeColor> = defaultPaletteColors()
-
     val effectiveColor: ComposeColor
-        get() = color.copy(alpha = if (id.supportsOpacity()) alpha else 1f)
-
-    fun selectPaletteColor(selectedColor: ComposeColor) {
-        color = selectedColor.copy(alpha = 1f)
-        paletteBaseColor = color
-        paletteBrightness = colorBrightness(color)
-    }
-
-    fun updatePaletteBaseColor(baseColor: ComposeColor) {
-        paletteBaseColor = baseColor.copy(alpha = 1f)
-        color = applyBrightness(paletteBaseColor, paletteBrightness)
-    }
-
-    fun updatePaletteBrightness(brightness: Float) {
-        paletteBrightness = brightness.coerceIn(0f, 1f)
-        color = applyBrightness(paletteBaseColor, paletteBrightness)
-    }
+        get() = color.copy(alpha = if (kind.supportsOpacity()) alpha else 1f)
 
     fun snapshot(): BrushPresetSnapshot {
         return BrushPresetSnapshot(
+            id = id.value,
+            kind = kind,
+            name = name,
             colorArgb = color.copy(alpha = 1f).toArgb(),
             size = size,
             alpha = alpha
@@ -119,7 +67,34 @@ internal class BrushPresetState(
         color = ComposeColor(snapshot.colorArgb)
         size = snapshot.size
         alpha = snapshot.alpha
-        paletteBaseColor = color.copy(alpha = 1f)
-        paletteBrightness = colorBrightness(color)
     }
+}
+
+internal fun BrushKind.label(): String = when (this) {
+    BrushKind.FOUNTAIN_PEN -> "钢笔"
+    BrushKind.BALLPOINT_PEN -> "圆珠笔"
+    BrushKind.PENCIL -> "铅笔"
+    BrushKind.HIGHLIGHTER -> "荧光笔"
+}
+
+internal fun BrushKind.subtitle(): String = when (this) {
+    BrushKind.FOUNTAIN_PEN -> "压感笔"
+    BrushKind.BALLPOINT_PEN -> "圆珠"
+    BrushKind.PENCIL -> "铅笔"
+    BrushKind.HIGHLIGHTER -> "荧光"
+}
+
+internal fun BrushKind.penMode(): PenMode = when (this) {
+    BrushKind.FOUNTAIN_PEN -> PenMode.FOUNTAIN_PEN
+    BrushKind.BALLPOINT_PEN -> PenMode.BALLPOINT_PEN
+    BrushKind.PENCIL -> PenMode.PENCIL
+    BrushKind.HIGHLIGHTER -> PenMode.FIXED
+}
+
+/** Pencil opacity remains part of the stored/rendered brush contract even though its panel hides the control. */
+internal fun BrushKind.supportsOpacity(): Boolean = this == BrushKind.PENCIL || this == BrushKind.HIGHLIGHTER
+
+internal fun BrushKind.toolType(): ToolType = when (this) {
+    BrushKind.FOUNTAIN_PEN, BrushKind.BALLPOINT_PEN, BrushKind.PENCIL -> ToolType.PEN
+    BrushKind.HIGHLIGHTER -> ToolType.HIGHLIGHTER
 }

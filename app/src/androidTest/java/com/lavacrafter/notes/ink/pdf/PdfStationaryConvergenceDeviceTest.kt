@@ -53,9 +53,9 @@ class PdfStationaryConvergenceDeviceTest {
         importFixture(fixture, noteId, source)
 
         composeRule.waitUntil(15_000L) {
-            composeRule.onAllNodesWithTag("note-card:$noteId").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithTag("note-card:$noteId").performClick()
+        composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
         composeRule.waitUntil(30_000L) {
             composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty()
         }
@@ -108,9 +108,12 @@ class PdfStationaryConvergenceDeviceTest {
                 .maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs)
             last = snapshot
             if (snapshot != null &&
+                snapshot.motionState == PdfViewportMotionState.SETTLED.name &&
                 snapshot.visibleTileCount > 0 &&
                 snapshot.viewportGeneration != null &&
-                snapshot.effectiveScale != null
+                snapshot.effectiveScale != null &&
+                snapshot.missingVisibleTileCount == 0 &&
+                snapshot.coordinatorMissingVisibleCount == 0
             ) {
                 result = snapshot
                 break
@@ -126,14 +129,16 @@ class PdfStationaryConvergenceDeviceTest {
 
     private fun awaitComplete(noteId: Long, settled: PdfRenderDebugSnapshot) {
         composeRule.waitUntil(10_000L) {
-            DebugTestDiagnostics.pdfRenderSnapshots(noteId).any { snapshot ->
-                snapshot.pageIndex == settled.pageIndex &&
-                    snapshot.viewportGeneration == settled.viewportGeneration &&
-                    snapshot.effectiveScale == settled.effectiveScale &&
-                    snapshot.missingVisibleTileCount == 0 &&
-                    snapshot.coordinatorMissingVisibleCount == 0 &&
-                    snapshot.protectedEvictionAttemptCount == 0L
-            }
+            DebugTestDiagnostics.pdfRenderSnapshots(noteId)
+                .maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs)
+                ?.let { snapshot ->
+                    snapshot.observedUptimeMs >= settled.observedUptimeMs &&
+                        snapshot.motionState == PdfViewportMotionState.SETTLED.name &&
+                        snapshot.visibleTileCount > 0 &&
+                        (snapshot.coordinatorVisibleRequiredCount ?: 0) > 0 &&
+                        snapshot.missingVisibleTileCount == 0 &&
+                        snapshot.coordinatorMissingVisibleCount == 0
+                } == true
         }
     }
 

@@ -41,9 +41,9 @@ class MainActivityCanvasImagePasteE2eTest {
         val noteId = fixture.seedNote(TestRun.runId, testId, "Clipboard image automation note")
 
         composeRule.waitUntil(timeoutMillis = 15_000L) {
-            composeRule.onAllNodesWithTag("note-card:$noteId").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithTag("note-card:$noteId").performClick()
+        composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
         composeRule.waitUntil(timeoutMillis = 30_000L) {
             composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
                 composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
@@ -61,6 +61,9 @@ class MainActivityCanvasImagePasteE2eTest {
         assertNoPasteAction("finger tap in lasso must not open paste")
 
         longPressAtCenter(surface.fetchSemanticsNode().boundsInRoot.center)
+        composeRule.waitUntil(5_000L) {
+            composeRule.onAllNodesWithText(text(R.string.canvas_paste)).fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithText(text(R.string.canvas_paste)).assertIsDisplayed().performClick()
         waitForImageCount(fixture, noteId, 1)
         assertSelectionMenuDisplayed()

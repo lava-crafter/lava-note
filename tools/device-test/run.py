@@ -57,6 +57,28 @@ SETTLED_OBSERVATION_MS = 15_000
 OBSERVATION_EVENT_GRACE_MS = 250
 REQUIRED_TILE_FIXTURES = frozenset(("TEXT_VECTOR", "SCAN_LIKE", "MIXED"))
 REQUIRED_TILE_EDGES = frozenset((384, 512, 768, 1024))
+ORIENTATION_CHOICES = ("portrait", "landscape")
+ORIENTATION_ROTATIONS = {"portrait": "0", "landscape": "1"}
+LANDSCAPE_TEST_CLASSES = (
+    "com.lavacrafter.notes.HomeComposeUiTest",
+    "com.lavacrafter.notes.HomeSidebarComposeUiTest",
+    "com.lavacrafter.notes.AppSidebarComposeUiTest",
+    "com.lavacrafter.notes.FolderDialogsComposeUiTest",
+    "com.lavacrafter.notes.SettingsComposeUiTest",
+    "com.lavacrafter.notes.canvas.ui.ColorSettingsPanelComposeUiTest",
+    "com.lavacrafter.notes.workspace.ui.WorkspaceChromeHostComposeUiTest",
+)
+DEVICE_SETTING_SPECS = {
+    "accelerometer_rotation": ("system", "accelerometer_rotation"),
+    "user_rotation": ("system", "user_rotation"),
+    "stay_on_while_plugged_in": ("global", "stay_on_while_plugged_in"),
+    "screensaver_enabled": ("secure", "screensaver_enabled"),
+    "screen_off_timeout": ("system", "screen_off_timeout"),
+}
+DEVICE_SETTING_NAMES = tuple(DEVICE_SETTING_SPECS)
+STAY_ON_WHILE_PLUGGED_IN = "7"
+SCREEN_SAVER_ENABLED = "0"
+SCREEN_OFF_TIMEOUT = "1800000"
 LOG_FIELD_RE = re.compile(r"(?P<key>[A-Za-z][A-Za-z0-9_]*)=(?P<value>\"[^\"]*\"|[^\s]+)")
 SKIPPED_FRAMES_RE = re.compile(r"\bSkipped\s+(?P<count>\d+)\s+frames?\b", re.IGNORECASE)
 JANKED_FRAMES_RE = re.compile(r"\bJanky frames:\s*(?P<count>\d+)", re.IGNORECASE)
@@ -1308,44 +1330,241 @@ def install_debug_apks(adb: str, serial: str) -> None:
             raise RuntimeError(f"Failed to install {apk.name}:\n{result.stdout}{result.stderr}")
 
 
-def prepare_device(adb: str, serial: str, keep_screen_awake: bool = False) -> dict[str, str]:
-    """Keep Compose activities visible during unattended real-device runs."""
-    display_settings: dict[str, str] = {}
+def orientation_for_suite(suite: str, requested: str | None = None) -> str:
+    """Resolve the deterministic default orientation for an acceptance suite."""
+    orientation = requested or ("landscape" if suite == "landscape" else "portrait")
+    if orientation not in ORIENTATION_CHOICES:
+        raise ValueError(f"Unsupported orientation: {orientation}")
+    return orientation
+
+
+def _normalized_setting_value(value: object) -> str:
+    if value is None:
+        return "null"
+    text = str(value).strip()
+    return "null" if not text or text.lower() == "null" else text
+
+
+def _setting_result_value(result: object) -> str:
+    value = getattr(result, "stdout", "")
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", errors="replace")
+    return _normalized_setting_value(value)
+
+
+def _setting_matches(actual: object, expected: object) -> bool:
+    return _normalized_setting_value(actual) == _normalized_setting_value(expected)
+
+
+def snapshot_device_settings(adb: str, serial: str) -> dict[str, str]:
+    """Read every device setting the runner may change before making mutations."""
+    settings: dict[str, str] = {}
+    failures: list[str] = []
+    for name, (namespace, key) in DEVICE_SETTING_SPECS.items():
+        result = command(adb, serial, "shell", "settings", "get", namespace, key, check=False)
+        if result.returncode != 0:
+            failures.append(f"{namespace}/{key}: {result.stdout}{result.stderr}")
+        else:
+            settings[name] = _setting_result_value(result)
+    if failures:
+        raise RuntimeError("Unable to snapshot device settings: " + "; ".join(failures))
+    return settings
+
+
+def _put_device_setting(adb: str, serial: str, name: str, value: str) -> None:
+    namespace, key = DEVICE_SETTING_SPECS[name]
+    result = command(adb, serial, "shell", "settings", "put", namespace, key, value, check=False)
+    if result.returncode != 0:
+        raise RuntimeError(f"Unable to set {namespace}/{key}: {result.stdout}{result.stderr}")
+
+
+def apply_device_settings(
+    adb: str,
+    serial: str,
+    orientation: str,
+    keep_screen_awake: bool = False,
+) -> dict[str, str]:
+    """Apply the runner settings and return the values requested from the device."""
+    if orientation not in ORIENTATION_CHOICES:
+        raise ValueError(f"Unsupported orientation: {orientation}")
+    requested = {
+        "accelerometer_rotation": "0",
+        "user_rotation": ORIENTATION_ROTATIONS[orientation],
+        "stay_on_while_plugged_in": STAY_ON_WHILE_PLUGGED_IN,
+    }
     if keep_screen_awake:
-        display_settings = {
-            "screensaver_enabled": command(
-                adb, serial, "shell", "settings", "get", "secure", "screensaver_enabled", check=False,
-            ).stdout.strip(),
-            "screen_off_timeout": command(
-                adb, serial, "shell", "settings", "get", "system", "screen_off_timeout", check=False,
-            ).stdout.strip(),
-        }
+        requested.update({
+            "screensaver_enabled": SCREEN_SAVER_ENABLED,
+            "screen_off_timeout": SCREEN_OFF_TIMEOUT,
+        })
+
+    stay_on = command(adb, serial, "shell", "svc", "power", "stayon", "true", check=False)
+    if stay_on.returncode != 0:
+        raise RuntimeError(f"Unable to enable stay-awake mode: {stay_on.stdout}{stay_on.stderr}")
+    for name, value in requested.items():
+        _put_device_setting(adb, serial, name, value)
+    return requested
+
+
+def verify_device_settings(adb: str, serial: str, expected: dict[str, str]) -> bool:
+    """Verify the requested setting values after applying them."""
+    try:
+        actual = snapshot_device_settings(adb, serial)
+    except Exception:
+        return False
+    return all(_setting_matches(actual.get(name), value) for name, value in expected.items())
+
+
+def _rotation_to_orientation(value: str) -> str | None:
+    normalized = value.strip().upper()
+    if normalized in {"PORTRAIT", "LANDSCAPE"}:
+        return normalized.lower()
+    if normalized.startswith("ROTATION_"):
+        normalized = normalized.removeprefix("ROTATION_")
+    try:
+        rotation = int(normalized)
+    except ValueError:
+        return None
+    if rotation in {0, 2, 180}:
+        return "portrait"
+    if rotation in {1, 3, 90, 270}:
+        return "landscape"
+    return None
+
+
+def parse_display_orientation(text: str) -> str | None:
+    """Extract the current orientation from dumpsys display/window output."""
+    patterns = (
+        re.compile(r"\b(?:mRotation|mDisplayRotation)\s*=\s*(ROTATION_(?:0|1|2|3|90|180|270)|[0-3])", re.IGNORECASE),
+        re.compile(
+            r"\bmCurrentOrientation\s*=\s*"
+            r"(ROTATION_(?:0|1|2|3|90|180|270)|portrait|landscape|[0-3])",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"\b(?:current_)?(?:orientation|rotation)\s*[:=]\s*"
+            r"(ROTATION_(?:0|1|2|3|90|180|270)|portrait|landscape|[0-3]|90|180|270)",
+            re.IGNORECASE,
+        ),
+    )
+    for pattern in patterns:
+        match = pattern.search(text)
+        if match:
+            orientation = _rotation_to_orientation(match.group(1))
+            if orientation is not None:
+                return orientation
+
+    dimension_patterns = (
+        re.compile(r"\b(?:cur|logical|override|app)\s*=\s*(\d+)\s*x\s*(\d+)", re.IGNORECASE),
+        re.compile(r"\b(?:logical|override|app)(?:Width)\s*=\s*(\d+).*?"
+                   r"\b(?:logical|override|app)(?:Height)\s*=\s*(\d+)", re.IGNORECASE),
+    )
+    for pattern in dimension_patterns:
+        match = pattern.search(text)
+        if match:
+            width, height = (int(value) for value in match.groups())
+            return "landscape" if width > height else "portrait"
+    return None
+
+
+def read_display_orientation(adb: str, serial: str) -> str | None:
+    """Read the live display configuration, falling back across Android dumpsys formats."""
+    fallback: str | None = None
+    for dump_args in (("shell", "dumpsys", "display"), ("shell", "dumpsys", "window", "displays")):
+        result = command(adb, serial, *dump_args, check=False)
+        text = f"{result.stdout}{result.stderr}"
+        orientation = parse_display_orientation(text)
+        if orientation is not None and fallback is None:
+            fallback = orientation
+        if orientation is not None and re.search(r"\b(?:mRotation|mDisplayRotation)\s*=", text):
+            return orientation
+    return fallback
+
+
+def wait_for_orientation(
+    adb: str,
+    serial: str,
+    orientation: str,
+    timeout_seconds: float = 10.0,
+    poll_seconds: float = 0.25,
+) -> None:
+    """Wait until Android reports the requested live display orientation."""
+    if orientation not in ORIENTATION_CHOICES:
+        raise ValueError(f"Unsupported orientation: {orientation}")
+    deadline = time.monotonic() + timeout_seconds
+    last_orientation: str | None = None
+    while True:
+        last_orientation = read_display_orientation(adb, serial)
+        if last_orientation == orientation:
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(
+                f"Device did not reach {orientation} orientation; last observed: {last_orientation}"
+            )
+        time.sleep(poll_seconds)
+
+
+def prepare_device(
+    adb: str,
+    serial: str,
+    keep_screen_awake: bool = False,
+    orientation: str = "portrait",
+    settings: dict[str, str] | None = None,
+    applied_settings: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Keep Compose activities visible during unattended real-device runs."""
+    original = snapshot_device_settings(adb, serial) if settings is None else dict(settings)
     command(adb, serial, "shell", "input", "keyevent", "KEYCODE_WAKEUP", check=False)
     command(adb, serial, "shell", "wm", "dismiss-keyguard", check=False)
     command(adb, serial, "shell", "input", "keyevent", "KEYCODE_BACK", check=False)
     command(adb, serial, "shell", "input", "keyevent", "82", check=False)
-    if keep_screen_awake:
-        command(adb, serial, "shell", "settings", "put", "secure", "screensaver_enabled", "0", check=False)
-        command(adb, serial, "shell", "settings", "put", "system", "screen_off_timeout", "1800000", check=False)
-    command(adb, serial, "shell", "svc", "power", "stayon", "true", check=False)
-    return display_settings
+    requested = apply_device_settings(adb, serial, orientation, keep_screen_awake)
+    if applied_settings is not None:
+        applied_settings.update(requested)
+    if not verify_device_settings(adb, serial, requested):
+        raise RuntimeError("Device settings did not reach their requested values")
+    if applied_settings is not None:
+        applied_settings.update(snapshot_device_settings(adb, serial))
+    wait_for_orientation(adb, serial, orientation)
+    return original
 
 
-def restore_device_settings(adb: str, serial: str, settings: dict[str, str]) -> bool:
-    restored = True
-    if settings.get("screensaver_enabled") not in {None, "", "null"}:
-        result = command(
-            adb, serial, "shell", "settings", "put", "secure", "screensaver_enabled",
-            settings["screensaver_enabled"], check=False,
-        )
-        restored = restored and result.returncode == 0
-    if settings.get("screen_off_timeout") not in {None, "", "null"}:
-        result = command(
-            adb, serial, "shell", "settings", "put", "system", "screen_off_timeout",
-            settings["screen_off_timeout"], check=False,
-        )
-        restored = restored and result.returncode == 0
-    return restored
+def restore_device_settings(
+    adb: str,
+    serial: str,
+    settings: dict[str, str],
+    restored_status: dict[str, bool] | None = None,
+) -> bool:
+    """Restore every snapshotted setting and verify each one independently."""
+    command_status: dict[str, bool] = {}
+    names = [name for name in DEVICE_SETTING_NAMES if name in settings]
+    for name in names:
+        namespace, key = DEVICE_SETTING_SPECS[name]
+        try:
+            original = _normalized_setting_value(settings[name])
+            if original == "null":
+                result = command(adb, serial, "shell", "settings", "delete", namespace, key, check=False)
+            else:
+                result = command(adb, serial, "shell", "settings", "put", namespace, key, original, check=False)
+            command_status[name] = result.returncode == 0
+        except Exception:
+            command_status[name] = False
+
+    statuses: dict[str, bool] = {}
+    for name in names:
+        namespace, key = DEVICE_SETTING_SPECS[name]
+        try:
+            result = command(adb, serial, "shell", "settings", "get", namespace, key, check=False)
+            statuses[name] = (
+                command_status.get(name) is True
+                and result.returncode == 0
+                and _setting_matches(_setting_result_value(result), settings[name])
+            )
+        except Exception:
+            statuses[name] = False
+    if restored_status is not None:
+        restored_status.update(statuses)
+    return all(statuses.values()) if statuses else True
 
 
 def capture_log_tag_values(adb: str, serial: str) -> dict[str, str]:
@@ -1409,6 +1628,8 @@ def instrumentation_args(run_id: str, suite: str, extra_args: dict[str, str] | N
         args += ["-e", "class", ",".join(PDF_REGRESSION_TEST_CLASSES)]
     elif suite == "pdf-motion-regression":
         args += ["-e", "class", ",".join(PDF_MOTION_REGRESSION_TEST_CLASSES)]
+    elif suite == "landscape":
+        args += ["-e", "class", ",".join(LANDSCAPE_TEST_CLASSES)]
     elif suite in suite_packages:
         args += ["-e", "package", suite_packages[suite]]
     elif suite != "all":
@@ -1536,19 +1757,47 @@ def guided_session(adb: str, serial: str, artifacts: Path, log_file: Path) -> No
     )
 
 
+def write_device_settings_artifact(
+    output: Path,
+    orientation: str,
+    original: dict[str, str],
+    applied: dict[str, str],
+    restored: dict[str, bool],
+    device_settings_restored: bool,
+) -> None:
+    output.write_text(
+        json.dumps(
+            {
+                "orientation": orientation,
+                "original": original,
+                "applied": applied,
+                "restored": restored,
+                "deviceSettingsRestored": device_settings_restored,
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--serial")
     parser.add_argument("--suite", default="smoke")
+    parser.add_argument("--orientation", choices=ORIENTATION_CHOICES)
     parser.add_argument("--artifacts")
     parser.add_argument("--guided-stylus", action="store_true")
     parser.add_argument("--screenshot-on-failure", action="store_true")
     parser.add_argument("--adb", default=os.environ.get("ADB", "adb"))
-    return parser.parse_args()
+    args = parser.parse_args()
+    args.orientation = orientation_for_suite(args.suite, args.orientation)
+    return args
 
 
 def main() -> int:
     args = parse_args()
+    orientation = orientation_for_suite(args.suite, getattr(args, "orientation", None))
     if shutil.which(args.adb) is None:
         raise RuntimeError(f"ADB executable not found: {args.adb}")
     serial = select_serial(args.adb, args.serial)
@@ -1556,25 +1805,56 @@ def main() -> int:
     artifacts = Path(args.artifacts) if args.artifacts else ROOT / "build/test-artifacts" / run_id
     artifacts.mkdir(parents=True, exist_ok=True)
     (artifacts / "dumpsys").mkdir(exist_ok=True)
-    (artifacts / "device.json").write_text(
-        json.dumps(device_metadata(args.adb, serial), ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-
-    install_debug_apks(args.adb, serial)
-    device_settings = prepare_device(args.adb, serial, keep_screen_awake=args.suite == "pdf-performance")
-    command(args.adb, serial, "shell", "pm", "clear", APP_PACKAGE, check=False)
-    command(args.adb, serial, "logcat", "-c", check=False)
-    uid = resolve_uid(args.adb, serial)
     started = time.monotonic()
     passed = False
     run_error: str | None = None
     original_log_tags: dict[str, str] | None = None
     log_tags_restored: bool | None = None
-    device_settings_restored: bool | None = None
+    device_settings_restored = False
+    device_settings: dict[str, str] = {}
+    applied_device_settings: dict[str, str] = {}
+    restored_device_settings = {name: False for name in DEVICE_SETTING_NAMES}
+    settings_snapshot_complete = False
+    uid: str | None = None
     log_file = None
     log_process = None
     stats_sampler: DeviceStatsSampler | None = None
+
+    def note_error(prefix: str, error: BaseException) -> None:
+        nonlocal run_error
+        run_error = run_error or f"{prefix}: {error.__class__.__name__}: {error}"
+
     try:
+        # This is deliberately the first device operation that can precede a
+        # mutation. Every subsequent install, setting change, and test cleanup
+        # remains inside this outer try/finally pair.
+        device_settings = snapshot_device_settings(args.adb, serial)
+        settings_snapshot_complete = True
+        write_device_settings_artifact(
+            artifacts / "device-settings.json",
+            orientation,
+            device_settings,
+            applied_device_settings,
+            restored_device_settings,
+            False,
+        )
+        (artifacts / "device.json").write_text(
+            json.dumps(device_metadata(args.adb, serial), ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
+        install_debug_apks(args.adb, serial)
+        prepare_device(
+            args.adb,
+            serial,
+            keep_screen_awake=args.suite == "pdf-performance",
+            orientation=orientation,
+            settings=device_settings,
+            applied_settings=applied_device_settings,
+        )
+        command(args.adb, serial, "shell", "pm", "clear", APP_PACKAGE, check=False)
+        command(args.adb, serial, "logcat", "-c", check=False)
+        uid = resolve_uid(args.adb, serial)
+
         if args.suite == "pdf-performance":
             original_log_tags = set_debug_log_tags(args.adb, serial)
             (artifacts / "debug-log-tags.json").write_text(
@@ -1624,40 +1904,74 @@ def main() -> int:
         if args.guided_stylus:
             guided_session(args.adb, serial, artifacts, artifacts / "logcat.txt")
     except Exception as error:
-        run_error = f"{error.__class__.__name__}: {error}"
+        note_error("device test", error)
     finally:
-        try:
-            if stats_sampler is not None:
+        if stats_sampler is not None:
+            try:
                 stats_sampler.stop()
-            for name, adb_args in {
-                "activity.txt": ("shell", "dumpsys", "activity", "activities"),
-                "window.txt": ("shell", "dumpsys", "window", "windows"),
-                "display.txt": ("shell", "dumpsys", "display"),
-                "gfxinfo.txt": ("shell", "dumpsys", "gfxinfo", APP_PACKAGE),
-                "meminfo.txt": ("shell", "dumpsys", "meminfo", APP_PACKAGE),
-            }.items():
+            except Exception as error:
+                note_error("stats collection", error)
+
+        for name, adb_args in {
+            "activity.txt": ("shell", "dumpsys", "activity", "activities"),
+            "window.txt": ("shell", "dumpsys", "window", "windows"),
+            "display.txt": ("shell", "dumpsys", "display"),
+            "gfxinfo.txt": ("shell", "dumpsys", "gfxinfo", APP_PACKAGE),
+            "meminfo.txt": ("shell", "dumpsys", "meminfo", APP_PACKAGE),
+        }.items():
+            try:
                 captured = capture_text(args.adb, serial, artifacts / "dumpsys" / name, *adb_args)
                 sampled = stats_sampler.last_valid(name) if stats_sampler is not None else None
                 if sampled is not None and "No process found" in captured:
                     (artifacts / "dumpsys" / name).write_text(sampled, encoding="utf-8")
+            except Exception as error:
+                note_error(f"artifact collection ({name})", error)
+
+        try:
             collect_run_as_artifacts(args.adb, serial, artifacts)
-            if not passed and args.screenshot_on_failure:
+        except Exception as error:
+            note_error("application artifact collection", error)
+
+        if not passed and args.screenshot_on_failure:
+            try:
                 screenshot = command(args.adb, serial, "exec-out", "screencap", "-p", check=False, text=False)
                 if screenshot.returncode == 0:
                     (artifacts / "failure.png").write_bytes(screenshot.stdout)
-        except Exception as error:
-            run_error = run_error or f"artifact collection: {error.__class__.__name__}: {error}"
-        finally:
-            if log_process is not None:
+            except Exception as error:
+                note_error("failure screenshot", error)
+
+        if log_process is not None:
+            try:
                 log_process.terminate()
+            except Exception as error:
+                note_error("logcat termination", error)
+            try:
                 try:
                     log_process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
-                    log_process.kill()
-            if log_file is not None:
+                    try:
+                        log_process.kill()
+                        log_process.wait(timeout=5)
+                    except Exception as error:
+                        note_error("logcat kill", error)
+            except Exception as error:
+                note_error("logcat close", error)
+
+        if log_file is not None:
+            try:
                 log_file.close()
-            if original_log_tags is not None:
+            except Exception as error:
+                note_error("logcat file close", error)
+
+        if original_log_tags is not None:
+            try:
                 log_tags_restored = restore_log_tags(args.adb, serial, original_log_tags)
+                if log_tags_restored is False:
+                    note_error("log tag restoration", RuntimeError("one or more log tags were not restored"))
+            except Exception as error:
+                log_tags_restored = False
+                note_error("log tag restoration", error)
+            try:
                 (artifacts / "debug-log-tags.json").write_text(
                     json.dumps(
                         {
@@ -1670,7 +1984,34 @@ def main() -> int:
                     ),
                     encoding="utf-8",
                 )
-            device_settings_restored = restore_device_settings(args.adb, serial, device_settings)
+            except Exception as error:
+                note_error("debug log tag artifact", error)
+
+        if settings_snapshot_complete:
+            try:
+                device_settings_restored = restore_device_settings(
+                    args.adb,
+                    serial,
+                    device_settings,
+                    restored_status=restored_device_settings,
+                ) and all(restored_device_settings.get(name) is True for name in DEVICE_SETTING_NAMES)
+                if not device_settings_restored:
+                    note_error("device settings restoration", RuntimeError("one or more settings were not restored"))
+            except Exception as error:
+                device_settings_restored = False
+                note_error("device settings restoration", error)
+
+        try:
+            write_device_settings_artifact(
+                artifacts / "device-settings.json",
+                orientation,
+                device_settings,
+                applied_device_settings,
+                restored_device_settings,
+                device_settings_restored,
+            )
+        except Exception as error:
+            note_error("device settings artifact", error)
 
     instrumentation = (
         (artifacts / "instrumentation.txt").read_text(encoding="utf-8", errors="replace")
@@ -1751,6 +2092,7 @@ def main() -> int:
         "runId": run_id,
         "serial": serial,
         "suite": args.suite,
+        "orientation": orientation,
         "instrumentationPassed": instrumentation_passed,
         "benchmarkValid": benchmark_valid,
         "passed": final_passed,
@@ -1771,6 +2113,7 @@ def main() -> int:
         "benchmark": benchmark if args.suite == "pdf-performance" else None,
         "artifacts": {
             "device": "device.json",
+            "deviceSettings": "device-settings.json",
             "instrumentation": "instrumentation.txt",
             "logcat": "logcat.txt",
             "events": "events.jsonl",

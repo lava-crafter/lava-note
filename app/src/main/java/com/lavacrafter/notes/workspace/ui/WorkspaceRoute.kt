@@ -58,6 +58,7 @@ import com.lavacrafter.notes.ui.system.WindowExperienceController
 import kotlinx.coroutines.launch
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
+import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 
 private const val WORKSPACE_DRAG_LOG_TAG = "WorkspaceDrag"
 
@@ -71,6 +72,8 @@ internal fun WorkspaceRoute(
     onPreviewPathUpdated: (Long, String?) -> Unit,
     onWorkspaceEmpty: () -> Unit,
     libraryViewModel: WorkspaceLibraryViewModel,
+    @Suppress("UNUSED_PARAMETER")
+    windowClass: LavaWindowClass,
 ) {
     val state by workspaceViewModel.state.collectAsState()
     val managerState by workspaceViewModel.managerState.collectAsState()
@@ -85,7 +88,8 @@ internal fun WorkspaceRoute(
     val workspaceSidebarContents = remember { mutableStateMapOf<PaneId, CanvasSidebarContent>() }
     val workspaceSidebarState = remember { CanvasSidebarHostState() }
     var workspaceToolbarBounds by remember { mutableStateOf<Rect?>(null) }
-    var workspaceChromeBounds by remember { mutableStateOf<Rect?>(null) }
+    var workspaceToolbarLocalBounds by remember { mutableStateOf<Rect?>(null) }
+    var workspaceToolbarRegionBounds by remember { mutableStateOf<Rect?>(null) }
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -104,6 +108,21 @@ internal fun WorkspaceRoute(
     var rememberBackChoice by remember { mutableStateOf(false) }
     var backResetSignal by remember { mutableStateOf(0) }
     var readingTabId by remember { mutableStateOf<TabId?>(null) }
+
+    fun updateWorkspaceToolbarBounds() {
+        val localBounds = workspaceToolbarLocalBounds
+        val regionBounds = workspaceToolbarRegionBounds
+        workspaceToolbarBounds = if (localBounds != null && regionBounds != null) {
+            Rect(
+                left = localBounds.left + regionBounds.left,
+                top = localBounds.top + regionBounds.top,
+                right = localBounds.right + regionBounds.left,
+                bottom = localBounds.bottom + regionBounds.top,
+            )
+        } else {
+            null
+        }
+    }
 
     LaunchedEffect(focusedTabId, state.tabs.keys) {
         if (readingTabId != null && (readingTabId != focusedTabId || readingTabId !in state.tabs)) {
@@ -132,7 +151,10 @@ internal fun WorkspaceRoute(
         workspaceSidebarContents.keys.retainAll(state.panes.keys)
     }
     LaunchedEffect(focusedDestination) {
-        if (focusedDestination !is PaneDestination.Canvas) workspaceToolbarBounds = null
+        if (focusedDestination !is PaneDestination.Canvas) {
+            workspaceToolbarLocalBounds = null
+            workspaceToolbarBounds = null
+        }
     }
     DisposableEffect(activity) {
         if (activity == null) {
@@ -211,6 +233,67 @@ internal fun WorkspaceRoute(
             .windowInsetsPadding(WindowInsets.systemBars)
             .onGloballyPositioned { workspaceBounds = it.boundsInRoot() },
     ) {
+        val focusedCanvasContentEnabled = readingTabId == null && focusedDestination is PaneDestination.Canvas
+        val focusedChromeContent = if (focusedCanvasContentEnabled) {
+            workspaceChromeContents[state.focusedPaneId]
+        } else null
+        val hasMultipleTabs = managerState.globalTabCount > 1
+        val tabBarExpanded = readingTabId == null && hasMultipleTabs && !state.isTabBarCollapsed
+        val collapsedRevealVisible = readingTabId == null && hasMultipleTabs && state.isTabBarCollapsed
+        WorkspaceChromeHost(
+            sidebarContent = if (focusedCanvasContentEnabled) workspaceSidebarContents[state.focusedPaneId] else null,
+            chromeContent = focusedChromeContent,
+            sidebarVisible = focusedCanvasContentEnabled && workspaceSidebarState.visible,
+            tabBarExpanded = tabBarExpanded,
+            workspaceTabsContent = {
+                WorkspaceTabBar(
+                    state = state,
+                    managerState = managerState,
+                    collapsed = false,
+                    onActivate = { tab ->
+                        workspaceViewModel.activate(tab)
+                        val branchId = managerState.workspaces[tab.workspaceId]
+                            ?.tabs?.get(tab.tabId)?.persistedViewState?.activeBranchId
+                        if (branchId != null) scope.launch {
+                            contentRepository.setActiveNoteBranch(tab.noteId, branchId)
+                        }
+                    },
+                    onClose = workspaceViewModel::closeAfterViewportFlush,
+                    onDuplicate = { workspaceViewModel.duplicate(it) },
+                    onTabReorder = workspaceViewModel::reorder,
+                    onTabDragStart = { tab, title, pointer ->
+                        drag = WorkspaceNoteDrag(tab.noteId, title, pointer, tab)
+                    },
+                    onTabDrag = { pointer -> drag = drag?.copy(pointer = pointer) },
+                    onTabDragEnd = { finishDrag(commit = true) },
+                    onTabDragCancel = { finishDrag(commit = false) },
+                    onCollapsedChange = workspaceViewModel::setTabBarCollapsed,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            },
+            workspaceTabsOverlayVisible = collapsedRevealVisible,
+            workspaceTabsOverlayContent = {
+                WorkspaceTabBar(
+                    state = state,
+                    managerState = managerState,
+                    collapsed = true,
+                    onActivate = { },
+                    onClose = { },
+                    onDuplicate = { },
+                    onTabDragStart = { _, _, _ -> },
+                    onTabDrag = { },
+                    onTabDragEnd = { },
+                    onTabDragCancel = { },
+                    onCollapsedChange = workspaceViewModel::setTabBarCollapsed,
+                )
+            },
+            onSidebarDismissRequest = { workspaceSidebarState.visible = false },
+            onToolbarRegionBoundsChanged = {
+                workspaceToolbarRegionBounds = it
+                updateWorkspaceToolbarBounds()
+            },
+            modifier = Modifier.fillMaxSize().zIndex(5f),
+        ) {
         WorkspaceLayoutHost(
             node = if (readingTabId != null) WorkspaceLayoutNode.Pane(state.focusedPaneId) else state.layout,
             path = WorkspaceLayoutPath(),
@@ -238,17 +321,10 @@ internal fun WorkspaceRoute(
             workspaceSidebarState = workspaceSidebarState,
             workspaceToolbarBounds = workspaceToolbarBounds,
             onWorkspaceToolbarBoundsChanged = { localBounds ->
-                val hostBounds = workspaceChromeBounds
-                workspaceToolbarBounds = if (localBounds != null && hostBounds != null) {
-                    Rect(
-                        left = localBounds.left + hostBounds.left,
-                        top = localBounds.top + hostBounds.top,
-                        right = localBounds.right + hostBounds.left,
-                        bottom = localBounds.bottom + hostBounds.top,
-                    )
-                } else null
+                workspaceToolbarLocalBounds = localBounds
+                updateWorkspaceToolbarBounds()
             },
-            onWorkspaceChromeContent = { paneId, content ->
+            onWorkspaceChromeContent = { paneId: PaneId, content: WorkspaceChromeContent? ->
                 if (content == null) workspaceChromeContents.remove(paneId)
                 else workspaceChromeContents[paneId] = content
             },
@@ -261,39 +337,12 @@ internal fun WorkspaceRoute(
                 readingTabId = tabId.takeIf { enabled }
                 if (enabled) {
                     workspaceSidebarState.visible = false
+                    workspaceToolbarLocalBounds = null
                     workspaceToolbarBounds = null
                 }
             },
         )
-        val focusedCanvasContentEnabled = focusedDestination is PaneDestination.Canvas
-        if (readingTabId == null) WorkspaceChromeHost(
-            sidebarContent = if (focusedCanvasContentEnabled) workspaceSidebarContents[state.focusedPaneId] else null,
-            chromeContent = if (focusedCanvasContentEnabled) workspaceChromeContents[state.focusedPaneId] else null,
-            modifier = Modifier
-                .fillMaxSize()
-                .zIndex(5f)
-                .onGloballyPositioned { workspaceChromeBounds = it.boundsInRoot() },
-        )
-        if (readingTabId == null) WorkspaceTabBar(
-            state = state,
-            managerState = managerState,
-            collapsed = state.isTabBarCollapsed,
-            onActivate = { tab ->
-                workspaceViewModel.activate(tab)
-                val branchId = managerState.workspaces[tab.workspaceId]?.tabs?.get(tab.tabId)?.persistedViewState?.activeBranchId
-                if (branchId != null) scope.launch { contentRepository.setActiveNoteBranch(tab.noteId, branchId) }
-            },
-            onClose = workspaceViewModel::closeAfterViewportFlush,
-            onDuplicate = { workspaceViewModel.duplicate(it) },
-            onTabDragStart = { tab, title, pointer ->
-                drag = WorkspaceNoteDrag(tab.noteId, title, pointer, tab)
-            },
-            onTabDrag = { pointer -> drag = drag?.copy(pointer = pointer) },
-            onTabDragEnd = { finishDrag(commit = true) },
-            onTabDragCancel = { finishDrag(commit = false) },
-            onCollapsedChange = workspaceViewModel::setTabBarCollapsed,
-            modifier = Modifier.align(Alignment.TopCenter).zIndex(10f),
-        )
+        }
         if (drag != null) {
             WorkspaceDragLayer(
                 drag = requireNotNull(drag), hit = dropHit, workspaceBounds = workspaceBounds,
@@ -304,6 +353,7 @@ internal fun WorkspaceRoute(
 
     if (showBackChoiceDialog) {
         AlertDialog(
+            modifier = Modifier.automationTag(AutomationTags.workspaceBackDialog),
             onDismissRequest = {
                 showBackChoiceDialog = false
                 rememberBackChoice = false
@@ -318,36 +368,45 @@ internal fun WorkspaceRoute(
             },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {
-                        if (rememberBackChoice) workspaceViewModel.rememberBackAction(WorkspaceBackAction.CloseFocusedTab)
-                        showBackChoiceDialog = false
-                        executeWorkspaceBackAction(
-                            WorkspaceBackAction.CloseFocusedTab,
-                            focusedTabRef,
-                            workspaceViewModel,
-                            closeTab = workspaceViewModel::closeAfterViewportFlush,
-                            closeWorkspace = workspaceViewModel::closeWorkspaceAfterViewportFlush,
-                        )
-                    }) { Text(stringResource(R.string.workspace_close_current_tab)) }
-                    Button(onClick = {
-                        if (rememberBackChoice) workspaceViewModel.rememberBackAction(WorkspaceBackAction.CloseWorkspace)
-                        showBackChoiceDialog = false
-                        executeWorkspaceBackAction(
-                            WorkspaceBackAction.CloseWorkspace,
-                            focusedTabRef,
-                            workspaceViewModel,
-                            closeTab = workspaceViewModel::closeAfterViewportFlush,
-                            closeWorkspace = workspaceViewModel::closeWorkspaceAfterViewportFlush,
-                        )
-                    }) { Text(stringResource(R.string.workspace_close_workspace)) }
+                    Button(
+                        onClick = {
+                            if (rememberBackChoice) workspaceViewModel.rememberBackAction(WorkspaceBackAction.CloseFocusedTab)
+                            showBackChoiceDialog = false
+                            executeWorkspaceBackAction(
+                                WorkspaceBackAction.CloseFocusedTab,
+                                focusedTabRef,
+                                workspaceViewModel,
+                                closeTab = workspaceViewModel::closeAfterViewportFlush,
+                                closeWorkspace = workspaceViewModel::closeWorkspaceAfterViewportFlush,
+                            )
+                        },
+                        modifier = Modifier.automationTag(AutomationTags.workspaceBackCloseTab),
+                    ) { Text(stringResource(R.string.workspace_close_current_tab)) }
+                    Button(
+                        onClick = {
+                            if (rememberBackChoice) workspaceViewModel.rememberBackAction(WorkspaceBackAction.CloseWorkspace)
+                            showBackChoiceDialog = false
+                            executeWorkspaceBackAction(
+                                WorkspaceBackAction.CloseWorkspace,
+                                focusedTabRef,
+                                workspaceViewModel,
+                                closeTab = workspaceViewModel::closeAfterViewportFlush,
+                                closeWorkspace = workspaceViewModel::closeWorkspaceAfterViewportFlush,
+                            )
+                        },
+                        modifier = Modifier.automationTag(AutomationTags.workspaceBackCloseWorkspace),
+                    ) { Text(stringResource(R.string.workspace_close_workspace)) }
                 }
             },
             dismissButton = {
-                Button(onClick = {
-                    showBackChoiceDialog = false
-                    rememberBackChoice = false
-                    backResetSignal += 1
-                }) { Text(stringResource(R.string.common_cancel)) }
+                Button(
+                    onClick = {
+                        showBackChoiceDialog = false
+                        rememberBackChoice = false
+                        backResetSignal += 1
+                    },
+                    modifier = Modifier.automationTag(AutomationTags.workspaceBackCancel),
+                ) { Text(stringResource(R.string.common_cancel)) }
             },
         )
     }

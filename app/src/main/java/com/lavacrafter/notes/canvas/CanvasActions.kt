@@ -39,16 +39,17 @@ import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.shape.ShapeToolMode
 import com.lavacrafter.notes.shape.ShapeDebugRecorder
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
-import com.lavacrafter.notes.ui.toolbar.ToolbarPosition
 
 internal data class CanvasToolbarActions(
-    val onToolbarPositionChanged: (ToolbarPosition) -> Unit,
+    val onToolbarConfigChanged: (ToolbarLayoutConfig) -> Unit,
     val onToolbarBoundsChanged: (Rect?) -> Unit,
     val onActiveMenuToolChange: (ToolType?) -> Unit,
     val onSelectedToolTypeChange: (ToolType) -> Unit,
     val onShapesModeEnabled: () -> Unit,
     val onSelectedPenPresetIdChange: (com.lavacrafter.notes.canvas.tools.BrushPresetId) -> Unit,
     val onSelectedHighlighterPresetIdChange: (com.lavacrafter.notes.canvas.tools.BrushPresetId) -> Unit,
+    val onAddPenPreset: () -> Unit,
+    val onDeletePenPreset: (com.lavacrafter.notes.canvas.tools.BrushPresetId) -> Unit,
     val onEraserSizeChange: (Float) -> Unit,
     val onUndo: () -> Unit,
     val onRedo: () -> Unit,
@@ -373,14 +374,16 @@ internal fun rememberCanvasToolbarActions(
         }
 
         CanvasToolbarActions(
-            onToolbarPositionChanged = { newPos ->
-                latestToolbarConfigChange.value(latestToolbarConfig.value.copy(position = newPos))
-            },
+            onToolbarConfigChanged = { latestToolbarConfigChange.value(it.sanitized()) },
             onToolbarBoundsChanged = { latestToolbarBoundsChange.value(it) },
-            onActiveMenuToolChange = { latestRouteBindings.value.activeMenuTool = it },
+            onActiveMenuToolChange = {
+                val bindings = latestRouteBindings.value
+                bindings.activeMenuTool = it?.takeIf { tool -> tool == bindings.selectedToolType }
+            },
             onSelectedToolTypeChange = {
                 val bindings = latestRouteBindings.value
                 if (bindings.selectedToolType != it) {
+                    bindings.activeMenuTool = null
                     latestBeforeSelectedToolTypeChange.value(it)
                     bindings.selectedToolType = it
                 }
@@ -388,6 +391,8 @@ internal fun rememberCanvasToolbarActions(
             onShapesModeEnabled = { latestRouteBindings.value.shapesModeEnabled = true },
             onSelectedPenPresetIdChange = { latestRouteBindings.value.selectedPenPresetId = it },
             onSelectedHighlighterPresetIdChange = { latestRouteBindings.value.selectedHighlighterPresetId = it },
+            onAddPenPreset = { latestRouteBindings.value.addPenPreset() },
+            onDeletePenPreset = { latestRouteBindings.value.deletePenPreset(it) },
             onEraserSizeChange = { latestRouteBindings.value.eraserSize = it },
             onUndo = { runIfUnblocked { latestUndo.value() } },
             onRedo = { runIfUnblocked { latestRedo.value() } },

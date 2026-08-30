@@ -24,7 +24,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.R
 
 data class MathCircleSettingsDraft(
     val radiusText: String,
@@ -120,20 +122,26 @@ fun MathCircleSettingsDialog(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("圆设置", style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.math_circle_settings_title), style = MaterialTheme.typography.titleMedium)
             Text(
-                text = "当前模式：${if (isRadiusCircle) "半径圆" else "三点圆"}",
+                text = stringResource(
+                    if (isRadiusCircle) {
+                        R.string.math_circle_current_mode_radius
+                    } else {
+                        R.string.math_circle_current_mode_three_point
+                    }
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            Text("显示标签", style = MaterialTheme.typography.labelLarge)
+            Text(stringResource(R.string.math_display_labels), style = MaterialTheme.typography.labelLarge)
             CircleSettingsModeRow(
                 current = displayMode,
                 labels = listOf(
-                    MathMeasurementDisplayMode.ALWAYS_ON to "常驻",
-                    MathMeasurementDisplayMode.HOVER_TAP_ONLY to "悬浮",
-                    MathMeasurementDisplayMode.OFF to "隐藏"
+                    MathMeasurementDisplayMode.ALWAYS_ON to stringResource(R.string.math_display_always_on),
+                    MathMeasurementDisplayMode.HOVER_TAP_ONLY to stringResource(R.string.math_display_hover_tap),
+                    MathMeasurementDisplayMode.OFF to stringResource(R.string.math_display_off)
                 ),
                 onSelect = {
                     displayMode = it
@@ -147,7 +155,7 @@ fun MathCircleSettingsDialog(
                     radiusText = it
                     onDraftStateChange(currentDraft())
                 },
-                label = { Text("半径值") },
+                label = { Text(stringResource(R.string.math_radius_value)) },
                 singleLine = true,
                 enabled = isRadiusCircle,
                 isError = isRadiusCircle && !hasValidRadius,
@@ -164,7 +172,7 @@ fun MathCircleSettingsDialog(
                     onPreviewChange(null)
                     onDelete()
                 }) {
-                    Text("删除")
+                    Text(stringResource(R.string.math_delete))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(onClick = {
@@ -173,7 +181,7 @@ fun MathCircleSettingsDialog(
                         onPreviewChange(null)
                         onDismiss()
                     }) {
-                        Text("取消")
+                        Text(stringResource(R.string.math_cancel))
                     }
                     Button(
                         enabled = canConfirm,
@@ -184,7 +192,7 @@ fun MathCircleSettingsDialog(
                             onConfirm(updatedWidget)
                         }
                     ) {
-                        Text("确认修改")
+                        Text(stringResource(R.string.math_confirm_changes))
                     }
                 }
             }
@@ -204,7 +212,13 @@ private fun <T> CircleSettingsModeRow(
     ) {
         labels.forEach { (value, label) ->
             TextButton(onClick = { onSelect(value) }) {
-                Text(if (value == current) "[$label]" else label)
+                Text(
+                    if (value == current) {
+                        stringResource(R.string.math_selected_option, label)
+                    } else {
+                        label
+                    }
+                )
             }
         }
     }

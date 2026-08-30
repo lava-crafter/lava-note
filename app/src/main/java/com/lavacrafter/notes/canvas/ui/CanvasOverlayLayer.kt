@@ -20,6 +20,9 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.RectF
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas as ComposeCanvas
@@ -50,17 +53,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ViewSidebar
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -86,11 +84,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
@@ -115,8 +115,16 @@ import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
+import com.lavacrafter.notes.ui.design.LocalLavaMotion
+import com.lavacrafter.notes.ui.design.component.LavaCard
+import com.lavacrafter.notes.ui.design.component.LavaContextAction
+import com.lavacrafter.notes.ui.design.component.LavaDialog
+import com.lavacrafter.notes.ui.design.component.LavaIconButton
+import com.lavacrafter.notes.ui.design.component.LavaMenu
+import com.lavacrafter.notes.ui.design.component.LavaTooltip
 import com.lavacrafter.notes.model.PageSpec
 import com.lavacrafter.notes.ui.toolbar.RightFastScrollIndicator
+import com.lavacrafter.notes.workspace.ui.resolveWorkspaceSidebarWidth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -136,8 +144,11 @@ internal data class CanvasOverlayUiState(
     val selectedImageObjectId: Long?,
     val fastScrollVisible: Boolean,
     val scrollProgress: Float,
+    val fastScrollDocumentHeightPx: Float?,
+    val fastScrollVisibleDocumentHeightPx: Float,
     val sidebarVisible: Boolean,
     val keepSidebarComposed: Boolean,
+    val activeStylusStroke: Boolean,
     val drawingData: DrawingData,
     val canvasConfig: CanvasConfig,
     val canvasPageGapPx: Float,
@@ -166,6 +177,8 @@ internal data class CanvasOverlayUiState(
             selectedImageObjectId: Long?,
             fastScrollVisible: Boolean,
             scrollProgress: Float,
+            fastScrollDocumentHeightPx: Float?,
+            fastScrollVisibleDocumentHeightPx: Float,
             sidebarVisible: Boolean,
             keepSidebarComposed: Boolean,
             drawingData: DrawingData,
@@ -196,8 +209,11 @@ internal data class CanvasOverlayUiState(
                 selectedImageObjectId = selectedImageObjectId,
                 fastScrollVisible = fastScrollVisible,
                 scrollProgress = scrollProgress,
+                fastScrollDocumentHeightPx = fastScrollDocumentHeightPx,
+                fastScrollVisibleDocumentHeightPx = fastScrollVisibleDocumentHeightPx,
                 sidebarVisible = sidebarVisible,
                 keepSidebarComposed = keepSidebarComposed,
+                activeStylusStroke = inputRouteState.activeStylusStroke,
                 drawingData = drawingData,
                 canvasConfig = canvasConfig,
                 canvasPageGapPx = canvasPageGapPx,
@@ -242,8 +258,10 @@ internal fun BoxScope.CanvasOverlayLayer(
     onCreateEmptyNoteBranch: (String) -> Unit,
     notesContent: (@Composable () -> Unit)? = null,
     showSidebarToggle: Boolean = true,
+    readingModeActive: Boolean = false,
     workspaceSidebarState: CanvasSidebarHostState? = null,
     onWorkspaceSidebarContent: (CanvasSidebarContent?) -> Unit = {},
+    onSidebarToggleBoundsChanged: (androidx.compose.ui.geometry.Rect?) -> Unit = {},
 ) {
     val pageLayout = state.pageLayout
     val pageCount = state.pageCount
@@ -270,84 +288,6 @@ internal fun BoxScope.CanvasOverlayLayer(
     var localSidebarMode by remember {
         mutableStateOf(if (notesContent != null) CanvasSidebarMode.Notes else CanvasSidebarMode.Pages)
     }
-
-    if (pageLayout != null && pageCount > 0 && fastScrollVisible) {
-        val density = LocalDensity.current
-        BoxWithConstraints(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .fillMaxSize()
-        ) {
-            val viewportWidthPx = with(density) { maxWidth.toPx() }
-            val viewportHeightPx = with(density) { maxHeight.toPx() }
-            val currentPageLabel = currentPageLabel(
-                pageLayout = pageLayout,
-                pageCount = pageCount,
-                viewportTransform = viewportTransform,
-                viewportScale = viewportScale,
-                viewportWidthPx = viewportWidthPx,
-                viewportHeightPx = viewportHeightPx,
-            )
-            if (currentPageLabel != null) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 28.dp, bottom = 28.dp)
-                        .background(ComposeColor(0xCC5F6368), RoundedCornerShape(14.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = currentPageLabel,
-                        color = ComposeColor.White,
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                }
-            }
-        }
-    }
-
-    if (isEraserActive && cursorPosition != null) {
-        val screenCursorRadius = EraserRadius.screenRadiusPx(eraserSize = eraserSize)
-        val screenCursorCenter = viewportTransform.documentToScreen(cursorPosition)
-        ComposeCanvas(
-            modifier = Modifier.fillMaxSize()
-        ) {
-            drawCircle(color = ComposeColor.White.copy(alpha = 0.5f), radius = screenCursorRadius, center = screenCursorCenter)
-            drawCircle(color = ComposeColor.Black, radius = screenCursorRadius, center = screenCursorCenter, style = ComposeStroke(width = 1.dp.toPx()))
-        }
-    }
-
-    if (selectionMenuVisible && selectionMenuAnchor != null) {
-        ConstrainedSelectionActionMenu(
-            anchor = selectionMenuAnchor,
-            onCutSelection = onCutSelection,
-            onCopySelection = onCopySelection,
-            onPasteSelection = onPasteSelection,
-            pasteEnabled = selectionPasteEnabled,
-            onDeleteSelection = onDeleteSelection,
-            onOpenSelectedMathEmbedSource = onOpenSelectedMathEmbedSource,
-        )
-    }
-
-    if (pasteMenuState != null) {
-        CanvasPasteContextMenu(
-            state = pasteMenuState,
-            onPaste = onPasteFromContextMenu,
-            onDismiss = onDismissPasteMenu,
-        )
-    }
-
-    RightFastScrollIndicator(
-        visible = fastScrollVisible,
-        progress = scrollProgress,
-        documentHeightPx = pageLayout?.documentHeightPx,
-        viewportScale = viewportScale,
-        modifier = Modifier
-            .align(Alignment.CenterEnd)
-            .fillMaxHeight()
-            .padding(end = 10.dp, top = 12.dp, bottom = 12.dp)
-    )
 
     val sidebarContent: CanvasSidebarContent = {
         CanvasSidebarLayer(
@@ -380,14 +320,116 @@ internal fun BoxScope.CanvasOverlayLayer(
             onWorkspaceSidebarContent(hostedSidebarContent)
             onDispose { onWorkspaceSidebarContent(null) }
         }
-    } else {
-        sidebarContent()
+    } else if (!readingModeActive) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val sidebarWidth = resolveWorkspaceSidebarWidth(
+                availableWidth = maxWidth,
+                leftReservedWidth = 0.dp,
+                rightReservedWidth = 0.dp,
+            )
+            if (state.sidebarVisible) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = sidebarWidth)
+                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
+                        .clickable { onSidebarVisibleChange(false) },
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(sidebarWidth),
+            ) {
+                sidebarContent()
+            }
+        }
     }
 
-    if (showSidebarToggle && workspaceSidebarState == null) {
+    if (!readingModeActive && pageLayout != null && pageCount > 0 && fastScrollVisible) {
+        val density = LocalDensity.current
+        BoxWithConstraints(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .fillMaxSize()
+        ) {
+            val viewportWidthPx = with(density) { maxWidth.toPx() }
+            val viewportHeightPx = with(density) { maxHeight.toPx() }
+            val currentPageLabel = currentPageLabel(
+                pageLayout = pageLayout,
+                pageCount = pageCount,
+                viewportTransform = viewportTransform,
+                viewportScale = viewportScale,
+                viewportWidthPx = viewportWidthPx,
+                viewportHeightPx = viewportHeightPx,
+            )
+            if (currentPageLabel != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 28.dp, bottom = 28.dp)
+                        .background(ComposeColor(0xCC5F6368), MaterialTheme.shapes.large)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = currentPageLabel,
+                        color = ComposeColor.White,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+        }
+    }
+
+    if (!readingModeActive && isEraserActive && cursorPosition != null) {
+        val screenCursorRadius = EraserRadius.screenRadiusPx(eraserSize = eraserSize)
+        val screenCursorCenter = viewportTransform.documentToScreen(cursorPosition)
+        ComposeCanvas(
+            modifier = Modifier.fillMaxSize()
+        ) {
+            drawCircle(color = ComposeColor.White.copy(alpha = 0.5f), radius = screenCursorRadius, center = screenCursorCenter)
+            drawCircle(color = ComposeColor.Black, radius = screenCursorRadius, center = screenCursorCenter, style = ComposeStroke(width = 1.dp.toPx()))
+        }
+    }
+
+    if (!readingModeActive && selectionMenuVisible && selectionMenuAnchor != null) {
+        ConstrainedSelectionActionMenu(
+            anchor = selectionMenuAnchor,
+            onCutSelection = onCutSelection,
+            onCopySelection = onCopySelection,
+            onPasteSelection = onPasteSelection,
+            pasteEnabled = selectionPasteEnabled,
+            onDeleteSelection = onDeleteSelection,
+            onOpenSelectedMathEmbedSource = onOpenSelectedMathEmbedSource,
+        )
+    }
+
+    if (!readingModeActive && pasteMenuState != null) {
+        CanvasPasteContextMenu(
+            state = pasteMenuState,
+            onPaste = onPasteFromContextMenu,
+            onDismiss = onDismissPasteMenu,
+        )
+    }
+
+    if (!readingModeActive) {
+        RightFastScrollIndicator(
+            visible = fastScrollVisible,
+            progress = scrollProgress,
+            documentHeightPx = state.fastScrollDocumentHeightPx,
+            visibleDocumentHeightPx = state.fastScrollVisibleDocumentHeightPx,
+            modifier = Modifier
+                .fillMaxSize()
+        )
+    }
+
+    if (!readingModeActive && showSidebarToggle && workspaceSidebarState == null) {
         CanvasSidebarToggle(
             sidebarVisible = state.sidebarVisible,
             onSidebarVisibleChange = onSidebarVisibleChange,
+            activeStylusStroke = state.activeStylusStroke,
+            onBoundsChanged = onSidebarToggleBoundsChanged,
         )
     }
 }
@@ -427,7 +469,7 @@ internal fun BoxScope.CanvasPasteContextMenu(
                 .offset { androidx.compose.ui.unit.IntOffset(menuOffset.x.toInt(), menuOffset.y.toInt()) }
                 .alpha(if (menuSize == IntSize.Zero) 0f else 1f)
                 .onSizeChanged { menuSize = it },
-            shape = RoundedCornerShape(8.dp),
+            shape = MaterialTheme.shapes.extraSmall,
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 3.dp,
             shadowElevation = 6.dp,
@@ -481,7 +523,7 @@ internal fun BoxScope.ConstrainedSelectionActionMenu(
                 .onSizeChanged { menuSize = it },
         ) {
             Surface(
-                shape = RoundedCornerShape(8.dp),
+                shape = MaterialTheme.shapes.extraSmall,
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 3.dp,
                 shadowElevation = 6.dp,
@@ -521,24 +563,43 @@ internal fun BoxScope.CanvasSidebarLayer(
     onCreateNoteBranchFromCurrent: (String) -> Unit,
     onCreateEmptyNoteBranch: (String) -> Unit,
 ) {
+    val motion = LocalLavaMotion.current
     AnimatedVisibility(
         visible = sidebarVisible || keepSidebarComposed,
-        enter = slideInHorizontally(initialOffsetX = { -it }),
-        exit = slideOutHorizontally(targetOffsetX = { -it }),
+        enter = slideInHorizontally(
+            animationSpec = tween(motion.expressiveMillis),
+            initialOffsetX = { -it },
+        ),
+        exit = slideOutHorizontally(
+            animationSpec = tween(motion.standardMillis),
+            targetOffsetX = { -it },
+        ),
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxHeight()
-                .width(280.dp)
-                .alpha(if (sidebarVisible) 1f else 0f),
+                .fillMaxWidth()
+                // During a drag the host keeps this content composed but hidden.
+                // A normal close must remain opaque so AnimatedVisibility can show its exit motion.
+                .alpha(if (keepSidebarComposed && !sidebarVisible) 0f else 1f),
             color = MaterialTheme.colorScheme.surface,
         ) {
-            CanvasSidebar(
-                mode = sidebarMode,
-                onModeChange = onSidebarModeChange,
-                notesContent = notesContent ?: {},
-                pagesContent = {
-                    PageThumbnailList(
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (sidebarVisible) {
+                    // Keep blank panel space out of the Android canvas hit path without
+                    // putting a click target in front of the sidebar controls.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) { detectTapGestures(onTap = {}) },
+                    )
+                }
+                CanvasSidebar(
+                    mode = sidebarMode,
+                    onModeChange = onSidebarModeChange,
+                    notesContent = notesContent ?: {},
+                    pagesContent = {
+                        PageThumbnailList(
                         pageLayout = state.pageLayout,
                         drawingData = state.drawingData,
                         canvasConfig = state.canvasConfig,
@@ -570,8 +631,9 @@ internal fun BoxScope.CanvasSidebarLayer(
                         onCreateFromCurrent = onCreateNoteBranchFromCurrent,
                         onCreateEmpty = onCreateEmptyNoteBranch,
                     )
-                },
-            )
+                    },
+                )
+            }
         }
     }
 }
@@ -580,19 +642,54 @@ internal fun BoxScope.CanvasSidebarLayer(
 internal fun BoxScope.CanvasSidebarToggle(
     sidebarVisible: Boolean,
     onSidebarVisibleChange: (Boolean) -> Unit,
+    activeStylusStroke: Boolean = false,
+    onBoundsChanged: (androidx.compose.ui.geometry.Rect?) -> Unit = {},
+    modifier: Modifier = Modifier,
+    embedded: Boolean = false,
 ) {
-    IconButton(
-        onClick = { onSidebarVisibleChange(!sidebarVisible) },
-        modifier = Modifier
-            .align(Alignment.TopStart)
-            .padding(top = 12.dp, start = 12.dp)
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f), CircleShape),
+    val description = stringResource(R.string.canvas_toggle_sidebar)
+    val motion = LocalLavaMotion.current
+    val latestOnBoundsChanged = rememberUpdatedState(onBoundsChanged)
+    DisposableEffect(Unit) {
+        onDispose { latestOnBoundsChanged.value(null) }
+    }
+    if (sidebarVisible) {
+        androidx.compose.runtime.SideEffect { latestOnBoundsChanged.value(null) }
+    }
+    AnimatedVisibility(
+        visible = !sidebarVisible,
+        enter = fadeIn(animationSpec = tween(motion.standardMillis)),
+        exit = fadeOut(animationSpec = tween(motion.standardMillis)),
+        modifier = modifier
+            .then(
+                if (embedded) {
+                    Modifier
+                } else {
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .padding(top = 12.dp, start = 12.dp)
+                },
+            )
+            .then(if (sidebarVisible) Modifier.clearAndSetSemantics {} else Modifier),
     ) {
-        Icon(
-            Icons.Default.GridView,
-            contentDescription = stringResource(R.string.canvas_toggle_sidebar),
-            tint = MaterialTheme.colorScheme.onSurface,
-        )
+        LavaTooltip(text = description) {
+            LavaIconButton(
+                onClick = {
+                    if (!activeStylusStroke) onSidebarVisibleChange(!sidebarVisible)
+                },
+                contentDescription = description,
+                containerColor = if (embedded) {
+                    ComposeColor.Transparent
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                modifier = Modifier
+                    .gateCanvasFingerInteraction(activeStylusStroke)
+                    .onGloballyPositioned { latestOnBoundsChanged.value(it.boundsInRoot()) },
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ViewSidebar, contentDescription = null)
+            }
+        }
     }
 }
 
@@ -659,32 +756,23 @@ private fun PageThumbnailList(
     val deleteTarget = deleteTargetId?.let(pageContentById::get)
 
     if (deleteTarget != null) {
-        AlertDialog(
+        LavaDialog(
             onDismissRequest = { if (!pageActionInFlight) deleteTargetId = null },
-            title = { Text(stringResource(R.string.canvas_delete_page_title)) },
-            text = {
-                Text(
-                    if (pageLayout.pageCount == 1) {
-                        stringResource(R.string.canvas_delete_only_page_message)
-                    } else {
-                        stringResource(R.string.canvas_delete_page_message)
-                    },
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onDeletePage(deleteTarget.pageId)
-                        deleteTargetId = null
-                    },
-                    enabled = !pageActionInFlight,
-                ) { Text(stringResource(R.string.canvas_delete)) }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { deleteTargetId = null },
-                    enabled = !pageActionInFlight,
-                ) { Text(stringResource(R.string.canvas_cancel)) }
+            title = stringResource(R.string.canvas_delete_page_title),
+            text = stringResource(
+                if (pageLayout.pageCount == 1) {
+                    R.string.canvas_delete_only_page_message
+                } else {
+                    R.string.canvas_delete_page_message
+                },
+            ),
+            confirmLabel = stringResource(R.string.canvas_delete),
+            confirmEnabled = !pageActionInFlight,
+            dismissLabel = stringResource(R.string.canvas_cancel),
+            destructive = true,
+            onConfirm = {
+                onDeletePage(deleteTarget.pageId)
+                deleteTargetId = null
             },
         )
     }
@@ -706,14 +794,17 @@ private fun PageThumbnailList(
         contentPadding = PaddingValues(vertical = 8.dp)
     ) {
         item {
-            Text(
-                text = stringResource(R.string.canvas_new_page_defaults),
-                style = MaterialTheme.typography.labelLarge,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(enabled = !pageActionInFlight) { editDefaults = true }
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-            )
+            LavaCard(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { editDefaults = true },
+                enabled = !pageActionInFlight,
+                contentDescription = stringResource(R.string.canvas_new_page_defaults),
+            ) {
+                Text(
+                    text = stringResource(R.string.canvas_new_page_defaults),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
         }
         items(pageLayout.pageSpecs, key = { it.pageId }) { spec ->
             PageThumbnailItem(
@@ -905,8 +996,12 @@ private fun PageThumbnailItem(
             modifier = Modifier
                 .width(120.dp)
                 .height(120.dp * (spec.heightPx / spec.widthPx))
-                .background(ComposeColor(0xFFF0F0F0), RoundedCornerShape(4.dp))
-                .border(if (isDropTarget) 3.dp else 1.dp, if (isDropTarget) MaterialTheme.colorScheme.primary else ComposeColor.Gray, RoundedCornerShape(4.dp)),
+                .background(ComposeColor(0xFFF0F0F0), MaterialTheme.shapes.extraSmall)
+                .border(
+                    if (isDropTarget) 3.dp else 1.dp,
+                    if (isDropTarget) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                    MaterialTheme.shapes.extraSmall,
+                ),
             contentAlignment = Alignment.Center
         ) {
             if (bitmapState.value != null) {
@@ -919,33 +1014,35 @@ private fun PageThumbnailItem(
                 Icon(
                     Icons.Default.Description,
                     contentDescription = null,
-                    tint = ComposeColor.Gray,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(40.dp),
                 )
             }
             Box(modifier = Modifier.align(Alignment.BottomEnd)) {
                 var menuExpanded by remember(spec.pageId) { mutableStateOf(false) }
-                IconButton(onClick = { menuExpanded = true }, enabled = !pageActionInFlight && !isDragged) {
-                    Icon(
-                        Icons.Default.MoreVert,
-                        contentDescription = stringResource(R.string.canvas_page_actions),
-                        tint = ComposeColor.DarkGray,
-                    )
+                LavaIconButton(
+                    onClick = { menuExpanded = true },
+                    enabled = !pageActionInFlight && !isDragged,
+                    contentDescription = stringResource(R.string.canvas_page_actions),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    Icon(Icons.Default.MoreVert, contentDescription = null)
                 }
-                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                    DropdownMenuItem(text = { Text(stringResource(R.string.canvas_insert_page_after)) }, onClick = {
-                        menuExpanded = false
-                        onInsertAfter()
-                    })
-                    DropdownMenuItem(text = { Text(stringResource(R.string.canvas_duplicate)) }, onClick = {
-                        menuExpanded = false
-                        onDuplicate()
-                    })
-                    DropdownMenuItem(text = { Text(stringResource(R.string.canvas_delete)) }, onClick = {
-                        menuExpanded = false
-                        onDelete()
-                    })
-                }
+                LavaMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    actions = listOf(
+                        LavaContextAction("insert-after", stringResource(R.string.canvas_insert_page_after), onInsertAfter),
+                        LavaContextAction("duplicate", stringResource(R.string.canvas_duplicate), onDuplicate),
+                        LavaContextAction(
+                            id = "delete",
+                            label = stringResource(R.string.canvas_delete),
+                            onClick = onDelete,
+                            destructive = true,
+                            confirmation = null,
+                        ),
+                    ),
+                )
             }
         }
         Text(
