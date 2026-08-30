@@ -177,17 +177,60 @@ class CanvasPersistenceControllerTest {
         assertTrue(flushCompleted)
     }
 
+    @Test
+    fun explicitPreviewRefreshUsesCurrentBranchAndPublishesGeneratedResult() {
+        val dispatcher = FakePersistenceCallbackDispatcher()
+        val generated = NotePreviewGenerationResult.Generated("/notes/1/preview.png")
+        val repository = RecordingDocumentSource().apply { previewResult = generated }
+        val published = mutableListOf<NotePreviewGenerationResult>()
+        val controller = controller(
+            contentRepository = repository,
+            callbackDispatcher = dispatcher,
+            currentBranchId = { "feature" },
+            onPreviewPathUpdated = published::add,
+        )
+        controller.setPendingOperationCount(7)
+
+        runBlocking { controller.refreshPreviewForCurrentBranch("test") }
+
+        assertEquals(listOf("feature"), repository.refreshPreviewCalls)
+        assertEquals(listOf(generated), published)
+        assertEquals(7, controller.pendingOperationCount.get())
+    }
+
+    @Test
+    fun explicitPreviewRefreshPublishesEmptyButNotFailed() {
+        val dispatcher = FakePersistenceCallbackDispatcher()
+        val repository = RecordingDocumentSource()
+        val published = mutableListOf<NotePreviewGenerationResult>()
+        val controller = controller(
+            contentRepository = repository,
+            callbackDispatcher = dispatcher,
+            onPreviewPathUpdated = published::add,
+        )
+
+        repository.previewResult = NotePreviewGenerationResult.Empty
+        runBlocking { controller.refreshPreviewForCurrentBranch("empty") }
+        repository.previewResult = NotePreviewGenerationResult.Failed(IllegalStateException("render failed"))
+        runBlocking { controller.refreshPreviewForCurrentBranch("failed") }
+
+        assertEquals(listOf(NotePreviewGenerationResult.Empty), published)
+        assertEquals(listOf("main", "main"), repository.refreshPreviewCalls)
+    }
+
     private fun controller(
         contentRepository: DocumentSource,
         callbackDispatcher: FakePersistenceCallbackDispatcher,
         completionTracker: AndroidxInkCompletionTracker = AndroidxInkCompletionTracker(),
+        currentBranchId: () -> String = { "main" },
+        onPreviewPathUpdated: (NotePreviewGenerationResult) -> Unit = {},
     ): CanvasPersistenceController {
         return CanvasPersistenceController(
             noteId = 1L,
             persistenceScope = CoroutineScope(Dispatchers.Unconfined + Job()),
             contentRepository = contentRepository,
-            onPreviewPathUpdated = {},
-            currentBranchId = { "main" },
+            onPreviewPathUpdated = onPreviewPathUpdated,
+            currentBranchId = currentBranchId,
             currentActiveStrokeId = { null },
             snapshotCurrentStrokes = { emptyList() },
             completionTracker = completionTracker,
@@ -209,7 +252,9 @@ class CanvasPersistenceControllerTest {
     private class RecordingDocumentSource : DocumentSource {
         val appendMutationCalls = mutableListOf<List<BranchNoteMutation>>()
         val compactCalls = mutableListOf<Pair<String, List<Stroke>>>()
+        val refreshPreviewCalls = mutableListOf<String>()
         val events = mutableListOf<String>()
+        var previewResult: NotePreviewGenerationResult = NotePreviewGenerationResult.Empty
 
         override suspend fun loadNote(noteId: Long): NoteLoadResult = throw UnsupportedOperationException()
 
@@ -243,6 +288,11 @@ class CanvasPersistenceControllerTest {
             compactCalls += branchId to strokes
             events += "compact:${strokes.size}"
             return NotePreviewGenerationResult.Empty
+        }
+
+        override suspend fun refreshPreview(noteId: Long, branchId: String): NotePreviewGenerationResult {
+            refreshPreviewCalls += branchId
+            return previewResult
         }
 
         override fun deleteNoteFiles(noteId: Long) = Unit

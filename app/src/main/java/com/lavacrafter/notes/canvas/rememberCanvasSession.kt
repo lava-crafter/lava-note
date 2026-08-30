@@ -177,6 +177,7 @@ internal fun rememberCanvasSession(
             contentRepository = contentRepository,
             currentBranchId = { documentState.activeNoteBranchId },
             flushPersistence = { persistenceController.flushForBranchMutation() },
+            refreshPreview = persistenceController::refreshPreviewForCurrentBranch,
             scope = scope,
         )
     }
@@ -244,6 +245,7 @@ internal fun rememberCanvasSession(
             contentRepository = contentRepository,
             currentBranchId = { documentState.activeNoteBranchId },
             persistChanges = persistenceController::persistChangesAfterAndroidxInkCompletion,
+            refreshPreview = persistenceController::refreshPreviewForCurrentBranch,
         )
     }
     val noteBranchController = remember(noteId, contentRepository, documentState, historyController, historyRedrawScheduler, selectionController, strokeSelectionState, persistenceController, historyCanvasViewProvider) {
@@ -260,6 +262,7 @@ internal fun rememberCanvasSession(
             branchDocumentStateProvider = branchDocumentStateProvider ?: { documentState },
             onBranchActivated = onBranchActivated,
             onBranchDeleted = onBranchDeleted,
+            refreshPreview = persistenceController::refreshPreviewForBranch,
         )
     }
     val imageImportController = remember(noteId, contentRepository, documentState, historyController, historyCanvasViewProvider, historyRedrawScheduler, persistenceController, scope) {

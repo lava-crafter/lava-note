@@ -31,6 +31,7 @@ internal class CanvasPdfImportController(
     private val contentRepository: DocumentSource,
     private val currentBranchId: () -> String,
     private val flushPersistence: suspend () -> Unit,
+    private val refreshPreview: suspend (String) -> Unit,
     private val scope: CoroutineScope,
 ) {
     private val importInFlight = AtomicBoolean(false)
@@ -68,6 +69,9 @@ internal class CanvasPdfImportController(
                         insertAtPageIndex = insertionPageIndex,
                     )
                 }
+                if (result != null && result.insertedPageCount > 0 && result.insertedPageStart == 0) {
+                    refreshPreviewSafely("pdf import at page 0 noteId=$noteId")
+                }
                 val successMessage = if (result?.insertedPageCount ?: 0 > 0) {
                     "Imported ${result?.insertedPageCount ?: 0} PDF page(s) starting at page ${result?.insertedPageStart ?: 0 + 1}."
                 } else {
@@ -83,6 +87,17 @@ internal class CanvasPdfImportController(
                 importInFlight.set(false)
                 onFinished()
             }
+        }
+    }
+
+    private suspend fun refreshPreviewSafely(reason: String) {
+        try {
+            refreshPreview(reason)
+        } catch (throwable: Throwable) {
+            if (throwable is java.util.concurrent.CancellationException) {
+                throw throwable
+            }
+            android.util.Log.e("CanvasScreen", "$reason preview refresh failed", throwable)
         }
     }
 }

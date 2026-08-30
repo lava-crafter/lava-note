@@ -180,6 +180,35 @@ internal class CanvasPersistenceController(
         }
     }
 
+    suspend fun refreshPreviewForCurrentBranch(reason: String) {
+        refreshPreviewForBranch(currentBranchId(), reason)
+    }
+
+    suspend fun refreshPreviewForBranch(branchId: String, reason: String) {
+        try {
+            when (val result = contentRepository.refreshPreview(noteId, branchId)) {
+                is NotePreviewGenerationResult.Generated,
+                NotePreviewGenerationResult.Empty,
+                -> onPreviewPathUpdated(result)
+
+                is NotePreviewGenerationResult.Failed -> android.util.Log.e(
+                    "CanvasScreen",
+                    "preview refresh failed noteId=$noteId branchId=$branchId reason=$reason",
+                    result.cause,
+                )
+            }
+        } catch (throwable: Throwable) {
+            if (throwable is java.util.concurrent.CancellationException) {
+                throw throwable
+            }
+            android.util.Log.e(
+                "CanvasScreen",
+                "preview refresh failed noteId=$noteId branchId=$branchId reason=$reason",
+                throwable,
+            )
+        }
+    }
+
     fun compactNow(): Job? {
         callbackDispatcher.removeCallbacks(autoCompactRunnable)
         synchronized(schedulingLock) {
