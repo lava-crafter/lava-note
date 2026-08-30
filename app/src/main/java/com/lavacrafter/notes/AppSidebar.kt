@@ -121,32 +121,30 @@ fun AppSidebar(
             modifier = Modifier.fillMaxHeight().fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    bottom = if (isCompactHeight) 8.dp else 24.dp,
-                    start = if (isExpanded) 16.dp else 0.dp,
-                ),
-            contentAlignment = if (isExpanded) Alignment.CenterStart else Alignment.Center,
-        ) {
-            if (isExpanded) {
-                Text(
-                    text = stringResource(R.string.home_app_name),
-                    style = if (isCompactHeight) {
-                        MaterialTheme.typography.titleLarge
-                    } else {
-                        MaterialTheme.typography.headlineSmall
-                    },
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            } else {
-                Icon(
-                    Icons.AutoMirrored.Filled.Note,
-                    contentDescription = null,
-                    modifier = Modifier.size(if (isCompactHeight) 24.dp else 28.dp),
-                    tint = MaterialTheme.colorScheme.onSurface,
-                )
+        if (!isCompactHeight || !isExpanded) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        bottom = if (isCompactHeight) 8.dp else 24.dp,
+                        start = if (isExpanded) 16.dp else 0.dp,
+                    ),
+                contentAlignment = if (isExpanded) Alignment.CenterStart else Alignment.Center,
+            ) {
+                if (isExpanded) {
+                    Text(
+                        text = stringResource(R.string.home_app_name),
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                } else {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Note,
+                        contentDescription = null,
+                        modifier = Modifier.size(if (isCompactHeight) 24.dp else 28.dp),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
             }
         }
 
@@ -191,7 +189,7 @@ fun AppSidebar(
             )
         }
 
-        Spacer(modifier = Modifier.height(if (isCompactHeight) 8.dp else 24.dp))
+        Spacer(modifier = Modifier.height(if (isCompactHeight) 0.dp else 24.dp))
 
         if (isExpanded && !isCompactHeight) {
             FolderSectionHeader(onAddFolder = openRootAddFolderDialog)
@@ -202,11 +200,34 @@ fun AppSidebar(
         }
         LazyColumn(
             modifier = Modifier
+                .heightIn(min = if (isCompactHeight) 48.dp else 0.dp)
                 .weight(1f)
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceContainerLow),
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .automationTag(AutomationTags.homeFolderList),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            if (isExpanded && isCompactHeight) {
+                item(key = "settings") {
+                    LavaTooltip(text = stringResource(R.string.settings_title)) {
+                        NavigationDrawerItem(
+                            label = { Text(stringResource(R.string.settings_title)) },
+                            selected = false,
+                            onClick = onSettingsClick,
+                            icon = {
+                                Icon(
+                                    Icons.Default.Settings,
+                                    contentDescription = stringResource(R.string.settings_title),
+                                )
+                            },
+                            modifier = itemsPadding
+                                .heightIn(min = 48.dp)
+                                .automationTag(AutomationTags.homeSettings)
+                                .padding(bottom = 8.dp),
+                        )
+                    }
+                }
+            }
             if (isExpanded && isCompactHeight) {
                 item(key = "folder-header") {
                     FolderSectionHeader(onAddFolder = openRootAddFolderDialog)
@@ -254,17 +275,19 @@ fun AppSidebar(
             }
         }
 
-        LavaTooltip(text = stringResource(R.string.settings_title)) {
-            NavigationDrawerItem(
-                label = { if (isExpanded) Text(stringResource(R.string.settings_title)) },
-                selected = false,
-                onClick = onSettingsClick,
-                icon = { Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.settings_title)) },
-                modifier = itemsPadding
-                    .heightIn(min = 48.dp)
-                    .automationTag(AutomationTags.homeSettings)
-                    .padding(bottom = 8.dp),
-            )
+        if (!isExpanded || !isCompactHeight) {
+            LavaTooltip(text = stringResource(R.string.settings_title)) {
+                NavigationDrawerItem(
+                    label = { if (isExpanded) Text(stringResource(R.string.settings_title)) },
+                    selected = false,
+                    onClick = onSettingsClick,
+                    icon = { Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.settings_title)) },
+                    modifier = itemsPadding
+                        .heightIn(min = 48.dp)
+                        .automationTag(AutomationTags.homeSettings)
+                        .padding(bottom = 8.dp),
+                )
+            }
         }
         }
     }

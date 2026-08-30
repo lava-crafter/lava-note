@@ -80,6 +80,49 @@ internal fun Rect?.clipInProgressStrokeMaskOcclusions(
     }
 }
 
+/** Splits the exact union into non-overlapping rectangles safe for an EVEN_ODD path. */
+internal fun unionInProgressStrokeMaskOcclusions(occlusionBounds: List<Rect>): List<Rect> {
+    val bounds = occlusionBounds.filterNot(Rect::isEmpty)
+    if (bounds.isEmpty()) return emptyList()
+    val xEdges = bounds.flatMap { listOf(it.left, it.right) }.distinct().sorted()
+    val union = mutableListOf<Rect>()
+    xEdges.zipWithNext().forEach { (left, right) ->
+        if (left >= right) return@forEach
+        val spans = bounds
+            .filter { it.left <= left && it.right >= right }
+            .map { it.top to it.bottom }
+            .sortedBy { it.first }
+        var activeTop: Int? = null
+        var activeBottom = 0
+
+        fun addSpan(top: Int, bottom: Int) {
+            val previous = union.lastOrNull {
+                it.right == left && it.top == top && it.bottom == bottom
+            }
+            if (previous != null) {
+                previous.right = right
+            } else {
+                union += Rect(left, top, right, bottom)
+            }
+        }
+
+        spans.forEach { (top, bottom) ->
+            if (activeTop == null) {
+                activeTop = top
+                activeBottom = bottom
+            } else if (top <= activeBottom) {
+                activeBottom = maxOf(activeBottom, bottom)
+            } else {
+                addSpan(requireNotNull(activeTop), activeBottom)
+                activeTop = top
+                activeBottom = bottom
+            }
+        }
+        activeTop?.let { addSpan(it, activeBottom) }
+    }
+    return union
+}
+
 internal fun Rect?.toInProgressStrokeMaskPath(
     viewWidth: Int,
     viewHeight: Int,
@@ -89,7 +132,9 @@ internal fun Rect?.toInProgressStrokeMaskPath(
     if (viewWidth <= 0 || viewHeight <= 0) {
         return null
     }
-    val clippedOcclusionBounds = visibleBounds.clipInProgressStrokeMaskOcclusions(occlusionBounds)
+    val clippedOcclusionBounds = visibleBounds
+        .clipInProgressStrokeMaskOcclusions(occlusionBounds)
+        .let(::unionInProgressStrokeMaskOcclusions)
 
     return Path().apply {
         fillType = Path.FillType.EVEN_ODD
@@ -105,8 +150,9 @@ internal fun Rect?.toInProgressStrokeMaskPath(
             visibleBounds.top.toFloat(),
             visibleBounds.right.toFloat(),
             visibleBounds.bottom.toFloat(),
-            Path.Direction.CW
+            Path.Direction.CW,
         )
+        // The rectangles are disjoint, so EVEN_ODD adds their complete union to the mask.
         clippedOcclusionBounds.forEach { bounds ->
             addRect(
                 bounds.left.toFloat(),

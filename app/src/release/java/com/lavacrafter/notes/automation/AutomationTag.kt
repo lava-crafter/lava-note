@@ -13,6 +13,7 @@ internal object AutomationTags {
     inline val homeNewNote: String? get() = null
     inline val homeSettings: String? get() = null
     inline val homeNewFolder: String? get() = null
+    inline val homeFolderList: String? get() = null
     inline val settingsRoot: String? get() = null
     inline val settingsBack: String? get() = null
     inline val settingsStylusOnly: String? get() = null

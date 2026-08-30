@@ -91,7 +91,8 @@ internal fun BrushKind.penMode(): PenMode = when (this) {
     BrushKind.HIGHLIGHTER -> PenMode.FIXED
 }
 
-internal fun BrushKind.supportsOpacity(): Boolean = this == BrushKind.HIGHLIGHTER
+/** Pencil opacity remains part of the stored/rendered brush contract even though its panel hides the control. */
+internal fun BrushKind.supportsOpacity(): Boolean = this == BrushKind.PENCIL || this == BrushKind.HIGHLIGHTER
 
 internal fun BrushKind.toolType(): ToolType = when (this) {
     BrushKind.FOUNTAIN_PEN, BrushKind.BALLPOINT_PEN, BrushKind.PENCIL -> ToolType.PEN

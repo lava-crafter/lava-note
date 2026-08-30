@@ -19,7 +19,6 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.Modifier
@@ -194,16 +193,14 @@ class HomeSidebarComposeUiTest {
         }
 
         composeRule.onNodeWithText("Open navigation").performClick()
-        val folderScroll = composeRule.onNode(
-            SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),
+        composeRule.onNodeWithTag(
+            AutomationTags.homeFolderList,
             useUnmergedTree = true,
-        )
-        folderScroll.performSemanticsAction(SemanticsActions.ScrollBy) { action ->
-            action(0f, 10_000f)
+        ).performSemanticsAction(SemanticsActions.ScrollToIndex) { action ->
+            assertTrue("folder list should scroll to the child row", action(2))
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag(AutomationTags.folderItem(8L))
-            .performScrollTo()
             .assertIsDisplayed()
             .performTouchInput { longClick() }
 

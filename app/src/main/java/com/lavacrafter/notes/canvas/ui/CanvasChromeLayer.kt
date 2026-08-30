@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.canvas.CanvasController
 import com.lavacrafter.notes.PdfImportInsertionPoint
 import com.lavacrafter.notes.canvas.tools.BrushPresetId
@@ -221,6 +222,8 @@ internal fun BoxScope.CanvasToolbarChrome(
         onUndo = controller.toolbarActions.onUndo,
         onRedo = controller.toolbarActions.onRedo,
         onAddPage = controller.toolbarActions.onAddPage,
+        horizontalDockLeadingInset = if (isHorizontalDocked && toolbarUiState.sidebarToggleEligible) 48.dp else 0.dp,
+        horizontalDockTrailingInset = if (isHorizontalDocked) 48.dp else 0.dp,
     )
     if (isHorizontalDocked && toolbarUiState.sidebarToggleEligible) {
         CanvasSidebarToggle(

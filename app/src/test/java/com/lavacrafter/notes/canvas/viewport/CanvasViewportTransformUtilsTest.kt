@@ -6,6 +6,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 @RunWith(RobolectricTestRunner::class)
@@ -36,5 +38,24 @@ class CanvasViewportTransformUtilsTest {
             Rect(10, 20, 31, 41),
             ComposeRect(10.2f, 20.1f, 30.8f, 40.9f).toInProgressStrokeMaskBounds(),
         )
+    }
+
+    @Test
+    fun overlappingOcclusionsRemainMasked() {
+        val unioned = unionInProgressStrokeMaskOcclusions(
+            listOf(
+                Rect(20, 20, 60, 60),
+                Rect(40, 40, 80, 80),
+            ),
+        )
+
+        assertTrue(unioned.any { it.contains(30, 30) })
+        assertTrue(unioned.any { it.contains(50, 50) })
+        assertTrue(unioned.any { it.contains(70, 70) })
+        unioned.forEachIndexed { index, bounds ->
+            unioned.drop(index + 1).forEach { other ->
+                assertFalse(Rect.intersects(bounds, other))
+            }
+        }
     }
 }

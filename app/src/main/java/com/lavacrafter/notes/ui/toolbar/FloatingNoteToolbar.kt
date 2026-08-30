@@ -143,6 +143,8 @@ fun FloatingNoteToolbar(
     onDragStarted: () -> Unit = {},
     onBoundsChanged: (Rect) -> Unit = {},
     modifier: Modifier = Modifier,
+    horizontalDockLeadingInset: androidx.compose.ui.unit.Dp = 0.dp,
+    horizontalDockTrailingInset: androidx.compose.ui.unit.Dp = 0.dp,
     content: @Composable FloatingToolbarContentScope.() -> Unit,
 ) {
     val density = LocalDensity.current
@@ -216,20 +218,50 @@ fun FloatingNoteToolbar(
         )
         val currentViewport by rememberUpdatedState(viewport)
         val currentToolbar by rememberUpdatedState(toolbar)
-        val targetToolbarPosition = placementController.positionFor(presentationConfig, viewport, toolbar)
-        val toolbarPosition = placementTransition?.let { transition ->
+        val orientation = placementController.resolvedOrientation(
+            if (isDragging) dragStartConfig else presentationConfig,
+        )
+        val isDocked = presentationConfig.dockEdge != ToolbarDockEdge.NONE
+        val isHorizontalDocked = isDocked && orientation == ToolbarOrientation.HORIZONTAL
+        val horizontalDockLayout = if (isHorizontalDocked) {
+            resolveHorizontalDockLayout(
+                viewportWidthPx = viewport.width,
+                leadingInsetPx = with(density) { horizontalDockLeadingInset.toPx() },
+                trailingInsetPx = with(density) { horizontalDockTrailingInset.toPx() },
+            )
+        } else {
+            ToolbarHorizontalDockLayout(0f, 0f, viewport.width)
+        }
+        val targetToolbarPosition = if (isHorizontalDocked) {
+            placementController.positionForHorizontalDock(
+                config = presentationConfig,
+                viewport = viewport,
+                toolbar = toolbar,
+                layout = horizontalDockLayout,
+            )
+        } else {
+            placementController.positionFor(presentationConfig, viewport, toolbar)
+        }
+        val toolbarPosition = (placementTransition?.let { transition ->
             placementController.interpolatePosition(
                 from = transition.from,
                 to = targetToolbarPosition,
                 fraction = placementAnimationProgress,
             )
-        } ?: targetToolbarPosition
+        } ?: targetToolbarPosition).let { position ->
+            if (isHorizontalDocked) {
+                placementController.clampHorizontalDockPosition(
+                    position = position,
+                    viewport = viewport,
+                    toolbar = toolbar,
+                    layout = horizontalDockLayout,
+                )
+            } else {
+                position
+            }
+        }
         val offsetX = toolbarPosition.x.roundToInt()
         val offsetY = toolbarPosition.y.roundToInt()
-        val orientation = placementController.resolvedOrientation(
-            if (isDragging) dragStartConfig else presentationConfig,
-        )
-        val isDocked = presentationConfig.dockEdge != ToolbarDockEdge.NONE
         val dragVisualState = resolveToolbarDragVisualState(isDragging, isDocked)
         val animatedCornerRadiusProgress by animateFloatAsState(
             targetValue = resolveToolbarCornerRadiusProgress(isDocked),
@@ -282,6 +314,13 @@ fun FloatingNoteToolbar(
             animationSpec = if (isDragging) snap() else tween(motion.microMillis),
             label = "floatingToolbarDockPreview",
         )
+        val horizontalDockWidthModifier = if (isHorizontalDocked) {
+            Modifier.widthIn(
+                max = with(density) { horizontalDockLayout.availableWidthPx.toDp() },
+            )
+        } else {
+            Modifier
+        }
 
         fun nudgeToolbar(delta: Offset): Boolean {
             val next = placementController.nudge(
@@ -303,6 +342,7 @@ fun FloatingNoteToolbar(
             dockPreviewEdge?.let { DockTargetPreview(it, dockPreviewAlpha) }
             Surface(
                 modifier = modifier
+                    .then(horizontalDockWidthModifier)
                     .offset { IntOffset(offsetX, offsetY) }
                     .then(dockedCrossAxisModifier)
                     .shadow(
@@ -358,11 +398,37 @@ fun FloatingNoteToolbar(
                                     liveConfig.dockEdge == ToolbarDockEdge.NONE &&
                                     committed.dockEdge != ToolbarDockEdge.NONE
                                 ) {
-                                    placementController.placementTransition(
-                                        from = liveConfig,
-                                        to = committed,
-                                        viewport = gestureViewport,
-                                        toolbar = gestureToolbar,
+                                    val committedIsHorizontal = committed.dockEdge == ToolbarDockEdge.TOP ||
+                                        committed.dockEdge == ToolbarDockEdge.BOTTOM
+                                    val committedDockLayout = if (committedIsHorizontal) {
+                                        resolveHorizontalDockLayout(
+                                            viewportWidthPx = gestureViewport.width,
+                                            leadingInsetPx = with(density) { horizontalDockLeadingInset.toPx() },
+                                            trailingInsetPx = with(density) { horizontalDockTrailingInset.toPx() },
+                                        )
+                                    } else {
+                                        ToolbarHorizontalDockLayout(0f, 0f, gestureViewport.width)
+                                    }
+                                    ToolbarPlacementTransition(
+                                        from = placementController.positionFor(
+                                            liveConfig,
+                                            gestureViewport,
+                                            gestureToolbar,
+                                        ),
+                                        to = if (committedIsHorizontal) {
+                                            placementController.positionForHorizontalDock(
+                                                config = committed,
+                                                viewport = gestureViewport,
+                                                toolbar = gestureToolbar,
+                                                layout = committedDockLayout,
+                                            )
+                                        } else {
+                                            placementController.positionFor(
+                                                committed,
+                                                gestureViewport,
+                                                gestureToolbar,
+                                            )
+                                        },
                                     )
                                 } else {
                                     null
@@ -452,7 +518,12 @@ fun FloatingNoteToolbar(
                 shadowElevation = animatedShadowElevationDp.dp,
             ) {
                 val availableMainAxis = if (orientation == ToolbarOrientation.HORIZONTAL) {
-                    availableWidthPx.coerceAtLeast(1).let { with(density) { it.toDp() } }
+                    val width = if (isHorizontalDocked) {
+                        horizontalDockLayout.availableWidthPx.roundToInt()
+                    } else {
+                        availableWidthPx
+                    }
+                    width.coerceAtLeast(1).let { with(density) { it.toDp() } }
                 } else {
                     availableHeightPx.coerceAtLeast(1).let { with(density) { it.toDp() } }
                 }

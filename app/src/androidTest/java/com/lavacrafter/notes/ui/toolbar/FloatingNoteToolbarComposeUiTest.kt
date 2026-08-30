@@ -3,12 +3,15 @@ package com.lavacrafter.notes.ui.toolbar
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -34,6 +37,7 @@ import com.lavacrafter.notes.canvas.ui.ToolButtonWithMenu
 import com.lavacrafter.notes.model.ToolType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -269,6 +273,60 @@ class FloatingNoteToolbarComposeUiTest {
             resolveToolbarMetrics(ToolbarLayoutConfig()).dockedRegionThickness.value,
             bounds.bottom.value - bounds.top.value,
             0.5f,
+        )
+    }
+
+    @Test
+    fun horizontalDockReservesBothEdgeControlRegions() {
+        var toolbarBounds: androidx.compose.ui.geometry.Rect? = null
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.requiredWidth(320.dp).fillMaxHeight()) {
+                    FloatingNoteToolbar(
+                        config = ToolbarLayoutConfig(
+                            visibleActions = listOf(ToolbarAction.PEN),
+                            dockEdge = ToolbarDockEdge.TOP,
+                        ),
+                        dockPolicy = ToolbarDockPolicy.AUTO_EDGE,
+                        onConfigChanged = {},
+                        moveToolbarContentDescription = "Move toolbar",
+                        horizontalDockLeadingInset = 48.dp,
+                        horizontalDockTrailingInset = 48.dp,
+                        onBoundsChanged = { toolbarBounds = it },
+                        modifier = Modifier.testTag("docked-toolbar"),
+                    ) {
+                        Row {
+                            repeat(5) { index ->
+                                Box(
+                                    Modifier
+                                        .size(metrics.actionSlotSize)
+                                        .testTag("docked-action-$index"),
+                                )
+                            }
+                        }
+                    }
+                    Box(Modifier.align(Alignment.TopStart).size(48.dp).testTag("sidebar-toggle"))
+                    Box(Modifier.align(Alignment.TopEnd).size(48.dp).testTag("more-menu"))
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.runOnIdle { requireNotNull(toolbarBounds) }
+        val toolbar = requireNotNull(toolbarBounds)
+        val toolbarLeft = with(composeRule.density) { toolbar.left.toDp().value }
+        val toolbarRight = with(composeRule.density) { toolbar.right.toDp().value }
+        val sidebar = composeRule.onNodeWithTag("sidebar-toggle").getUnclippedBoundsInRoot()
+        val more = composeRule.onNodeWithTag("more-menu").getUnclippedBoundsInRoot()
+
+        assertTrue(
+            "toolbar left=$toolbarLeft, sidebar right=${sidebar.right.value}",
+            toolbarLeft >= sidebar.right.value,
+        )
+        assertTrue(
+            "toolbar right=$toolbarRight, more left=${more.left.value}",
+            toolbarRight <= more.left.value,
         )
     }
 

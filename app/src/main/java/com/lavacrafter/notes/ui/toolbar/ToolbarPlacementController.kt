@@ -21,6 +21,28 @@ data class ToolbarPixelSize(
     val height: Float,
 )
 
+/** The usable horizontal dock span after fixed edge controls reserve their touch targets. */
+internal data class ToolbarHorizontalDockLayout(
+    val leadingInsetPx: Float,
+    val trailingInsetPx: Float,
+    val availableWidthPx: Float,
+)
+
+internal fun resolveHorizontalDockLayout(
+    viewportWidthPx: Float,
+    leadingInsetPx: Float,
+    trailingInsetPx: Float,
+): ToolbarHorizontalDockLayout {
+    val viewportWidth = viewportWidthPx.coerceAtLeast(0f)
+    val leading = leadingInsetPx.coerceIn(0f, viewportWidth)
+    val trailing = trailingInsetPx.coerceIn(0f, viewportWidth - leading)
+    return ToolbarHorizontalDockLayout(
+        leadingInsetPx = leading,
+        trailingInsetPx = trailing,
+        availableWidthPx = (viewportWidth - leading - trailing).coerceAtLeast(0f),
+    )
+}
+
 internal data class ToolbarPlacementTransition(
     val from: ToolbarPixelPosition,
     val to: ToolbarPixelPosition,
@@ -57,6 +79,42 @@ class ToolbarPlacementController(
             ToolbarDockEdge.LEFT -> ToolbarPixelPosition(0f, maxY / 2f)
             ToolbarDockEdge.RIGHT -> ToolbarPixelPosition(maxX, maxY / 2f)
         }
+    }
+
+    /** Positions a horizontally docked toolbar inside the usable span of the viewport. */
+    internal fun positionForHorizontalDock(
+        config: ToolbarLayoutConfig,
+        viewport: ToolbarPixelSize,
+        toolbar: ToolbarPixelSize,
+        layout: ToolbarHorizontalDockLayout,
+    ): ToolbarPixelPosition {
+        val position = positionFor(
+            config = config,
+            viewport = viewport.copy(width = layout.availableWidthPx),
+            toolbar = toolbar,
+        )
+        // The toolbar is initially measured at zero width. Anchor that first frame to the
+        // leading usable edge so its subsequently measured content cannot flash over either
+        // reserved control region before onSizeChanged triggers a reposition.
+        if (toolbar.width <= 0f) return position.copy(x = layout.leadingInsetPx)
+        return clampHorizontalDockPosition(
+            position = position.copy(x = position.x + layout.leadingInsetPx),
+            viewport = viewport,
+            toolbar = toolbar,
+            layout = layout,
+        )
+    }
+
+    /** Clamps a measured toolbar position without changing the toolbar's layout or hit bounds. */
+    internal fun clampHorizontalDockPosition(
+        position: ToolbarPixelPosition,
+        viewport: ToolbarPixelSize,
+        toolbar: ToolbarPixelSize,
+        layout: ToolbarHorizontalDockLayout,
+    ): ToolbarPixelPosition {
+        val minX = layout.leadingInsetPx
+        val maxX = (viewport.width - layout.trailingInsetPx - toolbar.width).coerceAtLeast(minX)
+        return position.copy(x = position.x.coerceIn(minX, maxX))
     }
 
     /** Captures a placement change so the caller can animate it without changing live drag math. */

@@ -77,6 +77,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -227,6 +228,8 @@ internal fun BoxScope.CanvasToolbarLayer(
     onRedo: () -> Unit,
     onAddPage: () -> Unit,
     activeStylusStroke: Boolean = false,
+    horizontalDockLeadingInset: Dp = 0.dp,
+    horizontalDockTrailingInset: Dp = 0.dp,
 ) {
     var colorEditTarget by remember { mutableStateOf<ColorEditTarget?>(null) }
     LaunchedEffect(activeMenuTool) {
@@ -377,6 +380,8 @@ internal fun BoxScope.CanvasToolbarLayer(
         moveToolbarContentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_toolbar_move),
         onDragStarted = { onActiveMenuToolChange(null) },
         onBoundsChanged = onToolbarBoundsChanged,
+        horizontalDockLeadingInset = horizontalDockLeadingInset,
+        horizontalDockTrailingInset = horizontalDockTrailingInset,
     ) {
         val presentation = resolveToolbarPresentation(
             configuredActions = config.visibleActions,

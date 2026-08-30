@@ -12,6 +12,7 @@ internal object AutomationTags {
     const val homeNewNote = "home-action-new-note"
     const val homeSettings = "home-action-settings"
     const val homeNewFolder = "home-action-new-folder"
+    const val homeFolderList = "home-folder-list"
     const val settingsRoot = "settings-root"
     const val settingsBack = "settings-action-back"
     const val settingsStylusOnly = "settings-action-stylus-only"

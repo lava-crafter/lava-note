@@ -132,6 +132,17 @@ class CanvasBrushStateTest {
         assertPreset(state.selectedHighlighterPreset().snapshot(), Color.CYAN, 12f, 0.6f)
     }
 
+    @Test
+    fun pencilOpacityReachesTheActualBrush() {
+        val state = CanvasBrushState()
+        val pencil = state.presetState(BrushPresetId.DefaultPencil)
+
+        val brush = brushFromPreset(pencil)
+
+        assertEquals(0.72f, brush.alpha, 0f)
+        assertEquals(184, Color.alpha(brush.color))
+    }
+
     private fun preset(
         id: BrushPresetId,
         kind: BrushKind,

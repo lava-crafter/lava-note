@@ -211,6 +211,59 @@ class ToolbarPlacementControllerTest {
         }
     }
 
+    @Test
+    fun horizontalDockLayoutReservesBothEdgeControlTargets() {
+        val layout = resolveHorizontalDockLayout(
+            viewportWidthPx = 320f,
+            leadingInsetPx = 48f,
+            trailingInsetPx = 48f,
+        )
+
+        assertEquals(48f, layout.leadingInsetPx, 0f)
+        assertEquals(48f, layout.trailingInsetPx, 0f)
+        assertEquals(224f, layout.availableWidthPx, 0f)
+    }
+
+    @Test
+    fun measuredHorizontalDockPositionStaysInsideReservedSpan() {
+        val layout = resolveHorizontalDockLayout(
+            viewportWidthPx = 320f,
+            leadingInsetPx = 48f,
+            trailingInsetPx = 48f,
+        )
+        val toolbar = ToolbarPixelSize(width = 204f, height = 48f)
+        val dockViewport = viewport.copy(width = 320f)
+
+        val position = controller.positionForHorizontalDock(
+            config = ToolbarLayoutConfig(dockEdge = ToolbarDockEdge.TOP),
+            viewport = dockViewport,
+            toolbar = toolbar,
+            layout = layout,
+        )
+
+        assertEquals(58f, position.x, 0f)
+        assertTrue(position.x >= layout.leadingInsetPx)
+        assertTrue(position.x + toolbar.width <= dockViewport.width - layout.trailingInsetPx)
+    }
+
+    @Test
+    fun unmeasuredHorizontalDockPositionStartsAtLeadingReservedEdge() {
+        val layout = resolveHorizontalDockLayout(
+            viewportWidthPx = 320f,
+            leadingInsetPx = 48f,
+            trailingInsetPx = 48f,
+        )
+
+        val position = controller.positionForHorizontalDock(
+            config = ToolbarLayoutConfig(dockEdge = ToolbarDockEdge.TOP),
+            viewport = viewport.copy(width = 320f),
+            toolbar = ToolbarPixelSize(width = 0f, height = 0f),
+            layout = layout,
+        )
+
+        assertEquals(48f, position.x, 0f)
+    }
+
     private fun edgePositions(): List<ToolbarPosition> = listOf(
         ToolbarPosition(x = 0.5f, y = 0f),
         ToolbarPosition(x = 0.5f, y = 1f),
