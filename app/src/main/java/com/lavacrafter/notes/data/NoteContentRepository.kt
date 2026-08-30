@@ -170,10 +170,10 @@ class NoteContentRepository(
         pageSnapshot
     }
 
-    override suspend fun saveMathWidgets(noteId: Long, widgets: List<MathWidget>): String? =
+    override suspend fun saveMathWidgets(noteId: Long, widgets: List<MathWidget>): NotePreviewGenerationResult =
         saveMathWidgets(noteId, activeBranchIdForOperation(noteId), widgets)
 
-    override suspend fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): String? = withContext(Dispatchers.IO) {
+    override suspend fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             val previewContent = mathWorkspaceService.saveMathWidgets(noteId, branchId, widgets)
             android.util.Log.d(
@@ -230,7 +230,7 @@ class NoteContentRepository(
         workspaceId: Long,
         workspacePageId: Long,
         widgets: List<MathWidget>,
-    ): String? = withContext(Dispatchers.IO) {
+    ): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             val activeBranchId = branchStore.activeBranchId(noteId)
             val previewContent = mathWorkspaceService.saveMathWorkspaceWidgets(
@@ -418,10 +418,10 @@ class NoteContentRepository(
         }
     }
 
-    override suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): String? =
+    override suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): NotePreviewGenerationResult =
         saveMathWidgets(noteId, activeBranchIdForOperation(noteId), pageIndex, widgets)
 
-    override suspend fun saveMathWidgets(noteId: Long, branchId: String, pageIndex: Int, widgets: List<MathWidget>): String? = withContext(Dispatchers.IO) {
+    override suspend fun saveMathWidgets(noteId: Long, branchId: String, pageIndex: Int, widgets: List<MathWidget>): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             val previewContent = mathWorkspaceService.saveMathWidgetsForPage(noteId, branchId, pageIndex, widgets)
             android.util.Log.d(
@@ -437,19 +437,20 @@ class NoteContentRepository(
         branchId: String,
         operation: String,
         previewContent: NotePreviewContent,
-    ): String? = try {
-        when (val result = previewGenerator.generate(noteId, previewContent)) {
-            is NotePreviewGenerationResult.Generated -> result.path
-            NotePreviewGenerationResult.Empty -> null
-            is NotePreviewGenerationResult.Failed -> {
-                android.util.Log.w(TAG, "generatePreview for $operation failed noteId=$noteId branchId=$branchId", result.cause)
-                null
+    ): NotePreviewGenerationResult = try {
+        previewGenerator.generate(noteId, previewContent).also { result ->
+            when (result) {
+                is NotePreviewGenerationResult.Generated,
+                NotePreviewGenerationResult.Empty -> Unit
+                is NotePreviewGenerationResult.Failed -> {
+                    android.util.Log.w(TAG, "generatePreview for $operation failed noteId=$noteId branchId=$branchId", result.cause)
+                }
             }
         }
     } catch (error: Throwable) {
         if (error is java.util.concurrent.CancellationException) throw error
         android.util.Log.w(TAG, "generatePreview for $operation failed noteId=$noteId branchId=$branchId", error)
-        null
+        NotePreviewGenerationResult.Failed(error)
     }
 
     override suspend fun appendAdd(noteId: Long, stroke: Stroke) {
@@ -503,16 +504,31 @@ class NoteContentRepository(
         }
     }
 
-    override suspend fun compact(noteId: Long, strokes: List<Stroke>): String? = withContext(Dispatchers.IO) {
+    override suspend fun compact(noteId: Long, strokes: List<Stroke>): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             val branchId = branchStore.activeBranchId(noteId)
             generatePreviewSafely(noteId, branchId, "compaction", strokeMutationService.compact(noteId, branchId, strokes))
         }
     }
 
-    override suspend fun compact(noteId: Long, branchId: String, strokes: List<Stroke>): String? = withContext(Dispatchers.IO) {
+    override suspend fun compact(noteId: Long, branchId: String, strokes: List<Stroke>): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             generatePreviewSafely(noteId, branchId, "compaction", strokeMutationService.compact(noteId, branchId, strokes))
+        }
+    }
+
+    override suspend fun refreshPreview(noteId: Long, branchId: String): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            initializeEmptyNoteIfNeeded(noteId)
+            generatePreviewSafely(
+                noteId = noteId,
+                branchId = branchId,
+                operation = "explicit refresh",
+                previewContent = NotePreviewContent(
+                    strokes = strokeBranchStore.readMergedStrokes(noteId, branchId),
+                    pageContents = branchPageContentStore.loadPageContents(noteId, branchId),
+                ),
+            )
         }
     }
 

@@ -8,6 +8,7 @@ import com.lavacrafter.notes.canvas.input.AndroidxInkCompletionTracker
 import com.lavacrafter.notes.data.DocumentPageSnapshot
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.NoteLoadResult
+import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokePoint
 import com.lavacrafter.notes.math.MathWidget
@@ -214,7 +215,11 @@ class CanvasPersistenceControllerTest {
 
         override suspend fun loadPage(noteId: Long, pageIndex: Int): DocumentPageSnapshot = throw UnsupportedOperationException()
 
-        override suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): String? = null
+        override suspend fun saveMathWidgets(
+            noteId: Long,
+            pageIndex: Int,
+            widgets: List<MathWidget>,
+        ): NotePreviewGenerationResult = NotePreviewGenerationResult.Empty
 
         override suspend fun appendAdd(noteId: Long, stroke: Stroke) = Unit
 
@@ -227,12 +232,17 @@ class CanvasPersistenceControllerTest {
 
         override suspend fun appendClear(noteId: Long) = Unit
 
-        override suspend fun compact(noteId: Long, strokes: List<Stroke>): String? = null
+        override suspend fun compact(noteId: Long, strokes: List<Stroke>): NotePreviewGenerationResult =
+            NotePreviewGenerationResult.Empty
 
-        override suspend fun compact(noteId: Long, branchId: String, strokes: List<Stroke>): String? {
+        override suspend fun compact(
+            noteId: Long,
+            branchId: String,
+            strokes: List<Stroke>,
+        ): NotePreviewGenerationResult {
             compactCalls += branchId to strokes
             events += "compact:${strokes.size}"
-            return null
+            return NotePreviewGenerationResult.Empty
         }
 
         override fun deleteNoteFiles(noteId: Long) = Unit

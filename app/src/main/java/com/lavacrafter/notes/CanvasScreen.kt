@@ -158,7 +158,7 @@ internal fun CanvasScreen(
     contentRepository: DocumentSource,
     appPreferences: AppPreferences,
     noteDao: NoteDao,
-    onPreviewPathUpdated: (String?) -> Unit,
+    onPreviewPathUpdated: (NotePreviewGenerationResult) -> Unit,
     pendingMathEmbedInsert: MathEmbedInsertPayload? = null,
     onConsumePendingMathEmbedInsert: () -> Unit = {},
     mathRefreshToken: Long = 0L,
@@ -1430,8 +1430,8 @@ internal fun CanvasScreen(
                     notePageRect = notePageRect,
                     visibleDocumentRect = viewportRect,
                 )
-                val previewPath = contentRepository.saveMathWidgets(noteId, branchId, upsertResult.widgets)
-                onPreviewPathUpdated(previewPath)
+                val previewResult = contentRepository.saveMathWidgets(noteId, branchId, upsertResult.widgets)
+                onPreviewPathUpdated(previewResult)
                 documentState.replaceMathWidgets(upsertResult.widgets)
                 val insertedWidgets = mathController.currentMainNoteWidgets()
                 selectedMathWidgetIndex = insertedWidgets

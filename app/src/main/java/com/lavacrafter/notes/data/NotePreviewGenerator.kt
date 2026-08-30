@@ -18,7 +18,7 @@ internal data class NotePreviewContent(
     val pageContents: List<PageContentData>,
 )
 
-internal sealed interface NotePreviewGenerationResult {
+sealed interface NotePreviewGenerationResult {
     data class Generated(val path: String) : NotePreviewGenerationResult
     data object Empty : NotePreviewGenerationResult
     data class Failed(val cause: Throwable) : NotePreviewGenerationResult

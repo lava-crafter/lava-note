@@ -71,7 +71,7 @@ fun NoteGrid(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun NoteCard(note: NoteEntity, onClick: () -> Unit, onLongClick: () -> Unit) {
-    val previewBitmap = remember(note.previewPath) { note.previewPath?.let(BitmapFactory::decodeFile) }
+    val previewBitmap = remember(note.previewPath, note.previewRevision) { note.previewPath?.let(BitmapFactory::decodeFile) }
     ElevatedCard(
         modifier = Modifier
             .fillMaxWidth()

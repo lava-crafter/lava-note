@@ -86,6 +86,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.DocumentSource
+import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import com.lavacrafter.notes.math.GeoObject
 import com.lavacrafter.notes.math.MathCircleDefinitionMode
 import com.lavacrafter.notes.math.MathCircleSettingsDialog
@@ -164,7 +165,7 @@ internal fun MathPageScreen(
     returnTarget: MathEmbedReturnTarget?,
     onConfirmEmbedSelection: (MathEmbedInsertPayload) -> Unit,
     onNavigateBack: () -> Unit,
-    onPreviewPathUpdated: (String?) -> Unit,
+    onPreviewPathUpdated: (NotePreviewGenerationResult) -> Unit,
     sharedSession: com.lavacrafter.notes.math.MathWorkspacePageSession? = null,
     retainedViewportState: com.lavacrafter.notes.math.MathPaneViewportState? = null,
     retainedMathDraftState: MathPaneDraftState? = null,
@@ -410,8 +411,8 @@ internal fun MathPageScreen(
         )
     }
 
-    suspend fun persistConfirmedMathWidgets(snapshot: List<MathWidget>): String? {
-        val save: suspend (List<MathWidget>) -> String? = { widgets ->
+    suspend fun persistConfirmedMathWidgets(snapshot: List<MathWidget>): NotePreviewGenerationResult {
+        val save: suspend (List<MathWidget>) -> NotePreviewGenerationResult = { widgets ->
             contentRepository.saveMathWorkspaceWidgets(
                 noteId = noteId,
                 workspaceId = workspaceId,
@@ -426,8 +427,8 @@ internal fun MathPageScreen(
         val workspaceWidgets = confirmedMathWidgetsSnapshot()
         persistenceScope.launch {
             try {
-                val previewPath = persistConfirmedMathWidgets(workspaceWidgets)
-                onPreviewPathUpdated(previewPath)
+                val previewResult = persistConfirmedMathWidgets(workspaceWidgets)
+                onPreviewPathUpdated(previewResult)
                 mathDraftState.saveErrorMessage = null
             } catch (t: Throwable) {
                 if (t is java.util.concurrent.CancellationException) {
@@ -465,8 +466,8 @@ internal fun MathPageScreen(
         val snapshot = confirmedMathWidgetsSnapshot()
         persistenceScope.launch {
             try {
-                val previewPath = persistConfirmedMathWidgets(snapshot)
-                onPreviewPathUpdated(previewPath)
+                val previewResult = persistConfirmedMathWidgets(snapshot)
+                onPreviewPathUpdated(previewResult)
                 onNavigateBack()
             } catch (t: Throwable) {
                 if (t is java.util.concurrent.CancellationException) {

@@ -51,6 +51,7 @@ import com.lavacrafter.notes.canvas.tools.rememberCanvasBrushState
 import com.lavacrafter.notes.canvas.viewport.CanvasViewportController
 import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.DocumentSource
+import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
@@ -75,7 +76,7 @@ internal fun rememberCanvasSession(
     noteContentFileStore: NoteContentFileStore?,
     historyCanvasViewProvider: () -> com.lavacrafter.notes.HistoryCanvasView?,
     completionTracker: AndroidxInkCompletionTracker,
-    onPreviewPathUpdated: (String?) -> Unit,
+    onPreviewPathUpdated: (NotePreviewGenerationResult) -> Unit,
     scope: CoroutineScope,
     historyRuntimeId: Any,
     retainedDocumentState: CanvasDocumentState? = null,
