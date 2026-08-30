@@ -6,11 +6,13 @@ import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.NotePageDefaults
+import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import com.lavacrafter.notes.data.PaperStyle
 import com.lavacrafter.notes.data.PageBackgroundData
 import com.lavacrafter.notes.data.PageBackgroundKind
 import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.PageSizeData
+import com.lavacrafter.notes.data.publishPreview
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -232,6 +234,10 @@ class LibraryRepository(
             contentFileStore.deleteNoteFiles(noteId)
             clearPdfOverviewCache(noteId)
         }
+    }
+
+    override suspend fun publishPreview(noteId: Long, result: NotePreviewGenerationResult) {
+        noteDao.publishPreview(noteId, result)
     }
 
     suspend fun restoreNote(note: NoteEntity) {

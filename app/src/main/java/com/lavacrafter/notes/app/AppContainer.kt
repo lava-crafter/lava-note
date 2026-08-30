@@ -39,7 +39,11 @@ class AppContainer(context: Context) {
     val noteContentRepository = NoteContentRepository(applicationContext, strokeManager)
     val libraryPdfImportCoordinator = LibraryPdfImportCoordinator(
         store = libraryRepository,
-        gateway = DocumentLibraryPdfImportGateway(noteContentRepository, noteContentRepository),
+        gateway = DocumentLibraryPdfImportGateway(
+            branchGateway = noteContentRepository,
+            assetImportService = noteContentRepository,
+            previewOperations = noteContentRepository,
+        ),
         displayNameForUri = { uri ->
             runCatching {
                 applicationContext.contentResolver.query(
