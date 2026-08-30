@@ -5,13 +5,16 @@ import androidx.room.Room
 import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.NoteLastSessionEntity
+import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.WorkspaceDao
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -26,6 +29,7 @@ import org.robolectric.annotation.Config
 class WorkspaceViewModelTest {
     private lateinit var database: AppDatabase
     private lateinit var blockingDao: BlockingWorkspaceDao
+    private lateinit var repository: WorkspaceRepository
     private lateinit var viewModel: WorkspaceViewModel
 
     @Before
@@ -35,12 +39,16 @@ class WorkspaceViewModelTest {
             .allowMainThreadQueries()
             .build()
         blockingDao = BlockingWorkspaceDao(database.workspaceDao())
-        viewModel = WorkspaceViewModel(
+        repository = WorkspaceRepository(blockingDao)
+        viewModel = createViewModel(context)
+    }
+
+    private fun createViewModel(context: android.content.Context = RuntimeEnvironment.getApplication()) =
+        WorkspaceViewModel(
             noteDao = database.noteDao(),
             appPreferences = AppPreferences(context),
-            workspaceRepository = WorkspaceRepository(blockingDao),
+            workspaceRepository = repository,
         )
-    }
 
     @After
     fun tearDown() {
@@ -58,6 +66,7 @@ class WorkspaceViewModelTest {
             noteId = firstTab.noteId,
         )
 
+        blockingDao.blockNextNoteSessionWrite()
         viewModel.closeAfterViewportFlush(firstRef)
         awaitMain(blockingDao.writeStarted)
 
@@ -71,17 +80,184 @@ class WorkspaceViewModelTest {
         assertTrue(viewModel.state.value.tabs.values.any { it.noteId == 2L })
     }
 
-    private suspend fun awaitMain(condition: () -> Boolean) {
+    @Test
+    fun persistedCatalogStartsClosedAndActivatesIntoRuntimeManager() = runBlocking {
+        insertNotes(1L, 2L)
+        val persisted = workspaceWithNotes(1L, 2L)
+        repository.save(persisted)
+
+        viewModel = createViewModel()
+        awaitMain { viewModel.catalogWorkspaces.value.any { it.workspaceId == persisted.workspaceId } }
+
+        assertTrue(viewModel.managerState.value.workspaces.isEmpty())
+        assertEquals(0, viewModel.managerState.value.globalTabCount)
+        assertTrue(viewModel.activateWorkspace(persisted.workspaceId))
+        assertEquals(persisted.workspaceId, viewModel.managerState.value.activeWorkspaceId)
+        assertEquals(
+            persisted.tabs,
+            viewModel.managerState.value.workspaces[persisted.workspaceId]?.tabs,
+        )
+        assertEquals(2, viewModel.managerState.value.globalTabCount)
+    }
+
+    @Test
+    fun catalogOnlyWorkspaceCanBePinnedAndUnpinnedWithoutOpening() = runBlocking {
+        insertNotes(1L, 2L)
+        val persisted = workspaceWithNotes(1L, 2L)
+        repository.save(persisted)
+        viewModel = createViewModel()
+        awaitMain { viewModel.catalogWorkspaces.value.singleOrNull()?.workspaceId == persisted.workspaceId }
+
+        viewModel.setWorkspacePinned(persisted.workspaceId, true)
+        awaitMain { viewModel.catalogWorkspaces.value.singleOrNull()?.metadata?.isPinned == true }
+
+        assertTrue(viewModel.managerState.value.workspaces.isEmpty())
+        viewModel.setWorkspacePinned(persisted.workspaceId, false)
+        awaitMain { viewModel.catalogWorkspaces.value.singleOrNull()?.metadata?.isPinned == false }
+        assertTrue(viewModel.managerState.value.workspaces.isEmpty())
+    }
+
+    @Test
+    fun standaloneNoteDoesNotCreateWorkspaceAfterDebounce() = runBlocking {
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
+
+        settleMain()
+
+        assertTrue(database.workspaceDao().getWorkspacesSnapshot().isEmpty())
+    }
+
+    @Test
+    fun standaloneForegroundAndBackgroundDoNotCreateWorkspace() = runBlocking {
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
+
+        viewModel.onForeground()
+        viewModel.flushForBackground()
+        settleMain()
+
+        assertTrue(database.workspaceDao().getWorkspacesSnapshot().isEmpty())
+    }
+
+    @Test
+    fun standaloneViewportPersistsNoteSessionWithoutWorkspace() = runBlocking {
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
+        val tab = viewModel.state.value.tabs.values.single()
+        val viewport = CanvasViewportSnapshot(scale = 1.5f, originX = 20.0, originY = 30.0)
+
+        viewModel.persistCanvasViewport(tab.tabId, tab.noteId, viewport)
+
+        val noteSession = database.workspaceDao().getNoteLastSessionsSnapshot().single()
+        assertEquals(tab.noteId, noteSession.noteId)
+        assertEquals(
+            viewport,
+            WorkspaceSnapshotCodec.decodeTabViewState(noteSession.stateBlob)?.canvasViewport,
+        )
+        assertTrue(database.workspaceDao().getWorkspacesSnapshot().isEmpty())
+    }
+
+    @Test
+    fun secondTabMakesWorkspaceEligibleForAutosave() = runBlocking {
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
+        assertEquals(OpenNoteResult.Opened, viewModel.openNote(2L))
+
+        awaitMain { database.workspaceDao().getWorkspacesSnapshot().size == 1 }
+
+        val saved = decodeOnlyWorkspace()
+        assertEquals(viewModel.state.value.workspaceId, saved.workspaceId)
+        assertEquals(setOf(1L, 2L), saved.tabs.values.map { it.noteId }.toSet())
+    }
+
+    @Test
+    fun pinningThenUnpinningSingleTabCreatesAndRemovesCatalogRow() = runBlocking {
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
+        val workspaceId = viewModel.state.value.workspaceId
+
+        viewModel.pinCurrent()
+        awaitMain {
+            viewModel.catalogWorkspaces.value.singleOrNull()?.metadata?.isPinned == true
+        }
+
+        assertTrue(viewModel.state.value.metadata.isPinned)
+        val tabId = viewModel.state.value.tabs.values.single().tabId
+        viewModel.updateCanvasViewport(tabId, CanvasViewportSnapshot(1f, 10.0, 20.0))
+        viewModel.pinCurrent(false)
+        awaitMain { viewModel.catalogWorkspaces.value.isEmpty() }
+        settleMain()
+
+        assertFalse(viewModel.state.value.metadata.isPinned)
+        assertEquals(workspaceId, viewModel.state.value.workspaceId)
+        assertEquals(1, viewModel.state.value.tabs.size)
+        assertTrue(workspaceId in viewModel.managerState.value.workspaces)
+        assertTrue(database.workspaceDao().getWorkspacesSnapshot().isEmpty())
+    }
+
+    @Test
+    fun transientStandaloneRenameDoesNotCreateWorkspace() = runBlocking {
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
+        val workspaceId = viewModel.state.value.workspaceId
+
+        viewModel.renameWorkspace(workspaceId, "Renamed")
+        settleMain()
+
+        assertEquals("Renamed", viewModel.state.value.metadata.name)
+        assertTrue(database.workspaceDao().getWorkspacesSnapshot().isEmpty())
+    }
+
+    @Test
+    fun debounceKeepsOriginalWorkspaceSnapshotAfterCurrentWorkspaceChanges() = runBlocking {
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
+        val firstWorkspaceId = viewModel.state.value.workspaceId
+        assertEquals(OpenNoteResult.Opened, viewModel.openNote(2L))
+
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(3L))
+        val secondWorkspaceId = viewModel.state.value.workspaceId
+        val secondTabId = viewModel.state.value.tabs.values.single().tabId
+        viewModel.updateCanvasViewport(secondTabId, CanvasViewportSnapshot(1f, 30.0, 40.0))
+        awaitMain { database.workspaceDao().getWorkspacesSnapshot().size == 1 }
+
+        val saved = decodeOnlyWorkspace()
+        assertEquals(firstWorkspaceId, saved.workspaceId)
+        assertEquals(setOf(1L, 2L), saved.tabs.values.map { it.noteId }.toSet())
+        assertFalse(database.workspaceDao().getWorkspacesSnapshot().any { it.workspaceId == secondWorkspaceId.value })
+    }
+
+    private fun workspaceWithNotes(vararg noteIds: Long): WorkspaceState {
+        val controller = WorkspaceController(WorkspaceState())
+        noteIds.forEach { noteId ->
+            assertEquals(OpenNoteResult.Opened, controller.createNewTab(noteId))
+        }
+        return controller.state
+    }
+
+    private suspend fun insertNotes(vararg noteIds: Long) {
+        noteIds.forEach { noteId ->
+            database.noteDao().insertNote(NoteEntity(id = noteId, title = "Note $noteId", folderId = null))
+        }
+    }
+
+    private suspend fun decodeOnlyWorkspace(): WorkspaceState {
+        val entity = database.workspaceDao().getWorkspacesSnapshot().single()
+        return requireNotNull(WorkspaceSnapshotCodec.decode(entity.snapshotBlob))
+    }
+
+    private suspend fun settleMain() {
+        repeat(4) {
+            shadowOf(Looper.getMainLooper()).idle()
+            delay(100L)
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private suspend fun awaitMain(condition: suspend () -> Boolean) {
         withTimeout(5_000L) {
             while (!condition()) {
-                shadowOf(Looper.getMainLooper()).idle()
+                shadowOf(Looper.getMainLooper()).idleFor(50L, TimeUnit.MILLISECONDS)
                 delay(1L)
             }
         }
     }
 
     private suspend fun awaitMain(signal: CompletableDeferred<Unit>) {
-        awaitMain(signal::isCompleted)
+        awaitMain { signal.isCompleted }
     }
 
     private class BlockingWorkspaceDao(
@@ -89,10 +265,18 @@ class WorkspaceViewModelTest {
     ) : WorkspaceDao by delegate {
         val writeStarted = CompletableDeferred<Unit>()
         val releaseWrite = CompletableDeferred<Unit>()
+        private var shouldBlockNextNoteSessionWrite = false
+
+        fun blockNextNoteSessionWrite() {
+            shouldBlockNextNoteSessionWrite = true
+        }
 
         override suspend fun upsertNoteLastSession(entity: NoteLastSessionEntity) {
-            writeStarted.complete(Unit)
-            releaseWrite.await()
+            if (shouldBlockNextNoteSessionWrite) {
+                shouldBlockNextNoteSessionWrite = false
+                writeStarted.complete(Unit)
+                releaseWrite.await()
+            }
             delegate.upsertNoteLastSession(entity)
         }
     }

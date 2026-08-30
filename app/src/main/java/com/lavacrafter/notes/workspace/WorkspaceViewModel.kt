@@ -36,10 +36,10 @@ class WorkspaceViewModel(
     internal val sessionRegistry = WorkspaceSessionRegistry()
     private val _state = MutableStateFlow(controller.state)
     val state = _state.asStateFlow()
-    private val _managerState = MutableStateFlow(
-        WorkspaceManagerState(controller.state.workspaceId, mapOf(controller.state.workspaceId to controller.state))
-    )
+    private val _managerState = MutableStateFlow(WorkspaceManagerState(null, emptyMap()))
     val managerState = _managerState.asStateFlow()
+    private val _catalogWorkspaces = MutableStateFlow<List<WorkspaceState>>(emptyList())
+    val catalogWorkspaces = _catalogWorkspaces.asStateFlow()
     private val _events = MutableSharedFlow<WorkspaceEvent>(extraBufferCapacity = 4)
     val events = _events.asSharedFlow()
     private val _rememberedBackAction = MutableStateFlow<WorkspaceBackAction?>(null)
@@ -47,7 +47,10 @@ class WorkspaceViewModel(
     private val _recoveryWorkspace = MutableStateFlow<WorkspaceState?>(null)
     val recoveryWorkspace = _recoveryWorkspace.asStateFlow()
     private var saveJob: Job? = null
+    private var saveJobWorkspaceId: WorkspaceId? = null
     private var foregroundDirty = false
+    private val workspacePersistenceMutex = Mutex()
+    private val persistedWorkspaceIds = mutableSetOf<WorkspaceId>()
     private val noteViewportRestoreMutex = Mutex()
     private val noteViewportRestoreStarted = mutableSetOf<TabId>()
     private val persistedNoteViewports = mutableMapOf<Long, CanvasViewportSnapshot>()
@@ -55,15 +58,17 @@ class WorkspaceViewModel(
     init {
         viewModelScope.launch { appPreferences.workspaceBackAction.collect { _rememberedBackAction.value = it } }
         viewModelScope.launch {
+            workspaceRepository.observeAll().collect { workspaces ->
+                val reconciled = workspaces.map { reconcileNotes(it) }
+                _catalogWorkspaces.value = reconciled
+                workspacePersistenceMutex.withLock {
+                    refreshPersistedWorkspaceIds()
+                }
+            }
+        }
+        viewModelScope.launch {
             val dirty = workspaceRepository.dirtyWorkspace()
             _recoveryWorkspace.value = dirty?.let { reconcileNotes(it) }
-            val restored = if (dirty == null) workspaceRepository.loadAll().map { reconcileNotes(it) } else emptyList()
-            if (restored.isNotEmpty()) {
-                val active = restored.maxBy { it.metadata.lastActivatedAtUtcMillis }
-                controller = WorkspaceController(active)
-                _state.value = active
-                _managerState.value = WorkspaceManagerState(active.workspaceId, restored.associateBy { it.workspaceId })
-            }
         }
     }
 
@@ -93,6 +98,7 @@ class WorkspaceViewModel(
             _events.tryEmit(WorkspaceEvent.MaxDocuments)
             return OpenNoteResult.MaxDocuments
         }
+        if (_managerState.value.activeWorkspaceId != null) captureCurrentWorkspaceBeforeSwitch()
         val standalone = WorkspaceController(
             WorkspaceState(
                 metadata = WorkspaceMetadata(name = java.text.DateFormat.getDateTimeInstance().format(java.util.Date())),
@@ -109,7 +115,6 @@ class WorkspaceViewModel(
             _managerState.value.workspaces + (workspace.workspaceId to workspace),
         )
         sessionRegistry.workspaceRuntime(workspace.workspaceId)
-        scheduleSave()
         viewModelScope.launch {
             noteDao.getNoteById(noteId)?.title?.let { title ->
                 controller.updateDocumentTitle(noteId, title)
@@ -168,8 +173,8 @@ class WorkspaceViewModel(
         sessionRegistry.prune(_managerState.value)
         viewModelScope.launch {
             persistCapturedNoteSessions(sourceCapture.noteSessions)
-            workspaceRepository.save(updatedTarget, foregroundDirty)
-            workspaceRepository.delete(source.workspaceId)
+            persistRuntimeWorkspaceIfEligible(updatedTarget, foregroundDirty)
+            deletePersistedWorkspaceIfPresent(source.workspaceId)
         }
         return newPaneId
     }
@@ -232,7 +237,7 @@ class WorkspaceViewModel(
             workspaceRepository.saveNoteLastSession(noteId, currentTab.persistedViewState)
             persistedNoteViewports[noteId] = viewport
         }
-        workspaceRepository.save(controller.state, foregroundDirty)
+        persistRuntimeWorkspaceIfEligible(controller.state, foregroundDirty)
     }
     fun initializePaneBranch(paneId: PaneId, noteId: Long, branchId: String) {
         if (controller.initializePaneBranch(paneId, noteId, branchId)) publish()
@@ -246,12 +251,18 @@ class WorkspaceViewModel(
         removeCurrentWorkspace()
     }
     fun activateWorkspace(workspaceId: WorkspaceId): Boolean {
-        val workspace = _managerState.value.workspaces[workspaceId] ?: return false
-        if (workspaceId == controller.state.workspaceId) return false
-        captureCurrentWorkspaceBeforeSwitch()
+        val manager = _managerState.value
+        if (workspaceId == manager.activeWorkspaceId) return false
+        val workspace = manager.workspaces[workspaceId]
+            ?: _catalogWorkspaces.value.firstOrNull { it.workspaceId == workspaceId }
+            ?: return false
+        if (manager.activeWorkspaceId != null) captureCurrentWorkspaceBeforeSwitch()
         controller = WorkspaceController(workspace)
         _state.value = workspace
-        _managerState.value = _managerState.value.copy(activeWorkspaceId = workspaceId)
+        _managerState.value = WorkspaceManagerState(
+            activeWorkspaceId = workspaceId,
+            workspaces = _managerState.value.workspaces + (workspaceId to workspace),
+        )
         sessionRegistry.workspaceRuntime(workspaceId)
         sessionRegistry.prune(_managerState.value)
         return true
@@ -270,7 +281,8 @@ class WorkspaceViewModel(
     }
     fun onForeground() {
         foregroundDirty = true
-        viewModelScope.launch { workspaceRepository.save(controller.state, foregroundDirty = true) }
+        val snapshot = controller.state
+        viewModelScope.launch { persistRuntimeWorkspaceIfEligible(snapshot, foregroundDirty = true) }
     }
     fun flushForBackground() {
         viewModelScope.launch { flushNow(clearDirty = true) }
@@ -291,16 +303,35 @@ class WorkspaceViewModel(
         setWorkspacePinned(controller.state.workspaceId, pinned)
     }
     fun setWorkspacePinned(workspaceId: WorkspaceId, pinned: Boolean) {
-        viewModelScope.launch {
-            val workspace = _managerState.value.workspaces[workspaceId] ?: return@launch
-            val updated = workspaceRepository.setPinned(workspace, pinned)
+        val manager = _managerState.value
+        val workspace = manager.workspaces[workspaceId]
+            ?: _catalogWorkspaces.value.firstOrNull { it.workspaceId == workspaceId }
+            ?: return
+        val updated = workspace.copy(
+            metadata = workspace.metadata.copy(
+                isPinned = pinned,
+                updatedAtUtcMillis = System.currentTimeMillis(),
+            ),
+        )
+        cancelScheduledSave(workspaceId)
+        if (workspaceId in manager.workspaces) {
             _managerState.value = WorkspaceManagerState(
-                _managerState.value.activeWorkspaceId,
-                _managerState.value.workspaces + (workspaceId to updated),
+                manager.activeWorkspaceId,
+                manager.workspaces + (workspaceId to updated),
             )
             if (controller.state.workspaceId == workspaceId) {
                 controller = WorkspaceController(updated)
                 _state.value = updated
+            }
+        }
+        viewModelScope.launch {
+            if (isRetainableWorkspace(updated)) {
+                persistWorkspaceExplicitly(
+                    updated,
+                    foregroundDirty.takeIf { workspaceId in manager.workspaces },
+                )
+            } else {
+                deletePersistedWorkspaceIfPresent(workspaceId)
             }
         }
     }
@@ -317,7 +348,8 @@ class WorkspaceViewModel(
             controller = WorkspaceController(updated)
             _state.value = updated
         }
-        viewModelScope.launch { workspaceRepository.save(updated, foregroundDirty) }
+        cancelScheduledSave(workspaceId)
+        viewModelScope.launch { persistRuntimeWorkspaceIfEligible(updated, foregroundDirty) }
     }
     fun deleteWorkspace(workspaceId: WorkspaceId) {
         val deletingCurrent = controller.state.workspaceId == workspaceId
@@ -359,7 +391,9 @@ class WorkspaceViewModel(
             } else {
                 val workspaces = _managerState.value.workspaces + (tab.workspaceId to otherController.state)
                 _managerState.value = WorkspaceManagerState(controller.state.workspaceId, workspaces)
-                viewModelScope.launch { workspaceRepository.save(otherController.state, foregroundDirty) }
+                viewModelScope.launch {
+                    persistRuntimeWorkspaceIfEligible(otherController.state, foregroundDirty)
+                }
             }
             sessionRegistry.prune(_managerState.value)
             return
@@ -399,17 +433,27 @@ class WorkspaceViewModel(
 
     private fun publish(schedule: Boolean = true) {
         _state.value = controller.state
-        val workspaces = _managerState.value.workspaces + (controller.state.workspaceId to controller.state)
-        _managerState.value = WorkspaceManagerState(controller.state.workspaceId, workspaces)
+        val manager = _managerState.value
+        val isRuntimeWorkspace = controller.state.workspaceId in manager.workspaces || controller.state.tabs.isNotEmpty()
+        val workspaces = if (isRuntimeWorkspace) {
+            manager.workspaces + (controller.state.workspaceId to controller.state)
+        } else {
+            manager.workspaces
+        }
+        _managerState.value = WorkspaceManagerState(
+            activeWorkspaceId = controller.state.workspaceId.takeIf { isRuntimeWorkspace },
+            workspaces = workspaces,
+        )
         sessionRegistry.prune(_managerState.value)
-        if (schedule) scheduleSave()
+        if (schedule && isRuntimeWorkspace) scheduleSave(controller.state)
     }
 
-    private fun scheduleSave() {
+    private fun scheduleSave(snapshot: WorkspaceState) {
         saveJob?.cancel()
+        saveJobWorkspaceId = snapshot.workspaceId
         saveJob = viewModelScope.launch {
             delay(250L)
-            workspaceRepository.save(controller.state, foregroundDirty)
+            persistRuntimeWorkspaceIfEligible(snapshot, foregroundDirty)
         }
     }
 
@@ -427,23 +471,25 @@ class WorkspaceViewModel(
     }
 
     private fun removeWorkspace(workspaceId: WorkspaceId) {
+        cancelScheduledSave(workspaceId)
         val remaining = _managerState.value.workspaces - workspaceId
         val nextId = _managerState.value.activeWorkspaceId
             ?.takeIf { it != workspaceId && it in remaining }
             ?: remaining.values.maxByOrNull { it.metadata.lastActivatedAtUtcMillis }?.workspaceId
         _managerState.value = WorkspaceManagerState(nextId, remaining)
         sessionRegistry.prune(_managerState.value)
-        viewModelScope.launch { workspaceRepository.delete(workspaceId) }
+        viewModelScope.launch { deletePersistedWorkspaceIfPresent(workspaceId) }
     }
 
     private suspend fun flushNow(clearDirty: Boolean) {
         saveJob?.cancelAndJoin()
         saveJob = null
+        saveJobWorkspaceId = null
         flushRuntimeViewports()
-        workspaceRepository.save(controller.state, foregroundDirty = !clearDirty)
+        val snapshot = controller.state
+        persistRuntimeWorkspaceIfEligible(snapshot, foregroundDirty = !clearDirty)
         if (clearDirty) {
             foregroundDirty = false
-            workspaceRepository.markForegroundDirty(controller.state.workspaceId, false)
         }
     }
 
@@ -524,8 +570,7 @@ class WorkspaceViewModel(
     private fun captureCurrentWorkspaceBeforeSwitch() {
         val current = controller.state
         val capture = captureRuntimeViewports(current)
-        saveJob?.cancel()
-        saveJob = null
+        cancelScheduledSave(current.workspaceId)
         val foregroundState = foregroundDirty
         _managerState.value = WorkspaceManagerState(
             _managerState.value.activeWorkspaceId,
@@ -533,8 +578,51 @@ class WorkspaceViewModel(
         )
         viewModelScope.launch {
             persistCapturedNoteSessions(capture.noteSessions)
-            workspaceRepository.save(capture.workspace, foregroundState)
+            persistRuntimeWorkspaceIfEligible(capture.workspace, foregroundState)
         }
+    }
+
+    private fun isRetainableWorkspace(state: WorkspaceState): Boolean =
+        state.metadata.isPinned || state.tabs.size > 1
+
+    private fun cancelScheduledSave(workspaceId: WorkspaceId) {
+        if (saveJobWorkspaceId != workspaceId) return
+        saveJob?.cancel()
+        saveJob = null
+        saveJobWorkspaceId = null
+    }
+
+    private suspend fun persistRuntimeWorkspaceIfEligible(
+        state: WorkspaceState,
+        foregroundDirty: Boolean,
+    ) = workspacePersistenceMutex.withLock {
+        val currentRuntime = _managerState.value.workspaces[state.workspaceId] ?: return@withLock
+        if (currentRuntime != state) return@withLock
+        if (!isRetainableWorkspace(state) && state.workspaceId !in persistedWorkspaceIds) return@withLock
+        workspaceRepository.save(state, foregroundDirty)
+        refreshPersistedWorkspaceIds()
+    }
+
+    private suspend fun persistWorkspaceExplicitly(
+        state: WorkspaceState,
+        foregroundDirty: Boolean?,
+    ) = workspacePersistenceMutex.withLock {
+        workspaceRepository.save(state, foregroundDirty)
+        refreshPersistedWorkspaceIds()
+    }
+
+    private suspend fun deletePersistedWorkspaceIfPresent(workspaceId: WorkspaceId) =
+        workspacePersistenceMutex.withLock {
+            if (workspaceId !in persistedWorkspaceIds &&
+                _catalogWorkspaces.value.none { it.workspaceId == workspaceId }
+            ) return@withLock
+            workspaceRepository.delete(workspaceId)
+            refreshPersistedWorkspaceIds()
+        }
+
+    private suspend fun refreshPersistedWorkspaceIds() {
+        persistedWorkspaceIds.clear()
+        persistedWorkspaceIds.addAll(workspaceRepository.loadAll().map { it.workspaceId })
     }
 
     private suspend fun persistCapturedNoteSessions(

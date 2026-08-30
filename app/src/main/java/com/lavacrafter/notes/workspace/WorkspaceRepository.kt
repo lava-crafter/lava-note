@@ -12,6 +12,10 @@ class WorkspaceRepository(
 ) {
     fun observeWorkspaceEntities(): Flow<List<WorkspaceEntity>> = dao.observeWorkspaces()
 
+    fun observeAll(): Flow<List<WorkspaceState>> = observeWorkspaceEntities().map { rows ->
+        rows.mapNotNull { it.decode() }
+    }
+
     fun observeSaved(): Flow<List<WorkspaceEntity>> = observeWorkspaceEntities().map { rows ->
         rows.filter { it.isPinned }
     }
