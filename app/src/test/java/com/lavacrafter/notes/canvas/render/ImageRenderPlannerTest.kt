@@ -1,0 +1,154 @@
+package com.lavacrafter.notes.canvas.render
+
+import android.graphics.RectF
+import com.lavacrafter.notes.canvas.scene.CanvasSceneCoordinator
+import com.lavacrafter.notes.canvas.scene.CanvasSceneInput
+import com.lavacrafter.notes.data.DrawingData
+import com.lavacrafter.notes.data.ImageObjectData
+import com.lavacrafter.notes.ink.image.ImageRasterPriority
+import com.lavacrafter.notes.model.CanvasConfig
+import com.lavacrafter.notes.model.CanvasViewportTransform
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class ImageRenderPlannerTest {
+    private val planner = ImageRenderPlanner()
+
+    @Test
+    fun visibleImageCreatesVisibleDemand() {
+        val demand = plan(images = listOf(image(1L, 20f)), state = CanvasViewportMotionState.Settled)
+
+        assertEquals(1, demand.requiredRequests.size)
+        assertEquals(ImageRasterPriority.VISIBLE, demand.requiredRequests.single().priority)
+        assertEquals(setOf("1"), demand.requiredRequests.single().consumerImageIds)
+    }
+
+    @Test
+    fun imageBeyondNearbyRegionHasNoDemand() {
+        val demand = plan(images = listOf(image(1L, 300f)), state = CanvasViewportMotionState.Settled)
+
+        assertTrue(demand.requiredRequests.isEmpty())
+    }
+
+    @Test
+    fun forwardImageIsPrefetchedBeforeBackwardGuard() {
+        val demand = plan(
+            images = listOf(image(1L, 150f), image(2L, -20f)),
+            state = CanvasViewportMotionState.SmallMove,
+            velocityX = 100f,
+        )
+
+        assertEquals(listOf("1", "2"), demand.requiredRequests.map { it.consumerImageIds.single() })
+        assertTrue(demand.requiredRequests.all { it.priority == ImageRasterPriority.NEARBY_PREFETCH })
+    }
+
+    @Test
+    fun reversingVelocityReversesPrefetchRegion() {
+        val demand = plan(
+            images = listOf(image(1L, -80f), image(2L, 150f)),
+            state = CanvasViewportMotionState.SmallMove,
+            velocityX = -100f,
+        )
+
+        assertEquals(listOf("1"), demand.requiredRequests.map { it.consumerImageIds.single() })
+    }
+
+    @Test
+    fun visiblePrefetchConsumerIsPromotedToVisible() {
+        val demand = plan(
+            images = listOf(image(1L, 20f), image(2L, 150f, sourcePath = "shared.png")),
+            state = CanvasViewportMotionState.SmallMove,
+            velocityX = 100f,
+        )
+        val visibleAndPrefetchedSource = demand.requiredRequests.first { it.key.sourceKey.normalizedSourcePath == "shared.png" }
+
+        assertEquals(ImageRasterPriority.NEARBY_PREFETCH, visibleAndPrefetchedSource.priority)
+
+        val promoted = plan(
+            images = listOf(image(1L, 20f, sourcePath = "shared.png"), image(2L, 150f, sourcePath = "shared.png")),
+            state = CanvasViewportMotionState.SmallMove,
+            velocityX = 100f,
+        ).requiredRequests.single()
+        assertEquals(ImageRasterPriority.VISIBLE, promoted.priority)
+        assertEquals(setOf("1", "2"), promoted.consumerImageIds)
+    }
+
+    @Test
+    fun physicalRequirementChangesOnlyAtBucketBoundary() {
+        val first = plan(images = listOf(image(1L, 100f, width = 100f)), state = CanvasViewportMotionState.Settled, scale = 1f)
+        val withinBucket = plan(images = listOf(image(1L, 100f, width = 100f)), state = CanvasViewportMotionState.Settled, scale = 1.1f)
+        val larger = plan(images = listOf(image(1L, 100f, width = 100f)), state = CanvasViewportMotionState.Settled, scale = 1.3f)
+
+        assertEquals(first.requiredRequests.single().key.bucket, withinBucket.requiredRequests.single().key.bucket)
+        assertTrue(larger.requiredRequests.single().key.bucket.maxDimensionPx > first.requiredRequests.single().key.bucket.maxDimensionPx)
+    }
+
+    @Test
+    fun zoomUnsettledPreservesExistingDemand() {
+        assertNull(planOrNull(images = listOf(image(1L, 20f)), state = CanvasViewportMotionState.ZoomUnsettled, scale = 3f))
+    }
+
+    @Test
+    fun realtimeInkPlansVisibleOnly() {
+        val demand = plan(
+            images = listOf(image(1L, 20f), image(2L, 150f)),
+            state = CanvasViewportMotionState.RealtimeInk,
+            velocityX = 100f,
+        )
+
+        assertEquals(listOf("1"), demand.requiredRequests.map { it.consumerImageIds.single() })
+        assertEquals(ImageRasterPriority.VISIBLE, demand.requiredRequests.single().priority)
+    }
+
+    private fun plan(
+        images: List<ImageObjectData>,
+        state: CanvasViewportMotionState,
+        velocityX: Float = 0f,
+        scale: Float = 1f,
+    ) = requireNotNull(planOrNull(images, state, velocityX, scale))
+
+    private fun planOrNull(
+        images: List<ImageObjectData>,
+        state: CanvasViewportMotionState,
+        velocityX: Float = 0f,
+        scale: Float = 1f,
+    ) = planner.plan(
+        CanvasRenderContext(
+            sceneSnapshot = scene(images),
+            motion = CanvasViewportMotionSnapshot(
+                state = state,
+                stableViewportRect = RectF(0f, 0f, 100f, 100f),
+                currentViewportRect = RectF(0f, 0f, 100f, 100f),
+                stableScale = scale,
+                liveScale = scale,
+                screenfulDistance = 0f,
+                documentVelocityX = velocityX,
+                documentVelocityY = 0f,
+                anchorGeneration = 1L,
+            ),
+            stableAnchorGeneration = 1L,
+            renderingActive = true,
+            planEpoch = 1L,
+        ),
+    )
+
+    private fun scene(images: List<ImageObjectData>) = CanvasSceneCoordinator().snapshot(
+        CanvasSceneInput(
+            noteId = 1L, branchId = "main", drawingData = DrawingData(), layoutRevision = 0L,
+            canvasConfig = CanvasConfig(), canvasDimensions = null, pageLayout = null, pageGapPx = 0f,
+            pageContents = emptyList(), imageObjects = images, mathWidgets = emptyList(), noteContentFileStore = null,
+            viewportTransform = CanvasViewportTransform(1f, 0f, 0f), viewportRect = RectF(0f, 0f, 100f, 100f), isInteracting = false,
+        ),
+    )
+
+    private fun image(id: Long, x: Float, width: Float = 20f, sourcePath: String = "$id.png") = ImageObjectData(
+        id = id, pageIndex = 0, sourcePath = sourcePath, xOnPage = x, yOnPage = 20f, width = width, height = 20f,
+    )
+}
