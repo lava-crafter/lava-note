@@ -348,6 +348,9 @@ internal fun CanvasScreen(
         runtimeId = historyRuntimeId,
     )
     val documentState = session.documentState
+    val missingPreviewBackfillSession = remember(noteId) {
+        com.lavacrafter.notes.canvas.MissingPreviewBackfillSession()
+    }
     val sceneCoordinator = remember(noteId, documentState) {
         com.lavacrafter.notes.canvas.scene.CanvasSceneCoordinator()
     }
@@ -804,6 +807,15 @@ internal fun CanvasScreen(
         loadUiResetController = loadUiResetController,
         defaultCanvasPageHeight = defaultCanvasConfig.dimensions?.height?.toFloat(),
         clearFinishedStrokeHandoffOverlay = ::clearFinishedStrokeHandoffOverlay,
+        refreshMissingPreview = { loadResult ->
+            if (
+                loadResult.contentLoaded &&
+                loadResult.previewMissing &&
+                missingPreviewBackfillSession.shouldRefresh(activeBranchId, loadResult)
+            ) {
+                persistenceController.refreshPreviewForBranch(activeBranchId, "missing-preview-backfill")
+            }
+        },
         onLoadingChanged = { noteLoading = it },
     )
     LaunchedEffect(noteId, activeBranchId, noteLoading) {

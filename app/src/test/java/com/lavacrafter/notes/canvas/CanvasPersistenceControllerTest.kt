@@ -97,6 +97,27 @@ class CanvasPersistenceControllerTest {
     }
 
     @Test
+    fun freshStrokeCompactionPublishesGeneratedPreviewAfterPersistingMutation() {
+        val dispatcher = FakePersistenceCallbackDispatcher()
+        val generated = NotePreviewGenerationResult.Generated("/notes/1/preview.png")
+        val repository = RecordingDocumentSource().apply { compactResult = generated }
+        val published = mutableListOf<NotePreviewGenerationResult>()
+        val stroke = testStroke(8)
+        val controller = controller(
+            contentRepository = repository,
+            callbackDispatcher = dispatcher,
+            onPreviewPathUpdated = published::add,
+            snapshotCurrentStrokes = { listOf(stroke) },
+        )
+
+        controller.persistStrokeAdded("main", stroke)
+        runBlocking { controller.compactNow()?.join() }
+
+        assertEquals(listOf("append:1", "compact:1"), repository.events)
+        assertEquals(listOf(generated), published)
+    }
+
+    @Test
     fun compactNowWaitsForAndroidxCompletionWithoutForcingFallbackGeometry() {
         val dispatcher = FakePersistenceCallbackDispatcher()
         val repository = RecordingDocumentSource()
@@ -224,6 +245,7 @@ class CanvasPersistenceControllerTest {
         completionTracker: AndroidxInkCompletionTracker = AndroidxInkCompletionTracker(),
         currentBranchId: () -> String = { "main" },
         onPreviewPathUpdated: (NotePreviewGenerationResult) -> Unit = {},
+        snapshotCurrentStrokes: () -> List<Stroke> = { emptyList() },
     ): CanvasPersistenceController {
         return CanvasPersistenceController(
             noteId = 1L,
@@ -232,7 +254,7 @@ class CanvasPersistenceControllerTest {
             onPreviewPathUpdated = onPreviewPathUpdated,
             currentBranchId = currentBranchId,
             currentActiveStrokeId = { null },
-            snapshotCurrentStrokes = { emptyList() },
+            snapshotCurrentStrokes = snapshotCurrentStrokes,
             completionTracker = completionTracker,
             callbackDispatcher = callbackDispatcher,
             clock = callbackDispatcher::currentTimeMillis,
@@ -255,6 +277,7 @@ class CanvasPersistenceControllerTest {
         val refreshPreviewCalls = mutableListOf<String>()
         val events = mutableListOf<String>()
         var previewResult: NotePreviewGenerationResult = NotePreviewGenerationResult.Empty
+        var compactResult: NotePreviewGenerationResult = NotePreviewGenerationResult.Empty
 
         override suspend fun loadNote(noteId: Long): NoteLoadResult = throw UnsupportedOperationException()
 
@@ -287,7 +310,7 @@ class CanvasPersistenceControllerTest {
         ): NotePreviewGenerationResult {
             compactCalls += branchId to strokes
             events += "compact:${strokes.size}"
-            return NotePreviewGenerationResult.Empty
+            return compactResult
         }
 
         override suspend fun refreshPreview(noteId: Long, branchId: String): NotePreviewGenerationResult {

@@ -4,6 +4,8 @@ import android.net.Uri
 import android.util.Log
 import com.lavacrafter.notes.data.AssetImportService
 import com.lavacrafter.notes.data.NoteBranchGateway
+import com.lavacrafter.notes.data.NotePageKind
+import com.lavacrafter.notes.data.NotePageOperations
 import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import com.lavacrafter.notes.data.NotePreviewOperations
 import kotlinx.coroutines.CancellationException
@@ -27,13 +29,21 @@ interface LibraryPdfImportGateway {
 class DocumentLibraryPdfImportGateway(
     private val branchGateway: NoteBranchGateway,
     private val assetImportService: AssetImportService,
+    private val pageOperations: NotePageOperations,
     private val previewOperations: NotePreviewOperations,
 ) : LibraryPdfImportGateway {
     override suspend fun activeBranchId(noteId: Long): String? =
         branchGateway.loadNoteBranches(noteId).firstOrNull { it.isActive }?.branchId
 
     override suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri): LibraryPdfImportResult? {
-        if (assetImportService.importPdf(noteId, branchId, sourceUri) == null) return null
+        // Library creates a note before importing, so initialization has supplied one blank page 0.
+        // This flow, unlike a regular import into an existing note, gives source page 0 ownership of
+        // note page 0. Capture the initialized page before insertion so it can be removed by stable ID.
+        val placeholder = pageOperations.loadPageContents(noteId, branchId).singleOrNull()
+            ?.takeIf { it.pageIndex == 0 && it.pageKind == NotePageKind.STANDARD }
+            ?: return null
+        if (assetImportService.importPdf(noteId, branchId, sourceUri, insertAtPageIndex = 0) == null) return null
+        if (pageOperations.deletePage(noteId, branchId, placeholder.pageId) == null) return null
 
         val previewResult = try {
             previewOperations.refreshPreview(noteId, branchId)

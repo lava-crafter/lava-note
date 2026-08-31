@@ -42,6 +42,7 @@ class AppContainer(context: Context) {
         gateway = DocumentLibraryPdfImportGateway(
             branchGateway = noteContentRepository,
             assetImportService = noteContentRepository,
+            pageOperations = noteContentRepository,
             previewOperations = noteContentRepository,
         ),
         displayNameForUri = { uri ->
