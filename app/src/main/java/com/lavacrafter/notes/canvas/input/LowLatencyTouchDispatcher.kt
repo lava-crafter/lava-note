@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.Velocity
 import androidx.ink.authoring.InProgressStrokesView
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
+import com.lavacrafter.notes.canvas.WorkspaceInputTrace
 import com.lavacrafter.notes.canvas.geometry.PageGeometry
 import com.lavacrafter.notes.canvas.viewport.toScreenClipBounds
 import com.lavacrafter.notes.model.ToolType
@@ -96,7 +97,7 @@ internal class LowLatencyTouchDispatcher(
             when (event.actionMasked) {
             MotionEvent.ACTION_DOWN,
             MotionEvent.ACTION_POINTER_DOWN -> {
-                logInputRoute("touch-navigation")
+                logInputRoute(event, "touch-navigation")
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                     cancelViewportFling()
                     }
@@ -159,13 +160,13 @@ internal class LowLatencyTouchDispatcher(
         }
 
         if (environment.selectedToolType() == ToolType.LASSO) {
-            logInputRoute("lasso")
+            logInputRoute(event, "lasso")
             clearActiveStrokeState()
             return false
         }
 
         if (rawEvent.pointerCount >= 2 && !isStylusLikeTool && !isActivePointerStylus) {
-            logInputRoute("multi-touch")
+            logInputRoute(event, "multi-touch")
             clearActiveStrokeState()
             return false
         }
@@ -197,6 +198,7 @@ internal class LowLatencyTouchDispatcher(
                 if (state.inProgressInkId == null) {
                     logInputDown(rawEvent, actionIndex, documentPoint, pageGeometry, viewport)
                     logInputRoute(
+                        event,
                         if (effectivelyEraser) "eraser" else "ink",
                         "pageIndex=${pageGeometry?.pageIndex}",
                     )
@@ -369,16 +371,19 @@ internal class LowLatencyTouchDispatcher(
         }
         Log.d(
             LONG_NOTE_INK_EXPERIMENT_TAG,
-            "inputClassification: toolType=$toolType source=0x${Integer.toHexString(event.source)} deviceId=${event.deviceId} deviceName=${event.device?.name} stylusSource=$isStylusSource stylusLike=$isStylusLikeTool palmRejection=$palmRejectionEnabled selectedTool=$selectedToolType pointerCount=${event.pointerCount}",
+            "inputClassification: stream=${WorkspaceInputTrace.streamId(event)} toolType=$toolType source=0x${Integer.toHexString(event.source)} deviceId=${event.deviceId} deviceName=${event.device?.name} stylusSource=$isStylusSource stylusLike=$isStylusLikeTool palmRejection=$palmRejectionEnabled selectedTool=$selectedToolType pointerCount=${event.pointerCount}",
         )
     }
 
-    private fun logInputRoute(route: String, detail: String = "") {
+    private fun logInputRoute(event: MotionEvent, route: String, detail: String = "") {
         if (!LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
             return
         }
         val suffix = detail.takeIf(String::isNotEmpty)?.let { " $it" }.orEmpty()
-        Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, "inputRoute: route=$route$suffix")
+        Log.d(
+            LONG_NOTE_INK_EXPERIMENT_TAG,
+            "inputRoute: stream=${WorkspaceInputTrace.streamId(event)} route=$route$suffix",
+        )
     }
 
     private fun logInputMoveDropped(

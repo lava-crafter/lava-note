@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.workspace.ui
 
+import android.util.Log
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -48,6 +49,8 @@ import com.lavacrafter.notes.workspace.TabId
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
 import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import kotlinx.coroutines.launch
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
@@ -93,6 +96,7 @@ internal fun WorkspacePaneHost(
         listOf(primary, tertiary, secondary)[pane.colorSlot.mod(3)]
     }
     var currentPaneBounds by remember(paneId) { mutableStateOf<Rect?>(null) }
+    var lastLoggedPaneTrace by remember(paneId) { mutableStateOf<String?>(null) }
     Box(
         Modifier
             .fillMaxSize()
@@ -103,8 +107,14 @@ internal fun WorkspacePaneHost(
             }
             .clipToBounds()
             .onGloballyPositioned {
-                currentPaneBounds = it.boundsInRoot()
-                onPaneBounds(paneId, it.boundsInRoot())
+                val bounds = it.boundsInRoot()
+                currentPaneBounds = bounds
+                onPaneBounds(paneId, bounds)
+                val trace = "pane=${paneId.value} tab=${tabId?.value} note=$noteId focused=$focused bounds=$bounds"
+                if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && trace != lastLoggedPaneTrace) {
+                    lastLoggedPaneTrace = trace
+                    Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, "workspaceInput: stage=paneBounds $trace")
+                }
             }
             .drawBehind {
                 drawRect(

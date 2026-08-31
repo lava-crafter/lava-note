@@ -46,6 +46,8 @@ import com.lavacrafter.notes.R
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.workspace.PaneDestination
 import com.lavacrafter.notes.workspace.PaneDocumentKey
 import com.lavacrafter.notes.workspace.PaneId
@@ -83,6 +85,7 @@ internal fun WorkspaceRoute(
     val selectedFolderId by libraryViewModel.selectedFolderId.collectAsState()
     val paneBounds = remember { mutableStateMapOf<PaneId, Rect>() }
     var workspaceBounds by remember { mutableStateOf(Rect.Zero) }
+    var lastLoggedWorkspaceBounds by remember { mutableStateOf<Rect?>(null) }
     var drag by remember { mutableStateOf<WorkspaceNoteDrag?>(null) }
     val workspaceChromeContents = remember { mutableStateMapOf<PaneId, WorkspaceChromeContent>() }
     val workspaceSidebarContents = remember { mutableStateMapOf<PaneId, CanvasSidebarContent>() }
@@ -220,7 +223,11 @@ internal fun WorkspaceRoute(
                 WorkspaceDropHit.Cancel -> "cancel"
                 WorkspaceDropHit.None -> "none"
             }
-            Log.d(WORKSPACE_DRAG_LOG_TAG, "finish note=${activeDrag.noteId} commit=$commit target=$target splitPane=${splitPaneId?.value}")
+            Log.d(
+                WORKSPACE_DRAG_LOG_TAG,
+                "finish note=${activeDrag.noteId} commit=$commit target=$target splitPane=${splitPaneId?.value} " +
+                    "workspaceBounds=$workspaceBounds paneBounds=$paneBounds",
+            )
         }
         drag = null
         workspaceSidebarState.keepComposed = false
@@ -231,7 +238,14 @@ internal fun WorkspaceRoute(
             .fillMaxSize()
             .automationTag(AutomationTags.workspaceRoot)
             .windowInsetsPadding(WindowInsets.systemBars)
-            .onGloballyPositioned { workspaceBounds = it.boundsInRoot() },
+            .onGloballyPositioned {
+                val bounds = it.boundsInRoot()
+                workspaceBounds = bounds
+                if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && bounds != lastLoggedWorkspaceBounds) {
+                    lastLoggedWorkspaceBounds = bounds
+                    Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, "workspaceInput: stage=workspaceBounds bounds=$bounds")
+                }
+            },
     ) {
         val focusedCanvasContentEnabled = readingTabId == null && focusedDestination is PaneDestination.Canvas
         val focusedChromeContent = if (focusedCanvasContentEnabled) {
@@ -308,12 +322,25 @@ internal fun WorkspaceRoute(
             selectedFolderId = selectedFolderId,
             onFolderSelected = libraryViewModel::selectFolder,
             onPreviewPathUpdated = onPreviewPathUpdated,
-            onPaneBounds = { paneId, bounds -> paneBounds[paneId] = bounds },
+            onPaneBounds = { paneId, bounds ->
+                val previous = paneBounds[paneId]
+                paneBounds[paneId] = bounds
+                if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && previous != bounds) {
+                    Log.d(
+                        LONG_NOTE_INK_EXPERIMENT_TAG,
+                        "workspaceInput: stage=workspacePaneBounds pane=${paneId.value} bounds=$bounds " +
+                            "workspace=$workspaceBounds focused=${state.focusedPaneId.value}",
+                    )
+                }
+            },
             onDragStart = { noteId, title, pointer ->
                 workspaceSidebarState.keepComposed = true
                 workspaceSidebarState.visible = false
                 drag = WorkspaceNoteDrag(noteId, title, pointer)
-                Log.d(WORKSPACE_DRAG_LOG_TAG, "start note=$noteId pointer=$pointer")
+                Log.d(
+                    WORKSPACE_DRAG_LOG_TAG,
+                    "start note=$noteId pointer=$pointer workspaceBounds=$workspaceBounds paneBounds=$paneBounds",
+                )
             },
             onDrag = { pointer -> drag = drag?.copy(pointer = pointer) },
             onDragEnd = { finishDrag(commit = true) },
