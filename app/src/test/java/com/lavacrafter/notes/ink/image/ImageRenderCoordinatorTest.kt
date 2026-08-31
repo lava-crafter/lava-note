@@ -119,7 +119,7 @@ class ImageRenderCoordinatorTest {
     }
 
     @Test
-    fun failedDecodeDoesNotBusyLoopAndClearDemandPreservesCache() {
+    fun failedDecodeDoesNotBusyLoopAndLaterValidRequestRuns() {
         val decoder = FakeDecoder(failFirst = true)
         val coordinator = coordinator(decoder)
         val failed = request("images/fail.png", 128)
@@ -132,6 +132,7 @@ class ImageRenderCoordinatorTest {
 
             coordinator.publishDemand(ImageDemand(2L, listOf(cached)))
             assertTrue(eventually { coordinator.snapshot().cacheEntryCount == 1 })
+            assertEquals(listOf(failed.key, cached.key), decoder.calledKeys.toList())
             coordinator.clearDemand()
             assertTrue(coordinator.bestCachedBitmap(cached.key.sourceKey, cached.key.bucket) != null)
         } finally {
@@ -140,7 +141,7 @@ class ImageRenderCoordinatorTest {
     }
 
     @Test
-    fun clearDemandDropsQueuedWorkWhileInflightDecodeMayPopulateCache() {
+    fun detachClearsQueuedWorkWhileInflightDecodeMayPopulateCache() {
         val decoder = FakeDecoder(blockFirst = true)
         val coordinator = coordinator(decoder)
         val inflight = request("images/inflight.png", 128)
@@ -203,6 +204,48 @@ class ImageRenderCoordinatorTest {
         }
     }
 
+    @Test
+    fun aggressiveTrimClearsDemandAndCacheThenLaterDemandCanDecode() {
+        val decoder = FakeDecoder()
+        val coordinator = coordinator(decoder)
+        val initial = request("images/initial.png", 128)
+        val later = request("images/later.png", 128)
+        try {
+            coordinator.publishDemand(ImageDemand(1L, listOf(initial)))
+            assertTrue(eventually { coordinator.snapshot().cacheEntryCount == 1 })
+
+            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+
+            assertEquals(0, coordinator.snapshot().cacheEntryCount)
+            assertEquals(0, coordinator.snapshot().queuedCount)
+            coordinator.publishDemand(ImageDemand(3L, listOf(later)))
+            assertTrue(eventually { coordinator.bestCachedBitmap(later.key.sourceKey, later.key.bucket) != null })
+            assertEquals(listOf(initial.key, later.key), decoder.calledKeys.toList())
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun fullSourceRasterSatisfiesLaterHigherZoomDemandWithoutAnotherDecode() {
+        val decoder = FakeDecoder(fullSourceFirst = true)
+        val coordinator = coordinator(decoder)
+        val low = request("images/small-source.png", 128)
+        val high = request("images/small-source.png", 512)
+        try {
+            coordinator.publishDemand(ImageDemand(1L, listOf(low)))
+            assertTrue(eventually { coordinator.bestCachedBitmap(low.key.sourceKey, low.key.bucket) != null })
+
+            coordinator.publishDemand(ImageDemand(2L, listOf(high)))
+            Thread.sleep(50L)
+
+            assertEquals(1, decoder.calls.get())
+            assertTrue(coordinator.bestCachedBitmap(high.key.sourceKey, high.key.bucket)?.isFullSource == true)
+        } finally {
+            coordinator.close()
+        }
+    }
+
     private fun coordinator(
         decoder: FakeDecoder,
         onReady: (ImageResourceReady) -> Unit = {},
@@ -238,6 +281,7 @@ class ImageRenderCoordinatorTest {
         private val blockFirst: Boolean = false,
         private val blockSecond: Boolean = false,
         private val failFirst: Boolean = false,
+        private val fullSourceFirst: Boolean = false,
     ) : ImageBitmapDecoder {
         val calls = AtomicInteger(0)
         val concurrent = AtomicInteger(0)
@@ -271,7 +315,7 @@ class ImageRenderCoordinatorTest {
                     ),
                     sourceWidthPx = request.key.bucket.maxDimensionPx,
                     sourceHeightPx = request.key.bucket.maxDimensionPx,
-                    isFullSource = false,
+                    isFullSource = fullSourceFirst && call == 1,
                 )
             } finally {
                 concurrent.decrementAndGet()

@@ -113,6 +113,7 @@ internal class CanvasPersistentLayerHost(
         renderCoordinator.register(historyParticipant)
         renderCoordinator.register(pdfParticipant)
         renderCoordinator.register(imageParticipant)
+        RenderMemoryCoordinator.registerImageRenderCoordinator(imageRenderCoordinator)
     }
 
     /** Supplies both persistent renderers with one common viewport-motion snapshot per session. */
@@ -160,6 +161,7 @@ internal class CanvasPersistentLayerHost(
 
     override fun onDetachedFromWindow() {
         renderCoordinator.detach()
+        RenderMemoryCoordinator.unregisterImageRenderCoordinator(imageRenderCoordinator)
         lastDispatchedInteracting = null
         lastMotionInput = null
         lastStoppedMotionSignature = null

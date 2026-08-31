@@ -92,6 +92,43 @@ class CanvasDocumentContentViewTest {
         source.recycle()
     }
 
+    @Test
+    fun liveViewportRendersCachedImageOutsideFrozenSceneViewportBeforeSettle() {
+        val context = RuntimeEnvironment.getApplication()
+        val noteId = 91_003L
+        val source = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.RED)
+        }
+        val view = CanvasDocumentContentView(context)
+        view.setImageRenderer(ImageObjectRenderer(16L * 1024L * 1024L) { _, _ -> source })
+        view.layout(0, 0, 240, 120)
+        val coordinator = CanvasSceneCoordinator()
+        val target = image(130f, 10f)
+        view.applyScene(snapshot(coordinator, noteId, target))
+
+        val presented = snapshot(
+            coordinator = coordinator,
+            noteId = noteId,
+            image = target,
+            isInteracting = true,
+        )
+        assertEquals(RectF(0f, 0f, 120f, 120f), presented.viewport.documentRect)
+        view.applyScene(presented)
+
+        val frozenFrame = Bitmap.createBitmap(240, 120, Bitmap.Config.ARGB_8888)
+        view.draw(Canvas(frozenFrame))
+        assertEquals(Color.TRANSPARENT, frozenFrame.getPixel(135, 15))
+
+        view.setVisibleDocumentRect(RectF(120f, 0f, 240f, 120f))
+        val liveFrame = Bitmap.createBitmap(240, 120, Bitmap.Config.ARGB_8888)
+        view.draw(Canvas(liveFrame))
+        assertEquals(Color.RED, liveFrame.getPixel(135, 15))
+
+        frozenFrame.recycle()
+        liveFrame.recycle()
+        source.recycle()
+    }
+
     private fun snapshot(
         coordinator: CanvasSceneCoordinator,
         noteId: Long,

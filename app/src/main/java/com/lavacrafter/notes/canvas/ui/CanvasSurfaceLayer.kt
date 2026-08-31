@@ -243,6 +243,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
                     )
                 )
                 contentView.applyScene(renderState.sceneSnapshot)
+                contentView.setVisibleDocumentRect(liveViewport.documentRect)
                 historyView.setRenderingActive(renderState.runtimeActive)
                 historyView.externalInvalidationDisabled = true
                 historyView.applyRenderInputs(
@@ -287,6 +288,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
             callbacks.onPageBackgroundCanvasViewCreated(backgroundView)
 
             contentView.applyScene(renderState.sceneSnapshot)
+            contentView.setVisibleDocumentRect(liveViewport.documentRect)
             callbacks.onDocumentContentViewCreated(contentView)
             if (sharedPresentationTransform != null) {
                 contentView.setViewportTransformPresentation(sharedPresentationTransform)

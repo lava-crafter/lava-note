@@ -26,6 +26,7 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
     private val mathRenderer = MathWidgetRenderer()
     private var imageRenderer: ImageObjectRenderer? = null
     private var snapshot: CanvasSceneSnapshot? = null
+    private var visibleDocumentRect: RectF? = null
     private var presentedViewportTransformBase: CanvasViewportTransform? = null
 
     var hiddenMathWidgetIds: Set<Long> = emptySet()
@@ -53,6 +54,18 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
     fun setImageRenderer(renderer: ImageObjectRenderer) {
         if (imageRenderer === renderer) return
         imageRenderer = renderer
+        postInvalidateOnAnimation()
+    }
+
+    /**
+     * Sets the document area presently visible on this physical surface.
+     *
+     * The scene viewport remains intentionally frozen while a gesture is in progress, but content
+     * culling must follow the presentation viewport so decoded images can appear before settle.
+     */
+    fun setVisibleDocumentRect(rect: RectF?) {
+        if (visibleDocumentRect == rect) return
+        visibleDocumentRect = rect?.let(::RectF)
         postInvalidateOnAnimation()
     }
 
@@ -104,7 +117,7 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val scene = snapshot ?: return
-        val viewportRect = scene.viewport.documentRect
+        val viewportRect = visibleDocumentRect ?: scene.viewport.documentRect
 
         canvas.save()
         canvas.concat(scene.viewport.transform.documentToScreenMatrix())
