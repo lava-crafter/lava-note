@@ -395,18 +395,29 @@ class WorkspaceViewModel(
     fun renameWorkspace(workspaceId: WorkspaceId, name: String) {
         val trimmed = name.trim().take(60)
         if (trimmed.isBlank()) return
-        val workspace = _managerState.value.workspaces[workspaceId] ?: return
+        val manager = _managerState.value
+        val workspace = manager.workspaces[workspaceId]
+            ?: _catalogWorkspaces.value.firstOrNull { it.workspaceId == workspaceId }
+            ?: return
         val updated = workspace.copy(metadata = workspace.metadata.copy(name = trimmed, updatedAtUtcMillis = System.currentTimeMillis()))
-        _managerState.value = WorkspaceManagerState(
-            _managerState.value.activeWorkspaceId,
-            _managerState.value.workspaces + (workspaceId to updated),
-        )
-        if (controller.state.workspaceId == workspaceId) {
-            controller = WorkspaceController(updated)
-            _state.value = updated
+        if (workspaceId in manager.workspaces) {
+            _managerState.value = WorkspaceManagerState(
+                manager.activeWorkspaceId,
+                manager.workspaces + (workspaceId to updated),
+            )
+            if (controller.state.workspaceId == workspaceId) {
+                controller = WorkspaceController(updated)
+                _state.value = updated
+            }
         }
         cancelScheduledSave(workspaceId)
-        viewModelScope.launch { persistRuntimeWorkspaceIfEligible(updated, foregroundDirty) }
+        viewModelScope.launch {
+            if (workspaceId in manager.workspaces) {
+                persistRuntimeWorkspaceIfEligible(updated, foregroundDirty)
+            } else {
+                persistWorkspaceExplicitly(updated, foregroundDirty = null)
+            }
+        }
     }
     fun deleteWorkspace(workspaceId: WorkspaceId) {
         removeWorkspaceFromRuntime(workspaceId)

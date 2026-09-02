@@ -120,6 +120,23 @@ class WorkspaceViewModelTest {
     }
 
     @Test
+    fun catalogOnlyPinnedWorkspaceCanBeRenamedWithoutOpening() = runBlocking {
+        insertNotes(1L, 2L)
+        val workspace = workspaceWithNotes(1L, 2L)
+        val persisted = workspace.copy(metadata = workspace.metadata.copy(isPinned = true))
+        repository.save(persisted)
+        viewModel = createViewModel()
+        awaitMain { viewModel.catalogWorkspaces.value.singleOrNull()?.workspaceId == persisted.workspaceId }
+
+        viewModel.renameWorkspace(persisted.workspaceId, "Renamed")
+        awaitMain { viewModel.catalogWorkspaces.value.singleOrNull()?.metadata?.name == "Renamed" }
+
+        assertTrue(viewModel.catalogWorkspaces.value.single().metadata.isPinned)
+        assertTrue(viewModel.managerState.value.workspaces.isEmpty())
+        assertEquals("Renamed", decodeOnlyWorkspace().metadata.name)
+    }
+
+    @Test
     fun standaloneNoteDoesNotCreateWorkspaceAfterDebounce() = runBlocking {
         assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
 
