@@ -40,6 +40,7 @@ data class NoteEntity(
     val createdAt: Long = System.currentTimeMillis(),
     val deletedAt: Long? = null,
     val previewPath: String? = null,
+    val previewRevision: Long = 0L,
     val canvasWidth: Float? = null,
     val canvasHeight: Float? = null,
     val canvasPageHeight: Float? = null

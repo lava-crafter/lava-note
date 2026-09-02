@@ -1,7 +1,16 @@
 package com.lavacrafter.notes
 
 import android.graphics.Color
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.RectF
+import com.lavacrafter.notes.data.DrawingData
+import com.lavacrafter.notes.data.PageBackgroundData
+import com.lavacrafter.notes.data.PageBackgroundKind
+import com.lavacrafter.notes.data.PageContentData
+import com.lavacrafter.notes.data.PageSizeData
+import com.lavacrafter.notes.model.CanvasConfig
+import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.math.GeoObject
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetInteractionMode
@@ -17,6 +26,43 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class NotePdfPagePainterTest {
+
+    @Test
+    fun drawPdfAndInkPage_doesNotDrawStandardPageTemplate() {
+        val page = PageContentData(
+            pageId = 1L,
+            pageIndex = 0,
+            pageSize = PageSizeData(width = 100f, height = 100f),
+            background = PageBackgroundData(
+                kind = PageBackgroundKind.GRID,
+                params = mapOf("spacingPx" to "20"),
+            ),
+        )
+        val layout = PageLayout.build(
+            pageContents = listOf(page),
+            defaultPageWidthPx = 100f,
+            defaultPageHeightPx = 100f,
+            pageGapPx = 0f,
+        )
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        try {
+            val status = NotePdfPagePainter(org.robolectric.RuntimeEnvironment.getApplication()).drawPdfAndInkPage(
+                canvas = Canvas(bitmap),
+                noteId = 1L,
+                drawingData = DrawingData(),
+                pageLayout = layout,
+                pageSpec = requireNotNull(layout.pageSpec(0)),
+                canvasConfig = CanvasConfig(),
+                pageContents = listOf(page),
+                noteContentFileStore = null,
+                handlesByPath = linkedMapOf(),
+            )
+
+            assertEquals(PdfBackgroundRenderStatus.NotRequested, status)
+        } finally {
+            bitmap.recycle()
+        }
+    }
 
     @Test
     fun resolveRenderableMathWidgetsForPage_resolvesEmbedsAgainstWorkspaceAndFiltersByPage() {

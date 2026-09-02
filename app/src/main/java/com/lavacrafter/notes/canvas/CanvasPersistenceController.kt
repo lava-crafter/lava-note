@@ -21,6 +21,7 @@ import android.os.Looper
 import android.os.SystemClock
 import com.lavacrafter.notes.data.BranchNoteMutation
 import com.lavacrafter.notes.data.DocumentSource
+import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import com.lavacrafter.notes.data.OpType
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.canvas.input.AndroidxInkCompletionTracker
@@ -55,7 +56,7 @@ internal class CanvasPersistenceController(
     private val noteId: Long,
     private val persistenceScope: CoroutineScope,
     private val contentRepository: DocumentSource,
-    private val onPreviewPathUpdated: (String?) -> Unit,
+    private val onPreviewPathUpdated: (NotePreviewGenerationResult) -> Unit,
     private val currentBranchId: () -> String,
     private val currentActiveStrokeId: () -> Int?,
     private val snapshotCurrentStrokes: () -> List<Stroke>,
@@ -176,6 +177,35 @@ internal class CanvasPersistenceController(
             persistenceQueue.flush().join()
             compactInternal()?.join()
             persistenceQueue.flush().join()
+        }
+    }
+
+    suspend fun refreshPreviewForCurrentBranch(reason: String) {
+        refreshPreviewForBranch(currentBranchId(), reason)
+    }
+
+    suspend fun refreshPreviewForBranch(branchId: String, reason: String) {
+        try {
+            when (val result = contentRepository.refreshPreview(noteId, branchId)) {
+                is NotePreviewGenerationResult.Generated,
+                NotePreviewGenerationResult.Empty,
+                -> onPreviewPathUpdated(result)
+
+                is NotePreviewGenerationResult.Failed -> android.util.Log.e(
+                    "CanvasScreen",
+                    "preview refresh failed noteId=$noteId branchId=$branchId reason=$reason",
+                    result.cause,
+                )
+            }
+        } catch (throwable: Throwable) {
+            if (throwable is java.util.concurrent.CancellationException) {
+                throw throwable
+            }
+            android.util.Log.e(
+                "CanvasScreen",
+                "preview refresh failed noteId=$noteId branchId=$branchId reason=$reason",
+                throwable,
+            )
         }
     }
 
@@ -330,9 +360,9 @@ internal class CanvasPersistenceController(
         val job = persistChanges("compact noteId=$noteId") {
             var compactSucceeded = false
             try {
-                val previewPath = contentRepository.compact(noteId, branchId, currentStrokes)
+                val previewResult = contentRepository.compact(noteId, branchId, currentStrokes)
                 compactSucceeded = true
-                onPreviewPathUpdated(previewPath)
+                onPreviewPathUpdated(previewResult)
             } finally {
                 if (compactSucceeded) {
                     pendingOperationCount.set(0)

@@ -1,130 +1,163 @@
 package com.lavacrafter.notes.data
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.RectF
+import android.util.AtomicFile
 import android.util.Log
-import com.lavacrafter.notes.StrokePreviewRenderer
+import com.lavacrafter.notes.NotePdfPagePainter
+import com.lavacrafter.notes.NotePreviewPagePainter
+import com.lavacrafter.notes.PdfBackgroundRenderStatus
 import com.lavacrafter.notes.manager.Stroke
-import com.lavacrafter.notes.math.MathWidget
-import com.lavacrafter.notes.math.MathWidgetRenderer
-import com.lavacrafter.notes.math.drawMathWidget
-import com.lavacrafter.notes.math.isRenderableOnMainNote
-import com.lavacrafter.notes.math.resolveMathEmbedWidgets
-import java.io.FileOutputStream
+import com.lavacrafter.notes.model.CanvasConfig
+import com.lavacrafter.notes.model.PageLayout
+import java.io.IOException
 
-/** Renders the note-library preview without owning document persistence decisions. */
+internal data class NotePreviewContent(
+    val strokes: List<Stroke>,
+    val pageContents: List<PageContentData>,
+)
+
+sealed interface NotePreviewGenerationResult {
+    data class Generated(val path: String) : NotePreviewGenerationResult
+    data object Empty : NotePreviewGenerationResult
+    data class Failed(val cause: Throwable) : NotePreviewGenerationResult
+}
+
+/** Renders the active branch's first physical page without owning preview publication decisions. */
 internal class NotePreviewGenerator(
+    context: Context,
     private val fileStore: NoteContentFileStore,
-    private val mathWidgetRenderer: MathWidgetRenderer = MathWidgetRenderer(),
+    private val pagePainter: NotePreviewPagePainter = NotePdfPagePainter(context.applicationContext),
 ) {
-    fun generate(
-        noteId: Long,
-        strokes: List<Stroke>,
-        mathWidgets: List<MathWidget> = emptyList(),
-    ): String? {
-        val previewMathWidgets = resolvePreviewMathWidgets(mathWidgets)
-        if (strokes.isEmpty() && previewMathWidgets.isEmpty()) {
-            Log.d(TAG, "generate skipped noteId=$noteId no strokes/math")
-            return null
+    fun generate(noteId: Long, content: NotePreviewContent): NotePreviewGenerationResult {
+        val pageLayout = PageLayout.build(
+            pageContents = content.pageContents,
+            defaultPageWidthPx = DEFAULT_PAGE_WIDTH_PX,
+            defaultPageHeightPx = DEFAULT_PAGE_HEIGHT_PX,
+            pageGapPx = 0f,
+        )
+        val firstPage = pageLayout.pageSpec(0) ?: return emptyPreview(noteId)
+        if (!hasEligibleFirstPageContent(content.strokes, firstPage)) {
+            return emptyPreview(noteId)
         }
 
-        val bounds = resolveContentBounds(strokes, previewMathWidgets) ?: run {
-            Log.w(
-                TAG,
-                "generate skipped noteId=$noteId invalid bounds strokes=${strokes.size} math=${previewMathWidgets.size}",
-            )
-            return null
+        val bitmap = try {
+            Bitmap.createBitmap(PREVIEW_SIZE, PREVIEW_SIZE, Bitmap.Config.ARGB_8888)
+        } catch (error: Throwable) {
+            return NotePreviewGenerationResult.Failed(error)
         }
-        val bitmap = Bitmap.createBitmap(PREVIEW_SIZE, PREVIEW_SIZE, Bitmap.Config.ARGB_8888)
         try {
             val canvas = Canvas(bitmap)
-            canvas.drawColor(Color.WHITE)
-            val scaleX = (PREVIEW_SIZE - PREVIEW_PADDING) / bounds.width()
-            val scaleY = (PREVIEW_SIZE - PREVIEW_PADDING) / bounds.height()
-            val scale = minOf(scaleX, scaleY)
-            val offsetX = (PREVIEW_SIZE - bounds.width() * scale) * 0.5f - bounds.left * scale
-            val offsetY = (PREVIEW_SIZE - bounds.height() * scale) * 0.5f - bounds.top * scale
-
-            canvas.save()
-            canvas.translate(offsetX, offsetY)
-            canvas.scale(scale, scale)
-            drawMathWidgets(canvas, bounds, previewMathWidgets.filter(MathWidget::isEmbedWidget))
-            strokes.forEach { stroke -> StrokePreviewRenderer.drawStroke(canvas, stroke) }
-            drawMathWidgets(canvas, bounds, previewMathWidgets.filterNot(MathWidget::isEmbedWidget))
-            canvas.restore()
+            val frame = resolvePreviewPageFrame(firstPage.widthPx, firstPage.heightPx)
+            val drawingData = DrawingData().apply { strokes.addAll(content.strokes) }
+            val handlesByPath = linkedMapOf<String, com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle>()
+            val pdfStatus = try {
+                canvas.save()
+                try {
+                    canvas.translate(frame.offsetX, frame.offsetY)
+                    canvas.scale(frame.scale, frame.scale)
+                    canvas.clipRect(0f, 0f, firstPage.widthPx, firstPage.heightPx)
+                    pagePainter.drawPdfAndInkPage(
+                        canvas = canvas,
+                        noteId = noteId,
+                        drawingData = drawingData,
+                        pageLayout = pageLayout,
+                        pageSpec = firstPage,
+                        canvasConfig = CanvasConfig(),
+                        pageContents = content.pageContents,
+                        noteContentFileStore = fileStore,
+                        handlesByPath = handlesByPath,
+                        outputScale = frame.scale,
+                    )
+                } finally {
+                    canvas.restore()
+                }
+            } catch (error: Throwable) {
+                return NotePreviewGenerationResult.Failed(error)
+            } finally {
+                handlesByPath.values.forEach { handle -> runCatching { handle.close() } }
+            }
+            if (pdfStatus == PdfBackgroundRenderStatus.Failed) {
+                return NotePreviewGenerationResult.Failed(
+                    IllegalStateException("Unable to render first-page PDF for noteId=$noteId"),
+                )
+            }
 
             val previewFile = fileStore.previewFile(noteId)
-            previewFile.parentFile?.mkdirs()
-            FileOutputStream(previewFile).use { outputStream ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, outputStream)
+            return try {
+                writeAtomically(previewFile, bitmap)
+                Log.d(
+                    TAG,
+                    "generate success noteId=$noteId path=${previewFile.absolutePath} strokes=${content.strokes.size} pageCount=${content.pageContents.size}",
+                )
+                NotePreviewGenerationResult.Generated(previewFile.absolutePath)
+            } catch (error: Throwable) {
+                NotePreviewGenerationResult.Failed(error)
             }
-            Log.d(
-                TAG,
-                "generate success noteId=$noteId path=${previewFile.absolutePath} bytes=${previewFile.length()} strokes=${strokes.size} math=${previewMathWidgets.size} bounds=$bounds",
-            )
-            return previewFile.absolutePath
         } finally {
             bitmap.recycle()
         }
     }
 
-    private fun resolveContentBounds(strokes: List<Stroke>, mathWidgets: List<MathWidget>): RectF? {
-        val bounds = RectF()
-        var hasBounds = false
-        strokes.forEach { stroke ->
-            if (stroke.points.isNotEmpty()) {
-                stroke.points.forEach { point ->
-                    if (!hasBounds) {
-                        bounds.set(point.x, point.y, point.x, point.y)
-                        hasBounds = true
-                    } else {
-                        if (point.x < bounds.left) bounds.left = point.x
-                        if (point.x > bounds.right) bounds.right = point.x
-                        if (point.y < bounds.top) bounds.top = point.y
-                        if (point.y > bounds.bottom) bounds.bottom = point.y
-                    }
-                }
-            } else {
-                val strokeBounds = stroke.bounds ?: return@forEach
-                if (!hasBounds) {
-                    bounds.set(strokeBounds)
-                    hasBounds = true
-                } else {
-                    bounds.union(strokeBounds)
-                }
-            }
+    private fun hasEligibleFirstPageContent(
+        strokes: List<Stroke>,
+        firstPage: com.lavacrafter.notes.model.PageSpec,
+    ): Boolean {
+        if (firstPage.content.type == PageContentType.PDF) {
+            return true
         }
-        mathWidgets.forEach { widget ->
-            val widgetBounds = widget.bounds
-            if (widgetBounds.width() > 0f && widgetBounds.height() > 0f) {
-                if (!hasBounds) {
-                    bounds.set(widgetBounds)
-                    hasBounds = true
-                } else {
-                    bounds.union(widgetBounds)
-                }
-            }
+        return strokes.any { stroke ->
+            if (stroke.pageId > 0L) stroke.pageId == firstPage.pageId else stroke.pageIndex == firstPage.index
         }
-        return bounds.takeIf { hasBounds && it.width() > 0f && it.height() > 0f }
     }
 
-    private fun drawMathWidgets(canvas: Canvas, bounds: RectF, widgets: List<MathWidget>) {
-        if (widgets.isEmpty()) return
-        val viewport = RectF(bounds)
-        widgets.forEach { widget ->
-            canvas.drawMathWidget(widget, viewport, zoom = 1f, renderer = mathWidgetRenderer)
+    private fun emptyPreview(noteId: Long): NotePreviewGenerationResult = try {
+        val previewFile = fileStore.previewFile(noteId)
+        if (previewFile.exists() && !previewFile.delete()) {
+            throw IOException("Unable to delete empty preview ${previewFile.absolutePath}")
+        }
+        NotePreviewGenerationResult.Empty
+    } catch (error: Throwable) {
+        NotePreviewGenerationResult.Failed(error)
+    }
+
+    private fun writeAtomically(target: java.io.File, bitmap: Bitmap) {
+        val parent = target.parentFile ?: throw IOException("Preview file missing parent: ${target.absolutePath}")
+        if (!parent.exists() && !parent.mkdirs()) {
+            throw IOException("Unable to create preview directory: ${parent.absolutePath}")
+        }
+        val atomicFile = AtomicFile(target)
+        var output: java.io.FileOutputStream? = null
+        try {
+            output = atomicFile.startWrite()
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                throw IOException("Unable to encode preview PNG")
+            }
+            atomicFile.finishWrite(output)
+            output = null
+        } catch (error: Throwable) {
+            output?.let(atomicFile::failWrite)
+            throw error
         }
     }
 
     private companion object {
         const val TAG = "NotePreviewGenerator"
         const val PREVIEW_SIZE = 512
-        const val PREVIEW_PADDING = 32f
     }
 }
 
-internal fun resolvePreviewMathWidgets(mathWidgets: List<MathWidget>): List<MathWidget> {
-    return resolveMathEmbedWidgets(mathWidgets).filter { it.isRenderableOnMainNote() }
+internal data class PreviewPageFrame(val scale: Float, val offsetX: Float, val offsetY: Float)
+
+internal fun resolvePreviewPageFrame(pageWidth: Float, pageHeight: Float): PreviewPageFrame {
+    require(pageWidth > 0f)
+    require(pageHeight > 0f)
+    val previewSize = 512f
+    val scale = minOf(previewSize / pageWidth, previewSize / pageHeight)
+    return PreviewPageFrame(
+        scale = scale,
+        offsetX = (previewSize - pageWidth * scale) * 0.5f,
+        offsetY = (previewSize - pageHeight * scale) * 0.5f,
+    )
 }

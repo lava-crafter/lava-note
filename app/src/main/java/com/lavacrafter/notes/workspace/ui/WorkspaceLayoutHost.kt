@@ -49,6 +49,7 @@ import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.workspace.PaneId
 import com.lavacrafter.notes.workspace.SplitOrientation
@@ -76,7 +77,7 @@ internal fun WorkspaceLayoutHost(
     notes: List<NoteEntity>,
     selectedFolderId: Long?,
     onFolderSelected: (Long?) -> Unit,
-    onPreviewPathUpdated: (Long, String?) -> Unit,
+    onPreviewPathUpdated: (Long, NotePreviewGenerationResult) -> Unit,
     onPaneBounds: (PaneId, Rect) -> Unit,
     onDragStart: (Long, String, Offset) -> Unit,
     onDrag: (Offset) -> Unit,

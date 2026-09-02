@@ -162,6 +162,20 @@ class NoteBranchIsolationTest {
     }
 
     @Test
+    fun refreshPreviewLoadsPersistedEmptyBranchAndClearsStalePreview() = runBlocking {
+        repository.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
+        fileStore.previewFile(noteId).apply {
+            parentFile?.mkdirs()
+            writeBytes(byteArrayOf(1, 2, 3))
+        }
+
+        val result = repository.refreshPreview(noteId, DEFAULT_NOTE_BRANCH_ID)
+
+        assertEquals(NotePreviewGenerationResult.Empty, result)
+        assertFalse(fileStore.previewFile(noteId).exists())
+    }
+
+    @Test
     fun deletingBranchKeepsSharedAssetsAndMathWorkspace() = runBlocking {
         repository.loadPageContents(noteId)
         repository.saveMathWidgets(
