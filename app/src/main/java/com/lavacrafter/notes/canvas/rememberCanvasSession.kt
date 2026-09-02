@@ -52,6 +52,7 @@ import com.lavacrafter.notes.canvas.viewport.CanvasViewportController
 import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.NoteDao
+import com.lavacrafter.notes.data.NoteBranchMeta
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.manager.Stroke
@@ -84,6 +85,7 @@ internal fun rememberCanvasSession(
     branchDocumentStateProvider: ((String) -> CanvasDocumentState)? = null,
     onBranchActivated: (String) -> Unit = {},
     onBranchDeleted: (String, String) -> Unit = { _, _ -> },
+    onBranchMetadataChanged: (List<NoteBranchMeta>) -> Unit = {},
     onViewportSettled: () -> Unit = {},
     onViewportMotionStopped: (String) -> Unit = {},
 ): CanvasSession {
@@ -259,6 +261,7 @@ internal fun rememberCanvasSession(
             branchDocumentStateProvider = branchDocumentStateProvider ?: { documentState },
             onBranchActivated = onBranchActivated,
             onBranchDeleted = onBranchDeleted,
+            onBranchMetadataChanged = onBranchMetadataChanged,
         )
     }
     val imageImportController = remember(noteId, contentRepository, documentState, historyController, historyCanvasViewProvider, historyRedrawScheduler, persistenceController, scope) {

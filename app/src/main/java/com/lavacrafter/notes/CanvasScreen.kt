@@ -180,6 +180,7 @@ internal fun CanvasScreen(
     branchDocumentStateProvider: ((String) -> com.lavacrafter.notes.canvas.CanvasDocumentState)? = null,
     onBranchActivated: (String) -> Unit = {},
     onBranchDeleted: (String, String) -> Unit = { _, _ -> },
+    onBranchMetadataChanged: (List<NoteBranchMeta>) -> Unit = {},
     applySystemBarsInsets: Boolean = true,
     manageWindowExperience: Boolean = true,
     keepSidebarComposed: Boolean = false,
@@ -340,6 +341,7 @@ internal fun CanvasScreen(
         branchDocumentStateProvider = branchDocumentStateProvider,
         onBranchActivated = onBranchActivated,
         onBranchDeleted = onBranchDeleted,
+        onBranchMetadataChanged = onBranchMetadataChanged,
         onViewportSettled = ::publishSettledViewportMotion,
         onViewportMotionStopped = ::publishFinalViewportMotion,
     )

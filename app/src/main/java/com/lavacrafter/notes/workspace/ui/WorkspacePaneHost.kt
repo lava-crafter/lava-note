@@ -220,6 +220,7 @@ internal fun WorkspacePaneHost(
                         onBranchDeleted = { deletedBranchId, fallbackBranchId ->
                             workspaceViewModel.handleBranchDeleted(noteId, deletedBranchId, fallbackBranchId)
                         },
+                        onBranchMetadataChanged = retainedDocument::updateBranchMetadata,
                         runtimeActive = viewState.destination is PaneDestination.Canvas,
                         showWorkspaceChrome = focused && viewState.destination is PaneDestination.Canvas,
                         applySystemBarsInsets = false,

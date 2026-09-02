@@ -46,6 +46,7 @@ internal class NoteBranchController(
     private val branchDocumentStateProvider: (String) -> CanvasDocumentState = { documentState },
     private val onBranchActivated: (String) -> Unit = {},
     private val onBranchDeleted: (deletedBranchId: String, fallbackBranchId: String) -> Unit = { _, _ -> },
+    private val onBranchMetadataChanged: (List<NoteBranchMeta>) -> Unit = {},
 ) {
     private val switchMutex = Mutex()
 
@@ -84,6 +85,7 @@ internal class NoteBranchController(
                 return@withLock null
             }
             documentState.applyNoteBranches(updatedBranches)
+            onBranchMetadataChanged(updatedBranches)
             NoteBranchSwitchResult(
                 branches = updatedBranches,
                 activeBranchId = documentState.activeNoteBranchId,
@@ -118,6 +120,7 @@ internal class NoteBranchController(
             onBranchDeleted(branchId, fallbackBranchId)
             if (!deletingActive) {
                 documentState.applyNoteBranches(updatedBranches)
+                onBranchMetadataChanged(updatedBranches)
                 return@withLock NoteBranchSwitchResult(
                     branches = updatedBranches,
                     activeBranchId = documentState.activeNoteBranchId,
@@ -127,6 +130,7 @@ internal class NoteBranchController(
             val fallbackActiveBranchId = fallbackBranchId
             val content = contentRepository.loadNoteBranchContent(noteId, fallbackActiveBranchId)
             branchDocumentStateProvider(fallbackActiveBranchId).applyNoteBranchContent(content, updatedBranches)
+            onBranchMetadataChanged(updatedBranches)
             onBranchActivated(fallbackActiveBranchId)
             persistenceController.setPendingOperationCount(content.pendingOperationCount)
             clearTransientEditState()
@@ -143,6 +147,7 @@ internal class NoteBranchController(
         val activeBranchId = updatedBranches.firstOrNull { it.isActive }?.branchId ?: branchId
         val content = contentRepository.loadNoteBranchContent(noteId, activeBranchId)
         branchDocumentStateProvider(activeBranchId).applyNoteBranchContent(content, updatedBranches)
+        onBranchMetadataChanged(updatedBranches)
         onBranchActivated(activeBranchId)
         persistenceController.setPendingOperationCount(content.pendingOperationCount)
         clearTransientEditState()
