@@ -92,7 +92,7 @@ fun HomeRoute(
     val selectedFolderId by viewModel.selectedFolderId.collectAsState()
     val contentMode by viewModel.contentMode.collectAsState()
     val duplicatingFolderIds by viewModel.duplicatingFolderIds.collectAsState()
-    val workspaceManager by workspaceViewModel.managerState.collectAsState()
+    val catalogWorkspaces by workspaceViewModel.catalogWorkspaces.collectAsState()
     val scope = rememberCoroutineScope()
     val importSummaryTemplate = stringResource(R.string.home_import_summary)
     val snackbarHostState = remember { SnackbarHostState() }
@@ -228,16 +228,14 @@ fun HomeRoute(
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val compactWorkspaceLayout = maxHeight <= 400.dp
                     Column(modifier = Modifier.fillMaxSize()) {
-                    if (selectedFolderId == null) {
-                        HomeWorkspaceSection(
-                            workspaces = workspaceManager.workspaces.values.toList(),
-                            compact = compactWorkspaceLayout,
-                            onOpen = onNavigateToWorkspace,
-                            onSetPinned = workspaceViewModel::setWorkspacePinned,
-                            onRename = { workspaceForRename = it },
-                            onDelete = workspaceViewModel::deleteWorkspace,
-                        )
-                    }
+                    HomeWorkspaceSection(
+                        workspaces = homeWorkspaceScope(selectedFolderId, catalogWorkspaces),
+                        compact = compactWorkspaceLayout,
+                        onOpen = onNavigateToWorkspace,
+                        onSetPinned = workspaceViewModel::setWorkspacePinned,
+                        onRename = { workspaceForRename = it },
+                        onDelete = workspaceViewModel::deleteWorkspace,
+                    )
                     HomeScopeTitle(
                         selectedFolderId = selectedFolderId,
                         folders = folders,
@@ -486,7 +484,17 @@ fun HomeRoute(
     }
 }
 
-/** Presents only workspaces that can still be opened by the user. */
+/** Returns the persisted workspaces belonging to the currently selected Home scope. */
+internal fun homeWorkspaceScope(
+    selectedFolderId: Long?,
+    catalogWorkspaces: List<com.lavacrafter.notes.workspace.WorkspaceState>,
+): List<com.lavacrafter.notes.workspace.WorkspaceState> = when (selectedFolderId) {
+    null -> catalogWorkspaces.filter { it.metadata.isPinned }
+    RECENT_FOLDER_ID -> catalogWorkspaces.filterNot { it.metadata.isPinned }
+    else -> emptyList()
+}
+
+/** Presents only the workspace collection supplied by the current Home scope. */
 @Composable
 internal fun HomeWorkspaceSection(
     workspaces: List<com.lavacrafter.notes.workspace.WorkspaceState>,
@@ -498,10 +506,7 @@ internal fun HomeWorkspaceSection(
 ) {
     val orderedWorkspaces = workspaces
         .filter { it.tabs.isNotEmpty() }
-        .sortedWith(
-            compareByDescending<com.lavacrafter.notes.workspace.WorkspaceState> { it.metadata.isPinned }
-                .thenByDescending { it.metadata.updatedAtUtcMillis },
-        )
+        .sortedByDescending { it.metadata.updatedAtUtcMillis }
     if (orderedWorkspaces.isEmpty()) return
 
     Text(
@@ -525,25 +530,15 @@ internal fun HomeWorkspaceSection(
             }
         }
     } else {
-        listOf(true to R.string.home_saved, false to R.string.home_recent).forEach { (pinned, headingRes) ->
-            val section = orderedWorkspaces.filter { it.metadata.isPinned == pinned }
-            if (section.isNotEmpty()) {
-                Text(
-                    stringResource(headingRes),
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)) {
+            items(orderedWorkspaces, key = { it.workspaceId.value }) { workspace ->
+                FullWorkspaceCard(
+                    workspace = workspace,
+                    onOpen = onOpen,
+                    onSetPinned = onSetPinned,
+                    onRename = onRename,
+                    onDelete = onDelete,
                 )
-                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)) {
-                    items(section, key = { it.workspaceId.value }) { workspace ->
-                        FullWorkspaceCard(
-                            workspace = workspace,
-                            onOpen = onOpen,
-                            onSetPinned = onSetPinned,
-                            onRename = onRename,
-                            onDelete = onDelete,
-                        )
-                    }
-                }
             }
         }
     }

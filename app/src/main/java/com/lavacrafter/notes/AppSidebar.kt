@@ -165,7 +165,9 @@ fun AppSidebar(
                         contentDescription = stringResource(R.string.home_all_notes),
                     )
                 },
-                modifier = itemsPadding.heightIn(min = 48.dp),
+                modifier = itemsPadding
+                    .heightIn(min = 48.dp)
+                    .automationTag(AutomationTags.homeAllNotes),
             )
         }
 
@@ -175,7 +177,9 @@ fun AppSidebar(
                 selected = selectedFolderId == -1L,
                 onClick = { onFolderSelected(-1L) },
                 icon = { Icon(Icons.Default.Schedule, contentDescription = stringResource(R.string.home_recent)) },
-                modifier = itemsPadding.heightIn(min = 48.dp),
+                modifier = itemsPadding
+                    .heightIn(min = 48.dp)
+                    .automationTag(AutomationTags.homeRecent),
             )
         }
 

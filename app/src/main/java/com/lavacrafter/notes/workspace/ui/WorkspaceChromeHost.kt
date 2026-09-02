@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.workspace.ui
 
+import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,6 +26,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import com.lavacrafter.notes.ui.toolbar.resolveToolbarMetrics
@@ -100,6 +104,25 @@ internal fun WorkspaceChromeHost(
             leftReservedWidth = leftToolbarWidth,
             rightReservedWidth = regions.rightChromeWidth,
         )
+        LaunchedEffect(
+            chromeContent != null,
+            sidebarContent != null,
+            sidebarVisible,
+            tabBarExpanded,
+            workspaceTabsOverlayVisible,
+            dockEdge,
+            regions,
+            sidebarWidth,
+        ) {
+            if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+                Log.d(
+                    LONG_NOTE_INK_EXPERIMENT_TAG,
+                    "workspaceInput: stage=workspaceChrome chrome=${chromeContent != null} sidebar=${sidebarContent != null} " +
+                        "sidebarVisible=$sidebarVisible sidebarWidth=$sidebarWidth tabBarExpanded=$tabBarExpanded " +
+                        "tabsOverlay=$workspaceTabsOverlayVisible dock=$dockEdge regions=$regions",
+                )
+            }
+        }
 
         Box(
             modifier = Modifier

@@ -18,13 +18,30 @@ limitations under the License.
 
 import android.os.Bundle
 import android.util.Log
+import android.view.MotionEvent
 import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
 import com.lavacrafter.notes.app.AppContainer
 import com.lavacrafter.notes.app.LavaNoteApp
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
+import com.lavacrafter.notes.canvas.WorkspaceInputTrace
 import com.lavacrafter.notes.ui.adaptive.calculateLavaWindowClass
 
 class MainActivity : AppCompatActivity() {
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        WorkspaceInputTrace.beginAtActivity(event)
+        if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && WorkspaceInputTrace.isBoundaryEvent(event)) {
+            Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, "workspaceInput: stage=activity phase=enter ${WorkspaceInputTrace.eventSummary(event)}")
+        }
+        val handled = super.dispatchTouchEvent(event)
+        if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && WorkspaceInputTrace.isBoundaryEvent(event)) {
+            Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, "workspaceInput: stage=activity phase=exit handled=$handled ${WorkspaceInputTrace.eventSummary(event)}")
+        }
+        WorkspaceInputTrace.finishAtActivity(event)
+        return handled
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Log.d("LavaNote", "MainActivity: onCreate")

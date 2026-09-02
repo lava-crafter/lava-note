@@ -168,7 +168,7 @@ internal fun WorkspaceTabBar(
         val presentation = resolveWorkspaceTabPresentation(maxWidth)
     val workspaceGroups = managerState.workspaces.values.sortedWith(
         compareByDescending<WorkspaceState> { it.workspaceId == managerState.activeWorkspaceId }
-            .thenByDescending { it.metadata.lastActivatedAtUtcMillis },
+            .thenByDescending { it.metadata.updatedAtUtcMillis },
     ).map { workspace ->
         workspace to workspace.layout.leafPaneIdsInVisualOrder().flatMap { paneId ->
             workspace.panes[paneId]?.tabIds.orEmpty().mapNotNull { tabId ->

@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.workspace.ui
 
+import android.util.Log
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -49,6 +50,8 @@ import com.lavacrafter.notes.workspace.TabId
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
 import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import kotlinx.coroutines.launch
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
@@ -94,6 +97,7 @@ internal fun WorkspacePaneHost(
         listOf(primary, tertiary, secondary)[pane.colorSlot.mod(3)]
     }
     var currentPaneBounds by remember(paneId) { mutableStateOf<Rect?>(null) }
+    var lastLoggedPaneTrace by remember(paneId) { mutableStateOf<String?>(null) }
     Box(
         Modifier
             .fillMaxSize()
@@ -104,8 +108,14 @@ internal fun WorkspacePaneHost(
             }
             .clipToBounds()
             .onGloballyPositioned {
-                currentPaneBounds = it.boundsInRoot()
-                onPaneBounds(paneId, it.boundsInRoot())
+                val bounds = it.boundsInRoot()
+                currentPaneBounds = bounds
+                onPaneBounds(paneId, bounds)
+                val trace = "pane=${paneId.value} tab=${tabId?.value} note=$noteId focused=$focused bounds=$bounds"
+                if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && trace != lastLoggedPaneTrace) {
+                    lastLoggedPaneTrace = trace
+                    Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, "workspaceInput: stage=paneBounds $trace")
+                }
             }
             .drawBehind {
                 drawRect(
@@ -135,6 +145,14 @@ internal fun WorkspacePaneHost(
                         }) { Text(stringResource(R.string.workspace_remove_from_workspace)) }
                     }
                 } else {
+                    val viewportGeneration = remember(state.workspaceId, paneId, tabId, noteId) {
+                        workspaceViewModel.acquireCanvasViewportSession(
+                            workspaceId = state.workspaceId,
+                            paneId = paneId,
+                            tabId = tabId,
+                            noteId = noteId,
+                        )
+                    }
                     LaunchedEffect(paneId, noteId, viewState.branchInitialized) {
                     if (!viewState.branchInitialized) {
                         val branchId = contentRepository.loadNoteBranches(noteId)
@@ -144,9 +162,11 @@ internal fun WorkspacePaneHost(
                         workspaceViewModel.initializePaneBranch(paneId, noteId, branchId)
                     }
                     workspaceViewModel.restoreNoteCanvasViewportIfNeeded(
+                        workspaceId = state.workspaceId,
                         tabId = tabId,
                         noteId = noteId,
                         retainedRuntimeHasViewport = { retainedPane.canvasUiState.initialViewportSet },
+                        generation = viewportGeneration,
                     )
                 }
                 if (viewState.branchInitialized) {
@@ -164,6 +184,7 @@ internal fun WorkspacePaneHost(
                         onNavigateBack = {
                             workspaceViewModel.closeAfterViewportFlush(
                                 WorkspaceTabRef(state.workspaceId, paneId, tabId, noteId),
+                                viewportGeneration,
                             )
                         },
                         onPreviewPathUpdated = { onPreviewPathUpdated(noteId, it) },
@@ -193,7 +214,13 @@ internal fun WorkspacePaneHost(
                         retainedCanvasUiState = retainedPane.canvasUiState,
                         initialCanvasViewport = viewState.canvasViewport,
                         onCanvasViewportPersisted = { viewport ->
-                            workspaceViewModel.persistCanvasViewport(tabId, noteId, viewport)
+                            workspaceViewModel.persistCanvasViewport(
+                                workspaceId = state.workspaceId,
+                                tabId = tabId,
+                                noteId = noteId,
+                                viewport = viewport,
+                                generation = viewportGeneration,
+                            )
                         },
                         retainedLoadCoordinator = retainedDocument.loadCoordinator(viewState.activeBranchId),
                         retainedHistoryStateProvider = { branchId ->
@@ -205,6 +232,7 @@ internal fun WorkspacePaneHost(
                         onBranchDeleted = { deletedBranchId, fallbackBranchId ->
                             workspaceViewModel.handleBranchDeleted(noteId, deletedBranchId, fallbackBranchId)
                         },
+                        onBranchMetadataChanged = retainedDocument::updateBranchMetadata,
                         runtimeActive = viewState.destination is PaneDestination.Canvas,
                         showWorkspaceChrome = focused && viewState.destination is PaneDestination.Canvas,
                         applySystemBarsInsets = false,

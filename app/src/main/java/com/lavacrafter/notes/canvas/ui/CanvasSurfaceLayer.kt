@@ -41,6 +41,7 @@ import com.lavacrafter.notes.LowLatencyInProgressStrokesHost
 import com.lavacrafter.notes.SelectionOverlayView
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
+import com.lavacrafter.notes.canvas.WorkspaceInputTrace
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
@@ -496,7 +497,24 @@ internal fun BoxScope.CanvasSurfaceLayer(
                         }
                     })
                     inkView.setOnTouchListener { _, rawEvent ->
-                        callbacksState.value.onLowLatencyTouchEvent(inkView, rawEvent)
+                        if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && WorkspaceInputTrace.isBoundaryEvent(rawEvent)) {
+                            Log.d(
+                                LONG_NOTE_INK_EXPERIMENT_TAG,
+                                "lowLatencyInkViewTouch: phase=enter noteId=${contentState.noteId} " +
+                                    "${WorkspaceInputTrace.eventSummary(rawEvent)} host@${System.identityHashCode(this)} " +
+                                    "ink@${System.identityHashCode(inkView)} hostAttached=${isAttachedToWindow} " +
+                                    "inkAttached=${inkView.isAttachedToWindow}",
+                            )
+                        }
+                        val handled = callbacksState.value.onLowLatencyTouchEvent(inkView, rawEvent)
+                        if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && WorkspaceInputTrace.isBoundaryEvent(rawEvent)) {
+                            Log.d(
+                                LONG_NOTE_INK_EXPERIMENT_TAG,
+                                "lowLatencyInkViewTouch: phase=exit noteId=${contentState.noteId} " +
+                                    "handled=$handled ${WorkspaceInputTrace.eventSummary(rawEvent)}",
+                            )
+                        }
+                        handled
                     }
                 }
             },
@@ -532,6 +550,11 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 host.visibility = android.view.View.VISIBLE
                 host.alpha = if (shouldRender) 1f else 0f
                 inkView.visibility = android.view.View.VISIBLE
+                host.recordSurfaceState(
+                    noteId = contentState.noteId,
+                    shouldRender = shouldRender,
+                    clipRect = appliedClipRect,
+                )
             }
         )
     }

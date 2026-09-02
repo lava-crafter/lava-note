@@ -14,13 +14,13 @@ interface WorkspaceDao {
     @Query("SELECT * FROM workspaces WHERE workspaceId = :workspaceId")
     suspend fun getWorkspace(workspaceId: String): WorkspaceEntity?
 
-    @Query("SELECT * FROM workspaces ORDER BY lastActivatedAtUtcMillis DESC")
+    @Query("SELECT * FROM workspaces ORDER BY updatedAtUtcMillis DESC")
     fun observeWorkspaces(): Flow<List<WorkspaceEntity>>
 
-    @Query("SELECT * FROM workspaces ORDER BY lastActivatedAtUtcMillis DESC")
+    @Query("SELECT * FROM workspaces ORDER BY updatedAtUtcMillis DESC")
     suspend fun getWorkspacesSnapshot(): List<WorkspaceEntity>
 
-    @Query("SELECT * FROM workspaces ORDER BY lastActivatedAtUtcMillis DESC LIMIT 1")
+    @Query("SELECT * FROM workspaces ORDER BY updatedAtUtcMillis DESC LIMIT 1")
     suspend fun getLatestWorkspace(): WorkspaceEntity?
 
     @Query("DELETE FROM workspaces WHERE workspaceId = :workspaceId")
@@ -29,7 +29,7 @@ interface WorkspaceDao {
     @Query("UPDATE workspaces SET foregroundDirty = :dirty WHERE workspaceId = :workspaceId")
     suspend fun setForegroundDirty(workspaceId: String, dirty: Boolean)
 
-    @Query("SELECT * FROM workspaces WHERE foregroundDirty = 1 ORDER BY lastActivatedAtUtcMillis DESC LIMIT 1")
+    @Query("SELECT * FROM workspaces WHERE foregroundDirty = 1 ORDER BY updatedAtUtcMillis DESC LIMIT 1")
     suspend fun getDirtyWorkspace(): WorkspaceEntity?
 
     @Query("DELETE FROM workspaces WHERE isPinned = 0 AND workspaceId NOT IN (:retainedIds)")

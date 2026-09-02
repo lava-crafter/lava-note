@@ -80,6 +80,8 @@ import com.lavacrafter.notes.canvas.clipboard.CanvasPasteMenuState
 import com.lavacrafter.notes.canvas.clipboard.PasteCandidate
 import com.lavacrafter.notes.canvas.clipboard.newestPasteCandidate
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
+import com.lavacrafter.notes.canvas.WorkspaceInputTrace
 import com.lavacrafter.notes.canvas.input.currentStrokeUnitLengthCm
 import com.lavacrafter.notes.canvas.input.CanvasStrokeSession
 import com.lavacrafter.notes.canvas.input.AndroidxInkCompletionTracker
@@ -178,6 +180,7 @@ internal fun CanvasScreen(
     branchDocumentStateProvider: ((String) -> com.lavacrafter.notes.canvas.CanvasDocumentState)? = null,
     onBranchActivated: (String) -> Unit = {},
     onBranchDeleted: (String, String) -> Unit = { _, _ -> },
+    onBranchMetadataChanged: (List<NoteBranchMeta>) -> Unit = {},
     applySystemBarsInsets: Boolean = true,
     manageWindowExperience: Boolean = true,
     keepSidebarComposed: Boolean = false,
@@ -339,6 +342,7 @@ internal fun CanvasScreen(
         branchDocumentStateProvider = branchDocumentStateProvider,
         onBranchActivated = onBranchActivated,
         onBranchDeleted = onBranchDeleted,
+        onBranchMetadataChanged = onBranchMetadataChanged,
         onViewportSettled = ::publishSettledViewportMotion,
         onViewportMotionStopped = ::publishFinalViewportMotion,
     )
@@ -1692,9 +1696,26 @@ internal fun CanvasScreen(
                         // Switching Android input targets here used to lose the first physical
                         // S Pen stream after leaving lasso even when all Kotlin state was reset.
                         dispatchCanvasLongPressEvent(rawEvent)
+                        if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && WorkspaceInputTrace.isBoundaryEvent(rawEvent)) {
+                            Log.d(
+                                LONG_NOTE_INK_EXPERIMENT_TAG,
+                                "workspaceInput: stage=canvasRoute phase=enter note=$noteId " +
+                                    "chromeIdentity=$workspaceChromeIdentity paneBounds=$workspacePaneBounds " +
+                                    "tool=${selectedToolTypeState.value} palmRejection=${palmRejectionEnabledState.value} " +
+                                    "modal=$modalUiVisible mutationBlocked=$documentMutationBlocked " +
+                                    WorkspaceInputTrace.eventSummary(rawEvent),
+                            )
+                        }
                         if (documentMutationBlocked) {
                             if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
                                 Log.d("CanvasInput", "route=document-blocked note=$noteId loading=$noteLoading pdfImport=${pdfImport.inFlight}")
+                                if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+                                    Log.d(
+                                        LONG_NOTE_INK_EXPERIMENT_TAG,
+                                        "workspaceInput: stage=canvasRoute decision=document-blocked handled=true " +
+                                            WorkspaceInputTrace.eventSummary(rawEvent),
+                                    )
+                                }
                             }
                             true
                         } else {
@@ -1720,7 +1741,7 @@ internal fun CanvasScreen(
                             palmRejectionEnabledState.value &&
                                 PalmInputPolicy.eventHasPalmTouch(rawEvent, ::isSamsungSpenLike)
                         if (selectedToolTypeState.value == ToolType.LASSO && isStylusOrEraser) {
-                            return@lowLatencyTouch selectionOverlayController.handleTouchEvent(
+                            val handled = selectionOverlayController.handleTouchEvent(
                                 CanvasSelectionOverlayTouchInput(
                                     event = rawEvent,
                                     selectedToolIsLasso = true,
@@ -1732,6 +1753,14 @@ internal fun CanvasScreen(
                                     isPalmLikeTouch = isPalmLikeTouch,
                                 ),
                             )
+                            if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && WorkspaceInputTrace.isBoundaryEvent(rawEvent)) {
+                                Log.d(
+                                    LONG_NOTE_INK_EXPERIMENT_TAG,
+                                    "workspaceInput: stage=canvasRoute decision=lasso handled=$handled " +
+                                        WorkspaceInputTrace.eventSummary(rawEvent),
+                                )
+                            }
+                            return@lowLatencyTouch handled
                         }
                         val action = if (
                             rawEvent.actionMasked == MotionEvent.ACTION_POINTER_DOWN && isStylusOrEraser
@@ -1769,6 +1798,14 @@ internal fun CanvasScreen(
                             mathOwnsDown = false,
                             isPalmLikeTouch = isPalmLikeTouch,
                         )
+                        if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && WorkspaceInputTrace.isBoundaryEvent(rawEvent)) {
+                            Log.d(
+                                LONG_NOTE_INK_EXPERIMENT_TAG,
+                                "workspaceInput: stage=canvasOwner previous=$previousInputOwner owner=$inputOwner " +
+                                    "stylus=$isStylusOrEraser palm=$isPalmLikeTouch fastScrollHit=$fastScrollGutterHit " +
+                                    WorkspaceInputTrace.eventSummary(rawEvent),
+                            )
+                        }
                         if (inputOwner == CanvasInputOwner.Palm && previousInputOwner == CanvasInputOwner.FastScroll) {
                             finishFastScrollInteraction(reason = "fast_scroll_palm_ownership_change")
                         }
@@ -1835,11 +1872,25 @@ internal fun CanvasScreen(
                             }
                             true
                         } else if (inputOwner == CanvasInputOwner.Palm) {
+                            if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && WorkspaceInputTrace.isBoundaryEvent(rawEvent)) {
+                                Log.d(
+                                    LONG_NOTE_INK_EXPERIMENT_TAG,
+                                    "workspaceInput: stage=canvasRoute decision=palm handled=true " +
+                                        WorkspaceInputTrace.eventSummary(rawEvent),
+                                )
+                            }
                             true
                         } else {
                             val handled = lowLatencyTouchDispatcher.onTouch(inkView, rawEvent)
                             if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
                                 onDocumentInteractionStart()
+                            }
+                            if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && WorkspaceInputTrace.isBoundaryEvent(rawEvent)) {
+                                Log.d(
+                                    LONG_NOTE_INK_EXPERIMENT_TAG,
+                                    "workspaceInput: stage=canvasRoute decision=dispatcher handled=$handled " +
+                                        WorkspaceInputTrace.eventSummary(rawEvent),
+                                )
                             }
                             handled
                         }

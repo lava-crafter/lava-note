@@ -1,9 +1,10 @@
 package com.lavacrafter.notes.workspace
 
 import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
+import com.lavacrafter.notes.data.NoteBranchMeta
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
-import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class WorkspaceSessionRegistryTest {
@@ -64,6 +65,25 @@ class WorkspaceSessionRegistryTest {
     }
 
     @Test
+    fun `branch metadata updates every retained branch state without changing its content branch`() {
+        val document = WorkspaceRetainedDocumentState()
+        val mainState = document.branchDocumentState("main")
+        val branchState = document.branchDocumentState("branch-a")
+        val branches = listOf(
+            branch("main", isActive = false),
+            branch("branch-a", isActive = false),
+            branch("branch-b", isActive = true),
+        )
+
+        document.updateBranchMetadata(branches)
+
+        assertEquals(branches, mainState.noteBranches)
+        assertEquals(branches, branchState.noteBranches)
+        assertEquals("main", mainState.activeNoteBranchId)
+        assertEquals("branch-a", branchState.activeNoteBranchId)
+    }
+
+    @Test
     fun `reading mode persistence keeps the canvas viewport from before reading`() {
         val pane = WorkspaceRetainedPaneState()
         val canvasPosition = PreciseViewportPosition(1.25f, 12.5, 24.5)
@@ -75,4 +95,12 @@ class WorkspaceSessionRegistryTest {
 
         assertEquals(canvasPosition, pane.canvasViewportPositionForPersistence())
     }
+
+    private fun branch(branchId: String, isActive: Boolean): NoteBranchMeta = NoteBranchMeta(
+        branchId = branchId,
+        displayName = branchId,
+        createdAt = 0L,
+        updatedAt = 0L,
+        isActive = isActive,
+    )
 }

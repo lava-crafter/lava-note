@@ -97,9 +97,8 @@ class HomeComposeUiTest {
     }
 
     @Test
-    fun validPinnedAndRecentWorkspacesRemainOpenable() {
+    fun workspaceSectionRendersCallerSuppliedScopeWorkspacesAndKeepsThemOpenable() {
         val pinned = workspace("pinned", "Saved workspace", pinned = true)
-        val recent = workspace("recent", "Recent workspace")
         var opened: WorkspaceId? = null
 
         composeRule.setContent {
@@ -107,7 +106,7 @@ class HomeComposeUiTest {
                 Box(Modifier.requiredWidth(810.dp).height(332.dp)) {
                     Column {
                         HomeWorkspaceSection(
-                            workspaces = listOf(recent, pinned),
+                            workspaces = listOf(pinned),
                             compact = true,
                             onOpen = { opened = it },
                             onSetPinned = { _, _ -> },
@@ -121,8 +120,6 @@ class HomeComposeUiTest {
 
         composeRule.onNodeWithText("Saved workspace").performClick()
         composeRule.runOnIdle { assertEquals(pinned.workspaceId, opened) }
-        composeRule.onNodeWithText("Recent workspace").performClick()
-        composeRule.runOnIdle { assertEquals(recent.workspaceId, opened) }
     }
 
     @Test

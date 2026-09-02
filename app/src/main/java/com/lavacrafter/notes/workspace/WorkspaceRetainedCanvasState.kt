@@ -10,6 +10,7 @@ import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.session.CanvasDocumentLoadCoordinator
 import com.lavacrafter.notes.canvas.history.CanvasHistoryCoordinator
 import com.lavacrafter.notes.canvas.history.CanvasHistoryState
+import com.lavacrafter.notes.data.NoteBranchMeta
 import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
 import com.lavacrafter.notes.math.MathCircleSettingsDraft
 import com.lavacrafter.notes.math.MathEditorDraft
@@ -31,6 +32,10 @@ internal class WorkspaceRetainedDocumentState {
 
     fun branchDocumentState(branchId: String): CanvasDocumentState =
         branchDocumentStates.getOrPut(branchId) { CanvasDocumentState(branchId) }
+
+    fun updateBranchMetadata(branches: List<NoteBranchMeta>) {
+        branchDocumentStates.values.forEach { it.updateNoteBranches(branches) }
+    }
 
     fun loadCoordinator(branchId: String): CanvasDocumentLoadCoordinator =
         branchLoadCoordinators.getOrPut(branchId) { CanvasDocumentLoadCoordinator() }
