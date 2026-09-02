@@ -14,6 +14,8 @@ internal data class CanvasLoadResult(
     val savedCanvasHeight: Float?,
     val savedCanvasPageHeight: Float?,
     val pendingOperationCount: Int,
+    val previewMissing: Boolean,
+    val contentLoaded: Boolean,
 )
 
 internal class CanvasLoadController(
@@ -35,14 +37,14 @@ internal class CanvasLoadController(
         val savedCanvasHeight = noteEntity?.canvasHeight
         val savedCanvasPageHeight = noteEntity?.canvasPageHeight
 
-        val loadResult = try {
-            contentRepository.loadNote(noteId, currentBranchId())
+        val (loadResult, contentLoaded) = try {
+            contentRepository.loadNote(noteId, currentBranchId()) to true
         } catch (t: Throwable) {
             if (t is java.util.concurrent.CancellationException) {
                 throw t
             }
             Log.e("CanvasScreen", "loadNote failed noteId=$noteId", t)
-            NoteLoadResult(strokes = emptyList(), mathWidgets = emptyList(), pageContents = emptyList(), imageObjects = emptyList(), pendingOperationCount = 0)
+            NoteLoadResult(strokes = emptyList(), mathWidgets = emptyList(), pageContents = emptyList(), imageObjects = emptyList(), pendingOperationCount = 0) to false
         }
 
         documentState.applyLoadResult(loadResult)
@@ -58,6 +60,8 @@ internal class CanvasLoadController(
             savedCanvasHeight = savedCanvasHeight,
             savedCanvasPageHeight = savedCanvasPageHeight,
             pendingOperationCount = loadResult.pendingOperationCount,
+            previewMissing = noteEntity?.previewPath == null,
+            contentLoaded = contentLoaded,
         )
     }
 }

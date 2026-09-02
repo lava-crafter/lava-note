@@ -160,7 +160,7 @@ internal fun CanvasScreen(
     contentRepository: DocumentSource,
     appPreferences: AppPreferences,
     noteDao: NoteDao,
-    onPreviewPathUpdated: (String?) -> Unit,
+    onPreviewPathUpdated: (NotePreviewGenerationResult) -> Unit,
     pendingMathEmbedInsert: MathEmbedInsertPayload? = null,
     onConsumePendingMathEmbedInsert: () -> Unit = {},
     mathRefreshToken: Long = 0L,
@@ -334,6 +334,7 @@ internal fun CanvasScreen(
         completionTracker = androidxInkCompletionTracker,
         onPreviewPathUpdated = onPreviewPathUpdated,
         scope = scope,
+        persistenceScope = persistenceScope,
         historyRuntimeId = historyRuntimeId,
         retainedDocumentState = retainedDocumentState,
         retainedHistoryStateProvider = retainedHistoryStateProvider,
@@ -352,6 +353,9 @@ internal fun CanvasScreen(
         runtimeId = historyRuntimeId,
     )
     val documentState = session.documentState
+    val missingPreviewBackfillSession = remember(noteId) {
+        com.lavacrafter.notes.canvas.MissingPreviewBackfillSession()
+    }
     val sceneCoordinator = remember(noteId, documentState) {
         com.lavacrafter.notes.canvas.scene.CanvasSceneCoordinator()
     }
@@ -808,6 +812,15 @@ internal fun CanvasScreen(
         loadUiResetController = loadUiResetController,
         defaultCanvasPageHeight = defaultCanvasConfig.dimensions?.height?.toFloat(),
         clearFinishedStrokeHandoffOverlay = ::clearFinishedStrokeHandoffOverlay,
+        refreshMissingPreview = { loadResult ->
+            if (
+                loadResult.contentLoaded &&
+                loadResult.previewMissing &&
+                missingPreviewBackfillSession.shouldRefresh(activeBranchId, loadResult)
+            ) {
+                persistenceController.refreshPreviewForBranch(activeBranchId, "missing-preview-backfill")
+            }
+        },
         onLoadingChanged = { noteLoading = it },
     )
     LaunchedEffect(noteId, activeBranchId, noteLoading) {
@@ -1434,8 +1447,8 @@ internal fun CanvasScreen(
                     notePageRect = notePageRect,
                     visibleDocumentRect = viewportRect,
                 )
-                val previewPath = contentRepository.saveMathWidgets(noteId, branchId, upsertResult.widgets)
-                onPreviewPathUpdated(previewPath)
+                val previewResult = contentRepository.saveMathWidgets(noteId, branchId, upsertResult.widgets)
+                onPreviewPathUpdated(previewResult)
                 documentState.replaceMathWidgets(upsertResult.widgets)
                 val insertedWidgets = mathController.currentMainNoteWidgets()
                 selectedMathWidgetIndex = insertedWidgets

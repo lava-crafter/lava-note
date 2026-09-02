@@ -20,6 +20,7 @@ import com.lavacrafter.notes.SettingsScreen
 import com.lavacrafter.notes.SettingsViewModel
 import com.lavacrafter.notes.workspace.OpenNoteResult
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
+import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import com.lavacrafter.notes.workspace.ui.WorkspaceRoute
 import com.lavacrafter.notes.workspace.library.WorkspaceLibraryViewModel
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
@@ -32,7 +33,7 @@ internal fun AppNavHost(
     settingsViewModel: SettingsViewModel,
     workspaceViewModel: WorkspaceViewModel,
     appContainer: AppContainer,
-    onPreviewPathUpdated: (Long, String?) -> Unit,
+    onPreviewPathUpdated: (Long, NotePreviewGenerationResult) -> Unit,
 ) {
     val backupViewModel: BackupViewModel = viewModel(factory = appContainer.viewModelFactory)
     val motion = LocalLavaMotion.current

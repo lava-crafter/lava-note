@@ -13,10 +13,12 @@ import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.NoteBranchContent
 import com.lavacrafter.notes.data.NoteBranchMeta
 import com.lavacrafter.notes.data.NoteLoadResult
+import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import com.lavacrafter.notes.data.OpType
 import com.lavacrafter.notes.data.PageContentData
-import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.workspace.PaneId
 import com.lavacrafter.notes.workspace.ROOT_PANE_ID
 import com.lavacrafter.notes.workspace.SplitDirection
@@ -30,7 +32,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class NoteBranchControllerTest {
     @Test
     fun renameNonCurrentBranchRefreshesMetadataWithoutReplacingCurrentContent() = runBlocking {
@@ -148,6 +155,59 @@ class NoteBranchControllerTest {
         assertEquals(OpType.REMOVE_MANY, repository.appendMutationCalls.single().single().type)
     }
 
+    @Test
+    fun switchRefreshesResolvedBranchInsteadOfCapturedOldState() {
+        val mainState = CanvasDocumentState("main").apply {
+            noteBranches.addAll(previewBranches(activeBranchId = "main"))
+        }
+        val featureState = CanvasDocumentState("feature")
+        val repository = PreviewBranchDocumentSource()
+        val refreshedBranches = mutableListOf<String>()
+        val controller = previewController(
+            documentState = mainState,
+            repository = repository,
+            branchDocumentStateProvider = { branchId ->
+                if (branchId == "feature") featureState else mainState
+            },
+            refreshPreview = { branchId, _ -> refreshedBranches += branchId },
+        )
+
+        val result = runBlocking { controller.switchTo("feature") }
+
+        assertEquals("feature", result?.activeBranchId)
+        assertEquals(listOf("feature"), refreshedBranches)
+        assertEquals("main", mainState.activeNoteBranchId)
+        assertEquals("feature", featureState.activeNoteBranchId)
+    }
+
+    @Test
+    fun deletingBranchesRefreshesOnlyWhenActiveBranchChanges() {
+        val documentState = CanvasDocumentState("main").apply {
+            noteBranches.addAll(previewBranches(activeBranchId = "main"))
+        }
+        val fallbackState = CanvasDocumentState("feature")
+        val repository = PreviewBranchDocumentSource()
+        val refreshedBranches = mutableListOf<String>()
+        val controller = previewController(
+            documentState = documentState,
+            repository = repository,
+            branchDocumentStateProvider = { branchId ->
+                if (branchId == "feature") fallbackState else documentState
+            },
+            refreshPreview = { branchId, _ -> refreshedBranches += branchId },
+        )
+
+        runBlocking { controller.delete("feature") }
+        assertTrue(refreshedBranches.isEmpty())
+
+        documentState.noteBranches.clear()
+        documentState.noteBranches.addAll(previewBranches(activeBranchId = "main"))
+        repository.deletedBranches.clear()
+        runBlocking { controller.delete("main") }
+
+        assertEquals(listOf("feature"), refreshedBranches)
+    }
+
     private fun controller(
         state: CanvasDocumentState,
         repository: RecordingDocumentSource,
@@ -175,6 +235,40 @@ class NoteBranchControllerTest {
             onBranchActivated = onBranchActivated,
             onBranchDeleted = onBranchDeleted,
             onBranchMetadataChanged = onBranchMetadataChanged,
+        )
+    }
+
+    private fun previewController(
+        documentState: CanvasDocumentState,
+        repository: DocumentSource,
+        branchDocumentStateProvider: (String) -> CanvasDocumentState,
+        refreshPreview: suspend (String, String) -> Unit,
+    ): NoteBranchController {
+        val persistenceController = CanvasPersistenceController(
+            noteId = NOTE_ID,
+            persistenceScope = CoroutineScope(Dispatchers.Unconfined + Job()),
+            contentRepository = repository,
+            onPreviewPathUpdated = {},
+            currentBranchId = { documentState.activeNoteBranchId },
+            currentActiveStrokeId = { null },
+            snapshotCurrentStrokes = { emptyList() },
+        )
+        return NoteBranchController(
+            noteId = NOTE_ID,
+            contentRepository = repository,
+            documentState = documentState,
+            historyController = CanvasHistoryController(
+                drawingData = documentState.drawingData,
+                imageObjects = documentState.imageObjects,
+                mathWidgets = documentState.mathWidgets,
+            ),
+            historyRedrawScheduler = NoOpHistoryRedrawScheduler,
+            selectionController = SelectionController(),
+            strokeSelectionState = StrokeSelectionState(),
+            persistenceController = persistenceController,
+            historyCanvasViewProvider = { null },
+            branchDocumentStateProvider = branchDocumentStateProvider,
+            refreshPreview = refreshPreview,
         )
     }
 
@@ -252,7 +346,8 @@ class NoteBranchControllerTest {
 
         override suspend fun loadPage(noteId: Long, pageIndex: Int): DocumentPageSnapshot = error("unused")
 
-        override suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): String? = null
+        override suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): NotePreviewGenerationResult =
+            NotePreviewGenerationResult.Empty
 
         override suspend fun appendAdd(noteId: Long, stroke: Stroke) = Unit
 
@@ -264,7 +359,8 @@ class NoteBranchControllerTest {
 
         override suspend fun appendClear(noteId: Long) = Unit
 
-        override suspend fun compact(noteId: Long, strokes: List<Stroke>): String? = null
+        override suspend fun compact(noteId: Long, strokes: List<Stroke>): NotePreviewGenerationResult =
+            NotePreviewGenerationResult.Empty
 
         override suspend fun renameNoteBranch(noteId: Long, branchId: String, displayName: String): List<NoteBranchMeta> =
             branchesAfterRename
@@ -277,15 +373,52 @@ class NoteBranchControllerTest {
         override fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) = Unit
     }
 
+    private class PreviewBranchDocumentSource : DocumentSource {
+        val deletedBranches = mutableListOf<String>()
+
+        override suspend fun setActiveNoteBranch(noteId: Long, branchId: String): List<NoteBranchMeta> =
+            previewBranches(activeBranchId = branchId)
+
+        override suspend fun deleteNoteBranch(noteId: Long, branchId: String): List<NoteBranchMeta> {
+            deletedBranches += branchId
+            val remainingBranchId = if (branchId == "main") "feature" else "main"
+            return listOf(previewBranch(remainingBranchId, isActive = true))
+        }
+
+        override suspend fun loadNoteBranchContent(noteId: Long, branchId: String): NoteBranchContent =
+            NoteBranchContent(branchId = branchId)
+
+        override suspend fun loadNote(noteId: Long): NoteLoadResult = throw UnsupportedOperationException()
+
+        override suspend fun loadPage(noteId: Long, pageIndex: Int): DocumentPageSnapshot =
+            throw UnsupportedOperationException()
+
+        override suspend fun saveMathWidgets(
+            noteId: Long,
+            pageIndex: Int,
+            widgets: List<MathWidget>,
+        ): NotePreviewGenerationResult = NotePreviewGenerationResult.Empty
+
+        override suspend fun appendAdd(noteId: Long, stroke: Stroke) = Unit
+
+        override suspend fun appendRemoveMany(noteId: Long, targetIds: List<Int>) = Unit
+
+        override suspend fun appendClear(noteId: Long) = Unit
+
+        override suspend fun compact(noteId: Long, strokes: List<Stroke>): NotePreviewGenerationResult =
+            NotePreviewGenerationResult.Empty
+
+        override fun deleteNoteFiles(noteId: Long) = Unit
+
+        override fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) = Unit
+    }
+
     private object NoOpHistoryRedrawScheduler : HistoryRedrawScheduler {
-        override fun requestRedraw(reason: String, invalidationScope: com.lavacrafter.notes.ink.HistoryInvalidationScope) = Unit
+        override fun requestRedraw(reason: String, invalidationScope: HistoryInvalidationScope) = Unit
 
-        override fun requestRedrawAfterInputIdle(
-            reason: String,
-            invalidationScope: com.lavacrafter.notes.ink.HistoryInvalidationScope,
-        ) = Unit
+        override fun requestRedrawAfterInputIdle(reason: String, invalidationScope: HistoryInvalidationScope) = Unit
 
-        override fun flushNow(reason: String, invalidationScope: com.lavacrafter.notes.ink.HistoryInvalidationScope) = Unit
+        override fun flushNow(reason: String, invalidationScope: HistoryInvalidationScope) = Unit
 
         override fun onRealtimeInputStarted() = Unit
 
@@ -303,5 +436,18 @@ class NoteBranchControllerTest {
         const val BRANCH_A = "a"
         const val BRANCH_B = "b"
         const val BRANCH_C = "c"
+
+        fun previewBranches(activeBranchId: String): List<NoteBranchMeta> = listOf(
+            previewBranch("main", isActive = activeBranchId == "main"),
+            previewBranch("feature", isActive = activeBranchId == "feature"),
+        )
+
+        fun previewBranch(branchId: String, isActive: Boolean): NoteBranchMeta = NoteBranchMeta(
+            branchId = branchId,
+            displayName = branchId,
+            createdAt = 1L,
+            updatedAt = 1L,
+            isActive = isActive,
+        )
     }
 }

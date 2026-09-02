@@ -2,8 +2,11 @@ package com.lavacrafter.notes.data
 
 import android.content.Context
 import android.net.Uri
+import com.lavacrafter.notes.library.DocumentLibraryPdfImportGateway
+import com.lavacrafter.notes.library.LibraryPdfImportResult
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.junit.After
@@ -104,6 +107,112 @@ class PdfImportServiceTest {
         assertFalse(fileStore.pdfAssetsDir(noteId).listFiles().orEmpty().any { it.isFile })
         assertEquals(1, pageStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).size)
     }
+
+    @Test
+    fun genericImportWithNoInsertionIndexStillAppendsToExistingPages() {
+        val source = File(sourceRoot, "append.pdf").apply { writeBytes(byteArrayOf(8, 6, 7, 5, 3, 0, 9)) }
+        val service = serviceWithInspector { listOf(PdfSourcePageSize(612f, 792f)) }
+
+        requireNotNull(service.import(noteId, DEFAULT_NOTE_BRANCH_ID, Uri.fromFile(source), insertAtPageIndex = null))
+
+        val pages = pageStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
+        assertEquals(listOf(NotePageKind.STANDARD, NotePageKind.PDF), pages.map { it.pageKind })
+        assertEquals(listOf(0, 1), pages.map { it.pageIndex })
+    }
+
+    @Test
+    fun libraryCreateFromPdfReplacesInitializedPlaceholderBeforeRefreshingPreview() = runBlocking {
+        val source = File(sourceRoot, "library.pdf").apply { writeBytes(byteArrayOf(2, 7, 1, 8)) }
+        val service = serviceWithInspector {
+            listOf(PdfSourcePageSize(612f, 792f), PdfSourcePageSize(842f, 595f))
+        }
+        val refreshedPageKinds = mutableListOf<List<NotePageKind>>()
+        val gateway = libraryGateway(service, refreshedPageKinds)
+
+        val result: LibraryPdfImportResult? = gateway.importPdf(noteId, DEFAULT_NOTE_BRANCH_ID, Uri.fromFile(source))
+
+        requireNotNull(result)
+        val pages = pageStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
+        assertEquals(2, pages.size)
+        assertEquals(listOf(NotePageKind.PDF, NotePageKind.PDF), pages.map { it.pageKind })
+        assertEquals(listOf(0, 1), pages.map { it.pageIndex })
+        assertEquals(listOf(0, 1), pages.map { it.background.pdfSourcePageIndex })
+        assertEquals(listOf(listOf(NotePageKind.PDF, NotePageKind.PDF)), refreshedPageKinds)
+    }
+
+    @Test
+    fun libraryCreateFromOnePagePdfLeavesOnlySourcePageZero() = runBlocking {
+        val source = File(sourceRoot, "library-one-page.pdf").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+        val gateway = libraryGateway(
+            serviceWithInspector { listOf(PdfSourcePageSize(612f, 792f)) },
+            mutableListOf(),
+        )
+
+        requireNotNull(gateway.importPdf(noteId, DEFAULT_NOTE_BRANCH_ID, Uri.fromFile(source)))
+
+        val pages = pageStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
+        assertEquals(1, pages.size)
+        assertEquals(NotePageKind.PDF, pages.single().pageKind)
+        assertEquals(0, pages.single().pageIndex)
+        assertEquals(0, pages.single().background.pdfSourcePageIndex)
+    }
+
+    private fun libraryGateway(
+        service: PdfImportService,
+        refreshedPageKinds: MutableList<List<NotePageKind>>,
+    ) = DocumentLibraryPdfImportGateway(
+            branchGateway = object : NoteBranchGateway {
+                override suspend fun loadNoteBranches(noteId: Long): List<NoteBranchMeta> = listOf(defaultNoteBranch())
+
+                override suspend fun loadNote(noteId: Long): NoteLoadResult =
+                    NoteLoadResult(strokes = emptyList(), pendingOperationCount = 0)
+
+                override suspend fun loadPage(noteId: Long, pageIndex: Int): DocumentPageSnapshot =
+                    DocumentPageSnapshot(pageIndex)
+
+                override suspend fun appendAdd(noteId: Long, stroke: com.lavacrafter.notes.manager.Stroke) = Unit
+
+                override suspend fun appendRemoveMany(noteId: Long, targetIds: List<Int>) = Unit
+
+                override suspend fun appendClear(noteId: Long) = Unit
+
+                override suspend fun compact(
+                    noteId: Long,
+                    strokes: List<com.lavacrafter.notes.manager.Stroke>,
+                ): NotePreviewGenerationResult = NotePreviewGenerationResult.Empty
+            },
+            assetImportService = object : AssetImportService {
+                override suspend fun importPdf(
+                    noteId: Long,
+                    branchId: String,
+                    sourceUri: Uri,
+                    insertAtPageIndex: Int?,
+                ): PdfImportResult? = service.import(noteId, branchId, sourceUri, insertAtPageIndex)
+            },
+            pageOperations = object : NotePageOperations {
+                override suspend fun loadPageContents(noteId: Long, branchId: String): List<PageContentData> =
+                    pageStore.loadPageContents(noteId, branchId)
+
+                override suspend fun deletePage(
+                    noteId: Long,
+                    branchId: String,
+                    pageId: Long,
+                ): PageOperationResult? {
+                    val updated = pageStore.loadPageContents(noteId, branchId)
+                        .filterNot { it.pageId == pageId }
+                        .mapIndexed { index, page -> page.copy(pageIndex = index) }
+                    if (updated.size == pageStore.loadPageContents(noteId, branchId).size) return null
+                    pageStore.savePageContents(noteId, branchId, updated)
+                    return PageOperationResult(updated, pageId)
+                }
+            },
+            previewOperations = object : NotePreviewOperations {
+                override suspend fun refreshPreview(noteId: Long, branchId: String): NotePreviewGenerationResult {
+                    refreshedPageKinds += pageStore.loadPageContents(noteId, branchId).map { it.pageKind }
+                    return NotePreviewGenerationResult.Empty
+                }
+            },
+        )
 
     private fun serviceWithInspector(
         inspector: PdfSourceInspector,

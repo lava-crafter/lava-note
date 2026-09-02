@@ -47,6 +47,8 @@ internal class NoteBranchController(
     private val onBranchActivated: (String) -> Unit = {},
     private val onBranchDeleted: (deletedBranchId: String, fallbackBranchId: String) -> Unit = { _, _ -> },
     private val onBranchMetadataChanged: (List<NoteBranchMeta>) -> Unit = {},
+    private val refreshPreview: suspend (branchId: String, reason: String) -> Unit =
+        persistenceController::refreshPreviewForBranch,
 ) {
     private val switchMutex = Mutex()
 
@@ -134,6 +136,7 @@ internal class NoteBranchController(
             onBranchActivated(fallbackActiveBranchId)
             persistenceController.setPendingOperationCount(content.pendingOperationCount)
             clearTransientEditState()
+            refreshPreview(fallbackActiveBranchId, "active branch deleted noteId=$noteId")
             NoteBranchSwitchResult(
                 branches = updatedBranches,
                 activeBranchId = content.branchId,
@@ -151,6 +154,7 @@ internal class NoteBranchController(
         onBranchActivated(activeBranchId)
         persistenceController.setPendingOperationCount(content.pendingOperationCount)
         clearTransientEditState()
+        refreshPreview(content.branchId, "active branch switched noteId=$noteId")
         return NoteBranchSwitchResult(
             branches = updatedBranches,
             activeBranchId = content.branchId,

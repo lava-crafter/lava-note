@@ -8,14 +8,17 @@ import com.lavacrafter.notes.canvas.input.AndroidxInkCompletionTracker
 import com.lavacrafter.notes.data.DocumentPageSnapshot
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.NoteLoadResult
+import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokePoint
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.ToolType
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
@@ -93,6 +96,77 @@ class CanvasPersistenceControllerTest {
 
         assertEquals(listOf("append:1", "compact:0"), repository.events)
         assertTrue(repository.appendMutationCalls.single().single().stroke?.id == 7)
+    }
+
+    @Test
+    fun freshStrokeCompactionPublishesGeneratedPreviewAfterPersistingMutation() {
+        val dispatcher = FakePersistenceCallbackDispatcher()
+        val generated = NotePreviewGenerationResult.Generated("/notes/1/preview.png")
+        val repository = RecordingDocumentSource().apply { compactResult = generated }
+        val published = mutableListOf<NotePreviewGenerationResult>()
+        val stroke = testStroke(8)
+        val controller = controller(
+            contentRepository = repository,
+            callbackDispatcher = dispatcher,
+            onPreviewPathUpdated = published::add,
+            snapshotCurrentStrokes = { listOf(stroke) },
+        )
+
+        controller.persistStrokeAdded("main", stroke)
+        runBlocking { controller.compactNow()?.join() }
+
+        assertEquals(listOf("append:1", "compact:1"), repository.events)
+        assertEquals(listOf(generated), published)
+    }
+
+    @Test
+    fun compactNowSurvivesUiScopeCancellationAndPublishesGeneratedPreview() {
+        val uiScope = CoroutineScope(Dispatchers.Unconfined + Job())
+        val persistenceScope = CoroutineScope(Dispatchers.Unconfined + Job())
+        val compactStarted = CompletableDeferred<Unit>()
+        val allowCompactToFinish = CompletableDeferred<Unit>()
+        val generated = NotePreviewGenerationResult.Generated("/notes/1/preview.png")
+        val published = mutableListOf<NotePreviewGenerationResult>()
+        val stroke = testStroke(9)
+        val repository = RecordingDocumentSource().apply {
+            compactResult = generated
+            compactStartedBarrier = compactStarted
+            allowCompactToFinishBarrier = allowCompactToFinish
+        }
+        val controller = CanvasPersistenceController(
+            noteId = 1L,
+            persistenceScope = persistenceScope,
+            contentRepository = repository,
+            onPreviewPathUpdated = published::add,
+            currentBranchId = { "main" },
+            currentActiveStrokeId = { null },
+            snapshotCurrentStrokes = { listOf(stroke) },
+            callbackDispatcher = FakePersistenceCallbackDispatcher(),
+        )
+
+        controller.persistStrokeAdded("main", stroke)
+        lateinit var compactJob: Job
+        val uiRequest = uiScope.launch {
+            compactJob = controller.compactNow() ?: error("compactNow returned null")
+            compactJob.join()
+        }
+
+        runBlocking {
+            compactStarted.await()
+            assertFalse(allowCompactToFinish.isCompleted)
+            uiScope.cancel()
+            allowCompactToFinish.complete(Unit)
+            compactJob.join()
+            uiRequest.join()
+        }
+
+        assertTrue(uiRequest.isCancelled)
+        assertEquals(1, repository.appendMutationCalls.size)
+        assertEquals(1, repository.compactCalls.size)
+        assertEquals(listOf(stroke), repository.compactCalls.single().second)
+        assertEquals(listOf(generated), published)
+
+        persistenceScope.cancel()
     }
 
     @Test
@@ -176,19 +250,63 @@ class CanvasPersistenceControllerTest {
         assertTrue(flushCompleted)
     }
 
+    @Test
+    fun explicitPreviewRefreshUsesCurrentBranchAndPublishesGeneratedResult() {
+        val dispatcher = FakePersistenceCallbackDispatcher()
+        val generated = NotePreviewGenerationResult.Generated("/notes/1/preview.png")
+        val repository = RecordingDocumentSource().apply { previewResult = generated }
+        val published = mutableListOf<NotePreviewGenerationResult>()
+        val controller = controller(
+            contentRepository = repository,
+            callbackDispatcher = dispatcher,
+            currentBranchId = { "feature" },
+            onPreviewPathUpdated = published::add,
+        )
+        controller.setPendingOperationCount(7)
+
+        runBlocking { controller.refreshPreviewForCurrentBranch("test") }
+
+        assertEquals(listOf("feature"), repository.refreshPreviewCalls)
+        assertEquals(listOf(generated), published)
+        assertEquals(7, controller.pendingOperationCount.get())
+    }
+
+    @Test
+    fun explicitPreviewRefreshPublishesEmptyButNotFailed() {
+        val dispatcher = FakePersistenceCallbackDispatcher()
+        val repository = RecordingDocumentSource()
+        val published = mutableListOf<NotePreviewGenerationResult>()
+        val controller = controller(
+            contentRepository = repository,
+            callbackDispatcher = dispatcher,
+            onPreviewPathUpdated = published::add,
+        )
+
+        repository.previewResult = NotePreviewGenerationResult.Empty
+        runBlocking { controller.refreshPreviewForCurrentBranch("empty") }
+        repository.previewResult = NotePreviewGenerationResult.Failed(IllegalStateException("render failed"))
+        runBlocking { controller.refreshPreviewForCurrentBranch("failed") }
+
+        assertEquals(listOf(NotePreviewGenerationResult.Empty), published)
+        assertEquals(listOf("main", "main"), repository.refreshPreviewCalls)
+    }
+
     private fun controller(
         contentRepository: DocumentSource,
         callbackDispatcher: FakePersistenceCallbackDispatcher,
         completionTracker: AndroidxInkCompletionTracker = AndroidxInkCompletionTracker(),
+        currentBranchId: () -> String = { "main" },
+        onPreviewPathUpdated: (NotePreviewGenerationResult) -> Unit = {},
+        snapshotCurrentStrokes: () -> List<Stroke> = { emptyList() },
     ): CanvasPersistenceController {
         return CanvasPersistenceController(
             noteId = 1L,
             persistenceScope = CoroutineScope(Dispatchers.Unconfined + Job()),
             contentRepository = contentRepository,
-            onPreviewPathUpdated = {},
-            currentBranchId = { "main" },
+            onPreviewPathUpdated = onPreviewPathUpdated,
+            currentBranchId = currentBranchId,
             currentActiveStrokeId = { null },
-            snapshotCurrentStrokes = { emptyList() },
+            snapshotCurrentStrokes = snapshotCurrentStrokes,
             completionTracker = completionTracker,
             callbackDispatcher = callbackDispatcher,
             clock = callbackDispatcher::currentTimeMillis,
@@ -208,13 +326,22 @@ class CanvasPersistenceControllerTest {
     private class RecordingDocumentSource : DocumentSource {
         val appendMutationCalls = mutableListOf<List<BranchNoteMutation>>()
         val compactCalls = mutableListOf<Pair<String, List<Stroke>>>()
+        val refreshPreviewCalls = mutableListOf<String>()
         val events = mutableListOf<String>()
+        var previewResult: NotePreviewGenerationResult = NotePreviewGenerationResult.Empty
+        var compactResult: NotePreviewGenerationResult = NotePreviewGenerationResult.Empty
+        var compactStartedBarrier: CompletableDeferred<Unit>? = null
+        var allowCompactToFinishBarrier: CompletableDeferred<Unit>? = null
 
         override suspend fun loadNote(noteId: Long): NoteLoadResult = throw UnsupportedOperationException()
 
         override suspend fun loadPage(noteId: Long, pageIndex: Int): DocumentPageSnapshot = throw UnsupportedOperationException()
 
-        override suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): String? = null
+        override suspend fun saveMathWidgets(
+            noteId: Long,
+            pageIndex: Int,
+            widgets: List<MathWidget>,
+        ): NotePreviewGenerationResult = NotePreviewGenerationResult.Empty
 
         override suspend fun appendAdd(noteId: Long, stroke: Stroke) = Unit
 
@@ -227,12 +354,24 @@ class CanvasPersistenceControllerTest {
 
         override suspend fun appendClear(noteId: Long) = Unit
 
-        override suspend fun compact(noteId: Long, strokes: List<Stroke>): String? = null
+        override suspend fun compact(noteId: Long, strokes: List<Stroke>): NotePreviewGenerationResult =
+            NotePreviewGenerationResult.Empty
 
-        override suspend fun compact(noteId: Long, branchId: String, strokes: List<Stroke>): String? {
+        override suspend fun compact(
+            noteId: Long,
+            branchId: String,
+            strokes: List<Stroke>,
+        ): NotePreviewGenerationResult {
             compactCalls += branchId to strokes
             events += "compact:${strokes.size}"
-            return null
+            compactStartedBarrier?.complete(Unit)
+            allowCompactToFinishBarrier?.await()
+            return compactResult
+        }
+
+        override suspend fun refreshPreview(noteId: Long, branchId: String): NotePreviewGenerationResult {
+            refreshPreviewCalls += branchId
+            return previewResult
         }
 
         override fun deleteNoteFiles(noteId: Long) = Unit

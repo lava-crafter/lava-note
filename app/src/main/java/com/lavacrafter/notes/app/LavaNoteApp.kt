@@ -48,8 +48,8 @@ fun LavaNoteApp(
                 settingsViewModel = settingsViewModel,
                 workspaceViewModel = workspaceViewModel,
                 appContainer = appContainer,
-                onPreviewPathUpdated = { noteId, previewPath ->
-                    scope.launch { appContainer.updatePreviewPath(noteId, previewPath) }
+                onPreviewPathUpdated = { noteId, previewResult ->
+                    scope.launch { appContainer.publishPreview(noteId, previewResult) }
                 },
             )
             SnackbarHost(

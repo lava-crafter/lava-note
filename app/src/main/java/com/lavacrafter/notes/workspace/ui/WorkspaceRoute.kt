@@ -41,6 +41,7 @@ import androidx.compose.ui.zIndex
 import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.NoteDao
+import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import com.lavacrafter.notes.data.WorkspaceBackAction
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.manager.StrokeManager
@@ -71,7 +72,7 @@ internal fun WorkspaceRoute(
     contentRepository: DocumentSource,
     appPreferences: AppPreferences,
     noteDao: NoteDao,
-    onPreviewPathUpdated: (Long, String?) -> Unit,
+    onPreviewPathUpdated: (Long, NotePreviewGenerationResult) -> Unit,
     onWorkspaceEmpty: () -> Unit,
     libraryViewModel: WorkspaceLibraryViewModel,
     @Suppress("UNUSED_PARAMETER")

@@ -13,7 +13,10 @@ class DocumentSourceCompatibilityTest {
         val source = LegacyDocumentSource()
 
         assertEquals(listOf(2, 3), source.loadPages(1L, 2..3).map(DocumentPageSnapshot::pageIndex))
-        assertEquals("page-2", source.saveMathWidgets(1L, listOf(MathWidget(id = 1L, pageIndex = 2))))
+        assertEquals(
+            NotePreviewGenerationResult.Generated("page-2"),
+            source.saveMathWidgets(1L, listOf(MathWidget(id = 1L, pageIndex = 2))),
+        )
         val created = source.createEmptyNoteBranch(1L, "Scratch")
 
         assertEquals("Scratch", created.displayName)
@@ -24,6 +27,7 @@ class DocumentSourceCompatibilityTest {
         assertTrue(aggregate is NotePageOperations)
         assertTrue(aggregate is NoteBranchGateway)
         assertTrue(aggregate is MathWorkspaceStore)
+        assertTrue(aggregate is NotePreviewOperations)
         assertTrue(aggregate is AssetImportService)
         assertTrue(aggregate is NoteFileOperations)
     }
@@ -37,8 +41,11 @@ class DocumentSourceCompatibilityTest {
         override suspend fun loadPage(noteId: Long, pageIndex: Int): DocumentPageSnapshot =
             DocumentPageSnapshot(pageIndex = pageIndex)
 
-        override suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): String? =
-            "page-$pageIndex"
+        override suspend fun saveMathWidgets(
+            noteId: Long,
+            pageIndex: Int,
+            widgets: List<MathWidget>,
+        ): NotePreviewGenerationResult = NotePreviewGenerationResult.Generated("page-$pageIndex")
 
         override suspend fun appendAdd(noteId: Long, stroke: Stroke) = Unit
 
@@ -50,7 +57,8 @@ class DocumentSourceCompatibilityTest {
             clearedBranches += branchId
         }
 
-        override suspend fun compact(noteId: Long, strokes: List<Stroke>): String? = null
+        override suspend fun compact(noteId: Long, strokes: List<Stroke>): NotePreviewGenerationResult =
+            NotePreviewGenerationResult.Empty
 
         override fun deleteNoteFiles(noteId: Long) = Unit
 

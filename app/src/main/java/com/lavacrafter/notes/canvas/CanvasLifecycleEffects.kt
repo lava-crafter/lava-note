@@ -109,6 +109,7 @@ internal fun CanvasDocumentLoadEffect(
     loadUiResetController: CanvasLoadUiResetController,
     defaultCanvasPageHeight: Float?,
     clearFinishedStrokeHandoffOverlay: () -> Unit,
+    refreshMissingPreview: suspend (CanvasLoadResult) -> Unit,
     onLoadingChanged: (Boolean) -> Unit,
 ) {
     LaunchedEffect(noteId, activeBranchId, refreshToken) {
@@ -147,6 +148,7 @@ internal fun CanvasDocumentLoadEffect(
                         try {
                             val loadResult = loadController.loadNote()
                             resetAfterLoad(loadResult)
+                            refreshMissingPreview(loadResult)
                             retainedLoadCoordinator.complete(lease, loadResult)
                             android.util.Log.d("CanvasLoad", "note=$noteId token=$refreshToken owner-load-complete")
                             loadComplete = true
@@ -157,7 +159,9 @@ internal fun CanvasDocumentLoadEffect(
                         }
                     }
                     null -> {
-                        resetAfterLoad(loadController.loadNote())
+                        val loadResult = loadController.loadNote()
+                        resetAfterLoad(loadResult)
+                        refreshMissingPreview(loadResult)
                         loadComplete = true
                     }
                 }
@@ -166,6 +170,16 @@ internal fun CanvasDocumentLoadEffect(
             onLoadingChanged(false)
         }
     }
+}
+
+/** Limits missing-preview repair to one real load per branch in the current Canvas session. */
+internal class MissingPreviewBackfillSession {
+    private val attemptedBranches = mutableSetOf<String>()
+
+    fun shouldRefresh(branchId: String, loadResult: CanvasLoadResult): Boolean =
+        loadResult.contentLoaded &&
+            loadResult.previewMissing &&
+            attemptedBranches.add(branchId)
 }
 
 @Composable

@@ -6,6 +6,8 @@ import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.NoteContentRepository
 import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.data.NotePreviewGenerationResult
+import com.lavacrafter.notes.data.publishPreview
 import com.lavacrafter.notes.data.backup.NoteLibraryBackupService
 import com.lavacrafter.notes.library.LibraryRepository
 import com.lavacrafter.notes.library.DocumentLibraryPdfImportGateway
@@ -37,7 +39,12 @@ class AppContainer(context: Context) {
     val noteContentRepository = NoteContentRepository(applicationContext, strokeManager)
     val libraryPdfImportCoordinator = LibraryPdfImportCoordinator(
         store = libraryRepository,
-        gateway = DocumentLibraryPdfImportGateway(noteContentRepository, noteContentRepository),
+        gateway = DocumentLibraryPdfImportGateway(
+            branchGateway = noteContentRepository,
+            assetImportService = noteContentRepository,
+            pageOperations = noteContentRepository,
+            previewOperations = noteContentRepository,
+        ),
         displayNameForUri = { uri ->
             runCatching {
                 applicationContext.contentResolver.query(
@@ -62,15 +69,12 @@ class AppContainer(context: Context) {
         workspaceRepository = workspaceRepository,
     )
 
-    suspend fun updatePreviewPath(noteId: Long, previewPath: String?) {
+    suspend fun publishPreview(noteId: Long, result: NotePreviewGenerationResult) {
         try {
-            val note = noteDao.getNoteById(noteId)
-            if (note != null && note.previewPath != previewPath) {
-                noteDao.updateNote(note.copy(previewPath = previewPath))
-            }
+            noteDao.publishPreview(noteId, result)
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
-            Log.e("LavaNote", "Failed to update preview path for noteId=$noteId", error)
+            Log.e("LavaNote", "Failed to publish preview for noteId=$noteId", error)
         }
     }
 }

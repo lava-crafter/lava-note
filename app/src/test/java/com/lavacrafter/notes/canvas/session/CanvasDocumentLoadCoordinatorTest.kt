@@ -14,6 +14,8 @@ class CanvasDocumentLoadCoordinatorTest {
         savedCanvasHeight = 200f,
         savedCanvasPageHeight = 50f,
         pendingOperationCount = 0,
+        previewMissing = false,
+        contentLoaded = true,
     )
 
     @Test fun `same loaded token is idempotent and a refresh token reloads`() {

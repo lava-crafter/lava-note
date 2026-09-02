@@ -93,6 +93,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.NotePdfPagePainter
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.constrainOverlayToViewport
 import com.lavacrafter.notes.canvas.input.EraserRadius
@@ -107,11 +108,7 @@ import com.lavacrafter.notes.data.PageBackgroundData
 import com.lavacrafter.notes.data.PageBackgroundKind
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageSizeData
-import com.lavacrafter.notes.ink.ImageObjectRenderer
-import com.lavacrafter.notes.ink.InkBackendFactory
-import com.lavacrafter.notes.ink.InkHistoryRenderState
-import com.lavacrafter.notes.ink.InkHistoryRenderer
-import com.lavacrafter.notes.ink.PageBackgroundRenderer
+import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
@@ -125,6 +122,7 @@ import com.lavacrafter.notes.ui.design.component.LavaTooltip
 import com.lavacrafter.notes.model.PageSpec
 import com.lavacrafter.notes.ui.toolbar.RightFastScrollIndicator
 import com.lavacrafter.notes.workspace.ui.resolveWorkspaceSidebarWidth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -599,26 +597,27 @@ internal fun BoxScope.CanvasSidebarLayer(
                     onModeChange = onSidebarModeChange,
                     notesContent = notesContent ?: {},
                     pagesContent = {
-                        PageThumbnailList(
-                        pageLayout = state.pageLayout,
-                        drawingData = state.drawingData,
-                        canvasConfig = state.canvasConfig,
-                        canvasPageGapPx = state.canvasPageGapPx,
-                        noteId = state.noteId,
-                        pageContents = state.pageContents,
-                        imageObjects = state.imageObjects,
-                        activeNoteBranchId = state.activeNoteBranchId,
-                        noteContentFileStore = state.noteContentFileStore,
-                        onPageSelected = onPageSelected,
-                        pageDefaults = state.pageDefaults,
-                        pageActionInFlight = state.pageActionInFlight,
-                        onInsertPageAfter = onInsertPageAfter,
-                        onDuplicatePage = onDuplicatePage,
-                        onDeletePage = onDeletePage,
-                        onMovePageAfter = onMovePageAfter,
-                        onUpdatePageDefaults = onUpdatePageDefaults,
-                    )
-                },
+                        if (sidebarVisible && sidebarMode == CanvasSidebarMode.Pages) {
+                            PageThumbnailList(
+                                pageLayout = state.pageLayout,
+                                drawingData = state.drawingData,
+                                canvasConfig = state.canvasConfig,
+                                noteId = state.noteId,
+                                pageContents = state.pageContents,
+                                imageObjects = state.imageObjects,
+                                activeNoteBranchId = state.activeNoteBranchId,
+                                noteContentFileStore = state.noteContentFileStore,
+                                onPageSelected = onPageSelected,
+                                pageDefaults = state.pageDefaults,
+                                pageActionInFlight = state.pageActionInFlight,
+                                onInsertPageAfter = onInsertPageAfter,
+                                onDuplicatePage = onDuplicatePage,
+                                onDeletePage = onDeletePage,
+                                onMovePageAfter = onMovePageAfter,
+                                onUpdatePageDefaults = onUpdatePageDefaults,
+                            )
+                        }
+                    },
                 branchesContent = {
                     NoteBranchSidebar(
                         branches = state.noteBranches,
@@ -727,7 +726,6 @@ private fun PageThumbnailList(
     pageLayout: PageLayout?,
     drawingData: DrawingData,
     canvasConfig: CanvasConfig,
-    canvasPageGapPx: Float,
     noteId: Long,
     pageContents: List<PageContentData>,
     imageObjects: List<ImageObjectData>,
@@ -744,8 +742,6 @@ private fun PageThumbnailList(
 ) {
     if (pageLayout == null) return
 
-    val context = LocalContext.current
-    val sharedRenderer = remember(context) { InkBackendFactory.createHistoryRenderer(context) }
     val pageContentById = pageContents.associateBy { it.pageId }
     var deleteTargetId by remember { mutableStateOf<Long?>(null) }
     var editDefaults by remember { mutableStateOf(false) }
@@ -812,13 +808,11 @@ private fun PageThumbnailList(
                 pageLayout = pageLayout,
                 drawingData = drawingData,
                 canvasConfig = canvasConfig,
-                canvasPageGapPx = canvasPageGapPx,
                 noteId = noteId,
                 pageContents = pageContents,
                 imageObjects = imageObjects,
                 activeNoteBranchId = activeNoteBranchId,
                 noteContentFileStore = noteContentFileStore,
-                renderer = sharedRenderer,
                 onPageSelected = onPageSelected,
                 pageContent = pageContentById[spec.pageId],
                 pageActionInFlight = pageActionInFlight,
@@ -865,13 +859,11 @@ private fun PageThumbnailItem(
     pageLayout: PageLayout?,
     drawingData: DrawingData,
     canvasConfig: CanvasConfig,
-    canvasPageGapPx: Float,
     noteId: Long,
     pageContents: List<PageContentData>,
     imageObjects: List<ImageObjectData>,
     activeNoteBranchId: String,
     noteContentFileStore: NoteContentFileStore?,
-    renderer: InkHistoryRenderer,
     onPageSelected: (Int) -> Unit,
     pageContent: PageContentData?,
     pageActionInFlight: Boolean,
@@ -887,81 +879,55 @@ private fun PageThumbnailItem(
     onDelete: () -> Unit,
 ) {
     val context = LocalContext.current
-    val thumbnailImageRenderer = remember { ImageObjectRenderer() }
+    val thumbnailWidthPx = with(LocalDensity.current) { 120.dp.roundToPx() }
     val bitmapState = produceState<Bitmap?>(
         initialValue = null,
         spec,
         activeNoteBranchId,
         drawingData.contentRevision,
         imageObjects.hashCode(),
+        thumbnailWidthPx,
     ) {
         delay(300)
         withContext(Dispatchers.Default) {
-            val layout = pageLayout
-            val pageSpec = layout?.pageSpecs?.getOrNull(spec.index) ?: spec
-            val pageLeft = layout?.pageLeft(pageSpec) ?: 0f
-            val pageTop = pageSpec.topPx
-            val pageWidth = pageSpec.widthPx.coerceAtLeast(1f)
-            val pageHeight = pageSpec.heightPx.coerceAtLeast(1f)
-            val pageRight = pageLeft + pageWidth
-            val pageBottom = pageTop + pageHeight
-
-            val thumbWidth = 120
-            val thumbHeight = (thumbWidth * (pageHeight / pageWidth)).toInt().coerceAtLeast(1)
-
-            val bitmap = Bitmap.createBitmap(thumbWidth, thumbHeight, Bitmap.Config.ARGB_8888)
+            val layout = pageLayout ?: return@withContext
+            val pageSpec = layout.pageSpec(spec.index) ?: return@withContext
+            val thumbnailSize = resolvePageThumbnailSize(
+                thumbnailWidthPx = thumbnailWidthPx,
+                pageWidthPx = pageSpec.widthPx,
+                pageHeightPx = pageSpec.heightPx,
+            )
+            val bitmap = Bitmap.createBitmap(
+                thumbnailSize.width,
+                thumbnailSize.height,
+                Bitmap.Config.ARGB_8888,
+            )
             val canvas = Canvas(bitmap)
-            canvas.drawColor(ComposeColor(0xFFF0F0F0).toArgb())
-
-            val scale = thumbWidth / pageWidth
-            val transform = CanvasViewportTransform(
-                scale = scale,
-                offsetX = -pageLeft * scale,
-                offsetY = -pageTop * scale
-            )
-
-            renderer.render(
-                canvas,
-                InkHistoryRenderState(
-                    drawingData = drawingData,
-                    hiddenStrokeIds = emptySet(),
-                    canvasConfig = canvasConfig,
-                    canvasDimensions = android.util.Size(
-                        (layout?.documentWidthPx ?: pageWidth).toInt(),
-                        (layout?.documentHeightPx ?: pageHeight).toInt(),
-                    ),
-                    pageLayout = layout,
-                    pageGapPx = canvasPageGapPx,
-                    viewportTransform = transform,
-                    viewportRect = android.graphics.RectF(pageLeft, pageTop, pageRight, pageBottom),
-                    contentRevision = drawingData.contentRevision,
-                    noteId = noteId,
-                    pageContents = pageContents,
-                    noteContentFileStore = noteContentFileStore,
-                    pageBackgroundRenderer = PageBackgroundRenderer(context),
-                    preferLowQualityPdf = true,
-                )
-            )
-            canvas.save()
             try {
-                canvas.concat(transform.documentToScreenMatrix())
-                imageObjects
-                    .filter { image -> image.pageId == spec.pageId }
-                    .forEach { imageObject ->
-                        thumbnailImageRenderer.renderImage(
-                            canvas = canvas,
-                            imageObject = imageObject,
-                            noteId = noteId,
-                            fileStore = noteContentFileStore,
-                            pageTopPx = pageTop,
-                            pageLeftPx = pageLeft,
-                            scale = scale,
-                        )
-                    }
-            } finally {
-                canvas.restore()
+                val handlesByPath = linkedMapOf<String, PdfiumDocumentHandle>()
+                try {
+                    NotePdfPagePainter(context.applicationContext).drawPage(
+                        canvas = canvas,
+                        noteId = noteId,
+                        drawingData = drawingData,
+                        mathWidgets = emptyList(),
+                        pageLayout = layout,
+                        pageSpec = pageSpec,
+                        canvasConfig = canvasConfig,
+                        pageContents = pageContents,
+                        imageObjects = imageObjects,
+                        noteContentFileStore = noteContentFileStore,
+                        handlesByPath = handlesByPath,
+                        outputScale = thumbnailSize.width.toFloat() / pageSpec.widthPx.coerceAtLeast(1f),
+                    )
+                } finally {
+                    handlesByPath.values.forEach { handle -> runCatching(handle::close) }
+                }
+                value = bitmap
+            } catch (error: Throwable) {
+                bitmap.recycle()
+                if (error is CancellationException) throw error
             }
-            value = bitmap
         }
     }
 
@@ -1076,6 +1042,20 @@ private fun nearestPageIdForY(
     y: Float,
 ): Long? {
     return bounds.minByOrNull { (_, rect) -> kotlin.math.abs(rect.center.y - y) }?.key
+}
+
+internal fun resolvePageThumbnailSize(
+    thumbnailWidthPx: Int,
+    pageWidthPx: Float,
+    pageHeightPx: Float,
+): IntSize {
+    val width = thumbnailWidthPx.coerceAtLeast(1)
+    val safePageWidth = pageWidthPx.coerceAtLeast(1f)
+    val safePageHeight = pageHeightPx.coerceAtLeast(1f)
+    return IntSize(
+        width = width,
+        height = (width * safePageHeight / safePageWidth).toInt().coerceAtLeast(1),
+    )
 }
 
 @Composable
