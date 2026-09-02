@@ -15,8 +15,10 @@ import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.ToolType
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
@@ -115,6 +117,56 @@ class CanvasPersistenceControllerTest {
 
         assertEquals(listOf("append:1", "compact:1"), repository.events)
         assertEquals(listOf(generated), published)
+    }
+
+    @Test
+    fun compactNowSurvivesUiScopeCancellationAndPublishesGeneratedPreview() {
+        val uiScope = CoroutineScope(Dispatchers.Unconfined + Job())
+        val persistenceScope = CoroutineScope(Dispatchers.Unconfined + Job())
+        val compactStarted = CompletableDeferred<Unit>()
+        val allowCompactToFinish = CompletableDeferred<Unit>()
+        val generated = NotePreviewGenerationResult.Generated("/notes/1/preview.png")
+        val published = mutableListOf<NotePreviewGenerationResult>()
+        val stroke = testStroke(9)
+        val repository = RecordingDocumentSource().apply {
+            compactResult = generated
+            compactStartedBarrier = compactStarted
+            allowCompactToFinishBarrier = allowCompactToFinish
+        }
+        val controller = CanvasPersistenceController(
+            noteId = 1L,
+            persistenceScope = persistenceScope,
+            contentRepository = repository,
+            onPreviewPathUpdated = published::add,
+            currentBranchId = { "main" },
+            currentActiveStrokeId = { null },
+            snapshotCurrentStrokes = { listOf(stroke) },
+            callbackDispatcher = FakePersistenceCallbackDispatcher(),
+        )
+
+        controller.persistStrokeAdded("main", stroke)
+        lateinit var compactJob: Job
+        val uiRequest = uiScope.launch {
+            compactJob = controller.compactNow() ?: error("compactNow returned null")
+            compactJob.join()
+        }
+
+        runBlocking {
+            compactStarted.await()
+            assertFalse(allowCompactToFinish.isCompleted)
+            uiScope.cancel()
+            allowCompactToFinish.complete(Unit)
+            compactJob.join()
+            uiRequest.join()
+        }
+
+        assertTrue(uiRequest.isCancelled)
+        assertEquals(1, repository.appendMutationCalls.size)
+        assertEquals(1, repository.compactCalls.size)
+        assertEquals(listOf(stroke), repository.compactCalls.single().second)
+        assertEquals(listOf(generated), published)
+
+        persistenceScope.cancel()
     }
 
     @Test
@@ -278,6 +330,8 @@ class CanvasPersistenceControllerTest {
         val events = mutableListOf<String>()
         var previewResult: NotePreviewGenerationResult = NotePreviewGenerationResult.Empty
         var compactResult: NotePreviewGenerationResult = NotePreviewGenerationResult.Empty
+        var compactStartedBarrier: CompletableDeferred<Unit>? = null
+        var allowCompactToFinishBarrier: CompletableDeferred<Unit>? = null
 
         override suspend fun loadNote(noteId: Long): NoteLoadResult = throw UnsupportedOperationException()
 
@@ -310,6 +364,8 @@ class CanvasPersistenceControllerTest {
         ): NotePreviewGenerationResult {
             compactCalls += branchId to strokes
             events += "compact:${strokes.size}"
+            compactStartedBarrier?.complete(Unit)
+            allowCompactToFinishBarrier?.await()
             return compactResult
         }
 

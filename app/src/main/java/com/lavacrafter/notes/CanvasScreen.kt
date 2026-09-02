@@ -331,6 +331,7 @@ internal fun CanvasScreen(
         completionTracker = androidxInkCompletionTracker,
         onPreviewPathUpdated = onPreviewPathUpdated,
         scope = scope,
+        persistenceScope = persistenceScope,
         historyRuntimeId = historyRuntimeId,
         retainedDocumentState = retainedDocumentState,
         retainedHistoryStateProvider = retainedHistoryStateProvider,

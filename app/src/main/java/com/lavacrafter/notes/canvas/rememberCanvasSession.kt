@@ -78,6 +78,7 @@ internal fun rememberCanvasSession(
     completionTracker: AndroidxInkCompletionTracker,
     onPreviewPathUpdated: (NotePreviewGenerationResult) -> Unit,
     scope: CoroutineScope,
+    persistenceScope: CoroutineScope,
     historyRuntimeId: Any,
     retainedDocumentState: CanvasDocumentState? = null,
     retainedHistoryStateProvider: ((String) -> CanvasHistoryState)? = null,
@@ -159,10 +160,10 @@ internal fun rememberCanvasSession(
             historyController = historyController,
         )
     }
-    val persistenceController = remember(noteId, documentState, scope, contentRepository, completionTracker, onPreviewPathUpdated) {
+    val persistenceController = remember(noteId, documentState, persistenceScope, contentRepository, completionTracker, onPreviewPathUpdated) {
         CanvasPersistenceController(
             noteId = noteId,
-            persistenceScope = scope,
+            persistenceScope = persistenceScope,
             contentRepository = contentRepository,
             onPreviewPathUpdated = onPreviewPathUpdated,
             currentBranchId = { documentState.activeNoteBranchId },
