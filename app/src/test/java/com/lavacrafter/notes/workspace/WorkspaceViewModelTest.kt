@@ -33,6 +33,7 @@ class WorkspaceViewModelTest {
     private lateinit var blockingDao: BlockingWorkspaceDao
     private lateinit var repository: WorkspaceRepository
     private lateinit var viewModel: WorkspaceViewModel
+    private var currentTimeMillis = 0L
 
     @Before
     fun setUp() {
@@ -41,7 +42,7 @@ class WorkspaceViewModelTest {
             .allowMainThreadQueries()
             .build()
         blockingDao = BlockingWorkspaceDao(database.workspaceDao())
-        repository = WorkspaceRepository(blockingDao)
+        repository = WorkspaceRepository(blockingDao) { currentTimeMillis }
         viewModel = createViewModel(context)
     }
 
@@ -365,6 +366,38 @@ class WorkspaceViewModelTest {
         val saved = requireNotNull(WorkspaceSnapshotCodec.decode(row.snapshotBlob))
         assertEquals(2, saved.tabs.size)
         assertFalse(row.foregroundDirty)
+    }
+
+    @Test
+    fun reopeningOldestRecentWorkspacePreventsItFromBeingPruned() = runBlocking {
+        insertNotes(*(1L..22L).toList().toLongArray())
+        val workspaces = (0 until 10).map { index ->
+            workspaceWithNotes((index * 2 + 1).toLong(), (index * 2 + 2).toLong())
+        }
+        workspaces.forEachIndexed { index, workspace ->
+            currentTimeMillis = index + 1L
+            repository.save(workspace)
+        }
+        awaitMain { viewModel.catalogWorkspaces.value.size == 10 }
+
+        val reopened = workspaces.first()
+        currentTimeMillis = 11L
+        assertTrue(viewModel.activateWorkspace(reopened.workspaceId))
+        viewModel.closeWorkspaceAfterViewportFlush()
+        awaitMain {
+            reopened.workspaceId !in viewModel.managerState.value.workspaces &&
+                database.workspaceDao().getWorkspace(reopened.workspaceId.value)?.updatedAtUtcMillis == currentTimeMillis
+        }
+
+        val eleventh = workspaceWithNotes(21L, 22L)
+        currentTimeMillis = 12L
+        repository.save(eleventh)
+
+        val retainedIds = database.workspaceDao().getWorkspacesSnapshot().map { it.workspaceId }.toSet()
+        assertEquals(10, retainedIds.size)
+        assertTrue(reopened.workspaceId.value in retainedIds)
+        assertTrue(eleventh.workspaceId.value in retainedIds)
+        assertFalse(workspaces[1].workspaceId.value in retainedIds)
     }
 
     @Test

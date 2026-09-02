@@ -1694,11 +1694,13 @@ internal fun CanvasScreen(
                         if (documentMutationBlocked) {
                             if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
                                 Log.d("CanvasInput", "route=document-blocked note=$noteId loading=$noteLoading pdfImport=${pdfImport.inFlight}")
-                                Log.d(
-                                    LONG_NOTE_INK_EXPERIMENT_TAG,
-                                    "workspaceInput: stage=canvasRoute decision=document-blocked handled=true " +
-                                        WorkspaceInputTrace.eventSummary(rawEvent),
-                                )
+                                if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+                                    Log.d(
+                                        LONG_NOTE_INK_EXPERIMENT_TAG,
+                                        "workspaceInput: stage=canvasRoute decision=document-blocked handled=true " +
+                                            WorkspaceInputTrace.eventSummary(rawEvent),
+                                    )
+                                }
                             }
                             true
                         } else {

@@ -533,7 +533,7 @@ class WorkspaceViewModel(
         val remaining = manager.workspaces - workspaceId
         val nextId = manager.activeWorkspaceId
             ?.takeIf { it != workspaceId && it in remaining }
-            ?: remaining.values.maxByOrNull { it.metadata.lastActivatedAtUtcMillis }?.workspaceId
+            ?: remaining.values.maxByOrNull { it.metadata.updatedAtUtcMillis }?.workspaceId
         _managerState.value = WorkspaceManagerState(nextId, remaining)
         sessionRegistry.prune(_managerState.value)
         if (controller.state.workspaceId == workspaceId) {
