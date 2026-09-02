@@ -6,6 +6,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -23,7 +24,7 @@ class AppDatabaseMigration7To8Test {
     }
 
     @Test
-    fun migrationPreservesPreviewPathAndInitializesRevision() {
+    fun migrationInvalidatesLegacyPreviewAndInitializesRevision() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         context.deleteDatabase(DATABASE_NAME)
         val path = context.getDatabasePath(DATABASE_NAME)
@@ -39,7 +40,7 @@ class AppDatabaseMigration7To8Test {
 
         val note = runBlocking { AppDatabase.getDatabase(context).noteDao().getNoteById(1L) }
 
-        assertEquals("/notes/1/preview.png", requireNotNull(note).previewPath)
+        assertNull(requireNotNull(note).previewPath)
         assertEquals(0L, note.previewRevision)
     }
 

@@ -117,6 +117,9 @@ abstract class AppDatabase : RoomDatabase() {
         private val MIGRATION_7_8 = object : Migration(7, 8) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE notes ADD COLUMN previewRevision INTEGER NOT NULL DEFAULT 0")
+                // Version 7 previews were generated from the whole note and do not
+                // satisfy the version 8 first-page-only preview contract.
+                db.execSQL("UPDATE notes SET previewPath = NULL")
             }
         }
 
