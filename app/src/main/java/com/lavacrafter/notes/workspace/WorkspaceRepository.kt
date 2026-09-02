@@ -24,6 +24,23 @@ class WorkspaceRepository(
         rows.filterNot { it.isPinned }.take(MAX_RECENT_WORKSPACES)
     }
 
+    /**
+     * Performs the one-time startup cleanup for rows from the former single-tab persistence
+     * behavior. Provenance is not stored, so this is deliberately a conservative heuristic:
+     * delete only an unpinned, clean row whose snapshot decodes to exactly one tab and one pane.
+     * Pinned rows, foreground-dirty recovery rows, multi-tab workspaces, and undecodable rows
+     * are preserved. This is persistence cleanup, not catalog or Home filtering.
+     */
+    suspend fun cleanupLegacySingleTabWorkspaces() {
+        dao.getWorkspacesSnapshot()
+            .filter { entity ->
+                if (entity.isPinned || entity.foregroundDirty) return@filter false
+                val state = entity.decode() ?: return@filter false
+                !state.metadata.isPinned && state.tabs.size == 1 && state.panes.size == 1
+            }
+            .forEach { entity -> dao.deleteWorkspace(entity.workspaceId) }
+    }
+
     suspend fun loadLatest(): WorkspaceState? = dao.getLatestWorkspace()?.decode()
 
     suspend fun loadAll(): List<WorkspaceState> = dao.getWorkspacesSnapshot().mapNotNull { it.decode() }

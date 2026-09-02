@@ -144,6 +144,14 @@ internal fun WorkspacePaneHost(
                         }) { Text(stringResource(R.string.workspace_remove_from_workspace)) }
                     }
                 } else {
+                    val viewportGeneration = remember(state.workspaceId, paneId, tabId, noteId) {
+                        workspaceViewModel.acquireCanvasViewportSession(
+                            workspaceId = state.workspaceId,
+                            paneId = paneId,
+                            tabId = tabId,
+                            noteId = noteId,
+                        )
+                    }
                     LaunchedEffect(paneId, noteId, viewState.branchInitialized) {
                     if (!viewState.branchInitialized) {
                         val branchId = contentRepository.loadNoteBranches(noteId)
@@ -157,6 +165,7 @@ internal fun WorkspacePaneHost(
                         tabId = tabId,
                         noteId = noteId,
                         retainedRuntimeHasViewport = { retainedPane.canvasUiState.initialViewportSet },
+                        generation = viewportGeneration,
                     )
                 }
                 if (viewState.branchInitialized) {
@@ -174,6 +183,7 @@ internal fun WorkspacePaneHost(
                         onNavigateBack = {
                             workspaceViewModel.closeAfterViewportFlush(
                                 WorkspaceTabRef(state.workspaceId, paneId, tabId, noteId),
+                                viewportGeneration,
                             )
                         },
                         onPreviewPathUpdated = { onPreviewPathUpdated(noteId, it) },
@@ -208,6 +218,7 @@ internal fun WorkspacePaneHost(
                                 tabId = tabId,
                                 noteId = noteId,
                                 viewport = viewport,
+                                generation = viewportGeneration,
                             )
                         },
                         retainedLoadCoordinator = retainedDocument.loadCoordinator(viewState.activeBranchId),

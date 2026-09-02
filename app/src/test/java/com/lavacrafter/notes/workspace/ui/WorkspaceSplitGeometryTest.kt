@@ -3,6 +3,7 @@ package com.lavacrafter.notes.workspace.ui
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerType
@@ -134,5 +135,61 @@ class WorkspaceSplitGeometryTest {
             up()
         }
         composeRule.runOnIdle { assertTrue(deltaPx > 0f) }
+    }
+
+    @Test
+    fun horizontalResizeUsesLatestExtentAfterRecomposition() {
+        assertResizeUsesLatestExtentAfterRecomposition(SplitOrientation.Horizontal)
+    }
+
+    @Test
+    fun verticalResizeUsesLatestExtentAfterRecomposition() {
+        assertResizeUsesLatestExtentAfterRecomposition(SplitOrientation.Vertical)
+    }
+
+    private fun assertResizeUsesLatestExtentAfterRecomposition(orientation: SplitOrientation) {
+        val mainAxisExtent = mutableStateOf(600.dp)
+        val callbackExtentsPx = mutableListOf<Float>()
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(
+                    Modifier.requiredSize(
+                        width = if (orientation == SplitOrientation.Horizontal) mainAxisExtent.value else 300.dp,
+                        height = if (orientation == SplitOrientation.Horizontal) 300.dp else mainAxisExtent.value,
+                    ),
+                ) {
+                    WorkspaceSplitContainer(
+                        orientation = orientation,
+                        ratio = 0.5f,
+                        onDeltaPx = { _, extentPx -> callbackExtentsPx.add(extentPx) },
+                        first = { Box(Modifier.fillMaxSize()) },
+                        second = { Box(Modifier.fillMaxSize()) },
+                    )
+                }
+            }
+        }
+
+        dragDivider(orientation)
+        composeRule.runOnIdle {
+            assertEquals(600f, callbackExtentsPx.last(), 0.001f)
+            mainAxisExtent.value = 900.dp
+        }
+        composeRule.waitForIdle()
+
+        dragDivider(orientation)
+        composeRule.runOnIdle {
+            assertEquals(900f, callbackExtentsPx.last(), 0.001f)
+        }
+    }
+
+    private fun dragDivider(orientation: SplitOrientation) {
+        composeRule.onNodeWithContentDescription(
+            RuntimeEnvironment.getApplication().getString(R.string.workspace_resize_split),
+        ).performTouchInput {
+            down(center)
+            moveBy(if (orientation == SplitOrientation.Horizontal) Offset(20f, 0f) else Offset(0f, 20f))
+            up()
+        }
     }
 }

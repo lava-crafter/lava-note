@@ -84,7 +84,7 @@ internal class NoteBranchController(
             if (updatedBranches == currentBranches) {
                 return@withLock null
             }
-            documentState.applyNoteBranches(updatedBranches)
+            documentState.updateNoteBranches(updatedBranches)
             onBranchMetadataChanged(updatedBranches)
             NoteBranchSwitchResult(
                 branches = updatedBranches,
@@ -119,7 +119,7 @@ internal class NoteBranchController(
                 ?: return@withLock null
             onBranchDeleted(branchId, fallbackBranchId)
             if (!deletingActive) {
-                documentState.applyNoteBranches(updatedBranches)
+                documentState.updateNoteBranches(updatedBranches)
                 onBranchMetadataChanged(updatedBranches)
                 return@withLock NoteBranchSwitchResult(
                     branches = updatedBranches,

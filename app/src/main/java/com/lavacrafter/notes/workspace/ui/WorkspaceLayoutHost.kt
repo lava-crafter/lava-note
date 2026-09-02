@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -183,6 +185,7 @@ private fun WorkspaceSplitDivider(
 ) {
     val dividerColor = MaterialTheme.colorScheme.outlineVariant
     val resizeDescription = stringResource(R.string.workspace_resize_split)
+    val currentOnDelta by rememberUpdatedState(onDelta)
     Box(
         Modifier
             .then(
@@ -210,7 +213,7 @@ private fun WorkspaceSplitDivider(
                         val delta = change.positionChange()
                         if (delta != Offset.Zero) {
                             change.consume()
-                            onDelta(if (horizontal) delta.x else delta.y)
+                            currentOnDelta(if (horizontal) delta.x else delta.y)
                         }
                     }
                 }

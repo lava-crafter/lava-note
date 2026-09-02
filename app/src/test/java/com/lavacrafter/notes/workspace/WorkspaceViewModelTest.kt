@@ -7,10 +7,12 @@ import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.NoteLastSessionEntity
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.WorkspaceDao
+import com.lavacrafter.notes.data.WorkspaceEntity
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.TimeUnit
@@ -101,6 +103,43 @@ class WorkspaceViewModelTest {
             viewModel.managerState.value.workspaces[persisted.workspaceId]?.tabs,
         )
         assertEquals(2, viewModel.managerState.value.globalTabCount)
+    }
+
+    @Test
+    fun startupCleanupRemovesOnlyCleanSingleTabWorkspaceBeforeCatalogProjection() = runBlocking {
+        insertNotes(1L, 2L, 3L, 4L, 5L)
+        val eligible = workspaceWithNotes(1L).copy(workspaceId = WorkspaceId("eligible-single-clean"))
+        val multiTab = workspaceWithNotes(2L, 3L).copy(workspaceId = WorkspaceId("multi-tab"))
+        val pinnedSingle = workspaceWithNotes(4L).run {
+            copy(
+                workspaceId = WorkspaceId("pinned-single"),
+                metadata = metadata.copy(isPinned = true),
+            )
+        }
+        val dirtySingle = workspaceWithNotes(5L).copy(workspaceId = WorkspaceId("dirty-single"))
+
+        listOf(
+            workspaceEntity(eligible, updatedAtUtcMillis = 4L),
+            workspaceEntity(multiTab, updatedAtUtcMillis = 3L),
+            workspaceEntity(pinnedSingle, isPinned = true, updatedAtUtcMillis = 2L),
+            workspaceEntity(dirtySingle, foregroundDirty = true, updatedAtUtcMillis = 1L),
+        ).forEach { database.workspaceDao().upsertWorkspace(it) }
+
+        viewModel = createViewModel()
+        val retainedIds = setOf(multiTab.workspaceId, pinnedSingle.workspaceId, dirtySingle.workspaceId)
+        awaitMain {
+            database.workspaceDao().getWorkspacesSnapshot().map { WorkspaceId(it.workspaceId) }.toSet() == retainedIds
+        }
+        awaitMain {
+            viewModel.catalogWorkspaces.value.map { it.workspaceId }.toSet() == retainedIds &&
+                viewModel.recoveryWorkspace.value?.workspaceId == dirtySingle.workspaceId
+        }
+
+        assertFalse(database.workspaceDao().getWorkspacesSnapshot().any { it.workspaceId == eligible.workspaceId.value })
+        assertEquals(
+            listOf(multiTab.workspaceId, dirtySingle.workspaceId),
+            repository.observeRecent().first().map { WorkspaceId(it.workspaceId) },
+        )
     }
 
     @Test
@@ -282,6 +321,165 @@ class WorkspaceViewModelTest {
             database.workspaceDao().getNoteLastSessionsSnapshot().single()
                 .let { WorkspaceSnapshotCodec.decodeTabViewState(it.stateBlob)?.canvasViewport },
         )
+    }
+
+    @Test
+    fun delayedOlderViewportSessionCannotOverwriteNewerNoteSession() = runBlocking {
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
+        val firstWorkspace = viewModel.state.value
+        val firstTab = firstWorkspace.tabs.values.single()
+        val firstGeneration = viewModel.acquireCanvasViewportSession(
+            workspaceId = firstWorkspace.workspaceId,
+            paneId = ROOT_PANE_ID,
+            tabId = firstTab.tabId,
+            noteId = firstTab.noteId,
+        )
+        val firstViewport = CanvasViewportSnapshot(1.25f, 10.0, 20.0)
+        viewModel.persistCanvasViewport(
+            workspaceId = firstWorkspace.workspaceId,
+            tabId = firstTab.tabId,
+            noteId = firstTab.noteId,
+            viewport = firstViewport,
+            generation = firstGeneration,
+        )
+        viewModel.closeWorkspaceAfterViewportFlush()
+        awaitMain { firstWorkspace.workspaceId !in viewModel.managerState.value.workspaces }
+
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
+        val secondWorkspace = viewModel.state.value
+        val secondTab = secondWorkspace.tabs.values.single()
+        val secondGeneration = viewModel.acquireCanvasViewportSession(
+            workspaceId = secondWorkspace.workspaceId,
+            paneId = ROOT_PANE_ID,
+            tabId = secondTab.tabId,
+            noteId = secondTab.noteId,
+        )
+        val secondViewport = CanvasViewportSnapshot(2f, 30.0, 40.0)
+        viewModel.persistCanvasViewport(
+            workspaceId = secondWorkspace.workspaceId,
+            tabId = secondTab.tabId,
+            noteId = secondTab.noteId,
+            viewport = secondViewport,
+            generation = secondGeneration,
+        )
+
+        viewModel.persistCanvasViewport(
+            workspaceId = firstWorkspace.workspaceId,
+            tabId = firstTab.tabId,
+            noteId = firstTab.noteId,
+            viewport = CanvasViewportSnapshot(3f, 50.0, 60.0),
+            generation = firstGeneration,
+        )
+
+        assertTrue(secondGeneration > firstGeneration)
+        assertEquals(
+            secondViewport,
+            database.workspaceDao().getNoteLastSessionsSnapshot().single()
+                .let { WorkspaceSnapshotCodec.decodeTabViewState(it.stateBlob)?.canvasViewport },
+        )
+    }
+
+    @Test
+    fun successorViewportWriteIsNotSkippedWhenItsViewportWasRestoredIntoCache() = runBlocking {
+        val firstViewport = CanvasViewportSnapshot(1.25f, 10.0, 20.0)
+        val secondViewport = CanvasViewportSnapshot(2f, 30.0, 40.0)
+        repository.saveNoteLastSession(1L, PaneDocumentViewState(canvasViewport = secondViewport))
+
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
+        val firstWorkspace = viewModel.state.value
+        val firstTab = firstWorkspace.tabs.values.single()
+        val firstGeneration = viewModel.acquireCanvasViewportSession(
+            workspaceId = firstWorkspace.workspaceId,
+            paneId = ROOT_PANE_ID,
+            tabId = firstTab.tabId,
+            noteId = firstTab.noteId,
+        )
+        viewModel.updateCanvasViewport(firstTab.tabId, firstViewport)
+
+        blockingDao.blockNextNoteSessionWrite()
+        viewModel.closeAfterViewportFlush(
+            tab = WorkspaceTabRef(
+                workspaceId = firstWorkspace.workspaceId,
+                paneId = ROOT_PANE_ID,
+                tabId = firstTab.tabId,
+                noteId = firstTab.noteId,
+            ),
+            generation = firstGeneration,
+        )
+        awaitMain(blockingDao.writeStarted)
+
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
+        val secondWorkspace = viewModel.state.value
+        val secondTab = secondWorkspace.tabs.values.single()
+        val secondGeneration = viewModel.acquireCanvasViewportSession(
+            workspaceId = secondWorkspace.workspaceId,
+            paneId = ROOT_PANE_ID,
+            tabId = secondTab.tabId,
+            noteId = secondTab.noteId,
+        )
+        blockingDao.blockNextNoteSessionRead()
+        viewModel.restoreNoteCanvasViewportIfNeeded(
+            workspaceId = secondWorkspace.workspaceId,
+            tabId = secondTab.tabId,
+            noteId = secondTab.noteId,
+            retainedRuntimeHasViewport = { false },
+            generation = secondGeneration,
+        )
+
+        awaitMain(blockingDao.readStarted)
+        blockingDao.releaseRead.complete(Unit)
+        blockingDao.releaseWrite.complete(Unit)
+        awaitMain {
+            firstWorkspace.workspaceId !in viewModel.managerState.value.workspaces &&
+                viewModel.managerState.value.workspaces[secondWorkspace.workspaceId]
+                ?.tabs?.get(secondTab.tabId)?.persistedViewState?.canvasViewport == secondViewport
+        }
+        settleMain()
+
+        viewModel.persistCanvasViewport(
+            workspaceId = secondWorkspace.workspaceId,
+            tabId = secondTab.tabId,
+            noteId = secondTab.noteId,
+            viewport = secondViewport,
+            generation = secondGeneration,
+        )
+
+        assertEquals(
+            secondViewport,
+            database.workspaceDao().getNoteLastSessionsSnapshot().single()
+                .let { WorkspaceSnapshotCodec.decodeTabViewState(it.stateBlob)?.canvasViewport },
+        )
+    }
+
+    @Test
+    fun currentViewportSessionFinalWriteSurvivesWorkspaceRemoval() = runBlocking {
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
+        val workspace = viewModel.state.value
+        val tab = workspace.tabs.values.single()
+        val generation = viewModel.acquireCanvasViewportSession(
+            workspaceId = workspace.workspaceId,
+            paneId = ROOT_PANE_ID,
+            tabId = tab.tabId,
+            noteId = tab.noteId,
+        )
+        viewModel.closeWorkspaceAfterViewportFlush()
+        awaitMain { workspace.workspaceId !in viewModel.managerState.value.workspaces }
+
+        val finalViewport = CanvasViewportSnapshot(1.75f, 70.0, 80.0)
+        viewModel.persistCanvasViewport(
+            workspaceId = workspace.workspaceId,
+            tabId = tab.tabId,
+            noteId = tab.noteId,
+            viewport = finalViewport,
+            generation = generation,
+        )
+
+        assertEquals(
+            finalViewport,
+            database.workspaceDao().getNoteLastSessionsSnapshot().single()
+                .let { WorkspaceSnapshotCodec.decodeTabViewState(it.stateBlob)?.canvasViewport },
+        )
+        assertTrue(database.workspaceDao().getWorkspacesSnapshot().isEmpty())
     }
 
     @Test
@@ -495,6 +693,26 @@ class WorkspaceViewModelTest {
         return controller.state
     }
 
+    private fun workspaceEntity(
+        state: WorkspaceState,
+        isPinned: Boolean = state.metadata.isPinned,
+        foregroundDirty: Boolean = false,
+        updatedAtUtcMillis: Long,
+    ): WorkspaceEntity {
+        val snapshotState = state.copy(metadata = state.metadata.copy(isPinned = isPinned))
+        return WorkspaceEntity(
+            workspaceId = state.workspaceId.value,
+            name = snapshotState.metadata.name,
+            isPinned = isPinned,
+            createdAtUtcMillis = snapshotState.metadata.createdAtUtcMillis,
+            updatedAtUtcMillis = updatedAtUtcMillis,
+            lastActivatedAtUtcMillis = snapshotState.metadata.lastActivatedAtUtcMillis,
+            orderKey = state.workspaceOrderKey,
+            snapshotBlob = WorkspaceSnapshotCodec.encode(snapshotState),
+            foregroundDirty = foregroundDirty,
+        )
+    }
+
     private suspend fun insertNotes(vararg noteIds: Long) {
         noteIds.forEach { noteId ->
             database.noteDao().insertNote(NoteEntity(id = noteId, title = "Note $noteId", folderId = null))
@@ -532,10 +750,27 @@ class WorkspaceViewModelTest {
     ) : WorkspaceDao by delegate {
         val writeStarted = CompletableDeferred<Unit>()
         val releaseWrite = CompletableDeferred<Unit>()
+        val readStarted = CompletableDeferred<Unit>()
+        val releaseRead = CompletableDeferred<Unit>()
         private var shouldBlockNextNoteSessionWrite = false
+        private var shouldBlockNextNoteSessionRead = false
 
         fun blockNextNoteSessionWrite() {
             shouldBlockNextNoteSessionWrite = true
+        }
+
+        fun blockNextNoteSessionRead() {
+            shouldBlockNextNoteSessionRead = true
+        }
+
+        override suspend fun getNoteLastSession(noteId: Long): NoteLastSessionEntity? {
+            val entity = delegate.getNoteLastSession(noteId)
+            if (shouldBlockNextNoteSessionRead) {
+                shouldBlockNextNoteSessionRead = false
+                readStarted.complete(Unit)
+                releaseRead.await()
+            }
+            return entity
         }
 
         override suspend fun upsertNoteLastSession(entity: NoteLastSessionEntity) {
