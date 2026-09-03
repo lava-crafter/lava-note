@@ -54,7 +54,8 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         Log.d("LavaNote", "MainActivity: onCreate")
         val appContainer = AppContainer(applicationContext)
-        enqueueExternalPdfOpenRequest(intent)
+        val initialExternalPdfOpenRequest = intent.externalPdfOpenRequestOrNull()
+        initialExternalPdfOpenRequest?.let(externalPdfOpenRequests::trySend)
 
         try {
             setContent {
@@ -62,6 +63,7 @@ class MainActivity : AppCompatActivity() {
                     appContainer = appContainer,
                     windowClass = calculateLavaWindowClass(this),
                     externalPdfOpenRequests = externalPdfOpenRequestFlow,
+                    initialExternalPdfOpenInProgress = initialExternalPdfOpenRequest != null,
                 )
             }
         } catch (error: Exception) {
