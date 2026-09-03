@@ -24,6 +24,26 @@ class ExternalPdfOpenRequestTest {
     }
 
     @Test
+    fun viewIntentWithNonPdfMimeTypeIsIgnored() {
+        val uri = Uri.parse("content://documents/opened.pdf")
+
+        assertNull(
+            Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "text/plain")
+                .externalPdfOpenRequestOrNull(),
+        )
+    }
+
+    @Test
+    fun viewIntentWithoutMimeTypeIsIgnored() {
+        val uri = Uri.parse("content://documents/opened.pdf")
+
+        assertNull(
+            Intent(Intent.ACTION_VIEW, uri).externalPdfOpenRequestOrNull(),
+        )
+    }
+
+    @Test
     fun launcherIntentIsIgnored() {
         assertNull(Intent(Intent.ACTION_MAIN).externalPdfOpenRequestOrNull())
     }
