@@ -58,11 +58,12 @@ internal class CanvasPersistentLayerHost(
         onResourceReady = ::enqueueImageResourceReady,
     )
     private val imageRenderer = ImageObjectRenderer(imageCacheBytes) { sourceKey, targetBucket ->
-        imageRenderCoordinator.bestCachedBitmap(sourceKey, targetBucket)?.bitmap
+        imageRenderCoordinator.bestCachedBitmap(sourceKey, targetBucket)
     }
 
     val contentView = CanvasDocumentContentView(context).apply {
         setImageRenderer(imageRenderer)
+        setImageCoordinatorSnapshotProvider(imageRenderCoordinator::snapshot)
     }
 
     val historyView = historyViewFactory(context).apply {
@@ -90,6 +91,13 @@ internal class CanvasPersistentLayerHost(
     private val imageParticipant: CanvasRenderParticipant = ImageRenderParticipant(
         planner = ImageRenderPlanner(imageCacheBytes),
         coordinator = imageRenderCoordinator,
+        onDemandPlanned = { context, demand ->
+            contentView.setImageRenderPlan(
+                motionState = context.motion.state.name,
+                anchorGeneration = context.motion.anchorGeneration,
+                demandRevision = demand.revision,
+            )
+        },
     )
     internal val renderCoordinator = CanvasRenderCoordinator(
         postToUi = ::post,

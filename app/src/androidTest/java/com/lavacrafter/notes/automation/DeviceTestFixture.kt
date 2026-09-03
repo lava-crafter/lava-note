@@ -21,6 +21,8 @@ import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetInteractionMode
 import com.lavacrafter.notes.math.MathWidgetStorageRole
 import android.graphics.RectF
+import android.graphics.Bitmap
+import android.graphics.Color
 import com.lavacrafter.notes.workspace.PaneDocumentViewState
 import com.lavacrafter.notes.workspace.ReadingPageViewportState
 import com.lavacrafter.notes.workspace.ROOT_PANE_ID
@@ -33,6 +35,7 @@ import com.lavacrafter.notes.workspace.WorkspaceSnapshotCodec
 import com.lavacrafter.notes.workspace.WorkspaceState
 import com.lavacrafter.notes.workspace.WorkspaceTabState
 import java.io.File
+import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.json.JSONArray
@@ -120,6 +123,53 @@ class DeviceTestFixture(
 
     fun imageObjects(noteId: Long): List<ImageObjectData> = runBlocking {
         ImageBranchStore(fileStore, ProtoBuf).readImageObjects(noteId, DEFAULT_NOTE_BRANCH_ID)
+    }
+
+    /** Seeds lossless high-frequency images without checking a binary fixture into the repository. */
+    fun seedCheckerboardImages(
+        noteId: Long,
+        pageIndices: List<Int>,
+        imageSizePx: Int = 2_048,
+        checkerSizePx: Int = 4,
+    ): List<ImageObjectData> = runBlocking {
+        require(imageSizePx > 0 && checkerSizePx > 0)
+        val pages = branchPageContentStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
+        require(pageIndices.all { it in pages.indices })
+        val bitmap = Bitmap.createBitmap(imageSizePx, imageSizePx, Bitmap.Config.ARGB_8888)
+        val row = IntArray(imageSizePx)
+        for (y in 0 until imageSizePx) {
+            for (x in 0 until imageSizePx) {
+                row[x] = if (((x / checkerSizePx) + (y / checkerSizePx)) % 2 == 0) Color.BLACK else Color.WHITE
+            }
+            bitmap.setPixels(row, 0, imageSizePx, 0, y, imageSizePx, 1)
+        }
+        val encoded = ByteArrayOutputStream().use { output ->
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
+            output.toByteArray()
+        }
+        bitmap.recycle()
+
+        val assetsDir = fileStore.ensureImageAssetsDir(noteId)
+        val objects = pageIndices.mapIndexed { index, pageIndex ->
+            val name = "checker-4px-$pageIndex.png"
+            File(assetsDir, name).writeBytes(encoded)
+            ImageObjectData(
+                id = 50_000L + index,
+                pageIndex = pageIndex,
+                pageId = pages[pageIndex].pageId,
+                sourcePath = "images/$name",
+                xOnPage = 97f,
+                yOnPage = 210f,
+                width = 600f,
+                height = 600f,
+                intrinsicWidth = imageSizePx,
+                intrinsicHeight = imageSizePx,
+            )
+        }
+        val store = ImageBranchStore(fileStore, ProtoBuf)
+        val existing = runCatching { store.readImageObjects(noteId, DEFAULT_NOTE_BRANCH_ID) }.getOrDefault(emptyList())
+        store.writeImageObjects(noteId, DEFAULT_NOTE_BRANCH_ID, existing + objects)
+        objects
     }
 
     fun strokeCount(noteId: Long): Int =

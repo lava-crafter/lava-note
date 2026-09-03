@@ -7,15 +7,18 @@ import com.lavacrafter.notes.ink.image.ImageRenderCoordinator
 internal class ImageRenderParticipant(
     private val planner: ImageRenderPlanner,
     private val publishDemand: (ImageDemand) -> Unit,
+    private val onDemandPlanned: (CanvasRenderContext, ImageDemand) -> Unit = { _, _ -> },
     private val onTrimMemory: (Int) -> Unit = {},
     private val onDetachedCallback: () -> Unit = {},
 ) : CanvasRenderParticipant {
     constructor(
         planner: ImageRenderPlanner,
         coordinator: ImageRenderCoordinator,
+        onDemandPlanned: (CanvasRenderContext, ImageDemand) -> Unit = { _, _ -> },
     ) : this(
         planner = planner,
         publishDemand = coordinator::publishDemand,
+        onDemandPlanned = onDemandPlanned,
         onTrimMemory = coordinator::trimMemory,
         onDetachedCallback = coordinator::clearDemand,
     )
@@ -25,9 +28,16 @@ internal class ImageRenderParticipant(
     override fun onRenderEvent(context: CanvasRenderContext, event: CanvasRenderEvent): CanvasRenderUiUpdate {
         val events = (event as? CanvasRenderEvent.Batch)?.events ?: listOf(event)
         if (events.any { it.requestsImagePlan() }) {
-            planner.plan(context)?.let(publishDemand)
+            planner.plan(context)?.let { demand ->
+                publishDemand(demand)
+                onDemandPlanned(context, demand)
+            }
         }
-        return if (events.any { it is CanvasRenderEvent.ResourceReady }) {
+        return if (events.any {
+                it is CanvasRenderEvent.ViewportChanged ||
+                    it is CanvasRenderEvent.ResourceReady ||
+                    it is CanvasRenderEvent.InteractionEnded
+            }) {
             CanvasRenderUiUpdate(invalidateResources = setOf(CanvasRenderResourceKind.Image))
         } else {
             CanvasRenderUiUpdate()

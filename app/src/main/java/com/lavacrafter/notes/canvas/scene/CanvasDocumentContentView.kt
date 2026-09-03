@@ -10,6 +10,10 @@ import com.lavacrafter.notes.data.documentBounds
 import com.lavacrafter.notes.imageObjectSelectionBounds
 import com.lavacrafter.notes.toRectF
 import com.lavacrafter.notes.ink.ImageObjectRenderer
+import com.lavacrafter.notes.ink.ImageRenderObservation
+import com.lavacrafter.notes.ink.image.ImageCoordinatorSnapshot
+import com.lavacrafter.notes.ink.image.ImageRenderDebugDiagnostics
+import com.lavacrafter.notes.ink.image.ImageRenderDebugSnapshot
 import com.lavacrafter.notes.math.MathWidgetRenderer
 import com.lavacrafter.notes.model.CanvasViewportTransform
 
@@ -27,7 +31,12 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
     private var imageRenderer: ImageObjectRenderer? = null
     private var snapshot: CanvasSceneSnapshot? = null
     private var visibleDocumentRect: RectF? = null
-    private var presentedViewportTransformBase: CanvasViewportTransform? = null
+    private var presentedViewportTransform: CanvasViewportTransform? = null
+    private var imageDisplayScale: Float? = null
+    private var imageMotionState: String = "Settled"
+    private var imageAnchorGeneration: Long = 0L
+    private var imageDemandRevision: Long = 0L
+    private var imageCoordinatorSnapshotProvider: (() -> ImageCoordinatorSnapshot)? = null
 
     var hiddenMathWidgetIds: Set<Long> = emptySet()
         set(value) {
@@ -57,6 +66,27 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
         postInvalidateOnAnimation()
     }
 
+    fun setImageDisplayScale(scale: Float) {
+        val normalized = scale.coerceAtLeast(0.001f)
+        if (imageDisplayScale == normalized) return
+        imageDisplayScale = normalized
+        postInvalidateOnAnimation()
+    }
+
+    fun setImageRenderPlan(
+        motionState: String,
+        anchorGeneration: Long,
+        demandRevision: Long,
+    ) {
+        imageMotionState = motionState
+        imageAnchorGeneration = anchorGeneration
+        imageDemandRevision = demandRevision
+    }
+
+    fun setImageCoordinatorSnapshotProvider(provider: () -> ImageCoordinatorSnapshot) {
+        imageCoordinatorSnapshotProvider = provider
+    }
+
     /**
      * Sets the document area presently visible on this physical surface.
      *
@@ -73,45 +103,22 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
         val scene = snapshot ?: return null
         val widget = scene.mathWidgets.firstOrNull { it.id == widgetId } ?: return null
         return RectF(widget.bounds).also { bounds ->
-            scene.viewport.transform.documentToScreenMatrix().mapRect(bounds)
+            (presentedViewportTransform ?: scene.viewport.transform).documentToScreenMatrix().mapRect(bounds)
         }
     }
 
     fun setViewportTransformPresentation(presentedTransform: CanvasViewportTransform?) {
-        if (presentedTransform == null) {
-            presentedViewportTransformBase = null
-            pivotX = 0f
-            pivotY = 0f
-            scaleX = 1f
-            scaleY = 1f
-            translationX = 0f
-            translationY = 0f
-            return
-        }
-
-        val baseTransform = presentedViewportTransformBase
-            ?: snapshot?.viewport?.transform?.also { presentedViewportTransformBase = it }
-            ?: return
-        val scaleRatio = presentedTransform.safeScale / baseTransform.safeScale
+        if (presentedViewportTransform == presentedTransform) return
+        presentedViewportTransform = presentedTransform
+        // Draw with the live transform inside this View. Moving the retained whole View would let
+        // Android clip objects against the frozen local viewport before they move onto screen.
         pivotX = 0f
         pivotY = 0f
-        scaleX = scaleRatio
-        scaleY = scaleRatio
-        translationX = (
-            (baseTransform.screenOriginDocumentX - presentedTransform.screenOriginDocumentX) *
-                presentedTransform.safeScale.toDouble()
-            ).toFloat()
-        translationY = if (presentedTransform.invertYAxis) {
-            (
-                (presentedTransform.screenOriginDocumentY - baseTransform.screenOriginDocumentY) *
-                    presentedTransform.safeScale.toDouble()
-                ).toFloat()
-        } else {
-            (
-                (baseTransform.screenOriginDocumentY - presentedTransform.screenOriginDocumentY) *
-                    presentedTransform.safeScale.toDouble()
-                ).toFloat()
-        }
+        scaleX = 1f
+        scaleY = 1f
+        translationX = 0f
+        translationY = 0f
+        postInvalidateOnAnimation()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -120,11 +127,18 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
         val viewportRect = visibleDocumentRect ?: scene.viewport.documentRect
 
         canvas.save()
-        canvas.concat(scene.viewport.transform.documentToScreenMatrix())
+        val drawTransform = presentedViewportTransform ?: scene.viewport.transform
+        canvas.concat(drawTransform.documentToScreenMatrix())
+        val observations = mutableListOf<ImageRenderObservation>()
+        var visibleImages = 0
         try {
             compositor.contentNodes(scene).forEach { node ->
                 when (node.kind) {
-                    CanvasSceneLayerKind.Image -> drawImageNode(canvas, scene, node, viewportRect)
+                    CanvasSceneLayerKind.Image -> {
+                        val result = drawImageNode(canvas, scene, node, viewportRect)
+                        if (result.wasVisible) visibleImages += 1
+                        result.observation?.let(observations::add)
+                    }
                     CanvasSceneLayerKind.Math -> drawMathNode(canvas, scene, node, viewportRect)
                     else -> Unit
                 }
@@ -132,25 +146,51 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
         } finally {
             canvas.restore()
         }
+        val coordinator = imageCoordinatorSnapshotProvider?.invoke()
+        ImageRenderDebugDiagnostics.publish(
+            ImageRenderDebugSnapshot(
+                noteId = scene.noteId,
+                branchId = scene.branchId,
+                motionState = imageMotionState,
+                anchorGeneration = imageAnchorGeneration,
+                demandRevision = imageDemandRevision,
+                visibleImageCount = visibleImages,
+                missingVisibleImageCount = visibleImages - observations.size,
+                belowQualityFloorVisibleCount = observations.count {
+                    it.effectiveDensity + 0.0001f < ImageRenderDebugDiagnostics.MIN_VISIBLE_EFFECTIVE_DENSITY
+                },
+                minimumVisibleEffectiveDensity = observations.minOfOrNull(ImageRenderObservation::effectiveDensity),
+                maximumTargetDimensionPx = observations.maxOfOrNull(ImageRenderObservation::targetMaxDimensionPx),
+                minimumPresentedDimensionPx = observations.minOfOrNull(ImageRenderObservation::presentedMaxDimensionPx),
+                queuedCount = coordinator?.queuedCount ?: 0,
+                renderingKeyPresent = coordinator?.renderingKey != null,
+            ),
+        )
         CanvasSceneDiagnostics.record("document-content", scene)
     }
+
+    private data class ImageNodeDrawResult(
+        val wasVisible: Boolean,
+        val observation: ImageRenderObservation?,
+    )
 
     private fun drawImageNode(
         canvas: Canvas,
         scene: CanvasSceneSnapshot,
         node: CanvasSceneLayerDescriptor,
         viewportRect: RectF,
-    ) {
-        val image = node.sourceIndex?.let(scene.imageObjects::getOrNull) ?: return
+    ): ImageNodeDrawResult {
+        val image = node.sourceIndex?.let(scene.imageObjects::getOrNull)
+            ?: return ImageNodeDrawResult(false, null)
         val pageSpec = scene.pageLayout?.pageSpec(image.pageIndex)
         val pageTop = pageSpec?.topPx ?: 0f
         val pageLeft = pageSpec?.let { scene.pageLayout.pageLeft(it) } ?: 0f
         val bounds = imageObjectSelectionBounds(image, scene.pageLayout)?.toRectF()
             ?: image.documentBounds(pageTop, pageLeft)
-        if (!RectF.intersects(bounds, viewportRect)) return
+        if (!RectF.intersects(bounds, viewportRect)) return ImageNodeDrawResult(false, null)
 
         val saveCount = canvas.save()
-        try {
+        val observation = try {
             pageSpec?.let { canvas.clipRect(scene.pageLayout.pageRect(it)) }
             imageRenderer?.renderImage(
                 canvas = canvas,
@@ -158,11 +198,12 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
                 noteId = scene.noteId,
                 pageTopPx = pageTop,
                 pageLeftPx = pageLeft,
-                scale = scene.viewport.transform.safeScale,
+                scale = imageDisplayScale ?: scene.viewport.transform.safeScale,
             )
         } finally {
             canvas.restoreToCount(saveCount)
         }
+        return ImageNodeDrawResult(true, observation)
     }
 
     private fun drawMathNode(

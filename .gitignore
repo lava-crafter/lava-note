@@ -83,3 +83,4 @@ update.patch
 .cursor/hooks.json
 .cursor/hooks/kagent-capture.mjs
 .cursor/hooks/kagent-record.mjs
+gradlew.bat

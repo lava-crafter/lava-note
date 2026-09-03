@@ -42,7 +42,14 @@ internal class FileImageObjectRenderer {
             priority = ImageRasterPriority.VISIBLE,
         )
         val result = decoder.decode(request) as? ImageDecodeResult.Success ?: return
-        ImageObjectRenderer(Long.MAX_VALUE) { _, _ -> result.bitmap }.renderImage(
+        val snapshot = com.lavacrafter.notes.ink.image.ImageBitmapSnapshot(
+            key = request.key,
+            bitmap = result.bitmap,
+            sourceWidthPx = result.sourceWidthPx,
+            sourceHeightPx = result.sourceHeightPx,
+            isFullSource = result.isFullSource,
+        )
+        ImageObjectRenderer(Long.MAX_VALUE) { _, _ -> snapshot }.renderImage(
             canvas = canvas,
             imageObject = imageObject,
             noteId = noteId,

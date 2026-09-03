@@ -9,7 +9,6 @@ import com.lavacrafter.notes.ink.image.ImageRasterPriority
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -82,17 +81,35 @@ class ImageRenderPlannerTest {
 
     @Test
     fun physicalRequirementChangesOnlyAtBucketBoundary() {
-        val first = plan(images = listOf(image(1L, 100f, width = 100f)), state = CanvasViewportMotionState.Settled, scale = 1f)
-        val withinBucket = plan(images = listOf(image(1L, 100f, width = 100f)), state = CanvasViewportMotionState.Settled, scale = 1.1f)
-        val larger = plan(images = listOf(image(1L, 100f, width = 100f)), state = CanvasViewportMotionState.Settled, scale = 1.3f)
+        val first = plan(images = listOf(image(1L, 100f, width = 100f)), state = CanvasViewportMotionState.Settled, stableScale = 1f)
+        val withinBucket = plan(images = listOf(image(1L, 100f, width = 100f)), state = CanvasViewportMotionState.Settled, stableScale = 1.1f)
+        val larger = plan(images = listOf(image(1L, 100f, width = 100f)), state = CanvasViewportMotionState.Settled, stableScale = 1.3f)
 
         assertEquals(first.requiredRequests.single().key.bucket, withinBucket.requiredRequests.single().key.bucket)
         assertTrue(larger.requiredRequests.single().key.bucket.maxDimensionPx > first.requiredRequests.single().key.bucket.maxDimensionPx)
     }
 
     @Test
-    fun zoomUnsettledPreservesExistingDemand() {
-        assertNull(planOrNull(images = listOf(image(1L, 20f)), state = CanvasViewportMotionState.ZoomUnsettled, scale = 3f))
+    fun zoomUnsettledPlansVisibleImageAtLiveScaleOnly() {
+        val demand = plan(
+            images = listOf(image(1L, 20f, width = 100f), image(2L, 150f, width = 100f)),
+            state = CanvasViewportMotionState.ZoomUnsettled,
+            stableScale = 1f,
+            liveScale = 3f,
+        )
+
+        assertEquals(listOf("1"), demand.requiredRequests.map { it.consumerImageIds.single() })
+        assertTrue(demand.requiredRequests.single().key.bucket.maxDimensionPx >= 300)
+    }
+
+    @Test
+    fun liveZoomChangesDemandOnlyAtCanonicalBucketBoundary() {
+        val first = plan(images = listOf(image(1L, 20f, width = 100f)), state = CanvasViewportMotionState.ZoomUnsettled, liveScale = 1f)
+        val within = plan(images = listOf(image(1L, 20f, width = 100f)), state = CanvasViewportMotionState.ZoomUnsettled, liveScale = 1.1f)
+        val promoted = plan(images = listOf(image(1L, 20f, width = 100f)), state = CanvasViewportMotionState.ZoomUnsettled, liveScale = 1.3f)
+
+        assertEquals(first.requiredRequests.single().key.bucket, within.requiredRequests.single().key.bucket)
+        assertTrue(promoted.requiredRequests.single().key.bucket.maxDimensionPx > first.requiredRequests.single().key.bucket.maxDimensionPx)
     }
 
     @Test
@@ -111,14 +128,16 @@ class ImageRenderPlannerTest {
         images: List<ImageObjectData>,
         state: CanvasViewportMotionState,
         velocityX: Float = 0f,
-        scale: Float = 1f,
-    ) = requireNotNull(planOrNull(images, state, velocityX, scale))
+        stableScale: Float = 1f,
+        liveScale: Float = stableScale,
+    ) = requireNotNull(planOrNull(images, state, velocityX, stableScale, liveScale))
 
     private fun planOrNull(
         images: List<ImageObjectData>,
         state: CanvasViewportMotionState,
         velocityX: Float = 0f,
-        scale: Float = 1f,
+        stableScale: Float = 1f,
+        liveScale: Float = stableScale,
     ) = planner.plan(
         CanvasRenderContext(
             sceneSnapshot = scene(images),
@@ -126,8 +145,8 @@ class ImageRenderPlannerTest {
                 state = state,
                 stableViewportRect = RectF(0f, 0f, 100f, 100f),
                 currentViewportRect = RectF(0f, 0f, 100f, 100f),
-                stableScale = scale,
-                liveScale = scale,
+                stableScale = stableScale,
+                liveScale = liveScale,
                 screenfulDistance = 0f,
                 documentVelocityX = velocityX,
                 documentVelocityY = 0f,

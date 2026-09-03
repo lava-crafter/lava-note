@@ -5,6 +5,8 @@ import android.os.SystemClock
 import android.util.Log
 import com.lavacrafter.notes.ink.pdf.PdfRenderDebugDiagnostics
 import com.lavacrafter.notes.ink.pdf.PdfRenderDebugSnapshot
+import com.lavacrafter.notes.ink.image.ImageRenderDebugDiagnostics
+import com.lavacrafter.notes.ink.image.ImageRenderDebugSnapshot
 import org.json.JSONObject
 import java.io.File
 
@@ -70,6 +72,7 @@ object DebugTestDiagnostics {
     fun reset(context: Context) {
         eventFile(context).delete()
         PdfRenderDebugDiagnostics.clear()
+        ImageRenderDebugDiagnostics.clear()
     }
 
     /** Returns the latest renderer-owned snapshot for the benchmark note. */
@@ -81,4 +84,10 @@ object DebugTestDiagnostics {
 
     fun pdfRenderSnapshotHistory(noteId: Long): List<PdfRenderDebugSnapshot> =
         PdfRenderDebugDiagnostics.snapshotHistoryForNote(noteId)
+
+    fun latestImageRenderSnapshot(noteId: Long): ImageRenderDebugSnapshot? =
+        ImageRenderDebugDiagnostics.latestForNote(noteId)
+
+    fun imageRenderSnapshots(noteId: Long): List<ImageRenderDebugSnapshot> =
+        ImageRenderDebugDiagnostics.snapshotsForNote(noteId)
 }

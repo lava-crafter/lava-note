@@ -28,11 +28,13 @@ class ImageRenderParticipantTest {
             context(CanvasViewportMotionState.ZoomUnsettled, scale = 2f),
             CanvasRenderEvent.ViewportChanged(scene()),
         )
-        assertTrue(published.isEmpty())
-        participant.onRenderEvent(context(CanvasViewportMotionState.Settled, scale = 2f), CanvasRenderEvent.InteractionEnded)
-
         assertEquals(1, published.size)
         assertTrue(published.single().requiredRequests.isNotEmpty())
+        val update = participant.onRenderEvent(context(CanvasViewportMotionState.Settled, scale = 2f), CanvasRenderEvent.InteractionEnded)
+
+        assertEquals(2, published.size)
+        assertTrue(published.last().requiredRequests.isNotEmpty())
+        assertEquals(setOf(CanvasRenderResourceKind.Image), update.invalidateResources)
     }
 
     @Test
@@ -41,6 +43,18 @@ class ImageRenderParticipantTest {
         val update = participant.onRenderEvent(
             context(CanvasViewportMotionState.Settled),
             CanvasRenderEvent.ResourceReady(identity(), CanvasRenderWorkClass.VisibleExact),
+        )
+
+        assertEquals(setOf(CanvasRenderResourceKind.Image), update.invalidateResources)
+    }
+
+    @Test
+    fun viewportChangeInvalidatesImageLayerEvenWhenRasterIsAlreadyCached() {
+        val participant = ImageRenderParticipant(ImageRenderPlanner(), {})
+
+        val update = participant.onRenderEvent(
+            context(CanvasViewportMotionState.MediumMove),
+            CanvasRenderEvent.ViewportChanged(scene()),
         )
 
         assertEquals(setOf(CanvasRenderResourceKind.Image), update.invalidateResources)

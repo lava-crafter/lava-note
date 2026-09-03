@@ -25,18 +25,24 @@ internal class ImageRenderPlanner(
         require(cacheBudgetBytes > 0L) { "Image cache budget must be positive" }
     }
 
-    /** Returns null when the current gesture must retain the prior demand without churn. */
+    /** Canonical buckets keep live zoom demand stable between physical quality boundaries. */
     fun plan(context: CanvasRenderContext): ImageDemand? {
-        if (!context.renderingActive || context.motion.state == CanvasViewportMotionState.ZoomUnsettled) return null
+        if (!context.renderingActive) return null
         val viewport = context.motion.currentViewportRect ?: return ImageDemand.empty(context.planEpoch)
+        val targetScale = when (context.motion.state) {
+            CanvasViewportMotionState.Settled -> context.motion.stableScale
+            else -> context.motion.liveScale
+        }
         val requests = LinkedHashMap<ImageRasterKey, ImageRasterRequest>()
-        addRegionRequests(context.sceneSnapshot, viewport, context.motion.stableScale, ImageRasterPriority.VISIBLE, requests)
+        addRegionRequests(context.sceneSnapshot, viewport, targetScale, ImageRasterPriority.VISIBLE, requests)
 
         when (context.motion.state) {
-            CanvasViewportMotionState.RealtimeInk -> Unit
+            CanvasViewportMotionState.RealtimeInk,
+            CanvasViewportMotionState.ZoomUnsettled,
+            -> Unit
             CanvasViewportMotionState.FarOrFastMove -> {
                 forwardRegion(viewport, context.motion)?.let { region ->
-                    addRegionRequests(context.sceneSnapshot, region, context.motion.stableScale, ImageRasterPriority.NEARBY_PREFETCH, requests)
+                    addRegionRequests(context.sceneSnapshot, region, targetScale, ImageRasterPriority.NEARBY_PREFETCH, requests)
                 }
             }
 
@@ -45,7 +51,6 @@ internal class ImageRenderPlanner(
             CanvasViewportMotionState.MediumMove,
             -> addNearbyRequests(context, viewport, requests)
 
-            CanvasViewportMotionState.ZoomUnsettled -> error("ZoomUnsettled returns before planning")
         }
         return ImageDemand(context.planEpoch, requests.values.toList())
     }
