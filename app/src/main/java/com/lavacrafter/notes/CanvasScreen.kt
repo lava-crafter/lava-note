@@ -32,6 +32,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -267,6 +268,7 @@ internal fun CanvasScreen(
     )
     val canvasUiState = retainedCanvasUiState ?: rememberedCanvasUiState
     var readingMode by remember(noteId) { mutableStateOf(readingModeActive) }
+    var twoFingerScrollOnlyEnabled by rememberSaveable { mutableStateOf(false) }
     var pendingReadingFit by remember(noteId) { mutableStateOf(readingModeActive) }
     val latestViewportPersistence = rememberUpdatedState(onCanvasViewportPersisted)
     val viewportPersistenceCoordinator = remember(noteId, canvasUiState) {
@@ -883,6 +885,7 @@ internal fun CanvasScreen(
     val currentBrush = brushController.currentBrush(selectedToolType)
     val selectedToolTypeState = rememberUpdatedState(selectedToolType)
     val palmRejectionEnabledState = rememberUpdatedState(palmRejectionEnabled)
+    val twoFingerScrollOnlyEnabledState = rememberUpdatedState(twoFingerScrollOnlyEnabled)
     val touchNavigationActiveState = rememberUpdatedState(inputRouteState.touchNavigationActive)
     val currentBrushState = rememberUpdatedState(currentBrush)
 
@@ -1304,13 +1307,13 @@ internal fun CanvasScreen(
             topAnchorY = fastScrollTopAnchorPx,
         )
 
-        LaunchedEffect(offsetY, isTransforming, viewportFlingJob != null) {
+        LaunchedEffect(offsetY, isTransforming, viewportFlingJob != null, twoFingerScrollOnlyEnabled) {
             fun updateFastScrollVisibility() {
                 fastScrollState.updateScrollState(
                     offsetY = offsetY,
                     isTransforming = isTransforming,
                     flingActive = viewportFlingJob != null,
-                    canScroll = fastScrollCanScroll,
+                    canScroll = fastScrollCanScroll && !twoFingerScrollOnlyEnabled,
                     nowUptimeMs = SystemClock.uptimeMillis(),
                     minimumFlingVelocityPxPerSecond = ViewConfiguration.get(context).scaledMinimumFlingVelocity.toFloat(),
                 )
@@ -1324,8 +1327,8 @@ internal fun CanvasScreen(
             }
         }
 
-        LaunchedEffect(inputRouteState.touchNavigationActive, inputState.touchNavigationPointerCount) {
-            if (inputRouteState.touchNavigationActive && inputState.touchNavigationPointerCount >= 2) {
+        LaunchedEffect(inputRouteState.touchNavigationActive, inputState.touchNavigationPointerCount, twoFingerScrollOnlyEnabled) {
+            if (!twoFingerScrollOnlyEnabled && inputRouteState.touchNavigationActive && inputState.touchNavigationPointerCount >= 2) {
                 markHistoryZoomObserved()
             }
         }
@@ -1486,6 +1489,7 @@ internal fun CanvasScreen(
             currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, currentCanvasScale()) },
             selectedToolTypeProvider = { selectedToolTypeState.value },
             palmRejectionEnabledProvider = { palmRejectionEnabledState.value },
+            twoFingerScrollOnlyEnabledProvider = { twoFingerScrollOnlyEnabledState.value },
         )
 
         val lowLatencyTouchDispatcher = strokeSession.createLowLatencyTouchDispatcher(
@@ -1538,6 +1542,7 @@ internal fun CanvasScreen(
                     },
                     palmRejectionEnabled = palmRejectionEnabledState.value,
                     isSamsungSpenLike = ::isSamsungSpenLike,
+                    twoFingerScrollOnly = twoFingerScrollOnlyEnabledState.value,
                 )
             },
             cancelViewportFling = viewportController::cancelFling,
@@ -1606,6 +1611,7 @@ internal fun CanvasScreen(
 
         fun dispatchCanvasLongPressEvent(event: MotionEvent) {
             if (event.actionMasked == MotionEvent.ACTION_DOWN) pasteMenuState = null
+            if (twoFingerScrollOnlyEnabledState.value) return
             canvasLongPressDetector.onTouchEvent(event)
         }
 
@@ -1777,6 +1783,7 @@ internal fun CanvasScreen(
                             }
                         }
                         val fastScrollGutterHit = action == CanvasPointerAction.Down &&
+                            !twoFingerScrollOnlyEnabledState.value &&
                             fastScrollState.interactive &&
                             isTouchPointer &&
                             !isPalmLikeTouch &&
@@ -1794,7 +1801,7 @@ internal fun CanvasScreen(
                             pointerId = rawEvent.getPointerId(pointerIndex),
                             isStylusOrEraser = isStylusOrEraser,
                             isFastScrollGutterHit = fastScrollGutterHit,
-                            fastScrollInteractive = fastScrollState.interactive,
+                            fastScrollInteractive = fastScrollState.interactive && !twoFingerScrollOnlyEnabledState.value,
                             mathOwnsDown = false,
                             isPalmLikeTouch = isPalmLikeTouch,
                         )
@@ -1954,7 +1961,7 @@ internal fun CanvasScreen(
                     selectionMenuVisible = selectionMenuVisible,
                     selectionMenuAnchor = selectionMenuAnchor,
                     selectedImageObjectId = selectedImageObjectId,
-                    fastScrollVisible = fastScrollState.visible,
+                    fastScrollVisible = fastScrollState.visible && !twoFingerScrollOnlyEnabled,
                     scrollProgress = scrollProgress,
                     fastScrollDocumentHeightPx = fastScrollDocumentHeightPx,
                     fastScrollVisibleDocumentHeightPx = visibleDocumentHeightPx,
@@ -2464,6 +2471,23 @@ internal fun CanvasScreen(
                 sidebarVisible = effectiveSidebarVisible,
                 onSidebarVisibleChange = ::setSidebarVisible,
                 sidebarToggleEligible = hostWorkspaceChrome || workspaceSidebarState == null,
+                twoFingerScrollOnlyEnabled = twoFingerScrollOnlyEnabled,
+                onTwoFingerScrollOnlyChange = { enabled ->
+                    if (enabled != twoFingerScrollOnlyEnabled) {
+                        val hadNavigationStream = touchNavigationController.hasTouchNavigationStream()
+                        val wasDragging = touchNavigationController.isDragging()
+                        touchNavigationController.cancelTouchNavigation(
+                            suppressUntilAllPointersUp = hadNavigationStream,
+                        )
+                        if (wasDragging) endViewportTouchInteraction()
+                        val finishedFastScroll = finishFastScrollInteraction(reason = "two_finger_scroll_mode_change")
+                        viewportController.cancelFling()
+                        if (!finishedFastScroll && !viewportController.springBackIfNeeded()) {
+                            publishSettledViewportMotion("two_finger_scroll_mode_change")
+                        }
+                        twoFingerScrollOnlyEnabled = enabled
+                    }
+                },
                 activeStylusStroke = inputRouteState.activeStylusStroke,
                 onMoreBoundsChanged = { canvasMoreBoundsInRoot = it },
                 onSidebarToggleBoundsChanged = { sidebarToggleBoundsInRoot = it },

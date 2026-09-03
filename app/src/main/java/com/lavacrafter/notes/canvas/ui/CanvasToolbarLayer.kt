@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.Hexagon
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -190,6 +191,7 @@ private fun toolbarActionLabelResource(action: ToolbarAction): Int = when (actio
     ToolbarAction.SHAPES -> R.string.toolbar_action_shapes
     ToolbarAction.UNDO -> R.string.toolbar_action_undo
     ToolbarAction.REDO -> R.string.toolbar_action_redo
+    ToolbarAction.TWO_FINGER_SCROLL -> R.string.toolbar_action_two_finger_scroll
 }
 
 @Composable
@@ -227,6 +229,8 @@ internal fun BoxScope.CanvasToolbarLayer(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onAddPage: () -> Unit,
+    twoFingerScrollOnlyEnabled: Boolean = false,
+    onTwoFingerScrollOnlyChange: (Boolean) -> Unit = {},
     activeStylusStroke: Boolean = false,
     horizontalDockLeadingInset: Dp = 0.dp,
     horizontalDockTrailingInset: Dp = 0.dp,
@@ -334,6 +338,7 @@ internal fun BoxScope.CanvasToolbarLayer(
             ToolbarAction.MATH_EDITOR -> onOpenMathEditor(MathEditorOperation.FUNCTION)
             ToolbarAction.UNDO -> onUndo()
             ToolbarAction.REDO -> onRedo()
+            ToolbarAction.TWO_FINGER_SCROLL -> onTwoFingerScrollOnlyChange(!twoFingerScrollOnlyEnabled)
         }
     }
 
@@ -646,6 +651,18 @@ internal fun BoxScope.CanvasToolbarLayer(
                     modifier = Modifier.automationTag(AutomationTags.canvasActionRedo),
                     buttonSize = metrics.actionSlotSize,
                     iconSize = metrics.glyphSize(),
+                )
+            }
+
+            ToolbarAction.TWO_FINGER_SCROLL -> {
+                ToolbarActionIconButton(
+                    icon = Icons.Default.PanTool,
+                    contentDescription = stringResource(R.string.toolbar_action_two_finger_scroll),
+                    selected = twoFingerScrollOnlyEnabled,
+                    onClick = { performToolbarAction(ToolbarAction.TWO_FINGER_SCROLL) },
+                    buttonSize = metrics.actionSlotSize,
+                    iconSize = metrics.glyphSize(),
+                    visualInset = metrics.selectionVisualInset,
                 )
             }
         }

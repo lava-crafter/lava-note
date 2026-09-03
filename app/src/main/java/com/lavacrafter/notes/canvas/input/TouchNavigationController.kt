@@ -109,7 +109,17 @@ internal class TouchNavigationController(
         excludeActionIndex: Boolean = false,
         palmRejectionEnabled: Boolean,
         isSamsungSpenLike: (MotionEvent) -> Boolean,
+        twoFingerScrollOnly: Boolean = false,
     ) {
+        if (twoFingerScrollOnly) {
+            onTwoFingerScrollOnlyPointersChanged(
+                event = event,
+                excludeActionIndex = excludeActionIndex,
+                palmRejectionEnabled = palmRejectionEnabled,
+                isSamsungSpenLike = isSamsungSpenLike,
+            )
+            return
+        }
         if (navigationState == TouchNavigationState.Suppressed) {
             updateTouchNavigationTracking(touchNavigationPoints(event, excludeActionIndex), active = false)
             return
@@ -139,7 +149,16 @@ internal class TouchNavigationController(
         excludeActionIndex: Boolean = true,
         palmRejectionEnabled: Boolean,
         isSamsungSpenLike: (MotionEvent) -> Boolean,
+        twoFingerScrollOnly: Boolean = false,
     ): Velocity? {
+        if (twoFingerScrollOnly) {
+            return finishTwoFingerScrollOnlyNavigation(
+                event = event,
+                excludeActionIndex = excludeActionIndex,
+                palmRejectionEnabled = palmRejectionEnabled,
+                isSamsungSpenLike = isSamsungSpenLike,
+            )
+        }
         if (palmRejectionEnabled && PalmInputPolicy.eventHasPalmTouch(event, isSamsungSpenLike)) {
             suppress(event)
         }
@@ -182,8 +201,17 @@ internal class TouchNavigationController(
         return (decision as? ViewportFlingDecision.Accepted)?.let { Velocity(it.velocityX, it.velocityY) }
     }
 
-    fun cancelTouchNavigation() {
-        reset()
+    fun cancelTouchNavigation(suppressUntilAllPointersUp: Boolean = false) {
+        if (suppressUntilAllPointersUp && hasTouchNavigationStream()) {
+            navigationState = TouchNavigationState.Suppressed
+            initialCentroid = null
+            initialUptimeMillis = 0L
+            totalDragDistancePx = 0f
+            lastMeaningfulMoveUptimeMillis = 0L
+            updateTouchNavigationTracking(emptyList(), active = false)
+        } else {
+            reset()
+        }
     }
 
     fun applyTouchNavigationGesture(
@@ -198,7 +226,23 @@ internal class TouchNavigationController(
         applyViewportPosition: (PreciseViewportPosition) -> Unit,
         palmRejectionEnabled: Boolean,
         isSamsungSpenLike: (MotionEvent) -> Boolean,
+        twoFingerScrollOnly: Boolean = false,
     ): TouchNavigationMoveResult {
+        if (twoFingerScrollOnly) {
+            return applyTwoFingerScrollOnlyGesture(
+                event = event,
+                currentViewportPosition = currentViewportPosition,
+                minCanvasScale = minCanvasScale,
+                viewportWidth = viewportWidth,
+                viewportHeight = viewportHeight,
+                normalizeViewportOffsets = normalizeViewportOffsets,
+                normalizeViewportPosition = normalizeViewportPosition,
+                resolveDirectDragViewportPosition = resolveDirectDragViewportPosition,
+                applyViewportPosition = applyViewportPosition,
+                palmRejectionEnabled = palmRejectionEnabled,
+                isSamsungSpenLike = isSamsungSpenLike,
+            )
+        }
         if (!hasTouchNavigationStream()) {
             return TouchNavigationMoveResult(handled = false)
         }
@@ -281,6 +325,140 @@ internal class TouchNavigationController(
             recordVelocitySample(points, event.eventTime)
         }
         return TouchNavigationMoveResult(handled = true, startedDragging = startedDragging)
+    }
+
+    private fun onTwoFingerScrollOnlyPointersChanged(
+        event: MotionEvent,
+        excludeActionIndex: Boolean,
+        palmRejectionEnabled: Boolean,
+        isSamsungSpenLike: (MotionEvent) -> Boolean,
+    ) {
+        if (navigationState == TouchNavigationState.Suppressed) {
+            updateTouchNavigationTracking(touchNavigationPoints(event, excludeActionIndex), active = false)
+            return
+        }
+        if (palmRejectionEnabled && PalmInputPolicy.eventHasPalmTouch(event, isSamsungSpenLike)) {
+            suppress(event)
+            return
+        }
+        val points = touchNavigationPoints(event, excludeActionIndex)
+        if (points.size > 2) {
+            suppress(event)
+            return
+        }
+        if (navigationState == TouchNavigationState.Idle) {
+            clearGestureTracking()
+            navigationState = TouchNavigationState.Pending
+            initialCentroid = points.takeIf { it.isNotEmpty() }?.let(::calculateCentroid)
+            initialUptimeMillis = event.eventTime
+            lastMeaningfulMoveUptimeMillis = event.eventTime
+        }
+        if (points.size == 2) {
+            gestureHadMultiTouch = true
+            activate(points, event.eventTime)
+            return
+        }
+        updateTouchNavigationTracking(points, active = false)
+    }
+
+    private fun finishTwoFingerScrollOnlyNavigation(
+        event: MotionEvent,
+        excludeActionIndex: Boolean,
+        palmRejectionEnabled: Boolean,
+        isSamsungSpenLike: (MotionEvent) -> Boolean,
+    ): Velocity? {
+        if (navigationState != TouchNavigationState.Suppressed &&
+            palmRejectionEnabled && PalmInputPolicy.eventHasPalmTouch(event, isSamsungSpenLike)
+        ) {
+            suppress(event)
+        }
+        val activePoints = touchNavigationPoints(event)
+        if (navigationState != TouchNavigationState.Suppressed && activePoints.size > 2) {
+            suppress(event)
+        }
+        val remainingPoints = touchNavigationPoints(event, excludeActionIndex)
+        if (navigationState == TouchNavigationState.Suppressed) {
+            if (remainingPoints.isEmpty()) reset()
+            else updateTouchNavigationTracking(remainingPoints, active = false)
+            return null
+        }
+        if (remainingPoints.isEmpty()) {
+            reset()
+            return null
+        }
+        if (navigationState == TouchNavigationState.Dragging && remainingPoints.size != 2) {
+            transitionToPending(remainingPoints, event.eventTime)
+            return null
+        }
+        updateTouchNavigationTracking(remainingPoints, active = isDragging())
+        return null
+    }
+
+    private fun applyTwoFingerScrollOnlyGesture(
+        event: MotionEvent,
+        currentViewportPosition: PreciseViewportPosition,
+        minCanvasScale: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        normalizeViewportOffsets: (Float, Float, Float, Float, Float) -> Offset,
+        normalizeViewportPosition: (Double, Double, Float, Float, Float) -> PreciseViewportPosition,
+        resolveDirectDragViewportPosition: (Double, Double, Float, Float, Float) -> PreciseViewportPosition,
+        applyViewportPosition: (PreciseViewportPosition) -> Unit,
+        palmRejectionEnabled: Boolean,
+        isSamsungSpenLike: (MotionEvent) -> Boolean,
+    ): TouchNavigationMoveResult {
+        if (!hasTouchNavigationStream()) return TouchNavigationMoveResult(handled = false)
+        if (navigationState == TouchNavigationState.Suppressed) {
+            return TouchNavigationMoveResult(handled = true)
+        }
+        if (palmRejectionEnabled && PalmInputPolicy.eventHasPalmTouch(event, isSamsungSpenLike)) {
+            val cancelledDragging = isDragging()
+            suppress(event)
+            return TouchNavigationMoveResult(handled = true, cancelledDragging = cancelledDragging)
+        }
+        val points = touchNavigationPoints(event)
+        if (points.size > 2) {
+            val cancelledDragging = isDragging()
+            suppress(event)
+            return TouchNavigationMoveResult(handled = true, cancelledDragging = cancelledDragging)
+        }
+        if (points.isEmpty()) {
+            reset()
+            return TouchNavigationMoveResult(handled = false)
+        }
+        if (points.size != 2) {
+            val cancelledDragging = isDragging()
+            if (cancelledDragging) transitionToPending(points, event.eventTime)
+            else updateTouchNavigationTracking(points, active = false)
+            return TouchNavigationMoveResult(handled = true, cancelledDragging = cancelledDragging)
+        }
+        if (navigationState == TouchNavigationState.Pending) {
+            gestureHadMultiTouch = true
+            activate(points, event.eventTime)
+            return TouchNavigationMoveResult(handled = true, startedDragging = true)
+        }
+
+        val centroid = calculateCentroid(points)
+        val pan = state.touchNavigationCentroid?.let { previousCentroid ->
+            Offset(centroid.x - previousCentroid.x, centroid.y - previousCentroid.y)
+        } ?: Offset.Zero
+        applyGesture(
+            centroid = centroid,
+            pan = pan,
+            zoom = 1f,
+            currentViewportPosition = currentViewportPosition,
+            minCanvasScale = minCanvasScale,
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            normalizeViewportOffsets = normalizeViewportOffsets,
+            normalizeViewportPosition = normalizeViewportPosition,
+            resolveDirectDragViewportPosition = resolveDirectDragViewportPosition,
+            applyViewportPosition = applyViewportPosition,
+            directDrag = false,
+        )
+        recordMeaningfulMotion(pan, event.eventTime)
+        updateTouchNavigationTracking(points, active = true)
+        return TouchNavigationMoveResult(handled = true)
     }
 
     private fun applyGesture(
@@ -375,6 +553,16 @@ internal class TouchNavigationController(
         navigationState = TouchNavigationState.Suppressed
         clearGestureTracking()
         updateTouchNavigationTracking(touchNavigationPoints(event), active = false)
+    }
+
+    private fun transitionToPending(points: List<Offset>, eventTime: Long) {
+        navigationState = TouchNavigationState.Pending
+        initialCentroid = points.takeIf { it.isNotEmpty() }?.let(::calculateCentroid)
+        initialUptimeMillis = eventTime
+        totalDragDistancePx = 0f
+        lastMeaningfulMoveUptimeMillis = eventTime
+        updateTouchNavigationTracking(points, active = false)
+        clearGestureTracking()
     }
 
     private fun reset() {

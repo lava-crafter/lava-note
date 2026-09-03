@@ -65,7 +65,9 @@ internal class LowLatencyTouchDispatcher(
         // Fingers always navigate while the lasso tool is active. The selection overlay
         // accepts stylus input only, so routing fingers here avoids creating a zero-length
         // lasso on tap and keeps one/two-finger pan and zoom available.
-        val isTouchNavigationCandidate = environment.palmRejectionEnabled() || environment.selectedToolType() == ToolType.LASSO
+        val isTouchNavigationCandidate = environment.palmRejectionEnabled() ||
+            environment.selectedToolType() == ToolType.LASSO ||
+            environment.twoFingerScrollOnlyEnabled()
 
         logInputClassification(
             event = event,
@@ -93,7 +95,9 @@ internal class LowLatencyTouchDispatcher(
             }
         }
 
-        if (isTouchNavigationCandidate && !isStylusLikeTool && !isActivePointerStylus) {
+        if ((isTouchNavigationCandidate || touchNavigationController.hasTouchNavigationStream()) &&
+            !isStylusLikeTool && !isActivePointerStylus
+        ) {
             when (event.actionMasked) {
             MotionEvent.ACTION_DOWN,
             MotionEvent.ACTION_POINTER_DOWN -> {
@@ -106,9 +110,13 @@ internal class LowLatencyTouchDispatcher(
                         event = event,
                         palmRejectionEnabled = environment.palmRejectionEnabled(),
                         isSamsungSpenLike = isSamsungSpenLike,
+                        twoFingerScrollOnly = environment.twoFingerScrollOnlyEnabled(),
                     )
                     if (!wasDragging && touchNavigationController.isDragging()) {
                         onTouchNavigationInteractionStart()
+                    } else if (wasDragging && !touchNavigationController.isDragging()) {
+                        onTouchNavigationInteractionEnd()
+                        settleTouchNavigation()
                     }
                     return true
                 }
@@ -140,6 +148,7 @@ internal class LowLatencyTouchDispatcher(
                         excludeActionIndex = true,
                         palmRejectionEnabled = environment.palmRejectionEnabled(),
                         isSamsungSpenLike = isSamsungSpenLike,
+                        twoFingerScrollOnly = environment.twoFingerScrollOnlyEnabled(),
                     )
                     if (wasDragging && !touchNavigationController.isDragging()) {
                         completeTouchNavigationInteraction(flingVelocity)

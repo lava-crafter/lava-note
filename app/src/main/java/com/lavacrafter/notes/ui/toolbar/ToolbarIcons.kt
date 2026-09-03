@@ -34,6 +34,7 @@ fun getToolbarActionIcon(action: ToolbarAction): ImageVector {
         ToolbarAction.SHAPES -> Icons.Default.Hexagon
         ToolbarAction.UNDO -> Icons.AutoMirrored.Filled.Undo
         ToolbarAction.REDO -> Icons.AutoMirrored.Filled.Redo
+        ToolbarAction.TWO_FINGER_SCROLL -> Icons.Default.PanTool
     }
 }
 
@@ -50,5 +51,6 @@ fun getToolbarActionLabel(action: ToolbarAction): String {
         ToolbarAction.SHAPES -> "Shapes"
         ToolbarAction.UNDO -> "Undo"
         ToolbarAction.REDO -> "Redo"
+        ToolbarAction.TWO_FINGER_SCROLL -> "Two-finger scroll"
     }
 }
