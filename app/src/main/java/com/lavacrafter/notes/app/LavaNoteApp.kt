@@ -18,12 +18,14 @@ import com.lavacrafter.notes.SettingsViewModel
 import com.lavacrafter.notes.workspace.WorkspaceEvent
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 
 @Composable
 fun LavaNoteApp(
     appContainer: AppContainer,
     windowClass: LavaWindowClass,
+    externalPdfOpenRequests: Flow<ExternalPdfOpenRequest>,
 ) {
     val settingsViewModel: SettingsViewModel = viewModel(factory = appContainer.viewModelFactory)
     val settingsState by settingsViewModel.uiState.collectAsState()

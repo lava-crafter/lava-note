@@ -42,6 +42,9 @@ interface NoteDao {
     @Query("SELECT * FROM folders WHERE id = :id")
     suspend fun getFolderById(id: Long): FolderEntity?
 
+    @Query("SELECT * FROM folders WHERE parentId IS NULL AND name = :name ORDER BY id ASC LIMIT 1")
+    suspend fun getRootFolderByName(name: String): FolderEntity?
+
     @Query("SELECT * FROM notes ORDER BY id ASC")
     suspend fun getAllNotesSnapshot(): List<NoteEntity>
 
@@ -50,6 +53,12 @@ interface NoteDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertFolder(folder: FolderEntity): Long
+
+    @Transaction
+    suspend fun ensureRootFolder(name: String): Long {
+        return getRootFolderByName(name)?.id
+            ?: insertFolder(FolderEntity(name = name))
+    }
 
     @Update
     suspend fun updateFolder(folder: FolderEntity)

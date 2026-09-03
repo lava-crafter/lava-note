@@ -126,6 +126,23 @@ class LibraryRepositoryTest {
     }
 
     @Test
+    fun ensureRootFolderReusesOnlyTheRootFolderWithTheSameName() = runBlocking {
+        val parentId = database.noteDao().insertFolder(FolderEntity(name = "Parent"))
+        database.noteDao().insertFolder(FolderEntity(name = "Lost+found", parentId = parentId))
+
+        val firstId = repository.ensureRootFolder("Lost+found")
+        val secondId = repository.ensureRootFolder("Lost+found")
+
+        assertEquals(firstId, secondId)
+        assertEquals(null, database.noteDao().getFolderById(firstId)?.parentId)
+        assertEquals(
+            1,
+            database.noteDao().getAllFoldersSnapshot()
+                .count { it.name == "Lost+found" && it.parentId == null },
+        )
+    }
+
+    @Test
     fun renameFolderUpdatesInPlaceAndPreservesNoteMembership() = runBlocking {
         val folderId = database.noteDao().insertFolder(FolderEntity(name = "Original"))
         val noteId = repository.createNote("Inside", folderId)

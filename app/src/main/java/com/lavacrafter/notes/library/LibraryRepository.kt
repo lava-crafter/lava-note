@@ -59,6 +59,9 @@ class LibraryRepository(
         )
     }
 
+    /** Returns the existing root-level folder with [name], or atomically creates it. */
+    suspend fun ensureRootFolder(name: String): Long = noteDao.ensureRootFolder(name)
+
     suspend fun renameFolder(folderId: Long, name: String) {
         val trimmedName = name.trim()
         if (trimmedName.isBlank() || trimmedName.folderNameCodePointCount() > MAX_FOLDER_NAME_CODE_POINTS) return
@@ -256,6 +259,12 @@ class LibraryRepository(
 
     suspend fun moveNote(note: NoteEntity, targetFolderId: Long?) {
         noteDao.updateNote(note.copy(folderId = targetFolderId))
+    }
+
+    suspend fun moveNote(noteId: Long, targetFolderId: Long?): Boolean {
+        val note = noteDao.getNoteById(noteId) ?: return false
+        moveNote(note, targetFolderId)
+        return true
     }
 
     suspend fun copyNoteToFolder(note: NoteEntity, targetFolderId: Long?) {

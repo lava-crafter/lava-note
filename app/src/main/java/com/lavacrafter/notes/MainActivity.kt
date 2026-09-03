@@ -16,19 +16,27 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import android.content.Intent
 import android.os.Bundle
 import android.util.Log
 import android.view.MotionEvent
 import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
 import com.lavacrafter.notes.app.AppContainer
+import com.lavacrafter.notes.app.ExternalPdfOpenRequest
 import com.lavacrafter.notes.app.LavaNoteApp
+import com.lavacrafter.notes.app.externalPdfOpenRequestOrNull
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.canvas.WorkspaceInputTrace
 import com.lavacrafter.notes.ui.adaptive.calculateLavaWindowClass
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.receiveAsFlow
 
 class MainActivity : AppCompatActivity() {
+    private val externalPdfOpenRequests = Channel<ExternalPdfOpenRequest>(Channel.UNLIMITED)
+    private val externalPdfOpenRequestFlow = externalPdfOpenRequests.receiveAsFlow()
+
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         WorkspaceInputTrace.beginAtActivity(event)
         if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && WorkspaceInputTrace.isBoundaryEvent(event)) {
@@ -46,16 +54,28 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         Log.d("LavaNote", "MainActivity: onCreate")
         val appContainer = AppContainer(applicationContext)
+        enqueueExternalPdfOpenRequest(intent)
 
         try {
             setContent {
                 LavaNoteApp(
                     appContainer = appContainer,
                     windowClass = calculateLavaWindowClass(this),
+                    externalPdfOpenRequests = externalPdfOpenRequestFlow,
                 )
             }
         } catch (error: Exception) {
             Log.e("LavaNote", "Error in setContent", error)
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        enqueueExternalPdfOpenRequest(intent)
+    }
+
+    private fun enqueueExternalPdfOpenRequest(intent: Intent) {
+        intent.externalPdfOpenRequestOrNull()?.let(externalPdfOpenRequests::trySend)
     }
 }

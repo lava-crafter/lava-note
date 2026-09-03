@@ -11,6 +11,7 @@ import com.lavacrafter.notes.data.publishPreview
 import com.lavacrafter.notes.data.backup.NoteLibraryBackupService
 import com.lavacrafter.notes.library.LibraryRepository
 import com.lavacrafter.notes.library.DocumentLibraryPdfImportGateway
+import com.lavacrafter.notes.library.ExternalPdfOpenCoordinator
 import com.lavacrafter.notes.library.LibraryPdfImportCoordinator
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.workspace.WorkspaceRepository
@@ -60,6 +61,10 @@ class AppContainer(context: Context) {
                 }
             }.getOrNull()
         },
+    )
+    val externalPdfOpenCoordinator = ExternalPdfOpenCoordinator(
+        libraryRepository = libraryRepository,
+        pdfImportCoordinator = libraryPdfImportCoordinator,
     )
     val viewModelFactory = AppViewModelFactory(
         libraryRepository = libraryRepository,
