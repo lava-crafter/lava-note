@@ -238,4 +238,10 @@
     <string name="workspace_close_workspace">Close workspace</string>
     <string name="workspace_note_in_trash">This note is in Trash</string>
     <string name="workspace_remove_from_workspace">Remove from workspace</string>
+    <string name="external_pdf_importing">Importing PDF</string>
+    <string name="external_pdf_import_failed">Could not import this PDF</string>
+    <string name="external_pdf_max_documents">PDF imported to Lost+found. Close an open note to edit it.</string>
+    <string name="external_pdf_saved_in_lost_found">Safely saved in Lost+found</string>
+    <string name="external_pdf_save_to_library">Save to library</string>
+    <string name="external_pdf_placement_failed">Could not move this note. It remains safe in Lost+found.</string>
 </resources>

@@ -58,6 +58,7 @@ internal object AutomationTags {
     const val canvasActionMore = "canvas-action-more"
     const val workspaceActionCollapseTabs = "workspace-action-collapse-tabs"
     const val workspaceActionExpandTabs = "workspace-action-expand-tabs"
+    const val workspaceSaveExternalPdf = "workspace-action-save-external-pdf"
     const val workspaceBackDialog = "workspace-back-dialog"
     const val workspaceBackCloseTab = "workspace-action-back-close-tab"
     const val workspaceBackCloseWorkspace = "workspace-action-back-close-workspace"

@@ -115,9 +115,12 @@ class WorkspaceViewModel(
         }
         return result
     }
-    fun openStandaloneNote(noteId: Long): OpenNoteResult {
+    fun openStandaloneNote(
+        noteId: Long,
+        notifyOnMaxDocuments: Boolean = true,
+    ): OpenNoteResult {
         if (_managerState.value.globalTabCount >= MAX_OPEN_TABS) {
-            _events.tryEmit(WorkspaceEvent.MaxDocuments)
+            if (notifyOnMaxDocuments) _events.tryEmit(WorkspaceEvent.MaxDocuments)
             return OpenNoteResult.MaxDocuments
         }
         if (_managerState.value.activeWorkspaceId != null) captureCurrentWorkspaceBeforeSwitch()

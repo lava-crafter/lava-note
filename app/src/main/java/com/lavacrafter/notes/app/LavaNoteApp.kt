@@ -1,41 +1,102 @@
 package com.lavacrafter.notes.app
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.rememberNavController
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsViewModel
+import com.lavacrafter.notes.library.ExternalPdfPlacementResult
 import com.lavacrafter.notes.workspace.WorkspaceEvent
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 
 @Composable
 fun LavaNoteApp(
     appContainer: AppContainer,
     windowClass: LavaWindowClass,
+    externalPdfOpenRequests: Flow<ExternalPdfOpenRequest>,
+    initialExternalPdfOpenInProgress: Boolean = false,
 ) {
     val settingsViewModel: SettingsViewModel = viewModel(factory = appContainer.viewModelFactory)
     val settingsState by settingsViewModel.uiState.collectAsState()
     val workspaceViewModel: WorkspaceViewModel = viewModel(factory = appContainer.viewModelFactory)
+    val externalPdfSessionViewModel: ExternalPdfOpenSessionViewModel = viewModel()
+    val pendingPlacementNoteIds by externalPdfSessionViewModel.pendingPlacementNoteIds.collectAsState()
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    var externalPdfImportInProgress by remember {
+        mutableStateOf(initialExternalPdfOpenInProgress)
+    }
+    val externalPdfImportingDescription = stringResource(R.string.external_pdf_importing)
+    val externalPdfImportFailedMessage = stringResource(R.string.external_pdf_import_failed)
+    val externalPdfMaxDocumentsMessage = stringResource(R.string.external_pdf_max_documents)
+    val externalPdfPlacementFailedMessage = stringResource(R.string.external_pdf_placement_failed)
 
     LaunchedEffect(workspaceViewModel) {
         workspaceViewModel.events.collect { event ->
             when (event) {
-                WorkspaceEvent.MaxDocuments -> snackbarHostState.showSnackbar("最多只能打开 5 个笔记")
+                WorkspaceEvent.MaxDocuments -> {
+                    snackbarHostState.showSnackbar("最多只能打开 5 个笔记")
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(externalPdfOpenRequests, appContainer, workspaceViewModel, navController) {
+        externalPdfOpenRequests.collect { request ->
+            externalPdfImportInProgress = true
+            val outcome = try {
+                handleExternalPdfOpenRequest(
+                    request = request,
+                    importToLostAndFound = appContainer.externalPdfOpenCoordinator::importToLostAndFound,
+                    openStandaloneNote = { noteId ->
+                        workspaceViewModel.openStandaloneNote(
+                            noteId = noteId,
+                            notifyOnMaxDocuments = false,
+                        )
+                    },
+                    navigateToWorkspace = {
+                        navController.navigate(WORKSPACE_ROUTE) { launchSingleTop = true }
+                    },
+                )
+            } finally {
+                externalPdfImportInProgress = false
+            }
+            when (outcome) {
+                is ExternalPdfOpenOutcome.Opened -> {
+                    externalPdfSessionViewModel.markPendingPlacement(outcome.noteId)
+                }
+                is ExternalPdfOpenOutcome.RetainedInLostAndFound -> {
+                    externalPdfSessionViewModel.markPendingPlacement(outcome.noteId)
+                    snackbarHostState.showSnackbar(externalPdfMaxDocumentsMessage)
+                }
+                is ExternalPdfOpenOutcome.ImportFailed -> {
+                    snackbarHostState.showSnackbar(externalPdfImportFailedMessage)
+                }
             }
         }
     }
@@ -48,10 +109,39 @@ fun LavaNoteApp(
                 settingsViewModel = settingsViewModel,
                 workspaceViewModel = workspaceViewModel,
                 appContainer = appContainer,
+                pendingPlacementNoteIds = pendingPlacementNoteIds,
+                onPlaceExternalNote = { noteId, folderId ->
+                    scope.launch {
+                        when (appContainer.externalPdfOpenCoordinator.moveToFolder(noteId, folderId)) {
+                            ExternalPdfPlacementResult.Moved -> {
+                                externalPdfSessionViewModel.markPlaced(noteId)
+                            }
+                            ExternalPdfPlacementResult.NoteNotFound,
+                            is ExternalPdfPlacementResult.Failure,
+                            -> snackbarHostState.showSnackbar(externalPdfPlacementFailedMessage)
+                        }
+                    }
+                },
+                onDismissExternalNote = externalPdfSessionViewModel::markDismissed,
                 onPreviewPathUpdated = { noteId, previewResult ->
                     scope.launch { appContainer.publishPreview(noteId, previewResult) }
                 },
             )
+            if (externalPdfImportInProgress) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .semantics { contentDescription = externalPdfImportingDescription },
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        CircularProgressIndicator()
+                        Text(externalPdfImportingDescription)
+                    }
+                }
+            }
             SnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier.align(Alignment.BottomStart),

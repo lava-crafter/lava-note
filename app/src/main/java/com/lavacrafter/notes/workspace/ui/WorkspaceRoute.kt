@@ -75,6 +75,9 @@ internal fun WorkspaceRoute(
     onPreviewPathUpdated: (Long, NotePreviewGenerationResult) -> Unit,
     onWorkspaceEmpty: () -> Unit,
     libraryViewModel: WorkspaceLibraryViewModel,
+    pendingPlacementNoteIds: Set<Long>,
+    onPlaceExternalNote: (Long, Long?) -> Unit,
+    onDismissExternalNote: (Long) -> Unit,
     @Suppress("UNUSED_PARAMETER")
     windowClass: LavaWindowClass,
 ) {
@@ -377,6 +380,16 @@ internal fun WorkspaceRoute(
                 cancelHeightPx = cancelHeightPx, modifier = Modifier.fillMaxSize().zIndex(20f),
             )
         }
+        ExternalPdfPlacementAction(
+            pendingNoteId = focusedNoteId?.takeIf { it in pendingPlacementNoteIds },
+            folders = folders,
+            onFolderSelected = onPlaceExternalNote,
+            onDismiss = onDismissExternalNote,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(24.dp)
+                .zIndex(15f),
+        )
     }
 
     if (showBackChoiceDialog) {

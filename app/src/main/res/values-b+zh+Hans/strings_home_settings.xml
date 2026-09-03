@@ -238,4 +238,10 @@
     <string name="workspace_close_workspace">关闭工作区</string>
     <string name="workspace_note_in_trash">此笔记位于回收站</string>
     <string name="workspace_remove_from_workspace">从工作区移除</string>
+    <string name="external_pdf_importing">正在导入 PDF</string>
+    <string name="external_pdf_import_failed">无法导入此 PDF</string>
+    <string name="external_pdf_max_documents">PDF 已导入 Lost+found；关闭一个已打开笔记后即可编辑。</string>
+    <string name="external_pdf_saved_in_lost_found">已安全保存到 Lost+found</string>
+    <string name="external_pdf_save_to_library">保存到资料库</string>
+    <string name="external_pdf_placement_failed">无法移动此笔记；笔记仍安全保留在 Lost+found。</string>
 </resources>

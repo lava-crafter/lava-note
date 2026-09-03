@@ -59,6 +59,7 @@ internal object AutomationTags {
     inline val canvasActionMore: String? get() = null
     inline val workspaceActionCollapseTabs: String? get() = null
     inline val workspaceActionExpandTabs: String? get() = null
+    inline val workspaceSaveExternalPdf: String? get() = null
     inline val workspaceBackDialog: String? get() = null
     inline val workspaceBackCloseTab: String? get() = null
     inline val workspaceBackCloseWorkspace: String? get() = null
