@@ -28,6 +28,8 @@ class MainActivityWorkspaceRecoveryE2eTest {
         val fixture = DeviceTestFixture()
         val testId = "WORKSPACE-RECOVERY-E2E-01"
         val workspaceId = "test-workspace-recovery-workspace"
+        // The recovery fixture is pinned, so its catalog card belongs to All Notes.
+        selectHomeScope(AutomationTags.homeAllNotes)
         composeRule.waitUntil(timeoutMillis = 15_000L) {
             composeRule.onAllNodesWithTag("workspace-card:$workspaceId").fetchSemanticsNodes().isNotEmpty()
         }
@@ -85,5 +87,15 @@ class MainActivityWorkspaceRecoveryE2eTest {
     private fun restoredTabCount(fixture: DeviceTestFixture): Int = runBlocking {
         val entity = fixture.database.workspaceDao().getWorkspacesSnapshot().single()
         requireNotNull(WorkspaceSnapshotCodec.decode(entity.snapshotBlob)).tabs.size
+    }
+
+    private fun selectHomeScope(tag: String) {
+        if (composeRule.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) {
+            composeRule.onNodeWithTag(AutomationTags.homeToggleSidebar).performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+        }
+        composeRule.onNodeWithTag(tag, useUnmergedTree = true).performClick()
     }
 }

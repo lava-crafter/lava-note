@@ -27,7 +27,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [FolderEntity::class, NoteEntity::class, WorkspaceEntity::class, NoteLastSessionEntity::class],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -114,6 +114,15 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE notes ADD COLUMN previewRevision INTEGER NOT NULL DEFAULT 0")
+                // Version 7 previews were generated from the whole note and do not
+                // satisfy the version 8 first-page-only preview contract.
+                db.execSQL("UPDATE notes SET previewPath = NULL")
+            }
+        }
+
         @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
         fun closeAndClearForTesting() {
             synchronized(this) {
@@ -129,7 +138,15 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "lava_note_database"
                 )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(
+                    MIGRATION_1_2,
+                    MIGRATION_2_3,
+                    MIGRATION_3_4,
+                    MIGRATION_4_5,
+                    MIGRATION_5_6,
+                    MIGRATION_6_7,
+                    MIGRATION_7_8,
+                )
                 .fallbackToDestructiveMigration(true)
                 .build()
                 INSTANCE = instance

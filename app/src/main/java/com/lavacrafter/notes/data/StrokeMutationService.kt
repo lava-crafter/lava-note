@@ -9,7 +9,6 @@ internal class StrokeMutationService(
     private val strokeManager: StrokeManager,
     private val strokeBranchStore: StrokeBranchStore,
     private val branchPageContentStore: BranchPageContentStore,
-    private val documentLoader: NoteDocumentLoader,
 ) {
     fun appendAdd(noteId: Long, branchId: String, stroke: Stroke) {
         strokeBranchStore.appendAdd(
@@ -58,16 +57,16 @@ internal class StrokeMutationService(
         strokeBranchStore.appendClear(noteId, branchId)
     }
 
-    fun compact(noteId: Long, branchId: String, strokes: List<Stroke>): PreviewContent {
+    fun compact(noteId: Long, branchId: String, strokes: List<Stroke>): NotePreviewContent {
         val pages = branchPageContentStore.loadPageContents(noteId, branchId)
         val previewStrokes = strokeBranchStore.compact(
             noteId,
             branchId,
             strokes.map { it.withResolvedPageIdentity(pages) },
         )
-        return PreviewContent(
+        return NotePreviewContent(
             strokes = previewStrokes,
-            mathWidgets = documentLoader.loadResolvedMathWidgets(noteId, branchId, pages),
+            pageContents = pages,
         )
     }
 

@@ -267,7 +267,9 @@ private fun LibraryGridCard(entry: LibraryEntryUiModel) {
 
 @Composable
 private fun EntryPreview(entry: LibraryEntryUiModel, modifier: Modifier) {
-    val preview = remember(entry.note?.previewPath) { entry.note?.previewPath?.let(BitmapFactory::decodeFile) }
+    val preview = remember(entry.note?.previewPath, entry.note?.previewRevision) {
+        entry.note?.previewPath?.let(BitmapFactory::decodeFile)
+    }
     Box(
         modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.medium),
         contentAlignment = Alignment.Center,

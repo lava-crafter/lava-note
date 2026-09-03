@@ -1,15 +1,20 @@
 package com.lavacrafter.notes.workspace.ui
 
-import android.view.MotionEvent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.test.center
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.moveBy
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsUiState
@@ -86,73 +91,105 @@ class WorkspaceSplitGeometryTest {
     }
 
     @Test
-    fun splitResizeClaimsOnlyTouchOrMouseInThe24PxBoundaryBand() {
-        assertTrue(
-            isWorkspaceSplitResizeStart(
-                pointerType = PointerType.Touch,
-                position = Offset(324f, 20f),
-                horizontal = true,
-                boundaryPx = 300f,
-                hitHalfExtentPx = 24f,
-                rawToolType = MotionEvent.TOOL_TYPE_FINGER,
-            ),
-        )
-        assertTrue(
-            isWorkspaceSplitResizeStart(
-                pointerType = PointerType.Mouse,
-                position = Offset(280f, 20f),
-                horizontal = true,
-                boundaryPx = 300f,
-                hitHalfExtentPx = 24f,
-                rawToolType = MotionEvent.TOOL_TYPE_MOUSE,
-            ),
-        )
-        assertFalse(
-            isWorkspaceSplitResizeStart(
-                pointerType = PointerType.Touch,
-                position = Offset(324.1f, 20f),
-                horizontal = true,
-                boundaryPx = 300f,
-                hitHalfExtentPx = 24f,
-                rawToolType = MotionEvent.TOOL_TYPE_FINGER,
-            ),
-        )
-    }
-
-    @Test
-    fun rawStylusEraserAndUnknownPointersRemainUnclaimed() {
-        listOf(
-            MotionEvent.TOOL_TYPE_STYLUS,
-            MotionEvent.TOOL_TYPE_ERASER,
-            MotionEvent.TOOL_TYPE_UNKNOWN,
-        ).forEach { rawToolType ->
-            assertFalse(
-                rawToolType.toString(),
-                isWorkspaceSplitResizeStart(
-                    pointerType = PointerType.Touch,
-                    position = Offset(300f, 20f),
-                    horizontal = true,
-                    boundaryPx = 300f,
-                    hitHalfExtentPx = 24f,
-                    rawToolType = rawToolType,
-                ),
-            )
-        }
+    fun splitResizeClaimsOnlyTouchOrMouse() {
+        assertTrue(isWorkspaceSplitResizePointer(PointerType.Touch))
+        assertTrue(isWorkspaceSplitResizePointer(PointerType.Mouse))
     }
 
     @Test
     fun stylusEraserAndUnknownPointersRemainUnclaimed() {
         listOf(PointerType.Stylus, PointerType.Eraser, PointerType.Unknown).forEach { pointerType ->
-            assertFalse(
-                pointerType.toString(),
-                isWorkspaceSplitResizeStart(
-                    pointerType = pointerType,
-                    position = Offset(300f, 20f),
-                    horizontal = true,
-                    boundaryPx = 300f,
-                    hitHalfExtentPx = 24f,
-                ),
-            )
+            assertFalse(pointerType.toString(), isWorkspaceSplitResizePointer(pointerType))
+        }
+    }
+
+    @Test
+    fun resizeDragOnlyStartsFromDivider() {
+        var deltaPx = 0f
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.requiredSize(600.dp, 300.dp)) {
+                    WorkspaceSplitContainer(
+                        orientation = SplitOrientation.Horizontal,
+                        ratio = 0.5f,
+                        onDeltaPx = { delta, _ -> deltaPx += delta },
+                        first = { Box(Modifier.fillMaxSize().testTag("split-first")) },
+                        second = { Box(Modifier.fillMaxSize().testTag("split-second")) },
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("split-first").performTouchInput {
+            down(center)
+            moveBy(Offset(20f, 0f))
+            up()
+        }
+        composeRule.runOnIdle { assertEquals(0f, deltaPx, 0.001f) }
+
+        composeRule.onNodeWithContentDescription(
+            RuntimeEnvironment.getApplication().getString(R.string.workspace_resize_split),
+        ).performTouchInput {
+            down(center)
+            moveBy(Offset(20f, 0f))
+            up()
+        }
+        composeRule.runOnIdle { assertTrue(deltaPx > 0f) }
+    }
+
+    @Test
+    fun horizontalResizeUsesLatestExtentAfterRecomposition() {
+        assertResizeUsesLatestExtentAfterRecomposition(SplitOrientation.Horizontal)
+    }
+
+    @Test
+    fun verticalResizeUsesLatestExtentAfterRecomposition() {
+        assertResizeUsesLatestExtentAfterRecomposition(SplitOrientation.Vertical)
+    }
+
+    private fun assertResizeUsesLatestExtentAfterRecomposition(orientation: SplitOrientation) {
+        val mainAxisExtent = mutableStateOf(600.dp)
+        val callbackExtentsPx = mutableListOf<Float>()
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(
+                    Modifier.requiredSize(
+                        width = if (orientation == SplitOrientation.Horizontal) mainAxisExtent.value else 300.dp,
+                        height = if (orientation == SplitOrientation.Horizontal) 300.dp else mainAxisExtent.value,
+                    ),
+                ) {
+                    WorkspaceSplitContainer(
+                        orientation = orientation,
+                        ratio = 0.5f,
+                        onDeltaPx = { _, extentPx -> callbackExtentsPx.add(extentPx) },
+                        first = { Box(Modifier.fillMaxSize()) },
+                        second = { Box(Modifier.fillMaxSize()) },
+                    )
+                }
+            }
+        }
+
+        dragDivider(orientation)
+        composeRule.runOnIdle {
+            assertEquals(600f, callbackExtentsPx.last(), 0.001f)
+            mainAxisExtent.value = 900.dp
+        }
+        composeRule.waitForIdle()
+
+        dragDivider(orientation)
+        composeRule.runOnIdle {
+            assertEquals(900f, callbackExtentsPx.last(), 0.001f)
+        }
+    }
+
+    private fun dragDivider(orientation: SplitOrientation) {
+        composeRule.onNodeWithContentDescription(
+            RuntimeEnvironment.getApplication().getString(R.string.workspace_resize_split),
+        ).performTouchInput {
+            down(center)
+            moveBy(if (orientation == SplitOrientation.Horizontal) Offset(20f, 0f) else Offset(0f, 20f))
+            up()
         }
     }
 }

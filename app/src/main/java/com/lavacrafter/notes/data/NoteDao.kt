@@ -92,4 +92,18 @@ interface NoteDao {
 
     @Query("SELECT * FROM notes WHERE id = :id")
     suspend fun getNoteById(id: Long): NoteEntity?
+
+    @Query("UPDATE notes SET previewPath = :previewPath, previewRevision = previewRevision + 1 WHERE id = :noteId")
+    suspend fun publishGeneratedPreview(noteId: Long, previewPath: String): Int
+
+    @Query("UPDATE notes SET previewPath = NULL, previewRevision = previewRevision + 1 WHERE id = :noteId AND previewPath IS NOT NULL")
+    suspend fun clearPublishedPreview(noteId: Long): Int
+}
+
+suspend fun NoteDao.publishPreview(noteId: Long, result: NotePreviewGenerationResult) {
+    when (result) {
+        is NotePreviewGenerationResult.Generated -> publishGeneratedPreview(noteId, result.path)
+        NotePreviewGenerationResult.Empty -> clearPublishedPreview(noteId)
+        is NotePreviewGenerationResult.Failed -> Unit
+    }
 }

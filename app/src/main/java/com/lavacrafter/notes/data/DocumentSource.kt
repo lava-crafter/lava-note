@@ -67,10 +67,15 @@ interface StrokeMutationStore {
 
     suspend fun appendClear(noteId: Long, branchId: String) = appendClear(noteId)
 
-    suspend fun compact(noteId: Long, strokes: List<Stroke>): String?
+    suspend fun compact(noteId: Long, strokes: List<Stroke>): NotePreviewGenerationResult
 
-    suspend fun compact(noteId: Long, branchId: String, strokes: List<Stroke>): String? =
+    suspend fun compact(noteId: Long, branchId: String, strokes: List<Stroke>): NotePreviewGenerationResult =
         compact(noteId, strokes)
+}
+
+interface NotePreviewOperations {
+    suspend fun refreshPreview(noteId: Long, branchId: String): NotePreviewGenerationResult =
+        NotePreviewGenerationResult.Failed(UnsupportedOperationException("Preview refresh is not supported"))
 }
 
 /** Named Operations to avoid colliding with the concrete [NotePageService]. */
@@ -147,20 +152,20 @@ interface NoteBranchGateway : NoteDocumentReader, StrokeMutationStore {
 }
 
 interface MathWorkspaceStore : NoteDocumentReader {
-    suspend fun saveMathWidgets(noteId: Long, widgets: List<MathWidget>): String? {
-        var previewPath: String? = null
+    suspend fun saveMathWidgets(noteId: Long, widgets: List<MathWidget>): NotePreviewGenerationResult {
+        var previewResult: NotePreviewGenerationResult = NotePreviewGenerationResult.Empty
         widgets.groupBy(MathWidget::pageIndex).forEach { (pageIndex, pageWidgets) ->
-            previewPath = saveMathWidgets(noteId, pageIndex, pageWidgets)
+            previewResult = saveMathWidgets(noteId, pageIndex, pageWidgets)
         }
-        return previewPath
+        return previewResult
     }
 
-    suspend fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): String? =
+    suspend fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): NotePreviewGenerationResult =
         saveMathWidgets(noteId, widgets)
 
-    suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): String?
+    suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): NotePreviewGenerationResult
 
-    suspend fun saveMathWidgets(noteId: Long, branchId: String, pageIndex: Int, widgets: List<MathWidget>): String? =
+    suspend fun saveMathWidgets(noteId: Long, branchId: String, pageIndex: Int, widgets: List<MathWidget>): NotePreviewGenerationResult =
         saveMathWidgets(noteId, pageIndex, widgets)
 
     suspend fun loadMathWidgets(noteId: Long): List<MathWidget> = loadNote(noteId).mathWidgets
@@ -185,7 +190,7 @@ interface MathWorkspaceStore : NoteDocumentReader {
         workspaceId: Long,
         workspacePageId: Long,
         widgets: List<MathWidget>,
-    ): String? = null
+    ): NotePreviewGenerationResult = NotePreviewGenerationResult.Empty
 
     suspend fun deleteMathWorkspace(
         noteId: Long,
@@ -243,5 +248,6 @@ interface DocumentSource :
     NotePageOperations,
     NoteBranchGateway,
     MathWorkspaceStore,
+    NotePreviewOperations,
     AssetImportService,
     NoteFileOperations

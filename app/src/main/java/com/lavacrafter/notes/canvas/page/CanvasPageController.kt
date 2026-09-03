@@ -30,6 +30,7 @@ internal class CanvasPageController(
     private val contentRepository: DocumentSource,
     private val currentBranchId: () -> String,
     private val persistChanges: (String, suspend () -> Unit) -> Job,
+    private val refreshPreview: suspend (String) -> Unit,
 ) {
     fun addNextPageAndScrollToIt(
         currentOffsetX: Float,
@@ -47,6 +48,7 @@ internal class CanvasPageController(
             documentState.pageContents.clear()
             documentState.pageContents.addAll(result.pageContents)
             documentState.bumpLayoutRevision()
+            refreshPreview("addStandardPage noteId=$noteId")
 
             val updatedLayout = viewportController.currentPageLayout() ?: return@persistChanges
             viewportController.persistCanvasMetrics()
@@ -105,6 +107,7 @@ internal class CanvasPageController(
         return persistChanges("$label noteId=$noteId") {
             operation() ?: return@persistChanges
             documentState.applyLoadResult(contentRepository.loadNote(noteId, currentBranchId()))
+            refreshPreview("$label noteId=$noteId")
             viewportController.persistCanvasMetrics()
             clearSelectionUi()
         }

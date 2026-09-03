@@ -46,6 +46,9 @@ internal class NoteBranchController(
     private val branchDocumentStateProvider: (String) -> CanvasDocumentState = { documentState },
     private val onBranchActivated: (String) -> Unit = {},
     private val onBranchDeleted: (deletedBranchId: String, fallbackBranchId: String) -> Unit = { _, _ -> },
+    private val onBranchMetadataChanged: (List<NoteBranchMeta>) -> Unit = {},
+    private val refreshPreview: suspend (branchId: String, reason: String) -> Unit =
+        persistenceController::refreshPreviewForBranch,
 ) {
     private val switchMutex = Mutex()
 
@@ -83,7 +86,8 @@ internal class NoteBranchController(
             if (updatedBranches == currentBranches) {
                 return@withLock null
             }
-            documentState.applyNoteBranches(updatedBranches)
+            documentState.updateNoteBranches(updatedBranches)
+            onBranchMetadataChanged(updatedBranches)
             NoteBranchSwitchResult(
                 branches = updatedBranches,
                 activeBranchId = documentState.activeNoteBranchId,
@@ -117,7 +121,8 @@ internal class NoteBranchController(
                 ?: return@withLock null
             onBranchDeleted(branchId, fallbackBranchId)
             if (!deletingActive) {
-                documentState.applyNoteBranches(updatedBranches)
+                documentState.updateNoteBranches(updatedBranches)
+                onBranchMetadataChanged(updatedBranches)
                 return@withLock NoteBranchSwitchResult(
                     branches = updatedBranches,
                     activeBranchId = documentState.activeNoteBranchId,
@@ -127,9 +132,11 @@ internal class NoteBranchController(
             val fallbackActiveBranchId = fallbackBranchId
             val content = contentRepository.loadNoteBranchContent(noteId, fallbackActiveBranchId)
             branchDocumentStateProvider(fallbackActiveBranchId).applyNoteBranchContent(content, updatedBranches)
+            onBranchMetadataChanged(updatedBranches)
             onBranchActivated(fallbackActiveBranchId)
             persistenceController.setPendingOperationCount(content.pendingOperationCount)
             clearTransientEditState()
+            refreshPreview(fallbackActiveBranchId, "active branch deleted noteId=$noteId")
             NoteBranchSwitchResult(
                 branches = updatedBranches,
                 activeBranchId = content.branchId,
@@ -143,9 +150,11 @@ internal class NoteBranchController(
         val activeBranchId = updatedBranches.firstOrNull { it.isActive }?.branchId ?: branchId
         val content = contentRepository.loadNoteBranchContent(noteId, activeBranchId)
         branchDocumentStateProvider(activeBranchId).applyNoteBranchContent(content, updatedBranches)
+        onBranchMetadataChanged(updatedBranches)
         onBranchActivated(activeBranchId)
         persistenceController.setPendingOperationCount(content.pendingOperationCount)
         clearTransientEditState()
+        refreshPreview(content.branchId, "active branch switched noteId=$noteId")
         return NoteBranchSwitchResult(
             branches = updatedBranches,
             activeBranchId = content.branchId,

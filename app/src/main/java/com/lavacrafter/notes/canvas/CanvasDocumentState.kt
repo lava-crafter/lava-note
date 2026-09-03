@@ -108,6 +108,12 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         activeNoteBranchId = branches.firstOrNull { it.isActive }?.branchId ?: DEFAULT_NOTE_BRANCH_ID
     }
 
+    /** Refreshes branch metadata without changing the branch whose content this state holds. */
+    fun updateNoteBranches(branches: List<NoteBranchMeta>) {
+        noteBranches.clear()
+        noteBranches.addAll(branches)
+    }
+
     fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) {
         drawingData.strokes.toList()
     }

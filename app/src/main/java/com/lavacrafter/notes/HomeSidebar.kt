@@ -227,12 +227,14 @@ private fun HomeNavigationRail(
             icon = { Icon(Icons.AutoMirrored.Filled.Note, contentDescription = null) },
             selected = selectedFolderId == null,
             onClick = { onFolderSelected(null) },
+            modifier = Modifier.automationTag(AutomationTags.homeAllNotes),
         )
         HomeRailItem(
             labelRes = R.string.home_recent,
             icon = { Icon(Icons.Default.Schedule, contentDescription = null) },
             selected = selectedFolderId == -1L,
             onClick = { onFolderSelected(-1L) },
+            modifier = Modifier.automationTag(AutomationTags.homeRecent),
         )
         HomeRailItem(
             labelRes = R.string.home_trash,

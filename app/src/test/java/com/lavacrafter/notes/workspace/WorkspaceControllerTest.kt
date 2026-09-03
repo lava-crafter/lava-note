@@ -42,6 +42,26 @@ class WorkspaceControllerTest {
         assertEquals(2, controller.state.tabs.keys.toSet().size)
     }
 
+    @Test fun `deleting current branch changes only that pane's same-note tab`() {
+        val (controller, secondPane) = sameNoteInTwoPanes()
+
+        controller.replaceDeletedBranch(NOTE_ID, BRANCH_A, BRANCH_C)
+
+        assertEquals(BRANCH_C, activeBranchId(controller, ROOT_PANE_ID))
+        assertEquals(BRANCH_B, activeBranchId(controller, secondPane))
+        assertTrue(controller.validateStateInvariants())
+    }
+
+    @Test fun `switching one same-note pane branch leaves the other pane unchanged`() {
+        val (controller, secondPane) = sameNoteInTwoPanes()
+
+        assertTrue(controller.switchPaneBranch(ROOT_PANE_ID, NOTE_ID, BRANCH_C))
+
+        assertEquals(BRANCH_C, activeBranchId(controller, ROOT_PANE_ID))
+        assertEquals(BRANCH_B, activeBranchId(controller, secondPane))
+        assertTrue(controller.validateStateInvariants())
+    }
+
     @Test fun `closing last tab removes pane and collapses layout`() {
         val controller = WorkspaceController().also { it.openNote(1L) }
         val second = requireNotNull(controller.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 2L))
@@ -211,4 +231,24 @@ class WorkspaceControllerTest {
 
     private fun activeNoteId(controller: WorkspaceController, paneId: PaneId): Long? =
         controller.state.panes.getValue(paneId).activeTabId?.let { controller.state.tabs[it]?.noteId }
+
+    private fun sameNoteInTwoPanes(): Pair<WorkspaceController, PaneId> {
+        val controller = WorkspaceController().also { it.openNote(NOTE_ID) }
+        val secondPane = requireNotNull(controller.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, NOTE_ID))
+        assertTrue(controller.switchPaneBranch(ROOT_PANE_ID, NOTE_ID, BRANCH_A))
+        assertTrue(controller.switchPaneBranch(secondPane, NOTE_ID, BRANCH_B))
+        return controller to secondPane
+    }
+
+    private fun activeBranchId(controller: WorkspaceController, paneId: PaneId): String {
+        val tabId = requireNotNull(controller.state.panes.getValue(paneId).activeTabId)
+        return controller.state.tabs.getValue(tabId).persistedViewState.activeBranchId
+    }
+
+    private companion object {
+        const val NOTE_ID = 41L
+        const val BRANCH_A = "branch-a"
+        const val BRANCH_B = "branch-b"
+        const val BRANCH_C = "branch-c"
+    }
 }

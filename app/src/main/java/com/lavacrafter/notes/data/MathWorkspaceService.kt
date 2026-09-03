@@ -6,8 +6,6 @@ import com.lavacrafter.notes.math.notePageIndexForCanvas
 import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import com.lavacrafter.notes.math.resolveMathEmbedWidgets
 
-internal data class PreviewContent(val strokes: List<Stroke>, val mathWidgets: List<MathWidget>)
-
 /** Persists math workspace and embed data; preview policy stays in the repository facade. */
 internal class MathWorkspaceService(
     private val branchStore: NoteBranchStore,
@@ -17,12 +15,15 @@ internal class MathWorkspaceService(
     private val branchMathEmbedStore: BranchMathEmbedStore,
     private val documentLoader: NoteDocumentLoader,
 ) {
-    fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): PreviewContent {
+    fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): NotePreviewContent {
         val pages = branchPageContentStore.loadPageContents(noteId, branchId)
         val resolvedWidgets = resolveMathEmbedWidgets(widgets.map { it.withResolvedNotePageIdentity(pages) })
         sharedContentStore.writeMathWorkspaceWidgets(noteId, resolvedWidgets)
         branchMathEmbedStore.writeWidgets(noteId, branchId, resolvedWidgets)
-        return PreviewContent(strokeBranchStore.readMergedStrokes(noteId, branchId), resolvedWidgets)
+        return NotePreviewContent(
+            strokes = strokeBranchStore.readMergedStrokes(noteId, branchId),
+            pageContents = pages,
+        )
     }
 
     fun loadMathWidgets(noteId: Long, branchId: String): List<MathWidget> =
@@ -53,7 +54,7 @@ internal class MathWorkspaceService(
         workspacePageId: Long,
         widgets: List<MathWidget>,
         previewBranchId: String,
-    ): PreviewContent {
+    ): NotePreviewContent {
         sharedContentStore.writeWorkspacePageWidgets(noteId, workspaceId, workspacePageId, widgets)
         return previewContentForBranch(noteId, previewBranchId)
     }
@@ -102,7 +103,7 @@ internal class MathWorkspaceService(
         branchId: String,
         pageIndex: Int,
         widgets: List<MathWidget>,
-    ): PreviewContent {
+    ): NotePreviewContent {
         val pages = branchPageContentStore.loadPageContents(noteId, branchId)
         val pageId = pages.getOrNull(pageIndex)?.pageId
         val existingBranchWidgets = branchMathEmbedStore.readWidgets(noteId, branchId)
@@ -110,17 +111,17 @@ internal class MathWorkspaceService(
             if (pageId != null) widget.notePageId == pageId else widget.notePageIndexForCanvas() == pageIndex
         } + widgets.map { it.withResolvedNotePageIdentity(pages) }
         branchMathEmbedStore.writeWidgets(noteId, branchId, mergedBranchWidgets)
-        return PreviewContent(
+        return NotePreviewContent(
             strokes = strokeBranchStore.readMergedStrokes(noteId, branchId),
-            mathWidgets = resolveMathEmbedWidgets(sharedContentStore.readMathWorkspaceWidgets(noteId) + mergedBranchWidgets),
+            pageContents = pages,
         )
     }
 
-    private fun previewContentForBranch(noteId: Long, branchId: String): PreviewContent {
+    private fun previewContentForBranch(noteId: Long, branchId: String): NotePreviewContent {
         val pages = branchPageContentStore.loadPageContents(noteId, branchId)
-        return PreviewContent(
+        return NotePreviewContent(
             strokes = strokeBranchStore.readMergedStrokes(noteId, branchId),
-            mathWidgets = documentLoader.loadResolvedMathWidgets(noteId, branchId, pages),
+            pageContents = pages,
         )
     }
 }

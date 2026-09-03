@@ -1,8 +1,13 @@
 package com.lavacrafter.notes.library
 
 import android.net.Uri
+import android.util.Log
 import com.lavacrafter.notes.data.AssetImportService
 import com.lavacrafter.notes.data.NoteBranchGateway
+import com.lavacrafter.notes.data.NotePageKind
+import com.lavacrafter.notes.data.NotePageOperations
+import com.lavacrafter.notes.data.NotePreviewGenerationResult
+import com.lavacrafter.notes.data.NotePreviewOperations
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -12,24 +17,47 @@ import kotlinx.coroutines.withContext
 interface LibraryPdfImportStore {
     suspend fun createNote(title: String, folderId: Long?): Long
     suspend fun discardCreatedNote(noteId: Long)
+    suspend fun publishPreview(noteId: Long, result: NotePreviewGenerationResult)
 }
 
 /** Keeps PDF/branch implementation details out of the library UI. */
 interface LibraryPdfImportGateway {
     suspend fun activeBranchId(noteId: Long): String?
-    suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri): Boolean
+    suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri): LibraryPdfImportResult?
 }
 
 class DocumentLibraryPdfImportGateway(
     private val branchGateway: NoteBranchGateway,
     private val assetImportService: AssetImportService,
+    private val pageOperations: NotePageOperations,
+    private val previewOperations: NotePreviewOperations,
 ) : LibraryPdfImportGateway {
     override suspend fun activeBranchId(noteId: Long): String? =
         branchGateway.loadNoteBranches(noteId).firstOrNull { it.isActive }?.branchId
 
-    override suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri): Boolean =
-        assetImportService.importPdf(noteId, branchId, sourceUri) != null
+    override suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri): LibraryPdfImportResult? {
+        // Library creates a note before importing, so initialization has supplied one blank page 0.
+        // This flow, unlike a regular import into an existing note, gives source page 0 ownership of
+        // note page 0. Capture the initialized page before insertion so it can be removed by stable ID.
+        val placeholder = pageOperations.loadPageContents(noteId, branchId).singleOrNull()
+            ?.takeIf { it.pageIndex == 0 && it.pageKind == NotePageKind.STANDARD }
+            ?: return null
+        if (assetImportService.importPdf(noteId, branchId, sourceUri, insertAtPageIndex = 0) == null) return null
+        if (pageOperations.deletePage(noteId, branchId, placeholder.pageId) == null) return null
+
+        val previewResult = try {
+            previewOperations.refreshPreview(noteId, branchId)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (failure: Throwable) {
+            NotePreviewGenerationResult.Failed(failure)
+        }
+        return LibraryPdfImportResult(previewResult)
+    }
 }
+
+/** Separates successful PDF persistence from best-effort preview generation. */
+data class LibraryPdfImportResult(val previewResult: NotePreviewGenerationResult)
 
 data class LibraryPdfImportFailure(val uri: Uri, val cause: Throwable? = null)
 
@@ -71,8 +99,21 @@ class LibraryPdfImportCoordinator(
                     val branchId = requireNotNull(gateway.activeBranchId(noteId)) {
                         "New note $noteId has no active branch."
                     }
-                    check(gateway.importPdf(noteId, branchId, uri)) {
+                    val importResult = requireNotNull(gateway.importPdf(noteId, branchId, uri)) {
                         "Unable to import PDF into note $noteId."
+                    }
+                    when (val previewResult = importResult.previewResult) {
+                        is NotePreviewGenerationResult.Generated,
+                        NotePreviewGenerationResult.Empty -> {
+                            try {
+                                store.publishPreview(noteId, previewResult)
+                            } catch (cancellation: CancellationException) {
+                                throw cancellation
+                            } catch (failure: Throwable) {
+                                Log.e("LavaNote", "Failed to publish PDF preview for noteId=$noteId", failure)
+                            }
+                        }
+                        is NotePreviewGenerationResult.Failed -> Unit
                     }
                     importedNoteIds += noteId
                 } catch (cancellation: CancellationException) {
