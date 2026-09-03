@@ -36,6 +36,7 @@ internal object CanvasRouteInputEnvironmentFactory {
         currentStrokeUnitLengthCmProvider: () -> Float,
         selectedToolTypeProvider: () -> ToolType,
         palmRejectionEnabledProvider: () -> Boolean,
+        twoFingerScrollOnlyEnabledProvider: () -> Boolean = { false },
     ): CanvasInputEnvironment {
         return CanvasInputEnvironment(
             viewportTransformProvider = viewportTransformProvider,
@@ -49,6 +50,7 @@ internal object CanvasRouteInputEnvironmentFactory {
             currentStrokeUnitLengthCm = currentStrokeUnitLengthCmProvider,
             selectedToolType = selectedToolTypeProvider,
             palmRejectionEnabled = palmRejectionEnabledProvider,
+            twoFingerScrollOnlyEnabled = twoFingerScrollOnlyEnabledProvider,
         )
     }
 }

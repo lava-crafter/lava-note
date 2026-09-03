@@ -216,6 +216,7 @@
     <string name="toolbar_action_shapes">Shapes</string>
     <string name="toolbar_action_undo">Undo</string>
     <string name="toolbar_action_redo">Redo</string>
+    <string name="toolbar_action_two_finger_scroll">Two-finger scroll</string>
 
     <string name="workspace_default_name">Workspace</string>
     <string name="workspace_note_fallback">Note %1$d</string>

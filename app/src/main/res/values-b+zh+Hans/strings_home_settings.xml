@@ -216,6 +216,7 @@
     <string name="toolbar_action_shapes">形状</string>
     <string name="toolbar_action_undo">撤销</string>
     <string name="toolbar_action_redo">重做</string>
+    <string name="toolbar_action_two_finger_scroll">两指滚动</string>
 
     <string name="workspace_default_name">工作区</string>
     <string name="workspace_note_fallback">笔记 %1$d</string>

@@ -566,5 +566,6 @@ private fun toolbarActionLabel(action: ToolbarAction): String = stringResource(
         ToolbarAction.SHAPES -> R.string.toolbar_action_shapes
         ToolbarAction.UNDO -> R.string.toolbar_action_undo
         ToolbarAction.REDO -> R.string.toolbar_action_redo
+        ToolbarAction.TWO_FINGER_SCROLL -> R.string.toolbar_action_two_finger_scroll
     },
 )

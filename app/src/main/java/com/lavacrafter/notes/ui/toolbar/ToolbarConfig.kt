@@ -31,6 +31,7 @@ enum class ToolbarAction {
     SHAPES,
     UNDO,
     REDO,
+    TWO_FINGER_SCROLL,
 }
 
 @Serializable
@@ -74,8 +75,11 @@ data class ToolbarLayoutConfig(
     val toolbarScale: Float = DEFAULT_TOOLBAR_SCALE,
     /** Glyph-only size. This must not affect slots, placement, or hit targets. */
     val iconScale: Float = DEFAULT_TOOLBAR_ICON_SCALE,
+    val schemaVersion: Int = 0,
 ) {
     companion object {
+        const val CURRENT_SCHEMA_VERSION = 1
+
         val defaultActions = listOf(
             ToolbarAction.PEN,
             ToolbarAction.HIGHLIGHTER,
@@ -84,6 +88,7 @@ data class ToolbarLayoutConfig(
             ToolbarAction.SHAPES,
             ToolbarAction.UNDO,
             ToolbarAction.REDO,
+            ToolbarAction.TWO_FINGER_SCROLL,
         )
 
         val essentialActions = setOf(
@@ -94,15 +99,23 @@ data class ToolbarLayoutConfig(
 
     fun sanitized(): ToolbarLayoutConfig {
         val deduped = visibleActions.distinct()
-        val withEssentials = (deduped + essentialActions.filterNot { it in deduped })
+        val withEssentials = deduped + essentialActions.filterNot { it in deduped }
+        val migrated = if (
+            schemaVersion == 0 && ToolbarAction.TWO_FINGER_SCROLL !in withEssentials
+        ) {
+            withEssentials + ToolbarAction.TWO_FINGER_SCROLL
+        } else {
+            withEssentials
+        }
         return copy(
-            visibleActions = if (withEssentials.isEmpty()) defaultActions else withEssentials,
+            visibleActions = if (migrated.isEmpty()) defaultActions else migrated,
             position = position.clamped(),
             dockedOffset = dockedOffset.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: 0.5f,
             toolbarScale = toolbarScale.takeIf(Float::isFinite)
                 ?.coerceIn(MIN_TOOLBAR_SCALE, MAX_TOOLBAR_SCALE) ?: DEFAULT_TOOLBAR_SCALE,
             iconScale = iconScale.takeIf(Float::isFinite)
                 ?.coerceIn(MIN_TOOLBAR_ICON_SCALE, MAX_TOOLBAR_ICON_SCALE) ?: DEFAULT_TOOLBAR_ICON_SCALE,
+            schemaVersion = if (schemaVersion == 0) CURRENT_SCHEMA_VERSION else schemaVersion,
         )
     }
 

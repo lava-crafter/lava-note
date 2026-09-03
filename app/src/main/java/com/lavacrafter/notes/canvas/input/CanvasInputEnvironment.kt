@@ -13,6 +13,7 @@ internal data class CanvasInputEnvironment(
     val currentStrokeUnitLengthCm: () -> Float,
     val selectedToolType: () -> ToolType,
     val palmRejectionEnabled: () -> Boolean,
+    val twoFingerScrollOnlyEnabled: () -> Boolean = { false },
 ) {
     fun resolvePageSpecForDocumentPoint(point: Offset): PageSpec? {
         return pageGeometryResolver.resolvePageSpecForDocumentPoint(point)
