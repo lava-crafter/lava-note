@@ -16,7 +16,7 @@ import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.data.PageBackgroundData
 import com.lavacrafter.notes.data.PageBackgroundKind
 import com.lavacrafter.notes.ink.AndroidxInkHistoryRenderer
-import com.lavacrafter.notes.ink.ImageObjectRenderer
+import com.lavacrafter.notes.ink.FileImageObjectRenderer
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
@@ -63,7 +63,7 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
 
     private val applicationContext = context.applicationContext
     private val inkRenderer by lazy { AndroidxInkHistoryRenderer() }
-    private val imageObjectRenderer = ImageObjectRenderer()
+    private val imageObjectRenderer = FileImageObjectRenderer()
     private val mathWidgetRenderer = MathWidgetRenderer()
     private val pdfiumBackend = PdfiumBackend(applicationContext)
     private val paperPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -124,6 +124,7 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
                     pageTop = pageSpec.topPx,
                     pageWidth = pageSpec.widthPx,
                     pageHeight = pageSpec.heightPx,
+                    outputScale = safeScale,
                 )
                 drawInkPage(
                     canvas = canvas,
@@ -326,6 +327,7 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
         pageTop: Float,
         pageWidth: Float,
         pageHeight: Float,
+        outputScale: Float,
     ) {
         val pageImages = imageObjects.filter { it.pageIndex == pageIndex }
         if (pageImages.isEmpty()) {
@@ -342,7 +344,7 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
                     noteId = noteId,
                     fileStore = noteContentFileStore,
                     pageTopPx = pageTop,
-                    scale = 1f,
+                    scale = outputScale,
                 )
             }
         } finally {

@@ -2,6 +2,7 @@ package com.lavacrafter.notes.ink
 
 import android.content.Context
 import android.util.Log
+import com.lavacrafter.notes.ink.image.ImageRenderCoordinator
 import java.util.Collections
 import java.util.WeakHashMap
 
@@ -9,12 +10,14 @@ object RenderMemoryCoordinator {
     private const val TAG = "RenderMemory"
     private val historyRenderers = Collections.newSetFromMap(WeakHashMap<InkHistoryRenderer, Boolean>())
     private val pdfRenderers = Collections.newSetFromMap(WeakHashMap<PageBackgroundRenderer, Boolean>())
+    private val imageRenderCoordinators = Collections.newSetFromMap(WeakHashMap<ImageRenderCoordinator, Boolean>())
 
     data class Budget(
         val totalBytes: Int,
         val pdfCacheBytes: Int,
         val historyCacheBytes: Int,
         val historyScratchBytes: Int,
+        val imageCacheBytes: Int,
         val reserveBytes: Int,
     )
 
@@ -22,9 +25,10 @@ object RenderMemoryCoordinator {
         val totalMb = (memoryClassMb.coerceAtLeast(128) / 2).coerceIn(96, 384)
         val total = totalMb * 1024 * 1024
         val pdf = (total * 0.30f).toInt()
-        val history = (total * 0.45f).toInt()
-        val scratch = (total * 0.20f).toInt()
-        return Budget(total, pdf, history, scratch, total - pdf - history - scratch)
+        val history = (total * 0.40f).toInt()
+        val scratch = (total * 0.15f).toInt()
+        val image = (total * 0.10f).toInt()
+        return Budget(total, pdf, history, scratch, image, total - pdf - history - scratch - image)
     }
 
     fun resolveBudget(context: Context): Budget {
@@ -52,6 +56,20 @@ object RenderMemoryCoordinator {
         }
     }
 
+    /** Registers the per-canvas image cache with the application memory-pressure lifecycle. */
+    internal fun registerImageRenderCoordinator(coordinator: ImageRenderCoordinator): ImageRenderCoordinator {
+        synchronized(imageRenderCoordinators) {
+            imageRenderCoordinators.add(coordinator)
+        }
+        return coordinator
+    }
+
+    internal fun unregisterImageRenderCoordinator(coordinator: ImageRenderCoordinator) {
+        synchronized(imageRenderCoordinators) {
+            imageRenderCoordinators.remove(coordinator)
+        }
+    }
+
     internal fun currentHistoryResidentBytes(): Long {
         val renderers = synchronized(historyRenderers) { historyRenderers.toList() }
         return renderers.fold(0L) { total, renderer ->
@@ -63,8 +81,14 @@ object RenderMemoryCoordinator {
     fun trimMemory(level: Int) {
         val renderers = synchronized(historyRenderers) { historyRenderers.toList() }
         val pdfs = synchronized(pdfRenderers) { pdfRenderers.toList() }
+        val images = synchronized(imageRenderCoordinators) { imageRenderCoordinators.toList() }
         renderers.forEach { renderer -> renderer.trimMemory(level) }
         pdfs.forEach { renderer -> renderer.trimMemory(level) }
-        Log.i(TAG, "trimMemory level=$level historyRenderers=${renderers.size} pdfRenderers=${pdfs.size} historyBytes=${currentHistoryResidentBytes()}")
+        images.forEach { coordinator -> coordinator.trimMemory(level) }
+        Log.i(
+            TAG,
+            "trimMemory level=$level historyRenderers=${renderers.size} pdfRenderers=${pdfs.size} " +
+                "imageCoordinators=${images.size} historyBytes=${currentHistoryResidentBytes()}",
+        )
     }
 }

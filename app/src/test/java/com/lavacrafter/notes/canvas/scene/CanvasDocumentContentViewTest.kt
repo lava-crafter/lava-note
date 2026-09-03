@@ -6,11 +6,16 @@ import android.graphics.Color
 import android.graphics.RectF
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
-import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.ink.ImageObjectRenderer
+import com.lavacrafter.notes.ink.image.ImageBitmapSnapshot
+import com.lavacrafter.notes.ink.image.ImageBitmapLease
+import com.lavacrafter.notes.ink.image.ImageRasterBucket
+import com.lavacrafter.notes.ink.image.ImageRasterKey
+import com.lavacrafter.notes.ink.image.ImageSourceKey
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
-import java.io.FileOutputStream
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -26,63 +31,59 @@ class CanvasDocumentContentViewTest {
     fun movedImageSceneRendersAtNewPosition() {
         val context = RuntimeEnvironment.getApplication()
         val noteId = 91_001L
-        val fileStore = NoteContentFileStore(context)
-        val imageFile = fileStore.imageAssetsDir(noteId).resolve("move-test.png")
-        imageFile.parentFile?.mkdirs()
         val source = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).apply {
             eraseColor(Color.RED)
         }
-        FileOutputStream(imageFile).use {
-            source.compress(Bitmap.CompressFormat.PNG, 100, it)
-        }
-        source.recycle()
+        val lookups = mutableListOf<Pair<ImageSourceKey, ImageRasterBucket>>()
 
         val view = CanvasDocumentContentView(context)
+        view.setImageRenderer(ImageObjectRenderer(16L * 1024L * 1024L) { sourceKey, bucket ->
+            lookups += sourceKey to bucket
+            imageSnapshot(sourceKey, bucket, source)
+        })
         view.layout(0, 0, 120, 120)
         val coordinator = CanvasSceneCoordinator()
         val initialImage = image(x = 10f, y = 10f)
-        view.applyScene(snapshot(coordinator, noteId, fileStore, initialImage))
+        view.applyScene(snapshot(coordinator, noteId, initialImage))
 
         val initialFrame = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888)
         view.draw(Canvas(initialFrame))
         assertEquals(Color.RED, initialFrame.getPixel(15, 15))
 
         val movedImage = initialImage.copy(xOnPage = 70f, yOnPage = 60f)
-        view.applyScene(snapshot(coordinator, noteId, fileStore, movedImage))
+        view.applyScene(snapshot(coordinator, noteId, movedImage))
         val movedFrame = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888)
         view.draw(Canvas(movedFrame))
 
         assertEquals(Color.TRANSPARENT, movedFrame.getPixel(15, 15))
         assertEquals(Color.RED, movedFrame.getPixel(75, 65))
+        assertEquals(2, lookups.size)
+        assertEquals(lookups.first().first, lookups.last().first)
+        assertEquals(lookups.first().second, lookups.last().second)
         initialFrame.recycle()
         movedFrame.recycle()
-        fileStore.deleteNoteFiles(noteId)
+        source.recycle()
     }
 
     @Test
     fun contentRevisionDuringViewportPresentationRendersLatestImageSnapshot() {
         val context = RuntimeEnvironment.getApplication()
         val noteId = 91_002L
-        val fileStore = NoteContentFileStore(context)
-        val imageFile = fileStore.imageAssetsDir(noteId).resolve("move-test.png")
-        imageFile.parentFile?.mkdirs()
-        Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).also { source ->
-            source.eraseColor(Color.RED)
-            FileOutputStream(imageFile).use {
-                source.compress(Bitmap.CompressFormat.PNG, 100, it)
-            }
-            source.recycle()
+        val source = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.RED)
         }
 
         val view = CanvasDocumentContentView(context)
+        view.setImageRenderer(ImageObjectRenderer(16L * 1024L * 1024L) { sourceKey, bucket ->
+            imageSnapshot(sourceKey, bucket, source)
+        })
         view.layout(0, 0, 120, 120)
         val coordinator = CanvasSceneCoordinator()
-        view.applyScene(snapshot(coordinator, noteId, fileStore, image(10f, 10f)))
+        view.applyScene(snapshot(coordinator, noteId, image(10f, 10f)))
 
         val presented = snapshot(
             coordinator = coordinator,
             noteId = noteId,
-            fileStore = fileStore,
             image = image(70f, 60f),
             isInteracting = true,
         )
@@ -94,13 +95,81 @@ class CanvasDocumentContentViewTest {
         assertEquals(Color.TRANSPARENT, frame.getPixel(15, 15))
         assertEquals(Color.RED, frame.getPixel(75, 65))
         frame.recycle()
-        fileStore.deleteNoteFiles(noteId)
+        source.recycle()
+    }
+
+    @Test
+    fun liveViewportRendersCachedImageEnteringFromOutsideFrozenViewportBeforeSettle() {
+        val context = RuntimeEnvironment.getApplication()
+        val noteId = 91_003L
+        val source = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.RED)
+        }
+        val view = CanvasDocumentContentView(context)
+        view.setImageRenderer(ImageObjectRenderer(16L * 1024L * 1024L) { sourceKey, bucket ->
+            imageSnapshot(sourceKey, bucket, source)
+        })
+        view.layout(0, 0, 120, 120)
+        val coordinator = CanvasSceneCoordinator()
+        val target = image(130f, 10f)
+        view.applyScene(snapshot(coordinator, noteId, target))
+
+        val presented = snapshot(
+            coordinator = coordinator,
+            noteId = noteId,
+            image = target,
+            isInteracting = true,
+        )
+        assertEquals(RectF(0f, 0f, 120f, 120f), presented.viewport.documentRect)
+        view.applyScene(presented)
+
+        val frozenFrame = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888)
+        view.draw(Canvas(frozenFrame))
+        assertEquals(Color.TRANSPARENT, frozenFrame.getPixel(15, 15))
+
+        view.setVisibleDocumentRect(RectF(120f, 0f, 240f, 120f))
+        view.setViewportTransformPresentation(
+            CanvasViewportTransform(
+                scale = 1f,
+                offsetX = -120f,
+                offsetY = 0f,
+                screenOriginDocumentX = 120.0,
+                screenOriginDocumentY = 0.0,
+            ),
+        )
+        val liveFrame = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888)
+        view.draw(Canvas(liveFrame))
+        assertEquals(Color.RED, liveFrame.getPixel(15, 15))
+
+        frozenFrame.recycle()
+        liveFrame.recycle()
+        source.recycle()
+    }
+
+    @Test
+    fun liveImageDisplayScaleSelectsZoomBucketWithoutChangingSceneTransform() {
+        val context = RuntimeEnvironment.getApplication()
+        val noteId = 91_004L
+        val source = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        val requestedBuckets = mutableListOf<ImageRasterBucket>()
+        val view = CanvasDocumentContentView(context)
+        view.setImageRenderer(ImageObjectRenderer(16L * 1024L * 1024L) { sourceKey, bucket ->
+            requestedBuckets += bucket
+            imageSnapshot(sourceKey, bucket, source)
+        })
+        view.layout(0, 0, 240, 240)
+        view.applyScene(snapshot(CanvasSceneCoordinator(), noteId, image(20f, 20f).copy(width = 100f, height = 100f)))
+
+        view.setImageDisplayScale(2f)
+        view.draw(Canvas(Bitmap.createBitmap(240, 240, Bitmap.Config.ARGB_8888)))
+
+        assertTrue(requestedBuckets.single().maxDimensionPx >= 200)
+        source.recycle()
     }
 
     private fun snapshot(
         coordinator: CanvasSceneCoordinator,
         noteId: Long,
-        fileStore: NoteContentFileStore,
         image: ImageObjectData,
         isInteracting: Boolean = false,
     ): CanvasSceneSnapshot {
@@ -117,7 +186,7 @@ class CanvasDocumentContentViewTest {
                 pageContents = emptyList(),
                 imageObjects = listOf(image),
                 mathWidgets = emptyList(),
-                noteContentFileStore = fileStore,
+                noteContentFileStore = null,
                 viewportTransform = CanvasViewportTransform(1f, 0f, 0f),
                 viewportRect = RectF(0f, 0f, 120f, 120f),
                 isInteracting = isInteracting,
@@ -136,4 +205,18 @@ class CanvasDocumentContentViewTest {
             height = 20f,
         )
     }
+
+    private fun imageSnapshot(
+        sourceKey: ImageSourceKey,
+        bucket: ImageRasterBucket,
+        bitmap: Bitmap,
+    ) = ImageBitmapLease.unmanaged(
+        ImageBitmapSnapshot(
+            key = ImageRasterKey(sourceKey, bucket),
+            bitmap = bitmap,
+            sourceWidthPx = bitmap.width,
+            sourceHeightPx = bitmap.height,
+            isFullSource = true,
+        ),
+    )
 }

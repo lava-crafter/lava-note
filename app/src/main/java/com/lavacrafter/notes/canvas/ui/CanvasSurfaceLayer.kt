@@ -244,6 +244,8 @@ internal fun BoxScope.CanvasSurfaceLayer(
                     )
                 )
                 contentView.applyScene(renderState.sceneSnapshot)
+                contentView.setVisibleDocumentRect(liveViewport.documentRect)
+                contentView.setImageDisplayScale(liveViewport.transform.safeScale)
                 historyView.setRenderingActive(renderState.runtimeActive)
                 historyView.externalInvalidationDisabled = true
                 historyView.applyRenderInputs(
@@ -288,6 +290,8 @@ internal fun BoxScope.CanvasSurfaceLayer(
             callbacks.onPageBackgroundCanvasViewCreated(backgroundView)
 
             contentView.applyScene(renderState.sceneSnapshot)
+            contentView.setVisibleDocumentRect(liveViewport.documentRect)
+            contentView.setImageDisplayScale(liveViewport.transform.safeScale)
             callbacks.onDocumentContentViewCreated(contentView)
             if (sharedPresentationTransform != null) {
                 contentView.setViewportTransformPresentation(sharedPresentationTransform)
@@ -309,10 +313,8 @@ internal fun BoxScope.CanvasSurfaceLayer(
             historyView.onRenderedStrokeIds = callbacks.onHistoryStrokeIdsRendered
             historyView.setInteracting(renderState.isTransforming)
             val cacheOnlyCompositionWasActive = historyView.isCacheOnlyCompositionActive()
-            // Unlike content, history must let cached neighboring tiles enter the live viewport.
-            // Clearing the View transform also prevents the retained whole-layer image from hiding
-            // newly composed tiles. Missing cache regions remain transparent rather than drawing a
-            // tile for the wrong document coordinates.
+            // Like document content, history must let cached neighboring content enter the live
+            // viewport without a retained whole-layer image hiding newly composed pixels.
             historyView.setViewportTransformPresentation(null)
             val historyChanged = historyView.applyRenderInputs(
                 historyCanvasRenderInputs(contentState, renderState, liveViewport),
