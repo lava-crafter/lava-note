@@ -1,8 +1,12 @@
 package com.lavacrafter.notes.ink.image
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -12,6 +16,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
+import androidx.test.platform.app.InstrumentationRegistry
 import com.lavacrafter.notes.MainActivity
 import com.lavacrafter.notes.automation.DebugTestDiagnostics
 import com.lavacrafter.notes.automation.DeviceTestFixture
@@ -19,11 +24,11 @@ import com.lavacrafter.notes.automation.TestRun
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.ink.ImageObjectRenderer
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.atomic.AtomicBoolean
 
 @LargeTest
 @RunWith(AndroidJUnit4::class)
@@ -91,30 +96,78 @@ class ImageStationaryConvergenceDeviceTest {
     }
 
     @Test
-    fun fourPixelCheckerboardIsDrawnWithoutPatternLoss() {
-        val size = 64
-        val source = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        for (y in 0 until size) for (x in 0 until size) {
-            source.setPixel(x, y, if (((x / 4) + (y / 4)) % 2 == 0) Color.BLACK else Color.WHITE)
+    fun fourPixelCheckerboardIsVisibleInDeviceScreenshotWithoutPatternLoss() {
+        lateinit var checkerView: CheckerboardView
+        composeRule.runOnUiThread {
+            checkerView = CheckerboardView(composeRule.activity)
+            val content = composeRule.activity.findViewById<ViewGroup>(android.R.id.content)
+            content.addView(
+                checkerView,
+                FrameLayout.LayoutParams(64, 64).apply {
+                    leftMargin = 40
+                    topMargin = 100
+                },
+            )
         }
-        val key = ImageRasterKey(ImageSourceKey.of(7L, "images/checker.png"), ImageRasterBucket(size))
-        val snapshot = ImageBitmapSnapshot(key, source, size, size, isFullSource = true)
-        val target = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val observation = ImageObjectRenderer(Long.MAX_VALUE) { _, _ -> snapshot }.renderImage(
-            Canvas(target),
-            ImageObjectData(1L, 0, sourcePath = "images/checker.png", xOnPage = 0f, yOnPage = 0f, width = size.toFloat(), height = size.toFloat()),
-            noteId = 7L,
-            pageTopPx = 0f,
-            scale = 1f,
-        )
+        try {
+            composeRule.waitUntil(5_000L) { checkerView.wasDrawn.get() }
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            val location = IntArray(2)
+            composeRule.runOnUiThread { checkerView.getLocationOnScreen(location) }
+            val screenshot = requireNotNull(
+                InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot(),
+            )
 
-        assertNotNull(observation)
-        assertEquals(Color.BLACK, target.getPixel(2, 2))
-        assertEquals(Color.WHITE, target.getPixel(6, 2))
-        assertEquals(Color.WHITE, target.getPixel(2, 6))
-        assertEquals(Color.BLACK, target.getPixel(6, 6))
-        source.recycle()
-        target.recycle()
+            assertEquals(Color.BLACK, screenshot.getPixel(location[0] + 2, location[1] + 2))
+            assertEquals(Color.WHITE, screenshot.getPixel(location[0] + 6, location[1] + 2))
+            assertEquals(Color.WHITE, screenshot.getPixel(location[0] + 2, location[1] + 6))
+            assertEquals(Color.BLACK, screenshot.getPixel(location[0] + 6, location[1] + 6))
+            screenshot.recycle()
+        } finally {
+            composeRule.runOnUiThread {
+                (checkerView.parent as? ViewGroup)?.removeView(checkerView)
+                checkerView.recycle()
+            }
+        }
+    }
+
+    private class CheckerboardView(context: Context) : View(context) {
+        private val size = 64
+        private val source = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).apply {
+            for (y in 0 until size) for (x in 0 until size) {
+                setPixel(x, y, if (((x / 4) + (y / 4)) % 2 == 0) Color.BLACK else Color.WHITE)
+            }
+        }
+        private val snapshot = ImageBitmapSnapshot(
+            ImageRasterKey(ImageSourceKey.of(7L, "images/checker.png"), ImageRasterBucket(size)),
+            source,
+            size,
+            size,
+            isFullSource = true,
+        )
+        private val renderer = ImageObjectRenderer(Long.MAX_VALUE) { _, _ ->
+            ImageBitmapLease.unmanaged(snapshot)
+        }
+        private val image = ImageObjectData(
+            1L,
+            0,
+            sourcePath = "images/checker.png",
+            xOnPage = 0f,
+            yOnPage = 0f,
+            width = size.toFloat(),
+            height = size.toFloat(),
+        )
+        val wasDrawn = AtomicBoolean(false)
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            renderer.renderImage(canvas, image, noteId = 7L, pageTopPx = 0f, scale = 1f)
+            wasDrawn.set(true)
+        }
+
+        fun recycle() {
+            if (!source.isRecycled) source.recycle()
+        }
     }
 
     private fun awaitComplete(noteId: Long, demandAfter: Long = Long.MIN_VALUE): ImageRenderDebugSnapshot {

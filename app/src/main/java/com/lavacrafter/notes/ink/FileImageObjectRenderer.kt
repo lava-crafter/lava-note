@@ -4,7 +4,9 @@ import android.graphics.Canvas
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.ink.image.AndroidImageBitmapDecoder
+import com.lavacrafter.notes.ink.image.ImageBitmapDecoder
 import com.lavacrafter.notes.ink.image.ImageDecodeResult
+import com.lavacrafter.notes.ink.image.ImageBitmapLease
 import com.lavacrafter.notes.ink.image.ImageRasterBucketPolicy
 import com.lavacrafter.notes.ink.image.ImageRasterKey
 import com.lavacrafter.notes.ink.image.ImageRasterPriority
@@ -15,8 +17,9 @@ import com.lavacrafter.notes.ink.image.ImageSourceKey
  * Blocking adapter for offscreen export and thumbnail jobs. Interactive canvas drawing must use
  * [ImageObjectRenderer] with the image render coordinator's resident cache instead.
  */
-internal class FileImageObjectRenderer {
-    private val decoder = AndroidImageBitmapDecoder()
+internal class FileImageObjectRenderer(
+    private val decoder: ImageBitmapDecoder = AndroidImageBitmapDecoder(),
+) {
 
     fun renderImage(
         canvas: Canvas,
@@ -42,20 +45,24 @@ internal class FileImageObjectRenderer {
             priority = ImageRasterPriority.VISIBLE,
         )
         val result = decoder.decode(request) as? ImageDecodeResult.Success ?: return
-        val snapshot = com.lavacrafter.notes.ink.image.ImageBitmapSnapshot(
-            key = request.key,
-            bitmap = result.bitmap,
-            sourceWidthPx = result.sourceWidthPx,
-            sourceHeightPx = result.sourceHeightPx,
-            isFullSource = result.isFullSource,
-        )
-        ImageObjectRenderer(Long.MAX_VALUE) { _, _ -> snapshot }.renderImage(
-            canvas = canvas,
-            imageObject = imageObject,
-            noteId = noteId,
-            pageTopPx = pageTopPx,
-            pageLeftPx = pageLeftPx,
-            scale = scale,
-        )
+        try {
+            val snapshot = com.lavacrafter.notes.ink.image.ImageBitmapSnapshot(
+                key = request.key,
+                bitmap = result.bitmap,
+                sourceWidthPx = result.sourceWidthPx,
+                sourceHeightPx = result.sourceHeightPx,
+                isFullSource = result.isFullSource,
+            )
+            ImageObjectRenderer(Long.MAX_VALUE) { _, _ -> ImageBitmapLease.unmanaged(snapshot) }.renderImage(
+                canvas = canvas,
+                imageObject = imageObject,
+                noteId = noteId,
+                pageTopPx = pageTopPx,
+                pageLeftPx = pageLeftPx,
+                scale = scale,
+            )
+        } finally {
+            if (!result.bitmap.isRecycled) result.bitmap.recycle()
+        }
     }
 }

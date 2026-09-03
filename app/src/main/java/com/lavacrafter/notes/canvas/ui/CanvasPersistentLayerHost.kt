@@ -58,7 +58,7 @@ internal class CanvasPersistentLayerHost(
         onResourceReady = ::enqueueImageResourceReady,
     )
     private val imageRenderer = ImageObjectRenderer(imageCacheBytes) { sourceKey, targetBucket ->
-        imageRenderCoordinator.bestCachedBitmap(sourceKey, targetBucket)
+        imageRenderCoordinator.acquireBestCachedBitmap(sourceKey, targetBucket)
     }
 
     val contentView = CanvasDocumentContentView(context).apply {
@@ -75,6 +75,7 @@ internal class CanvasPersistentLayerHost(
     private var lastDispatchedInteracting: Boolean? = null
     private var lastMotionInput: CanvasViewportMotionInput? = null
     private var lastStoppedMotionSignature: StoppedMotionSignature? = null
+    private var latestImagePlanStamp: ImagePlanStamp? = null
     private val pdfUpdateLock = Any()
     private var pendingPdfUpdate = PdfSnapshotUiUpdatePolicy.NONE
     private val historyUpdateLock = Any()
@@ -92,6 +93,13 @@ internal class CanvasPersistentLayerHost(
         planner = ImageRenderPlanner(imageCacheBytes),
         coordinator = imageRenderCoordinator,
         onDemandPlanned = { context, demand ->
+            latestImagePlanStamp = ImagePlanStamp(
+                noteId = context.sceneSnapshot.noteId,
+                branchId = context.sceneSnapshot.branchId,
+                sceneGeneration = context.sceneSnapshot.generation.value,
+                anchorGeneration = context.motion.anchorGeneration,
+                demandRevision = demand.revision,
+            )
             contentView.setImageRenderPlan(
                 motionState = context.motion.state.name,
                 anchorGeneration = context.motion.anchorGeneration,
@@ -173,6 +181,7 @@ internal class CanvasPersistentLayerHost(
         lastDispatchedInteracting = null
         lastMotionInput = null
         lastStoppedMotionSignature = null
+        latestImagePlanStamp = null
         super.onDetachedFromWindow()
     }
 
@@ -347,6 +356,8 @@ internal class CanvasPersistentLayerHost(
     private fun enqueueImageResourceReady(update: ImageResourceReady) {
         post {
             val scene = lastDispatchedScene ?: return@post
+            val planStamp = latestImagePlanStamp?.takeIf { it.demandRevision == update.demandRevision }
+                ?: return@post
             val consumerIds = update.consumerImageIds
             scene.layers.asSequence()
                 .filter { layer ->
@@ -354,10 +365,10 @@ internal class CanvasPersistentLayerHost(
                 }
                 .forEach { layer ->
                     val identity = CanvasRenderIdentity(
-                        noteId = scene.noteId,
-                        branchId = scene.branchId,
-                        sceneGeneration = scene.generation.value,
-                        anchorGeneration = renderCoordinator.currentAnchorGeneration(),
+                        noteId = planStamp.noteId,
+                        branchId = planStamp.branchId,
+                        sceneGeneration = planStamp.sceneGeneration,
+                        anchorGeneration = planStamp.anchorGeneration,
                         resourceKind = CanvasRenderResourceKind.Image,
                         stableResourceId = layer.stableResourceId,
                         resourceRevision = layer.revision,
@@ -436,6 +447,14 @@ internal class CanvasPersistentLayerHost(
             return result
         }
     }
+
+    private data class ImagePlanStamp(
+        val noteId: Long,
+        val branchId: String,
+        val sceneGeneration: Long,
+        val anchorGeneration: Long,
+        val demandRevision: Long,
+    )
 
     private fun RectF.toDebugString(): String = "[${left.toInt()},${top.toInt()},${right.toInt()},${bottom.toInt()}]"
 

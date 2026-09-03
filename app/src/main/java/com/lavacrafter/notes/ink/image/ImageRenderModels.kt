@@ -3,6 +3,8 @@ package com.lavacrafter.notes.ink.image
 import android.graphics.Bitmap
 import com.lavacrafter.notes.data.NoteContentFileStore
 import java.util.LinkedHashMap
+import java.io.Closeable
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
@@ -132,84 +134,163 @@ internal data class ImageBitmapSnapshot(
     val actualMaxDimensionPx: Int = max(bitmap.width, bitmap.height)
 }
 
-/** Byte-accounted LRU cache. Eviction only drops the cache reference; it never recycles a bitmap. */
+/** Pins a cache bitmap until the current Canvas draw has completed. */
+internal class ImageBitmapLease private constructor(
+    val snapshot: ImageBitmapSnapshot,
+    private val release: () -> Unit,
+) : Closeable {
+    private val closed = AtomicBoolean(false)
+
+    override fun close() {
+        if (closed.compareAndSet(false, true)) release()
+    }
+
+    companion object {
+        /** For short-lived callers that own the snapshot outside [ImageBitmapCache]. */
+        fun unmanaged(snapshot: ImageBitmapSnapshot): ImageBitmapLease = ImageBitmapLease(snapshot) {}
+
+        internal fun managed(snapshot: ImageBitmapSnapshot, release: () -> Unit): ImageBitmapLease =
+            ImageBitmapLease(snapshot, release)
+    }
+}
+
+/** Byte-accounted LRU cache with lease-aware recycling on eviction. */
 internal class ImageBitmapCache(val budgetBytes: Long) {
     init {
         require(budgetBytes > 0L) { "Image cache budget must be positive" }
     }
 
     private val lock = Any()
-    private val entries = LinkedHashMap<ImageRasterKey, ImageBitmapSnapshot>(16, 0.75f, true)
+    private data class Entry(
+        val snapshot: ImageBitmapSnapshot,
+        var leaseCount: Int = 0,
+        var resident: Boolean = true,
+    )
+
+    private val entries = LinkedHashMap<ImageRasterKey, Entry>(16, 0.75f, true)
     private var residentBytes = 0L
     private var hits = 0L
     private var misses = 0L
 
-    fun bestFor(sourceKey: ImageSourceKey, requiredBucket: ImageRasterBucket): ImageBitmapSnapshot? = synchronized(lock) {
-        val candidates = entries.values.filter { it.key.sourceKey == sourceKey && !it.bitmap.isRecycled }
-        val adequate = candidates.filter { it.isFullSource || it.actualMaxDimensionPx >= requiredBucket.maxDimensionPx }
-            .minByOrNull { it.actualMaxDimensionPx }
-        val selected = adequate ?: candidates.maxByOrNull { it.actualMaxDimensionPx }
+    fun acquireBest(sourceKey: ImageSourceKey, requiredBucket: ImageRasterBucket): ImageBitmapLease? = synchronized(lock) {
+        val candidates = entries.values.filter {
+            it.snapshot.key.sourceKey == sourceKey && !it.snapshot.bitmap.isRecycled
+        }
+        val adequate = candidates.filter {
+            it.snapshot.isFullSource || it.snapshot.actualMaxDimensionPx >= requiredBucket.maxDimensionPx
+        }.minByOrNull { it.snapshot.actualMaxDimensionPx }
+        val selected = adequate ?: candidates.maxByOrNull { it.snapshot.actualMaxDimensionPx }
         if (selected == null) {
             misses += 1L
             return@synchronized null
         }
         hits += 1L
-        // Access through the map updates access order for the selected LRU entry.
-        entries[selected.key]
+        entries[selected.snapshot.key]
+        selected.leaseCount += 1
+        ImageBitmapLease.managed(selected.snapshot) { release(selected) }
     }
 
-    fun hasAdequateRaster(sourceKey: ImageSourceKey, requiredBucket: ImageRasterBucket): Boolean = synchronized(lock) {
-        val adequate = entries.values.firstOrNull {
-            it.key.sourceKey == sourceKey &&
-                !it.bitmap.isRecycled &&
-                (it.isFullSource || it.actualMaxDimensionPx >= requiredBucket.maxDimensionPx)
+    fun hasAdequateRaster(
+        sourceKey: ImageSourceKey,
+        requiredBucket: ImageRasterBucket,
+        maximumReusableBytes: Long = Long.MAX_VALUE,
+    ): Boolean = synchronized(lock) {
+        val adequate = entries.values.firstOrNull { entry ->
+            val snapshot = entry.snapshot
+            snapshot.key.sourceKey == sourceKey &&
+                !snapshot.bitmap.isRecycled &&
+                snapshot.allocationBytes <= maximumReusableBytes &&
+                (snapshot.isFullSource || snapshot.actualMaxDimensionPx >= requiredBucket.maxDimensionPx)
         }
         if (adequate == null) {
             misses += 1L
             false
         } else {
             hits += 1L
-            entries[adequate.key]
+            entries[adequate.snapshot.key]
             true
         }
     }
 
-    fun put(snapshot: ImageBitmapSnapshot): Boolean = synchronized(lock) {
-        if (snapshot.bitmap.isRecycled || snapshot.allocationBytes > budgetBytes) return@synchronized false
-        val existing = entries.values.firstOrNull {
-            it.key.sourceKey == snapshot.key.sourceKey &&
-                (it.isFullSource || it.actualMaxDimensionPx >= snapshot.actualMaxDimensionPx)
+    fun put(
+        snapshot: ImageBitmapSnapshot,
+        protectedSourceKeys: Set<ImageSourceKey> = emptySet(),
+        maximumReusableBytes: Long = Long.MAX_VALUE,
+    ): Boolean = synchronized(lock) {
+        if (snapshot.bitmap.isRecycled || snapshot.allocationBytes > budgetBytes) {
+            recycle(snapshot)
+            return@synchronized false
         }
-        if (existing != null) return@synchronized true
+        val existing = entries.values.firstOrNull {
+            val resident = it.snapshot
+            resident.key.sourceKey == snapshot.key.sourceKey &&
+                !resident.bitmap.isRecycled &&
+                resident.allocationBytes <= maximumReusableBytes &&
+                (resident.isFullSource || resident.actualMaxDimensionPx >= snapshot.actualMaxDimensionPx)
+        }
+        if (existing != null) {
+            entries[existing.snapshot.key]
+            if (existing.snapshot.bitmap !== snapshot.bitmap) recycle(snapshot)
+            return@synchronized true
+        }
 
         val replacing = entries[snapshot.key]
-        var projected = residentBytes - (replacing?.allocationBytes ?: 0L) + snapshot.allocationBytes
+        var projected = residentBytes - (replacing?.snapshot?.allocationBytes ?: 0L) + snapshot.allocationBytes
+        val requiredEvictionBytes = (projected - budgetBytes).coerceAtLeast(0L)
+        val remainingBySource = entries.values.groupingBy { it.snapshot.key.sourceKey }.eachCount().toMutableMap()
+        val evictionCandidates = entries.values.filter { entry ->
+            if (entry === replacing) return@filter false
+            val source = entry.snapshot.key.sourceKey
+            val canEvict = source !in protectedSourceKeys || remainingBySource.getValue(source) > 1
+            if (canEvict) remainingBySource[source] = remainingBySource.getValue(source) - 1
+            canEvict
+        }
+        if (evictionCandidates.sumOf { it.snapshot.allocationBytes } < requiredEvictionBytes) {
+            recycle(snapshot)
+            return@synchronized false
+        }
+        val evictable = evictionCandidates.toMutableSet()
         while (projected > budgetBytes) {
-            val victim = entries.entries.firstOrNull { it.key != snapshot.key } ?: return@synchronized false
+            val victim = entries.entries.first { (_, entry) -> entry in evictable }
             entries.remove(victim.key)
-            residentBytes = (residentBytes - victim.value.allocationBytes).coerceAtLeast(0L)
-            projected -= victim.value.allocationBytes
+            evictable.remove(victim.value)
+            retire(victim.value)
+            projected -= victim.value.snapshot.allocationBytes
         }
         entries.remove(snapshot.key)?.let { removed ->
-            residentBytes = (residentBytes - removed.allocationBytes).coerceAtLeast(0L)
+            retire(removed)
         }
-        entries[snapshot.key] = snapshot
+        entries[snapshot.key] = Entry(snapshot)
         residentBytes += snapshot.allocationBytes
         true
     }
 
-    fun trimToBytes(targetBytes: Long): Int = synchronized(lock) {
+    fun trimToBytes(
+        targetBytes: Long,
+        protectedSourceKeys: Set<ImageSourceKey> = emptySet(),
+        evictProtectedWhenRequired: Boolean = true,
+    ): Int = synchronized(lock) {
         var removed = 0
-        while (residentBytes > targetBytes.coerceAtLeast(0L)) {
-            val victim = entries.entries.firstOrNull() ?: break
+        val target = targetBytes.coerceAtLeast(0L)
+        val remainingBySource = entries.values.groupingBy { it.snapshot.key.sourceKey }.eachCount().toMutableMap()
+        while (residentBytes > target) {
+            val victim = entries.entries.firstOrNull { (_, entry) ->
+                val source = entry.snapshot.key.sourceKey
+                source !in protectedSourceKeys || remainingBySource.getValue(source) > 1
+            }
+                ?: entries.entries.firstOrNull().takeIf { evictProtectedWhenRequired }
+                ?: break
             entries.remove(victim.key)
-            residentBytes = (residentBytes - victim.value.allocationBytes).coerceAtLeast(0L)
+            val source = victim.value.snapshot.key.sourceKey
+            remainingBySource[source] = remainingBySource.getValue(source) - 1
+            retire(victim.value)
             removed += 1
         }
         removed
     }
 
     fun clear() = synchronized(lock) {
+        entries.values.forEach(::retire)
         entries.clear()
         residentBytes = 0L
     }
@@ -218,6 +299,23 @@ internal class ImageBitmapCache(val budgetBytes: Long) {
     fun residentBytes(): Long = synchronized(lock) { residentBytes }
     fun hitCount(): Long = synchronized(lock) { hits }
     fun missCount(): Long = synchronized(lock) { misses }
+
+    private fun release(entry: Entry) = synchronized(lock) {
+        check(entry.leaseCount > 0) { "Image bitmap lease released too many times" }
+        entry.leaseCount -= 1
+        if (!entry.resident && entry.leaseCount == 0) recycle(entry.snapshot)
+    }
+
+    private fun retire(entry: Entry) {
+        if (!entry.resident) return
+        entry.resident = false
+        residentBytes = (residentBytes - entry.snapshot.allocationBytes).coerceAtLeast(0L)
+        if (entry.leaseCount == 0) recycle(entry.snapshot)
+    }
+
+    private fun recycle(snapshot: ImageBitmapSnapshot) {
+        if (!snapshot.bitmap.isRecycled) snapshot.bitmap.recycle()
+    }
 }
 
 internal data class ImageResourceReady(

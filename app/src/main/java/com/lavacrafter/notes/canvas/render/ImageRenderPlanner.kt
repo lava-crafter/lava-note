@@ -33,23 +33,59 @@ internal class ImageRenderPlanner(
             CanvasViewportMotionState.Settled -> context.motion.stableScale
             else -> context.motion.liveScale
         }
+        val visibleSourceCount = sourceKeysInRegion(context.sceneSnapshot, viewport).size.coerceAtLeast(1)
+        // A demand must be able to keep every visible source resident at once. Giving every image
+        // the full cache budget can otherwise make the coordinator decode and evict forever.
+        val perVisibleSourceBudget = (cacheBudgetBytes / visibleSourceCount).coerceAtLeast(1L)
         val requests = LinkedHashMap<ImageRasterKey, ImageRasterRequest>()
-        addRegionRequests(context.sceneSnapshot, viewport, targetScale, ImageRasterPriority.VISIBLE, requests)
+        addRegionRequests(
+            context.sceneSnapshot,
+            viewport,
+            targetScale,
+            ImageRasterPriority.VISIBLE,
+            requests,
+            perVisibleSourceBudget,
+        )
 
         when (context.motion.state) {
             CanvasViewportMotionState.RealtimeInk,
             CanvasViewportMotionState.ZoomUnsettled,
             -> Unit
             CanvasViewportMotionState.FarOrFastMove -> {
-                forwardRegion(viewport, context.motion)?.let { region ->
-                    addRegionRequests(context.sceneSnapshot, region, targetScale, ImageRasterPriority.NEARBY_PREFETCH, requests)
+                val forward = forwardRegion(viewport, context.motion)
+                if (forward != null) {
+                    addRegionRequests(
+                        context.sceneSnapshot,
+                        forward,
+                        targetScale,
+                        ImageRasterPriority.NEARBY_PREFETCH,
+                        requests,
+                        perVisibleSourceBudget,
+                    )
+                    addRegionRequests(
+                        context.sceneSnapshot,
+                        backwardGuardRegion(viewport, context.motion),
+                        targetScale,
+                        ImageRasterPriority.NEARBY_PREFETCH,
+                        requests,
+                        perVisibleSourceBudget,
+                    )
+                } else {
+                    addRegionRequests(
+                        context.sceneSnapshot,
+                        symmetricNearbyRegion(viewport),
+                        targetScale,
+                        ImageRasterPriority.NEARBY_PREFETCH,
+                        requests,
+                        perVisibleSourceBudget,
+                    )
                 }
             }
 
             CanvasViewportMotionState.Settled,
             CanvasViewportMotionState.SmallMove,
             CanvasViewportMotionState.MediumMove,
-            -> addNearbyRequests(context, viewport, requests)
+            -> addNearbyRequests(context, viewport, requests, perVisibleSourceBudget)
 
         }
         return ImageDemand(context.planEpoch, requests.values.toList())
@@ -59,6 +95,7 @@ internal class ImageRenderPlanner(
         context: CanvasRenderContext,
         viewport: RectF,
         requests: LinkedHashMap<ImageRasterKey, ImageRasterRequest>,
+        perRasterBudgetBytes: Long,
     ) {
         val forward = forwardRegion(viewport, context.motion)
         if (forward == null) {
@@ -68,16 +105,25 @@ internal class ImageRenderPlanner(
                 context.motion.stableScale,
                 ImageRasterPriority.NEARBY_PREFETCH,
                 requests,
+                perRasterBudgetBytes,
             )
             return
         }
-        addRegionRequests(context.sceneSnapshot, forward, context.motion.stableScale, ImageRasterPriority.NEARBY_PREFETCH, requests)
+        addRegionRequests(
+            context.sceneSnapshot,
+            forward,
+            context.motion.stableScale,
+            ImageRasterPriority.NEARBY_PREFETCH,
+            requests,
+            perRasterBudgetBytes,
+        )
         addRegionRequests(
             context.sceneSnapshot,
             backwardGuardRegion(viewport, context.motion),
             context.motion.stableScale,
             ImageRasterPriority.NEARBY_PREFETCH,
             requests,
+            perRasterBudgetBytes,
         )
     }
 
@@ -87,6 +133,7 @@ internal class ImageRenderPlanner(
         stableScale: Float,
         priority: ImageRasterPriority,
         requests: LinkedHashMap<ImageRasterKey, ImageRasterRequest>,
+        rasterBudgetBytes: Long,
     ) {
         scene.layers.asSequence()
             .filter { it.kind == CanvasSceneLayerKind.Image }
@@ -104,7 +151,7 @@ internal class ImageRenderPlanner(
                     documentWidth = image.width,
                     documentHeight = image.height,
                     stableRenderScale = stableScale,
-                    cacheBudgetBytes = cacheBudgetBytes,
+                    cacheBudgetBytes = rasterBudgetBytes,
                 )
                 val key = ImageRasterKey(sourceKey, bucket)
                 val request = ImageRasterRequest(
@@ -151,6 +198,21 @@ internal class ImageRenderPlanner(
     private fun symmetricNearbyRegion(viewport: RectF): RectF = RectF(viewport).apply {
         inset(-width() * SYMMETRIC_NEARBY_FRACTION, -height() * SYMMETRIC_NEARBY_FRACTION)
     }
+
+    private fun sourceKeysInRegion(scene: CanvasSceneSnapshot, region: RectF): Set<ImageSourceKey> =
+        scene.layers.asSequence()
+            .filter { it.kind == CanvasSceneLayerKind.Image }
+            .mapNotNull { layer -> layer.sourceIndex?.let(scene.imageObjects::getOrNull) }
+            .filter { image ->
+                val pageSpec = scene.pageLayout?.pageSpec(image.pageIndex)
+                val pageTop = pageSpec?.topPx ?: 0f
+                val pageLeft = pageSpec?.let { scene.pageLayout.pageLeft(it) } ?: 0f
+                val bounds = imageObjectSelectionBounds(image, scene.pageLayout)?.toRectF()
+                    ?: image.documentBounds(pageTop, pageLeft)
+                RectF.intersects(bounds, region)
+            }
+            .map { image -> ImageSourceKey.of(scene.noteId, image.sourcePath) }
+            .toSet()
 
     private fun minPriority(left: ImageRasterPriority, right: ImageRasterPriority): ImageRasterPriority =
         if (left.order <= right.order) left else right

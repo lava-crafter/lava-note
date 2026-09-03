@@ -8,6 +8,7 @@ import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.ink.ImageObjectRenderer
 import com.lavacrafter.notes.ink.image.ImageBitmapSnapshot
+import com.lavacrafter.notes.ink.image.ImageBitmapLease
 import com.lavacrafter.notes.ink.image.ImageRasterBucket
 import com.lavacrafter.notes.ink.image.ImageRasterKey
 import com.lavacrafter.notes.ink.image.ImageSourceKey
@@ -209,11 +210,13 @@ class CanvasDocumentContentViewTest {
         sourceKey: ImageSourceKey,
         bucket: ImageRasterBucket,
         bitmap: Bitmap,
-    ) = ImageBitmapSnapshot(
-        key = ImageRasterKey(sourceKey, bucket),
-        bitmap = bitmap,
-        sourceWidthPx = bitmap.width,
-        sourceHeightPx = bitmap.height,
-        isFullSource = true,
+    ) = ImageBitmapLease.unmanaged(
+        ImageBitmapSnapshot(
+            key = ImageRasterKey(sourceKey, bucket),
+            bitmap = bitmap,
+            sourceWidthPx = bitmap.width,
+            sourceHeightPx = bitmap.height,
+            isFullSource = true,
+        ),
     )
 }

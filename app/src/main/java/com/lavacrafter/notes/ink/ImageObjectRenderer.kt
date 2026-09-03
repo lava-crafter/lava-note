@@ -6,13 +6,13 @@ import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.documentBounds
 import com.lavacrafter.notes.ink.image.ImageRasterBucket
 import com.lavacrafter.notes.ink.image.ImageRasterBucketPolicy
-import com.lavacrafter.notes.ink.image.ImageBitmapSnapshot
+import com.lavacrafter.notes.ink.image.ImageBitmapLease
 import com.lavacrafter.notes.ink.image.ImageSourceKey
 import kotlin.math.max
 import kotlin.math.min
 
 internal fun interface ImageBitmapProvider {
-    fun bestBitmap(sourceKey: ImageSourceKey, targetBucket: ImageRasterBucket): ImageBitmapSnapshot?
+    fun acquireBestBitmap(sourceKey: ImageSourceKey, targetBucket: ImageRasterBucket): ImageBitmapLease?
 }
 
 internal data class ImageRenderObservation(
@@ -48,6 +48,7 @@ internal class ImageObjectRenderer(
         pageTopPx: Float,
         pageLeftPx: Float = 0f,
         scale: Float,
+        collectObservation: Boolean = false,
     ): ImageRenderObservation? {
         val destination = imageObject.documentBounds(pageTopPx, pageLeftPx)
         if (destination.width() <= 0f || destination.height() <= 0f) {
@@ -60,22 +61,26 @@ internal class ImageObjectRenderer(
             stableRenderScale = scale,
             cacheBudgetBytes = cacheBudgetBytes,
         )
-        val snapshot = bitmapProvider.bestBitmap(sourceKey, targetBucket)
-            ?.takeUnless { it.bitmap.isRecycled }
-            ?: return null
-        val bitmap = snapshot.bitmap
-        val checkpoint = canvas.save()
-        canvas.rotate(imageObject.rotationDegrees, destination.centerX(), destination.centerY())
-        canvas.drawBitmap(bitmap, null, destination, bitmapPaint)
-        canvas.restoreToCount(checkpoint)
-        return ImageRenderObservation(
-            requiredMaxDimensionPx = max(
-                kotlin.math.abs(imageObject.width * scale),
-                kotlin.math.abs(imageObject.height * scale),
-            ),
-            targetMaxDimensionPx = targetBucket.maxDimensionPx,
-            presentedMaxDimensionPx = max(bitmap.width, bitmap.height),
-            isFullSource = snapshot.isFullSource,
-        )
+        val lease = bitmapProvider.acquireBestBitmap(sourceKey, targetBucket) ?: return null
+        lease.use {
+            val snapshot = it.snapshot
+            val bitmap = snapshot.bitmap.takeUnless { candidate -> candidate.isRecycled } ?: return null
+            val checkpoint = canvas.save()
+            try {
+                canvas.rotate(imageObject.rotationDegrees, destination.centerX(), destination.centerY())
+                canvas.drawBitmap(bitmap, null, destination, bitmapPaint)
+            } finally {
+                canvas.restoreToCount(checkpoint)
+            }
+            return if (collectObservation) ImageRenderObservation(
+                requiredMaxDimensionPx = max(
+                    kotlin.math.abs(imageObject.width * scale),
+                    kotlin.math.abs(imageObject.height * scale),
+                ),
+                targetMaxDimensionPx = targetBucket.maxDimensionPx,
+                presentedMaxDimensionPx = max(bitmap.width, bitmap.height),
+                isFullSource = snapshot.isFullSource,
+            ) else null
+        }
     }
 }

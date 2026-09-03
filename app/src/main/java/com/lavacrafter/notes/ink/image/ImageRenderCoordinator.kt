@@ -90,6 +90,7 @@ internal class ImageRenderCoordinator(
     private val cache = ImageBitmapCache(cacheBytes)
     private val queue = ImageRasterQueue()
     private val failures = LinkedHashMap<ImageRasterKey, Long>()
+    private val rejectedPrefetchKeys = LinkedHashSet<ImageRasterKey>()
     private var currentDemand = ImageDemand.empty(0L)
     private var currentRequests = emptyMap<ImageRasterKey, ImageRasterRequest>()
     private var renderingKey: ImageRasterKey? = null
@@ -103,6 +104,10 @@ internal class ImageRenderCoordinator(
             if (closed || demand.revision < currentDemand.revision) return
             currentDemand = demand
             currentRequests = mergeRequests(demand.requiredRequests)
+            rejectedPrefetchKeys.removeIf { key ->
+                val request = currentRequests[key]
+                request == null || request.priority == ImageRasterPriority.VISIBLE
+            }
             queue.removeIf { it.key !in currentRequests }
             failures.keys.removeIf { key ->
                 key !in currentRequests || failures.getValue(key) < demand.revision
@@ -115,8 +120,8 @@ internal class ImageRenderCoordinator(
         }
     }
 
-    fun bestCachedBitmap(sourceKey: ImageSourceKey, targetBucket: ImageRasterBucket): ImageBitmapSnapshot? =
-        cache.bestFor(sourceKey, targetBucket)
+    fun acquireBestCachedBitmap(sourceKey: ImageSourceKey, targetBucket: ImageRasterBucket): ImageBitmapLease? =
+        cache.acquireBest(sourceKey, targetBucket)
 
     fun snapshot(): ImageCoordinatorSnapshot = synchronized(lock) {
         ImageCoordinatorSnapshot(
@@ -140,9 +145,10 @@ internal class ImageRenderCoordinator(
             -> {
                 synchronized(lock) {
                     if (closed) return
-                    currentDemand = ImageDemand.empty(currentDemand.revision + 1L)
+                    currentDemand = ImageDemand.empty(currentDemand.revision)
                     currentRequests = emptyMap()
                     failures.clear()
+                    rejectedPrefetchKeys.clear()
                     queue.clear()
                     generation += 1L
                 }
@@ -152,12 +158,20 @@ internal class ImageRenderCoordinator(
             ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
             ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
             -> {
-                cache.trimToBytes(cache.budgetBytes / 2L)
                 synchronized(lock) {
-                    if (!closed) {
-                        enqueueMissingLocked()
-                        pumpLocked()
-                    }
+                    if (closed) return
+                    val protectedSources = visibleSourceKeysLocked()
+                    currentDemand = ImageDemand.empty(currentDemand.revision)
+                    currentRequests = emptyMap()
+                    failures.clear()
+                    rejectedPrefetchKeys.clear()
+                    queue.clear()
+                    generation += 1L
+                    cache.trimToBytes(
+                        targetBytes = cache.budgetBytes / 2L,
+                        protectedSourceKeys = protectedSources,
+                        evictProtectedWhenRequired = false,
+                    )
                 }
             }
         }
@@ -167,9 +181,10 @@ internal class ImageRenderCoordinator(
     fun clearDemand() {
         synchronized(lock) {
             if (closed) return
-            currentDemand = ImageDemand.empty(currentDemand.revision + 1L)
+            currentDemand = ImageDemand.empty(currentDemand.revision)
             currentRequests = emptyMap()
             failures.clear()
+            rejectedPrefetchKeys.clear()
             queue.clear()
         }
     }
@@ -177,9 +192,10 @@ internal class ImageRenderCoordinator(
     fun clear() {
         synchronized(lock) {
             if (closed) return
-            currentDemand = ImageDemand.empty(currentDemand.revision + 1L)
+            currentDemand = ImageDemand.empty(currentDemand.revision)
             currentRequests = emptyMap()
             failures.clear()
+            rejectedPrefetchKeys.clear()
             queue.clear()
             generation += 1L
         }
@@ -192,6 +208,7 @@ internal class ImageRenderCoordinator(
             closed = true
             currentRequests = emptyMap()
             failures.clear()
+            rejectedPrefetchKeys.clear()
             queue.clear()
             workerJob?.cancel()
         }
@@ -201,9 +218,14 @@ internal class ImageRenderCoordinator(
 
     private fun enqueueMissingLocked() {
         currentRequests.values.forEach { request ->
-            if (cache.hasAdequateRaster(request.key.sourceKey, request.key.bucket) ||
+            if (cache.hasAdequateRaster(
+                    request.key.sourceKey,
+                    request.key.bucket,
+                    request.estimatedMaximumBytes,
+                ) ||
                 queue.contains(request.key) ||
                 renderingKey == request.key ||
+                request.key in rejectedPrefetchKeys ||
                 failures[request.key] == currentDemand.revision
             ) return@forEach
             queue.offer(request, currentDemand.revision)
@@ -215,7 +237,11 @@ internal class ImageRenderCoordinator(
         while (true) {
             val job = queue.poll() ?: return
             val current = currentRequests[job.key] ?: continue
-            if (cache.hasAdequateRaster(job.key.sourceKey, job.key.bucket) ||
+            if (cache.hasAdequateRaster(
+                    job.key.sourceKey,
+                    job.key.bucket,
+                    current.estimatedMaximumBytes,
+                ) ||
                 failures[job.key] == currentDemand.revision
             ) continue
             val renderGeneration = generation
@@ -240,13 +266,17 @@ internal class ImageRenderCoordinator(
     private fun complete(job: ImageRasterQueueJob, result: ImageDecodeResult, renderGeneration: Long) {
         var ready: ImageResourceReady? = null
         synchronized(lock) {
-            if (renderingKey != job.key || renderingGeneration != renderGeneration) return
+            if (renderingKey != job.key || renderingGeneration != renderGeneration) {
+                recycleDecodedResult(result)
+                return
+            }
             renderingKey = null
             renderingGeneration = null
             workerJob = null
             if (!closed && generation == renderGeneration) {
                 when (result) {
                     is ImageDecodeResult.Success -> {
+                        val protectedSources = visibleSourceKeysLocked() - job.key.sourceKey
                         val admitted = cache.put(
                             ImageBitmapSnapshot(
                                 key = job.key,
@@ -255,6 +285,8 @@ internal class ImageRenderCoordinator(
                                 sourceHeightPx = result.sourceHeightPx,
                                 isFullSource = result.isFullSource,
                             ),
+                            protectedSourceKeys = protectedSources,
+                            maximumReusableBytes = job.request.estimatedMaximumBytes,
                         )
                         if (admitted) {
                             failures.remove(job.key)
@@ -266,6 +298,9 @@ internal class ImageRenderCoordinator(
                                 ready = ImageResourceReady(job.key.sourceKey, consumers, currentDemand.revision)
                             }
                         } else if (job.key in currentRequests) {
+                            if (currentRequests[job.key]?.priority == ImageRasterPriority.NEARBY_PREFETCH) {
+                                rejectedPrefetchKeys += job.key
+                            }
                             failures[job.key] = currentDemand.revision
                         }
                     }
@@ -274,6 +309,8 @@ internal class ImageRenderCoordinator(
                         failures[job.key] = currentDemand.revision
                     }
                 }
+            } else {
+                recycleDecodedResult(result)
             }
             if (!closed) {
                 enqueueMissingLocked()
@@ -300,4 +337,13 @@ internal class ImageRenderCoordinator(
                 priority = duplicates.minBy { it.priority.order }.priority,
             )
         }
+
+    private fun visibleSourceKeysLocked(): Set<ImageSourceKey> = currentRequests.values.asSequence()
+        .filter { it.priority == ImageRasterPriority.VISIBLE }
+        .map { it.key.sourceKey }
+        .toSet()
+
+    private fun recycleDecodedResult(result: ImageDecodeResult) {
+        if (result is ImageDecodeResult.Success && !result.bitmap.isRecycled) result.bitmap.recycle()
+    }
 }

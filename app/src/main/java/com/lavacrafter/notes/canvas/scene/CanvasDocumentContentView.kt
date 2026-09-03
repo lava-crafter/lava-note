@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.View
+import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.data.documentBounds
 import com.lavacrafter.notes.imageObjectSelectionBounds
 import com.lavacrafter.notes.toRectF
@@ -129,15 +130,17 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
         canvas.save()
         val drawTransform = presentedViewportTransform ?: scene.viewport.transform
         canvas.concat(drawTransform.documentToScreenMatrix())
-        val observations = mutableListOf<ImageRenderObservation>()
+        val observations = if (BuildConfig.DEBUG) mutableListOf<ImageRenderObservation>() else null
         var visibleImages = 0
         try {
             compositor.contentNodes(scene).forEach { node ->
                 when (node.kind) {
                     CanvasSceneLayerKind.Image -> {
                         val result = drawImageNode(canvas, scene, node, viewportRect)
-                        if (result.wasVisible) visibleImages += 1
-                        result.observation?.let(observations::add)
+                        if (observations != null) {
+                            if (result.wasVisible) visibleImages += 1
+                            result.observation?.let(observations::add)
+                        }
                     }
                     CanvasSceneLayerKind.Math -> drawMathNode(canvas, scene, node, viewportRect)
                     else -> Unit
@@ -146,26 +149,29 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
         } finally {
             canvas.restore()
         }
-        val coordinator = imageCoordinatorSnapshotProvider?.invoke()
-        ImageRenderDebugDiagnostics.publish(
-            ImageRenderDebugSnapshot(
-                noteId = scene.noteId,
-                branchId = scene.branchId,
-                motionState = imageMotionState,
-                anchorGeneration = imageAnchorGeneration,
-                demandRevision = imageDemandRevision,
-                visibleImageCount = visibleImages,
-                missingVisibleImageCount = visibleImages - observations.size,
-                belowQualityFloorVisibleCount = observations.count {
-                    it.effectiveDensity + 0.0001f < ImageRenderDebugDiagnostics.MIN_VISIBLE_EFFECTIVE_DENSITY
-                },
-                minimumVisibleEffectiveDensity = observations.minOfOrNull(ImageRenderObservation::effectiveDensity),
-                maximumTargetDimensionPx = observations.maxOfOrNull(ImageRenderObservation::targetMaxDimensionPx),
-                minimumPresentedDimensionPx = observations.minOfOrNull(ImageRenderObservation::presentedMaxDimensionPx),
-                queuedCount = coordinator?.queuedCount ?: 0,
-                renderingKeyPresent = coordinator?.renderingKey != null,
-            ),
-        )
+        if (BuildConfig.DEBUG) {
+            val debugObservations = requireNotNull(observations)
+            val coordinator = imageCoordinatorSnapshotProvider?.invoke()
+            ImageRenderDebugDiagnostics.publish(
+                ImageRenderDebugSnapshot(
+                    noteId = scene.noteId,
+                    branchId = scene.branchId,
+                    motionState = imageMotionState,
+                    anchorGeneration = imageAnchorGeneration,
+                    demandRevision = imageDemandRevision,
+                    visibleImageCount = visibleImages,
+                    missingVisibleImageCount = visibleImages - debugObservations.size,
+                    belowQualityFloorVisibleCount = debugObservations.count {
+                        it.effectiveDensity + 0.0001f < ImageRenderDebugDiagnostics.MIN_VISIBLE_EFFECTIVE_DENSITY
+                    },
+                    minimumVisibleEffectiveDensity = debugObservations.minOfOrNull(ImageRenderObservation::effectiveDensity),
+                    maximumTargetDimensionPx = debugObservations.maxOfOrNull(ImageRenderObservation::targetMaxDimensionPx),
+                    minimumPresentedDimensionPx = debugObservations.minOfOrNull(ImageRenderObservation::presentedMaxDimensionPx),
+                    queuedCount = coordinator?.queuedCount ?: 0,
+                    renderingKeyPresent = coordinator?.renderingKey != null,
+                ),
+            )
+        }
         CanvasSceneDiagnostics.record("document-content", scene)
     }
 
@@ -199,6 +205,7 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
                 pageTopPx = pageTop,
                 pageLeftPx = pageLeft,
                 scale = imageDisplayScale ?: scene.viewport.transform.safeScale,
+                collectObservation = BuildConfig.DEBUG,
             )
         } finally {
             canvas.restoreToCount(saveCount)

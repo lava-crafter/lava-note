@@ -18,7 +18,6 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ImageRenderPlannerTest {
-    private val planner = ImageRenderPlanner()
 
     @Test
     fun visibleImageCreatesVisibleDemand() {
@@ -124,13 +123,54 @@ class ImageRenderPlannerTest {
         assertEquals(ImageRasterPriority.VISIBLE, demand.requiredRequests.single().priority)
     }
 
+    @Test
+    fun farOrFastMoveIncludesForwardScreenAndBackwardQuarterScreen() {
+        val demand = plan(
+            images = listOf(image(1L, 150f), image(2L, -20f)),
+            state = CanvasViewportMotionState.FarOrFastMove,
+            velocityX = 100f,
+        )
+
+        assertEquals(listOf("1", "2"), demand.requiredRequests.map { it.consumerImageIds.single() })
+        assertTrue(demand.requiredRequests.all { it.priority == ImageRasterPriority.NEARBY_PREFETCH })
+    }
+
+    @Test
+    fun farOrFastMoveWithoutReliableVelocityUsesSymmetricNearbyRegion() {
+        val demand = plan(
+            images = listOf(image(1L, -20f), image(2L, 110f)),
+            state = CanvasViewportMotionState.FarOrFastMove,
+            velocityX = 0f,
+        )
+
+        assertEquals(setOf("1", "2"), demand.requiredRequests.map { it.consumerImageIds.single() }.toSet())
+    }
+
+    @Test
+    fun visibleRasterBudgetsFitAllUniqueVisibleSourcesAtOnce() {
+        val cacheBudget = 32L * 1024L * 1024L
+        val demand = plan(
+            images = listOf(
+                image(1L, 0f, width = 100f, sourcePath = "first.png"),
+                image(2L, 0f, width = 100f, sourcePath = "second.png"),
+            ),
+            state = CanvasViewportMotionState.Settled,
+            stableScale = 20f,
+            cacheBudgetBytes = cacheBudget,
+        )
+
+        assertEquals(2, demand.requiredRequests.size)
+        assertTrue(demand.requiredRequests.sumOf { it.estimatedMaximumBytes } <= cacheBudget)
+    }
+
     private fun plan(
         images: List<ImageObjectData>,
         state: CanvasViewportMotionState,
         velocityX: Float = 0f,
         stableScale: Float = 1f,
         liveScale: Float = stableScale,
-    ) = requireNotNull(planOrNull(images, state, velocityX, stableScale, liveScale))
+        cacheBudgetBytes: Long = Long.MAX_VALUE,
+    ) = requireNotNull(planOrNull(images, state, velocityX, stableScale, liveScale, cacheBudgetBytes))
 
     private fun planOrNull(
         images: List<ImageObjectData>,
@@ -138,7 +178,8 @@ class ImageRenderPlannerTest {
         velocityX: Float = 0f,
         stableScale: Float = 1f,
         liveScale: Float = stableScale,
-    ) = planner.plan(
+        cacheBudgetBytes: Long = Long.MAX_VALUE,
+    ) = ImageRenderPlanner(cacheBudgetBytes).plan(
         CanvasRenderContext(
             sceneSnapshot = scene(images),
             motion = CanvasViewportMotionSnapshot(

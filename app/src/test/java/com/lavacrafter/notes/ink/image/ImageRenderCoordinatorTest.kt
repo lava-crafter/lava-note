@@ -43,11 +43,11 @@ class ImageRenderCoordinatorTest {
         val high = request("images/photo.png", 256)
         try {
             coordinator.publishDemand(ImageDemand(1L, listOf(low)))
-            assertTrue(eventually { coordinator.bestCachedBitmap(low.key.sourceKey, low.key.bucket) != null })
+            assertTrue(eventually { cachedSnapshot(coordinator, low) != null })
             coordinator.publishDemand(ImageDemand(2L, listOf(high)))
             assertTrue(decoder.secondStarted.await(2, TimeUnit.SECONDS))
 
-            assertTrue(coordinator.bestCachedBitmap(high.key.sourceKey, high.key.bucket)?.actualMaxDimensionPx == 128)
+            assertTrue(cachedSnapshot(coordinator, high)?.actualMaxDimensionPx == 128)
         } finally {
             decoder.releaseSecond.countDown()
             coordinator.close()
@@ -134,7 +134,7 @@ class ImageRenderCoordinatorTest {
             assertTrue(eventually { coordinator.snapshot().cacheEntryCount == 1 })
             assertEquals(listOf(failed.key, cached.key), decoder.calledKeys.toList())
             coordinator.clearDemand()
-            assertTrue(coordinator.bestCachedBitmap(cached.key.sourceKey, cached.key.bucket) != null)
+            assertTrue(cachedSnapshot(coordinator, cached) != null)
         } finally {
             coordinator.close()
         }
@@ -154,8 +154,8 @@ class ImageRenderCoordinatorTest {
 
             assertTrue(eventually { coordinator.snapshot().cacheEntryCount == 1 })
             assertEquals(listOf(inflight.key), decoder.calledKeys.toList())
-            assertTrue(coordinator.bestCachedBitmap(inflight.key.sourceKey, inflight.key.bucket) != null)
-            assertNull(coordinator.bestCachedBitmap(queued.key.sourceKey, queued.key.bucket))
+            assertTrue(cachedSnapshot(coordinator, inflight) != null)
+            assertNull(cachedSnapshot(coordinator, queued))
         } finally {
             decoder.releaseFirst.countDown()
             coordinator.close()
@@ -175,9 +175,10 @@ class ImageRenderCoordinatorTest {
             coordinator.publishDemand(ImageDemand(3L, listOf(fresh)))
             decoder.releaseFirst.countDown()
 
-            assertTrue(eventually { coordinator.bestCachedBitmap(fresh.key.sourceKey, fresh.key.bucket) != null })
+            assertTrue(eventually { cachedSnapshot(coordinator, fresh) != null })
             assertEquals(listOf(old.key, fresh.key), decoder.calledKeys.toList())
-            assertNull(coordinator.bestCachedBitmap(old.key.sourceKey, old.key.bucket))
+            assertNull(cachedSnapshot(coordinator, old))
+            assertTrue(decoder.decodedBitmaps.first().isRecycled)
         } finally {
             decoder.releaseFirst.countDown()
             coordinator.close()
@@ -189,16 +190,19 @@ class ImageRenderCoordinatorTest {
         val decoder = FakeDecoder()
         val coordinator = coordinator(decoder)
         val first = request("images/first.png", 128)
-        val second = request("images/second.png", 128)
-        val third = request("images/third.png", 128)
+        val second = request("images/second.png", 128, priority = ImageRasterPriority.NEARBY_PREFETCH)
+        val third = request("images/third.png", 128, priority = ImageRasterPriority.NEARBY_PREFETCH)
         try {
             coordinator.publishDemand(ImageDemand(1L, listOf(first, second, third)))
             assertTrue(eventually { coordinator.snapshot().cacheEntryCount == 3 })
             val before = coordinator.snapshot().cacheBytes
-            coordinator.clearDemand()
+            val decodeCalls = decoder.calls.get()
             coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
 
             assertTrue(coordinator.snapshot().cacheBytes < before)
+            assertTrue(cachedSnapshot(coordinator, first) != null)
+            Thread.sleep(100L)
+            assertEquals(decodeCalls, decoder.calls.get())
         } finally {
             coordinator.close()
         }
@@ -219,7 +223,7 @@ class ImageRenderCoordinatorTest {
             assertEquals(0, coordinator.snapshot().cacheEntryCount)
             assertEquals(0, coordinator.snapshot().queuedCount)
             coordinator.publishDemand(ImageDemand(3L, listOf(later)))
-            assertTrue(eventually { coordinator.bestCachedBitmap(later.key.sourceKey, later.key.bucket) != null })
+            assertTrue(eventually { cachedSnapshot(coordinator, later) != null })
             assertEquals(listOf(initial.key, later.key), decoder.calledKeys.toList())
         } finally {
             coordinator.close()
@@ -234,13 +238,80 @@ class ImageRenderCoordinatorTest {
         val high = request("images/small-source.png", 512)
         try {
             coordinator.publishDemand(ImageDemand(1L, listOf(low)))
-            assertTrue(eventually { coordinator.bestCachedBitmap(low.key.sourceKey, low.key.bucket) != null })
+            assertTrue(eventually { cachedSnapshot(coordinator, low) != null })
 
             coordinator.publishDemand(ImageDemand(2L, listOf(high)))
             Thread.sleep(50L)
 
             assertEquals(1, decoder.calls.get())
-            assertTrue(coordinator.bestCachedBitmap(high.key.sourceKey, high.key.bucket)?.isFullSource == true)
+            assertTrue(cachedSnapshot(coordinator, high)?.isFullSource == true)
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun repeatedMemoryCallbacksDoNotAdvancePastNextExternalDemandRevision() {
+        val decoder = FakeDecoder()
+        val coordinator = coordinator(decoder)
+        val initial = request("images/initial.png", 128)
+        val later = request("images/later.png", 128)
+        try {
+            coordinator.publishDemand(ImageDemand(1L, listOf(initial)))
+            assertTrue(eventually { cachedSnapshot(coordinator, initial) != null })
+
+            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            coordinator.publishDemand(ImageDemand(2L, listOf(later)))
+
+            assertTrue(eventually { cachedSnapshot(coordinator, later) != null })
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun rejectedPrefetchIsNotDecodedAgainOnEveryMotionRevision() {
+        val decoder = FakeDecoder()
+        val coordinator = coordinator(decoder, cacheBytes = 128L * 128L * 4L)
+        val visible = request("images/visible.png", 128)
+        val oversizedPrefetch = request(
+            "images/prefetch.png",
+            256,
+            priority = ImageRasterPriority.NEARBY_PREFETCH,
+        )
+        try {
+            coordinator.publishDemand(ImageDemand(1L, listOf(visible, oversizedPrefetch)))
+            assertTrue(eventually { decoder.calls.get() == 2 })
+            coordinator.publishDemand(ImageDemand(2L, listOf(visible, oversizedPrefetch)))
+            Thread.sleep(100L)
+
+            assertEquals(2, decoder.calls.get())
+            assertTrue(decoder.decodedBitmaps.last().isRecycled)
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun newlyVisibleSourceRebalancesFormerSingleImageRasterWithoutBlankingEitherSource() {
+        val decoder = FakeDecoder()
+        val coordinator = coordinator(decoder, cacheBytes = 300L * 1024L)
+        val formerSingle = request("images/first.png", 256)
+        val balancedFirst = request("images/first.png", 96)
+        val entering = request("images/second.png", 96)
+        try {
+            coordinator.publishDemand(ImageDemand(1L, listOf(formerSingle)))
+            assertTrue(eventually { cachedSnapshot(coordinator, formerSingle)?.actualMaxDimensionPx == 256 })
+
+            coordinator.publishDemand(ImageDemand(2L, listOf(balancedFirst, entering)))
+
+            assertTrue(eventually {
+                cachedSnapshot(coordinator, balancedFirst)?.actualMaxDimensionPx == 96 &&
+                    cachedSnapshot(coordinator, entering)?.actualMaxDimensionPx == 96
+            })
+            assertEquals(3, decoder.calls.get())
+            assertTrue(decoder.decodedBitmaps.first().isRecycled)
         } finally {
             coordinator.close()
         }
@@ -249,7 +320,14 @@ class ImageRenderCoordinatorTest {
     private fun coordinator(
         decoder: FakeDecoder,
         onReady: (ImageResourceReady) -> Unit = {},
-    ) = ImageRenderCoordinator(decoder, cacheBytes = 256L * 1024L, onResourceReady = onReady)
+        cacheBytes: Long = 256L * 1024L,
+    ) = ImageRenderCoordinator(decoder, cacheBytes = cacheBytes, onResourceReady = onReady)
+
+    private fun cachedSnapshot(
+        coordinator: ImageRenderCoordinator,
+        request: ImageRasterRequest,
+    ): ImageBitmapSnapshot? = coordinator.acquireBestCachedBitmap(request.key.sourceKey, request.key.bucket)
+        ?.use { it.snapshot }
 
     private fun request(
         path: String,
@@ -287,6 +365,7 @@ class ImageRenderCoordinatorTest {
         val concurrent = AtomicInteger(0)
         val maxConcurrent = AtomicInteger(0)
         val calledKeys = Collections.synchronizedList(mutableListOf<ImageRasterKey>())
+        val decodedBitmaps = Collections.synchronizedList(mutableListOf<Bitmap>())
         val firstStarted = CountDownLatch(1)
         val releaseFirst = CountDownLatch(if (blockFirst) 1 else 0)
         val secondStarted = CountDownLatch(1)
@@ -307,12 +386,14 @@ class ImageRenderCoordinatorTest {
                     secondStarted.countDown()
                     releaseSecond.await(2, TimeUnit.SECONDS)
                 }
+                val bitmap = Bitmap.createBitmap(
+                    request.key.bucket.maxDimensionPx,
+                    request.key.bucket.maxDimensionPx,
+                    Bitmap.Config.ARGB_8888,
+                )
+                decodedBitmaps += bitmap
                 return ImageDecodeResult.Success(
-                    bitmap = Bitmap.createBitmap(
-                        request.key.bucket.maxDimensionPx,
-                        request.key.bucket.maxDimensionPx,
-                        Bitmap.Config.ARGB_8888,
-                    ),
+                    bitmap = bitmap,
                     sourceWidthPx = request.key.bucket.maxDimensionPx,
                     sourceHeightPx = request.key.bucket.maxDimensionPx,
                     isFullSource = fullSourceFirst && call == 1,
