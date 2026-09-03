@@ -30,6 +30,7 @@ class ExternalPdfPlacementActionComposeUiTest {
                     pendingNoteId = null,
                     folders = emptyList(),
                     onFolderSelected = { _, _ -> },
+                    onDismiss = {},
                 )
             }
         }
@@ -45,6 +46,7 @@ class ExternalPdfPlacementActionComposeUiTest {
                     pendingNoteId = 42L,
                     folders = listOf(FolderEntity(id = 7L, name = "Reading")),
                     onFolderSelected = { _, _ -> },
+                    onDismiss = {},
                 )
             }
         }
@@ -72,6 +74,7 @@ class ExternalPdfPlacementActionComposeUiTest {
                         selectedFolderId = folderId
                         pendingNoteId = null
                     },
+                    onDismiss = {},
                 )
             }
         }
@@ -80,6 +83,31 @@ class ExternalPdfPlacementActionComposeUiTest {
         composeRule.onNodeWithText("Reading").performClick()
 
         composeRule.runOnIdle { assertEquals(7L, selectedFolderId) }
+        composeRule.onAllNodesWithText(saveToLibraryText()).assertCountEquals(0)
+    }
+
+    @Test
+    fun pendingNoteAutomaticallyHidesAfterFiveSeconds() {
+        var pendingNoteId by mutableStateOf<Long?>(42L)
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                ExternalPdfPlacementAction(
+                    pendingNoteId = pendingNoteId,
+                    folders = emptyList(),
+                    onFolderSelected = { _, _ -> },
+                    onDismiss = { noteId ->
+                        assertEquals(42L, noteId)
+                        pendingNoteId = null
+                    },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(saveToLibraryText()).assertIsDisplayed()
+        composeRule.mainClock.advanceTimeBy(1L)
+        composeRule.mainClock.advanceTimeBy(5_000L)
+        composeRule.waitForIdle()
         composeRule.onAllNodesWithText(saveToLibraryText()).assertCountEquals(0)
     }
 

@@ -77,6 +77,7 @@ internal fun WorkspaceRoute(
     libraryViewModel: WorkspaceLibraryViewModel,
     pendingPlacementNoteIds: Set<Long>,
     onPlaceExternalNote: (Long, Long?) -> Unit,
+    onDismissExternalNote: (Long) -> Unit,
     @Suppress("UNUSED_PARAMETER")
     windowClass: LavaWindowClass,
 ) {
@@ -383,6 +384,7 @@ internal fun WorkspaceRoute(
             pendingNoteId = focusedNoteId?.takeIf { it in pendingPlacementNoteIds },
             folders = folders,
             onFolderSelected = onPlaceExternalNote,
+            onDismiss = onDismissExternalNote,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(24.dp)

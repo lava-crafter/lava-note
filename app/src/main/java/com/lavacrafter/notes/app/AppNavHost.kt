@@ -35,6 +35,7 @@ internal fun AppNavHost(
     appContainer: AppContainer,
     pendingPlacementNoteIds: Set<Long>,
     onPlaceExternalNote: (Long, Long?) -> Unit,
+    onDismissExternalNote: (Long) -> Unit,
     onPreviewPathUpdated: (Long, NotePreviewGenerationResult) -> Unit,
 ) {
     val backupViewModel: BackupViewModel = viewModel(factory = appContainer.viewModelFactory)
@@ -117,6 +118,7 @@ internal fun AppNavHost(
                 onPreviewPathUpdated = onPreviewPathUpdated,
                 pendingPlacementNoteIds = pendingPlacementNoteIds,
                 onPlaceExternalNote = onPlaceExternalNote,
+                onDismissExternalNote = onDismissExternalNote,
                 windowClass = windowClass,
                 onWorkspaceEmpty = {
                     navController.popBackStack(HOME_ROUTE, inclusive = false)

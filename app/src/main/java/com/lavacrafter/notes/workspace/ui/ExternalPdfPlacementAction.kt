@@ -21,18 +21,25 @@ import com.lavacrafter.notes.R
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.data.FolderEntity
+import kotlinx.coroutines.delay
+
+private const val EXTERNAL_PDF_PLACEMENT_ACTION_TIMEOUT_MS = 5_000L
 
 @Composable
 internal fun ExternalPdfPlacementAction(
     pendingNoteId: Long?,
     folders: List<FolderEntity>,
     onFolderSelected: (Long, Long?) -> Unit,
+    onDismiss: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var pickerNoteId by remember { mutableStateOf<Long?>(null) }
 
     LaunchedEffect(pendingNoteId) {
         pickerNoteId = null
+        val noteId = pendingNoteId ?: return@LaunchedEffect
+        delay(EXTERNAL_PDF_PLACEMENT_ACTION_TIMEOUT_MS)
+        onDismiss(noteId)
     }
 
     if (pendingNoteId != null) {

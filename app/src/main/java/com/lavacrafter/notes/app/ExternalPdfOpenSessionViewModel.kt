@@ -16,4 +16,8 @@ internal class ExternalPdfOpenSessionViewModel : ViewModel() {
     fun markPlaced(noteId: Long) {
         _pendingPlacementNoteIds.value -= noteId
     }
+
+    fun markDismissed(noteId: Long) {
+        _pendingPlacementNoteIds.value -= noteId
+    }
 }

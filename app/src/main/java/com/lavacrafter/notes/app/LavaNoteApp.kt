@@ -122,6 +122,7 @@ fun LavaNoteApp(
                         }
                     }
                 },
+                onDismissExternalNote = externalPdfSessionViewModel::markDismissed,
                 onPreviewPathUpdated = { noteId, previewResult ->
                     scope.launch { appContainer.publishPreview(noteId, previewResult) }
                 },
