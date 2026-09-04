@@ -25,6 +25,7 @@ import com.lavacrafter.notes.SelectionHandle
 import com.lavacrafter.notes.SelectionController
 import com.lavacrafter.notes.SelectionMode
 import com.lavacrafter.notes.SelectionTransform
+import com.lavacrafter.notes.SelectionMenuAnchor
 import com.lavacrafter.notes.CanvasElementClipboardPayload
 import com.lavacrafter.notes.SelectionOverlayView
 import com.lavacrafter.notes.StrokeSelectionState
@@ -62,7 +63,7 @@ internal class CanvasSelectionController(
     private val selectedImageObjectIdSetter: (Long?) -> Unit,
     private val imageTransformStartObjectSetter: (ImageObjectData?) -> Unit,
     private val selectionMenuVisibleSetter: (Boolean) -> Unit,
-    private val selectionMenuAnchorSetter: (Offset?) -> Unit,
+    private val selectionMenuAnchorSetter: (SelectionMenuAnchor?) -> Unit,
     private val activeLassoPageIndexSetter: (Int?) -> Unit,
     private val activeLassoPageIndexProvider: () -> Int?,
     private val currentPageLayoutProvider: () -> PageLayout?,

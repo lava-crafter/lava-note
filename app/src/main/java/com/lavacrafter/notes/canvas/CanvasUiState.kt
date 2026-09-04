@@ -33,6 +33,7 @@ import com.lavacrafter.notes.canvas.viewport.PreciseViewport
 import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
 import com.lavacrafter.notes.canvas.viewport.CanvasViewportGeometry
 import com.lavacrafter.notes.NotePdfExportOptions
+import com.lavacrafter.notes.SelectionMenuAnchor
 import com.lavacrafter.notes.StrokeSelectionState
 import com.lavacrafter.notes.canvas.tools.BrushPresetId
 import com.lavacrafter.notes.data.ImageObjectData
@@ -126,7 +127,7 @@ internal class CanvasUiState(
     var appliedLoadVersion by mutableStateOf(-1)
 
     var selectionMenuVisible by mutableStateOf(false)
-    var selectionMenuAnchor by mutableStateOf<Offset?>(null)
+    var selectionMenuAnchor by mutableStateOf<SelectionMenuAnchor?>(null)
 
     private var scaleState by mutableStateOf(-1f)
     private var offsetXState by mutableStateOf(0f)

@@ -89,13 +89,16 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.NotePdfPagePainter
 import com.lavacrafter.notes.R
+import com.lavacrafter.notes.SelectionMenuAnchor
 import com.lavacrafter.notes.constrainOverlayToViewport
+import com.lavacrafter.notes.selectionMenuOffset
 import com.lavacrafter.notes.canvas.input.EraserRadius
 import com.lavacrafter.notes.canvas.clipboard.CanvasPasteMenuState
 import com.lavacrafter.notes.data.DrawingData
@@ -138,7 +141,7 @@ internal data class CanvasOverlayUiState(
     val cursorPosition: Offset?,
     val eraserSize: Float,
     val selectionMenuVisible: Boolean,
-    val selectionMenuAnchor: Offset?,
+    val selectionMenuAnchor: SelectionMenuAnchor?,
     val selectedImageObjectId: Long?,
     val fastScrollVisible: Boolean,
     val scrollProgress: Float,
@@ -171,7 +174,7 @@ internal data class CanvasOverlayUiState(
             inputRouteState: CanvasInputRouteState,
             eraserSize: Float,
             selectionMenuVisible: Boolean,
-            selectionMenuAnchor: Offset?,
+            selectionMenuAnchor: SelectionMenuAnchor?,
             selectedImageObjectId: Long?,
             fastScrollVisible: Boolean,
             scrollProgress: Float,
@@ -484,7 +487,7 @@ internal fun BoxScope.CanvasPasteContextMenu(
 
 @Composable
 internal fun BoxScope.ConstrainedSelectionActionMenu(
-    anchor: Offset,
+    anchor: SelectionMenuAnchor,
     onCutSelection: () -> Unit,
     onCopySelection: () -> Unit,
     onPasteSelection: () -> Unit,
@@ -499,17 +502,14 @@ internal fun BoxScope.ConstrainedSelectionActionMenu(
         val viewportHeightPx = with(density) { maxHeight.toPx() }
         val marginPx = with(density) { 8.dp.toPx() }
         val gapPx = with(density) { 12.dp.toPx() }
-        val preferredAnchor = Offset(
-            x = anchor.x - menuSize.width * 0.5f,
-            y = anchor.y - menuSize.height - gapPx,
-        )
-        val menuOffset = constrainOverlayToViewport(
-            anchor = preferredAnchor,
+        val menuOffset = selectionMenuOffset(
+            anchor = anchor,
             overlayWidth = menuSize.width.toFloat(),
             overlayHeight = menuSize.height.toFloat(),
             viewportWidth = viewportWidthPx,
             viewportHeight = viewportHeightPx,
             margin = marginPx,
+            gap = gapPx,
         )
         Box(
             modifier = Modifier
@@ -517,6 +517,7 @@ internal fun BoxScope.ConstrainedSelectionActionMenu(
                 .offset {
                     androidx.compose.ui.unit.IntOffset(menuOffset.x.toInt(), menuOffset.y.toInt())
                 }
+                .testTag("selection-action-menu")
                 .alpha(if (menuSize == IntSize.Zero) 0f else 1f)
                 .onSizeChanged { menuSize = it },
         ) {

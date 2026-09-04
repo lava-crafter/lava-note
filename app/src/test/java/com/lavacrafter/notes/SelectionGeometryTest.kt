@@ -117,7 +117,7 @@ class SelectionGeometryTest {
     }
 
     @Test
-    fun selectionMenuIsAnchoredAboveTheRaisedRotationHandle() {
+    fun selectionMenuAnchorContainsTheRaisedRotationHandleAndFrame() {
         val viewport = com.lavacrafter.notes.model.CanvasViewportTransform(
             scale = 2f,
             offsetX = 0f,
@@ -132,13 +132,46 @@ class SelectionGeometryTest {
             SELECTION_ROTATION_HANDLE_OFFSET_PX / viewport.safeScale,
         ).rotation
 
-        assertEquals(viewport.documentToScreen(rotation).x, anchor.x, 0.001f)
-        assertEquals(viewport.documentToScreen(rotation).y, anchor.y, 0.001f)
+        assertEquals(viewport.documentToScreen(rotation).x, anchor.centerX, 0.001f)
+        assertEquals(viewport.documentToScreen(rotation).y, anchor.top, 0.001f)
         assertEquals(
             SELECTION_ROTATION_HANDLE_OFFSET_PX,
-            viewport.documentToScreen(Offset(bounds.centerX, bounds.top)).y - anchor.y,
+            viewport.documentToScreen(Offset(bounds.centerX, bounds.top)).y - anchor.top,
             0.001f,
         )
+    }
+
+    @Test
+    fun selectionMenuAnchorContainsRotationHandleBelowAHalfTurnFrame() {
+        val viewport = com.lavacrafter.notes.model.CanvasViewportTransform(2f, 0f, 0f)
+        val bounds = SelectionBounds(left = 100f, top = 150f, right = 300f, bottom = 350f)
+        val transform = SelectionTransform(rotationDegrees = 180f)
+        val anchor = requireNotNull(selectionMenuAnchorForBounds(bounds, transform, viewport))
+        val positions = selectionHandlePositions(
+            bounds,
+            transform,
+            SELECTION_ROTATION_HANDLE_OFFSET_PX / viewport.safeScale,
+        )
+
+        assertEquals(viewport.documentToScreen(positions.rotation).y, anchor.bottom, 0.001f)
+        assertTrue(anchor.top <= viewport.documentToScreen(positions.bottomCenter).y)
+    }
+
+    @Test
+    fun selectionMenuMovesBelowChromeWhenTopSpaceIsUnavailable() {
+        val anchor = SelectionMenuAnchor(left = 80f, top = 20f, right = 240f, bottom = 180f)
+        val offset = selectionMenuOffset(
+            anchor = anchor,
+            overlayWidth = 160f,
+            overlayHeight = 50f,
+            viewportWidth = 320f,
+            viewportHeight = 300f,
+            margin = 8f,
+            gap = 12f,
+        )
+
+        assertEquals(80f, offset.x, 0.001f)
+        assertEquals(192f, offset.y, 0.001f)
     }
 
     @Test
@@ -276,6 +309,32 @@ class SelectionGeometryTest {
 
         assertEquals(SelectionHandle.RIGHT_CENTER, edgeHit)
         assertEquals(SelectionHandle.MOVE, centerHit)
+    }
+
+    @Test
+    fun expandedRotationAndEdgeTargetsFollowAFramePastNinetyDegrees() {
+        val bounds = SelectionBounds(left = 100f, top = 200f, right = 220f, bottom = 280f)
+        val transform = SelectionTransform(rotationDegrees = 135f)
+        val positions = selectionHandlePositions(bounds, transform, SELECTION_ROTATION_HANDLE_OFFSET_PX)
+        fun outwardPoint(handle: Offset): Offset {
+            val dx = handle.x - positions.center.x
+            val dy = handle.y - positions.center.y
+            val length = kotlin.math.hypot(dx, dy)
+            return Offset(handle.x + dx / length * 20f, handle.y + dy / length * 20f)
+        }
+        fun hit(point: Offset) = hitTestSelectionTouchHandle(
+            point = point,
+            bounds = bounds,
+            transform = transform,
+            cornerRadius = 180f,
+            edgeRadius = 104.4f,
+            rotationRadius = 86.4f,
+            rotationHandleOffset = SELECTION_ROTATION_HANDLE_OFFSET_PX,
+        )
+
+        assertEquals(SelectionHandle.ROTATE, hit(outwardPoint(positions.rotation)))
+        assertEquals(SelectionHandle.RIGHT_CENTER, hit(outwardPoint(positions.rightCenter)))
+        assertEquals(SelectionHandle.TOP_CENTER, hit(outwardPoint(positions.topCenter)))
     }
 
     @Test

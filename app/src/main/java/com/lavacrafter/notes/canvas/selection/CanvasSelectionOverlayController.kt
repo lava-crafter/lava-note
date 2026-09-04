@@ -29,6 +29,7 @@ import com.lavacrafter.notes.SelectionHandle
 import com.lavacrafter.notes.SelectionMode
 import com.lavacrafter.notes.SelectionOverlayView
 import com.lavacrafter.notes.SelectionTransform
+import com.lavacrafter.notes.SelectionMenuAnchor
 import com.lavacrafter.notes.StrokePreviewRenderer
 import com.lavacrafter.notes.hitTestImageObject
 import com.lavacrafter.notes.hitTestSelectionTouchHandle
@@ -71,7 +72,7 @@ internal class CanvasSelectionOverlayController(
     private val selectionOverlayViewProvider: () -> SelectionOverlayView?,
     private val selectedStrokesProvider: () -> List<Stroke>,
     private val selectionMenuVisibleProvider: () -> Boolean,
-    private val selectionMenuAnchorSetter: (Offset?) -> Unit,
+    private val selectionMenuAnchorSetter: (SelectionMenuAnchor?) -> Unit,
     private val selectedToolTypeProvider: () -> ToolType,
     private val currentCanvasScaleProvider: () -> Float,
     private val viewportTransformProvider: () -> CanvasViewportTransform,

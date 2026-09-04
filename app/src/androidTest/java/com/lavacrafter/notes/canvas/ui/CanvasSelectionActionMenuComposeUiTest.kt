@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
+import com.lavacrafter.notes.SelectionMenuAnchor
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -35,7 +36,7 @@ class CanvasSelectionActionMenuComposeUiTest {
                     .testTag("selection-menu-viewport"),
             ) {
                 ConstrainedSelectionActionMenu(
-                    anchor = Offset(10_000f, 10_000f),
+                    anchor = SelectionMenuAnchor(10_000f, 10_000f, 10_000f, 10_000f),
                     onCutSelection = {},
                     onCopySelection = {},
                     onPasteSelection = { pasteClicks += 1 },
@@ -70,7 +71,7 @@ class CanvasSelectionActionMenuComposeUiTest {
         composeRule.setContent {
             Box(Modifier.size(width = 320.dp, height = 200.dp)) {
                 ConstrainedSelectionActionMenu(
-                    anchor = Offset.Zero,
+                    anchor = SelectionMenuAnchor(0f, 0f, 0f, 0f),
                     onCutSelection = {},
                     onCopySelection = {},
                     onPasteSelection = {},
@@ -93,7 +94,7 @@ class CanvasSelectionActionMenuComposeUiTest {
                     .testTag("selection-menu-viewport"),
             ) {
                 ConstrainedSelectionActionMenu(
-                    anchor = Offset(160f, rotationHandleY),
+                    anchor = SelectionMenuAnchor(120f, rotationHandleY, 200f, rotationHandleY),
                     onCutSelection = {},
                     onCopySelection = {},
                     onPasteSelection = {},
@@ -111,6 +112,32 @@ class CanvasSelectionActionMenuComposeUiTest {
             "selection menu must not cover rotation handle: $menuAction",
             menuAction.bottom < viewport.top + rotationHandleY,
         )
+    }
+
+    @Test
+    fun selectionMenuMovesBelowRotatedChromeNearViewportTop() {
+        val chrome = SelectionMenuAnchor(left = 80f, top = 12f, right = 240f, bottom = 180f)
+        composeRule.setContent {
+            Box(
+                Modifier
+                    .size(width = 320.dp, height = 240.dp)
+                    .testTag("selection-menu-viewport"),
+            ) {
+                ConstrainedSelectionActionMenu(
+                    anchor = chrome,
+                    onCutSelection = {},
+                    onCopySelection = {},
+                    onPasteSelection = {},
+                    pasteEnabled = true,
+                    onDeleteSelection = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val viewport = composeRule.onNodeWithTag("selection-menu-viewport").fetchSemanticsNode().boundsInRoot
+        val menu = composeRule.onNodeWithTag("selection-action-menu").fetchSemanticsNode().boundsInRoot
+        assertTrue("selection menu overlaps rotated chrome: $menu", menu.top > viewport.top + chrome.bottom)
     }
 
     @Test

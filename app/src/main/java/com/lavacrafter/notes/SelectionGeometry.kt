@@ -44,22 +44,93 @@ import kotlin.math.roundToInt
 private const val DEFAULT_LASSO_TOUCH_TOLERANCE = 12f
 internal const val SELECTION_ROTATION_HANDLE_OFFSET_PX = 48f
 
+data class SelectionMenuAnchor(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+) {
+    val centerX: Float get() = (left + right) * 0.5f
+    val centerY: Float get() = (top + bottom) * 0.5f
+}
+
 fun SelectionBounds.toRectF(): RectF = RectF(left, top, right, bottom)
 
 fun selectionMenuAnchorForBounds(
     bounds: SelectionBounds?,
     transform: SelectionTransform,
     viewportTransform: CanvasViewportTransform
-): Offset? {
+): SelectionMenuAnchor? {
     val currentBounds = bounds ?: return null
     val handlePositions = selectionHandlePositions(
         currentBounds,
         transform,
         SELECTION_ROTATION_HANDLE_OFFSET_PX / viewportTransform.safeScale,
     )
-    // Anchor the action menu to the rotation handle so the menu is always laid out
-    // above the handle instead of covering its visual and touch targets.
-    return viewportTransform.documentToScreen(handlePositions.rotation)
+    val screenPoints = listOf(
+        handlePositions.topLeft,
+        handlePositions.topCenter,
+        handlePositions.topRight,
+        handlePositions.rightCenter,
+        handlePositions.bottomRight,
+        handlePositions.bottomCenter,
+        handlePositions.bottomLeft,
+        handlePositions.leftCenter,
+        handlePositions.rotation,
+    ).map(viewportTransform::documentToScreen)
+    return SelectionMenuAnchor(
+        left = screenPoints.minOf(Offset::x),
+        top = screenPoints.minOf(Offset::y),
+        right = screenPoints.maxOf(Offset::x),
+        bottom = screenPoints.maxOf(Offset::y),
+    )
+}
+
+fun selectionMenuOffset(
+    anchor: SelectionMenuAnchor,
+    overlayWidth: Float,
+    overlayHeight: Float,
+    viewportWidth: Float,
+    viewportHeight: Float,
+    margin: Float,
+    gap: Float,
+): Offset {
+    val safeMargin = margin.coerceAtLeast(0f)
+    val safeGap = gap.coerceAtLeast(0f)
+    val maxX = (viewportWidth - overlayWidth - safeMargin).coerceAtLeast(0f)
+    val maxY = (viewportHeight - overlayHeight - safeMargin).coerceAtLeast(0f)
+    val minX = safeMargin.coerceAtMost(maxX)
+    val minY = safeMargin.coerceAtMost(maxY)
+    val centeredX = (anchor.centerX - overlayWidth * 0.5f).coerceIn(minX, maxX)
+    val centeredY = (anchor.centerY - overlayHeight * 0.5f).coerceIn(minY, maxY)
+
+    val aboveY = anchor.top - safeGap - overlayHeight
+    if (aboveY >= safeMargin) return Offset(centeredX, aboveY.coerceAtMost(maxY))
+
+    val belowY = anchor.bottom + safeGap
+    if (belowY + overlayHeight <= viewportHeight - safeMargin) return Offset(centeredX, belowY.coerceAtLeast(minY))
+
+    val rightX = anchor.right + safeGap
+    if (rightX + overlayWidth <= viewportWidth - safeMargin) return Offset(rightX.coerceAtLeast(minX), centeredY)
+
+    val leftX = anchor.left - safeGap - overlayWidth
+    if (leftX >= safeMargin) return Offset(leftX.coerceAtMost(maxX), centeredY)
+
+    val candidates = listOf(
+        Offset(centeredX, aboveY.coerceIn(minY, maxY)),
+        Offset(centeredX, belowY.coerceIn(minY, maxY)),
+        Offset(rightX.coerceIn(minX, maxX), centeredY),
+        Offset(leftX.coerceIn(minX, maxX), centeredY),
+    )
+    return candidates.minBy { candidate ->
+        val overlapWidth = (
+            min(candidate.x + overlayWidth, anchor.right) - max(candidate.x, anchor.left)
+            ).coerceAtLeast(0f)
+        val overlapHeight = (
+            min(candidate.y + overlayHeight, anchor.bottom) - max(candidate.y, anchor.top)
+            ).coerceAtLeast(0f)
+        overlapWidth * overlapHeight
+    }
 }
 
 fun constrainOverlayToViewport(
@@ -341,21 +412,49 @@ fun hitTestSelectionTouchHandle(
     // The generous top-edge touch target can overlap the raised rotation handle on
     // high-density devices. Prefer the explicit handle while the pointer is outside
     // the selection body so a visible rotation handle can always start rotation.
-    if (distance(point, positions.rotation) <= rotationRadius && point.y <= positions.topCenter.y) {
+    if (distance(point, positions.rotation) <= rotationRadius &&
+        isPointOutwardFromCenter(point, positions.rotation, positions.center)
+    ) {
         return SelectionHandle.ROTATE
     }
 
-    if (distance(point, positions.topLeft) <= cornerRadius) return SelectionHandle.TOP_LEFT
-    if (distance(point, positions.topRight) <= cornerRadius) return SelectionHandle.TOP_RIGHT
-    if (distance(point, positions.bottomRight) <= cornerRadius) return SelectionHandle.BOTTOM_RIGHT
-    if (distance(point, positions.bottomLeft) <= cornerRadius) return SelectionHandle.BOTTOM_LEFT
+    val broadCandidates = buildList {
+        addHandleCandidate(point, SelectionHandle.TOP_LEFT, positions.topLeft, cornerRadius)
+        addHandleCandidate(point, SelectionHandle.TOP_RIGHT, positions.topRight, cornerRadius)
+        addHandleCandidate(point, SelectionHandle.BOTTOM_RIGHT, positions.bottomRight, cornerRadius)
+        addHandleCandidate(point, SelectionHandle.BOTTOM_LEFT, positions.bottomLeft, cornerRadius)
+        if (isPointOutwardFromCenter(point, positions.topCenter, positions.center)) {
+            addHandleCandidate(point, SelectionHandle.TOP_CENTER, positions.topCenter, edgeRadius)
+        }
+        if (isPointOutwardFromCenter(point, positions.rightCenter, positions.center)) {
+            addHandleCandidate(point, SelectionHandle.RIGHT_CENTER, positions.rightCenter, edgeRadius)
+        }
+        if (isPointOutwardFromCenter(point, positions.bottomCenter, positions.center)) {
+            addHandleCandidate(point, SelectionHandle.BOTTOM_CENTER, positions.bottomCenter, edgeRadius)
+        }
+        if (isPointOutwardFromCenter(point, positions.leftCenter, positions.center)) {
+            addHandleCandidate(point, SelectionHandle.LEFT_CENTER, positions.leftCenter, edgeRadius)
+        }
+    }
+    return broadCandidates.minByOrNull { it.second }?.first ?: SelectionHandle.NONE
+}
 
-    if (distance(point, positions.topCenter) <= edgeRadius && point.y <= positions.topCenter.y) return SelectionHandle.TOP_CENTER
-    if (distance(point, positions.rightCenter) <= edgeRadius && point.x >= positions.rightCenter.x) return SelectionHandle.RIGHT_CENTER
-    if (distance(point, positions.bottomCenter) <= edgeRadius && point.y >= positions.bottomCenter.y) return SelectionHandle.BOTTOM_CENTER
-    if (distance(point, positions.leftCenter) <= edgeRadius && point.x <= positions.leftCenter.x) return SelectionHandle.LEFT_CENTER
+private fun MutableList<Pair<SelectionHandle, Float>>.addHandleCandidate(
+    point: Offset,
+    handle: SelectionHandle,
+    handlePoint: Offset,
+    radius: Float,
+) {
+    val handleDistance = distance(point, handlePoint)
+    if (handleDistance <= radius) add(handle to handleDistance)
+}
 
-    return SelectionHandle.NONE
+private fun isPointOutwardFromCenter(point: Offset, handle: Offset, center: Offset): Boolean {
+    val pointerX = point.x - handle.x
+    val pointerY = point.y - handle.y
+    val outwardX = handle.x - center.x
+    val outwardY = handle.y - center.y
+    return pointerX * outwardX + pointerY * outwardY >= 0f
 }
 
 fun isSelectionInteractionHit(
