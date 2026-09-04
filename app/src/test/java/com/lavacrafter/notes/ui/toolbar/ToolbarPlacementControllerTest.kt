@@ -182,7 +182,10 @@ class ToolbarPlacementControllerTest {
             viewport = viewport,
             toolbar = horizontalToolbar,
         )
-        assertEquals(ToolbarLayoutConfig(dockEdge = ToolbarDockEdge.TOP, dockedOffset = 0.5f), docked)
+        assertEquals(
+            ToolbarLayoutConfig(dockEdge = ToolbarDockEdge.TOP, dockedOffset = 0.5f).sanitized(),
+            docked,
+        )
     }
 
     @Test

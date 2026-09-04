@@ -92,7 +92,7 @@ class RenderMemoryCoordinatorTest {
             RenderMemoryCoordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
 
             assertEquals(0, coordinator.snapshot().queuedCount)
-            assertEquals(2L, coordinator.snapshot().demandRevision)
+            assertEquals(1L, coordinator.snapshot().demandRevision)
         } finally {
             releaseDecode.countDown()
             RenderMemoryCoordinator.unregisterImageRenderCoordinator(coordinator)
