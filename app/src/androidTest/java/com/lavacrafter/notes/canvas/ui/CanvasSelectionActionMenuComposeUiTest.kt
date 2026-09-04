@@ -84,6 +84,36 @@ class CanvasSelectionActionMenuComposeUiTest {
     }
 
     @Test
+    fun selectionMenuStaysAboveRotationHandleAnchor() {
+        val rotationHandleY = 500f
+        composeRule.setContent {
+            Box(
+                Modifier
+                    .size(width = 320.dp, height = 240.dp)
+                    .testTag("selection-menu-viewport"),
+            ) {
+                ConstrainedSelectionActionMenu(
+                    anchor = Offset(160f, rotationHandleY),
+                    onCutSelection = {},
+                    onCopySelection = {},
+                    onPasteSelection = {},
+                    pasteEnabled = true,
+                    onDeleteSelection = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val viewport = composeRule.onNodeWithTag("selection-menu-viewport").fetchSemanticsNode().boundsInRoot
+        val menuAction = composeRule.onNodeWithText(composeRule.activity.getString(R.string.canvas_copy))
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "selection menu must not cover rotation handle: $menuAction",
+            menuAction.bottom < viewport.top + rotationHandleY,
+        )
+    }
+
+    @Test
     fun pasteMenuShowsDisabledActionWithoutCandidate() {
         composeRule.setContent {
             Box(Modifier.size(width = 320.dp, height = 200.dp)) {

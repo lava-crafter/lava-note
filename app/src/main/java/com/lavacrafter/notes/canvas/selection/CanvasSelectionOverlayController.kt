@@ -47,6 +47,8 @@ import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.canvas.input.LassoInputHandler
 import com.lavacrafter.notes.selectionMenuAnchorForBounds
+import com.lavacrafter.notes.SELECTION_ROTATION_HANDLE_OFFSET_PX
+import com.lavacrafter.notes.selectionContentTransform
 import com.lavacrafter.notes.transformImageObject
 import com.lavacrafter.notes.math.MathWidgetRenderer
 
@@ -198,7 +200,10 @@ internal class CanvasSelectionOverlayController(
         val selectedImageObjectId = selectedImageObjectIdProvider()
         val elementTransform = computeSelectionTransform(gestureStart, movePoint)
         selectionController.transform = elementTransform
-        selectionUiController.previewNonStrokeTransform(elementTransform, gestureStart.bounds)
+        selectionUiController.previewNonStrokeTransform(
+            selectionContentTransform(elementTransform, gestureStart.transform),
+            gestureStart.bounds,
+        )
         refreshSelectionOverlay(
             previewVisible = true,
             isLassoTool = selectedToolTypeProvider() == ToolType.LASSO,
@@ -345,7 +350,7 @@ internal class CanvasSelectionOverlayController(
                     cornerRadius = input.selectionHandleTouchRadiusPx / input.currentScale,
                     edgeRadius = (input.selectionHandleTouchRadiusPx * 0.58f) / input.currentScale,
                     rotationRadius = (input.selectionHandleTouchRadiusPx * 0.48f) / input.currentScale,
-                    rotationHandleOffset = 34f / input.currentScale,
+                    rotationHandleOffset = SELECTION_ROTATION_HANDLE_OFFSET_PX / input.currentScale,
                 )
                 if (handle == SelectionHandle.NONE) return false
                 activePointerId = event.getPointerId(pointerIndex)

@@ -148,7 +148,11 @@ class SelectionOverlayView @JvmOverloads constructor(
 
     internal fun selectionHandleScreenPoint(handle: SelectionHandle): Offset? {
         val bounds = selectionBounds ?: return null
-        val positions = selectionHandlePositions(bounds, selectionTransform, 34f / displayScale)
+        val positions = selectionHandlePositions(
+            bounds,
+            selectionTransform,
+            SELECTION_ROTATION_HANDLE_OFFSET_PX / displayScale,
+        )
         val documentPoint = when (handle) {
             SelectionHandle.TOP_LEFT -> positions.topLeft
             SelectionHandle.TOP_CENTER -> positions.topCenter
@@ -219,7 +223,7 @@ class SelectionOverlayView @JvmOverloads constructor(
         canvas.drawPath(path, selectionFillPaint)
         canvas.drawPath(path, selectionPaint)
 
-        val rotationHandleOffset = 34f * strokeScale
+        val rotationHandleOffset = SELECTION_ROTATION_HANDLE_OFFSET_PX * strokeScale
         val handleRadius = 7f * strokeScale
         val positions = selectionHandlePositions(bounds, selectionTransform, rotationHandleOffset)
 

@@ -42,6 +42,7 @@ import kotlin.math.sin
 import kotlin.math.roundToInt
 
 private const val DEFAULT_LASSO_TOUCH_TOLERANCE = 12f
+internal const val SELECTION_ROTATION_HANDLE_OFFSET_PX = 48f
 
 fun SelectionBounds.toRectF(): RectF = RectF(left, top, right, bottom)
 
@@ -51,8 +52,14 @@ fun selectionMenuAnchorForBounds(
     viewportTransform: CanvasViewportTransform
 ): Offset? {
     val currentBounds = bounds ?: return null
-    val handlePositions = selectionHandlePositions(currentBounds, transform, 34f / viewportTransform.safeScale)
-    return viewportTransform.documentToScreen(handlePositions.topCenter)
+    val handlePositions = selectionHandlePositions(
+        currentBounds,
+        transform,
+        SELECTION_ROTATION_HANDLE_OFFSET_PX / viewportTransform.safeScale,
+    )
+    // Anchor the action menu to the rotation handle so the menu is always laid out
+    // above the handle instead of covering its visual and touch targets.
+    return viewportTransform.documentToScreen(handlePositions.rotation)
 }
 
 fun constrainOverlayToViewport(
@@ -75,21 +82,25 @@ fun constrainOverlayToViewport(
 }
 
 fun imageObjectSelectionBounds(imageObject: ImageObjectData, pageLayout: PageLayout?): SelectionBounds? {
-    val pageTop = pageLayout?.pageTop(imageObject.pageIndex) ?: 0f
-    val pageLeft = pageLayout?.pageSpec(imageObject.pageIndex)?.let { pageLayout.pageLeft(it) } ?: 0f
-    val bounds = imageObject.documentBounds(pageTop, pageLeft)
-    if (bounds.width() <= 0f || bounds.height() <= 0f) {
-        return null
-    }
-    if (imageObject.rotationDegrees == 0f) {
-        return SelectionBounds(bounds.left, bounds.top, bounds.right, bounds.bottom)
-    }
+    val frameBounds = imageObjectFrameBounds(imageObject, pageLayout) ?: return null
+    if (imageObject.rotationDegrees == 0f) return frameBounds
+    val bounds = frameBounds.toRectF()
     val matrix = Matrix().apply {
         postRotate(imageObject.rotationDegrees, bounds.centerX(), bounds.centerY())
     }
     val rotated = RectF(bounds)
     matrix.mapRect(rotated)
     return SelectionBounds(rotated.left, rotated.top, rotated.right, rotated.bottom)
+}
+
+fun imageObjectFrameBounds(imageObject: ImageObjectData, pageLayout: PageLayout?): SelectionBounds? {
+    val pageTop = pageLayout?.pageTop(imageObject.pageIndex) ?: 0f
+    val pageLeft = pageLayout?.pageSpec(imageObject.pageIndex)?.let { pageLayout.pageLeft(it) } ?: 0f
+    val bounds = imageObject.documentBounds(pageTop, pageLeft)
+    if (bounds.width() <= 0f || bounds.height() <= 0f) {
+        return null
+    }
+    return SelectionBounds(bounds.left, bounds.top, bounds.right, bounds.bottom)
 }
 
 fun hitTestImageObject(
@@ -289,7 +300,35 @@ fun hitTestSelectionTouchHandle(
     val positions = selectionHandlePositions(bounds, transform, rotationHandleOffset)
     val bodyHit = hitTestSelectionBody(point, bounds, transform)
 
+    // Large accessibility touch radii overlap heavily on small images. When the
+    // pointer is close to a visible handle, choose the nearest visible handle before
+    // applying the broader corner/body fallbacks.
+    val preciseHandleRadius = rotationHandleOffset * 0.25f
+    val preciseHandle = listOf(
+        SelectionHandle.ROTATE to positions.rotation,
+        SelectionHandle.TOP_LEFT to positions.topLeft,
+        SelectionHandle.TOP_CENTER to positions.topCenter,
+        SelectionHandle.TOP_RIGHT to positions.topRight,
+        SelectionHandle.RIGHT_CENTER to positions.rightCenter,
+        SelectionHandle.BOTTOM_RIGHT to positions.bottomRight,
+        SelectionHandle.BOTTOM_CENTER to positions.bottomCenter,
+        SelectionHandle.BOTTOM_LEFT to positions.bottomLeft,
+        SelectionHandle.LEFT_CENTER to positions.leftCenter,
+    ).map { (handle, handlePoint) -> handle to distance(point, handlePoint) }
+        .filter { (_, handleDistance) -> handleDistance <= preciseHandleRadius }
+        .minByOrNull { (_, handleDistance) -> handleDistance }
+        ?.first
+    if (preciseHandle != null) return preciseHandle
+
     if (bodyHit) {
+        val centerDistance = distance(point, positions.center)
+        val nearestCornerDistance = minOf(
+            distance(point, positions.topLeft),
+            distance(point, positions.topRight),
+            distance(point, positions.bottomRight),
+            distance(point, positions.bottomLeft),
+        )
+        if (centerDistance <= nearestCornerDistance) return SelectionHandle.MOVE
         return when {
             distance(point, positions.topLeft) <= cornerRadius -> SelectionHandle.TOP_LEFT
             distance(point, positions.topRight) <= cornerRadius -> SelectionHandle.TOP_RIGHT
@@ -297,6 +336,13 @@ fun hitTestSelectionTouchHandle(
             distance(point, positions.bottomLeft) <= cornerRadius -> SelectionHandle.BOTTOM_LEFT
             else -> SelectionHandle.MOVE
         }
+    }
+
+    // The generous top-edge touch target can overlap the raised rotation handle on
+    // high-density devices. Prefer the explicit handle while the pointer is outside
+    // the selection body so a visible rotation handle can always start rotation.
+    if (distance(point, positions.rotation) <= rotationRadius && point.y <= positions.topCenter.y) {
+        return SelectionHandle.ROTATE
     }
 
     if (distance(point, positions.topLeft) <= cornerRadius) return SelectionHandle.TOP_LEFT
@@ -308,10 +354,6 @@ fun hitTestSelectionTouchHandle(
     if (distance(point, positions.rightCenter) <= edgeRadius && point.x >= positions.rightCenter.x) return SelectionHandle.RIGHT_CENTER
     if (distance(point, positions.bottomCenter) <= edgeRadius && point.y >= positions.bottomCenter.y) return SelectionHandle.BOTTOM_CENTER
     if (distance(point, positions.leftCenter) <= edgeRadius && point.x <= positions.leftCenter.x) return SelectionHandle.LEFT_CENTER
-
-    if (distance(point, positions.rotation) <= rotationRadius && point.y <= positions.topCenter.y) {
-        return SelectionHandle.ROTATE
-    }
 
     return SelectionHandle.NONE
 }
@@ -332,7 +374,7 @@ fun isSelectionInteractionHit(
         cornerRadius = touchRadiusPx / scale,
         edgeRadius = (touchRadiusPx * 0.58f) / scale,
         rotationRadius = (touchRadiusPx * 0.48f) / scale,
-        rotationHandleOffset = 34f / scale,
+        rotationHandleOffset = SELECTION_ROTATION_HANDLE_OFFSET_PX / scale,
     ) != SelectionHandle.NONE
 }
 
@@ -775,6 +817,13 @@ fun computeSelectionTransform(start: SelectionGestureStart, currentPointer: Offs
         SelectionHandle.NONE -> start.transform
     }
 }
+
+fun selectionContentTransform(
+    transform: SelectionTransform,
+    gestureStartTransform: SelectionTransform,
+): SelectionTransform = transform.copy(
+    rotationDegrees = transform.rotationDegrees - gestureStartTransform.rotationDegrees,
+)
 
 fun selectionBoundsFromPoints(points: List<Offset>): SelectionBounds? {
     if (points.isEmpty()) {

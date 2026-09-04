@@ -29,6 +29,7 @@ import com.lavacrafter.notes.CanvasElementClipboardPayload
 import com.lavacrafter.notes.SelectionOverlayView
 import com.lavacrafter.notes.StrokeSelectionState
 import com.lavacrafter.notes.imageObjectSelectionBounds
+import com.lavacrafter.notes.imageObjectFrameBounds
 import com.lavacrafter.notes.imageObjectDocumentPolygon
 import com.lavacrafter.notes.lassoIntersectsPolygon
 import com.lavacrafter.notes.lassoIntersectsRect
@@ -150,13 +151,16 @@ internal class CanvasSelectionController(
     }
 
     fun selectImageObject(imageObject: ImageObjectData, showMenu: Boolean = false) {
-        val bounds = imageObjectSelectionBounds(imageObject, currentPageLayoutProvider()) ?: return
+        val bounds = imageObjectFrameBounds(imageObject, currentPageLayoutProvider()) ?: return
         strokeSelectionState.setElementSelection(
             com.lavacrafter.notes.CanvasElementSelection(imageObjectIds = setOf(imageObject.id))
         )
         selectedImageObjectIdSetter(imageObject.id)
         imageTransformStartObjectSetter(null)
-        selectionController.setSelection(bounds)
+        selectionController.setSelection(
+            bounds,
+            SelectionTransform(rotationDegrees = imageObject.rotationDegrees),
+        )
         setHistoryHiddenStrokeIds(emptySet())
         refreshSelectionOverlay(false, selectedToolTypeProvider() == ToolType.LASSO)
         if (showMenu) {
@@ -218,11 +222,9 @@ internal class CanvasSelectionController(
             buildStrokeFromData = buildStrokeFromData,
         ) ?: return false
         pastedSelection.pastedImageObject?.let { pastedImage ->
-            selectedImageObjectIdSetter(pastedImage.id)
             persistImageObjects()
             historyRedrawScheduler.requestRedraw("selection-mutated")
-            refreshSelectionOverlay(false, selectedToolTypeProvider() == ToolType.LASSO)
-            openSelectionMenu()
+            selectImageObject(pastedImage, showMenu = true)
             return true
         }
         if (pastedSelection.pastedImageObjects.isNotEmpty()) persistImageObjects()
@@ -294,6 +296,14 @@ internal class CanvasSelectionController(
         val onlyImageId = finalizedSelection.elements.imageObjectIds.singleOrNull()
             ?.takeIf { finalizedSelection.elements.strokeIds.isEmpty() && finalizedSelection.elements.mathWidgetIds.isEmpty() }
         selectedImageObjectIdSetter(onlyImageId)
+        onlyImageId?.let { imageId ->
+            imageObjectsProvider().firstOrNull { it.id == imageId }?.let { image ->
+                selectionController.setSelection(
+                    imageObjectFrameBounds(image, currentPageLayoutProvider()),
+                    SelectionTransform(rotationDegrees = image.rotationDegrees),
+                )
+            }
+        }
         setHistoryHiddenStrokeIds(emptySet())
         refreshSelectionOverlay(false, true)
         openSelectionMenu()
@@ -531,12 +541,22 @@ internal class CanvasSelectionController(
         }
         imageTransformStartObjectSetter(null)
         selectionController.finishTransform()
-        val transformedBounds = RectF(currentBounds.left, currentBounds.top, currentBounds.right, currentBounds.bottom).also {
-            buildSelectionMatrix(currentBounds, committedTransform).mapRect(it)
+        val committedImage = selectedImageObjectId?.let { imageId ->
+            afterImages.singleOrNull { it.id == imageId }
         }
-        selectionController.setSelection(
-            SelectionBounds(transformedBounds.left, transformedBounds.top, transformedBounds.right, transformedBounds.bottom)
-        )
+        if (committedImage != null) {
+            selectionController.setSelection(
+                imageObjectFrameBounds(committedImage, currentPageLayoutProvider()),
+                SelectionTransform(rotationDegrees = committedImage.rotationDegrees),
+            )
+        } else {
+            val transformedBounds = RectF(currentBounds.left, currentBounds.top, currentBounds.right, currentBounds.bottom).also {
+                buildSelectionMatrix(currentBounds, committedTransform).mapRect(it)
+            }
+            selectionController.setSelection(
+                SelectionBounds(transformedBounds.left, transformedBounds.top, transformedBounds.right, transformedBounds.bottom)
+            )
+        }
         setHistoryHiddenStrokeIds(emptySet())
         historyRedrawScheduler.requestRedraw(
             reason = "selection-mutated",
