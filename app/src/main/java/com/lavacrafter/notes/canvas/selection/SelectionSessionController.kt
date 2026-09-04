@@ -427,7 +427,7 @@ internal class SelectionSessionController(
                         selectionHandleTouchRadiusPx / currentScale,
                         (selectionHandleTouchRadiusPx * 0.58f) / currentScale,
                         (selectionHandleTouchRadiusPx * 0.48f) / currentScale,
-                        34f / currentScale,
+                        com.lavacrafter.notes.SELECTION_ROTATION_HANDLE_OFFSET_PX / currentScale,
                     )
                     if (handle != SelectionHandle.NONE) {
                         onBeginSelectionMoveOrTransform(handle, currentPoint)

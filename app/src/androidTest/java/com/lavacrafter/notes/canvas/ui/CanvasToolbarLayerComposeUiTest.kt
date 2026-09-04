@@ -653,6 +653,7 @@ class CanvasToolbarLayerComposeUiTest {
         ToolbarAction.SHAPES -> AutomationTags.canvasActionShapes
         ToolbarAction.UNDO -> AutomationTags.canvasActionUndo
         ToolbarAction.REDO -> AutomationTags.canvasActionRedo
+        ToolbarAction.TWO_FINGER_SCROLL -> toolbarOverflowActionTag(action)
     }
 
     private fun toolbarOverflowActionTag(action: ToolbarAction): String =

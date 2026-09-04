@@ -117,6 +117,227 @@ class SelectionGeometryTest {
     }
 
     @Test
+    fun selectionMenuAnchorContainsTheRaisedRotationHandleAndFrame() {
+        val viewport = com.lavacrafter.notes.model.CanvasViewportTransform(
+            scale = 2f,
+            offsetX = 0f,
+            offsetY = 0f,
+        )
+        val bounds = SelectionBounds(left = 100f, top = 150f, right = 300f, bottom = 350f)
+
+        val anchor = requireNotNull(selectionMenuAnchorForBounds(bounds, SelectionTransform(), viewport))
+        val rotation = selectionHandlePositions(
+            bounds,
+            SelectionTransform(),
+            SELECTION_ROTATION_HANDLE_OFFSET_PX / viewport.safeScale,
+        ).rotation
+
+        assertEquals(viewport.documentToScreen(rotation).x, anchor.centerX, 0.001f)
+        assertEquals(viewport.documentToScreen(rotation).y, anchor.top, 0.001f)
+        assertEquals(
+            SELECTION_ROTATION_HANDLE_OFFSET_PX,
+            viewport.documentToScreen(Offset(bounds.centerX, bounds.top)).y - anchor.top,
+            0.001f,
+        )
+    }
+
+    @Test
+    fun selectionMenuAnchorContainsRotationHandleBelowAHalfTurnFrame() {
+        val viewport = com.lavacrafter.notes.model.CanvasViewportTransform(2f, 0f, 0f)
+        val bounds = SelectionBounds(left = 100f, top = 150f, right = 300f, bottom = 350f)
+        val transform = SelectionTransform(rotationDegrees = 180f)
+        val anchor = requireNotNull(selectionMenuAnchorForBounds(bounds, transform, viewport))
+        val positions = selectionHandlePositions(
+            bounds,
+            transform,
+            SELECTION_ROTATION_HANDLE_OFFSET_PX / viewport.safeScale,
+        )
+
+        assertEquals(viewport.documentToScreen(positions.rotation).y, anchor.bottom, 0.001f)
+        assertTrue(anchor.top <= viewport.documentToScreen(positions.bottomCenter).y)
+    }
+
+    @Test
+    fun selectionMenuMovesBelowChromeWhenTopSpaceIsUnavailable() {
+        val anchor = SelectionMenuAnchor(left = 80f, top = 20f, right = 240f, bottom = 180f)
+        val offset = selectionMenuOffset(
+            anchor = anchor,
+            overlayWidth = 160f,
+            overlayHeight = 50f,
+            viewportWidth = 320f,
+            viewportHeight = 300f,
+            margin = 8f,
+            gap = 12f,
+        )
+
+        assertEquals(80f, offset.x, 0.001f)
+        assertEquals(192f, offset.y, 0.001f)
+    }
+
+    @Test
+    fun raisedRotationHandleRemainsHitTestable() {
+        val bounds = SelectionBounds(left = 100f, top = 150f, right = 300f, bottom = 350f)
+        val rotationPoint = selectionHandlePositions(
+            bounds,
+            SelectionTransform(),
+            SELECTION_ROTATION_HANDLE_OFFSET_PX,
+        ).rotation
+
+        assertEquals(
+            SelectionHandle.ROTATE,
+            hitTestSelectionTouchHandle(
+                point = rotationPoint,
+                bounds = bounds,
+                transform = SelectionTransform(),
+                // Mirrors a 3.75-density device where the former ordering let the
+                // 48dp top-edge target steal the rotation handle hit.
+                cornerRadius = 180f,
+                edgeRadius = 104.4f,
+                rotationRadius = 86.4f,
+                rotationHandleOffset = SELECTION_ROTATION_HANDLE_OFFSET_PX,
+            ),
+        )
+    }
+
+    @Test
+    fun rotationHandleDragComputesQuarterTurnWithoutScaling() {
+        val bounds = SelectionBounds(left = 100f, top = 150f, right = 300f, bottom = 350f)
+        val start = SelectionGestureStart(
+            handle = SelectionHandle.ROTATE,
+            pointerCanvas = Offset(bounds.centerX, bounds.top - SELECTION_ROTATION_HANDLE_OFFSET_PX),
+            bounds = bounds,
+            transform = SelectionTransform(),
+        )
+
+        val transform = computeSelectionTransform(
+            start,
+            Offset(bounds.right + SELECTION_ROTATION_HANDLE_OFFSET_PX, bounds.centerY),
+        )
+
+        assertEquals(90f, transform.rotationDegrees, 0.001f)
+        assertEquals(1f, transform.scaleX, 0.001f)
+        assertEquals(1f, transform.scaleY, 0.001f)
+    }
+
+    @Test
+    fun committedImageFrameKeepsItsRotationWhenNextGestureBeginsOrCancels() {
+        val bounds = SelectionBounds(left = 100f, top = 200f, right = 220f, bottom = 280f)
+        val controller = SelectionController()
+        controller.setSelection(bounds, SelectionTransform(rotationDegrees = 90f))
+
+        val rightHandle = selectionHandlePositions(
+            bounds,
+            controller.transform,
+            SELECTION_ROTATION_HANDLE_OFFSET_PX,
+        ).rightCenter
+        controller.beginTransform(SelectionHandle.RIGHT_CENTER, rightHandle)
+
+        assertEquals(90f, controller.transform.rotationDegrees, 0.001f)
+        assertEquals(90f, requireNotNull(controller.gestureStart).transform.rotationDegrees, 0.001f)
+
+        controller.cancelTransform()
+        assertEquals(90f, controller.transform.rotationDegrees, 0.001f)
+    }
+
+    @Test
+    fun edgeResizeAfterRotationUsesRotatedLocalAxisWithoutAddingRotationAgain() {
+        val bounds = SelectionBounds(left = 100f, top = 200f, right = 220f, bottom = 280f)
+        val frameTransform = SelectionTransform(rotationDegrees = 90f)
+        val rightHandle = selectionHandlePositions(
+            bounds,
+            frameTransform,
+            SELECTION_ROTATION_HANDLE_OFFSET_PX,
+        ).rightCenter
+        val start = SelectionGestureStart(
+            handle = SelectionHandle.RIGHT_CENTER,
+            pointerCanvas = rightHandle,
+            bounds = bounds,
+            transform = frameTransform,
+        )
+
+        val overlayTransform = computeSelectionTransform(
+            start,
+            Offset(rightHandle.x, rightHandle.y + 60f),
+        )
+        val contentTransform = selectionContentTransform(overlayTransform, start.transform)
+        val image = ImageObjectData(
+            id = 1L,
+            pageIndex = 0,
+            sourcePath = "images/rotated.webp",
+            xOnPage = bounds.left,
+            yOnPage = bounds.top,
+            width = bounds.width,
+            height = bounds.height,
+            rotationDegrees = 90f,
+        )
+        val resized = transformImageObject(image, bounds, contentTransform, pageLayout = null)
+
+        assertEquals(90f, overlayTransform.rotationDegrees, 0.001f)
+        assertEquals(1.5f, overlayTransform.scaleX, 0.001f)
+        assertEquals(1f, overlayTransform.scaleY, 0.001f)
+        assertEquals(180f, resized.width, 0.001f)
+        assertEquals(80f, resized.height, 0.001f)
+        assertEquals(90f, resized.rotationDegrees, 0.001f)
+        assertEquals(bounds.centerX, resized.xOnPage + resized.width * 0.5f, 0.001f)
+        assertEquals(bounds.centerY + 30f, resized.yOnPage + resized.height * 0.5f, 0.001f)
+    }
+
+    @Test
+    fun visibleRotatedEdgeHandleWinsOverOverlappingCornerTouchTargets() {
+        val bounds = SelectionBounds(left = 100f, top = 200f, right = 180f, bottom = 250f)
+        val transform = SelectionTransform(rotationDegrees = 90f)
+        val positions = selectionHandlePositions(bounds, transform, SELECTION_ROTATION_HANDLE_OFFSET_PX)
+
+        val edgeHit = hitTestSelectionTouchHandle(
+            point = positions.rightCenter,
+            bounds = bounds,
+            transform = transform,
+            cornerRadius = 180f,
+            edgeRadius = 104.4f,
+            rotationRadius = 86.4f,
+            rotationHandleOffset = SELECTION_ROTATION_HANDLE_OFFSET_PX,
+        )
+        val centerHit = hitTestSelectionTouchHandle(
+            point = positions.center,
+            bounds = bounds,
+            transform = transform,
+            cornerRadius = 180f,
+            edgeRadius = 104.4f,
+            rotationRadius = 86.4f,
+            rotationHandleOffset = SELECTION_ROTATION_HANDLE_OFFSET_PX,
+        )
+
+        assertEquals(SelectionHandle.RIGHT_CENTER, edgeHit)
+        assertEquals(SelectionHandle.MOVE, centerHit)
+    }
+
+    @Test
+    fun expandedRotationAndEdgeTargetsFollowAFramePastNinetyDegrees() {
+        val bounds = SelectionBounds(left = 100f, top = 200f, right = 220f, bottom = 280f)
+        val transform = SelectionTransform(rotationDegrees = 135f)
+        val positions = selectionHandlePositions(bounds, transform, SELECTION_ROTATION_HANDLE_OFFSET_PX)
+        fun outwardPoint(handle: Offset): Offset {
+            val dx = handle.x - positions.center.x
+            val dy = handle.y - positions.center.y
+            val length = kotlin.math.hypot(dx, dy)
+            return Offset(handle.x + dx / length * 20f, handle.y + dy / length * 20f)
+        }
+        fun hit(point: Offset) = hitTestSelectionTouchHandle(
+            point = point,
+            bounds = bounds,
+            transform = transform,
+            cornerRadius = 180f,
+            edgeRadius = 104.4f,
+            rotationRadius = 86.4f,
+            rotationHandleOffset = SELECTION_ROTATION_HANDLE_OFFSET_PX,
+        )
+
+        assertEquals(SelectionHandle.ROTATE, hit(outwardPoint(positions.rotation)))
+        assertEquals(SelectionHandle.RIGHT_CENTER, hit(outwardPoint(positions.rightCenter)))
+        assertEquals(SelectionHandle.TOP_CENTER, hit(outwardPoint(positions.topCenter)))
+    }
+
+    @Test
     fun selectedImageBodyClaimsViewportGestureStart() {
         val viewport = com.lavacrafter.notes.model.CanvasViewportTransform(
             scale = 2f,

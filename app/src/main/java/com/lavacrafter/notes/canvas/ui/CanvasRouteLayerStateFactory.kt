@@ -4,6 +4,7 @@ import android.graphics.RectF
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import com.lavacrafter.notes.canvas.math.CanvasMathState
+import com.lavacrafter.notes.SelectionMenuAnchor
 import com.lavacrafter.notes.canvas.scene.CanvasSceneSnapshot
 import com.lavacrafter.notes.canvas.tools.CanvasBrushState
 import com.lavacrafter.notes.data.DrawingData
@@ -132,7 +133,7 @@ internal object CanvasRouteLayerStateFactory {
         inputRouteState: CanvasInputRouteState,
         eraserSize: Float,
         selectionMenuVisible: Boolean,
-        selectionMenuAnchor: Offset?,
+        selectionMenuAnchor: SelectionMenuAnchor?,
         selectedImageObjectId: Long?,
         fastScrollVisible: Boolean,
         scrollProgress: Float,

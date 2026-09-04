@@ -115,10 +115,13 @@ class SelectionController {
         }
     }
 
-    fun setSelection(bounds: SelectionBounds?) {
+    fun setSelection(
+        bounds: SelectionBounds?,
+        selectionTransform: SelectionTransform = SelectionTransform(),
+    ) {
         selectionBounds = bounds
         lassoPoints.clear()
-        transform = SelectionTransform()
+        transform = if (bounds == null) SelectionTransform() else selectionTransform
         activeHandle = SelectionHandle.NONE
         gestureStart = null
         mode = if (bounds == null) SelectionMode.NONE else SelectionMode.SELECTED
@@ -136,14 +139,14 @@ class SelectionController {
             transform = transform
         )
         activeHandle = handle
-        transform = SelectionTransform()
         mode = SelectionMode.TRANSFORMING
     }
 
     fun cancelTransform() {
+        val restoredTransform = gestureStart?.transform ?: SelectionTransform()
         gestureStart = null
         activeHandle = SelectionHandle.NONE
-        transform = SelectionTransform()
+        transform = restoredTransform
         mode = if (hasSelection()) SelectionMode.SELECTED else SelectionMode.NONE
     }
 

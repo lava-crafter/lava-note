@@ -2,9 +2,11 @@ package com.lavacrafter.notes.canvas.ui
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.assertIsEnabled
@@ -14,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
+import com.lavacrafter.notes.SelectionMenuAnchor
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -35,7 +38,7 @@ class CanvasSelectionActionMenuComposeUiTest {
                     .testTag("selection-menu-viewport"),
             ) {
                 ConstrainedSelectionActionMenu(
-                    anchor = Offset(10_000f, 10_000f),
+                    anchor = SelectionMenuAnchor(10_000f, 10_000f, 10_000f, 10_000f),
                     onCutSelection = {},
                     onCopySelection = {},
                     onPasteSelection = { pasteClicks += 1 },
@@ -70,7 +73,7 @@ class CanvasSelectionActionMenuComposeUiTest {
         composeRule.setContent {
             Box(Modifier.size(width = 320.dp, height = 200.dp)) {
                 ConstrainedSelectionActionMenu(
-                    anchor = Offset.Zero,
+                    anchor = SelectionMenuAnchor(0f, 0f, 0f, 0f),
                     onCutSelection = {},
                     onCopySelection = {},
                     onPasteSelection = {},
@@ -81,6 +84,104 @@ class CanvasSelectionActionMenuComposeUiTest {
         }
 
         composeRule.onNodeWithText(composeRule.activity.getString(R.string.canvas_paste)).assertIsNotEnabled()
+    }
+
+    @Test
+    fun selectionMenuStaysAboveRotationHandleAnchor() {
+        composeRule.setContent {
+            BoxWithConstraints(
+                Modifier
+                    .size(width = 320.dp, height = 240.dp)
+                    .testTag("selection-menu-viewport"),
+            ) {
+                val density = LocalDensity.current
+                val viewportWidthPx = with(density) { maxWidth.toPx() }
+                val viewportHeightPx = with(density) { maxHeight.toPx() }
+                val rotationHandleY = viewportHeightPx * 0.75f
+                ConstrainedSelectionActionMenu(
+                    anchor = SelectionMenuAnchor(
+                        left = viewportWidthPx * 0.375f,
+                        top = rotationHandleY,
+                        right = viewportWidthPx * 0.625f,
+                        bottom = rotationHandleY,
+                    ),
+                    onCutSelection = {},
+                    onCopySelection = {},
+                    onPasteSelection = {},
+                    pasteEnabled = true,
+                    onDeleteSelection = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val viewport = composeRule.onNodeWithTag("selection-menu-viewport").fetchSemanticsNode().boundsInRoot
+        val rotationHandleY = viewport.top + viewport.height * 0.75f
+        val menu = composeRule.onNodeWithTag("selection-action-menu")
+            .fetchSemanticsNode().boundsInRoot
+        val anchor = SelectionMenuAnchor(
+            left = viewport.left + viewport.width * 0.375f,
+            top = rotationHandleY,
+            right = viewport.left + viewport.width * 0.625f,
+            bottom = rotationHandleY,
+        )
+        assertTrue(
+            "rotation handle anchor must be inside viewport: $anchor vs $viewport",
+            anchor.left >= viewport.left &&
+                anchor.top >= viewport.top &&
+                anchor.right <= viewport.right &&
+                anchor.bottom <= viewport.bottom,
+        )
+        assertTrue(
+            "selection menu must not cover rotation handle: $menu",
+            menu.bottom < rotationHandleY,
+        )
+    }
+
+    @Test
+    fun selectionMenuMovesBelowRotatedChromeNearViewportTop() {
+        composeRule.setContent {
+            BoxWithConstraints(
+                Modifier
+                    .size(width = 320.dp, height = 240.dp)
+                    .testTag("selection-menu-viewport"),
+            ) {
+                val density = LocalDensity.current
+                val viewportWidthPx = with(density) { maxWidth.toPx() }
+                val viewportHeightPx = with(density) { maxHeight.toPx() }
+                ConstrainedSelectionActionMenu(
+                    anchor = SelectionMenuAnchor(
+                        left = viewportWidthPx * 0.25f,
+                        top = viewportHeightPx * 0.05f,
+                        right = viewportWidthPx * 0.75f,
+                        bottom = viewportHeightPx * 0.35f,
+                    ),
+                    onCutSelection = {},
+                    onCopySelection = {},
+                    onPasteSelection = {},
+                    pasteEnabled = true,
+                    onDeleteSelection = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val viewport = composeRule.onNodeWithTag("selection-menu-viewport").fetchSemanticsNode().boundsInRoot
+        val menu = composeRule.onNodeWithTag("selection-action-menu").fetchSemanticsNode().boundsInRoot
+        val chrome = SelectionMenuAnchor(
+            left = viewport.left + viewport.width * 0.25f,
+            top = viewport.top + viewport.height * 0.05f,
+            right = viewport.left + viewport.width * 0.75f,
+            bottom = viewport.top + viewport.height * 0.35f,
+        )
+        assertTrue(
+            "rotated chrome must be inside viewport: $chrome vs $viewport",
+            chrome.left >= viewport.left &&
+                chrome.top >= viewport.top &&
+                chrome.right <= viewport.right &&
+                chrome.bottom <= viewport.bottom,
+        )
+        assertTrue("selection menu overlaps rotated chrome: $menu", menu.top > chrome.bottom)
     }
 
     @Test
@@ -100,17 +201,22 @@ class CanvasSelectionActionMenuComposeUiTest {
 
     @Test
     fun pasteMenuIsAboveAnchorAndEnabledForSystemImage() {
-        // Anchor coordinates are physical pixels; keep enough room above it on xxhdpi devices.
-        val anchorY = 500f
         composeRule.setContent {
-            Box(
+            BoxWithConstraints(
                 Modifier
                     .size(width = 320.dp, height = 200.dp)
                     .testTag("paste-menu-viewport"),
             ) {
+                val density = LocalDensity.current
+                val viewportWidthPx = with(density) { maxWidth.toPx() }
+                val viewportHeightPx = with(density) { maxHeight.toPx() }
+                val anchor = Offset(
+                    x = viewportWidthPx * 0.5f,
+                    y = viewportHeightPx * 0.72f,
+                )
                 CanvasPasteContextMenu(
                     state = pasteMenuState(
-                        anchor = Offset(160f, anchorY),
+                        anchor = anchor,
                         candidate = PasteCandidate.SystemImage(Uri.parse("content://test/image"), 1L),
                     ),
                     onPaste = {},
@@ -124,7 +230,12 @@ class CanvasSelectionActionMenuComposeUiTest {
         val bounds = composeRule.onNodeWithText(composeRule.activity.getString(R.string.canvas_paste))
             .fetchSemanticsNode().boundsInRoot
         val viewport = composeRule.onNodeWithTag("paste-menu-viewport").fetchSemanticsNode().boundsInRoot
-        assertTrue("menu must be above anchor: $bounds", bounds.bottom < viewport.top + anchorY)
+        val anchor = Offset(
+            x = viewport.left + viewport.width * 0.5f,
+            y = viewport.top + viewport.height * 0.72f,
+        )
+        assertTrue("anchor must be inside viewport: $anchor vs $viewport", anchor.x in viewport.left..viewport.right && anchor.y in viewport.top..viewport.bottom)
+        assertTrue("menu must be above anchor: $bounds", bounds.bottom < anchor.y)
     }
 
     private fun pasteMenuState(

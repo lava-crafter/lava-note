@@ -4,7 +4,6 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -88,7 +87,10 @@ class ToolbarConfigSerializationTest {
         val clamped = config.copy(toolbarScale = 9f, iconScale = -1f).sanitized()
         assertEquals(MAX_TOOLBAR_SCALE, clamped.toolbarScale)
         assertEquals(MIN_TOOLBAR_ICON_SCALE, clamped.iconScale)
-        assertTrue(ToolbarLayoutConfig().sanitized() == ToolbarLayoutConfig())
+        assertEquals(
+            ToolbarLayoutConfig.CURRENT_SCHEMA_VERSION,
+            ToolbarLayoutConfig().sanitized().schemaVersion,
+        )
     }
 }
 

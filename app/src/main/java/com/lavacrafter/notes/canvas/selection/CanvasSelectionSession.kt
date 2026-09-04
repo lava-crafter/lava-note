@@ -23,6 +23,7 @@ import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.SelectionController
 import com.lavacrafter.notes.SelectionBounds
 import com.lavacrafter.notes.SelectionOverlayView
+import com.lavacrafter.notes.SelectionMenuAnchor
 import com.lavacrafter.notes.StrokeSelectionState
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
@@ -53,7 +54,7 @@ internal fun rememberCanvasSelectionSession(
     imageTransformStartObjectSetter: (ImageObjectData?) -> Unit,
     selectionMenuVisibleSetter: (Boolean) -> Unit,
     selectionMenuVisibleProvider: () -> Boolean,
-    selectionMenuAnchorSetter: (Offset?) -> Unit,
+    selectionMenuAnchorSetter: (SelectionMenuAnchor?) -> Unit,
     activeLassoPageIndexSetter: (Int?) -> Unit,
     activeLassoPageIndexProvider: () -> Int?,
     currentPageLayoutProvider: () -> PageLayout?,
