@@ -18,7 +18,6 @@ limitations under the License.
 
 import android.util.Size
 import android.util.Log
-import android.widget.OverScroller
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.HistoryCanvasView
@@ -43,7 +42,7 @@ internal class CanvasViewportController(
     private val noteId: Long,
     private val state: CanvasUiState,
     private val scope: CoroutineScope,
-    private val viewportScroller: OverScroller,
+    private val viewportScroller: ViewportFlingScroller,
     private val defaultCanvasConfigProvider: () -> CanvasConfig,
     private val canvasPageGapPxProvider: () -> Float,
     private val pageContentsProvider: () -> List<PageContentData>,
@@ -58,6 +57,7 @@ internal class CanvasViewportController(
     private val onViewportFlingFinished: () -> Unit,
     private val bottomEdgePullReleaseListener: BottomEdgePullReleaseListener = BottomEdgePullReleaseListener {},
     private val onViewportSpringBackFinished: () -> Unit = {},
+    private val awaitFrameNanos: suspend () -> Long = { withFrameNanos { it } },
 ) {
     private data class PageLayoutCacheKey(
         val pageWidthPx: Float,
@@ -402,7 +402,7 @@ internal class CanvasViewportController(
             var startFrameNanos = 0L
             try {
                 while (flingLifecycle.isCurrent(springToken)) {
-                    val frameNanos = withFrameNanos { it }
+                    val frameNanos = awaitFrameNanos()
                     if (startFrameNanos == 0L) startFrameNanos = frameNanos
                     val progress = ((frameNanos - startFrameNanos).toFloat() / SPRING_BACK_DURATION_NANOS).coerceIn(0f, 1f)
                     val eased = 1f - (1f - progress) * (1f - progress)
@@ -471,35 +471,39 @@ internal class CanvasViewportController(
         canvasTopGapPx: Float,
     ) {
         rememberViewportBounds(viewportWidth, viewportHeight, toolbarHeightPx, canvasTopGapPx)
+        if (!velocityX.isFinite() || !velocityY.isFinite()) return
         val layout = currentPageLayout()
         val pageWidthPx = layout?.documentWidthPx ?: state.savedCanvasWidth ?: defaultCanvasConfigProvider().dimensions?.width?.toFloat() ?: return
         val startPosition = currentPreciseViewportPosition()
-        val currentScale = startPosition.scale.coerceAtLeast(0.001f)
+        if (!startPosition.scale.isFinite() || startPosition.scale < 0.001f) return
+        val currentScale = startPosition.scale
         val documentHeightPx = layout?.documentHeightPx ?: currentDocumentHeightPx() ?: return
         val topAnchorY = canvasTopInsetPx(toolbarHeightPx = toolbarHeightPx, canvasTopGapPx = canvasTopGapPx)
         val contentWidthPx = pageWidthPx * currentScale
         val contentHeightPx = documentHeightPx * currentScale
         val visibleHeightPx = (viewportHeight - topAnchorY).coerceAtLeast(1f)
         val minX = if (contentWidthPx <= viewportWidth) {
-            ((viewportWidth - contentWidthPx) / 2f).roundToInt()
+            (viewportWidth - contentWidthPx) / 2f
         } else {
-            (viewportWidth - contentWidthPx).roundToInt()
+            viewportWidth - contentWidthPx
         }
         val maxX = if (contentWidthPx <= viewportWidth) {
-            ((viewportWidth - contentWidthPx) / 2f).roundToInt()
+            (viewportWidth - contentWidthPx) / 2f
         } else {
-            0
+            0f
         }
         val minY = if (contentHeightPx <= visibleHeightPx) {
-            topAnchorY.roundToInt()
+            topAnchorY
         } else {
-            (topAnchorY - (contentHeightPx - visibleHeightPx)).roundToInt()
+            topAnchorY - (contentHeightPx - visibleHeightPx)
         }
-        val maxY = topAnchorY.roundToInt()
-        val startOffsetX = PreciseViewport.offsetX(startPosition)
-        val startOffsetY = PreciseViewport.offsetY(startPosition)
-        val flingDeltaXRange = relativeScrollRange(startOffsetX, minX, maxX)
-        val flingDeltaYRange = relativeScrollRange(startOffsetY, minY, maxY)
+        val maxY = topAnchorY
+        val trajectory = ViewportFlingTrajectory(
+            startPosition = startPosition,
+            bounds = ViewportFlingOffsetBounds(minX = minX, maxX = maxX, minY = minY, maxY = maxY),
+            velocityX = velocityX,
+            velocityY = velocityY,
+        )
 
         cancelFling()
         val flingToken = flingLifecycle.start()
@@ -508,12 +512,10 @@ internal class CanvasViewportController(
             0,
             velocityX.roundToInt(),
             velocityY.roundToInt(),
-            flingDeltaXRange.first,
-            flingDeltaXRange.last,
-            flingDeltaYRange.first,
-            flingDeltaYRange.last,
-            0,
-            0
+            trajectory.deltaXRange.first,
+            trajectory.deltaXRange.last,
+            trajectory.deltaYRange.first,
+            trajectory.deltaYRange.last,
         )
         val flingJob = scope.launch(start = CoroutineStart.LAZY) {
             if (!flingLifecycle.isCurrent(flingToken)) {
@@ -523,22 +525,9 @@ internal class CanvasViewportController(
             flingOwnsTransforming = true
             try {
                 while (flingLifecycle.isCurrent(flingToken) && viewportScroller.computeScrollOffset()) {
-                    val proposedPosition = PreciseViewport.translateByScreenDelta(
-                        current = startPosition,
-                        deltaX = viewportScroller.currX.toFloat(),
-                        deltaY = viewportScroller.currY.toFloat(),
-                    )
-                    val updatedPosition = normalizedViewportPosition(
-                        proposedScreenOriginDocumentX = proposedPosition.screenOriginDocumentX,
-                        proposedScreenOriginDocumentY = proposedPosition.screenOriginDocumentY,
-                        currentScale = startPosition.scale,
-                        viewportWidth = viewportWidth,
-                        viewportHeight = viewportHeight,
-                        toolbarHeightPx = toolbarHeightPx,
-                        canvasTopGapPx = canvasTopGapPx,
-                    )
-                    state.updateViewport(updatedPosition)
-                    withFrameNanos { }
+                    val sample = trajectory.sample(viewportScroller.currentX, viewportScroller.currentY)
+                    state.updateViewport(sample.position)
+                    awaitFrameNanos()
                 }
             } finally {
                 if (flingLifecycle.isCurrent(flingToken)) {
@@ -551,20 +540,6 @@ internal class CanvasViewportController(
         }
         state.viewportFlingJob = flingJob
         flingJob.start()
-    }
-
-    private fun relativeScrollRange(currentOffset: Float, minOffset: Int, maxOffset: Int): IntRange {
-        val minDelta = ((minOffset.toDouble() - currentOffset.toDouble())
-            .coerceIn(Int.MIN_VALUE.toDouble(), Int.MAX_VALUE.toDouble()))
-            .roundToInt()
-        val maxDelta = ((maxOffset.toDouble() - currentOffset.toDouble())
-            .coerceIn(Int.MIN_VALUE.toDouble(), Int.MAX_VALUE.toDouble()))
-            .roundToInt()
-        return if (minDelta <= maxDelta) {
-            minDelta..maxDelta
-        } else {
-            maxDelta..minDelta
-        }
     }
 
     fun handleViewportSizeChanged(
@@ -632,6 +607,9 @@ internal class CanvasViewportController(
         }
 
         if (!state.initialViewportSet && geometry != null) {
+            if (state.viewportFlingJob != null || springBackJob != null) {
+                cancelFling()
+            }
             val restored = pendingInitialViewport?.let {
                 CanvasViewportGeometryCalculator.restore(it, geometry)
             }

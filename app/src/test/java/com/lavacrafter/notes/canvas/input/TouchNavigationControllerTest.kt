@@ -6,6 +6,8 @@ import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.viewport.PreciseViewport
 import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
+import com.lavacrafter.notes.canvas.viewport.ViewportFlingOffsetBounds
+import com.lavacrafter.notes.canvas.viewport.ViewportFlingTrajectory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -329,6 +331,46 @@ class TouchNavigationControllerTest {
         )
 
         assertNull(velocity)
+    }
+
+    @Test
+    fun midDocumentDragReleaseFeedsContinuousMonotonicFlingTrajectory() {
+        val fixture = fixture(minimumFlingVelocityPxPerSecond = 100f)
+        fixture.viewport = PreciseViewportPosition(1f, 100.0, 5_000.0)
+        fixture.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(500f), floatArrayOf(500f)))
+        fixture.move(motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(500f), floatArrayOf(450f)))
+        fixture.move(motionEvent(32L, MotionEvent.ACTION_MOVE, floatArrayOf(500f), floatArrayOf(300f)))
+
+        val releasePosition = fixture.viewport
+        val velocity = requireNotNull(
+            fixture.controller.finishNavigation(
+                motionEvent(48L, MotionEvent.ACTION_UP, floatArrayOf(500f), floatArrayOf(200f)),
+                palmRejectionEnabled = true,
+                isSamsungSpenLike = { false },
+            ),
+        )
+        val trajectory = ViewportFlingTrajectory(
+            startPosition = releasePosition,
+            bounds = ViewportFlingOffsetBounds(
+                minX = -1_000f,
+                maxX = 0f,
+                minY = -19_000f,
+                maxY = 100f,
+            ),
+            velocityX = velocity.x,
+            velocityY = velocity.y,
+        )
+
+        val positions = listOf(0, -120, -900, -3_500).map { deltaY ->
+            trajectory.sample(rawDeltaX = 0, rawDeltaY = deltaY).position
+        }
+
+        assertTrue(velocity.y < 0f)
+        assertEquals(releasePosition, positions.first())
+        assertTrue(positions.zipWithNext().all { (previous, next) ->
+            next.screenOriginDocumentY >= previous.screenOriginDocumentY
+        })
+        assertTrue(positions.all { it.screenOriginDocumentY in -100.0..19_000.0 })
     }
 
     private data class Fixture(

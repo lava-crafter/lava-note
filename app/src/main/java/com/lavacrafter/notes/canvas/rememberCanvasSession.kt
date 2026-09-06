@@ -48,6 +48,7 @@ import com.lavacrafter.notes.canvas.selection.SelectionSessionController
 import com.lavacrafter.notes.canvas.tools.CanvasBrushController
 import com.lavacrafter.notes.canvas.tools.CanvasBrushState
 import com.lavacrafter.notes.canvas.tools.rememberCanvasBrushState
+import com.lavacrafter.notes.canvas.viewport.AndroidViewportFlingScroller
 import com.lavacrafter.notes.canvas.viewport.CanvasViewportController
 import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.DocumentSource
@@ -204,7 +205,7 @@ internal fun rememberCanvasSession(
             noteId = noteId,
             state = canvasUiState,
             scope = scope,
-            viewportScroller = viewportScroller,
+            viewportScroller = AndroidViewportFlingScroller(viewportScroller),
             defaultCanvasConfigProvider = { canvasConfig },
             canvasPageGapPxProvider = { canvasPageGapPx },
             pageContentsProvider = { documentState.pageContents },
