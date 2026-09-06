@@ -17,8 +17,8 @@ limitations under the License.
 */
 
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.unit.Velocity
 import com.lavacrafter.notes.canvas.viewport.PreciseViewport
 import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
@@ -44,22 +44,11 @@ internal data class TouchNavigationMoveResult(
     val cancelledDragging: Boolean = false,
 )
 
-internal data class ViewportVelocitySample(
-    val uptimeMillis: Long,
-    val position: Offset,
-)
-
-internal fun calculateViewportFlingVelocity(samples: Iterable<ViewportVelocitySample>): Velocity {
-    val velocityTracker = VelocityTracker()
-    samples.forEach { sample -> velocityTracker.addPosition(sample.uptimeMillis, sample.position) }
-    return velocityTracker.calculateVelocity()
-}
-
 internal class TouchNavigationController(
     private val state: StrokeInputState,
     private val configuration: TouchNavigationConfiguration = TouchNavigationConfiguration(touchSlopPx = 0f),
 ) {
-    private val velocitySamples = mutableListOf<ViewportVelocitySample>()
+    private var velocityTracker: VelocityTracker? = null
     private var gestureHadMultiTouch = false
     private var navigationState = TouchNavigationState.Idle
     private var initialCentroid: Offset? = null
@@ -135,6 +124,9 @@ internal class TouchNavigationController(
             initialCentroid = points.takeIf { it.isNotEmpty() }?.let(::calculateCentroid)
             initialUptimeMillis = event.eventTime
             lastMeaningfulMoveUptimeMillis = event.eventTime
+            beginVelocityTracking(event)
+        } else {
+            addVelocityMovement(event)
         }
         if (points.size >= 2) {
             gestureHadMultiTouch = true
@@ -162,14 +154,17 @@ internal class TouchNavigationController(
         if (palmRejectionEnabled && PalmInputPolicy.eventHasPalmTouch(event, isSamsungSpenLike)) {
             suppress(event)
         }
+        if (navigationState == TouchNavigationState.Suppressed) {
+            val remainingPoints = touchNavigationPoints(event, excludeActionIndex)
+            if (remainingPoints.isEmpty()) reset()
+            else updateTouchNavigationTracking(remainingPoints, active = false)
+            return null
+        }
+        addVelocityMovement(event)
         val activePoints = touchNavigationPoints(event)
         if (navigationState == TouchNavigationState.Dragging && activePoints.size >= 2) {
             gestureHadMultiTouch = true
         }
-        if (navigationState == TouchNavigationState.Dragging && activePoints.size == 1) {
-            recordVelocitySample(activePoints, event.eventTime)
-        }
-
         val remainingPoints = touchNavigationPoints(event, excludeActionIndex)
         if (navigationState == TouchNavigationState.Dragging && remainingPoints.size >= 2) {
             gestureHadMultiTouch = true
@@ -178,11 +173,7 @@ internal class TouchNavigationController(
             updateTouchNavigationTracking(remainingPoints, active = isDragging())
             return null
         }
-        val rawVelocity = if (velocitySamples.size >= 2) {
-            calculateViewportFlingVelocity(velocitySamples)
-        } else {
-            Velocity.Zero
-        }
+        val rawVelocity = calculateViewportFlingVelocity(event.getPointerId(event.actionIndex))
         val decision = ViewportFlingPolicy.evaluate(
             ViewportFlingRequest(
                 gestureActivated = isDragging(),
@@ -254,6 +245,7 @@ internal class TouchNavigationController(
             suppress(event)
             return TouchNavigationMoveResult(handled = true, cancelledDragging = cancelledDragging)
         }
+        addVelocityMovement(event)
         val points = touchNavigationPoints(event)
         if (points.isEmpty()) {
             reset()
@@ -286,7 +278,6 @@ internal class TouchNavigationController(
                 directDrag = true,
             )
             recordMeaningfulMotion(adjustedPan, event.eventTime)
-            recordVelocitySample(points, event.eventTime)
             return TouchNavigationMoveResult(handled = true, startedDragging = true)
         }
 
@@ -321,9 +312,6 @@ internal class TouchNavigationController(
         )
         recordMeaningfulMotion(pan, event.eventTime)
         updateTouchNavigationTracking(points, active = true)
-        if (points.size < 2) {
-            recordVelocitySample(points, event.eventTime)
-        }
         return TouchNavigationMoveResult(handled = true, startedDragging = startedDragging)
     }
 
@@ -519,16 +507,6 @@ internal class TouchNavigationController(
         return sqrt(averageSquaredDistance).toFloat()
     }
 
-    private fun recordVelocitySample(points: List<Offset>, eventTime: Long) {
-        if (points.isEmpty()) {
-            return
-        }
-        velocitySamples += ViewportVelocitySample(
-            uptimeMillis = eventTime,
-            position = calculateCentroid(points),
-        )
-    }
-
     private fun recordMeaningfulMotion(pan: Offset, eventTime: Long) {
         val distance = pan.getDistance()
         if (distance > 0f) {
@@ -538,7 +516,8 @@ internal class TouchNavigationController(
     }
 
     private fun clearGestureTracking() {
-        velocitySamples.clear()
+        velocityTracker?.recycle()
+        velocityTracker = null
         gestureHadMultiTouch = false
     }
 
@@ -546,7 +525,24 @@ internal class TouchNavigationController(
         if (navigationState == TouchNavigationState.Dragging) return
         navigationState = TouchNavigationState.Dragging
         updateTouchNavigationTracking(points, active = true)
-        initialCentroid?.let { velocitySamples += ViewportVelocitySample(initialUptimeMillis, it) }
+    }
+
+    private fun beginVelocityTracking(event: MotionEvent) {
+        velocityTracker?.recycle()
+        velocityTracker = VelocityTracker.obtain().also { tracker ->
+            tracker.clear()
+            tracker.addMovement(event)
+        }
+    }
+
+    private fun addVelocityMovement(event: MotionEvent) {
+        velocityTracker?.addMovement(event)
+    }
+
+    private fun calculateViewportFlingVelocity(pointerId: Int): Velocity {
+        val tracker = velocityTracker ?: return Velocity.Zero
+        tracker.computeCurrentVelocity(1_000)
+        return Velocity(tracker.getXVelocity(pointerId), tracker.getYVelocity(pointerId))
     }
 
     private fun suppress(event: MotionEvent) {
