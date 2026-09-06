@@ -267,8 +267,8 @@ internal class CanvasStrokeSession(
 
     fun createLowLatencyTouchDispatcher(
         environment: CanvasInputEnvironment,
-        isStylusLikeToolType: (Int) -> Boolean,
         isSamsungSpenLike: (MotionEvent) -> Boolean,
+        stylusPresent: () -> Boolean,
         onApplyTouchNavigationGesture: (MotionEvent) -> TouchNavigationMoveResult,
         cancelViewportFling: () -> Unit,
         onTouchNavigationInteractionStart: () -> Unit,
@@ -281,10 +281,10 @@ internal class CanvasStrokeSession(
     ): LowLatencyTouchDispatcher {
         return LowLatencyTouchDispatcher(
             state = strokeInputState,
-            isStylusLikeToolType = isStylusLikeToolType,
             isSamsungSpenLike = isSamsungSpenLike,
             environment = environment,
             touchNavigationController = touchNavigationController,
+            stylusPresent = stylusPresent,
             onApplyTouchNavigationGesture = onApplyTouchNavigationGesture,
             cancelViewportFling = cancelViewportFling,
             onTouchNavigationInteractionStart = onTouchNavigationInteractionStart,

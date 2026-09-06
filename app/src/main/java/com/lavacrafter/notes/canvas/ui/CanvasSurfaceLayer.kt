@@ -187,6 +187,7 @@ internal data class CanvasSurfaceCallbacks(
     val onFinishedStrokeHandoffOverlayCreated: (FinishedStrokeHandoffOverlayView?) -> Unit,
     val onLowLatencyHostCreated: (LowLatencyInProgressStrokesHost?) -> Unit,
     val onInProgressViewCreated: (InProgressStrokesView?) -> Unit,
+    val onLowLatencyHoverEvent: (MotionEvent) -> Unit,
     val onLowLatencyTouchEvent: (InProgressStrokesView, MotionEvent) -> Boolean,
     val onFinishedInkStrokes: (InProgressStrokesView, Map<InProgressStrokeId, InkStroke>) -> Unit,
     val onDrainFinishedInkCleanupQueue: (InProgressStrokesView) -> Unit,
@@ -517,6 +518,10 @@ internal fun BoxScope.CanvasSurfaceLayer(
                             )
                         }
                         handled
+                    }
+                    inkView.setOnHoverListener { _, rawEvent ->
+                        callbacksState.value.onLowLatencyHoverEvent(rawEvent)
+                        false
                     }
                 }
             },

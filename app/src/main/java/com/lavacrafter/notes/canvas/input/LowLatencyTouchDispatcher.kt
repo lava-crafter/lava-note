@@ -34,10 +34,10 @@ private const val EXPECTED_MOVE_DROP_REASON = "outsideInputBounds"
 
 internal class LowLatencyTouchDispatcher(
     private val state: StrokeInputState,
-    private val isStylusLikeToolType: (Int) -> Boolean,
     private val isSamsungSpenLike: (MotionEvent) -> Boolean,
     private val environment: CanvasInputEnvironment,
     private val touchNavigationController: TouchNavigationController,
+    private val stylusPresent: () -> Boolean,
     private val onApplyTouchNavigationGesture: (MotionEvent) -> TouchNavigationMoveResult,
     private val cancelViewportFling: () -> Unit,
     private val onTouchNavigationInteractionStart: () -> Unit,
@@ -50,6 +50,16 @@ internal class LowLatencyTouchDispatcher(
     private val springBackViewportIfNeeded: () -> Boolean = { false },
     private val onViewportSettled: () -> Unit = {},
 ) {
+    fun onStylusPresenceChanged() {
+        if (!stylusPresent() || !touchNavigationController.hasTouchNavigationStream()) return
+        val wasDragging = touchNavigationController.isDragging()
+        touchNavigationController.cancelTouchNavigation(suppressUntilAllPointersUp = true)
+        if (wasDragging) {
+            onTouchNavigationInteractionEnd()
+            settleTouchNavigation()
+        }
+    }
+
     fun onTouch(inkView: InProgressStrokesView, rawEvent: MotionEvent): Boolean {
         val event = rawEvent
         val activePointerId = state.activePointerId
@@ -61,7 +71,7 @@ internal class LowLatencyTouchDispatcher(
         }
         val toolType = if (toolCheckIndex != -1) event.getToolType(toolCheckIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
         val isStylusSource = event.isFromSource(InputDevice.SOURCE_STYLUS)
-        val isStylusLikeTool = isStylusLikeToolType(toolType) || isStylusSource || isSamsungSpenLike(event)
+        val isStylusLikeTool = StylusInputPolicy.isStylusLike(event, toolCheckIndex, isSamsungSpenLike)
         // Fingers always navigate while the lasso tool is active. The selection overlay
         // accepts stylus input only, so routing fingers here avoids creating a zero-length
         // lasso on tap and keeps one/two-finger pan and zoom available.
@@ -80,19 +90,47 @@ internal class LowLatencyTouchDispatcher(
 
         val isActivePointerStylus = if (activePointerId != -1) {
             val idx = event.findPointerIndex(activePointerId)
-            if (idx != -1) isStylusLikeToolType(event.getToolType(idx)) else false
+            if (idx != -1) StylusInputPolicy.isStylusLike(event, idx, isSamsungSpenLike) else false
         } else {
             false
         }
 
-        if (isStylusLikeTool && (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN)) {
-            val wasDragging = touchNavigationController.isDragging()
-            cancelViewportFling()
-            touchNavigationController.cancelTouchNavigation()
-            if (wasDragging) {
-                onTouchNavigationInteractionEnd()
-                settleTouchNavigation()
+        // Stylus identity wins arbitration even when palm rejection is disabled. A finger
+        // arriving during hover/contact is consumed rather than being allowed to draw or
+        // start a navigation stream.
+        if (stylusPresent() && !isStylusLikeTool) {
+            onStylusPresenceChanged()
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN,
+                MotionEvent.ACTION_POINTER_DOWN -> touchNavigationController.onNavigationPointersChanged(
+                    event = event,
+                    palmRejectionEnabled = environment.palmRejectionEnabled(),
+                    isSamsungSpenLike = isSamsungSpenLike,
+                    stylusPresent = true,
+                    twoFingerScrollOnly = environment.twoFingerScrollOnlyEnabled(),
+                )
+
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_POINTER_UP -> if (touchNavigationController.hasTouchNavigationStream()) {
+                    touchNavigationController.finishNavigation(
+                        event = event,
+                        excludeActionIndex = true,
+                        palmRejectionEnabled = environment.palmRejectionEnabled(),
+                        isSamsungSpenLike = isSamsungSpenLike,
+                        stylusPresent = true,
+                        twoFingerScrollOnly = environment.twoFingerScrollOnlyEnabled(),
+                    )
+                }
+
+                MotionEvent.ACTION_CANCEL -> touchNavigationController.cancelTouchNavigation()
             }
+            logInputRoute(event, "finger-suppressed-for-stylus")
+            return true
+        }
+
+        if (isStylusLikeTool && (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN)) {
+            cancelViewportFling()
+            onStylusPresenceChanged()
         }
 
         if ((isTouchNavigationCandidate || touchNavigationController.hasTouchNavigationStream()) &&
@@ -110,6 +148,7 @@ internal class LowLatencyTouchDispatcher(
                         event = event,
                         palmRejectionEnabled = environment.palmRejectionEnabled(),
                         isSamsungSpenLike = isSamsungSpenLike,
+                        stylusPresent = stylusPresent(),
                         twoFingerScrollOnly = environment.twoFingerScrollOnlyEnabled(),
                     )
                     if (!wasDragging && touchNavigationController.isDragging()) {
@@ -148,6 +187,7 @@ internal class LowLatencyTouchDispatcher(
                         excludeActionIndex = true,
                         palmRejectionEnabled = environment.palmRejectionEnabled(),
                         isSamsungSpenLike = isSamsungSpenLike,
+                        stylusPresent = stylusPresent(),
                         twoFingerScrollOnly = environment.twoFingerScrollOnlyEnabled(),
                     )
                     if (wasDragging && !touchNavigationController.isDragging()) {

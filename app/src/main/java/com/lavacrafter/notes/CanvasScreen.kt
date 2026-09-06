@@ -89,7 +89,7 @@ import com.lavacrafter.notes.canvas.input.AndroidxInkCompletionTracker
 import com.lavacrafter.notes.canvas.input.rememberCanvasStrokeSession
 import com.lavacrafter.notes.canvas.input.TouchNavigationController
 import com.lavacrafter.notes.canvas.input.TouchNavigationConfiguration
-import com.lavacrafter.notes.canvas.input.StylusInputPolicy
+import com.lavacrafter.notes.canvas.input.StylusPresenceTracker
 import com.lavacrafter.notes.canvas.input.PalmInputPolicy
 import com.lavacrafter.notes.canvas.input.PalmInputDiagnostics
 import com.lavacrafter.notes.canvas.tools.QuickColorSettingsState
@@ -417,6 +417,12 @@ internal fun CanvasScreen(
     }
     val touchNavigationController = remember(noteId, strokeInputState, touchNavigationConfiguration) {
         TouchNavigationController(strokeInputState, touchNavigationConfiguration)
+    }
+    val stylusPresenceTracker = remember(noteId) {
+        StylusPresenceTracker(::isSamsungSpenLike)
+    }
+    DisposableEffect(stylusPresenceTracker) {
+        onDispose { stylusPresenceTracker.clear() }
     }
     val mathState = session.mathState
     var selectedImageObjectId by selectionState::selectedImageObjectId
@@ -1494,8 +1500,8 @@ internal fun CanvasScreen(
 
         val lowLatencyTouchDispatcher = strokeSession.createLowLatencyTouchDispatcher(
             environment = inputEnvironment,
-            isStylusLikeToolType = StylusInputPolicy::isStylusLike,
             isSamsungSpenLike = ::isSamsungSpenLike,
+            stylusPresent = { stylusPresenceTracker.stylusPresent },
             onApplyTouchNavigationGesture = { event ->
                 touchNavigationController.applyTouchNavigationGesture(
                     event = event,
@@ -1542,6 +1548,7 @@ internal fun CanvasScreen(
                     },
                     palmRejectionEnabled = palmRejectionEnabledState.value,
                     isSamsungSpenLike = ::isSamsungSpenLike,
+                    stylusPresent = stylusPresenceTracker.stylusPresent,
                     twoFingerScrollOnly = twoFingerScrollOnlyEnabledState.value,
                 )
             },
@@ -1611,7 +1618,7 @@ internal fun CanvasScreen(
 
         fun dispatchCanvasLongPressEvent(event: MotionEvent) {
             if (event.actionMasked == MotionEvent.ACTION_DOWN) pasteMenuState = null
-            if (twoFingerScrollOnlyEnabledState.value) return
+            if (twoFingerScrollOnlyEnabledState.value || stylusPresenceTracker.stylusPresent) return
             canvasLongPressDetector.onTouchEvent(event)
         }
 
@@ -1696,11 +1703,23 @@ internal fun CanvasScreen(
                     onFinishedStrokeHandoffOverlayCreated = { finishedStrokeHandoffOverlayRef.value = it },
                     onLowLatencyHostCreated = { lowLatencyHostRef.value = it },
                     onInProgressViewCreated = { inProgressViewRef.value = it },
+                    onLowLatencyHoverEvent = { event ->
+                        stylusPresenceTracker.onMotionEvent(event)
+                        lowLatencyTouchDispatcher.onStylusPresenceChanged()
+                        if (
+                            stylusPresenceTracker.stylusPresent &&
+                            canvasInputOwnership.activeOwner() == CanvasInputOwner.FastScroll
+                        ) {
+                            finishFastScrollInteraction(reason = "fast_scroll_stylus_hover_interrupt")
+                        }
+                    },
                     onLowLatencyTouchEvent = lowLatencyTouch@ { inkView, rawEvent ->
                         // Keep one stable full-screen input target for every tool. The ink host
                         // receives the stream first and dispatches it to lasso or ink below.
                         // Switching Android input targets here used to lose the first physical
                         // S Pen stream after leaving lasso even when all Kotlin state was reset.
+                        stylusPresenceTracker.onMotionEvent(rawEvent)
+                        lowLatencyTouchDispatcher.onStylusPresenceChanged()
                         dispatchCanvasLongPressEvent(rawEvent)
                         if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && WorkspaceInputTrace.isBoundaryEvent(rawEvent)) {
                             Log.d(
@@ -1784,6 +1803,7 @@ internal fun CanvasScreen(
                         }
                         val fastScrollGutterHit = action == CanvasPointerAction.Down &&
                             !twoFingerScrollOnlyEnabledState.value &&
+                            !stylusPresenceTracker.stylusPresent &&
                             fastScrollState.interactive &&
                             isTouchPointer &&
                             !isPalmLikeTouch &&

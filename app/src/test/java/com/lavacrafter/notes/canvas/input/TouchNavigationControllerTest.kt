@@ -17,6 +17,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import kotlin.random.Random
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -214,10 +215,463 @@ class TouchNavigationControllerTest {
             ),
         )
 
-        fixture.move(motionEvent(32L, MotionEvent.ACTION_MOVE, floatArrayOf(0f, 40f), floatArrayOf(0f, 0f)))
+        assertEquals(TouchNavigationState.Pending, fixture.controller.navigationState())
+        assertEquals(1f, fixture.viewport.scale, 0.001f)
+
+        val activation = fixture.move(
+            motionEvent(32L, MotionEvent.ACTION_MOVE, floatArrayOf(0f, 40f), floatArrayOf(0f, 0f)),
+        )
+        assertTrue(activation.startedDragging)
+        assertEquals(1f, fixture.viewport.scale, 0.001f)
+
+        fixture.move(motionEvent(48L, MotionEvent.ACTION_MOVE, floatArrayOf(0f, 80f), floatArrayOf(0f, 0f)))
 
         assertTrue(fixture.controller.isDragging())
         assertEquals(2f, fixture.viewport.scale, 0.001f)
+    }
+
+    @Test
+    fun twoFingerPanWaitsForIntentAndDoesNotReplayPendingMovement() {
+        val fixture = fixture()
+        fixture.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
+        fixture.down(
+            motionEvent(
+                4L,
+                MotionEvent.ACTION_POINTER_DOWN,
+                floatArrayOf(0f, 20f),
+                floatArrayOf(0f, 0f),
+                actionIndex = 1,
+            ),
+        )
+
+        val belowSlop = fixture.move(
+            motionEvent(8L, MotionEvent.ACTION_MOVE, floatArrayOf(0f, 20f), floatArrayOf(6f, 6f)),
+        )
+        assertFalse(belowSlop.startedDragging)
+        assertEquals(TouchNavigationState.Pending, fixture.controller.navigationState())
+        assertEquals(0.0, fixture.viewport.screenOriginDocumentY, 0.001)
+
+        val activation = fixture.move(
+            motionEvent(12L, MotionEvent.ACTION_MOVE, floatArrayOf(0f, 20f), floatArrayOf(10f, 10f)),
+        )
+        assertTrue(activation.startedDragging)
+        assertEquals(0.0, fixture.viewport.screenOriginDocumentY, 0.001)
+
+        fixture.move(motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(0f, 20f), floatArrayOf(18f, 18f)))
+        assertEquals(-8.0, fixture.viewport.screenOriginDocumentY, 0.001)
+    }
+
+    @Test
+    fun twoToOneTransitionRebuildsCandidateAndNeverProducesSingleFingerFling() {
+        val fixture = fixture()
+        fixture.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
+        fixture.down(
+            motionEvent(
+                4L,
+                MotionEvent.ACTION_POINTER_DOWN,
+                floatArrayOf(0f, 20f),
+                floatArrayOf(0f, 0f),
+                actionIndex = 1,
+            ),
+        )
+        fixture.move(motionEvent(8L, MotionEvent.ACTION_MOVE, floatArrayOf(0f, 40f), floatArrayOf(0f, 0f)))
+        assertTrue(fixture.controller.isDragging())
+
+        val pointerUpVelocity = fixture.controller.finishNavigation(
+            motionEvent(
+                12L,
+                MotionEvent.ACTION_POINTER_UP,
+                floatArrayOf(0f, 40f),
+                floatArrayOf(0f, 0f),
+                actionIndex = 1,
+            ),
+            palmRejectionEnabled = true,
+            isSamsungSpenLike = { false },
+        )
+        assertNull(pointerUpVelocity)
+        assertEquals(TouchNavigationState.Pending, fixture.controller.navigationState())
+
+        val resumed = fixture.move(
+            motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(12f)),
+        )
+        assertTrue(resumed.startedDragging)
+        val finalVelocity = fixture.controller.finishNavigation(
+            motionEvent(32L, MotionEvent.ACTION_UP, floatArrayOf(0f), floatArrayOf(36f)),
+            palmRejectionEnabled = true,
+            isSamsungSpenLike = { false },
+        )
+
+        assertNull(finalVelocity)
+        assertEquals(TouchNavigationState.Idle, fixture.controller.navigationState())
+    }
+
+    @Test
+    fun thirdFingerSuppressesTheWholeStreamUntilEveryFingerIsUp() {
+        val fixture = fixture()
+        fixture.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
+        fixture.down(
+            motionEvent(
+                4L,
+                MotionEvent.ACTION_POINTER_DOWN,
+                floatArrayOf(0f, 20f),
+                floatArrayOf(0f, 0f),
+                actionIndex = 1,
+            ),
+        )
+        fixture.down(
+            motionEvent(
+                8L,
+                MotionEvent.ACTION_POINTER_DOWN,
+                floatArrayOf(0f, 20f, 40f),
+                floatArrayOf(0f, 0f, 0f),
+                actionIndex = 2,
+            ),
+        )
+
+        assertEquals(TouchNavigationState.Suppressed, fixture.controller.navigationState())
+        val viewportAtSuppression = fixture.viewport
+        fixture.controller.finishNavigation(
+            motionEvent(
+                12L,
+                MotionEvent.ACTION_POINTER_UP,
+                floatArrayOf(0f, 20f, 40f),
+                floatArrayOf(0f, 0f, 0f),
+                actionIndex = 2,
+            ),
+            palmRejectionEnabled = true,
+            isSamsungSpenLike = { false },
+        )
+        fixture.controller.finishNavigation(
+            motionEvent(
+                16L,
+                MotionEvent.ACTION_POINTER_UP,
+                floatArrayOf(0f, 20f),
+                floatArrayOf(0f, 0f),
+                actionIndex = 1,
+            ),
+            palmRejectionEnabled = true,
+            isSamsungSpenLike = { false },
+        )
+        fixture.move(motionEvent(20L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(80f)))
+
+        assertEquals(TouchNavigationState.Suppressed, fixture.controller.navigationState())
+        assertEquals(viewportAtSuppression, fixture.viewport)
+        val velocity = fixture.controller.finishNavigation(
+            motionEvent(24L, MotionEvent.ACTION_UP, floatArrayOf(0f), floatArrayOf(100f)),
+            palmRejectionEnabled = true,
+            isSamsungSpenLike = { false },
+        )
+        assertNull(velocity)
+        assertEquals(TouchNavigationState.Idle, fixture.controller.navigationState())
+    }
+
+    @Test
+    fun stylusPresenceSuppressesPendingAndDraggingFingerStreams() {
+        val pending = fixture()
+        pending.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
+
+        val pendingResult = pending.move(
+            motionEvent(8L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(2f)),
+            stylusPresent = true,
+        )
+        assertFalse(pendingResult.cancelledDragging)
+        assertEquals(TouchNavigationState.Suppressed, pending.controller.navigationState())
+
+        val dragging = fixture()
+        dragging.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
+        dragging.move(motionEvent(8L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(20f)))
+        val viewportBeforeStylus = dragging.viewport
+
+        val draggingResult = dragging.move(
+            motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(40f)),
+            stylusPresent = true,
+        )
+        assertTrue(draggingResult.cancelledDragging)
+        assertEquals(TouchNavigationState.Suppressed, dragging.controller.navigationState())
+        assertEquals(viewportBeforeStylus, dragging.viewport)
+
+        dragging.move(motionEvent(24L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(80f)))
+        assertEquals(viewportBeforeStylus, dragging.viewport)
+        val velocity = dragging.controller.finishNavigation(
+            motionEvent(32L, MotionEvent.ACTION_UP, floatArrayOf(0f), floatArrayOf(100f)),
+            palmRejectionEnabled = true,
+            isSamsungSpenLike = { false },
+        )
+        assertNull(velocity)
+        assertEquals(TouchNavigationState.Idle, dragging.controller.navigationState())
+    }
+
+    @Test
+    fun canceledPointerUpSuppressesContinuationAndResidualFling() {
+        val fixture = fixture()
+        fixture.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
+        fixture.down(
+            motionEvent(
+                4L,
+                MotionEvent.ACTION_POINTER_DOWN,
+                floatArrayOf(0f, 20f),
+                floatArrayOf(0f, 0f),
+                actionIndex = 1,
+            ),
+        )
+        fixture.move(motionEvent(8L, MotionEvent.ACTION_MOVE, floatArrayOf(0f, 40f), floatArrayOf(0f, 0f)))
+
+        fixture.controller.finishNavigation(
+            motionEvent(
+                12L,
+                MotionEvent.ACTION_POINTER_UP,
+                floatArrayOf(0f, 40f),
+                floatArrayOf(0f, 0f),
+                actionIndex = 1,
+                flags = MotionEvent.FLAG_CANCELED,
+            ),
+            palmRejectionEnabled = true,
+            isSamsungSpenLike = { false },
+        )
+        assertEquals(TouchNavigationState.Suppressed, fixture.controller.navigationState())
+        val viewportAtCancellation = fixture.viewport
+        fixture.move(motionEvent(20L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(100f)))
+        val velocity = fixture.controller.finishNavigation(
+            motionEvent(24L, MotionEvent.ACTION_UP, floatArrayOf(0f), floatArrayOf(120f)),
+            palmRejectionEnabled = true,
+            isSamsungSpenLike = { false },
+        )
+
+        assertEquals(viewportAtCancellation, fixture.viewport)
+        assertNull(velocity)
+        assertEquals(TouchNavigationState.Idle, fixture.controller.navigationState())
+    }
+
+    @Test
+    fun unknownToolIsNotAcceptedAsFingerInStrictMode() {
+        val fixture = fixture()
+
+        fixture.down(
+            motionEvent(
+                0L,
+                MotionEvent.ACTION_DOWN,
+                floatArrayOf(0f),
+                floatArrayOf(0f),
+                toolTypes = intArrayOf(MotionEvent.TOOL_TYPE_UNKNOWN),
+            ),
+        )
+
+        assertEquals(TouchNavigationState.Suppressed, fixture.controller.navigationState())
+        fixture.move(
+            motionEvent(
+                16L,
+                MotionEvent.ACTION_MOVE,
+                floatArrayOf(0f),
+                floatArrayOf(40f),
+                toolTypes = intArrayOf(MotionEvent.TOOL_TYPE_UNKNOWN),
+            ),
+        )
+        assertEquals(0.0, fixture.viewport.screenOriginDocumentY, 0.001)
+    }
+
+    @Test
+    fun oneUnknownPointerSuppressesAnOtherwiseValidFingerStream() {
+        val fixture = fixture()
+        fixture.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
+
+        fixture.down(
+            motionEvent(
+                8L,
+                MotionEvent.ACTION_POINTER_DOWN,
+                floatArrayOf(0f, 20f),
+                floatArrayOf(0f, 0f),
+                toolTypes = intArrayOf(MotionEvent.TOOL_TYPE_FINGER, MotionEvent.TOOL_TYPE_UNKNOWN),
+                actionIndex = 1,
+            ),
+        )
+
+        assertEquals(TouchNavigationState.Suppressed, fixture.controller.navigationState())
+        fixture.move(
+            motionEvent(
+                16L,
+                MotionEvent.ACTION_MOVE,
+                floatArrayOf(0f, 40f),
+                floatArrayOf(80f, 80f),
+                toolTypes = intArrayOf(MotionEvent.TOOL_TYPE_FINGER, MotionEvent.TOOL_TYPE_UNKNOWN),
+            ),
+        )
+        assertEquals(0.0, fixture.viewport.screenOriginDocumentY, 0.001)
+    }
+
+    @Test
+    fun canceledFinalUpCannotProduceFling() {
+        val fixture = fixture()
+        fixture.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
+        fixture.move(motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(30f)))
+
+        val velocity = fixture.controller.finishNavigation(
+            motionEvent(
+                32L,
+                MotionEvent.ACTION_UP,
+                floatArrayOf(0f),
+                floatArrayOf(60f),
+                flags = MotionEvent.FLAG_CANCELED,
+            ),
+            palmRejectionEnabled = true,
+            isSamsungSpenLike = { false },
+        )
+
+        assertNull(velocity)
+        assertEquals(TouchNavigationState.Idle, fixture.controller.navigationState())
+    }
+
+    @Test
+    fun twoFingerFallbackAlsoWaitsForGestureIntent() {
+        val fixture = fixture()
+        fixture.down(
+            motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)),
+            twoFingerScrollOnly = true,
+        )
+        fixture.down(
+            motionEvent(
+                4L,
+                MotionEvent.ACTION_POINTER_DOWN,
+                floatArrayOf(0f, 20f),
+                floatArrayOf(0f, 0f),
+                actionIndex = 1,
+            ),
+            twoFingerScrollOnly = true,
+        )
+
+        val belowSlop = fixture.move(
+            motionEvent(8L, MotionEvent.ACTION_MOVE, floatArrayOf(0f, 20f), floatArrayOf(4f, 4f)),
+            twoFingerScrollOnly = true,
+        )
+        assertFalse(belowSlop.startedDragging)
+        assertEquals(TouchNavigationState.Pending, fixture.controller.navigationState())
+
+        val activation = fixture.move(
+            motionEvent(12L, MotionEvent.ACTION_MOVE, floatArrayOf(0f, 20f), floatArrayOf(12f, 12f)),
+            twoFingerScrollOnly = true,
+        )
+        assertTrue(activation.startedDragging)
+        assertEquals(0.0, fixture.viewport.screenOriginDocumentY, 0.001)
+
+        fixture.move(
+            motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(0f, 20f), floatArrayOf(20f, 20f)),
+            twoFingerScrollOnly = true,
+        )
+        assertEquals(-8.0, fixture.viewport.screenOriginDocumentY, 0.001)
+    }
+
+    @Test
+    fun deterministicStateSequenceFuzzPreservesNavigationInvariants() {
+        val random = Random(0x74_04_AB)
+
+        repeat(2_000) { sequence ->
+            val fixture = fixture()
+            var time = 0L
+            var firstY = random.nextInt(-20, 21).toFloat()
+            var secondY = random.nextInt(-20, 21).toFloat()
+            fixture.down(motionEvent(time, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(firstY)))
+
+            repeat(random.nextInt(4)) {
+                time += 4L
+                firstY += random.nextInt(-12, 13)
+                val before = fixture.viewport
+                fixture.move(motionEvent(time, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(firstY)))
+                if (fixture.controller.navigationState() == TouchNavigationState.Pending) {
+                    assertEquals("pending sequence=$sequence", before, fixture.viewport)
+                }
+            }
+
+            time += 4L
+            fixture.down(
+                motionEvent(
+                    time,
+                    MotionEvent.ACTION_POINTER_DOWN,
+                    floatArrayOf(0f, 30f),
+                    floatArrayOf(firstY, secondY),
+                    actionIndex = 1,
+                ),
+            )
+            assertEquals("two-finger down sequence=$sequence", TouchNavigationState.Pending, fixture.controller.navigationState())
+
+            repeat(random.nextInt(4)) {
+                time += 4L
+                firstY += random.nextInt(-14, 15)
+                secondY += random.nextInt(-14, 15)
+                val before = fixture.viewport
+                fixture.move(
+                    motionEvent(
+                        time,
+                        MotionEvent.ACTION_MOVE,
+                        floatArrayOf(0f, 30f),
+                        floatArrayOf(firstY, secondY),
+                    ),
+                )
+                if (fixture.controller.navigationState() == TouchNavigationState.Pending) {
+                    assertEquals("pending multi sequence=$sequence", before, fixture.viewport)
+                }
+            }
+
+            val addThirdFinger = random.nextBoolean()
+            if (addThirdFinger) {
+                time += 4L
+                fixture.down(
+                    motionEvent(
+                        time,
+                        MotionEvent.ACTION_POINTER_DOWN,
+                        floatArrayOf(0f, 30f, 60f),
+                        floatArrayOf(firstY, secondY, 0f),
+                        actionIndex = 2,
+                    ),
+                )
+                assertEquals("third finger sequence=$sequence", TouchNavigationState.Suppressed, fixture.controller.navigationState())
+                val suppressedViewport = fixture.viewport
+                time += 4L
+                fixture.controller.finishNavigation(
+                    motionEvent(
+                        time,
+                        MotionEvent.ACTION_POINTER_UP,
+                        floatArrayOf(0f, 30f, 60f),
+                        floatArrayOf(firstY, secondY, 0f),
+                        actionIndex = 2,
+                    ),
+                    palmRejectionEnabled = true,
+                    isSamsungSpenLike = { false },
+                )
+                assertEquals(TouchNavigationState.Suppressed, fixture.controller.navigationState())
+                assertEquals(suppressedViewport, fixture.viewport)
+            }
+
+            time += 4L
+            fixture.controller.finishNavigation(
+                motionEvent(
+                    time,
+                    MotionEvent.ACTION_POINTER_UP,
+                    floatArrayOf(0f, 30f),
+                    floatArrayOf(firstY, secondY),
+                    actionIndex = 1,
+                    flags = if (!addThirdFinger && random.nextInt(8) == 0) MotionEvent.FLAG_CANCELED else 0,
+                ),
+                palmRejectionEnabled = true,
+                isSamsungSpenLike = { false },
+            )
+            val stateAfterPointerUp = fixture.controller.navigationState()
+            val beforeFinalMove = fixture.viewport
+            time += 4L
+            firstY += 20f
+            fixture.move(motionEvent(time, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(firstY)))
+            if (stateAfterPointerUp == TouchNavigationState.Suppressed) {
+                assertEquals("suppressed revival sequence=$sequence", beforeFinalMove, fixture.viewport)
+                assertEquals(TouchNavigationState.Suppressed, fixture.controller.navigationState())
+            }
+
+            time += 4L
+            val velocity = fixture.controller.finishNavigation(
+                motionEvent(time, MotionEvent.ACTION_UP, floatArrayOf(0f), floatArrayOf(firstY)),
+                palmRejectionEnabled = true,
+                isSamsungSpenLike = { false },
+            )
+            assertNull("multi-touch fling sequence=$sequence", velocity)
+            assertEquals("terminal state sequence=$sequence", TouchNavigationState.Idle, fixture.controller.navigationState())
+        }
     }
 
     @Test
@@ -378,11 +832,25 @@ class TouchNavigationControllerTest {
         val strokeInputState: StrokeInputState,
         var viewport: PreciseViewportPosition = PreciseViewportPosition(1f, 0.0, 0.0),
     ) {
-        fun down(event: MotionEvent) {
-            controller.onNavigationPointersChanged(event, palmRejectionEnabled = true, isSamsungSpenLike = { false })
+        fun down(
+            event: MotionEvent,
+            stylusPresent: Boolean = false,
+            twoFingerScrollOnly: Boolean = false,
+        ) {
+            controller.onNavigationPointersChanged(
+                event,
+                palmRejectionEnabled = true,
+                isSamsungSpenLike = { false },
+                stylusPresent = stylusPresent,
+                twoFingerScrollOnly = twoFingerScrollOnly,
+            )
         }
 
-        fun move(event: MotionEvent): TouchNavigationMoveResult {
+        fun move(
+            event: MotionEvent,
+            stylusPresent: Boolean = false,
+            twoFingerScrollOnly: Boolean = false,
+        ): TouchNavigationMoveResult {
             return controller.applyTouchNavigationGesture(
                 event = event,
                 currentViewportPosition = viewport,
@@ -395,6 +863,8 @@ class TouchNavigationControllerTest {
                 applyViewportPosition = { viewport = it },
                 palmRejectionEnabled = true,
                 isSamsungSpenLike = { false },
+                stylusPresent = stylusPresent,
+                twoFingerScrollOnly = twoFingerScrollOnly,
             )
         }
     }
@@ -430,6 +900,7 @@ class TouchNavigationControllerTest {
         sizes: FloatArray = FloatArray(xs.size) { 0.1f },
         pointerIds: IntArray = IntArray(xs.size) { it },
         actionIndex: Int = 0,
+        flags: Int = 0,
     ): MotionEvent {
         val pointerProperties = Array(xs.size) { index ->
             MotionEvent.PointerProperties().apply { id = pointerIds[index]; toolType = toolTypes[index] }
@@ -449,7 +920,22 @@ class TouchNavigationControllerTest {
             MotionEvent.ACTION_POINTER_UP -> action or (actionIndex shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
             else -> action
         }
-        return MotionEvent.obtain(0L, eventTimeMs, actionWithIndex, xs.size, pointerProperties, pointerCoords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+        return MotionEvent.obtain(
+            0L,
+            eventTimeMs,
+            actionWithIndex,
+            xs.size,
+            pointerProperties,
+            pointerCoords,
+            0,
+            0,
+            1f,
+            1f,
+            0,
+            0,
+            InputDevice.SOURCE_TOUCHSCREEN,
+            flags,
+        )
     }
 
     private fun pointerCoords(x: Float, y: Float) = MotionEvent.PointerCoords().apply {
