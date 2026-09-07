@@ -50,6 +50,10 @@ internal interface InkStrokeInputCallbackDispatcher {
     fun removeCallbacks(runnable: Runnable)
 }
 
+internal fun interface UnbufferedDispatchRequester {
+    fun request(inkView: InProgressStrokesView, event: MotionEvent)
+}
+
 private class MainThreadInkStrokeInputCallbackDispatcher : InkStrokeInputCallbackDispatcher {
     private val handler = Handler(Looper.getMainLooper())
 
@@ -95,6 +99,8 @@ internal class InkStrokeInputHandler(
     private val clock: () -> Long = { SystemClock.uptimeMillis() },
     private val predictorFactory: MotionEventPredictorFactory = defaultMotionEventPredictorFactory,
     private val recyclePredictedEvent: (MotionEvent) -> Unit = MotionEvent::recycle,
+    private val unbufferedDispatchRequester: UnbufferedDispatchRequester =
+        UnbufferedDispatchRequester { inkView, event -> inkView.requestUnbufferedDispatch(event) },
 ) {
     private data class InputSampleDiagnostics(
         val eventTimeMs: Long,
@@ -358,6 +364,9 @@ internal class InkStrokeInputHandler(
                         throw error
                     }
                     onInProgressInkIdChanged(inkId)
+                    if (event.actionMasked == MotionEvent.ACTION_DOWN && isStylusLikeTool) {
+                        unbufferedDispatchRequester.request(inkView, rawEvent)
+                    }
                     // This barrier is local to the canvas route. Publish it only after the
                     // AndroidX start succeeds; clearActiveStrokeState handles every terminal
                     // and failed-start path.

@@ -87,6 +87,81 @@ class InkStrokeInputHandlerTest {
     }
 
     @Test
+    fun stylusPrimaryDownRequestsUnbufferedDispatchAfterAndroidxStart() {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null)
+        val backend = RecordingInkBackend()
+        val requests = mutableListOf<UnbufferedDispatchRequest>()
+        val handler = testHandler(
+            state = state,
+            backend = backend,
+            unbufferedDispatchRequester = UnbufferedDispatchRequester { inkView, event ->
+                requests += UnbufferedDispatchRequest(
+                    inkView = inkView,
+                    event = event,
+                    startCallsWhenRequested = backend.startInkStrokeCalls,
+                )
+            },
+        )
+        val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
+        val down = motionEvent(0L, 0L, MotionEvent.ACTION_DOWN, 10f, 20f)
+
+        try {
+            assertTrue(dispatchInput(handler, inkView, down, activePointerId = -1, pageGeometry = pageGeometry()))
+        } finally {
+            down.recycle()
+        }
+
+        val request = requests.single()
+        assertSame(inkView, request.inkView)
+        assertSame(down, request.event)
+        assertEquals(1, request.startCallsWhenRequested)
+    }
+
+    @Test
+    fun unbufferedDispatchIsNotRequestedForNonPrimaryOrNonStylusDown() {
+        val requests = mutableListOf<UnbufferedDispatchRequest>()
+        val requester = UnbufferedDispatchRequester { inkView, event ->
+            requests += UnbufferedDispatchRequest(inkView, event, 0)
+        }
+        val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
+
+        val nonPrimaryState = CanvasUiState(initialSavedCanvasPageHeight = null)
+        val nonPrimaryEvent = motionEvent(0L, 0L, MotionEvent.ACTION_POINTER_DOWN, 10f, 20f)
+        try {
+            assertTrue(
+                dispatchInput(
+                    handler = testHandler(nonPrimaryState, RecordingInkBackend(), unbufferedDispatchRequester = requester),
+                    inkView = inkView,
+                    event = nonPrimaryEvent,
+                    activePointerId = -1,
+                    pageGeometry = pageGeometry(),
+                ),
+            )
+        } finally {
+            nonPrimaryEvent.recycle()
+        }
+
+        val nonStylusState = CanvasUiState(initialSavedCanvasPageHeight = null)
+        val nonStylusEvent = motionEvent(0L, 0L, MotionEvent.ACTION_DOWN, 10f, 20f)
+        try {
+            assertTrue(
+                dispatchInput(
+                    handler = testHandler(nonStylusState, RecordingInkBackend(), unbufferedDispatchRequester = requester),
+                    inkView = inkView,
+                    event = nonStylusEvent,
+                    activePointerId = -1,
+                    pageGeometry = pageGeometry(),
+                    isStylusLikeTool = false,
+                ),
+            )
+        } finally {
+            nonStylusEvent.recycle()
+        }
+
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
     fun actionDownDoesNotCreatePredictionSessionWhenUserPredictionIsDisabled() {
         val state = CanvasUiState(initialSavedCanvasPageHeight = null)
         val backend = RecordingInkBackend()
@@ -261,7 +336,14 @@ class InkStrokeInputHandlerTest {
         val backend = RecordingInkBackend().apply {
             startInkStrokeError = IllegalStateException("start failed")
         }
-        val handler = testHandler(state, backend)
+        val requests = mutableListOf<UnbufferedDispatchRequest>()
+        val handler = testHandler(
+            state = state,
+            backend = backend,
+            unbufferedDispatchRequester = UnbufferedDispatchRequester { inkView, event ->
+                requests += UnbufferedDispatchRequest(inkView, event, backend.startInkStrokeCalls)
+            },
+        )
         val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
         val down = motionEvent(0L, 0L, MotionEvent.ACTION_DOWN, 10f, 20f)
         var thrown = false
@@ -280,6 +362,7 @@ class InkStrokeInputHandlerTest {
         assertFalse(state.activeStylusStroke)
         assertNull(state.inProgressInkId)
         assertNull(state.inProgressStrokeId)
+        assertTrue(requests.isEmpty())
     }
 
     @Test
@@ -463,6 +546,7 @@ class InkStrokeInputHandlerTest {
         strokePredictionEnabled: Boolean = true,
         predictorFactory: MotionEventPredictorFactory = MotionEventPredictorFactory { null },
         recyclePredictedEvent: (MotionEvent) -> Unit = MotionEvent::recycle,
+        unbufferedDispatchRequester: UnbufferedDispatchRequester = UnbufferedDispatchRequester { _, _ -> },
     ): InkStrokeInputHandler {
         return InkStrokeInputHandler(
             noteId = 1L,
@@ -497,6 +581,7 @@ class InkStrokeInputHandlerTest {
             clock = clock,
             predictorFactory = predictorFactory,
             recyclePredictedEvent = recyclePredictedEvent,
+            unbufferedDispatchRequester = unbufferedDispatchRequester,
         )
     }
 
@@ -506,6 +591,7 @@ class InkStrokeInputHandlerTest {
         event: MotionEvent,
         activePointerId: Int,
         pageGeometry: PageGeometry? = null,
+        isStylusLikeTool: Boolean = true,
     ): Boolean {
         return handler.handleTouchEvent(
             inkView = inkView,
@@ -517,7 +603,7 @@ class InkStrokeInputHandlerTest {
             documentEvent = event,
             pageGeometry = pageGeometry,
             eventToDocumentMatrix = Matrix(),
-            isStylusLikeTool = true,
+            isStylusLikeTool = isStylusLikeTool,
         )
     }
 
@@ -646,6 +732,12 @@ class InkStrokeInputHandlerTest {
     private data class AddInkStrokeCall(
         val event: MotionEvent,
         val predictedEvent: MotionEvent?,
+    )
+
+    private data class UnbufferedDispatchRequest(
+        val inkView: InProgressStrokesView,
+        val event: MotionEvent,
+        val startCallsWhenRequested: Int,
     )
 
     private class RecordingPredictor(
