@@ -50,6 +50,19 @@ class MainActivity : AppCompatActivity() {
         return handled
     }
 
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        WorkspaceInputTrace.beginAtActivity(event)
+        if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && WorkspaceInputTrace.isBoundaryEvent(event)) {
+            Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, "workspaceInput: stage=activityGeneric phase=enter ${WorkspaceInputTrace.eventSummary(event)}")
+        }
+        val handled = super.dispatchGenericMotionEvent(event)
+        if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && WorkspaceInputTrace.isBoundaryEvent(event)) {
+            Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, "workspaceInput: stage=activityGeneric phase=exit handled=$handled ${WorkspaceInputTrace.eventSummary(event)}")
+        }
+        WorkspaceInputTrace.finishAtActivity(event)
+        return handled
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Log.d("LavaNote", "MainActivity: onCreate")

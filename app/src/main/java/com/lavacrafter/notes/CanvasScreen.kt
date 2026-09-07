@@ -1705,12 +1705,25 @@ internal fun CanvasScreen(
                     onInProgressViewCreated = { inProgressViewRef.value = it },
                     onLowLatencyHoverEvent = { event ->
                         stylusPresenceTracker.onMotionEvent(event)
-                        lowLatencyTouchDispatcher.onStylusPresenceChanged()
-                        if (
-                            stylusPresenceTracker.stylusPresent &&
-                            canvasInputOwnership.activeOwner() == CanvasInputOwner.FastScroll
-                        ) {
-                            finishFastScrollInteraction(reason = "fast_scroll_stylus_hover_interrupt")
+                        val palmTrace = PalmInputDiagnostics.begin(
+                            event = event,
+                            stylusPresent = stylusPresenceTracker.stylusPresent,
+                            navigationStateBefore = touchNavigationController.navigationState(),
+                            isSamsungSpenLike = ::isSamsungSpenLike,
+                        )
+                        try {
+                            lowLatencyTouchDispatcher.onStylusPresenceChanged()
+                            if (
+                                stylusPresenceTracker.stylusPresent &&
+                                canvasInputOwnership.activeOwner() == CanvasInputOwner.FastScroll
+                            ) {
+                                finishFastScrollInteraction(reason = "fast_scroll_stylus_hover_interrupt")
+                            }
+                        } finally {
+                            PalmInputDiagnostics.finish(
+                                trace = palmTrace,
+                                navigationStateAfter = touchNavigationController.navigationState(),
+                            )
                         }
                     },
                     onLowLatencyTouchEvent = lowLatencyTouch@ { inkView, rawEvent ->
@@ -1719,6 +1732,13 @@ internal fun CanvasScreen(
                         // Switching Android input targets here used to lose the first physical
                         // S Pen stream after leaving lasso even when all Kotlin state was reset.
                         stylusPresenceTracker.onMotionEvent(rawEvent)
+                        val palmTrace = PalmInputDiagnostics.begin(
+                            event = rawEvent,
+                            stylusPresent = stylusPresenceTracker.stylusPresent,
+                            navigationStateBefore = touchNavigationController.navigationState(),
+                            isSamsungSpenLike = ::isSamsungSpenLike,
+                        )
+                        try {
                         lowLatencyTouchDispatcher.onStylusPresenceChanged()
                         dispatchCanvasLongPressEvent(rawEvent)
                         if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && WorkspaceInputTrace.isBoundaryEvent(rawEvent)) {
@@ -1744,7 +1764,6 @@ internal fun CanvasScreen(
                             }
                             true
                         } else {
-                        PalmInputDiagnostics.record(rawEvent, ::isSamsungSpenLike)
                         val motionAction = when (rawEvent.actionMasked) {
                             MotionEvent.ACTION_DOWN -> CanvasPointerAction.Down
                             MotionEvent.ACTION_MOVE -> CanvasPointerAction.Move
@@ -1921,6 +1940,12 @@ internal fun CanvasScreen(
                             }
                             handled
                         }
+                        }
+                        } finally {
+                            PalmInputDiagnostics.finish(
+                                trace = palmTrace,
+                                navigationStateAfter = touchNavigationController.navigationState(),
+                            )
                         }
                     },
                     onFinishedInkStrokes = { inkView, strokes ->
