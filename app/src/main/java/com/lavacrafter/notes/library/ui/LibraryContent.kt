@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -74,15 +73,30 @@ internal fun resolveLibraryGridMinCellWidth(maxWidth: Dp): Dp = when {
     else -> 220.dp
 }
 
-internal data class LibraryFolderCellSize(
-    val width: Dp,
-    val height: Dp,
+internal data class LibraryGridCellLayout(
+    val columns: Int,
+    val cellWidth: Dp,
 )
 
-internal fun resolveLibraryFolderCellSize(maxWidth: Dp): LibraryFolderCellSize = when {
-    maxWidth < 600.dp -> LibraryFolderCellSize(width = 108.dp, height = 112.dp)
-    maxWidth < 840.dp -> LibraryFolderCellSize(width = 132.dp, height = 120.dp)
-    else -> LibraryFolderCellSize(width = 160.dp, height = 128.dp)
+/**
+ * Mirrors the width that an adaptive grid gives each item after its horizontal content padding.
+ * Full-span content receives an already-padded width, so it passes zero [horizontalContentPadding]
+ * and avoids subtracting the grid padding a second time.
+ */
+internal fun resolveLibraryGridCellLayout(
+    availableWidth: Dp,
+    minCellWidth: Dp,
+    horizontalContentPadding: Dp = 16.dp,
+    cellSpacing: Dp = 12.dp,
+): LibraryGridCellLayout {
+    val contentWidth = (availableWidth - horizontalContentPadding * 2).coerceAtLeast(0.dp)
+    val columns = ((contentWidth + cellSpacing) / (minCellWidth + cellSpacing))
+        .toInt()
+        .coerceAtLeast(1)
+    return LibraryGridCellLayout(
+        columns = columns,
+        cellWidth = (contentWidth - cellSpacing * (columns - 1)) / columns,
+    )
 }
 
 @Composable
@@ -114,7 +128,6 @@ fun LibraryContent(
     BoxWithConstraints(modifier = modifier) {
         val detailsPresentation = resolveLibraryDetailsPresentation(maxWidth)
         val gridMinCellWidth = resolveLibraryGridMinCellWidth(maxWidth)
-        val folderCellSize = resolveLibraryFolderCellSize(maxWidth)
         AnimatedContent(
             targetState = mode,
             modifier = Modifier.fillMaxSize(),
@@ -124,8 +137,8 @@ fun LibraryContent(
             label = "libraryContentMode",
         ) { currentMode ->
             when (currentMode) {
-                LibraryContentMode.GRID -> LibraryGrid(folders, notes, gridMinCellWidth, folderCellSize, Modifier.fillMaxSize())
-                LibraryContentMode.DETAILS -> LibraryDetails(folders, notes, detailsPresentation, folderCellSize, Modifier.fillMaxSize())
+                LibraryContentMode.GRID -> LibraryGrid(folders, notes, gridMinCellWidth, Modifier.fillMaxSize())
+                LibraryContentMode.DETAILS -> LibraryDetails(folders, notes, detailsPresentation, gridMinCellWidth, Modifier.fillMaxSize())
             }
         }
     }
@@ -136,7 +149,6 @@ private fun LibraryGrid(
     folders: List<LibraryEntryUiModel>,
     notes: List<LibraryEntryUiModel>,
     minCellWidth: Dp,
-    folderCellSize: LibraryFolderCellSize,
     modifier: Modifier,
 ) {
     LazyVerticalGrid(
@@ -148,7 +160,7 @@ private fun LibraryGrid(
     ) {
         if (folders.isNotEmpty()) {
             item(key = "folders-section", span = { GridItemSpan(maxLineSpan) }) {
-                LibraryFolderSection(folders, folderCellSize)
+                LibraryFolderSection(folders, minCellWidth)
             }
         }
         if (notes.isNotEmpty()) {
@@ -163,15 +175,22 @@ private fun LibraryGrid(
 @Composable
 private fun LibraryFolderSection(
     folders: List<LibraryEntryUiModel>,
-    folderCellSize: LibraryFolderCellSize,
+    minCellWidth: Dp,
 ) {
-    Column(modifier = Modifier.testTag("library-folders-section")) {
-        LibrarySectionTitle(R.string.home_folders)
-        LazyRow(
-            contentPadding = PaddingValues(top = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            items(folders, key = LibraryEntryUiModel::id) { entry -> LibraryFolderItem(entry, folderCellSize) }
+    BoxWithConstraints(modifier = Modifier.testTag("library-folders-section")) {
+        val cellWidth = resolveLibraryGridCellLayout(
+            availableWidth = maxWidth,
+            minCellWidth = minCellWidth,
+            horizontalContentPadding = 0.dp,
+        ).cellWidth
+        Column {
+            LibrarySectionTitle(R.string.home_folders)
+            LazyRow(
+                contentPadding = PaddingValues(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(folders, key = LibraryEntryUiModel::id) { entry -> LibraryFolderItem(entry, cellWidth) }
+            }
         }
     }
 }
@@ -189,7 +208,7 @@ private fun LibrarySectionTitle(titleRes: Int, modifier: Modifier = Modifier) {
 @Composable
 private fun LibraryFolderItem(
     entry: LibraryEntryUiModel,
-    cellSize: LibraryFolderCellSize,
+    cellWidth: Dp,
 ) {
     val folder = requireNotNull(entry.folder) { "Folder entries must include their folder data." }
     Box(modifier = Modifier.testTag("library-folder:${folder.id}")) {
@@ -198,32 +217,35 @@ private fun LibraryFolderItem(
             overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
             onClick = entry.onOpen,
             modifier = Modifier
-                .width(cellSize.width)
-                .height(cellSize.height)
+                .width(cellWidth)
                 .testTag("library-entry:${entry.id}"),
         ) {
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.medium)
-                    .padding(12.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
             ) {
-                Icon(
-                    imageVector = folderIconOption(folder.iconName).icon,
-                    contentDescription = null,
-                    tint = folderIconColor(folder.iconColor),
+                Box(
                     modifier = Modifier
-                        .size(40.dp)
-                        .testTag("library-folder-icon:${folder.id}:${folderIconOption(folder.iconName).name}"),
-                )
+                        .fillMaxWidth()
+                        .aspectRatio(1f)
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.medium),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = folderIconOption(folder.iconName).icon,
+                        contentDescription = null,
+                        tint = folderIconColor(folder.iconColor),
+                        modifier = Modifier
+                            .size(40.dp)
+                            .testTag("library-folder-icon:${folder.id}:${folderIconOption(folder.iconName).name}"),
+                    )
+                }
                 Text(
                     entry.title,
                     style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 8.dp),
+                    modifier = Modifier
+                        .padding(top = 8.dp, start = 4.dp, end = 4.dp)
+                        .testTag("library-folder-title:${entry.id}"),
                 )
             }
         }
@@ -236,21 +258,23 @@ private fun LibraryGridCard(entry: LibraryEntryUiModel) {
         actions = entry.contextActions,
         overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
         onClick = entry.onOpen,
-        modifier = Modifier.fillMaxWidth().aspectRatio(0.86f).testTag("library-entry:${entry.id}"),
+        modifier = Modifier.fillMaxWidth().testTag("library-entry:${entry.id}"),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.medium),
-        ) {
-            EntryPreview(entry, Modifier.fillMaxWidth().weight(1f))
+        Column(modifier = Modifier.fillMaxWidth()) {
+            EntryPreview(
+                entry,
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(0.86f)
+                    .testTag("library-note-preview:${entry.id}"),
+            )
             Text(
                 entry.title,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(12.dp, 10.dp, 12.dp, 2.dp),
+                modifier = Modifier
+                    .padding(12.dp, 10.dp, 12.dp, 2.dp)
+                    .testTag("library-grid-title:${entry.id}"),
             )
             entry.secondaryInfo?.let {
                 Text(
@@ -297,12 +321,12 @@ private fun LibraryDetails(
     folders: List<LibraryEntryUiModel>,
     notes: List<LibraryEntryUiModel>,
     presentation: LibraryDetailsPresentation,
-    folderCellSize: LibraryFolderCellSize,
+    minCellWidth: Dp,
     modifier: Modifier,
 ) {
     LazyColumn(modifier = modifier, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
         if (folders.isNotEmpty()) {
-            item(key = "folders-section") { LibraryFolderSection(folders, folderCellSize) }
+            item(key = "folders-section") { LibraryFolderSection(folders, minCellWidth) }
         }
         if (notes.isNotEmpty()) {
             item(key = "notes-heading") {
