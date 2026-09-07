@@ -19,6 +19,7 @@ limitations under the License.
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.data.HomeLanding
 import com.lavacrafter.notes.data.ToolbarDockPolicy
 import com.lavacrafter.notes.data.UiShapeProfile
 import com.lavacrafter.notes.model.CanvasConfig
@@ -44,6 +45,7 @@ data class SettingsUiState(
     val strokePredictionEnabled: Boolean = true,
     val uiShapeProfile: UiShapeProfile = UiShapeProfile.EXPRESSIVE,
     val toolbarDockPolicy: ToolbarDockPolicy = ToolbarDockPolicy.DISABLED,
+    val homeLanding: HomeLanding = HomeLanding.HOME_FOLDER,
 )
 
 class SettingsViewModel(
@@ -60,6 +62,7 @@ class SettingsViewModel(
         appPreferences.strokePredictionEnabled,
         appPreferences.uiShapeProfile,
         appPreferences.toolbarDockPolicy,
+        appPreferences.homeLanding,
     ) { args ->
         SettingsUiState(
             isStylusOnly = args[0] as Boolean,
@@ -72,6 +75,7 @@ class SettingsViewModel(
             strokePredictionEnabled = args[7] as Boolean,
             uiShapeProfile = args[8] as UiShapeProfile,
             toolbarDockPolicy = args[9] as ToolbarDockPolicy,
+            homeLanding = args[10] as HomeLanding,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -189,6 +193,12 @@ class SettingsViewModel(
                 appPreferences.setToolbarConfig(uiState.value.toolbarConfig.undocked().sanitized())
             }
             appPreferences.setToolbarDockPolicy(policy)
+        }
+    }
+
+    fun setHomeLanding(landing: HomeLanding) {
+        viewModelScope.launch {
+            appPreferences.setHomeLanding(landing)
         }
     }
 

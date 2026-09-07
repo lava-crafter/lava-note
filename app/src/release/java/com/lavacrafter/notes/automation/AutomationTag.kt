@@ -23,6 +23,7 @@ internal object AutomationTags {
     inline val settingsPostStrokeCorrection: String? get() = null
     inline val settingsStrokePrediction: String? get() = null
     inline val settingsDarkMode: String? get() = null
+    inline val settingsHomeLanding: String? get() = null
     inline val settingsUiShape: String? get() = null
     inline val settingsToolbarDocking: String? get() = null
     inline val settingsToolbarReset: String? get() = null

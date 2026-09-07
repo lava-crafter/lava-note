@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.app.AppContainer
+import com.lavacrafter.notes.data.HomeLanding
 import com.lavacrafter.notes.data.ToolbarDockPolicy
 import com.lavacrafter.notes.data.UiShapeProfile
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
@@ -152,6 +153,70 @@ class SettingsComposeUiTest {
         composeRule.onNodeWithTag(AutomationTags.settingsToolbarDocking).performClick()
         composeRule.waitUntil(5_000) {
             runBlocking { preferences.toolbarDockPolicy.first() == ToolbarDockPolicy.AUTO_EDGE }
+        }
+    }
+
+    @Test
+    fun displaySettingsPersistDefaultStartPage() {
+        val container = AppContainer(composeRule.activity.applicationContext)
+        val preferences = container.appPreferences
+        runBlocking { preferences.setHomeLanding(HomeLanding.HOME_FOLDER) }
+        val activeSettingsViewModel = mutableStateOf(SettingsViewModel(preferences))
+        val backupViewModel = container.viewModelFactory.create(BackupViewModel::class.java)
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(
+                    modifier = Modifier
+                        .requiredWidth(720.dp)
+                        .fillMaxHeight(),
+                ) {
+                    SettingsMainScreen(
+                        onNavigateBack = {},
+                        onNavigateToToolbarCustomization = {},
+                        viewModel = activeSettingsViewModel.value,
+                        backupViewModel = backupViewModel,
+                        windowClass = LavaWindowClass(LavaWindowWidthClass.EXPANDED),
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag(AutomationTags.settingsCategoryDisplay).performClick()
+        composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(R.string.settings_default_home_folder),
+        ).assertIsSelected()
+        composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(R.string.settings_default_home_all_notes),
+        ).performClick()
+        composeRule.waitUntil(5_000) {
+            runBlocking { preferences.homeLanding.first() == HomeLanding.ALL_NOTES }
+        }
+        composeRule.onNodeWithTag(AutomationTags.settingsHomeLanding).assertIsDisplayed()
+
+        composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(R.string.settings_default_home_recent_notes),
+        ).performClick()
+        composeRule.waitUntil(5_000) {
+            runBlocking { preferences.homeLanding.first() == HomeLanding.RECENT_NOTES }
+        }
+        assertEquals(
+            HomeLanding.RECENT_NOTES,
+            runBlocking { AppContainer(composeRule.activity.applicationContext).appPreferences.homeLanding.first() },
+        )
+
+        composeRule.runOnIdle {
+            activeSettingsViewModel.value = SettingsViewModel(preferences)
+        }
+        composeRule.waitUntil(5_000) {
+            try {
+                composeRule.onNodeWithContentDescription(
+                    composeRule.activity.getString(R.string.settings_default_home_recent_notes),
+                ).assertIsSelected()
+                true
+            } catch (_: AssertionError) {
+                false
+            }
         }
     }
 

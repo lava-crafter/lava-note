@@ -134,6 +134,11 @@
     <string name="settings_display">显示</string>
     <string name="settings_dark_mode">深色模式</string>
     <string name="settings_dark_mode_description">在整个应用中使用深色主题</string>
+    <string name="settings_default_home">默认开屏</string>
+    <string name="settings_default_home_description">选择打开 Lava Note 时显示的内容</string>
+    <string name="settings_default_home_folder">根目录</string>
+    <string name="settings_default_home_all_notes">所有笔记</string>
+    <string name="settings_default_home_recent_notes">最近笔记</string>
     <string name="settings_interface_shape">界面形状</string>
     <string name="settings_interface_shape_description">选择控件和表面的显示形状配置</string>
     <string name="settings_shape_expressive">表现力</string>

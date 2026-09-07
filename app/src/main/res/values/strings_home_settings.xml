@@ -134,6 +134,11 @@
     <string name="settings_display">Display</string>
     <string name="settings_dark_mode">Dark Mode</string>
     <string name="settings_dark_mode_description">Use dark theme across the app</string>
+    <string name="settings_default_home">Default start page</string>
+    <string name="settings_default_home_description">Choose the content shown when Lava Note opens</string>
+    <string name="settings_default_home_folder">Home Folder</string>
+    <string name="settings_default_home_all_notes">All Notes</string>
+    <string name="settings_default_home_recent_notes">Recent Notes</string>
     <string name="settings_interface_shape">Interface shape</string>
     <string name="settings_interface_shape_description">Choose the presentation shape profile for controls and surfaces</string>
     <string name="settings_shape_expressive">Expressive</string>

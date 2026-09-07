@@ -22,6 +22,7 @@ internal object AutomationTags {
     const val settingsPostStrokeCorrection = "settings-action-post-stroke-correction"
     const val settingsStrokePrediction = "settings-action-stroke-prediction"
     const val settingsDarkMode = "settings-action-dark-mode"
+    const val settingsHomeLanding = "settings-action-home-landing"
     const val settingsUiShape = "settings-action-ui-shape"
     const val settingsToolbarDocking = "settings-action-toolbar-docking"
     const val settingsToolbarReset = "settings-action-toolbar-reset"

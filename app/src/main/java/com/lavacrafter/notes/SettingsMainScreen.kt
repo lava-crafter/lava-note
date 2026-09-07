@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DoNotTouch
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Tune
@@ -73,6 +74,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
+import com.lavacrafter.notes.data.HomeLanding
 import com.lavacrafter.notes.data.PaperStyle
 import com.lavacrafter.notes.data.ToolbarDockPolicy
 import com.lavacrafter.notes.data.UiShapeProfile
@@ -366,6 +368,36 @@ private fun DisplaySettingsSection(uiState: SettingsUiState, viewModel: Settings
             checked = uiState.isDarkMode,
             onCheckedChange = viewModel::toggleDarkMode,
         )
+        SettingsChoiceItem(
+            title = stringResource(R.string.settings_default_home),
+            description = stringResource(R.string.settings_default_home_description),
+            icon = Icons.Default.Home,
+        ) {
+            LavaSegmentedSelector(
+                options = listOf(
+                    LavaSegment(
+                        value = HomeLanding.HOME_FOLDER,
+                        label = stringResource(R.string.settings_default_home_folder),
+                    ),
+                    LavaSegment(
+                        value = HomeLanding.ALL_NOTES,
+                        label = stringResource(R.string.settings_default_home_all_notes),
+                    ),
+                    LavaSegment(
+                        value = HomeLanding.RECENT_NOTES,
+                        label = stringResource(R.string.settings_default_home_recent_notes),
+                    ),
+                ),
+                selected = uiState.homeLanding,
+                onSelectionChange = viewModel::setHomeLanding,
+                modifier = Modifier.fillMaxWidth(),
+                optionModifier = { option ->
+                    Modifier.automationTag(
+                        if (option == uiState.homeLanding) AutomationTags.settingsHomeLanding else null,
+                    )
+                },
+            )
+        }
         SettingsChoiceItem(
             title = stringResource(R.string.settings_interface_shape),
             description = stringResource(R.string.settings_interface_shape_description),
