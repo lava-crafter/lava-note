@@ -282,7 +282,7 @@ internal class InkStrokeInputHandler(
         activePointerId: Int,
         actionIndex: Int,
         pointerId: Int,
-        documentEvent: MotionEvent,
+        documentPoint: Offset?,
         pageGeometry: PageGeometry?,
         eventToDocumentMatrix: Matrix,
         isStylusLikeTool: Boolean,
@@ -340,7 +340,7 @@ internal class InkStrokeInputHandler(
                         },
                     )
                     state.activePredictionSession?.record(event)
-                    lastActualInputSample = captureInputSampleDiagnostics(event, pointerId, documentEvent)
+                    lastActualInputSample = captureInputSampleDiagnostics(event, pointerId, documentPoint)
                     lastPredictedInputSample = null
                     onActiveStrokePageIndexChanged(resolvedPageGeometry.pageIndex)
                     onActiveStrokePageBoundsChanged(RectF(resolvedPageGeometry.visualPageRect))
@@ -405,9 +405,9 @@ internal class InkStrokeInputHandler(
                 if (activePointerId != -1 && event.findPointerIndex(activePointerId) != -1) {
                     val predictionEvent = state.activePredictionSession?.predict()
                     try {
-                        lastActualInputSample = captureInputSampleDiagnostics(event, activePointerId, documentEvent)
+                        lastActualInputSample = captureInputSampleDiagnostics(event, activePointerId, documentPoint)
                         lastPredictedInputSample = predictionEvent?.let { predicted ->
-                            captureInputSampleDiagnostics(predicted, activePointerId, documentEvent = null)
+                            captureInputSampleDiagnostics(predicted, activePointerId, documentPoint = null)
                         }
                         state.inProgressInkId?.let { inkId ->
                             if (predictionEvent != null) {
@@ -425,7 +425,7 @@ internal class InkStrokeInputHandler(
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 if (pointerId == activePointerId) {
                     try {
-                        logStrokeReleaseInput(event, documentEvent, activePointerId)
+                        logStrokeReleaseInput(event, documentPoint, activePointerId)
                         val inkId = state.inProgressInkId
                         if (inkId != null) {
                             pendingFinishedInkIds[inkId] = true
@@ -553,19 +553,18 @@ internal class InkStrokeInputHandler(
     private fun captureInputSampleDiagnostics(
         event: MotionEvent,
         pointerId: Int,
-        documentEvent: MotionEvent?,
+        documentPoint: Offset?,
     ): InputSampleDiagnostics? {
         val pointerIndex = event.findPointerIndex(pointerId)
         if (pointerIndex == -1) {
             return null
         }
-        val documentPointerIndex = documentEvent?.findPointerIndex(pointerId) ?: -1
         return InputSampleDiagnostics(
             eventTimeMs = event.eventTime,
             rawX = event.getX(pointerIndex),
             rawY = event.getY(pointerIndex),
-            documentX = if (documentPointerIndex != -1) documentEvent?.getX(documentPointerIndex) else null,
-            documentY = if (documentPointerIndex != -1) documentEvent?.getY(documentPointerIndex) else null,
+            documentX = documentPoint?.x,
+            documentY = documentPoint?.y,
             pressure = event.getPressure(pointerIndex),
             historySize = event.historySize,
         )
@@ -573,13 +572,13 @@ internal class InkStrokeInputHandler(
 
     private fun logStrokeReleaseInput(
         event: MotionEvent,
-        documentEvent: MotionEvent,
+        documentPoint: Offset?,
         pointerId: Int,
     ) {
         if (!LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
             return
         }
-        val up = captureInputSampleDiagnostics(event, pointerId, documentEvent)
+        val up = captureInputSampleDiagnostics(event, pointerId, documentPoint)
         val actual = lastActualInputSample
         val predicted = lastPredictedInputSample
         val upDelta = if (up != null && actual != null) {

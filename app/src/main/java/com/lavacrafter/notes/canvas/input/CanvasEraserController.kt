@@ -35,9 +35,7 @@ internal class CanvasEraserController(
 ) {
     fun updateCursorState(
         event: MotionEvent,
-        rawEvent: MotionEvent,
-        activePointerId: Int,
-        documentEvent: MotionEvent,
+        documentPoint: Offset?,
         isEraserActive: Boolean,
     ) {
         if (!isEraserActive) {
@@ -51,20 +49,18 @@ internal class CanvasEraserController(
                 clearActiveEraserState()
             }
             else -> {
-                val rawIdx = if (activePointerId != -1) rawEvent.findPointerIndex(activePointerId).takeIf { it != -1 } ?: rawEvent.actionIndex else rawEvent.actionIndex
-                if (rawIdx != -1) state.cursorPosition = Offset(documentEvent.getX(rawIdx), documentEvent.getY(rawIdx))
+                if (documentPoint != null) state.cursorPosition = documentPoint
                 state.isEraserActive = true
             }
         }
     }
 
     fun handleDown(
-        actionIndex: Int,
         pointerId: Int,
         eventToDocumentMatrix: Matrix,
         currentScale: Float,
         pageGeometry: PageGeometry,
-        documentEvent: MotionEvent,
+        documentPoint: Offset,
     ): Boolean {
         state.activePointerId = pointerId
         state.activeStrokeEventToDocumentMatrix = Matrix().apply { set(eventToDocumentMatrix) }
@@ -72,8 +68,8 @@ internal class CanvasEraserController(
         state.activeStrokePageBounds = RectF(pageGeometry.visualPageRect)
         state.activeStrokeInputBounds = RectF(pageGeometry.inputAcceptRect)
         val removedStrokes = eraseStrokesAt(
-            documentEvent.getX(actionIndex),
-            documentEvent.getY(actionIndex),
+            documentPoint.x,
+            documentPoint.y,
             EraserRadius.documentRadius(eraserSizeProvider(), currentScale),
             pageGeometry.pageIndex,
         )
@@ -82,14 +78,13 @@ internal class CanvasEraserController(
     }
 
     fun handleMove(
-        pointerIndex: Int,
         eraserPageIndex: Int,
         currentScale: Float,
-        documentEvent: MotionEvent,
+        documentPoint: Offset,
     ): Boolean {
         val removedStrokes = eraseStrokesAt(
-            documentEvent.getX(pointerIndex),
-            documentEvent.getY(pointerIndex),
+            documentPoint.x,
+            documentPoint.y,
             EraserRadius.documentRadius(eraserSizeProvider(), currentScale),
             eraserPageIndex,
         )

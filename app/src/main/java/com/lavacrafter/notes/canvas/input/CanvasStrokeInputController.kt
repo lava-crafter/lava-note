@@ -18,6 +18,7 @@ limitations under the License.
 
 import android.graphics.Matrix
 import android.view.MotionEvent
+import androidx.compose.ui.geometry.Offset
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke as InkStroke
@@ -86,7 +87,7 @@ internal class CanvasStrokeInputController(
         activePointerId: Int,
         actionIndex: Int,
         pointerId: Int,
-        documentEvent: MotionEvent,
+        documentPoint: Offset?,
         pageGeometry: PageGeometry?,
         eventToDocumentMatrix: Matrix,
         isStylusLikeTool: Boolean,
@@ -98,7 +99,7 @@ internal class CanvasStrokeInputController(
             activePointerId = activePointerId,
             actionIndex = actionIndex,
             pointerId = pointerId,
-            documentEvent = documentEvent,
+            documentPoint = documentPoint,
             pageGeometry = pageGeometry,
             eventToDocumentMatrix = eventToDocumentMatrix,
             isStylusLikeTool = isStylusLikeTool,

@@ -50,6 +50,8 @@ internal class LowLatencyTouchDispatcher(
     private val springBackViewportIfNeeded: () -> Boolean = { false },
     private val onViewportSettled: () -> Unit = {},
 ) {
+    private val mappedDocumentPoint = FloatArray(2)
+
     fun onTouch(inkView: InProgressStrokesView, rawEvent: MotionEvent): Boolean {
         val event = rawEvent
         val activePointerId = state.activePointerId
@@ -183,21 +185,38 @@ internal class LowLatencyTouchDispatcher(
         val viewport = environment.viewportTransformProvider()
         val currentScale = viewport.safeScale
         val eventToDocumentMatrix = state.activeStrokeEventToDocumentMatrix ?: viewport.screenToDocumentMatrix()
-        val documentEvent = MotionEvent.obtain(event)
-        documentEvent.transform(eventToDocumentMatrix)
-        val documentPoint = Offset(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex))
+        val documentPoint = when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN,
+            MotionEvent.ACTION_POINTER_DOWN,
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_POINTER_UP -> mapMotionEventPointerToDocumentPoint(
+                event = event,
+                pointerIndex = actionIndex,
+                eventToDocumentMatrix = eventToDocumentMatrix,
+                outPoint = mappedDocumentPoint,
+            )
+
+            MotionEvent.ACTION_MOVE -> mapMotionEventPointerToDocumentPoint(
+                event = event,
+                pointerIndex = event.findPointerIndex(activePointerId),
+                eventToDocumentMatrix = eventToDocumentMatrix,
+                outPoint = mappedDocumentPoint,
+            )
+
+            MotionEvent.ACTION_CANCEL -> null
+            else -> null
+        }
         val isSideButtonPressed = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
         val effectivelyEraser = environment.selectedToolType() == ToolType.ERASER || isSideButtonPressed
         val pageGeometry = when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> environment.resolvePageGeometryForDocumentPoint(documentPoint)
+            MotionEvent.ACTION_DOWN,
+            MotionEvent.ACTION_POINTER_DOWN -> documentPoint?.let(environment::resolvePageGeometryForDocumentPoint)
             else -> null
         }
 
         eraserController.updateCursorState(
             event = event,
-            rawEvent = rawEvent,
-            activePointerId = activePointerId,
-            documentEvent = documentEvent,
+            documentPoint = documentPoint,
             isEraserActive = effectivelyEraser,
         )
 
@@ -205,21 +224,21 @@ internal class LowLatencyTouchDispatcher(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 if (state.inProgressInkId == null) {
-                    logInputDown(rawEvent, actionIndex, documentPoint, pageGeometry, viewport)
+                    val downDocumentPoint = requireNotNull(documentPoint)
+                    logInputDown(rawEvent, actionIndex, downDocumentPoint, pageGeometry, viewport)
                     logInputRoute(
                         event,
                         if (effectivelyEraser) "eraser" else "ink",
                         "pageIndex=${pageGeometry?.pageIndex}",
                     )
                     if (effectivelyEraser) {
-                        val resolvedPageGeometry = pageGeometry ?: return false.also { documentEvent.recycle() }
+                        val resolvedPageGeometry = pageGeometry ?: return false
                         eraserController.handleDown(
-                            actionIndex = actionIndex,
                             pointerId = pointerId,
                             eventToDocumentMatrix = eventToDocumentMatrix,
                             currentScale = currentScale,
                             pageGeometry = resolvedPageGeometry,
-                            documentEvent = documentEvent,
+                            documentPoint = downDocumentPoint,
                         )
                     } else {
                         onRealtimeInkInputActivity()
@@ -230,7 +249,7 @@ internal class LowLatencyTouchDispatcher(
                             activePointerId = activePointerId,
                             actionIndex = actionIndex,
                             pointerId = pointerId,
-                            documentEvent = documentEvent,
+                            documentPoint = downDocumentPoint,
                             pageGeometry = pageGeometry,
                             eventToDocumentMatrix = eventToDocumentMatrix,
                             isStylusLikeTool = isStylusLikeTool,
@@ -252,8 +271,9 @@ internal class LowLatencyTouchDispatcher(
                             bounds = state.activeStrokeInputBounds,
                         )
                     } else {
-                        val activeSampleX = documentEvent.getX(pointerIndex)
-                        val activeSampleY = documentEvent.getY(pointerIndex)
+                        val activeDocumentPoint = requireNotNull(documentPoint)
+                        val activeSampleX = activeDocumentPoint.x
+                        val activeSampleY = activeDocumentPoint.y
                         if (!effectivelyEraser && state.inProgressStrokeId == null) {
                             logInputMoveDropped(
                                 reason = "activeStrokeIdNull",
@@ -274,12 +294,11 @@ internal class LowLatencyTouchDispatcher(
                                 sampleY = activeSampleY,
                                 bounds = activeInputBounds,
                             )
-                            documentEvent.recycle()
                             return true
                         }
                         if (effectivelyEraser) {
-                            val eraserPageIndex = state.activeStrokePageIndex ?: return false.also { documentEvent.recycle() }
-                            eraserController.handleMove(pointerIndex, eraserPageIndex, currentScale, documentEvent)
+                            val eraserPageIndex = state.activeStrokePageIndex ?: return false
+                            eraserController.handleMove(eraserPageIndex, currentScale, activeDocumentPoint)
                         } else {
                             onRealtimeInkInputActivity()
                             strokeInputController.handleTouchEvent(
@@ -289,7 +308,7 @@ internal class LowLatencyTouchDispatcher(
                                 activePointerId = activePointerId,
                                 actionIndex = actionIndex,
                                 pointerId = pointerId,
-                                documentEvent = documentEvent,
+                                documentPoint = activeDocumentPoint,
                                 pageGeometry = null,
                                 eventToDocumentMatrix = eventToDocumentMatrix,
                                 isStylusLikeTool = isStylusLikeTool,
@@ -312,7 +331,7 @@ internal class LowLatencyTouchDispatcher(
                             activePointerId = activePointerId,
                             actionIndex = actionIndex,
                             pointerId = pointerId,
-                            documentEvent = documentEvent,
+                            documentPoint = documentPoint,
                             pageGeometry = null,
                             eventToDocumentMatrix = eventToDocumentMatrix,
                             isStylusLikeTool = isStylusLikeTool,
@@ -333,7 +352,7 @@ internal class LowLatencyTouchDispatcher(
                         activePointerId = activePointerId,
                         actionIndex = actionIndex,
                         pointerId = pointerId,
-                        documentEvent = documentEvent,
+                        documentPoint = null,
                         pageGeometry = null,
                         eventToDocumentMatrix = eventToDocumentMatrix,
                         isStylusLikeTool = isStylusLikeTool,
@@ -344,7 +363,6 @@ internal class LowLatencyTouchDispatcher(
             else -> handled = false
         }
 
-        documentEvent.recycle()
         return handled
     }
 
@@ -448,4 +466,19 @@ internal class LowLatencyTouchDispatcher(
     private fun settleTouchNavigation() {
         if (!springBackViewportIfNeeded()) onViewportSettled()
     }
+}
+
+internal fun mapMotionEventPointerToDocumentPoint(
+    event: MotionEvent,
+    pointerIndex: Int,
+    eventToDocumentMatrix: android.graphics.Matrix,
+    outPoint: FloatArray,
+): Offset? {
+    if (pointerIndex !in 0 until event.pointerCount) {
+        return null
+    }
+    outPoint[0] = event.getX(pointerIndex)
+    outPoint[1] = event.getY(pointerIndex)
+    eventToDocumentMatrix.mapPoints(outPoint)
+    return Offset(outPoint[0], outPoint[1])
 }
