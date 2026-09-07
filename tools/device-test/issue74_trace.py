@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Collect the debug-only #74 MotionEvent trace into a replay fixture.
 
-Usage after the 20 physical gestures on SM-X730:
+Usage after the 12 physical gestures on SM-X730:
   adb logcat -d -v raw LongNoteInkExperiment:D '*:S' > /tmp/issue74-logcat.txt
   python3 tools/device-test/issue74_trace.py collect \
       --logcat /tmp/issue74-logcat.txt --labels labels.json \
       --device SM-X730 --output app/src/test/resources/issue74/hardware-traces/sm-x730.json
 
 ``labels.json`` maps every finger-candidate trace stream id to ALLOW_SINGLE, ALLOW_PINCH, or BLOCK.
+BLOCK entries also record whether the physical contact was a palm or pinky edge.
 The collector refuses incomplete or malformed captures rather than silently creating a weak
 regression fixture.
 """
@@ -24,7 +25,9 @@ from typing import Any
 TRACE_PREFIX = "issue74Trace: "
 SCHEMA_VERSION = 1
 VALID_LABELS = frozenset(("ALLOW_SINGLE", "ALLOW_PINCH", "BLOCK"))
-EXPECTED_COUNTS = {"ALLOW_SINGLE": 5, "ALLOW_PINCH": 5, "BLOCK": 10}
+VALID_BLOCK_SUBTYPES = frozenset(("palm", "pinky-edge"))
+EXPECTED_COUNTS = {"ALLOW_SINGLE": 3, "ALLOW_PINCH": 3, "BLOCK": 6}
+EXPECTED_BLOCK_SUBTYPE_COUNTS = {"palm": 3, "pinky-edge": 3}
 REQUIRED_EVENT_FIELDS = frozenset((
     "schemaVersion", "streamId", "relativeEventTimeMs", "action", "flags", "source",
     "deviceId", "actionIndex", "pointerCount", "pointers", "history", "stylusPresent",
@@ -62,6 +65,12 @@ def _validate_event(event: Any, line_number: int) -> dict[str, Any]:
         _require(isinstance(history["pointers"], list) and len(history["pointers"]) == event["pointerCount"], f"trace line {line_number}: historical pointer count mismatch")
         for pointer in history["pointers"]:
             _require(isinstance(pointer, dict) and not (REQUIRED_HISTORICAL_POINTER_FIELDS - pointer.keys()), f"trace line {line_number}: incomplete historical pointer")
+        historical_pointer_ids = [pointer["id"] for pointer in history["pointers"]]
+        _require(len(historical_pointer_ids) == len(set(historical_pointer_ids)), f"trace line {line_number}: duplicate historical pointer id")
+        _require(set(historical_pointer_ids) == set(pointer_ids), f"trace line {line_number}: historical pointer ids do not match current pointers")
+    historical_times = [history["relativeEventTimeMs"] for history in event["history"]]
+    _require(historical_times == sorted(historical_times), f"trace line {line_number}: historical samples are not ordered")
+    _require(all(time <= event["relativeEventTimeMs"] for time in historical_times), f"trace line {line_number}: historical sample is newer than current event")
     return event
 
 
@@ -80,16 +89,35 @@ def parse_logcat(logcat: str) -> list[dict[str, Any]]:
     return events
 
 
-def _load_labels(path: Path) -> dict[str, str]:
-    payload = json.loads(path.read_text())
+def _normalize_labels(payload: Any) -> dict[str, dict[str, str]]:
     _require(isinstance(payload, dict), "labels must be a JSON object mapping stream id to label")
-    labels = {str(stream_id): label for stream_id, label in payload.items()}
-    invalid = {stream_id: label for stream_id, label in labels.items() if label not in VALID_LABELS}
-    _require(not invalid, f"invalid labels: {invalid}")
+    labels: dict[str, dict[str, str]] = {}
+    for stream_id, entry in payload.items():
+        if isinstance(entry, str):
+            label = entry
+            subtype = None
+        elif isinstance(entry, dict):
+            label = entry.get("label")
+            subtype = entry.get("subtype")
+        else:
+            raise ValueError(f"invalid label for stream {stream_id}: expected string or object")
+        _require(label in VALID_LABELS, f"invalid label for stream {stream_id}: {label!r}")
+        if label == "BLOCK":
+            _require(subtype in VALID_BLOCK_SUBTYPES, f"BLOCK stream {stream_id} requires subtype palm or pinky-edge")
+        else:
+            _require(subtype is None, f"non-BLOCK stream {stream_id} must not have a subtype")
+        labels[str(stream_id)] = {"label": label}
+        if subtype is not None:
+            labels[str(stream_id)]["subtype"] = subtype
     return labels
 
 
-def build_fixture(events: list[dict[str, Any]], labels: dict[str, str], device: str, *, enforce_expected_counts: bool = True) -> dict[str, Any]:
+def _load_labels(path: Path) -> dict[str, dict[str, str]]:
+    return _normalize_labels(json.loads(path.read_text()))
+
+
+def build_fixture(events: list[dict[str, Any]], labels: dict[str, Any], device: str, *, enforce_expected_counts: bool = True) -> dict[str, Any]:
+    labels = _normalize_labels(labels)
     grouped: dict[str, list[dict[str, Any]]] = {}
     for event in events:
         grouped.setdefault(event["streamId"], []).append(event)
@@ -108,11 +136,19 @@ def build_fixture(events: list[dict[str, Any]], labels: dict[str, str], device: 
             continue
         _require(stream_events[0]["action"] == "DOWN", f"stream {stream_id} does not start with DOWN")
         _require(stream_events[-1]["action"] in {"UP", "CANCEL"}, f"stream {stream_id} does not terminate")
-        streams.append({"id": stream_id, "label": labels[stream_id], "events": stream_events})
+        stream = {"id": stream_id, "label": labels[stream_id]["label"], "events": stream_events}
+        if "subtype" in labels[stream_id]:
+            stream["subtype"] = labels[stream_id]["subtype"]
+        streams.append(stream)
     streams.sort(key=lambda stream: int(stream["id"]) if stream["id"].isdigit() else stream["id"])
     counts = Counter(stream["label"] for stream in streams)
     if enforce_expected_counts:
-        _require(dict(counts) == EXPECTED_COUNTS, f"expected 5 single, 5 pinch, 10 block traces; got {dict(counts)}")
+        _require(dict(counts) == EXPECTED_COUNTS, f"expected 3 single, 3 pinch, 6 block traces; got {dict(counts)}")
+        block_subtype_counts = Counter(stream.get("subtype") for stream in streams if stream["label"] == "BLOCK")
+        _require(
+            dict(block_subtype_counts) == EXPECTED_BLOCK_SUBTYPE_COUNTS,
+            f"expected 3 palm and 3 pinky-edge BLOCK traces; got {dict(block_subtype_counts)}",
+        )
     return {"schemaVersion": SCHEMA_VERSION, "captureDevice": device, "streams": streams, "auxiliaryEvents": auxiliary_events}
 
 

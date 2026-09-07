@@ -3,6 +3,7 @@ package com.lavacrafter.notes.canvas.input
 import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.Velocity
 import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
 import kotlinx.serialization.json.Json
@@ -17,7 +18,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -74,40 +77,115 @@ class Issue74TraceReplayTest {
     }
 
     @Test
-    fun schemaFixtureReplaysToItsGroundTruthAndRecordedStateTransitions() {
-        val fixture = Json.parseToJsonElement(loadFixture()).jsonObject
+    fun schemaFixtureParsesAndReplaysToItsGroundTruth() {
+        assertFixtureReplays(loadFixture(SCHEMA_FIXTURE_RESOURCE))
+    }
+
+    @Test
+    fun smX730HardwareFixtureReplaysToItsGroundTruthWhenCaptured() {
+        assumeTrue(
+            "SM-X730 hardware fixture is absent; collect it with tools/device-test/issue74_trace.py",
+            javaClass.getResource(HARDWARE_FIXTURE_RESOURCE) != null,
+        )
+        assertFixtureReplays(loadFixture(HARDWARE_FIXTURE_RESOURCE))
+    }
+
+    @Test
+    fun eventReconstructionPreservesHistoricalSamplesBeforeCurrentSample() {
+        val recorded = Json.parseToJsonElement(
+            """
+            {"schemaVersion":1,"streamId":"history","relativeEventTimeMs":16,"action":"MOVE","flags":0,"source":4098,"deviceId":1,"deviceName":"fixture","actionIndex":0,"pointerCount":2,"pointers":[{"id":4,"toolType":1,"x":40.0,"y":140.0,"touchMajor":3.0,"toolMajor":4.0,"size":0.1,"pressure":0.5,"stylusLike":false},{"id":7,"toolType":1,"x":70.0,"y":170.0,"touchMajor":5.0,"toolMajor":6.0,"size":0.2,"pressure":0.7,"stylusLike":false}],"history":[{"relativeEventTimeMs":5,"pointers":[{"id":7,"x":7.0,"y":107.0},{"id":4,"x":4.0,"y":104.0}]},{"relativeEventTimeMs":10,"pointers":[{"id":7,"x":17.0,"y":117.0},{"id":4,"x":14.0,"y":114.0}]}],"stylusPresent":false,"navigationStateBefore":"Pending","navigationStateAfter":"Pending"}
+            """.trimIndent(),
+        ).jsonObject
+
+        val replayed = eventFrom(recorded)
+        try {
+            assertEquals(replayEventTime(recorded), replayed.eventTime)
+            assertEquals(recorded.array("history").size, replayed.historySize)
+            recorded.array("history").forEachIndexed { historyIndex, historyElement ->
+                val history = historyElement.jsonObject
+                assertEquals(replayEventTime(history), replayed.getHistoricalEventTime(historyIndex))
+                history.array("pointers").forEach { pointerElement ->
+                    val pointer = pointerElement.jsonObject
+                    val pointerIndex = replayed.findPointerIndex(pointer.int("id"))
+                    assertTrue("missing historical pointer ${pointer.int("id")}", pointerIndex >= 0)
+                    assertEquals(pointer.float("x"), replayed.getHistoricalX(pointerIndex, historyIndex), 0f)
+                    assertEquals(pointer.float("y"), replayed.getHistoricalY(pointerIndex, historyIndex), 0f)
+                }
+            }
+            recorded.array("pointers").forEachIndexed { pointerIndex, pointerElement ->
+                val pointer = pointerElement.jsonObject
+                assertEquals(pointer.float("x"), replayed.getX(pointerIndex), 0f)
+                assertEquals(pointer.float("y"), replayed.getY(pointerIndex), 0f)
+            }
+        } finally {
+            replayed.recycle()
+        }
+    }
+
+    @Test
+    fun fingerToolRecordedAsStylusLikeRemainsStylusLikeDuringReplay() {
+        val recorded = Json.parseToJsonElement(
+            """
+            {"schemaVersion":1,"streamId":"samsung-spen","relativeEventTimeMs":0,"action":"DOWN","flags":0,"source":4098,"deviceId":1,"deviceName":"fixture","actionIndex":0,"pointerCount":1,"pointers":[{"id":0,"toolType":1,"x":100.0,"y":100.0,"touchMajor":150.0,"toolMajor":150.0,"size":0.8,"pressure":1.0,"stylusLike":true}],"history":[],"stylusPresent":false,"navigationStateBefore":"Idle","navigationStateAfter":"Pending"}
+            """.trimIndent(),
+        ).jsonObject
+        val replayed = eventFrom(recorded)
+        try {
+            assertEquals(MotionEvent.TOOL_TYPE_FINGER, replayed.getToolType(0))
+            assertTrue(StylusInputPolicy.isStylusLike(replayed, 0, { recorded.hasStylusLikePointer() }))
+
+            val replay = ReplayFixture()
+            replay.controller.onNavigationPointersChanged(
+                event = replayed,
+                palmRejectionEnabled = true,
+                isSamsungSpenLike = { recorded.hasStylusLikePointer() },
+                stylusPresent = recorded.bool("stylusPresent"),
+            )
+            assertEquals(TouchNavigationState.Pending, replay.controller.navigationState())
+        } finally {
+            replayed.recycle()
+        }
+    }
+
+    private fun assertFixtureReplays(fixtureJson: String) {
+        val fixture = Json.parseToJsonElement(fixtureJson).jsonObject
         assertEquals(1, fixture.int("schemaVersion"))
 
         fixture.array("streams").forEach { streamElement ->
             val stream = streamElement.jsonObject
             val replay = ReplayFixture()
             var navigationAccepted = false
+            var releaseVelocity: Velocity? = null
 
             stream.array("events").forEach { eventElement ->
                 val eventJson = eventElement.jsonObject
                 val event = eventFrom(eventJson)
+                val recordedStylusLike = eventJson.hasStylusLikePointer()
                 try {
                     when (event.actionMasked) {
                         MotionEvent.ACTION_DOWN,
                         MotionEvent.ACTION_POINTER_DOWN -> replay.controller.onNavigationPointersChanged(
                             event = event,
                             palmRejectionEnabled = true,
-                            isSamsungSpenLike = { false },
+                            isSamsungSpenLike = { recordedStylusLike },
                             stylusPresent = eventJson.bool("stylusPresent"),
                         )
 
                         MotionEvent.ACTION_MOVE -> {
-                            val result = replay.applyMove(event, eventJson.bool("stylusPresent"))
+                            val result = replay.applyMove(event, eventJson.bool("stylusPresent"), recordedStylusLike)
                             navigationAccepted = navigationAccepted || result.startedDragging
                         }
 
                         MotionEvent.ACTION_UP,
-                        MotionEvent.ACTION_POINTER_UP -> replay.controller.finishNavigation(
-                            event = event,
-                            palmRejectionEnabled = true,
-                            isSamsungSpenLike = { false },
-                            stylusPresent = eventJson.bool("stylusPresent"),
-                        )
+                        MotionEvent.ACTION_POINTER_UP -> {
+                            releaseVelocity = replay.controller.finishNavigation(
+                                event = event,
+                                palmRejectionEnabled = true,
+                                isSamsungSpenLike = { recordedStylusLike },
+                                stylusPresent = eventJson.bool("stylusPresent"),
+                            )
+                        }
 
                         MotionEvent.ACTION_CANCEL -> replay.controller.cancelTouchNavigation()
                     }
@@ -123,7 +201,10 @@ class Issue74TraceReplayTest {
 
             when (stream.string("label")) {
                 "ALLOW_SINGLE", "ALLOW_PINCH" -> assertTrue("stream=${stream.string("id")}", navigationAccepted)
-                "BLOCK" -> assertFalse("stream=${stream.string("id")}", navigationAccepted)
+                "BLOCK" -> {
+                    assertFalse("stream=${stream.string("id")}", navigationAccepted)
+                    assertNull("stream=${stream.string("id")} must not produce a fling", releaseVelocity)
+                }
                 else -> error("Unexpected trace label ${stream.string("label")}")
             }
             assertEquals(TouchNavigationState.Idle, replay.controller.navigationState())
@@ -140,16 +221,24 @@ class Issue74TraceReplayTest {
                 }
             }
         }
-        val coords = Array(pointers.size) { index -> pointerCoords(pointers[index].jsonObject) }
+        val pointerIds = properties.map { it.id }
+        val currentCoords = Array(pointers.size) { index -> pointerCoords(pointers[index].jsonObject) }
         val action = actionFor(event.string("action"), event.int("actionIndex"))
-        val downTime = 10_000L
+        val samples = event.array("history").map { historicalElement ->
+            val historical = historicalElement.jsonObject
+            ReplaySample(
+                eventTime = replayEventTime(historical),
+                coords = historicalPointerCoords(historical.array("pointers"), pointerIds),
+            )
+        } + ReplaySample(replayEventTime(event), currentCoords)
+        val firstSample = samples.first()
         return MotionEvent.obtain(
-            downTime,
-            downTime + event.long("relativeEventTimeMs"),
+            REPLAY_DOWN_TIME_MS,
+            firstSample.eventTime,
             action,
             pointers.size,
             properties,
-            coords,
+            firstSample.coords,
             0,
             0,
             1f,
@@ -159,15 +248,25 @@ class Issue74TraceReplayTest {
             event.int("source"),
             event.int("flags"),
         ).also { motionEvent ->
-            event.array("history").forEach { historicalElement ->
-                val historical = historicalElement.jsonObject
+            samples.drop(1).forEach { sample ->
                 motionEvent.addBatch(
-                    downTime + historical.long("relativeEventTimeMs"),
-                    Array(pointers.size) { index -> pointerCoords(historical.array("pointers")[index].jsonObject) },
+                    sample.eventTime,
+                    sample.coords,
                     0,
                 )
             }
         }
+    }
+
+    private fun historicalPointerCoords(
+        historicalPointers: JsonArray,
+        pointerIds: List<Int>,
+    ): Array<MotionEvent.PointerCoords> {
+        val pointersById = historicalPointers.associate { pointerElement ->
+            val pointer = pointerElement.jsonObject
+            pointer.int("id") to pointer
+        }
+        return Array(pointerIds.size) { index -> pointerCoords(pointersById.getValue(pointerIds[index])) }
     }
 
     private fun pointerCoords(pointer: JsonObject): MotionEvent.PointerCoords = MotionEvent.PointerCoords().apply {
@@ -189,12 +288,15 @@ class Issue74TraceReplayTest {
         else -> error("Unsupported replay action $action")
     }
 
-    private fun loadFixture(): String = (
-        javaClass.getResourceAsStream(HARDWARE_FIXTURE_RESOURCE)
-            ?: requireNotNull(javaClass.getResourceAsStream(SCHEMA_FIXTURE_RESOURCE)) {
-                "Missing replay fixture $SCHEMA_FIXTURE_RESOURCE"
-            }
-        ).bufferedReader().use { it.readText() }
+    private fun replayEventTime(event: JsonObject): Long = REPLAY_DOWN_TIME_MS + event.long("relativeEventTimeMs")
+
+    private fun JsonObject.hasStylusLikePointer(): Boolean = array("pointers").any {
+        it.jsonObject.bool("stylusLike")
+    }
+
+    private fun loadFixture(resource: String): String = requireNotNull(javaClass.getResourceAsStream(resource)) {
+        "Missing replay fixture $resource"
+    }.bufferedReader().use { it.readText() }
 
     private class ReplayFixture {
         private val strokeState = StrokeInputState(CanvasUiState(initialSavedCanvasPageHeight = null))
@@ -204,7 +306,11 @@ class Issue74TraceReplayTest {
         )
         private var viewport = PreciseViewportPosition(1f, 0.0, 0.0)
 
-        fun applyMove(event: MotionEvent, stylusPresent: Boolean): TouchNavigationMoveResult =
+        fun applyMove(
+            event: MotionEvent,
+            stylusPresent: Boolean,
+            recordedStylusLike: Boolean,
+        ): TouchNavigationMoveResult =
             controller.applyTouchNavigationGesture(
                 event = event,
                 currentViewportPosition = viewport,
@@ -216,7 +322,7 @@ class Issue74TraceReplayTest {
                 resolveDirectDragViewportPosition = { x, y, scale, _, _ -> PreciseViewportPosition(scale, x, y) },
                 applyViewportPosition = { viewport = it },
                 palmRejectionEnabled = true,
-                isSamsungSpenLike = { false },
+                isSamsungSpenLike = { recordedStylusLike },
                 stylusPresent = stylusPresent,
             )
     }
@@ -229,7 +335,13 @@ class Issue74TraceReplayTest {
     private fun JsonObject.floatOrZero(key: String): Float = get(key)?.jsonPrimitive?.float ?: 0f
     private fun JsonObject.bool(key: String): Boolean = getValue(key).jsonPrimitive.boolean
 
+    private data class ReplaySample(
+        val eventTime: Long,
+        val coords: Array<MotionEvent.PointerCoords>,
+    )
+
     private companion object {
+        const val REPLAY_DOWN_TIME_MS = 10_000L
         const val HARDWARE_FIXTURE_RESOURCE = "/issue74/hardware-traces/sm-x730.json"
         const val SCHEMA_FIXTURE_RESOURCE = "/issue74/trace-replay/schema-fixture.json"
     }
