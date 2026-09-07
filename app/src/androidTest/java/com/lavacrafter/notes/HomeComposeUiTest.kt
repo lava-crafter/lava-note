@@ -40,11 +40,14 @@ import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.app.AppContainer
 import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.data.HomeLanding
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.UiShapeProfile
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.data.LibraryContentMode
 import com.lavacrafter.notes.library.ui.LibraryContent
+import com.lavacrafter.notes.library.LibraryBackNavigation
+import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.ui.LibraryEntryKind
 import com.lavacrafter.notes.library.ui.LibraryEntryUiModel
 import com.lavacrafter.notes.library.ui.LibrarySort
@@ -61,6 +64,7 @@ import com.lavacrafter.notes.workspace.WorkspaceState
 import com.lavacrafter.notes.workspace.WorkspaceTabState
 import com.lavacrafter.notes.workspace.TabId
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -1077,6 +1081,75 @@ class HomeComposeUiTest {
             composeRule.onAllNodesWithText("Confirm action").assertCountEquals(0)
         } finally {
             runBlocking { container.noteDao.deleteFoldersByIds(listOf(folderId)) }
+        }
+    }
+
+    @Test
+    fun routeBackNavigatesToParentThenConfiguredLanding() {
+        val container = AppContainer(composeRule.activity.applicationContext)
+        val originalLanding = runBlocking { container.appPreferences.homeLanding.first() }
+        val suffix = System.nanoTime() % 1_000_000
+        val rootFolderName = "Back root $suffix"
+        val childFolderName = "Back child $suffix"
+        val (rootFolderId, childFolderId) = runBlocking {
+            container.appPreferences.setHomeLanding(HomeLanding.ALL_NOTES)
+            val rootId = container.noteDao.insertFolder(FolderEntity(name = rootFolderName))
+            val childId = container.noteDao.insertFolder(
+                FolderEntity(name = childFolderName, parentId = rootId),
+            )
+            rootId to childId
+        }
+        val libraryViewModel = container.viewModelFactory.create(LibraryViewModel::class.java)
+        val workspaceViewModel = container.viewModelFactory.create(WorkspaceViewModel::class.java)
+        libraryViewModel.selectFolder(childFolderId)
+
+        try {
+            composeRule.setContent {
+                LavaNoteTheme(SettingsUiState()) {
+                    HomeRoute(
+                        onNavigateToCanvas = {},
+                        onNavigateToSettings = {},
+                        windowClass = LavaWindowClass.Compact,
+                        viewModel = libraryViewModel,
+                        pdfImportCoordinator = container.libraryPdfImportCoordinator,
+                        workspaceViewModel = workspaceViewModel,
+                        onNavigateToWorkspace = {},
+                    )
+                }
+            }
+            composeRule.waitUntil(5_000) {
+                libraryViewModel.homeBackNavigation.value == LibraryBackNavigation.Select(rootFolderId)
+            }
+
+            composeRule.runOnIdle {
+                composeRule.activity.onBackPressedDispatcher.onBackPressed()
+            }
+            composeRule.waitUntil(5_000) {
+                libraryViewModel.selectedFolderId.value == rootFolderId &&
+                    libraryViewModel.homeBackNavigation.value == LibraryBackNavigation.Select(null)
+            }
+
+            composeRule.runOnIdle {
+                composeRule.activity.onBackPressedDispatcher.onBackPressed()
+            }
+            composeRule.waitUntil(5_000) {
+                libraryViewModel.selectedFolderId.value == null &&
+                    libraryViewModel.homeBackNavigation.value == LibraryBackNavigation.Exit
+            }
+
+            composeRule.runOnIdle { libraryViewModel.selectFolder(RECENT_FOLDER_ID) }
+            composeRule.waitUntil(5_000) {
+                libraryViewModel.homeBackNavigation.value == LibraryBackNavigation.Select(null)
+            }
+            composeRule.runOnIdle {
+                composeRule.activity.onBackPressedDispatcher.onBackPressed()
+            }
+            composeRule.waitUntil(5_000) { libraryViewModel.selectedFolderId.value == null }
+        } finally {
+            runBlocking {
+                container.appPreferences.setHomeLanding(originalLanding)
+                container.noteDao.deleteFoldersByIds(listOf(childFolderId, rootFolderId))
+            }
         }
     }
 

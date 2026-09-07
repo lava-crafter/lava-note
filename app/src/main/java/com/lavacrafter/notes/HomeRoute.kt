@@ -36,6 +36,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -62,6 +63,7 @@ import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.data.LibraryContentMode
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
+import com.lavacrafter.notes.library.LibraryBackNavigation
 import com.lavacrafter.notes.library.LibraryPdfImportCoordinator
 import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
@@ -93,6 +95,7 @@ fun HomeRoute(
     val folders by viewModel.folders.collectAsState()
     val notes by viewModel.notes.collectAsState()
     val selectedFolderId by viewModel.selectedFolderId.collectAsState()
+    val homeBackNavigation by viewModel.homeBackNavigation.collectAsState()
     val contentMode by viewModel.contentMode.collectAsState()
     val duplicatingFolderIds by viewModel.duplicatingFolderIds.collectAsState()
     val catalogWorkspaces by workspaceViewModel.catalogWorkspaces.collectAsState()
@@ -118,6 +121,11 @@ fun HomeRoute(
     val searchBarState = rememberSearchBarWithGapState()
     var sort by remember { mutableStateOf(LibrarySort.NAME) }
     var importingNoteIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+
+    BackHandler(enabled = homeBackNavigation !is LibraryBackNavigation.Exit) {
+        viewModel.navigateBackInLibrary()
+    }
+
     val pdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
             scope.launch {
