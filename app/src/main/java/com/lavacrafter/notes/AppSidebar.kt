@@ -43,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Note
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.MoreVert
@@ -81,6 +82,9 @@ import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_COLOR
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_NAME
+import com.lavacrafter.notes.library.HOME_FOLDER_ID
+import com.lavacrafter.notes.library.RECENT_FOLDER_ID
+import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import com.lavacrafter.notes.ui.design.component.LavaIconButton
 import com.lavacrafter.notes.ui.design.component.LavaTooltip
 import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
@@ -154,6 +158,23 @@ fun AppSidebar(
             Modifier.padding(horizontal = 4.dp)
         }
 
+        LavaTooltip(text = stringResource(R.string.home_folder)) {
+            NavigationDrawerItem(
+                label = { if (isExpanded) Text(stringResource(R.string.home_folder)) },
+                selected = selectedFolderId == HOME_FOLDER_ID,
+                onClick = { onFolderSelected(HOME_FOLDER_ID) },
+                icon = {
+                    Icon(
+                        Icons.Default.Home,
+                        contentDescription = stringResource(R.string.home_folder),
+                    )
+                },
+                modifier = itemsPadding
+                    .heightIn(min = 48.dp)
+                    .automationTag(AutomationTags.homeFolder),
+            )
+        }
+
         LavaTooltip(text = stringResource(R.string.home_all_notes)) {
             NavigationDrawerItem(
                 label = { if (isExpanded) Text(stringResource(R.string.home_all_notes)) },
@@ -174,8 +195,8 @@ fun AppSidebar(
         LavaTooltip(text = stringResource(R.string.home_recent)) {
             NavigationDrawerItem(
                 label = { if (isExpanded) Text(stringResource(R.string.home_recent)) },
-                selected = selectedFolderId == -1L,
-                onClick = { onFolderSelected(-1L) },
+                selected = selectedFolderId == RECENT_FOLDER_ID,
+                onClick = { onFolderSelected(RECENT_FOLDER_ID) },
                 icon = { Icon(Icons.Default.Schedule, contentDescription = stringResource(R.string.home_recent)) },
                 modifier = itemsPadding
                     .heightIn(min = 48.dp)
@@ -186,8 +207,8 @@ fun AppSidebar(
         LavaTooltip(text = stringResource(R.string.home_trash)) {
             NavigationDrawerItem(
                 label = { if (isExpanded) Text(stringResource(R.string.home_trash)) },
-                selected = selectedFolderId == -2L,
-                onClick = { onFolderSelected(-2L) },
+                selected = selectedFolderId == TRASH_FOLDER_ID,
+                onClick = { onFolderSelected(TRASH_FOLDER_ID) },
                 icon = { Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.home_trash)) },
                 modifier = itemsPadding.heightIn(min = 48.dp),
             )

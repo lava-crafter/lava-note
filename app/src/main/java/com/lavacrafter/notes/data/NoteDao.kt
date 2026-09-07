@@ -27,6 +27,9 @@ interface NoteDao {
     @Query("SELECT * FROM notes WHERE deletedAt IS NULL ORDER BY createdAt DESC")
     fun getAllNotes(): Flow<List<NoteEntity>>
 
+    @Query("SELECT * FROM notes WHERE folderId IS NULL AND deletedAt IS NULL ORDER BY createdAt DESC")
+    fun getRootNotes(): Flow<List<NoteEntity>>
+
     @Query("SELECT * FROM notes WHERE deletedAt IS NULL ORDER BY createdAt DESC LIMIT 20")
     fun getRecentNotes(): Flow<List<NoteEntity>>
 

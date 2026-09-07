@@ -7,6 +7,7 @@
 
     <string name="home_app_name">Lava Note</string>
     <string name="home_all_notes">所有笔记</string>
+    <string name="home_folder">根目录</string>
     <string name="home_recent">最近</string>
     <string name="home_trash">回收站</string>
     <string name="home_trash_retention_notice">回收站中的笔记将在 7 天后永久删除。</string>
@@ -39,6 +40,7 @@
     <string name="home_create_menu_collapsed">创建菜单已收起</string>
     <string name="home_search_library">搜索资料库</string>
     <string name="home_search_notes">搜索笔记</string>
+    <string name="home_search_home_folder">搜索根目录</string>
     <string name="home_search_in_folder">在 %1$s 中搜索</string>
     <string name="home_search_recent">搜索最近笔记</string>
     <string name="home_search_trash">搜索回收站</string>

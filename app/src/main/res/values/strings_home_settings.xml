@@ -7,6 +7,7 @@
 
     <string name="home_app_name">Lava Note</string>
     <string name="home_all_notes">All Notes</string>
+    <string name="home_folder">Home Folder</string>
     <string name="home_recent">Recent</string>
     <string name="home_trash">Trash</string>
     <string name="home_trash_retention_notice">Notes in Trash will be permanently deleted after 7 days.</string>
@@ -39,6 +40,7 @@
     <string name="home_create_menu_collapsed">Create menu collapsed</string>
     <string name="home_search_library">Search library</string>
     <string name="home_search_notes">Search notes</string>
+    <string name="home_search_home_folder">Search Home Folder</string>
     <string name="home_search_in_folder">Search in %1$s</string>
     <string name="home_search_recent">Search recent notes</string>
     <string name="home_search_trash">Search trash</string>

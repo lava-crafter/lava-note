@@ -29,6 +29,7 @@ class AppPreferencesExpressiveUiTest {
 
         assertEquals(UiShapeProfile.EXPRESSIVE, preferences.uiShapeProfile.first())
         assertEquals(ToolbarDockPolicy.DISABLED, preferences.toolbarDockPolicy.first())
+        assertEquals(HomeLanding.HOME_FOLDER, preferences.homeLanding.first())
         assertEquals(LibraryContentMode.GRID, preferences.libraryContentMode(freshLocation).first())
     }
 
@@ -46,8 +47,21 @@ class AppPreferencesExpressiveUiTest {
     }
 
     @Test
+    fun homeLandingPersistsAcrossInstances() = runBlocking {
+        val context = isolatedContext()
+        val preferences = AppPreferences(context)
+
+        HomeLanding.entries.forEach { landing ->
+            preferences.setHomeLanding(landing)
+            assertEquals(landing, AppPreferences(context).homeLanding.first())
+        }
+        preferences.setHomeLanding(HomeLanding.HOME_FOLDER)
+    }
+
+    @Test
     fun locationKeysRoundTripAndRejectInvalidValues() {
         assertEquals(LibraryLocationKey.All, LibraryLocationKey.fromStorageKey("all"))
+        assertEquals(LibraryLocationKey.Home, LibraryLocationKey.fromStorageKey("home"))
         assertEquals(LibraryLocationKey.Recent, LibraryLocationKey.fromStorageKey("recent"))
         assertEquals(LibraryLocationKey.Trash, LibraryLocationKey.fromStorageKey("trash"))
         assertEquals(LibraryLocationKey.Folder(42), LibraryLocationKey.fromStorageKey("folder:42"))
@@ -67,12 +81,19 @@ class AppPreferencesExpressiveUiTest {
 
         assertEquals(LibraryContentMode.DETAILS, AppPreferences(context).libraryContentMode(firstFolder).first())
         assertEquals(LibraryContentMode.GRID, AppPreferences(context).libraryContentMode(secondFolder).first())
+
+        preferences.setLibraryContentMode(LibraryLocationKey.Home, LibraryContentMode.DETAILS)
+
+        assertEquals(LibraryContentMode.DETAILS, AppPreferences(context).libraryContentMode(LibraryLocationKey.Home).first())
+        assertEquals(LibraryContentMode.GRID, AppPreferences(context).libraryContentMode(LibraryLocationKey.All).first())
     }
 
     @Test
     fun unknownStoredValuesUseSafeDefaults() {
         assertEquals(UiShapeProfile.EXPRESSIVE, UiShapeProfile.fromStored("unknown"))
         assertEquals(ToolbarDockPolicy.DISABLED, ToolbarDockPolicy.fromStored("unknown"))
+        assertEquals(HomeLanding.HOME_FOLDER, HomeLanding.fromStored(null))
+        assertEquals(HomeLanding.HOME_FOLDER, HomeLanding.fromStored("unknown"))
         assertEquals(LibraryContentMode.GRID, LibraryContentMode.fromStored("unknown"))
     }
 

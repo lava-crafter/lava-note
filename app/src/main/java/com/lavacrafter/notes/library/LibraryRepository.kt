@@ -35,6 +35,7 @@ class LibraryRepository(
 
     fun notesForSelection(folderId: Long?): Flow<List<NoteEntity>> = when (folderId) {
         null -> noteDao.getAllNotes()
+        HOME_FOLDER_ID -> noteDao.getRootNotes()
         RECENT_FOLDER_ID -> noteDao.getRecentNotes()
         TRASH_FOLDER_ID -> noteDao.getTrashNotes()
         else -> noteDao.getNotesInFolder(folderId)
@@ -363,11 +364,6 @@ class LibraryRepository(
         }
 
         cleanupFailure?.let { throw it }
-    }
-
-    private companion object {
-        const val RECENT_FOLDER_ID = -1L
-        const val TRASH_FOLDER_ID = -2L
     }
 
     private fun String.folderCopyName(): String {

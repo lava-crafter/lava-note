@@ -1,5 +1,8 @@
 package com.lavacrafter.notes
 
+import com.lavacrafter.notes.library.HOME_FOLDER_ID
+import com.lavacrafter.notes.library.RECENT_FOLDER_ID
+import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import com.lavacrafter.notes.workspace.TabId
 import com.lavacrafter.notes.workspace.WorkspaceId
 import com.lavacrafter.notes.workspace.WorkspaceMetadata
@@ -16,6 +19,11 @@ class HomeWorkspaceScopeTest {
     @Test
     fun allNotesContainsOnlyPinnedWorkspaces() {
         assertEquals(listOf(pinned), homeWorkspaceScope(null, catalog))
+    }
+
+    @Test
+    fun homeFolderContainsOnlyPinnedWorkspaces() {
+        assertEquals(listOf(pinned), homeWorkspaceScope(HOME_FOLDER_ID, catalog))
     }
 
     @Test

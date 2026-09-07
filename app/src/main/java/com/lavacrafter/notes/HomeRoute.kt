@@ -61,7 +61,10 @@ import kotlinx.coroutines.withContext
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.data.LibraryContentMode
+import com.lavacrafter.notes.library.HOME_FOLDER_ID
 import com.lavacrafter.notes.library.LibraryPdfImportCoordinator
+import com.lavacrafter.notes.library.RECENT_FOLDER_ID
+import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import com.lavacrafter.notes.library.ui.LibraryContent
 import com.lavacrafter.notes.library.ui.LibraryEntryKind
 import com.lavacrafter.notes.library.ui.LibraryEntryUiModel
@@ -224,7 +227,8 @@ fun HomeRoute(
                     .padding(padding)
                     .background(MaterialTheme.colorScheme.surface),
             ) {
-                val canCreateInCurrentLocation = selectedFolderId?.let { it >= 0L } ?: true
+                val canCreateInCurrentLocation = selectedFolderId != RECENT_FOLDER_ID &&
+                    selectedFolderId != TRASH_FOLDER_ID
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val compactWorkspaceLayout = maxHeight <= 400.dp
                     Column(modifier = Modifier.fillMaxSize()) {
@@ -248,7 +252,7 @@ fun HomeRoute(
                     val childFolders = folders
                         .filter { folder ->
                             when {
-                                selectedFolder == null -> folder.parentId == null
+                                selectedFolder == null || selectedFolder == HOME_FOLDER_ID -> folder.parentId == null
                                 selectedFolder >= 0L -> folder.parentId == selectedFolder
                                 else -> false
                             }
@@ -489,7 +493,7 @@ internal fun homeWorkspaceScope(
     selectedFolderId: Long?,
     catalogWorkspaces: List<com.lavacrafter.notes.workspace.WorkspaceState>,
 ): List<com.lavacrafter.notes.workspace.WorkspaceState> = when (selectedFolderId) {
-    null -> catalogWorkspaces.filter { it.metadata.isPinned }
+    null, HOME_FOLDER_ID -> catalogWorkspaces.filter { it.metadata.isPinned }
     RECENT_FOLDER_ID -> catalogWorkspaces.filterNot { it.metadata.isPinned }
     else -> emptyList()
 }
@@ -669,6 +673,7 @@ private fun homeScopeTitle(
     folders: List<FolderEntity>,
 ): String = when (selectedFolderId) {
     null -> stringResource(R.string.home_all_notes)
+    HOME_FOLDER_ID -> stringResource(R.string.home_folder)
     RECENT_FOLDER_ID -> stringResource(R.string.home_recent)
     TRASH_FOLDER_ID -> stringResource(R.string.home_trash)
     else -> folders.find { it.id == selectedFolderId }?.name
@@ -681,6 +686,7 @@ private fun homeSearchPlaceholder(
     folders: List<com.lavacrafter.notes.data.FolderEntity>,
 ): String = when (selectedFolderId) {
     null -> stringResource(R.string.home_search_notes)
+    HOME_FOLDER_ID -> stringResource(R.string.home_search_home_folder)
     RECENT_FOLDER_ID -> stringResource(R.string.home_search_recent)
     TRASH_FOLDER_ID -> stringResource(R.string.home_search_trash)
     else -> stringResource(
@@ -689,6 +695,3 @@ private fun homeSearchPlaceholder(
             ?: stringResource(R.string.home_folder_fallback),
     )
 }
-
-internal const val RECENT_FOLDER_ID = -1L
-internal const val TRASH_FOLDER_ID = -2L
