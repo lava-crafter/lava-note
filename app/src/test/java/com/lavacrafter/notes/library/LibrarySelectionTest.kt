@@ -14,7 +14,14 @@ class LibrarySelectionTest {
     }
 
     @Test
-    fun backNavigatesUpFolderHierarchyBeforeReturningToLanding() {
+    fun onlySelectNavigationHandlesBackInsideTheLibrary() {
+        assertEquals(true, LibraryBackNavigation.Select(HOME_FOLDER_ID).handlesBackInLibrary())
+        assertEquals(false, LibraryBackNavigation.Exit.handlesBackInLibrary())
+        assertEquals(false, LibraryBackNavigation.Pending.handlesBackInLibrary())
+    }
+
+    @Test
+    fun backNavigatesUpFolderHierarchyBeforeReturningToFolderRootScope() {
         val folders = listOf(
             folder(id = 1L, name = "Root"),
             folder(id = 2L, name = "Child", parentId = 1L),
@@ -23,19 +30,33 @@ class LibrarySelectionTest {
 
         assertEquals(
             LibraryBackNavigation.Select(2L),
-            libraryBackNavigation(3L, folders, HomeLanding.ALL_NOTES),
+            libraryBackNavigation(3L, folders, HomeLanding.ALL_NOTES, FolderRootScope.ALL_NOTES),
         )
         assertEquals(
             LibraryBackNavigation.Select(1L),
-            libraryBackNavigation(2L, folders, HomeLanding.ALL_NOTES),
+            libraryBackNavigation(2L, folders, HomeLanding.ALL_NOTES, FolderRootScope.ALL_NOTES),
         )
         assertEquals(
             LibraryBackNavigation.Select(null),
-            libraryBackNavigation(1L, folders, HomeLanding.ALL_NOTES),
+            libraryBackNavigation(1L, folders, HomeLanding.ALL_NOTES, FolderRootScope.ALL_NOTES),
         )
         assertEquals(
             LibraryBackNavigation.Exit,
-            libraryBackNavigation(null, folders, HomeLanding.ALL_NOTES),
+            libraryBackNavigation(null, folders, HomeLanding.ALL_NOTES, FolderRootScope.ALL_NOTES),
+        )
+    }
+
+    @Test
+    fun rootFolderBackReturnsToTheSyntheticRootItWasEnteredFrom() {
+        val folders = listOf(folder(id = 1L, name = "Root"))
+
+        assertEquals(
+            LibraryBackNavigation.Select(HOME_FOLDER_ID),
+            libraryBackNavigation(1L, folders, HomeLanding.RECENT_NOTES, FolderRootScope.HOME_FOLDER),
+        )
+        assertEquals(
+            LibraryBackNavigation.Select(null),
+            libraryBackNavigation(1L, folders, HomeLanding.HOME_FOLDER, FolderRootScope.ALL_NOTES),
         )
     }
 
@@ -58,7 +79,7 @@ class LibrarySelectionTest {
                 assertEquals(
                     "landing=$landing selected=$selectedFolderId",
                     expected,
-                    libraryBackNavigation(selectedFolderId, emptyList(), landing),
+                    libraryBackNavigation(selectedFolderId, emptyList(), landing, FolderRootScope.HOME_FOLDER),
                 )
             }
         }
@@ -74,19 +95,19 @@ class LibrarySelectionTest {
 
         assertEquals(
             LibraryBackNavigation.Select(HOME_FOLDER_ID),
-            libraryBackNavigation(1L, folders, HomeLanding.HOME_FOLDER),
+            libraryBackNavigation(1L, folders, HomeLanding.HOME_FOLDER, FolderRootScope.HOME_FOLDER),
         )
         assertEquals(
             LibraryBackNavigation.Select(2L),
-            libraryBackNavigation(3L, folders, HomeLanding.HOME_FOLDER),
+            libraryBackNavigation(3L, folders, HomeLanding.HOME_FOLDER, FolderRootScope.HOME_FOLDER),
         )
         assertEquals(
             LibraryBackNavigation.Select(HOME_FOLDER_ID),
-            libraryBackNavigation(2L, folders, HomeLanding.HOME_FOLDER),
+            libraryBackNavigation(2L, folders, HomeLanding.HOME_FOLDER, FolderRootScope.HOME_FOLDER),
         )
         assertEquals(
             LibraryBackNavigation.Select(HOME_FOLDER_ID),
-            libraryBackNavigation(404L, folders, HomeLanding.HOME_FOLDER),
+            libraryBackNavigation(404L, folders, HomeLanding.HOME_FOLDER, FolderRootScope.HOME_FOLDER),
         )
     }
 

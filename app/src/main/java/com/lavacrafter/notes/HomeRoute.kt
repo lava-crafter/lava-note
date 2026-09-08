@@ -67,6 +67,7 @@ import com.lavacrafter.notes.library.LibraryBackNavigation
 import com.lavacrafter.notes.library.LibraryPdfImportCoordinator
 import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
+import com.lavacrafter.notes.library.handlesBackInLibrary
 import com.lavacrafter.notes.library.ui.LibraryContent
 import com.lavacrafter.notes.library.ui.LibraryEntryKind
 import com.lavacrafter.notes.library.ui.LibraryEntryUiModel
@@ -122,7 +123,7 @@ fun HomeRoute(
     var sort by remember { mutableStateOf(LibrarySort.NAME) }
     var importingNoteIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
 
-    BackHandler(enabled = homeBackNavigation !is LibraryBackNavigation.Exit) {
+    BackHandler(enabled = homeBackNavigation.handlesBackInLibrary()) {
         viewModel.navigateBackInLibrary()
     }
 

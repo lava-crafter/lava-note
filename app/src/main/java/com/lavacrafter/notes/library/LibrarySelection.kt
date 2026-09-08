@@ -14,6 +14,18 @@ internal fun HomeLanding.toLibrarySelectionId(): Long? = when (this) {
     HomeLanding.RECENT_NOTES -> RECENT_FOLDER_ID
 }
 
+/** The synthetic root from which the current persisted-folder hierarchy was entered. */
+internal enum class FolderRootScope(val selectionId: Long?) {
+    HOME_FOLDER(HOME_FOLDER_ID),
+    ALL_NOTES(null),
+}
+
+internal fun HomeLanding.toFolderRootScopeOrNull(): FolderRootScope? = when (this) {
+    HomeLanding.HOME_FOLDER -> FolderRootScope.HOME_FOLDER
+    HomeLanding.ALL_NOTES -> FolderRootScope.ALL_NOTES
+    HomeLanding.RECENT_NOTES -> null
+}
+
 internal sealed interface LibraryBackNavigation {
     data class Select(val folderId: Long?) : LibraryBackNavigation
 
@@ -22,10 +34,13 @@ internal sealed interface LibraryBackNavigation {
     data object Pending : LibraryBackNavigation
 }
 
+internal fun LibraryBackNavigation.handlesBackInLibrary(): Boolean = this is LibraryBackNavigation.Select
+
 internal fun libraryBackNavigation(
     selectedFolderId: Long?,
     folders: List<FolderEntity>,
     landing: HomeLanding,
+    folderRootScope: FolderRootScope,
 ): LibraryBackNavigation {
     val landingSelectionId = landing.toLibrarySelectionId()
     if (selectedFolderId == landingSelectionId) return LibraryBackNavigation.Exit
@@ -35,7 +50,7 @@ internal fun libraryBackNavigation(
             .orderedTree()
             .firstOrNull { node -> node.folder.id == selectedFolderId }
         val parentFolderId = selectedNode?.ancestorIds?.lastOrNull()
-        return LibraryBackNavigation.Select(parentFolderId ?: landingSelectionId)
+        return LibraryBackNavigation.Select(parentFolderId ?: folderRootScope.selectionId)
     }
 
     return LibraryBackNavigation.Select(landingSelectionId)

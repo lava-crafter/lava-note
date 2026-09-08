@@ -47,6 +47,7 @@ import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.data.LibraryContentMode
 import com.lavacrafter.notes.library.ui.LibraryContent
 import com.lavacrafter.notes.library.LibraryBackNavigation
+import com.lavacrafter.notes.library.HOME_FOLDER_ID
 import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.ui.LibraryEntryKind
 import com.lavacrafter.notes.library.ui.LibraryEntryUiModel
@@ -1085,7 +1086,7 @@ class HomeComposeUiTest {
     }
 
     @Test
-    fun routeBackNavigatesToParentThenConfiguredLanding() {
+    fun routeBackNavigatesToParentThenTheFolderOrigin() {
         val container = AppContainer(composeRule.activity.applicationContext)
         val originalLanding = runBlocking { container.appPreferences.homeLanding.first() }
         val suffix = System.nanoTime() % 1_000_000
@@ -1101,7 +1102,6 @@ class HomeComposeUiTest {
         }
         val libraryViewModel = container.viewModelFactory.create(LibraryViewModel::class.java)
         val workspaceViewModel = container.viewModelFactory.create(WorkspaceViewModel::class.java)
-        libraryViewModel.selectFolder(childFolderId)
 
         try {
             composeRule.setContent {
@@ -1118,6 +1118,10 @@ class HomeComposeUiTest {
                 }
             }
             composeRule.waitUntil(5_000) {
+                libraryViewModel.homeBackNavigation.value == LibraryBackNavigation.Exit
+            }
+            composeRule.runOnIdle { libraryViewModel.selectFolder(childFolderId) }
+            composeRule.waitUntil(5_000) {
                 libraryViewModel.homeBackNavigation.value == LibraryBackNavigation.Select(rootFolderId)
             }
 
@@ -1129,6 +1133,28 @@ class HomeComposeUiTest {
                     libraryViewModel.homeBackNavigation.value == LibraryBackNavigation.Select(null)
             }
 
+            composeRule.runOnIdle {
+                composeRule.activity.onBackPressedDispatcher.onBackPressed()
+            }
+            composeRule.waitUntil(5_000) {
+                libraryViewModel.selectedFolderId.value == null &&
+                    libraryViewModel.homeBackNavigation.value == LibraryBackNavigation.Exit
+            }
+
+            composeRule.runOnIdle {
+                libraryViewModel.selectFolder(HOME_FOLDER_ID)
+                libraryViewModel.selectFolder(rootFolderId)
+            }
+            composeRule.waitUntil(5_000) {
+                libraryViewModel.homeBackNavigation.value == LibraryBackNavigation.Select(HOME_FOLDER_ID)
+            }
+            composeRule.runOnIdle {
+                composeRule.activity.onBackPressedDispatcher.onBackPressed()
+            }
+            composeRule.waitUntil(5_000) {
+                libraryViewModel.selectedFolderId.value == HOME_FOLDER_ID &&
+                    libraryViewModel.homeBackNavigation.value == LibraryBackNavigation.Select(null)
+            }
             composeRule.runOnIdle {
                 composeRule.activity.onBackPressedDispatcher.onBackPressed()
             }

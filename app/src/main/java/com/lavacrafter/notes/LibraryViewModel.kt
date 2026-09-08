@@ -10,12 +10,14 @@ import com.lavacrafter.notes.data.LibraryLocationKey
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_COLOR
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_NAME
+import com.lavacrafter.notes.library.FolderRootScope
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
 import com.lavacrafter.notes.library.LibraryBackNavigation
 import com.lavacrafter.notes.library.LibraryRepository
 import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import com.lavacrafter.notes.library.libraryBackNavigation
+import com.lavacrafter.notes.library.toFolderRootScopeOrNull
 import com.lavacrafter.notes.library.toLibrarySelectionId
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.Flow
@@ -24,6 +26,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -38,15 +41,17 @@ class LibraryViewModel(
     private val _selectedFolderId = MutableStateFlow<Long?>(HOME_FOLDER_ID)
     val selectedFolderId: StateFlow<Long?> = _selectedFolderId.asStateFlow()
     private var hasExplicitSelection = false
-    private val _homeLanding = MutableStateFlow<HomeLanding?>(null)
+    private val _sessionLanding = MutableStateFlow<HomeLanding?>(null)
+    private val _folderRootScope = MutableStateFlow(FolderRootScope.HOME_FOLDER)
 
     internal val homeBackNavigation: StateFlow<LibraryBackNavigation> = combine(
         _selectedFolderId,
         folders,
-        _homeLanding,
-    ) { selectedFolderId, folders, homeLanding ->
-        homeLanding?.let { landing ->
-            libraryBackNavigation(selectedFolderId, folders, landing)
+        _sessionLanding,
+        _folderRootScope,
+    ) { selectedFolderId, folders, sessionLanding, folderRootScope ->
+        sessionLanding?.let { landing ->
+            libraryBackNavigation(selectedFolderId, folders, landing, folderRootScope)
         } ?: LibraryBackNavigation.Pending
     }.stateIn(
         viewModelScope,
@@ -71,23 +76,25 @@ class LibraryViewModel(
 
     init {
         viewModelScope.launch {
-            var initialized = false
-            appPreferences.homeLanding.collect { landing ->
-                if (!initialized) {
-                    _selectedFolderId.value = selectionAfterInitialLanding(
-                        currentSelection = _selectedFolderId.value,
-                        hasExplicitSelection = hasExplicitSelection,
-                        landing = landing,
-                    )
-                    initialized = true
-                }
-                _homeLanding.value = landing
+            val landing = appPreferences.homeLanding.first()
+            if (!hasExplicitSelection) {
+                _selectedFolderId.value = selectionAfterInitialLanding(
+                    currentSelection = _selectedFolderId.value,
+                    hasExplicitSelection = false,
+                    landing = landing,
+                )
+                landing.toFolderRootScopeOrNull()?.let { _folderRootScope.value = it }
             }
+            _sessionLanding.value = landing
         }
     }
 
     fun selectFolder(folderId: Long?) {
         hasExplicitSelection = true
+        when (folderId) {
+            HOME_FOLDER_ID -> _folderRootScope.value = FolderRootScope.HOME_FOLDER
+            null -> _folderRootScope.value = FolderRootScope.ALL_NOTES
+        }
         _selectedFolderId.value = folderId
     }
 
@@ -144,6 +151,7 @@ class LibraryViewModel(
             _selectedFolderId.value = selectedFolderAfterDeletion(
                 selectedFolderId = _selectedFolderId.value,
                 deletedFolderIds = deletedFolderIds,
+                folderRootScope = _folderRootScope.value,
             )
         }
     }
@@ -188,7 +196,12 @@ private fun Long?.toLibraryLocationKey(): LibraryLocationKey = when (this) {
 internal fun selectedFolderAfterDeletion(
     selectedFolderId: Long?,
     deletedFolderIds: Set<Long>,
-): Long? = selectedFolderId?.takeUnless(deletedFolderIds::contains)
+    folderRootScope: FolderRootScope,
+): Long? = if (selectedFolderId in deletedFolderIds) {
+    folderRootScope.selectionId
+} else {
+    selectedFolderId
+}
 
 internal fun selectionAfterInitialLanding(
     currentSelection: Long?,
