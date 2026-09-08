@@ -73,11 +73,17 @@ class LibraryEntryUiModelTest {
     }
 
     @Test
-    fun folderRibbonCellSizeScalesWithTheActualContentWidth() {
-        assertEquals(LibraryFolderCellSize(108.dp, 112.dp), resolveLibraryFolderCellSize(599.dp))
-        assertEquals(LibraryFolderCellSize(132.dp, 120.dp), resolveLibraryFolderCellSize(600.dp))
-        assertEquals(LibraryFolderCellSize(132.dp, 120.dp), resolveLibraryFolderCellSize(839.dp))
-        assertEquals(LibraryFolderCellSize(160.dp, 128.dp), resolveLibraryFolderCellSize(840.dp))
+    fun gridCellLayoutUsesTheAdaptiveGridColumnWidths() {
+        assertEquals(LibraryGridCellLayout(columns = 1, cellWidth = 328.dp), resolveLibraryGridCellLayout(360.dp, 160.dp))
+        assertEquals(
+            LibraryGridCellLayout(columns = 3, cellWidth = 181.33333.dp),
+            resolveLibraryGridCellLayout(600.dp, 180.dp),
+        )
+        assertEquals(
+            LibraryGridCellLayout(columns = 3, cellWidth = 261.33333.dp),
+            resolveLibraryGridCellLayout(840.dp, 220.dp),
+        )
+        assertEquals(LibraryGridCellLayout(columns = 5, cellWidth = 224.dp), resolveLibraryGridCellLayout(1200.dp, 220.dp))
     }
 
     private companion object {

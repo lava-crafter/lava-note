@@ -9,6 +9,7 @@ internal inline fun Modifier.automationTag(tag: String?): Modifier = this
 @Suppress("UNUSED_PARAMETER", "NOTHING_TO_INLINE")
 internal object AutomationTags {
     inline val homeRoot: String? get() = null
+    inline val homeFolder: String? get() = null
     inline val homeAllNotes: String? get() = null
     inline val homeRecent: String? get() = null
     inline val homeToggleSidebar: String? get() = null
@@ -22,6 +23,7 @@ internal object AutomationTags {
     inline val settingsPostStrokeCorrection: String? get() = null
     inline val settingsStrokePrediction: String? get() = null
     inline val settingsDarkMode: String? get() = null
+    inline val settingsHomeLanding: String? get() = null
     inline val settingsUiShape: String? get() = null
     inline val settingsToolbarDocking: String? get() = null
     inline val settingsToolbarReset: String? get() = null

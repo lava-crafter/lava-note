@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -31,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.library.HOME_FOLDER_ID
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass
 import org.junit.Assert.assertEquals
@@ -75,7 +77,36 @@ class HomeSidebarComposeUiTest {
     }
 
     @Test
+    fun railSelectsHomeFolderBeforeAllNotesAndRecent() {
+        var selectedFolderId: Long? = null
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                HomeSidebar(
+                    folders = testFolders,
+                    selectedFolderId = HOME_FOLDER_ID,
+                    windowClass = LavaWindowClass(LavaWindowWidthClass.EXPANDED),
+                    onFolderSelected = { selectedFolderId = it },
+                    onAddFolder = { _, _, _, _ -> },
+                    onFolderLongClick = {},
+                    onSettingsClick = {},
+                ) {
+                    Text("Library content")
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag(AutomationTags.homeFolder)
+            .assertIsDisplayed()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, true))
+        composeRule.onNodeWithTag(AutomationTags.homeFolder).performClick()
+        composeRule.runOnIdle { assertEquals(HOME_FOLDER_ID, selectedFolderId) }
+    }
+
+    @Test
     fun mediumLayoutTogglesFolderPaneWithoutRemovingRail() {
+        var selectedFolderId: Long? = null
+
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 Box(
@@ -88,7 +119,7 @@ class HomeSidebarComposeUiTest {
                         folders = testFolders,
                         selectedFolderId = null,
                         windowClass = LavaWindowClass(LavaWindowWidthClass.MEDIUM),
-                        onFolderSelected = {},
+                    onFolderSelected = { selectedFolderId = it },
                         onAddFolder = { _, _, _, _ -> },
                         onFolderLongClick = {},
                         onSettingsClick = {},
@@ -102,6 +133,8 @@ class HomeSidebarComposeUiTest {
         }
 
         composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_recent)).assertIsDisplayed()
+        composeRule.onNodeWithTag(AutomationTags.homeFolder).assertIsDisplayed().performClick()
+        composeRule.runOnIdle { assertEquals(HOME_FOLDER_ID, selectedFolderId) }
         composeRule.onAllNodesWithText("Root").assertCountEquals(0)
         val railBoundsBefore = composeRule
             .onNodeWithText(composeRule.activity.getString(R.string.home_recent))
@@ -153,6 +186,10 @@ class HomeSidebarComposeUiTest {
                 }
             }
         }
+
+        composeRule.onNodeWithText("Open navigation").performClick()
+        composeRule.onNodeWithTag(AutomationTags.homeFolder).assertIsDisplayed().performClick()
+        composeRule.runOnIdle { assertEquals(HOME_FOLDER_ID, selectedFolderId) }
 
         composeRule.onNodeWithText("Open navigation").performClick()
         scrollDrawerFoldersUntilDisplayed { composeRule.onNodeWithText("Root").assertIsDisplayed() }

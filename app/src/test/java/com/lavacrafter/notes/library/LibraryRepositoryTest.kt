@@ -7,9 +7,11 @@ import com.lavacrafter.notes.data.AssetCopyMode
 import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.data.NoteEntity
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -64,6 +66,29 @@ class LibraryRepositoryTest {
         assertTrue(fileStore.branchPageContentFile(noteId, DEFAULT_NOTE_BRANCH_ID).isFile)
         assertTrue(fileStore.branchSnapshotFile(noteId, DEFAULT_NOTE_BRANCH_ID).isFile)
         assertTrue(fileStore.branchOperationFile(noteId, DEFAULT_NOTE_BRANCH_ID).isFile)
+    }
+
+    @Test
+    fun homeSelectionContainsOnlyActiveRootNotesWhileAllNotesRemainsFlattened() = runBlocking {
+        val nestedFolderId = database.noteDao().insertFolder(FolderEntity(name = "Nested"))
+        val rootNoteId = database.noteDao().insertNote(
+            NoteEntity(title = "Root", folderId = null, createdAt = 100L),
+        )
+        val nestedNoteId = database.noteDao().insertNote(
+            NoteEntity(title = "Nested", folderId = nestedFolderId, createdAt = 200L),
+        )
+        database.noteDao().insertNote(
+            NoteEntity(title = "Trashed root", folderId = null, createdAt = 300L, deletedAt = 400L),
+        )
+
+        assertEquals(
+            listOf(rootNoteId),
+            repository.notesForSelection(HOME_FOLDER_ID).first().map(NoteEntity::id),
+        )
+        assertEquals(
+            listOf(nestedNoteId, rootNoteId),
+            repository.notesForSelection(null).first().map(NoteEntity::id),
+        )
     }
 
     @Test

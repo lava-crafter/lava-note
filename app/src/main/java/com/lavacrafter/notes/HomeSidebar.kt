@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Note
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.DrawerValue
@@ -48,6 +49,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.automation.AutomationTags
+import com.lavacrafter.notes.library.HOME_FOLDER_ID
+import com.lavacrafter.notes.library.RECENT_FOLDER_ID
+import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.ui.adaptive.LavaNavigationLayout
@@ -223,6 +227,13 @@ private fun HomeNavigationRail(
         },
     ) {
         HomeRailItem(
+            labelRes = R.string.home_folder,
+            icon = { Icon(Icons.Default.Home, contentDescription = null) },
+            selected = selectedFolderId == HOME_FOLDER_ID,
+            onClick = { onFolderSelected(HOME_FOLDER_ID) },
+            modifier = Modifier.automationTag(AutomationTags.homeFolder),
+        )
+        HomeRailItem(
             labelRes = R.string.home_all_notes,
             icon = { Icon(Icons.AutoMirrored.Filled.Note, contentDescription = null) },
             selected = selectedFolderId == null,
@@ -232,15 +243,15 @@ private fun HomeNavigationRail(
         HomeRailItem(
             labelRes = R.string.home_recent,
             icon = { Icon(Icons.Default.Schedule, contentDescription = null) },
-            selected = selectedFolderId == -1L,
-            onClick = { onFolderSelected(-1L) },
+            selected = selectedFolderId == RECENT_FOLDER_ID,
+            onClick = { onFolderSelected(RECENT_FOLDER_ID) },
             modifier = Modifier.automationTag(AutomationTags.homeRecent),
         )
         HomeRailItem(
             labelRes = R.string.home_trash,
             icon = { Icon(Icons.Default.Delete, contentDescription = null) },
-            selected = selectedFolderId == -2L,
-            onClick = { onFolderSelected(-2L) },
+            selected = selectedFolderId == TRASH_FOLDER_ID,
+            onClick = { onFolderSelected(TRASH_FOLDER_ID) },
         )
         Spacer(modifier = Modifier.weight(1f))
         HomeRailItem(

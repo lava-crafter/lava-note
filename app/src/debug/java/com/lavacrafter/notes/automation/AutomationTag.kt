@@ -8,6 +8,7 @@ internal fun Modifier.automationTag(tag: String?): Modifier = if (tag == null) t
 
 internal object AutomationTags {
     const val homeRoot = "home-root"
+    const val homeFolder = "home-scope-folder"
     const val homeAllNotes = "home-scope-all-notes"
     const val homeRecent = "home-scope-recent"
     const val homeToggleSidebar = "home-action-toggle-sidebar"
@@ -21,6 +22,7 @@ internal object AutomationTags {
     const val settingsPostStrokeCorrection = "settings-action-post-stroke-correction"
     const val settingsStrokePrediction = "settings-action-stroke-prediction"
     const val settingsDarkMode = "settings-action-dark-mode"
+    const val settingsHomeLanding = "settings-action-home-landing"
     const val settingsUiShape = "settings-action-ui-shape"
     const val settingsToolbarDocking = "settings-action-toolbar-docking"
     const val settingsToolbarReset = "settings-action-toolbar-reset"
