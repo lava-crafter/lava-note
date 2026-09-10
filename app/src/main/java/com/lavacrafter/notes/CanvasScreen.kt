@@ -1553,6 +1553,9 @@ internal fun CanvasScreen(
                 )
             },
             cancelViewportFling = viewportController::cancelFling,
+            beginTouchNavigationTransaction = viewportController::beginTouchNavigationTransaction,
+            commitTouchNavigationTransaction = viewportController::commitTouchNavigationTransaction,
+            rollbackTouchNavigationTransaction = { viewportController.rollbackTouchNavigationTransaction() },
             onTouchNavigationInteractionStart = {
                 selectionUiController.clearSelectionUi()
                 pasteMenuState = null
@@ -1918,6 +1921,10 @@ internal fun CanvasScreen(
                             }
                             true
                         } else if (inputOwner == CanvasInputOwner.Palm) {
+                            // Keep the navigation stream informed even though canvas ownership
+                            // consumes this event, so a late obvious-palm veto can roll back its
+                            // already-applied viewport transaction.
+                            lowLatencyTouchDispatcher.onTouch(inkView, rawEvent)
                             if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && WorkspaceInputTrace.isBoundaryEvent(rawEvent)) {
                                 Log.d(
                                     LONG_NOTE_INK_EXPERIMENT_TAG,

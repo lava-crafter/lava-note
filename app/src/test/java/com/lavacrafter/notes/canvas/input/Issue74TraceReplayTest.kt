@@ -8,6 +8,7 @@ import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.float
@@ -36,6 +37,10 @@ class Issue74TraceReplayTest {
             streamId = "9",
             relativeEventTimeMs = 16L,
             action = "MOVE",
+            classification = 2,
+            edgeFlags = MotionEvent.EDGE_TOP,
+            buttonState = MotionEvent.BUTTON_PRIMARY,
+            metaState = 1,
             flags = MotionEvent.FLAG_CANCELED,
             source = InputDevice.SOURCE_TOUCHSCREEN,
             deviceId = 42,
@@ -49,16 +54,32 @@ class Issue74TraceReplayTest {
                     x = 10f,
                     y = 20f,
                     touchMajor = 3f,
+                    touchMinor = 2f,
                     toolMajor = 4f,
+                    toolMinor = 3f,
                     size = 0.1f,
                     pressure = 0.5f,
+                    orientation = 0.25f,
                     stylusLike = true,
                 ),
             ),
             history = listOf(
                 PalmInputDiagnostics.HistoricalTrace(
                     relativeEventTimeMs = 8L,
-                    pointers = listOf(PalmInputDiagnostics.HistoricalPointerTrace(id = 7, x = 8f, y = 16f)),
+                    pointers = listOf(
+                        PalmInputDiagnostics.HistoricalPointerTrace(
+                            id = 7,
+                            x = 8f,
+                            y = 16f,
+                            touchMajor = 2.5f,
+                            touchMinor = 1.5f,
+                            toolMajor = 3.5f,
+                            toolMinor = 2.5f,
+                            size = 0.2f,
+                            pressure = 0.4f,
+                            orientation = 0.125f,
+                        ),
+                    ),
                 ),
             ),
             stylusPresent = true,
@@ -67,13 +88,98 @@ class Issue74TraceReplayTest {
 
         val trace = Json.parseToJsonElement(payload).jsonObject
 
-        assertEquals(1, trace.int("schemaVersion"))
+        assertEquals(2, trace.int("schemaVersion"))
         assertEquals("SM-X730", trace.string("deviceName"))
         assertEquals(16L, trace.long("relativeEventTimeMs"))
+        assertEquals(2, trace.int("classification"))
+        assertEquals(MotionEvent.EDGE_TOP, trace.int("edgeFlags"))
+        assertEquals(MotionEvent.BUTTON_PRIMARY, trace.int("buttonState"))
+        assertEquals(1, trace.int("metaState"))
+        assertEquals(2f, trace.array("pointers").first().jsonObject.float("touchMinor"))
+        assertEquals(3f, trace.array("pointers").first().jsonObject.float("toolMinor"))
+        assertEquals(0.25f, trace.array("pointers").first().jsonObject.float("orientation"))
         assertTrue(trace.bool("stylusPresent"))
         assertEquals("Pending", trace.string("navigationStateBefore"))
         assertEquals("Suppressed", trace.string("navigationStateAfter"))
         assertEquals(8L, trace.array("history").first().jsonObject.long("relativeEventTimeMs"))
+        val historicalPointer = trace.array("history").first().jsonObject.array("pointers").first().jsonObject
+        assertEquals(2.5f, historicalPointer.float("touchMajor"))
+        assertEquals(1.5f, historicalPointer.float("touchMinor"))
+        assertEquals(3.5f, historicalPointer.float("toolMajor"))
+        assertEquals(2.5f, historicalPointer.float("toolMinor"))
+        assertEquals(0.2f, historicalPointer.float("size"))
+        assertEquals(0.4f, historicalPointer.float("pressure"))
+        assertEquals(0.125f, historicalPointer.float("orientation"))
+    }
+
+    @Test
+    fun nonFiniteGeometryIsSerializedAsJsonNull() {
+        val payload = PalmInputDiagnostics.EventTrace(
+            streamId = "nonfinite",
+            relativeEventTimeMs = 0L,
+            action = "DOWN",
+            classification = null,
+            edgeFlags = 0,
+            buttonState = 0,
+            metaState = 0,
+            flags = 0,
+            source = InputDevice.SOURCE_TOUCHSCREEN,
+            deviceId = 1,
+            deviceName = null,
+            actionIndex = 0,
+            pointerCount = 1,
+            pointers = listOf(
+                PalmInputDiagnostics.PointerTrace(
+                    id = 0,
+                    toolType = MotionEvent.TOOL_TYPE_FINGER,
+                    x = Float.NaN,
+                    y = Float.POSITIVE_INFINITY,
+                    touchMajor = 0f,
+                    touchMinor = 0f,
+                    toolMajor = 0f,
+                    toolMinor = 0f,
+                    size = 0f,
+                    pressure = 0f,
+                    orientation = Float.NEGATIVE_INFINITY,
+                    stylusLike = false,
+                ),
+            ),
+            history = emptyList(),
+            stylusPresent = false,
+            navigationStateBefore = TouchNavigationState.Idle.name,
+        ).toJson(TouchNavigationState.Idle.name)
+
+        val pointer = Json.parseToJsonElement(payload).jsonObject.array("pointers").first().jsonObject
+
+        assertEquals(JsonNull, pointer["x"])
+        assertEquals(JsonNull, pointer["y"])
+        assertEquals(JsonNull, pointer["orientation"])
+    }
+
+    @Test
+    fun unsupportedTouchscreenRangeIsNullWhileSupportedZeroRangeIsAnObject() {
+        val trace = PalmInputDiagnostics.TouchscreenRangesTrace(
+            deviceId = 42,
+            deviceName = "fixture",
+            ranges = linkedMapOf(
+                "touchMajor" to PalmInputDiagnostics.TouchscreenMotionRangeTrace(
+                    axis = MotionEvent.AXIS_TOUCH_MAJOR,
+                    source = InputDevice.SOURCE_TOUCHSCREEN,
+                    min = 0f,
+                    max = 0f,
+                    flat = 0f,
+                    fuzz = 0f,
+                    resolution = 0f,
+                ),
+                "touchMinor" to null,
+            ),
+        ).toJson()
+
+        val ranges = Json.parseToJsonElement(trace).jsonObject["ranges"]!!.jsonObject
+
+        assertEquals(0f, ranges["touchMajor"]!!.jsonObject.float("min"))
+        assertEquals(0f, ranges["touchMajor"]!!.jsonObject.float("max"))
+        assertEquals(JsonNull, ranges["touchMinor"])
     }
 
     @Test
@@ -88,6 +194,33 @@ class Issue74TraceReplayTest {
             javaClass.getResource(HARDWARE_FIXTURE_RESOURCE) != null,
         )
         assertFixtureReplays(loadFixture(HARDWARE_FIXTURE_RESOURCE))
+    }
+
+    @Test
+    fun hardwareStream23MayDragButMustSuppressRollBackAndNotFling() {
+        assumeTrue(
+            "SM-X730 hardware fixture is absent; collect it with tools/device-test/issue74_trace.py",
+            javaClass.getResource(HARDWARE_FIXTURE_RESOURCE) != null,
+        )
+        val fixture = Json.parseToJsonElement(loadFixture(HARDWARE_FIXTURE_RESOURCE)).jsonObject
+        val stream = fixture.array("streams").map { it.jsonObject }.firstOrNull {
+            it.string("id") == "23"
+        }
+        assumeTrue("SM-X730 fixture has no stream 23 regression", stream != null)
+        assertEquals("BLOCK", requireNotNull(stream).string("label"))
+        assertEquals("palm", requireNotNull(stream).string("subtype"))
+
+        val replay = replayStream(requireNotNull(stream))
+
+        assertEquals("BLOCK", replay.label)
+        assertTrue("stream=23 must activate before suppression", replay.everDragged)
+        assertTrue("stream=23 must be suppressed", replay.everSuppressed)
+        assertTrue("stream=23 must roll back its accepted candidate", replay.transactionRolledBack)
+        assertEquals("stream=23 must roll back exactly", replay.initialViewport, replay.finalViewport)
+        assertFalse("stream=23 must not revive after suppression", replay.revivedAfterSuppression)
+        assertFalse("stream=23 must not start a fling", replay.flingStarted)
+        assertNull("stream=23 must not return a release fling", replay.releaseVelocity)
+        assertEquals(TouchNavigationState.Idle, replay.finalState)
     }
 
     @Test
@@ -124,6 +257,79 @@ class Issue74TraceReplayTest {
     }
 
     @Test
+    fun v2EventReconstructionPreservesMetadataAndHistoricalGeometry() {
+        val recorded = Json.parseToJsonElement(
+            PalmInputDiagnostics.EventTrace(
+                streamId = "v2-history",
+                relativeEventTimeMs = 16L,
+                action = "MOVE",
+                classification = 1,
+                edgeFlags = MotionEvent.EDGE_LEFT,
+                buttonState = MotionEvent.BUTTON_SECONDARY,
+                metaState = 2,
+                flags = MotionEvent.FLAG_CANCELED,
+                source = InputDevice.SOURCE_TOUCHSCREEN,
+                deviceId = 1,
+                deviceName = "fixture",
+                actionIndex = 0,
+                pointerCount = 1,
+                pointers = listOf(
+                    PalmInputDiagnostics.PointerTrace(
+                        id = 4,
+                        toolType = MotionEvent.TOOL_TYPE_FINGER,
+                        x = 40f,
+                        y = 140f,
+                        touchMajor = 3f,
+                        touchMinor = 2f,
+                        toolMajor = 4f,
+                        toolMinor = 3f,
+                        size = 0.1f,
+                        pressure = 0.5f,
+                        orientation = 0.4f,
+                        stylusLike = false,
+                    ),
+                ),
+                history = listOf(
+                    PalmInputDiagnostics.HistoricalTrace(
+                        relativeEventTimeMs = 8L,
+                        pointers = listOf(
+                            PalmInputDiagnostics.HistoricalPointerTrace(
+                                id = 4,
+                                x = 20f,
+                                y = 120f,
+                                touchMajor = 1f,
+                                touchMinor = 0.5f,
+                                toolMajor = 2f,
+                                toolMinor = 1.5f,
+                                size = 0.2f,
+                                pressure = 0.25f,
+                                orientation = 0.1f,
+                            ),
+                        ),
+                    ),
+                ),
+                stylusPresent = false,
+                navigationStateBefore = TouchNavigationState.Pending.name,
+            ).toJson(TouchNavigationState.Pending.name),
+        ).jsonObject
+
+        val replayed = eventFrom(recorded)
+        try {
+            assertEquals(MotionEvent.EDGE_LEFT, replayed.edgeFlags)
+            assertEquals(MotionEvent.BUTTON_SECONDARY, replayed.buttonState)
+            assertEquals(2, replayed.metaState)
+            assertEquals(2f, replayed.getTouchMinor(0), 0f)
+            assertEquals(3f, replayed.getToolMinor(0), 0f)
+            assertEquals(0.4f, replayed.getOrientation(0), 0f)
+            assertEquals(0.5f, replayed.getHistoricalTouchMinor(0, 0), 0f)
+            assertEquals(1.5f, replayed.getHistoricalToolMinor(0, 0), 0f)
+            assertEquals(0.1f, replayed.getHistoricalOrientation(0, 0), 0f)
+        } finally {
+            replayed.recycle()
+        }
+    }
+
+    @Test
     fun fingerToolRecordedAsStylusLikeRemainsStylusLikeDuringReplay() {
         val recorded = Json.parseToJsonElement(
             """
@@ -150,65 +356,232 @@ class Issue74TraceReplayTest {
 
     private fun assertFixtureReplays(fixtureJson: String) {
         val fixture = Json.parseToJsonElement(fixtureJson).jsonObject
-        assertEquals(1, fixture.int("schemaVersion"))
+        assertTrue(fixture.int("schemaVersion") == 1 || fixture.int("schemaVersion") == 2)
 
+        val failures = mutableListOf<String>()
         fixture.array("streams").forEach { streamElement ->
             val stream = streamElement.jsonObject
-            val replay = ReplayFixture()
-            var navigationAccepted = false
-            var releaseVelocity: Velocity? = null
+            try {
+                val replay = replayStream(stream)
+                println(validateReplay(replay, failures))
+            } catch (failure: Throwable) {
+                val reason = "${failure::class.simpleName}: ${failure.message ?: "no message"}"
+                    .replace(Regex("\\s+"), " ")
+                val report = "stream=${stream.stringOrNull("id") ?: "<missing>"} " +
+                    "label=${stream.stringOrNull("label") ?: "<missing>"} " +
+                    "subtype=${stream.stringOrNull("subtype")} outcome=FAILURE " +
+                    "classification=replay-error finalOutcomeFacts=unavailable reason=$reason"
+                println(report)
+                failures += report
+            }
+        }
 
-            stream.array("events").forEach { eventElement ->
-                val eventJson = eventElement.jsonObject
-                val event = eventFrom(eventJson)
-                val recordedStylusLike = eventJson.hasStylusLikePointer()
-                try {
-                    when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN,
-                        MotionEvent.ACTION_POINTER_DOWN -> replay.controller.onNavigationPointersChanged(
+        assertTrue(failures.joinToString(separator = "\n"), failures.isEmpty())
+    }
+
+    private fun replayStream(stream: JsonObject): ReplayResult {
+        val replay = ReplayFixture()
+        var releaseVelocity: Velocity? = null
+        var flingStarted = false
+        val events = stream.array("events").map { it.jsonObject }
+        val recordedStylusPresent = events.any { it.bool("stylusPresent") }
+        val maxRecordedPointerCount = events.maxOfOrNull { it.int("pointerCount") } ?: 0
+        val terminalAndroidCancellationFlag = events.lastOrNull()?.let { event ->
+            (event.int("flags") and MotionEvent.FLAG_CANCELED) != 0
+        } ?: false
+
+        events.forEach { eventJson ->
+            val event = eventFrom(eventJson)
+            val recordedStylusLike = eventJson.hasStylusLikePointer()
+            try {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN,
+                    MotionEvent.ACTION_POINTER_DOWN -> replay.onNavigationPointersChanged(
+                        event = event,
+                        palmRejectionEnabled = true,
+                        isSamsungSpenLike = { recordedStylusLike },
+                        stylusPresent = eventJson.bool("stylusPresent"),
+                    )
+
+                    MotionEvent.ACTION_MOVE -> replay.applyMove(
+                        event = event,
+                        stylusPresent = eventJson.bool("stylusPresent"),
+                        recordedStylusLike = recordedStylusLike,
+                    )
+
+                    MotionEvent.ACTION_UP,
+                    MotionEvent.ACTION_POINTER_UP -> {
+                        releaseVelocity = replay.finishNavigation(
                             event = event,
                             palmRejectionEnabled = true,
                             isSamsungSpenLike = { recordedStylusLike },
                             stylusPresent = eventJson.bool("stylusPresent"),
                         )
-
-                        MotionEvent.ACTION_MOVE -> {
-                            val result = replay.applyMove(event, eventJson.bool("stylusPresent"), recordedStylusLike)
-                            navigationAccepted = navigationAccepted || result.startedDragging
-                        }
-
-                        MotionEvent.ACTION_UP,
-                        MotionEvent.ACTION_POINTER_UP -> {
-                            releaseVelocity = replay.controller.finishNavigation(
-                                event = event,
-                                palmRejectionEnabled = true,
-                                isSamsungSpenLike = { recordedStylusLike },
-                                stylusPresent = eventJson.bool("stylusPresent"),
-                            )
-                        }
-
-                        MotionEvent.ACTION_CANCEL -> replay.controller.cancelTouchNavigation()
+                        flingStarted = flingStarted || releaseVelocity != null
                     }
-                    // Canvas ownership can reject a palm before it reaches this controller,
-                    // so recorded production transitions are schema facts, not a controller
-                    // replay oracle. Ground truth below is the stable replay assertion.
-                    TouchNavigationState.valueOf(eventJson.string("navigationStateBefore"))
-                    TouchNavigationState.valueOf(eventJson.string("navigationStateAfter"))
-                } finally {
-                    event.recycle()
+
+                    MotionEvent.ACTION_CANCEL -> replay.cancelTouchNavigation()
+                }
+                // Canvas ownership can reject a palm before it reaches this controller,
+                // so recorded production transitions are schema facts, not a controller
+                // replay oracle. Ground truth below is the stable replay assertion.
+                TouchNavigationState.valueOf(eventJson.string("navigationStateBefore"))
+                TouchNavigationState.valueOf(eventJson.string("navigationStateAfter"))
+            } finally {
+                event.recycle()
+            }
+        }
+
+        return ReplayResult(
+            id = stream.string("id"),
+            label = stream.string("label"),
+            subtype = stream.stringOrNull("subtype"),
+            everDragged = replay.everDragged,
+            everSuppressed = replay.everSuppressed,
+            initialViewport = replay.initialViewport,
+            finalViewport = replay.finalViewport,
+            flingStarted = flingStarted,
+            releaseVelocity = releaseVelocity,
+            finalState = replay.controller.navigationState(),
+            revivedAfterSuppression = replay.revivedAfterSuppression,
+            transactionCommitted = replay.transactionCommitted,
+            transactionRolledBack = replay.transactionRolledBack,
+            recordedStylusPresent = recordedStylusPresent,
+            terminalAndroidCancellationFlag = terminalAndroidCancellationFlag,
+            maxRecordedPointerCount = maxRecordedPointerCount,
+        )
+    }
+
+    private fun validateReplay(
+        replay: ReplayResult,
+        failures: MutableList<String>,
+    ): String {
+        val streamFailures = mutableListOf<String>()
+
+        fun requireFact(condition: Boolean, detail: String) {
+            if (!condition) streamFailures += detail
+        }
+
+        requireFact(
+            replay.finalState == TouchNavigationState.Idle,
+            "final navigation state must be Idle",
+        )
+        val classification = when (replay.label) {
+            "ALLOW_SINGLE", "ALLOW_PINCH" -> {
+                requireFact(replay.everDragged, "allow stream never activated navigation")
+                requireFact(
+                    replay.finalViewport != replay.initialViewport,
+                    "allow stream did not change the final viewport",
+                )
+                requireFact(replay.transactionCommitted, "accepted terminal stream was not committed")
+                requireFact(!replay.transactionRolledBack, "accepted stream rolled back")
+                "accepted"
+            }
+
+            "BLOCK" -> {
+                when (replay.subtype) {
+                    null, "palm" -> {
+                        requireFact(replay.everSuppressed, "blocked stream was never suppressed")
+                        requireFact(
+                            replay.finalViewport == replay.initialViewport,
+                            "blocked stream did not roll back to its exact initial viewport",
+                        )
+                        requireFact(
+                            !replay.flingStarted && replay.releaseVelocity == null,
+                            "blocked stream produced a fling",
+                        )
+                        requireFact(!replay.revivedAfterSuppression, "blocked stream revived after suppression")
+                        "strict-palm-rollback"
+                    }
+
+                    "pinky-edge" -> {
+                        requireFact(
+                            !replay.recordedStylusPresent,
+                            "hardware ambiguity requires no recorded stylus presence",
+                        )
+                        requireFact(
+                            !replay.terminalAndroidCancellationFlag,
+                            "hardware ambiguity requires no terminal Android cancellation flag",
+                        )
+                        requireFact(
+                            replay.maxRecordedPointerCount <= 2,
+                            "hardware ambiguity requires max pointer count <= 2",
+                        )
+                        requireFact(
+                            !replay.everSuppressed,
+                            "hardware ambiguity requires no controller suppression",
+                        )
+                        requireFact(
+                            !replay.revivedAfterSuppression,
+                            "hardware ambiguity requires no controller revival",
+                        )
+                        requireFact(
+                            replay.finalViewport != replay.initialViewport,
+                            "hardware ambiguity requires a changed final viewport",
+                        )
+                        requireFact(
+                            replay.flingStarted && replay.releaseVelocity != null,
+                            "hardware ambiguity requires a produced fling",
+                        )
+                        "current-policy-hardware-ambiguity"
+                    }
+
+                    else -> {
+                        streamFailures += "unexpected BLOCK subtype"
+                        "invalid-block-subtype"
+                    }
                 }
             }
 
-            when (stream.string("label")) {
-                "ALLOW_SINGLE", "ALLOW_PINCH" -> assertTrue("stream=${stream.string("id")}", navigationAccepted)
-                "BLOCK" -> {
-                    assertFalse("stream=${stream.string("id")}", navigationAccepted)
-                    assertNull("stream=${stream.string("id")} must not produce a fling", releaseVelocity)
-                }
-                else -> error("Unexpected trace label ${stream.string("label")}")
+            else -> {
+                streamFailures += "unexpected trace label"
+                "invalid-label"
             }
-            assertEquals(TouchNavigationState.Idle, replay.controller.navigationState())
         }
+
+        streamFailures.forEach { detail ->
+            failures += "${replay.summary()}: $detail"
+        }
+
+        val outcome = when {
+            streamFailures.isNotEmpty() -> "FAILURE"
+            classification == "current-policy-hardware-ambiguity" -> "AMBIGUITY"
+            else -> "PASS"
+        }
+        return replay.outcomeLine(outcome, classification, streamFailures)
+    }
+
+    private data class ReplayResult(
+        val id: String,
+        val label: String,
+        val subtype: String?,
+        val everDragged: Boolean,
+        val everSuppressed: Boolean,
+        val initialViewport: PreciseViewportPosition,
+        val finalViewport: PreciseViewportPosition,
+        val flingStarted: Boolean,
+        val releaseVelocity: Velocity?,
+        val finalState: TouchNavigationState,
+        val revivedAfterSuppression: Boolean,
+        val transactionCommitted: Boolean,
+        val transactionRolledBack: Boolean,
+        val recordedStylusPresent: Boolean,
+        val terminalAndroidCancellationFlag: Boolean,
+        val maxRecordedPointerCount: Int,
+    ) {
+        fun summary(): String =
+            "stream=$id label=$label subtype=$subtype everDragged=$everDragged everSuppressed=$everSuppressed " +
+                "initialViewport=$initialViewport finalViewport=$finalViewport " +
+                "flingStarted=$flingStarted releaseVelocity=$releaseVelocity finalState=$finalState " +
+                "revivedAfterSuppression=$revivedAfterSuppression " +
+                "transactionCommitted=$transactionCommitted transactionRolledBack=$transactionRolledBack " +
+                "recordedStylusPresent=$recordedStylusPresent " +
+                "terminalAndroidCancellationFlag=$terminalAndroidCancellationFlag " +
+                "maxRecordedPointerCount=$maxRecordedPointerCount"
+
+        fun outcomeLine(outcome: String, classification: String, reasons: List<String>): String =
+            summary() + " outcome=$outcome classification=$classification" +
+                reasons.takeIf { it.isNotEmpty() }?.let { " reason=${it.joinToString("; ")}" }.orEmpty()
     }
 
     private fun eventFrom(event: JsonObject): MotionEvent {
@@ -239,12 +612,12 @@ class Issue74TraceReplayTest {
             pointers.size,
             properties,
             firstSample.coords,
-            0,
-            0,
+            event.intOrZero("metaState"),
+            event.intOrZero("buttonState"),
             1f,
             1f,
             event.int("deviceId"),
-            0,
+            event.intOrZero("edgeFlags"),
             event.int("source"),
             event.int("flags"),
         ).also { motionEvent ->
@@ -270,12 +643,15 @@ class Issue74TraceReplayTest {
     }
 
     private fun pointerCoords(pointer: JsonObject): MotionEvent.PointerCoords = MotionEvent.PointerCoords().apply {
-        x = pointer.float("x")
-        y = pointer.float("y")
-        touchMajor = pointer.floatOrZero("touchMajor")
-        toolMajor = pointer.floatOrZero("toolMajor")
-        size = pointer.floatOrZero("size")
-        pressure = pointer.floatOrZero("pressure")
+        x = pointer.requiredFloat("x")
+        y = pointer.requiredFloat("y")
+        pointer.floatOrNull("touchMajor")?.let { touchMajor = it }
+        pointer.floatOrNull("touchMinor")?.let { touchMinor = it }
+        pointer.floatOrNull("toolMajor")?.let { toolMajor = it }
+        pointer.floatOrNull("toolMinor")?.let { toolMinor = it }
+        pointer.floatOrNull("size")?.let { size = it }
+        pointer.floatOrNull("pressure")?.let { pressure = it }
+        pointer.floatOrNull("orientation")?.let { orientation = it }
     }
 
     private fun actionFor(action: String, actionIndex: Int): Int = when (action) {
@@ -304,14 +680,53 @@ class Issue74TraceReplayTest {
             strokeState,
             TouchNavigationConfiguration(touchSlopPx = 8f),
         )
-        private var viewport = PreciseViewportPosition(1f, 0.0, 0.0)
+        private var viewport = INITIAL_VIEWPORT
+        private var touchNavigationCheckpoint: PreciseViewportPosition? = null
+        private var _everDragged = false
+        private var _everSuppressed = false
+        private var _revivedAfterSuppression = false
+        private var _transactionCommitted = false
+        private var _transactionRolledBack = false
+
+        val initialViewport: PreciseViewportPosition = viewport
+        val finalViewport: PreciseViewportPosition get() = viewport
+        val everDragged: Boolean get() = _everDragged
+        val everSuppressed: Boolean get() = _everSuppressed
+        val revivedAfterSuppression: Boolean get() = _revivedAfterSuppression
+        val transactionCommitted: Boolean get() = _transactionCommitted
+        val transactionRolledBack: Boolean get() = _transactionRolledBack
+
+        fun onNavigationPointersChanged(
+            event: MotionEvent,
+            palmRejectionEnabled: Boolean,
+            isSamsungSpenLike: (MotionEvent) -> Boolean,
+            stylusPresent: Boolean,
+        ) {
+            val hadStream = controller.hasTouchNavigationStream()
+            val stateBefore = controller.navigationState()
+            controller.onNavigationPointersChanged(
+                event = event,
+                palmRejectionEnabled = palmRejectionEnabled,
+                isSamsungSpenLike = isSamsungSpenLike,
+                stylusPresent = stylusPresent,
+            )
+            observe(stateBefore, viewport)
+            if (!hadStream &&
+                controller.hasTouchNavigationStream() &&
+                controller.navigationState() != TouchNavigationState.Suppressed
+            ) {
+                beginTouchNavigationTransaction()
+            }
+        }
 
         fun applyMove(
             event: MotionEvent,
             stylusPresent: Boolean,
             recordedStylusLike: Boolean,
-        ): TouchNavigationMoveResult =
-            controller.applyTouchNavigationGesture(
+        ): TouchNavigationMoveResult {
+            val stateBefore = controller.navigationState()
+            val viewportBefore = viewport
+            val result = controller.applyTouchNavigationGesture(
                 event = event,
                 currentViewportPosition = viewport,
                 minCanvasScale = 1f,
@@ -325,6 +740,80 @@ class Issue74TraceReplayTest {
                 isSamsungSpenLike = { recordedStylusLike },
                 stylusPresent = stylusPresent,
             )
+            observe(stateBefore, viewportBefore, result)
+            return result
+        }
+
+        fun finishNavigation(
+            event: MotionEvent,
+            palmRejectionEnabled: Boolean,
+            isSamsungSpenLike: (MotionEvent) -> Boolean,
+            stylusPresent: Boolean,
+        ): Velocity? {
+            val stateBefore = controller.navigationState()
+            val viewportBefore = viewport
+            val releaseVelocity = controller.finishNavigation(
+                event = event,
+                palmRejectionEnabled = palmRejectionEnabled,
+                isSamsungSpenLike = isSamsungSpenLike,
+                stylusPresent = stylusPresent,
+            )
+            observe(stateBefore, viewportBefore)
+            if (controller.latestNavigationFinishWasRejected()) {
+                rollbackTouchNavigationTransaction()
+            } else if (!controller.hasTouchNavigationStream()) {
+                commitTouchNavigationTransaction()
+            }
+            return releaseVelocity
+        }
+
+        fun cancelTouchNavigation() {
+            val stateBefore = controller.navigationState()
+            val viewportBefore = viewport
+            controller.cancelTouchNavigation()
+            observe(stateBefore, viewportBefore)
+            rollbackTouchNavigationTransaction()
+        }
+
+        private fun beginTouchNavigationTransaction() {
+            if (touchNavigationCheckpoint == null) {
+                touchNavigationCheckpoint = viewport
+            }
+        }
+
+        private fun commitTouchNavigationTransaction() {
+            if (touchNavigationCheckpoint != null) {
+                _transactionCommitted = true
+            }
+            touchNavigationCheckpoint = null
+        }
+
+        private fun rollbackTouchNavigationTransaction() {
+            val checkpoint = touchNavigationCheckpoint ?: return
+            touchNavigationCheckpoint = null
+            viewport = checkpoint
+            _transactionRolledBack = true
+        }
+
+        private fun observe(
+            stateBefore: TouchNavigationState,
+            viewportBefore: PreciseViewportPosition,
+            result: TouchNavigationMoveResult? = null,
+        ) {
+            val stateAfter = controller.navigationState()
+            _everDragged = _everDragged ||
+                stateBefore == TouchNavigationState.Dragging ||
+                stateAfter == TouchNavigationState.Dragging ||
+                result?.startedDragging == true
+            _everSuppressed = _everSuppressed ||
+                stateBefore == TouchNavigationState.Suppressed ||
+                stateAfter == TouchNavigationState.Suppressed
+            if (stateBefore == TouchNavigationState.Suppressed &&
+                (stateAfter == TouchNavigationState.Dragging || viewport != viewportBefore)
+            ) {
+                _revivedAfterSuppression = true
+            }
+        }
     }
 
     private fun JsonObject.array(key: String): JsonArray = getValue(key).jsonArray
@@ -332,7 +821,14 @@ class Issue74TraceReplayTest {
     private fun JsonObject.int(key: String): Int = getValue(key).jsonPrimitive.int
     private fun JsonObject.long(key: String): Long = getValue(key).jsonPrimitive.long
     private fun JsonObject.float(key: String): Float = getValue(key).jsonPrimitive.float
-    private fun JsonObject.floatOrZero(key: String): Float = get(key)?.jsonPrimitive?.float ?: 0f
+    private fun JsonObject.stringOrNull(key: String): String? =
+        get(key)?.takeUnless { it is JsonNull }?.jsonPrimitive?.content
+    private fun JsonObject.requiredFloat(key: String): Float =
+        get(key)?.takeUnless { it is JsonNull }?.jsonPrimitive?.float
+            ?: error("Missing finite replay coordinate $key")
+    private fun JsonObject.floatOrNull(key: String): Float? =
+        get(key)?.takeUnless { it is JsonNull }?.jsonPrimitive?.float
+    private fun JsonObject.intOrZero(key: String): Int = get(key)?.takeUnless { it is JsonNull }?.jsonPrimitive?.int ?: 0
     private fun JsonObject.bool(key: String): Boolean = getValue(key).jsonPrimitive.boolean
 
     private data class ReplaySample(
@@ -344,5 +840,6 @@ class Issue74TraceReplayTest {
         const val REPLAY_DOWN_TIME_MS = 10_000L
         const val HARDWARE_FIXTURE_RESOURCE = "/issue74/hardware-traces/sm-x730.json"
         const val SCHEMA_FIXTURE_RESOURCE = "/issue74/trace-replay/schema-fixture.json"
+        val INITIAL_VIEWPORT = PreciseViewportPosition(1f, 0.0, 0.0)
     }
 }

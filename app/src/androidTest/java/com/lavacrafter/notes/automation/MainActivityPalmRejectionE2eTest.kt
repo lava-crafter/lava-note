@@ -400,13 +400,13 @@ class MainActivityPalmRejectionE2eTest {
                 MotionEvent.PointerCoords().apply {
                     x = pointers[index].position.x
                     y = pointers[index].position.y
-                    pressure = if (
+                    pressure = when {
+                        action == MotionEvent.ACTION_HOVER_ENTER ||
+                            action == MotionEvent.ACTION_HOVER_MOVE ||
+                            action == MotionEvent.ACTION_HOVER_EXIT -> 0f
                         (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) &&
-                        index == actionIndex
-                    ) {
-                        0f
-                    } else {
-                        0.7f
+                            index == actionIndex -> 0f
+                        else -> 0.7f
                     }
                     size = 0.1f
                 }

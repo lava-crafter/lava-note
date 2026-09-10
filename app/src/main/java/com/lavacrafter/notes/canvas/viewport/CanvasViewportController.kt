@@ -78,6 +78,7 @@ internal class CanvasViewportController(
     private var springBackOwnsTransforming = false
     private var verticalOverscroll: VerticalDragBoundaryResult? = null
     private var pendingInitialViewport: PreciseViewportPosition? = null
+    private var touchNavigationCheckpoint: PreciseViewportPosition? = null
 
     /** Queues a persisted viewport until the first valid page/toolbar geometry is available. */
     fun requestInitialViewport(position: PreciseViewportPosition?) {
@@ -209,6 +210,28 @@ internal class CanvasViewportController(
 
     fun currentPreciseViewportPosition(): PreciseViewportPosition {
         return state.preciseViewportPosition()
+    }
+
+    /** Starts the single checkpoint used to make one direct-touch navigation stream reversible. */
+    fun beginTouchNavigationTransaction() {
+        if (touchNavigationCheckpoint == null) {
+            touchNavigationCheckpoint = currentPreciseViewportPosition()
+        }
+    }
+
+    /** Accepts the current stream by discarding its checkpoint before any fling can begin. */
+    fun commitTouchNavigationTransaction() {
+        touchNavigationCheckpoint = null
+    }
+
+    /** Restores the viewport touched by a rejected stream and removes touch-only transient state. */
+    fun rollbackTouchNavigationTransaction(): Boolean {
+        val checkpoint = touchNavigationCheckpoint ?: return false
+        touchNavigationCheckpoint = null
+        cancelFling()
+        verticalOverscroll = null
+        state.updateViewport(checkpoint)
+        return true
     }
 
     fun positionForFastScrollProgress(

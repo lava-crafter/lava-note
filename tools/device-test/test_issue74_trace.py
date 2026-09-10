@@ -11,9 +11,13 @@ trace = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(trace)
 
 
-def event(action: str, time: int, *, history=None, stream_id="12"):
-    return {
-        "schemaVersion": 1,
+def event(action: str, time: int, *, history=None, stream_id="12", schema_version=1):
+    pointers = [{
+        "id": 4, "toolType": 1, "x": 10.0, "y": float(time), "touchMajor": 3.0,
+        "toolMajor": 3.0, "size": 0.1, "pressure": 1.0, "stylusLike": False,
+    }]
+    payload = {
+        "schemaVersion": schema_version,
         "streamId": stream_id,
         "relativeEventTimeMs": time,
         "action": action,
@@ -23,14 +27,49 @@ def event(action: str, time: int, *, history=None, stream_id="12"):
         "deviceName": "SM-X730",
         "actionIndex": 0,
         "pointerCount": 1,
-        "pointers": [{
-            "id": 4, "toolType": 1, "x": 10.0, "y": float(time), "touchMajor": 3.0,
-            "toolMajor": 3.0, "size": 0.1, "pressure": 1.0, "stylusLike": False,
-        }],
+        "pointers": pointers,
         "history": history or [],
         "stylusPresent": False,
         "navigationStateBefore": "Pending",
         "navigationStateAfter": "Dragging" if action == "MOVE" else "Pending",
+    }
+    if schema_version == 2:
+        payload.update({"classification": 0, "edgeFlags": 0, "buttonState": 0, "metaState": 0})
+        for pointer in pointers:
+            pointer.update({"touchMinor": 2.0, "toolMinor": 2.0, "orientation": 0.0})
+        for sample in payload["history"]:
+            for pointer in sample["pointers"]:
+                pointer.update({
+                    "touchMajor": 3.0,
+                    "touchMinor": 2.0,
+                    "toolMajor": 3.0,
+                    "toolMinor": 2.0,
+                    "size": 0.1,
+                    "pressure": 1.0,
+                    "orientation": 0.0,
+                })
+    return payload
+
+
+def touchscreen_ranges_record():
+    return {
+        "schemaVersion": 2,
+        "recordType": "touchscreenRanges",
+        "deviceId": 6,
+        "deviceName": "SM-X730",
+        "source": 4098,
+        "ranges": {
+            "touchMajor": {
+                "axis": 4, "source": 4098, "min": 0.0, "max": 10.0,
+                "flat": 0.0, "fuzz": 0.0, "resolution": 0.0,
+            },
+            "touchMinor": None,
+            "toolMajor": None,
+            "toolMinor": None,
+            "size": None,
+            "pressure": None,
+            "orientation": None,
+        },
     }
 
 
@@ -53,6 +92,85 @@ class Issue74TraceParserTest(unittest.TestCase):
 
         self.assertEqual([payload], trace.parse_logcat("issue74Trace: " + json.dumps(payload)))
 
+    def test_parses_v2_metadata_and_historical_geometry_without_filling_fields(self):
+        payload = event("MOVE", 16, schema_version=2, history=[{
+            "relativeEventTimeMs": 8,
+            "pointers": [{"id": 4, "x": 10.0, "y": 8.0}],
+        }])
+
+        parsed = trace.parse_logcat("issue74Trace: " + json.dumps(payload))
+
+        self.assertEqual([payload], parsed)
+        self.assertEqual(2, parsed[0]["schemaVersion"])
+        self.assertEqual(2.0, parsed[0]["history"][0]["pointers"][0]["touchMinor"])
+        v1_payload = event("MOVE", 16, history=[{
+            "relativeEventTimeMs": 8,
+            "pointers": [{"id": 4, "x": 10.0, "y": 8.0}],
+        }])
+        self.assertNotIn("touchMinor", v1_payload["history"][0]["pointers"][0])
+
+    def test_v1_device_name_is_optional_and_not_invented(self):
+        payloads = [event("DOWN", 0), event("UP", 16)]
+        for payload in payloads:
+            del payload["deviceName"]
+
+        parsed = trace.parse_logcat("\n".join(
+            "issue74Trace: " + json.dumps(payload) for payload in payloads
+        ))
+        fixture = trace.build_fixture(
+            parsed,
+            {"12": "ALLOW_SINGLE"},
+            "SM-X730",
+            enforce_expected_counts=False,
+        )
+
+        self.assertEqual(parsed, fixture["streams"][0]["events"])
+        self.assertNotIn("deviceName", fixture["streams"][0]["events"][0])
+
+    def test_v2_device_name_is_required(self):
+        payload = event("DOWN", 0, schema_version=2)
+        del payload["deviceName"]
+
+        with self.assertRaisesRegex(ValueError, "missing event fields.*deviceName"):
+            trace.parse_logcat("issue74Trace: " + json.dumps(payload))
+
+    def test_rejects_v2_missing_historical_axis(self):
+        payload = event("MOVE", 16, schema_version=2, history=[{
+            "relativeEventTimeMs": 8,
+            "pointers": [{"id": 4, "x": 10.0, "y": 8.0}],
+        }])
+        del payload["history"][0]["pointers"][0]["orientation"]
+
+        with self.assertRaisesRegex(ValueError, "incomplete historical pointer"):
+            trace.parse_logcat("issue74Trace: " + json.dumps(payload))
+
+    def test_parse_capture_validates_one_time_ranges_and_preserves_zero(self):
+        payload = event("DOWN", 0, schema_version=2)
+        record = touchscreen_ranges_record()
+
+        events, ranges = trace.parse_capture(
+            "issue74Trace: " + json.dumps(record) + "\n" +
+            "issue74Trace: " + json.dumps(payload),
+        )
+
+        self.assertEqual([payload], events)
+        self.assertEqual(0.0, ranges["ranges"]["touchMajor"]["resolution"])
+        self.assertIsNone(ranges["ranges"]["touchMinor"])
+
+        omitted_record = touchscreen_ranges_record()
+        del omitted_record["ranges"]["orientation"]
+        with self.assertRaisesRegex(ValueError, "touchscreen range axes mismatch"):
+            trace.parse_capture("issue74Trace: " + json.dumps(omitted_record))
+
+    def test_parser_rejects_nan_and_infinity_numeric_values(self):
+        for non_finite in (float("nan"), float("inf")):
+            with self.subTest(value=non_finite):
+                payload = event("DOWN", 0)
+                payload["pointers"][0]["x"] = non_finite
+
+                with self.assertRaisesRegex(ValueError, "invalid pointer field x"):
+                    trace.parse_logcat("issue74Trace: " + json.dumps(payload))
+
     def test_rejects_missing_required_pointer_field(self):
         payload = event("DOWN", 0)
         del payload["pointers"][0]["pressure"]
@@ -74,9 +192,25 @@ class Issue74TraceParserTest(unittest.TestCase):
 
         fixture = trace.build_fixture(events, {"12": "ALLOW_SINGLE"}, "SM-X730", enforce_expected_counts=False)
 
+        self.assertEqual(1, fixture["schemaVersion"])
         self.assertEqual("SM-X730", fixture["captureDevice"])
         self.assertEqual("ALLOW_SINGLE", fixture["streams"][0]["label"])
         self.assertEqual([0, 16, 32], [item["relativeEventTimeMs"] for item in fixture["streams"][0]["events"]])
+
+    def test_build_fixture_uses_v2_schema_and_preserves_ranges(self):
+        events = [event("DOWN", 0, schema_version=2), event("UP", 16, schema_version=2)]
+        ranges = touchscreen_ranges_record()
+
+        fixture = trace.build_fixture(
+            events,
+            {"12": "ALLOW_SINGLE"},
+            "SM-X730",
+            enforce_expected_counts=False,
+            touchscreen_ranges=ranges,
+        )
+
+        self.assertEqual(2, fixture["schemaVersion"])
+        self.assertEqual(ranges, fixture["touchscreenRanges"])
 
     def test_build_fixture_requires_three_of_each_physical_coverage_scenario(self):
         events = []
