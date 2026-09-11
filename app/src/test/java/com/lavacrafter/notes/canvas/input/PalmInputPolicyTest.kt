@@ -32,11 +32,18 @@ class PalmInputPolicyTest {
         assertTrue(PalmInputPolicy.isPalmLike(event(size = 0.8f), 0, isSamsungSpenLike = { false }))
     }
 
+    @Test fun elongatedHandEdgeIsRejectedButMissingMinorAxisIsAllowed() {
+        assertTrue(PalmInputPolicy.isPalmLike(event(touchMajor = 48f, touchMinor = 10f), 0, { false }))
+        assertFalse(PalmInputPolicy.isPalmLike(event(touchMajor = 48f, touchMinor = 28f), 0, { false }))
+        assertFalse(PalmInputPolicy.isPalmLike(event(touchMajor = 48f, touchMinor = 0f), 0, { false }))
+    }
+
     private fun event(
         toolType: Int = MotionEvent.TOOL_TYPE_FINGER,
         touchMajor: Float = 0f,
         toolMajor: Float = 0f,
         size: Float = 0.1f,
+        touchMinor: Float = 0f,
     ): MotionEvent {
         val properties = arrayOf(MotionEvent.PointerProperties().apply { id = 0; this.toolType = toolType })
         val coords = arrayOf(MotionEvent.PointerCoords().apply {
@@ -45,6 +52,7 @@ class PalmInputPolicyTest {
             pressure = 1f
             this.size = size
             this.touchMajor = touchMajor
+            this.touchMinor = touchMinor
             this.toolMajor = toolMajor
         })
         return MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_DOWN, 1, properties, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)

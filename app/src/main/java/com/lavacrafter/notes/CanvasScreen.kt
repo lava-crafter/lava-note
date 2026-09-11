@@ -91,6 +91,7 @@ import com.lavacrafter.notes.canvas.input.TouchNavigationController
 import com.lavacrafter.notes.canvas.input.TouchNavigationConfiguration
 import com.lavacrafter.notes.canvas.input.StylusPresenceTracker
 import com.lavacrafter.notes.canvas.input.PalmInputPolicy
+import com.lavacrafter.notes.canvas.input.PalmNavigationIntent
 import com.lavacrafter.notes.canvas.input.PalmInputDiagnostics
 import com.lavacrafter.notes.canvas.tools.QuickColorSettingsState
 import com.lavacrafter.notes.canvas.input.rememberStrokeInputState
@@ -854,7 +855,15 @@ internal fun CanvasScreen(
     var branchActionInFlight by remember(noteId) { mutableStateOf(false) }
 
     val canvasInputOwnership = remember(noteId) { CanvasInputOwnership() }
-    val canvasFastScrollInteraction = remember(noteId) { CanvasFastScrollInteraction() }
+    val canvasFastScrollInteraction = remember(noteId, touchNavigationConfiguration) {
+        CanvasFastScrollInteraction(
+            touchSlopPx = touchNavigationConfiguration.touchSlopPx,
+            confirmationTimeMs = touchNavigationConfiguration.palmConfirmationTimeMs,
+        )
+    }
+    val fastScrollPalmIntent = remember(noteId, touchNavigationConfiguration) {
+        PalmNavigationIntent(touchNavigationConfiguration.palmConfirmationTimeMs)
+    }
 
     fun openMathEditor(operation: MathEditorOperation) {
         mathController.openMathEditor(operation)
@@ -1784,7 +1793,12 @@ internal fun CanvasScreen(
                             )
                         val isTouchPointer = pointerIndex >= 0 &&
                             rawEvent.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_FINGER
-                        val isPalmLikeTouch =
+                        val fastScrollContactRejected = !isStylusOrEraser && palmRejectionEnabledState.value &&
+                            (motionAction == CanvasPointerAction.Down || canvasInputOwnership.activeOwner() == CanvasInputOwner.FastScroll) &&
+                            (fastScrollPalmIntent.observe(rawEvent, ::isSamsungSpenLike) ||
+                                (canvasInputOwnership.activeOwner() == CanvasInputOwner.FastScroll &&
+                                    (rawEvent.pointerCount > 1 || rawEvent.flags and MotionEvent.FLAG_CANCELED != 0)))
+                        val isPalmLikeTouch = fastScrollContactRejected ||
                             palmRejectionEnabledState.value &&
                                 PalmInputPolicy.eventHasPalmTouch(rawEvent, ::isSamsungSpenLike)
                         if (selectedToolTypeState.value == ToolType.LASSO && isStylusOrEraser) {
@@ -1857,6 +1871,9 @@ internal fun CanvasScreen(
                         }
                         if (inputOwner == CanvasInputOwner.Palm && previousInputOwner == CanvasInputOwner.FastScroll) {
                             finishFastScrollInteraction(reason = "fast_scroll_palm_ownership_change")
+                            // Keep rejection latched even if the scrollbar's primary pointer
+                            // lifts before the rest of the hand.
+                            touchNavigationController.cancelTouchNavigation(suppressUntilAllPointersUp = true)
                         }
                         if (inputOwner == CanvasInputOwner.FastScroll) {
                             val track = fastScrollTrack
@@ -1879,7 +1896,7 @@ internal fun CanvasScreen(
                                         position = Offset(rawEvent.x, rawEvent.y),
                                         track = track,
                                         currentProgress = scrollProgress,
-                                    )?.let { progress ->
+                                    )?.let {
                                         Log.d("CanvasInput", "route=fast-scroll note=$noteId")
                                         viewportController.markUserViewportInteraction()
                                         fastScrollState.onDragStateChange(
@@ -1887,7 +1904,6 @@ internal fun CanvasScreen(
                                             cancelViewportFling = viewportController::cancelFling,
                                             setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
                                         )
-                                        updateFastScrollProgress(progress)
                                     }
                                 }
 
@@ -1899,6 +1915,9 @@ internal fun CanvasScreen(
                                                 pointerId = activePointerId,
                                                 position = Offset(rawEvent.getX(activePointerIndex), rawEvent.getY(activePointerIndex)),
                                                 track = track,
+                                                eventTime = rawEvent.eventTime,
+                                                contactConfirmed = !palmRejectionEnabledState.value ||
+                                                    fastScrollPalmIntent.canNavigate(rawEvent.eventTime),
                                             )?.let(updateFastScrollProgress)
                                         }
                                     }
@@ -1921,10 +1940,11 @@ internal fun CanvasScreen(
                             }
                             true
                         } else if (inputOwner == CanvasInputOwner.Palm) {
-                            // Keep the navigation stream informed even though canvas ownership
-                            // consumes this event, so a late obvious-palm veto can roll back its
-                            // already-applied viewport transaction.
-                            lowLatencyTouchDispatcher.onTouch(inkView, rawEvent)
+                            // Deliver vetoes to an existing navigation transaction. A rejected
+                            // scrollbar stream must not start navigating on a later pointer down.
+                            if (touchNavigationController.hasTouchNavigationStream() ||
+                                rawEvent.actionMasked == MotionEvent.ACTION_DOWN
+                            ) lowLatencyTouchDispatcher.onTouch(inkView, rawEvent)
                             if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && WorkspaceInputTrace.isBoundaryEvent(rawEvent)) {
                                 Log.d(
                                     LONG_NOTE_INK_EXPERIMENT_TAG,

@@ -9,6 +9,17 @@ import org.junit.Test
 
 class CanvasFastScrollInteractionTest {
     @Test
+    fun pendingContactCannotScrollAndAcceptanceDoesNotReplayMovement() {
+        val interaction = CanvasFastScrollInteraction(touchSlopPx = 8f, confirmationTimeMs = 48L)
+        val track = CanvasFastScrollTrack(left = 100f, top = 0f, right = 148f, bottom = 300f, thumbHeight = 60f, thumbVerticalHitSlop = 0f)
+        interaction.start(4, Offset(120f, 130f), track, 0.5f)
+        assertEquals(null, interaction.move(4, Offset(120f, 150f), track, eventTime = 16))
+        assertEquals(null, interaction.move(4, Offset(120f, 170f), track, eventTime = 64, contactConfirmed = false))
+        assertEquals(0.5f, interaction.move(4, Offset(120f, 190f), track, eventTime = 120))
+        assertTrue(requireNotNull(interaction.move(4, Offset(120f, 210f), track, eventTime = 136)) > 0.5f)
+    }
+
+    @Test
     fun trackAndVisibleIndicatorUseTheSameInsetsAndRightEdge() {
         val track = canvasFastScrollTrack(viewportWidth = 300f, viewportHeight = 500f, density = Density(1f))
         val indicator = fastScrollIndicatorGeometry(

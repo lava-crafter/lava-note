@@ -184,7 +184,9 @@ class Issue74TraceReplayTest {
 
     @Test
     fun schemaFixtureParsesAndReplaysToItsGroundTruth() {
-        assertFixtureReplays(loadFixture(SCHEMA_FIXTURE_RESOURCE))
+        // The schema fixture uses deliberately compressed timestamps; timing behavior is
+        // covered by the unmodified hardware capture and navigation intent tests.
+        assertFixtureReplays(loadFixture(SCHEMA_FIXTURE_RESOURCE), palmConfirmationTimeMs = 0L)
     }
 
     @Test
@@ -197,7 +199,7 @@ class Issue74TraceReplayTest {
     }
 
     @Test
-    fun hardwareStream23MayDragButMustSuppressRollBackAndNotFling() {
+    fun hardwareStream23IsSuppressedBeforeNavigationAndCannotFling() {
         assumeTrue(
             "SM-X730 hardware fixture is absent; collect it with tools/device-test/issue74_trace.py",
             javaClass.getResource(HARDWARE_FIXTURE_RESOURCE) != null,
@@ -213,7 +215,7 @@ class Issue74TraceReplayTest {
         val replay = replayStream(requireNotNull(stream))
 
         assertEquals("BLOCK", replay.label)
-        assertTrue("stream=23 must activate before suppression", replay.everDragged)
+        assertFalse("stream=23 must not activate before suppression", replay.everDragged)
         assertTrue("stream=23 must be suppressed", replay.everSuppressed)
         assertTrue("stream=23 must roll back its accepted candidate", replay.transactionRolledBack)
         assertEquals("stream=23 must roll back exactly", replay.initialViewport, replay.finalViewport)
@@ -354,7 +356,7 @@ class Issue74TraceReplayTest {
         }
     }
 
-    private fun assertFixtureReplays(fixtureJson: String) {
+    private fun assertFixtureReplays(fixtureJson: String, palmConfirmationTimeMs: Long = 48L) {
         val fixture = Json.parseToJsonElement(fixtureJson).jsonObject
         assertTrue(fixture.int("schemaVersion") == 1 || fixture.int("schemaVersion") == 2)
 
@@ -362,7 +364,7 @@ class Issue74TraceReplayTest {
         fixture.array("streams").forEach { streamElement ->
             val stream = streamElement.jsonObject
             try {
-                val replay = replayStream(stream)
+                val replay = replayStream(stream, palmConfirmationTimeMs)
                 println(validateReplay(replay, failures))
             } catch (failure: Throwable) {
                 val reason = "${failure::class.simpleName}: ${failure.message ?: "no message"}"
@@ -379,8 +381,8 @@ class Issue74TraceReplayTest {
         assertTrue(failures.joinToString(separator = "\n"), failures.isEmpty())
     }
 
-    private fun replayStream(stream: JsonObject): ReplayResult {
-        val replay = ReplayFixture()
+    private fun replayStream(stream: JsonObject, palmConfirmationTimeMs: Long = 48L): ReplayResult {
+        val replay = ReplayFixture(palmConfirmationTimeMs)
         var releaseVelocity: Velocity? = null
         var flingStarted = false
         val events = stream.array("events").map { it.jsonObject }
@@ -479,58 +481,12 @@ class Issue74TraceReplayTest {
             }
 
             "BLOCK" -> {
-                when (replay.subtype) {
-                    null, "palm" -> {
-                        requireFact(replay.everSuppressed, "blocked stream was never suppressed")
-                        requireFact(
-                            replay.finalViewport == replay.initialViewport,
-                            "blocked stream did not roll back to its exact initial viewport",
-                        )
-                        requireFact(
-                            !replay.flingStarted && replay.releaseVelocity == null,
-                            "blocked stream produced a fling",
-                        )
-                        requireFact(!replay.revivedAfterSuppression, "blocked stream revived after suppression")
-                        "strict-palm-rollback"
-                    }
-
-                    "pinky-edge" -> {
-                        requireFact(
-                            !replay.recordedStylusPresent,
-                            "hardware ambiguity requires no recorded stylus presence",
-                        )
-                        requireFact(
-                            !replay.terminalAndroidCancellationFlag,
-                            "hardware ambiguity requires no terminal Android cancellation flag",
-                        )
-                        requireFact(
-                            replay.maxRecordedPointerCount <= 2,
-                            "hardware ambiguity requires max pointer count <= 2",
-                        )
-                        requireFact(
-                            !replay.everSuppressed,
-                            "hardware ambiguity requires no controller suppression",
-                        )
-                        requireFact(
-                            !replay.revivedAfterSuppression,
-                            "hardware ambiguity requires no controller revival",
-                        )
-                        requireFact(
-                            replay.finalViewport != replay.initialViewport,
-                            "hardware ambiguity requires a changed final viewport",
-                        )
-                        requireFact(
-                            replay.flingStarted && replay.releaseVelocity != null,
-                            "hardware ambiguity requires a produced fling",
-                        )
-                        "current-policy-hardware-ambiguity"
-                    }
-
-                    else -> {
-                        streamFailures += "unexpected BLOCK subtype"
-                        "invalid-block-subtype"
-                    }
-                }
+                requireFact(replay.everSuppressed, "blocked stream was never suppressed")
+                requireFact(!replay.everDragged, "blocked stream activated navigation before suppression")
+                requireFact(replay.finalViewport == replay.initialViewport, "blocked stream changed the viewport")
+                requireFact(!replay.flingStarted && replay.releaseVelocity == null, "blocked stream produced a fling")
+                requireFact(!replay.revivedAfterSuppression, "blocked stream revived after suppression")
+                "rejected-before-navigation"
             }
 
             else -> {
@@ -545,7 +501,6 @@ class Issue74TraceReplayTest {
 
         val outcome = when {
             streamFailures.isNotEmpty() -> "FAILURE"
-            classification == "current-policy-hardware-ambiguity" -> "AMBIGUITY"
             else -> "PASS"
         }
         return replay.outcomeLine(outcome, classification, streamFailures)
@@ -674,11 +629,11 @@ class Issue74TraceReplayTest {
         "Missing replay fixture $resource"
     }.bufferedReader().use { it.readText() }
 
-    private class ReplayFixture {
+    private class ReplayFixture(palmConfirmationTimeMs: Long = 48L) {
         private val strokeState = StrokeInputState(CanvasUiState(initialSavedCanvasPageHeight = null))
         val controller = TouchNavigationController(
             strokeState,
-            TouchNavigationConfiguration(touchSlopPx = 8f),
+            TouchNavigationConfiguration(touchSlopPx = 8f, palmConfirmationTimeMs = palmConfirmationTimeMs),
         )
         private var viewport = INITIAL_VIEWPORT
         private var touchNavigationCheckpoint: PreciseViewportPosition? = null

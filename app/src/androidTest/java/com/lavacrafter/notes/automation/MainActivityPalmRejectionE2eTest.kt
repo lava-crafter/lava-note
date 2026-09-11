@@ -146,14 +146,13 @@ class MainActivityPalmRejectionE2eTest {
     private fun injectSingleFingerDrag(center: Offset, delta: Offset) {
         val injector = GestureInjector()
         injector.send(MotionEvent.ACTION_DOWN, listOf(Pointer(0, MotionEvent.TOOL_TYPE_FINGER, center)))
-        injector.send(
-            MotionEvent.ACTION_MOVE,
-            listOf(Pointer(0, MotionEvent.TOOL_TYPE_FINGER, center + delta * 0.25f)),
-        )
-        injector.send(
-            MotionEvent.ACTION_MOVE,
-            listOf(Pointer(0, MotionEvent.TOOL_TYPE_FINGER, center + delta)),
-        )
+        // A continuous drag must include motion after the navigation confirmation frame.
+        for (step in 1..10) {
+            injector.send(
+                MotionEvent.ACTION_MOVE,
+                listOf(Pointer(0, MotionEvent.TOOL_TYPE_FINGER, center + delta * (step / 10f))),
+            )
+        }
         injector.send(
             MotionEvent.ACTION_MOVE,
             listOf(Pointer(0, MotionEvent.TOOL_TYPE_FINGER, center + delta)),
@@ -180,20 +179,16 @@ class MainActivityPalmRejectionE2eTest {
             ),
             actionIndex = 1,
         )
-        injector.send(
-            MotionEvent.ACTION_MOVE,
-            listOf(
-                Pointer(0, MotionEvent.TOOL_TYPE_FINGER, center + Offset(-75f, 0f)),
-                Pointer(1, MotionEvent.TOOL_TYPE_FINGER, center + Offset(75f, 0f)),
-            ),
-        )
-        injector.send(
-            MotionEvent.ACTION_MOVE,
-            listOf(
-                Pointer(0, MotionEvent.TOOL_TYPE_FINGER, center + Offset(-115f, 0f)),
-                Pointer(1, MotionEvent.TOOL_TYPE_FINGER, center + Offset(115f, 0f)),
-            ),
-        )
+        for (step in 1..10) {
+            val halfSpan = 50f + step * 6.5f
+            injector.send(
+                MotionEvent.ACTION_MOVE,
+                listOf(
+                    Pointer(0, MotionEvent.TOOL_TYPE_FINGER, center + Offset(-halfSpan, 0f)),
+                    Pointer(1, MotionEvent.TOOL_TYPE_FINGER, center + Offset(halfSpan, 0f)),
+                ),
+            )
+        }
         injector.send(
             MotionEvent.ACTION_POINTER_UP,
             listOf(

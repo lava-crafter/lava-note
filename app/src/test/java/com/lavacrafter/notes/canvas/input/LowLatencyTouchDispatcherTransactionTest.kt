@@ -27,6 +27,20 @@ import java.lang.reflect.Proxy
 @Config(sdk = [35])
 class LowLatencyTouchDispatcherTransactionTest {
     @Test
+    fun settlingContactIsRejectedWithoutStartingInteractionOrMovingViewport() {
+        val fixture = fixture(palmConfirmationTimeMs = 48L)
+        val initial = fixture.viewport
+        fixture.dispatch(motionEvent(0, MotionEvent.ACTION_DOWN, floatArrayOf(100f), floatArrayOf(100f)))
+        fixture.dispatch(motionEvent(16, MotionEvent.ACTION_MOVE, floatArrayOf(100f), floatArrayOf(140f)))
+        assertEquals(initial, fixture.viewport)
+        fixture.dispatch(motionEvent(32, MotionEvent.ACTION_CANCEL, floatArrayOf(100f), floatArrayOf(140f)))
+        assertEquals(initial, fixture.viewport)
+        assertEquals(listOf("begin", "rollback"), fixture.callbacks.order)
+        assertEquals(0, fixture.callbacks.commitCount)
+        assertEquals(0, fixture.callbacks.flingCount)
+    }
+
+    @Test
     fun normalSingleDragCommitsBeforeItCanStartFling() {
         val fixture = fixture()
 
@@ -222,7 +236,7 @@ class LowLatencyTouchDispatcherTransactionTest {
         }
     }
 
-    private fun fixture(): Fixture {
+    private fun fixture(palmConfirmationTimeMs: Long = 0L): Fixture {
         val uiState = CanvasUiState(initialSavedCanvasPageHeight = null)
         val inputState = StrokeInputState(uiState)
         val navigation = TouchNavigationController(
@@ -230,6 +244,7 @@ class LowLatencyTouchDispatcherTransactionTest {
             configuration = TouchNavigationConfiguration(
                 touchSlopPx = 8f,
                 minimumFlingVelocityPxPerSecond = 0f,
+                palmConfirmationTimeMs = palmConfirmationTimeMs,
             ),
         )
         val callbacks = CallbackLog()
