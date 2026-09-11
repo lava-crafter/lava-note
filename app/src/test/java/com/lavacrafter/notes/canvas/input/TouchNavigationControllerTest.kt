@@ -2,6 +2,7 @@ package com.lavacrafter.notes.canvas.input
 
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.viewport.PreciseViewport
@@ -14,14 +15,128 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.Before
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
 import kotlin.random.Random
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class TouchNavigationControllerTest {
+    @Before
+    fun isolateFrameworkVelocityTrackerPool() {
+        // Robolectric 4.15's Movement.clear() leaves coordinates/timestamps in its ring,
+        // and hasPointer() still sees them. A pooled tracker from a previous test with
+        // later timestamps can therefore contaminate this test despite clear(). Keep
+        // pooling within each test (including the cancellation regression) intact.
+        val pool = ReflectionHelpers.getStaticField<Any>(VelocityTracker::class.java, "sPool")
+        val emptyPool = pool.javaClass.getConstructor(Int::class.javaPrimitiveType).newInstance(2)
+        ReflectionHelpers.setStaticField(VelocityTracker::class.java, "sPool", emptyPool)
+    }
+
+    @Test
+    fun fastSingleFingerSwipeReleasedBeforeConfirmationStillFlingsWithoutReplayingMotion() {
+        val fixture = fixture(palmConfirmationTimeMs = 32L)
+        fixture.down(motionEvent(0, MotionEvent.ACTION_DOWN, floatArrayOf(100f), floatArrayOf(100f), pointerIds = intArrayOf(7)))
+        fixture.move(motionEvent(16, MotionEvent.ACTION_MOVE, floatArrayOf(100f), floatArrayOf(180f), pointerIds = intArrayOf(7)))
+        assertFalse(fixture.controller.isDragging())
+        val velocity = fixture.controller.finishNavigation(
+            motionEvent(24, MotionEvent.ACTION_UP, floatArrayOf(100f), floatArrayOf(240f), pointerIds = intArrayOf(7)),
+            palmRejectionEnabled = true, isSamsungSpenLike = { false },
+        )
+        assertNotNull(velocity)
+        assertTrue(requireNotNull(velocity).y > 0f)
+        assertEquals(PreciseViewportPosition(1f, 0.0, 0.0), fixture.viewport)
+        assertEquals(TouchNavigationState.Idle, fixture.controller.navigationState())
+    }
+
+    @Test
+    fun swipeReleasedJustAfterAcceptanceStillFlings() {
+        val fixture = fixture(palmConfirmationTimeMs = 32L)
+        fixture.down(motionEvent(0, MotionEvent.ACTION_DOWN, floatArrayOf(100f), floatArrayOf(100f)))
+        fixture.move(motionEvent(8, MotionEvent.ACTION_MOVE, floatArrayOf(100f), floatArrayOf(150f)))
+        assertTrue(fixture.move(motionEvent(40, MotionEvent.ACTION_MOVE, floatArrayOf(100f), floatArrayOf(250f))).startedDragging)
+        assertNotNull(fixture.controller.finishNavigation(
+            motionEvent(48, MotionEvent.ACTION_UP, floatArrayOf(100f), floatArrayOf(300f)),
+            palmRejectionEnabled = true, isSamsungSpenLike = { false },
+        ))
+        assertEquals(PreciseViewportPosition(1f, 0.0, 0.0), fixture.viewport)
+    }
+
+    @Test
+    fun broadOrSpreadingContactCannotUseFastSwipeShortcut() {
+        for (broad in listOf(true, false)) {
+            val fixture = fixture(palmConfirmationTimeMs = 32L)
+            fixture.down(motionEvent(0, MotionEvent.ACTION_DOWN, floatArrayOf(100f), floatArrayOf(100f),
+                touchMajors = floatArrayOf(if (broad) 32f else 10f), sizes = floatArrayOf(if (broad) 0.11f else 0.035f)))
+            fixture.move(motionEvent(16, MotionEvent.ACTION_MOVE, floatArrayOf(100f), floatArrayOf(180f),
+                touchMajors = floatArrayOf(if (broad) 32f else 14f), sizes = floatArrayOf(if (broad) 0.11f else 0.055f)))
+            assertNull(fixture.controller.finishNavigation(
+                motionEvent(24, MotionEvent.ACTION_UP, floatArrayOf(100f), floatArrayOf(240f)),
+                palmRejectionEnabled = true, isSamsungSpenLike = { false },
+            ))
+        }
+    }
+
+    @Test
+    fun canceledFastSwipeCannotStartFling() {
+        val fixture = fixture(palmConfirmationTimeMs = 32L)
+        fixture.down(motionEvent(0, MotionEvent.ACTION_DOWN, floatArrayOf(100f), floatArrayOf(100f)))
+        fixture.move(motionEvent(16, MotionEvent.ACTION_MOVE, floatArrayOf(100f), floatArrayOf(180f)))
+        assertNull(fixture.controller.finishNavigation(
+            motionEvent(24, MotionEvent.ACTION_UP, floatArrayOf(100f), floatArrayOf(240f), flags = MotionEvent.FLAG_CANCELED),
+            palmRejectionEnabled = true, isSamsungSpenLike = { false },
+        ))
+        assertTrue(fixture.controller.latestNavigationFinishWasRejected())
+    }
+
+    @Test
+    fun shortJitterSlowGestureAndReleaseWithoutMoveCannotStartFling() {
+        for ((moveTime, releaseTime, distance) in listOf(Triple(8L, 16L, 20f), Triple(100L, 120L, 60f), Triple(800L, 816L, 100f))) {
+            val fixture = fixture(palmConfirmationTimeMs = 32L)
+            fixture.down(motionEvent(0, MotionEvent.ACTION_DOWN, floatArrayOf(100f), floatArrayOf(100f)))
+            fixture.move(motionEvent(moveTime, MotionEvent.ACTION_MOVE, floatArrayOf(100f), floatArrayOf(100f + distance / 2)))
+            assertNull(fixture.controller.finishNavigation(
+                motionEvent(releaseTime, MotionEvent.ACTION_UP, floatArrayOf(100f), floatArrayOf(100f + distance)),
+                palmRejectionEnabled = true, isSamsungSpenLike = { false },
+            ))
+        }
+        val fixture = fixture(palmConfirmationTimeMs = 32L)
+        fixture.down(motionEvent(0, MotionEvent.ACTION_DOWN, floatArrayOf(100f), floatArrayOf(100f)))
+        assertNull(fixture.controller.finishNavigation(
+            motionEvent(16, MotionEvent.ACTION_UP, floatArrayOf(100f), floatArrayOf(300f)),
+            palmRejectionEnabled = true, isSamsungSpenLike = { false },
+        ))
+    }
+
+    @Test
+    fun historicalReversalCannotMasqueradeAsStraightFastSwipe() {
+        val fixture = fixture(palmConfirmationTimeMs = 32L)
+        fixture.down(motionEvent(0, MotionEvent.ACTION_DOWN, floatArrayOf(100f), floatArrayOf(100f)))
+        val move = motionEvent(8, MotionEvent.ACTION_MOVE, floatArrayOf(100f), floatArrayOf(200f)).apply {
+            addBatch(16, arrayOf(pointerCoords(100f, 80f)), 0)
+            addBatch(24, arrayOf(pointerCoords(100f, 280f)), 0)
+        }
+        fixture.move(move)
+        assertNull(fixture.controller.finishNavigation(
+            motionEvent(32, MotionEvent.ACTION_UP, floatArrayOf(100f), floatArrayOf(300f)),
+            palmRejectionEnabled = true, isSamsungSpenLike = { false },
+        ))
+    }
+
+    @Test
+    fun twoFingerOnlyModeStillRejectsFastSingleSwipe() {
+        val fixture = fixture(palmConfirmationTimeMs = 32L)
+        fixture.down(motionEvent(0, MotionEvent.ACTION_DOWN, floatArrayOf(100f), floatArrayOf(100f)), twoFingerScrollOnly = true)
+        fixture.move(motionEvent(16, MotionEvent.ACTION_MOVE, floatArrayOf(100f), floatArrayOf(180f)), twoFingerScrollOnly = true)
+        assertNull(fixture.controller.finishNavigation(
+            motionEvent(24, MotionEvent.ACTION_UP, floatArrayOf(100f), floatArrayOf(240f)),
+            palmRejectionEnabled = true, isSamsungSpenLike = { false }, twoFingerScrollOnly = true,
+        ))
+    }
+
     @Test
     fun rejectedScrollbarStreamCannotReviveWhenItsPrimaryPointerLifts() {
         val fixture = fixture(palmConfirmationTimeMs = 48L)
@@ -809,7 +924,7 @@ class TouchNavigationControllerTest {
         )
 
         assertNotNull(velocity)
-        assertTrue((velocity?.y ?: 0f) in 100f..2_000f)
+        assertTrue("unexpected release velocity: $velocity", (velocity?.y ?: 0f) in 100f..2_000f)
     }
 
     @Test

@@ -27,6 +27,20 @@ import java.lang.reflect.Proxy
 @Config(sdk = [35])
 class LowLatencyTouchDispatcherTransactionTest {
     @Test
+    fun completedFastSwipeCommitsBeforeStartingFlingEvenWithoutDraggingFrame() {
+        val fixture = fixture(palmConfirmationTimeMs = 32L)
+        val initial = fixture.viewport
+        fixture.dispatch(motionEvent(0, MotionEvent.ACTION_DOWN, floatArrayOf(100f), floatArrayOf(100f)))
+        fixture.dispatch(motionEvent(16, MotionEvent.ACTION_MOVE, floatArrayOf(100f), floatArrayOf(180f)))
+        assertEquals(listOf("begin"), fixture.callbacks.order)
+        fixture.dispatch(motionEvent(24, MotionEvent.ACTION_UP, floatArrayOf(100f), floatArrayOf(240f)))
+        assertEquals(initial, fixture.viewport)
+        assertEquals(listOf("begin", "interactionStart", "commit", "interactionEnd", "canStartFling", "fling"), fixture.callbacks.order)
+        assertTrue(fixture.callbacks.flingStartedAfterCommit)
+        assertEquals(0, fixture.callbacks.rollbackCount)
+    }
+
+    @Test
     fun settlingContactIsRejectedWithoutStartingInteractionOrMovingViewport() {
         val fixture = fixture(palmConfirmationTimeMs = 48L)
         val initial = fixture.viewport

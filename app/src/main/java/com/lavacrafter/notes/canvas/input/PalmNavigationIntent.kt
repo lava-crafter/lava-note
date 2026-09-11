@@ -10,7 +10,7 @@ import kotlin.math.max
  * No MotionEvents are retained and the MOVE path does not allocate per-pointer objects.
  */
 internal class PalmNavigationIntent(
-    private val confirmationTimeMs: Long = 48L,
+    private val confirmationTimeMs: Long = 32L,
     private val suspiciousConfirmationTimeMs: Long = 120L,
 ) {
     private class Contact {
@@ -29,11 +29,14 @@ internal class PalmNavigationIntent(
     private val contacts = Array(32) { Contact() }
     private var rejected = false
     private var readyAt = 0L
+    var hadUnstableContact: Boolean = false
+        private set
 
     fun reset() {
         for (contact in contacts) contact.active = false
         rejected = false
         readyAt = 0L
+        hadUnstableContact = false
     }
 
     fun observe(event: MotionEvent, isSamsungSpenLike: (MotionEvent) -> Boolean): Boolean {
@@ -90,6 +93,7 @@ internal class PalmNavigationIntent(
             // Broad contacts are ambiguous, not automatically palms. A stable broad finger
             // may still navigate after a slightly longer settling interval.
             if (major >= 28f && size >= 0.09f) {
+                hadUnstableContact = true
                 contact.readyAt = time + max(confirmationTimeMs, suspiciousConfirmationTimeMs)
             }
             return
@@ -109,6 +113,7 @@ internal class PalmNavigationIntent(
             if (major > 0f && major <= contact.previousMajor * 0.55f &&
                 contact.previousSize - size >= 0.03f
             ) {
+                hadUnstableContact = true
                 contact.collapsedMajor = major
                 contact.collapsedSize = size
                 contact.readyAt = max(contact.readyAt, time + suspiciousConfirmationTimeMs)
@@ -124,6 +129,7 @@ internal class PalmNavigationIntent(
             val stillSpreading = contact.previousMajor > 0f && contact.previousSize > 0f &&
                 major >= contact.previousMajor * 1.35f && size - contact.previousSize >= 0.015f
             if (stillSpreading) {
+                hadUnstableContact = true
                 contact.readyAt = max(contact.readyAt, time + confirmationTimeMs)
             }
         }

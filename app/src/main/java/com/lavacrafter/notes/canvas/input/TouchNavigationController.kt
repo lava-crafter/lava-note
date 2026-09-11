@@ -31,7 +31,7 @@ internal data class TouchNavigationConfiguration(
     val minimumFlingVelocityPxPerSecond: Float = 0f,
     val maximumFlingVelocityPxPerSecond: Float = Float.MAX_VALUE,
     val releaseIdleTimeoutMs: Long = Long.MAX_VALUE,
-    val palmConfirmationTimeMs: Long = 48L,
+    val palmConfirmationTimeMs: Long = 32L,
 )
 
 internal enum class TouchNavigationState {
@@ -73,6 +73,7 @@ internal class TouchNavigationController(
     private val palmNavigationIntent = PalmNavigationIntent(configuration.palmConfirmationTimeMs)
     private var pendingMovementWasHeld = false
     private var pendingMotionSince: Long? = null
+    private val singleFingerFlickTracker = SingleFingerFlickTracker(configuration.touchSlopPx)
 
     fun navigationState(): TouchNavigationState = navigationState
 
@@ -135,6 +136,7 @@ internal class TouchNavigationController(
         stylusPresent: Boolean = false,
         twoFingerScrollOnly: Boolean = false,
     ) {
+        singleFingerFlickTracker.observe(event)
         if (navigationState == TouchNavigationState.Suppressed) {
             updateTouchNavigationTracking(
                 touchNavigationPoints(event, excludeActionIndex),
@@ -184,6 +186,7 @@ internal class TouchNavigationController(
         stylusPresent: Boolean = false,
         twoFingerScrollOnly: Boolean = false,
     ): Velocity? {
+        singleFingerFlickTracker.observe(event)
         latestFinishWasRejected = navigationState == TouchNavigationState.Suppressed
         if (navigationState != TouchNavigationState.Suppressed) {
             rejectionReason(
@@ -231,14 +234,17 @@ internal class TouchNavigationController(
             }
             return null
         }
-        val rawVelocity = calculateViewportFlingVelocity(event.getPointerId(event.actionIndex))
+        val completedFlick = if (totalDragDistancePx == 0f && !gestureHadMultiTouch &&
+            palmRejectionEnabled && !palmNavigationIntent.hadUnstableContact
+        ) singleFingerFlickTracker.completedFlick(event) else null
+        val rawVelocity = completedFlick?.velocity ?: calculateViewportFlingVelocity(event.getPointerId(event.actionIndex))
         val decision = ViewportFlingPolicy.evaluate(
             ViewportFlingRequest(
-                gestureActivated = isDragging(),
+                gestureActivated = isDragging() || completedFlick != null,
                 gestureHadMultiTouch = gestureHadMultiTouch,
-                totalDragDistancePx = totalDragDistancePx,
+                totalDragDistancePx = completedFlick?.distancePx ?: totalDragDistancePx,
                 releaseUptimeMs = event.eventTime,
-                lastMeaningfulMoveUptimeMs = lastMeaningfulMoveUptimeMillis,
+                lastMeaningfulMoveUptimeMs = completedFlick?.lastMotionUptimeMs ?: lastMeaningfulMoveUptimeMillis,
                 rawVelocityX = rawVelocity.x,
                 rawVelocityY = rawVelocity.y,
                 minimumFlingVelocity = configuration.minimumFlingVelocityPxPerSecond,
@@ -286,6 +292,7 @@ internal class TouchNavigationController(
         if (navigationState == TouchNavigationState.Suppressed) {
             return TouchNavigationMoveResult(handled = true)
         }
+        singleFingerFlickTracker.observe(event)
         rejectionReason(
             event = event,
             palmRejectionEnabled = palmRejectionEnabled,
@@ -682,6 +689,7 @@ internal class TouchNavigationController(
     }
 
     private fun reset() {
+        singleFingerFlickTracker.reset()
         palmNavigationIntent.reset()
         pendingMovementWasHeld = false
         pendingMotionSince = null

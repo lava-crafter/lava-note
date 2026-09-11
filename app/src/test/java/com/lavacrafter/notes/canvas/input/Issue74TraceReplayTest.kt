@@ -199,6 +199,28 @@ class Issue74TraceReplayTest {
     }
 
     @Test
+    fun compareConfirmationWindowsOnUnmodifiedSamsungCapture() {
+        assumeTrue(javaClass.getResource(HARDWARE_FIXTURE_RESOURCE) != null)
+        val fixture = Json.parseToJsonElement(loadFixture(HARDWARE_FIXTURE_RESOURCE)).jsonObject
+        val streams = fixture.array("streams").map { it.jsonObject }
+        for (window in listOf(0L, 8L, 16L, 24L, 32L, 40L, 48L)) {
+            val results = streams.map { replayStream(it, window) }
+            val allow = results.filter { it.label.startsWith("ALLOW") }
+            val blocked = results.filter { it.label == "BLOCK" }
+            println("WINDOW windowMs=$window allowed=${allow.count { it.finalViewport != it.initialViewport }}/${allow.size} " +
+                "blockedActivated=${blocked.filter { it.everDragged }.map { it.id }} " +
+                "blockedMoved=${blocked.filter { it.firstViewportChangeTimeMs != null }.map { it.id }} " +
+                "firstVisibleMs=${allow.map { it.id to it.firstViewportChangeTimeMs }}")
+            assertTrue("$window ms must retain intentional navigation", allow.all { it.finalViewport != it.initialViewport })
+            if (window >= 24L) {
+                assertTrue("$window ms must avoid visible palm movement", blocked.all {
+                    it.firstViewportChangeTimeMs == null && it.everSuppressed && !it.flingStarted
+                })
+            }
+        }
+    }
+
+    @Test
     fun hardwareStream23IsSuppressedBeforeNavigationAndCannotFling() {
         assumeTrue(
             "SM-X730 hardware fixture is absent; collect it with tools/device-test/issue74_trace.py",
@@ -356,7 +378,7 @@ class Issue74TraceReplayTest {
         }
     }
 
-    private fun assertFixtureReplays(fixtureJson: String, palmConfirmationTimeMs: Long = 48L) {
+    private fun assertFixtureReplays(fixtureJson: String, palmConfirmationTimeMs: Long = 32L) {
         val fixture = Json.parseToJsonElement(fixtureJson).jsonObject
         assertTrue(fixture.int("schemaVersion") == 1 || fixture.int("schemaVersion") == 2)
 
@@ -381,7 +403,7 @@ class Issue74TraceReplayTest {
         assertTrue(failures.joinToString(separator = "\n"), failures.isEmpty())
     }
 
-    private fun replayStream(stream: JsonObject, palmConfirmationTimeMs: Long = 48L): ReplayResult {
+    private fun replayStream(stream: JsonObject, palmConfirmationTimeMs: Long = 32L): ReplayResult {
         val replay = ReplayFixture(palmConfirmationTimeMs)
         var releaseVelocity: Velocity? = null
         var flingStarted = false
@@ -451,6 +473,7 @@ class Issue74TraceReplayTest {
             recordedStylusPresent = recordedStylusPresent,
             terminalAndroidCancellationFlag = terminalAndroidCancellationFlag,
             maxRecordedPointerCount = maxRecordedPointerCount,
+            firstViewportChangeTimeMs = replay.firstViewportChangeTimeMs,
         )
     }
 
@@ -482,11 +505,11 @@ class Issue74TraceReplayTest {
 
             "BLOCK" -> {
                 requireFact(replay.everSuppressed, "blocked stream was never suppressed")
-                requireFact(!replay.everDragged, "blocked stream activated navigation before suppression")
+                requireFact(replay.firstViewportChangeTimeMs == null, "blocked stream moved the viewport before suppression")
                 requireFact(replay.finalViewport == replay.initialViewport, "blocked stream changed the viewport")
                 requireFact(!replay.flingStarted && replay.releaseVelocity == null, "blocked stream produced a fling")
                 requireFact(!replay.revivedAfterSuppression, "blocked stream revived after suppression")
-                "rejected-before-navigation"
+                "rejected-before-viewport-movement"
             }
 
             else -> {
@@ -523,6 +546,7 @@ class Issue74TraceReplayTest {
         val recordedStylusPresent: Boolean,
         val terminalAndroidCancellationFlag: Boolean,
         val maxRecordedPointerCount: Int,
+        val firstViewportChangeTimeMs: Long?,
     ) {
         fun summary(): String =
             "stream=$id label=$label subtype=$subtype everDragged=$everDragged everSuppressed=$everSuppressed " +
@@ -629,7 +653,7 @@ class Issue74TraceReplayTest {
         "Missing replay fixture $resource"
     }.bufferedReader().use { it.readText() }
 
-    private class ReplayFixture(palmConfirmationTimeMs: Long = 48L) {
+    private class ReplayFixture(palmConfirmationTimeMs: Long = 32L) {
         private val strokeState = StrokeInputState(CanvasUiState(initialSavedCanvasPageHeight = null))
         val controller = TouchNavigationController(
             strokeState,
@@ -642,6 +666,8 @@ class Issue74TraceReplayTest {
         private var _revivedAfterSuppression = false
         private var _transactionCommitted = false
         private var _transactionRolledBack = false
+        var firstViewportChangeTimeMs: Long? = null
+            private set
 
         val initialViewport: PreciseViewportPosition = viewport
         val finalViewport: PreciseViewportPosition get() = viewport
@@ -696,6 +722,9 @@ class Issue74TraceReplayTest {
                 stylusPresent = stylusPresent,
             )
             observe(stateBefore, viewportBefore, result)
+            if (viewport != viewportBefore && firstViewportChangeTimeMs == null) {
+                firstViewportChangeTimeMs = event.eventTime - event.downTime
+            }
             return result
         }
 

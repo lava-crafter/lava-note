@@ -199,8 +199,12 @@ internal class LowLatencyTouchDispatcher(
                     if (touchNavigationController.latestNavigationFinishWasRejected()) {
                         rejectTouchNavigationInteraction(wasDragging)
                     } else if (!touchNavigationController.hasTouchNavigationStream()) {
+                        if (!wasDragging && flingVelocity != null) {
+                            // A completed fast swipe may be accepted on UP while still pending.
+                            onTouchNavigationInteractionStart()
+                        }
                         commitTouchNavigationTransaction()
-                        if (wasDragging) {
+                        if (wasDragging || flingVelocity != null) {
                             completeTouchNavigationInteraction(flingVelocity)
                         }
                     } else if (wasDragging && !touchNavigationController.isDragging()) {
