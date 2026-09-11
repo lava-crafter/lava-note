@@ -39,6 +39,23 @@ class StylusPresenceTrackerTest {
         assertFalse(tracker.stylusPresent)
     }
 
+    @Test fun tipDownSupersedesMissingHoverExit() {
+        val tracker = tracker()
+        tracker.onMotionEvent(event(MotionEvent.ACTION_HOVER_ENTER, MotionEvent.TOOL_TYPE_STYLUS))
+        tracker.onMotionEvent(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_STYLUS))
+        tracker.onMotionEvent(event(MotionEvent.ACTION_UP, MotionEvent.TOOL_TYPE_STYLUS))
+
+        assertFalse(tracker.stylusPresent)
+    }
+
+    @Test fun cancelClearsHoverAndContactPresence() {
+        val tracker = tracker()
+        tracker.onMotionEvent(event(MotionEvent.ACTION_HOVER_ENTER, MotionEvent.TOOL_TYPE_STYLUS))
+        tracker.onMotionEvent(event(MotionEvent.ACTION_CANCEL, MotionEvent.TOOL_TYPE_STYLUS))
+
+        assertFalse(tracker.stylusPresent)
+    }
+
     @Test fun pointerUpRemovesOnlyTheLiftedStylusContact() {
         val tracker = tracker()
 

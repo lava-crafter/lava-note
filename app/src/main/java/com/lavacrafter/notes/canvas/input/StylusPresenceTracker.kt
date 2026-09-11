@@ -27,6 +27,8 @@ internal class StylusPresenceTracker(
             MotionEvent.ACTION_POINTER_DOWN -> {
                 val pointerIndex = event.actionIndex
                 if (isStylusLike(event, pointerIndex)) {
+                    // Contact supersedes hover even when Android omits HOVER_EXIT.
+                    hoverActive = false
                     activeStylusPointerIds += event.getPointerId(pointerIndex)
                 }
             }
@@ -36,7 +38,7 @@ internal class StylusPresenceTracker(
                 activeStylusPointerIds -= event.getPointerId(event.actionIndex)
             }
 
-            MotionEvent.ACTION_CANCEL -> activeStylusPointerIds.clear()
+            MotionEvent.ACTION_CANCEL -> clear()
         }
     }
 

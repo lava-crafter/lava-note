@@ -13,9 +13,11 @@ class CanvasFastScrollInteractionTest {
         val interaction = CanvasFastScrollInteraction(touchSlopPx = 8f, confirmationTimeMs = 48L)
         val track = CanvasFastScrollTrack(left = 100f, top = 0f, right = 148f, bottom = 300f, thumbHeight = 60f, thumbVerticalHitSlop = 0f)
         interaction.start(4, Offset(120f, 130f), track, 0.5f)
+        assertEquals(FastScrollAdmission.Pending, interaction.admission())
         assertEquals(null, interaction.move(4, Offset(120f, 150f), track, eventTime = 16))
         assertEquals(null, interaction.move(4, Offset(120f, 170f), track, eventTime = 64, contactConfirmed = false))
         assertEquals(0.5f, interaction.move(4, Offset(120f, 190f), track, eventTime = 120))
+        assertEquals(FastScrollAdmission.Accepted, interaction.admission())
         assertTrue(requireNotNull(interaction.move(4, Offset(120f, 210f), track, eventTime = 136)) > 0.5f)
     }
 
@@ -121,5 +123,6 @@ class CanvasFastScrollInteractionTest {
         assertEquals(4, interaction.activePointerId())
         assertTrue(interaction.finish(4))
         assertEquals(null, interaction.activePointerId())
+        assertEquals(FastScrollAdmission.Idle, interaction.admission())
     }
 }

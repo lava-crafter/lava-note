@@ -337,6 +337,36 @@ class InkStrokeInputHandlerTest {
     }
 
     @Test
+    fun flaggedActionUpCancelsAndroidxAndNeverFinishes() {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null)
+        val backend = RecordingInkBackend()
+        val pendingFinished = mutableMapOf<InProgressStrokeId, Boolean>()
+        val handler = testHandler(state = state, backend = backend, pendingFinished = pendingFinished)
+        val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
+        prepareActiveStroke(state, backend.inkId, 42)
+        val event = motionEvent(
+            0L,
+            10L,
+            MotionEvent.ACTION_UP,
+            12f,
+            22f,
+            flags = MotionEvent.FLAG_CANCELED,
+        )
+
+        try {
+            dispatchInput(handler, inkView, event, activePointerId = 0)
+        } finally {
+            event.recycle()
+        }
+
+        assertEquals(listOf(backend.inkId), backend.cancelInkStrokeCalls)
+        assertTrue(backend.finishInkStrokeCalls.isEmpty())
+        assertFalse(pendingFinished.containsKey(backend.inkId))
+        assertNull(state.inProgressInkId)
+        assertFalse(state.activeStylusStroke)
+    }
+
+    @Test
     fun finishedInkDrainCoalescesMultiplePendingInkIds() {
         val state = CanvasUiState(initialSavedCanvasPageHeight = null)
         val dispatcher = TestInkStrokeInputCallbackDispatcher()
@@ -700,6 +730,7 @@ class InkStrokeInputHandlerTest {
         action: Int,
         x: Float,
         y: Float,
+        flags: Int = 0,
     ): MotionEvent {
         val pointerProperties = arrayOf(
             MotionEvent.PointerProperties().apply {
@@ -729,7 +760,7 @@ class InkStrokeInputHandlerTest {
             0,
             0,
             InputDevice.SOURCE_STYLUS,
-            0,
+            flags,
         )
     }
 

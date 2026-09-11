@@ -26,32 +26,32 @@ import java.lang.reflect.Proxy
 @Config(sdk = [35])
 class CanvasViewportControllerTransactionTest {
     @Test
-    fun beginTouchNavigationTransactionKeepsTheFirstCheckpoint() {
+    fun beginSpeculativeViewportTransactionKeepsTheFirstCheckpoint() {
         val state = preparedState()
         val controller = controller(state)
         val checkpoint = PreciseViewportPosition(1.375f, 123.456789, 987.654321)
         state.updateViewport(checkpoint)
 
-        controller.beginTouchNavigationTransaction()
+        controller.beginSpeculativeViewportTransaction()
         state.updateViewport(PreciseViewportPosition(2f, 8.0, 9.0))
-        controller.beginTouchNavigationTransaction()
+        controller.beginSpeculativeViewportTransaction()
 
-        assertTrue(controller.rollbackTouchNavigationTransaction())
+        assertTrue(controller.rollbackSpeculativeViewportTransaction())
         assertEquals(checkpoint, state.preciseViewportPosition())
     }
 
     @Test
-    fun commitTouchNavigationTransactionDiscardsTheCheckpoint() {
+    fun commitSpeculativeViewportTransactionDiscardsTheCheckpoint() {
         val state = preparedState()
         val controller = controller(state)
         state.updateViewport(PreciseViewportPosition(1.25f, 10.0, 20.0))
 
-        controller.beginTouchNavigationTransaction()
+        controller.beginSpeculativeViewportTransaction()
         val committed = PreciseViewportPosition(1.75f, 30.0, 40.0)
         state.updateViewport(committed)
-        controller.commitTouchNavigationTransaction()
+        controller.commitSpeculativeViewportTransaction()
 
-        assertFalse(controller.rollbackTouchNavigationTransaction())
+        assertFalse(controller.rollbackSpeculativeViewportTransaction())
         assertEquals(committed, state.preciseViewportPosition())
     }
 
@@ -68,7 +68,7 @@ class CanvasViewportControllerTransactionTest {
         )
         val checkpoint = PreciseViewportPosition(1f, 111.125, 400.75)
         state.updateViewport(checkpoint)
-        controller.beginTouchNavigationTransaction()
+        controller.beginSpeculativeViewportTransaction()
 
         val overscrolled = controller.positionForDirectDrag(
             proposedScreenOriginDocumentX = checkpoint.screenOriginDocumentX,
@@ -95,7 +95,7 @@ class CanvasViewportControllerTransactionTest {
             assertTrue(state.isTransforming)
             val flingJob = requireNotNull(state.viewportFlingJob)
 
-            assertTrue(controller.rollbackTouchNavigationTransaction())
+            assertTrue(controller.rollbackSpeculativeViewportTransaction())
 
             assertEquals(checkpoint, state.preciseViewportPosition())
             assertFalse(controller.hasDirectTouchOverscroll())

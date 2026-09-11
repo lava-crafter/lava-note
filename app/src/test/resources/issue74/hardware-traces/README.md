@@ -1,7 +1,8 @@
 # #74 SM-X730 hardware trace fixture
 
-This directory intentionally has no checked-in hardware trace until the one-time physical
-collection is complete. Do not replace it with synthetic contact data.
+`sm-x730.json` is the checked-in physical-device gate. Do not replace it with synthetic contact
+data. Replay uses the calibrated 48 ms admission window: Pending contacts may roll back, while
+Accepted motion is latched and cannot be retroactively undone by later shape growth.
 
 1. In the debug build, perform exactly three normal single-finger gestures, three normal
    two-finger gestures, three palm/thenar BLOCK gestures, and three pinky-edge BLOCK gestures.
@@ -37,5 +38,6 @@ collection is complete. Do not replace it with synthetic contact data.
 
 The collector rejects any capture other than 3 `ALLOW_SINGLE`, 3 `ALLOW_PINCH`, 3 palm `BLOCK`,
 and 3 pinky-edge `BLOCK` streams. `Issue74TraceReplayTest` always runs the schema fixture and
-skips the separate SM-X730 hardware replay test with a clear message until this file exists; it
-never substitutes synthetic data for the hardware gate.
+skips the separate SM-X730 hardware replay test with a clear message if this file is absent; it
+never substitutes synthetic data for the hardware gate. Multi-pointer BLOCK contacts can be
+rejected at pointer admission without suppressing already accepted members of the gesture.

@@ -415,6 +415,10 @@ internal class InkStrokeInputHandler(
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 if (pointerId == activePointerId) {
+                    if (event.isCanceledTermination()) {
+                        cancelActiveInkStroke(inkView, event)
+                        return true
+                    }
                     try {
                         logStrokeReleaseInput(event, documentEvent, activePointerId)
                         val inkId = state.inProgressInkId
@@ -449,32 +453,36 @@ internal class InkStrokeInputHandler(
             }
 
             MotionEvent.ACTION_CANCEL -> {
-                try {
-                    state.inProgressInkId?.let { inkId ->
-                        clearPendingSdkFinishedDrain(inkId)
-                        runCatching {
-                            inkBackend.cancelInkStroke(inkView, inkId, event)
-                        }.onFailure { error ->
-                            Log.w("CanvasScreen", "cancelInkStroke failed on ACTION_CANCEL inkId=$inkId", error)
-                        }
-                        inProgressInkBrushes.remove(inkId)
-                        pendingInkStrokeMetadataByInkId.remove(inkId)
-                        pendingFinishedInkIds.remove(inkId)
-                        completionTracker.complete(inkId)
-                    }
-                    onLowLatencyHostRender()
-                    clearActiveStrokeState(clearClip = true)
-                    onInProgressOverlayVisibleChanged(false)
-                    onRefreshInProgressOverlayVisibility()
-                } finally {
-                    notifyPotentialRealtimeInputEnded()
-                }
+                cancelActiveInkStroke(inkView, event)
             }
 
             else -> return false
         }
 
         return true
+    }
+
+    private fun cancelActiveInkStroke(inkView: InProgressStrokesView, event: MotionEvent) {
+        try {
+            state.inProgressInkId?.let { inkId ->
+                clearPendingSdkFinishedDrain(inkId)
+                runCatching {
+                    inkBackend.cancelInkStroke(inkView, inkId, event)
+                }.onFailure { error ->
+                    Log.w("CanvasScreen", "cancelInkStroke failed on canceled termination inkId=$inkId", error)
+                }
+                inProgressInkBrushes.remove(inkId)
+                pendingInkStrokeMetadataByInkId.remove(inkId)
+                pendingFinishedInkIds.remove(inkId)
+                completionTracker.complete(inkId)
+            }
+            onLowLatencyHostRender()
+            clearActiveStrokeState(clearClip = true)
+            onInProgressOverlayVisibleChanged(false)
+            onRefreshInProgressOverlayVisibility()
+        } finally {
+            notifyPotentialRealtimeInputEnded()
+        }
     }
 
     private fun clearPendingSdkFinishedDrain(inkId: InProgressStrokeId) {

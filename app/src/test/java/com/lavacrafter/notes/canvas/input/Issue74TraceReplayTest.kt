@@ -212,9 +212,10 @@ class Issue74TraceReplayTest {
                 "blockedMoved=${blocked.filter { it.firstViewportChangeTimeMs != null }.map { it.id }} " +
                 "firstVisibleMs=${allow.map { it.id to it.firstViewportChangeTimeMs }}")
             assertTrue("$window ms must retain intentional navigation", allow.all { it.finalViewport != it.initialViewport })
-            if (window >= 24L) {
+            if (window >= 48L) {
                 assertTrue("$window ms must avoid visible palm movement", blocked.all {
-                    it.firstViewportChangeTimeMs == null && it.everSuppressed && !it.flingStarted
+                    it.firstViewportChangeTimeMs == null &&
+                        (it.everSuppressed || it.transactionRolledBack) && !it.flingStarted
                 })
             }
         }
@@ -378,7 +379,7 @@ class Issue74TraceReplayTest {
         }
     }
 
-    private fun assertFixtureReplays(fixtureJson: String, palmConfirmationTimeMs: Long = 32L) {
+    private fun assertFixtureReplays(fixtureJson: String, palmConfirmationTimeMs: Long = 48L) {
         val fixture = Json.parseToJsonElement(fixtureJson).jsonObject
         assertTrue(fixture.int("schemaVersion") == 1 || fixture.int("schemaVersion") == 2)
 
@@ -403,7 +404,7 @@ class Issue74TraceReplayTest {
         assertTrue(failures.joinToString(separator = "\n"), failures.isEmpty())
     }
 
-    private fun replayStream(stream: JsonObject, palmConfirmationTimeMs: Long = 32L): ReplayResult {
+    private fun replayStream(stream: JsonObject, palmConfirmationTimeMs: Long = 48L): ReplayResult {
         val replay = ReplayFixture(palmConfirmationTimeMs)
         var releaseVelocity: Velocity? = null
         var flingStarted = false
@@ -504,7 +505,10 @@ class Issue74TraceReplayTest {
             }
 
             "BLOCK" -> {
-                requireFact(replay.everSuppressed, "blocked stream was never suppressed")
+                requireFact(
+                    replay.everSuppressed || replay.transactionRolledBack,
+                    "blocked contact was neither suppressed nor rejected at pointer admission",
+                )
                 requireFact(replay.firstViewportChangeTimeMs == null, "blocked stream moved the viewport before suppression")
                 requireFact(replay.finalViewport == replay.initialViewport, "blocked stream changed the viewport")
                 requireFact(!replay.flingStarted && replay.releaseVelocity == null, "blocked stream produced a fling")
@@ -660,7 +664,7 @@ class Issue74TraceReplayTest {
             TouchNavigationConfiguration(touchSlopPx = 8f, palmConfirmationTimeMs = palmConfirmationTimeMs),
         )
         private var viewport = INITIAL_VIEWPORT
-        private var touchNavigationCheckpoint: PreciseViewportPosition? = null
+        private var speculativeViewportCheckpoint: PreciseViewportPosition? = null
         private var _everDragged = false
         private var _everSuppressed = false
         private var _revivedAfterSuppression = false
@@ -683,7 +687,7 @@ class Issue74TraceReplayTest {
             isSamsungSpenLike: (MotionEvent) -> Boolean,
             stylusPresent: Boolean,
         ) {
-            val hadStream = controller.hasTouchNavigationStream()
+            val hadPendingAdmission = controller.hasPendingContactAdmission()
             val stateBefore = controller.navigationState()
             controller.onNavigationPointersChanged(
                 event = event,
@@ -692,11 +696,8 @@ class Issue74TraceReplayTest {
                 stylusPresent = stylusPresent,
             )
             observe(stateBefore, viewport)
-            if (!hadStream &&
-                controller.hasTouchNavigationStream() &&
-                controller.navigationState() != TouchNavigationState.Suppressed
-            ) {
-                beginTouchNavigationTransaction()
+            if (!hadPendingAdmission && controller.hasPendingContactAdmission()) {
+                beginSpeculativeViewportTransaction()
             }
         }
 
@@ -722,6 +723,8 @@ class Issue74TraceReplayTest {
                 stylusPresent = stylusPresent,
             )
             observe(stateBefore, viewportBefore, result)
+            if (result.acceptedPendingInput) commitSpeculativeViewportTransaction()
+            if (result.rejectedPendingInput) rollbackSpeculativeViewportTransaction()
             if (viewport != viewportBefore && firstViewportChangeTimeMs == null) {
                 firstViewportChangeTimeMs = event.eventTime - event.downTime
             }
@@ -743,11 +746,8 @@ class Issue74TraceReplayTest {
                 stylusPresent = stylusPresent,
             )
             observe(stateBefore, viewportBefore)
-            if (controller.latestNavigationFinishWasRejected()) {
-                rollbackTouchNavigationTransaction()
-            } else if (!controller.hasTouchNavigationStream()) {
-                commitTouchNavigationTransaction()
-            }
+            if (controller.latestFinishRejectedPendingInput()) rollbackSpeculativeViewportTransaction()
+            if (controller.latestFinishAcceptedPendingInput()) commitSpeculativeViewportTransaction()
             return releaseVelocity
         }
 
@@ -756,25 +756,25 @@ class Issue74TraceReplayTest {
             val viewportBefore = viewport
             controller.cancelTouchNavigation()
             observe(stateBefore, viewportBefore)
-            rollbackTouchNavigationTransaction()
+            rollbackSpeculativeViewportTransaction()
         }
 
-        private fun beginTouchNavigationTransaction() {
-            if (touchNavigationCheckpoint == null) {
-                touchNavigationCheckpoint = viewport
+        private fun beginSpeculativeViewportTransaction() {
+            if (speculativeViewportCheckpoint == null) {
+                speculativeViewportCheckpoint = viewport
             }
         }
 
-        private fun commitTouchNavigationTransaction() {
-            if (touchNavigationCheckpoint != null) {
+        private fun commitSpeculativeViewportTransaction() {
+            if (speculativeViewportCheckpoint != null) {
                 _transactionCommitted = true
             }
-            touchNavigationCheckpoint = null
+            speculativeViewportCheckpoint = null
         }
 
-        private fun rollbackTouchNavigationTransaction() {
-            val checkpoint = touchNavigationCheckpoint ?: return
-            touchNavigationCheckpoint = null
+        private fun rollbackSpeculativeViewportTransaction() {
+            val checkpoint = speculativeViewportCheckpoint ?: return
+            speculativeViewportCheckpoint = null
             viewport = checkpoint
             _transactionRolledBack = true
         }

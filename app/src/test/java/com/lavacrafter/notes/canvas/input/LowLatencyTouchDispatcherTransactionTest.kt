@@ -74,7 +74,22 @@ class LowLatencyTouchDispatcherTransactionTest {
     }
 
     @Test
-    fun thirdPointerAfterDraggingRollsBackExactlyOnceWithoutCommitOrFling() {
+    fun acceptedDragCommitsImmediatelyAndLatePalmShapeCannotRollbackIt() {
+        val fixture = fixture()
+        fixture.dispatch(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
+        fixture.dispatch(motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(40f)))
+
+        assertEquals(listOf("begin", "interactionStart", "commit"), fixture.callbacks.order)
+        fixture.dispatch(motionEvent(2_016L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(80f),
+            touchMajors = floatArrayOf(150f), sizes = floatArrayOf(0.2f)))
+
+        assertEquals(0, fixture.callbacks.rollbackCount)
+        assertEquals(TouchNavigationState.Dragging, fixture.navigation.navigationState())
+        assertTrue(fixture.viewport.screenOriginDocumentY < 0.0)
+    }
+
+    @Test
+    fun thirdPointerAfterDraggingCannotRollbackAcceptedMotion() {
         val fixture = fixture()
 
         fixture.dispatch(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
@@ -90,15 +105,15 @@ class LowLatencyTouchDispatcherTransactionTest {
         )
 
         assertEquals(1, fixture.callbacks.beginCount)
-        assertEquals(1, fixture.callbacks.rollbackCount)
-        assertEquals(0, fixture.callbacks.commitCount)
+        assertEquals(0, fixture.callbacks.rollbackCount)
+        assertEquals(1, fixture.callbacks.commitCount)
         assertEquals(0, fixture.callbacks.flingCount)
-        assertEquals(listOf("begin", "interactionStart", "rollback", "interactionEnd"), fixture.callbacks.order)
-        assertEquals(TouchNavigationState.Suppressed, fixture.navigation.navigationState())
+        assertEquals(listOf("begin", "interactionStart", "commit"), fixture.callbacks.order)
+        assertEquals(TouchNavigationState.Dragging, fixture.navigation.navigationState())
     }
 
     @Test
-    fun draggingCancelRollsBackWithoutCommitOrFling() {
+    fun draggingCancelPreservesCommittedViewportWithoutFling() {
         val fixture = fixture()
 
         fixture.dispatch(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
@@ -106,15 +121,15 @@ class LowLatencyTouchDispatcherTransactionTest {
         fixture.dispatch(motionEvent(32L, MotionEvent.ACTION_CANCEL, floatArrayOf(0f), floatArrayOf(40f)))
 
         assertEquals(1, fixture.callbacks.beginCount)
-        assertEquals(1, fixture.callbacks.rollbackCount)
-        assertEquals(0, fixture.callbacks.commitCount)
+        assertEquals(0, fixture.callbacks.rollbackCount)
+        assertEquals(1, fixture.callbacks.commitCount)
         assertEquals(0, fixture.callbacks.flingCount)
-        assertEquals(listOf("begin", "interactionStart", "rollback", "interactionEnd"), fixture.callbacks.order)
+        assertEquals(listOf("begin", "interactionStart", "commit", "interactionEnd"), fixture.callbacks.order)
         assertEquals(TouchNavigationState.Idle, fixture.navigation.navigationState())
     }
 
     @Test
-    fun canceledMultiPointerUpRollsBackWithoutCommitOrFling() {
+    fun canceledAcceptedPointerPreservesCommittedViewportAndRemainingGesture() {
         val fixture = fixture()
 
         fixture.dispatch(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
@@ -147,15 +162,48 @@ class LowLatencyTouchDispatcherTransactionTest {
         )
 
         assertEquals(1, fixture.callbacks.beginCount)
-        assertEquals(1, fixture.callbacks.rollbackCount)
-        assertEquals(0, fixture.callbacks.commitCount)
+        assertEquals(0, fixture.callbacks.rollbackCount)
+        assertEquals(1, fixture.callbacks.commitCount)
         assertEquals(0, fixture.callbacks.flingCount)
-        assertEquals(listOf("begin", "interactionStart", "rollback", "interactionEnd"), fixture.callbacks.order)
-        assertEquals(TouchNavigationState.Suppressed, fixture.navigation.navigationState())
+        assertEquals(listOf("begin", "interactionStart", "commit"), fixture.callbacks.order)
+        assertEquals(TouchNavigationState.Dragging, fixture.navigation.navigationState())
     }
 
     @Test
-    fun suppressedRemainingMoveDoesNotStartAnotherTransactionOrReviveNavigation() {
+    fun canceledPendingPointerRestartsTransactionForRemainingPendingContact() {
+        val fixture = fixture(palmConfirmationTimeMs = 48L)
+        fixture.dispatch(motionEvent(0, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
+        fixture.dispatch(motionEvent(8, MotionEvent.ACTION_POINTER_DOWN, floatArrayOf(0f, 20f), floatArrayOf(0f, 0f), actionIndex = 1))
+
+        fixture.dispatch(motionEvent(16, MotionEvent.ACTION_POINTER_UP, floatArrayOf(0f, 20f), floatArrayOf(0f, 0f),
+            actionIndex = 1, flags = MotionEvent.FLAG_CANCELED))
+
+        assertEquals(listOf("begin", "rollback", "begin"), fixture.callbacks.order)
+        assertTrue(fixture.navigation.hasPendingContactAdmission())
+        fixture.dispatch(motionEvent(24, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(20f)))
+        fixture.dispatch(motionEvent(80, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(80f)))
+        assertEquals(listOf("begin", "rollback", "begin", "interactionStart", "commit"), fixture.callbacks.order)
+        assertEquals(TouchNavigationState.Dragging, fixture.navigation.navigationState())
+    }
+
+    @Test
+    fun acceptedPointerUpDoesNotEndInteractionWhilePendingMembershipRemains() {
+        val fixture = fixture()
+        fixture.dispatch(motionEvent(0, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
+        fixture.dispatch(motionEvent(16, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(40f)))
+        fixture.dispatch(motionEvent(24, MotionEvent.ACTION_POINTER_DOWN, floatArrayOf(0f, 20f), floatArrayOf(40f, 40f), actionIndex = 1))
+
+        fixture.dispatch(motionEvent(32, MotionEvent.ACTION_POINTER_UP, floatArrayOf(0f, 20f), floatArrayOf(40f, 40f), actionIndex = 0))
+
+        assertEquals(listOf("begin", "interactionStart", "commit", "begin"), fixture.callbacks.order)
+        assertTrue(fixture.navigation.hasPendingContactAdmission())
+        fixture.dispatch(motionEvent(48, MotionEvent.ACTION_MOVE, floatArrayOf(20f), floatArrayOf(60f)))
+        assertEquals(listOf("begin", "interactionStart", "commit", "begin", "commit"), fixture.callbacks.order)
+        assertEquals(TouchNavigationState.Dragging, fixture.navigation.navigationState())
+    }
+
+    @Test
+    fun rejectedThirdPointerDoesNotStartTransactionOrBlockAcceptedMovement() {
         val fixture = fixture()
 
         fixture.dispatch(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
@@ -169,8 +217,8 @@ class LowLatencyTouchDispatcherTransactionTest {
                 actionIndex = 2,
             ),
         )
-        val orderAtSuppression = fixture.callbacks.order.toList()
-        val viewportAtSuppression = fixture.viewport
+        val orderAtRejection = fixture.callbacks.order.toList()
+        val viewportAtRejection = fixture.viewport
 
         fixture.dispatch(
             motionEvent(
@@ -181,13 +229,64 @@ class LowLatencyTouchDispatcherTransactionTest {
             ),
         )
 
-        assertEquals(orderAtSuppression, fixture.callbacks.order)
-        assertEquals(viewportAtSuppression, fixture.viewport)
+        assertEquals(orderAtRejection, fixture.callbacks.order)
+        assertTrue(fixture.viewport != viewportAtRejection)
         assertEquals(1, fixture.callbacks.beginCount)
-        assertEquals(1, fixture.callbacks.rollbackCount)
-        assertEquals(0, fixture.callbacks.commitCount)
+        assertEquals(0, fixture.callbacks.rollbackCount)
+        assertEquals(1, fixture.callbacks.commitCount)
         assertEquals(0, fixture.callbacks.flingCount)
-        assertEquals(TouchNavigationState.Suppressed, fixture.navigation.navigationState())
+        assertEquals(TouchNavigationState.Dragging, fixture.navigation.navigationState())
+    }
+
+    @Test
+    fun recreatedDispatcherRetainsPendingTransactionAndEndsAcceptedPinchInteraction() {
+        val fixture = fixture(palmConfirmationTimeMs = 48L)
+
+        fixture.dispatch(motionEvent(0, MotionEvent.ACTION_DOWN, floatArrayOf(460f), floatArrayOf(1_000f)))
+        fixture.recreateDispatcher()
+        fixture.dispatch(
+            motionEvent(
+                eventTimeMs = 0,
+                action = MotionEvent.ACTION_POINTER_DOWN,
+                xs = floatArrayOf(460f, 620f),
+                ys = floatArrayOf(1_000f, 1_000f),
+                actionIndex = 1,
+            ),
+        )
+        fixture.dispatch(motionEvent(96, MotionEvent.ACTION_MOVE, floatArrayOf(320f, 620f), floatArrayOf(1_000f, 1_000f)))
+        fixture.dispatch(motionEvent(192, MotionEvent.ACTION_MOVE, floatArrayOf(320f, 760f), floatArrayOf(1_000f, 1_000f)))
+        fixture.recreateDispatcher()
+        fixture.dispatch(
+            motionEvent(
+                eventTimeMs = 312,
+                action = MotionEvent.ACTION_POINTER_UP,
+                xs = floatArrayOf(320f, 760f),
+                ys = floatArrayOf(1_000f, 1_000f),
+                actionIndex = 1,
+            ),
+        )
+        fixture.dispatch(motionEvent(312, MotionEvent.ACTION_UP, floatArrayOf(320f), floatArrayOf(1_000f)))
+
+        assertEquals(
+            listOf("begin", "interactionStart", "commit", "interactionEnd"),
+            fixture.callbacks.order,
+        )
+        assertEquals(TouchNavigationState.Idle, fixture.navigation.navigationState())
+    }
+
+    @Test
+    fun stylusSuppressionRollsBackPendingAdmissionOnlyOnceAcrossLaterEvents() {
+        val fixture = fixture(palmConfirmationTimeMs = 48L)
+        fixture.dispatch(motionEvent(0, MotionEvent.ACTION_DOWN, floatArrayOf(100f), floatArrayOf(100f)))
+
+        fixture.stylusPresent = true
+        fixture.dispatch(motionEvent(16, MotionEvent.ACTION_MOVE, floatArrayOf(100f), floatArrayOf(120f)))
+        fixture.recreateDispatcher()
+        fixture.dispatch(motionEvent(24, MotionEvent.ACTION_MOVE, floatArrayOf(100f), floatArrayOf(120f)))
+        fixture.dispatch(motionEvent(32, MotionEvent.ACTION_UP, floatArrayOf(100f), floatArrayOf(120f)))
+
+        assertEquals(listOf("begin", "rollback"), fixture.callbacks.order)
+        assertEquals(TouchNavigationState.Idle, fixture.navigation.navigationState())
     }
 
     private class CallbackLog {
@@ -238,8 +337,14 @@ class LowLatencyTouchDispatcherTransactionTest {
         val callbacks: CallbackLog,
         val inkView: InProgressStrokesView,
         var viewport: PreciseViewportPosition,
+        var stylusPresent: Boolean = false,
     ) {
         lateinit var dispatcher: LowLatencyTouchDispatcher
+        lateinit var dispatcherFactory: () -> LowLatencyTouchDispatcher
+
+        fun recreateDispatcher() {
+            dispatcher = dispatcherFactory()
+        }
 
         fun dispatch(event: MotionEvent): Boolean {
             return try {
@@ -268,43 +373,46 @@ class LowLatencyTouchDispatcherTransactionTest {
             inkView = allocateWithoutConstructor(InProgressStrokesView::class.java),
             viewport = PreciseViewportPosition(1f, 0.0, 0.0),
         )
-        fixture.dispatcher = LowLatencyTouchDispatcher(
-            state = inputState,
-            isSamsungSpenLike = { false },
-            environment = testEnvironment(),
-            touchNavigationController = navigation,
-            stylusPresent = { false },
-            onApplyTouchNavigationGesture = { event ->
-                navigation.applyTouchNavigationGesture(
-                    event = event,
-                    currentViewportPosition = fixture.viewport,
-                    minCanvasScale = 1f,
-                    viewportWidth = 1_000f,
-                    viewportHeight = 1_000f,
-                    normalizeViewportOffsets = { _, _, _, _, _ -> Offset.Zero },
-                    normalizeViewportPosition = { x, y, scale, _, _ ->
-                        PreciseViewportPosition(scale, x, y)
-                    },
-                    resolveDirectDragViewportPosition = { x, y, scale, _, _ ->
-                        PreciseViewportPosition(scale, x, y)
-                    },
-                    applyViewportPosition = { fixture.viewport = it },
-                    palmRejectionEnabled = true,
-                    isSamsungSpenLike = { false },
-                )
-            },
-            cancelViewportFling = {},
-            beginTouchNavigationTransaction = callbacks::begin,
-            commitTouchNavigationTransaction = callbacks::commit,
-            rollbackTouchNavigationTransaction = callbacks::rollback,
-            onTouchNavigationInteractionStart = callbacks::interactionStart,
-            onTouchNavigationInteractionEnd = callbacks::interactionEnd,
-            canStartViewportFling = callbacks::canStartFling,
-            startViewportFling = { _, _ -> callbacks.startFling() },
-            onRealtimeInkInputActivity = {},
-            strokeInputController = noOpStrokeInputController(uiState),
-            eraserController = noOpEraserController(inputState),
-        )
+        fixture.dispatcherFactory = {
+            LowLatencyTouchDispatcher(
+                state = inputState,
+                isSamsungSpenLike = { false },
+                environment = testEnvironment(),
+                touchNavigationController = navigation,
+                stylusPresent = { fixture.stylusPresent },
+                onApplyTouchNavigationGesture = { event ->
+                    navigation.applyTouchNavigationGesture(
+                        event = event,
+                        currentViewportPosition = fixture.viewport,
+                        minCanvasScale = 1f,
+                        viewportWidth = 1_000f,
+                        viewportHeight = 1_000f,
+                        normalizeViewportOffsets = { _, _, _, _, _ -> Offset.Zero },
+                        normalizeViewportPosition = { x, y, scale, _, _ ->
+                            PreciseViewportPosition(scale, x, y)
+                        },
+                        resolveDirectDragViewportPosition = { x, y, scale, _, _ ->
+                            PreciseViewportPosition(scale, x, y)
+                        },
+                        applyViewportPosition = { fixture.viewport = it },
+                        palmRejectionEnabled = true,
+                        isSamsungSpenLike = { false },
+                    )
+                },
+                cancelViewportFling = {},
+                beginSpeculativeViewportTransactionCallback = callbacks::begin,
+                commitSpeculativeViewportTransactionCallback = callbacks::commit,
+                rollbackSpeculativeViewportTransactionCallback = callbacks::rollback,
+                onTouchNavigationInteractionStart = callbacks::interactionStart,
+                onTouchNavigationInteractionEnd = callbacks::interactionEnd,
+                canStartViewportFling = callbacks::canStartFling,
+                startViewportFling = { _, _ -> callbacks.startFling() },
+                onRealtimeInkInputActivity = {},
+                strokeInputController = noOpStrokeInputController(uiState),
+                eraserController = noOpEraserController(inputState),
+            )
+        }
+        fixture.recreateDispatcher()
         return fixture
     }
 
@@ -400,6 +508,8 @@ class LowLatencyTouchDispatcherTransactionTest {
         ys: FloatArray,
         actionIndex: Int = 0,
         flags: Int = 0,
+        touchMajors: FloatArray = FloatArray(xs.size),
+        sizes: FloatArray = FloatArray(xs.size) { 0.1f },
     ): MotionEvent {
         val pointerProperties = Array(xs.size) { index ->
             MotionEvent.PointerProperties().apply {
@@ -412,7 +522,8 @@ class LowLatencyTouchDispatcherTransactionTest {
                 x = xs[index]
                 y = ys[index]
                 pressure = 1f
-                size = 0.1f
+                size = sizes[index]
+                touchMajor = touchMajors[index]
             }
         }
         val actionWithIndex = when (action and MotionEvent.ACTION_MASK) {

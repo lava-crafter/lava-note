@@ -271,9 +271,9 @@ internal class CanvasStrokeSession(
         stylusPresent: () -> Boolean,
         onApplyTouchNavigationGesture: (MotionEvent) -> TouchNavigationMoveResult,
         cancelViewportFling: () -> Unit,
-        beginTouchNavigationTransaction: () -> Unit,
-        commitTouchNavigationTransaction: () -> Unit,
-        rollbackTouchNavigationTransaction: () -> Unit,
+        beginSpeculativeViewportTransaction: () -> Unit,
+        commitSpeculativeViewportTransaction: () -> Unit,
+        rollbackSpeculativeViewportTransaction: () -> Unit,
         onTouchNavigationInteractionStart: () -> Unit,
         onTouchNavigationInteractionEnd: () -> Unit,
         canStartViewportFling: () -> Boolean,
@@ -281,6 +281,7 @@ internal class CanvasStrokeSession(
         onRealtimeInkInputActivity: () -> Unit,
         springBackViewportIfNeeded: () -> Boolean = { false },
         onViewportSettled: () -> Unit = {},
+        onTouchNavigationRejected: () -> Unit = {},
     ): LowLatencyTouchDispatcher {
         return LowLatencyTouchDispatcher(
             state = strokeInputState,
@@ -290,9 +291,9 @@ internal class CanvasStrokeSession(
             stylusPresent = stylusPresent,
             onApplyTouchNavigationGesture = onApplyTouchNavigationGesture,
             cancelViewportFling = cancelViewportFling,
-            beginTouchNavigationTransaction = beginTouchNavigationTransaction,
-            commitTouchNavigationTransaction = commitTouchNavigationTransaction,
-            rollbackTouchNavigationTransaction = rollbackTouchNavigationTransaction,
+            beginSpeculativeViewportTransactionCallback = beginSpeculativeViewportTransaction,
+            commitSpeculativeViewportTransactionCallback = commitSpeculativeViewportTransaction,
+            rollbackSpeculativeViewportTransactionCallback = rollbackSpeculativeViewportTransaction,
             onTouchNavigationInteractionStart = onTouchNavigationInteractionStart,
             onTouchNavigationInteractionEnd = onTouchNavigationInteractionEnd,
             canStartViewportFling = canStartViewportFling,
@@ -302,6 +303,7 @@ internal class CanvasStrokeSession(
             eraserController = eraserController,
             springBackViewportIfNeeded = springBackViewportIfNeeded,
             onViewportSettled = onViewportSettled,
+            onTouchNavigationRejected = onTouchNavigationRejected,
         )
     }
 }

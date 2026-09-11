@@ -40,9 +40,9 @@ internal class LowLatencyTouchDispatcher(
     private val stylusPresent: () -> Boolean,
     private val onApplyTouchNavigationGesture: (MotionEvent) -> TouchNavigationMoveResult,
     private val cancelViewportFling: () -> Unit,
-    private val beginTouchNavigationTransaction: () -> Unit,
-    private val commitTouchNavigationTransaction: () -> Unit,
-    private val rollbackTouchNavigationTransaction: () -> Unit,
+    private val beginSpeculativeViewportTransactionCallback: () -> Unit,
+    private val commitSpeculativeViewportTransactionCallback: () -> Unit,
+    private val rollbackSpeculativeViewportTransactionCallback: () -> Unit,
     private val onTouchNavigationInteractionStart: () -> Unit,
     private val onTouchNavigationInteractionEnd: () -> Unit,
     private val canStartViewportFling: () -> Boolean,
@@ -52,12 +52,18 @@ internal class LowLatencyTouchDispatcher(
     private val eraserController: CanvasEraserController,
     private val springBackViewportIfNeeded: () -> Boolean = { false },
     private val onViewportSettled: () -> Unit = {},
+    private val onTouchNavigationRejected: () -> Unit = {},
 ) {
     fun onStylusPresenceChanged() {
         if (!stylusPresent() || !touchNavigationController.hasTouchNavigationStream()) return
+        if (touchNavigationController.navigationState() == TouchNavigationState.Suppressed) return
+        val hadPendingAdmission = touchNavigationController.hasPendingContactAdmission()
         val wasDragging = touchNavigationController.isDragging()
         touchNavigationController.cancelTouchNavigation(suppressUntilAllPointersUp = true)
-        rejectTouchNavigationInteraction(wasDragging)
+        if (hadPendingAdmission) rollbackSpeculativeViewportTransaction()
+        onTouchNavigationRejected()
+        if (wasDragging) onTouchNavigationInteractionEnd()
+        onViewportSettled()
     }
 
     fun onTouch(inkView: InProgressStrokesView, rawEvent: MotionEvent): Boolean {
@@ -144,6 +150,7 @@ internal class LowLatencyTouchDispatcher(
                     cancelViewportFling()
                     }
                     val hadStream = touchNavigationController.hasTouchNavigationStream()
+                    val hadPendingAdmission = touchNavigationController.hasPendingContactAdmission()
                     val wasDragging = touchNavigationController.isDragging()
                     val wasSuppressed = touchNavigationController.navigationState() == TouchNavigationState.Suppressed
                     touchNavigationController.onNavigationPointersChanged(
@@ -153,17 +160,18 @@ internal class LowLatencyTouchDispatcher(
                         stylusPresent = stylusPresent(),
                         twoFingerScrollOnly = environment.twoFingerScrollOnlyEnabled(),
                     )
-                    if (!hadStream && touchNavigationController.hasTouchNavigationStream() &&
-                        touchNavigationController.navigationState() != TouchNavigationState.Suppressed
-                    ) {
-                        beginTouchNavigationTransaction()
+                    if (!hadPendingAdmission && touchNavigationController.hasPendingContactAdmission()) {
+                        beginSpeculativeViewportTransaction()
                     }
                     if (!wasDragging && touchNavigationController.isDragging()) {
                         onTouchNavigationInteractionStart()
                     } else if (hadStream && !wasSuppressed &&
                         touchNavigationController.navigationState() == TouchNavigationState.Suppressed
                     ) {
-                        rejectTouchNavigationInteraction(wasDragging)
+                        rejectTouchNavigationInteraction(
+                            wasDragging = wasDragging,
+                            rollbackPendingInput = hadPendingAdmission,
+                        )
                     }
                     return true
                 }
@@ -175,12 +183,26 @@ internal class LowLatencyTouchDispatcher(
                     if (result.startedDragging) {
                         onTouchNavigationInteractionStart()
                     }
-                    if (!wasSuppressed && touchNavigationController.navigationState() == TouchNavigationState.Suppressed) {
-                        rejectTouchNavigationInteraction(wasDragging)
+                    if (result.acceptedPendingInput) commitSpeculativeViewportTransaction()
+                    if (result.rejectedPendingInput) {
+                        rollbackSpeculativeViewportTransaction()
+                        if (touchNavigationController.navigationState() != TouchNavigationState.Suppressed) {
+                            onTouchNavigationRejected()
+                        }
                     }
-                    if (!result.handled) {
+                    val becameSuppressed = !wasSuppressed &&
+                        touchNavigationController.navigationState() == TouchNavigationState.Suppressed
+                    if (becameSuppressed) {
+                        rejectTouchNavigationInteraction(
+                            wasDragging = wasDragging || result.startedDragging,
+                            rollbackPendingInput = !result.rejectedPendingInput,
+                        )
+                    } else if (!result.handled) {
                         touchNavigationController.cancelTouchNavigation()
-                        rejectTouchNavigationInteraction(wasDragging)
+                        rejectTouchNavigationInteraction(
+                            wasDragging = wasDragging || result.startedDragging,
+                            rollbackPendingInput = !result.rejectedPendingInput,
+                        )
                     }
                     return true
                 }
@@ -196,27 +218,50 @@ internal class LowLatencyTouchDispatcher(
                         stylusPresent = stylusPresent(),
                         twoFingerScrollOnly = environment.twoFingerScrollOnlyEnabled(),
                     )
+                    val acceptedPendingInput = touchNavigationController.latestFinishAcceptedPendingInput()
+                    val deferPendingCommitUntilInteractionStart = acceptedPendingInput && !wasDragging && flingVelocity != null
+                    if (acceptedPendingInput && !deferPendingCommitUntilInteractionStart) {
+                        commitSpeculativeViewportTransaction()
+                    }
+                    if (touchNavigationController.latestFinishRejectedPendingInput()) {
+                        rollbackSpeculativeViewportTransaction()
+                        if (!touchNavigationController.latestNavigationFinishWasRejected()) {
+                            onTouchNavigationRejected()
+                        }
+                        if (touchNavigationController.hasPendingContactAdmission()) {
+                            beginSpeculativeViewportTransaction()
+                        }
+                    }
                     if (touchNavigationController.latestNavigationFinishWasRejected()) {
-                        rejectTouchNavigationInteraction(wasDragging)
+                        rejectTouchNavigationInteraction(
+                            wasDragging = wasDragging,
+                            rollbackPendingInput = false,
+                        )
                     } else if (!touchNavigationController.hasTouchNavigationStream()) {
                         if (!wasDragging && flingVelocity != null) {
                             // A completed fast swipe may be accepted on UP while still pending.
                             onTouchNavigationInteractionStart()
                         }
-                        commitTouchNavigationTransaction()
+                        if (deferPendingCommitUntilInteractionStart) commitSpeculativeViewportTransaction()
                         if (wasDragging || flingVelocity != null) {
                             completeTouchNavigationInteraction(flingVelocity)
                         }
-                    } else if (wasDragging && !touchNavigationController.isDragging()) {
+                    } else if (wasDragging && !touchNavigationController.isDragging() &&
+                        !touchNavigationController.hasPendingContactAdmission()
+                    ) {
                         completeTouchNavigationInteraction(flingVelocity)
                     }
                     return true
                 }
 
                 MotionEvent.ACTION_CANCEL -> if (touchNavigationController.hasTouchNavigationStream()) {
+                    val hadPendingAdmission = touchNavigationController.hasPendingContactAdmission()
                     val wasDragging = touchNavigationController.isDragging()
                     touchNavigationController.cancelTouchNavigation()
-                    rejectTouchNavigationInteraction(wasDragging)
+                    if (hadPendingAdmission) rollbackSpeculativeViewportTransaction()
+                    onTouchNavigationRejected()
+                    if (wasDragging) onTouchNavigationInteractionEnd()
+                    onViewportSettled()
                     return true
                 }
             }
@@ -499,10 +544,26 @@ internal class LowLatencyTouchDispatcher(
         } else settleTouchNavigation()
     }
 
-    private fun rejectTouchNavigationInteraction(wasDragging: Boolean) {
-        rollbackTouchNavigationTransaction()
+    private fun rejectTouchNavigationInteraction(
+        wasDragging: Boolean,
+        rollbackPendingInput: Boolean,
+    ) {
+        if (rollbackPendingInput) rollbackSpeculativeViewportTransaction()
+        onTouchNavigationRejected()
         if (wasDragging) onTouchNavigationInteractionEnd()
         onViewportSettled()
+    }
+
+    private fun beginSpeculativeViewportTransaction() {
+        beginSpeculativeViewportTransactionCallback()
+    }
+
+    private fun commitSpeculativeViewportTransaction() {
+        commitSpeculativeViewportTransactionCallback()
+    }
+
+    private fun rollbackSpeculativeViewportTransaction() {
+        rollbackSpeculativeViewportTransactionCallback()
     }
 
     private fun settleTouchNavigation() {

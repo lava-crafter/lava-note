@@ -20,9 +20,9 @@ import android.graphics.RectF
 import android.view.GestureDetector
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.os.SystemClock
 import android.view.ViewConfiguration
 import android.net.Uri
-import android.os.SystemClock
 import android.util.Log
 import android.widget.OverScroller
 import android.widget.Toast
@@ -49,6 +49,7 @@ import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
 import com.lavacrafter.notes.canvas.viewport.PreciseViewport
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
@@ -75,6 +76,7 @@ import com.lavacrafter.notes.canvas.CanvasImportExportUiState
 import com.lavacrafter.notes.canvas.rememberCanvasImportExportLaunchActions
 import com.lavacrafter.notes.canvas.rememberCanvasToolChangeActions
 import com.lavacrafter.notes.canvas.input.CanvasRouteInputEnvironmentFactory
+import com.lavacrafter.notes.canvas.input.AccidentalTouchConfiguration
 import com.lavacrafter.notes.canvas.clipboard.CanvasClipboardReader
 import com.lavacrafter.notes.canvas.clipboard.CanvasClipboardWriter
 import com.lavacrafter.notes.canvas.clipboard.CanvasPasteMenuState
@@ -93,6 +95,7 @@ import com.lavacrafter.notes.canvas.input.StylusPresenceTracker
 import com.lavacrafter.notes.canvas.input.PalmInputPolicy
 import com.lavacrafter.notes.canvas.input.PalmNavigationIntent
 import com.lavacrafter.notes.canvas.input.PalmInputDiagnostics
+import com.lavacrafter.notes.canvas.input.isCanceledTermination
 import com.lavacrafter.notes.canvas.tools.QuickColorSettingsState
 import com.lavacrafter.notes.canvas.input.rememberStrokeInputState
 import com.lavacrafter.notes.canvas.rememberCanvasToolbarActions
@@ -118,6 +121,7 @@ import com.lavacrafter.notes.canvas.ui.CanvasOverlayLayer
 import com.lavacrafter.notes.canvas.ui.ReadingModeControls
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceLayer
 import com.lavacrafter.notes.canvas.ui.CanvasFastScrollInteraction
+import com.lavacrafter.notes.canvas.ui.FastScrollAdmission
 import com.lavacrafter.notes.canvas.ui.canvasFastScrollTrack
 import com.lavacrafter.notes.canvas.ui.CanvasInputOwnership
 import com.lavacrafter.notes.canvas.ui.CanvasInputOwner
@@ -406,13 +410,16 @@ internal fun CanvasScreen(
     val inkBackend = remember(noteId) { InkBackendFactory.createInputBackend(strokeManager) }
     var activeLassoPageIndex by selectionState::activeLassoPageIndex
     val strokeInputState = rememberStrokeInputState(noteId, canvasUiState)
-    val touchNavigationConfiguration = remember(context) {
+    val accidentalTouchConfiguration = remember { AccidentalTouchConfiguration.forCurrentDevice() }
+    val touchNavigationConfiguration = remember(context, accidentalTouchConfiguration) {
         ViewConfiguration.get(context).let { viewConfiguration ->
             TouchNavigationConfiguration(
                 touchSlopPx = viewConfiguration.scaledTouchSlop.toFloat(),
                 minimumFlingVelocityPxPerSecond = viewConfiguration.scaledMinimumFlingVelocity.toFloat(),
                 maximumFlingVelocityPxPerSecond = viewConfiguration.scaledMaximumFlingVelocity.toFloat(),
                 releaseIdleTimeoutMs = 100L,
+                palmConfirmationTimeMs = accidentalTouchConfiguration.admissionConfirmationTimeMs,
+                palmInputConfiguration = accidentalTouchConfiguration.palmInputConfiguration,
             )
         }
     }
@@ -422,8 +429,30 @@ internal fun CanvasScreen(
     val stylusPresenceTracker = remember(noteId) {
         StylusPresenceTracker(::isSamsungSpenLike)
     }
+    val canvasLongPressDetectorRef = remember(noteId) { arrayOfNulls<GestureDetector>(1) }
+    fun cancelCanvasLongPress() {
+        val now = SystemClock.uptimeMillis()
+        val cancelEvent = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+        try {
+            canvasLongPressDetectorRef[0]?.onTouchEvent(cancelEvent)
+        } finally {
+            cancelEvent.recycle()
+        }
+        pasteMenuState = null
+    }
+    val windowInfo = LocalWindowInfo.current
+    LaunchedEffect(windowInfo.isWindowFocused, stylusPresenceTracker) {
+        if (!windowInfo.isWindowFocused) {
+            stylusPresenceTracker.clear()
+            cancelCanvasLongPress()
+        }
+    }
     DisposableEffect(stylusPresenceTracker) {
-        onDispose { stylusPresenceTracker.clear() }
+        onDispose {
+            cancelCanvasLongPress()
+            canvasLongPressDetectorRef[0] = null
+            stylusPresenceTracker.clear()
+        }
     }
     val mathState = session.mathState
     var selectedImageObjectId by selectionState::selectedImageObjectId
@@ -862,7 +891,10 @@ internal fun CanvasScreen(
         )
     }
     val fastScrollPalmIntent = remember(noteId, touchNavigationConfiguration) {
-        PalmNavigationIntent(touchNavigationConfiguration.palmConfirmationTimeMs)
+        PalmNavigationIntent(
+            confirmationTimeMs = touchNavigationConfiguration.palmConfirmationTimeMs,
+            palmInputConfiguration = touchNavigationConfiguration.palmInputConfiguration,
+        )
     }
 
     fun openMathEditor(operation: MathEditorOperation) {
@@ -1288,13 +1320,16 @@ internal fun CanvasScreen(
             pointerId: Int? = null,
             reason: String = "fast_scroll_stop",
         ): Boolean {
+            val wasAccepted = canvasFastScrollInteraction.admission() == FastScrollAdmission.Accepted
             if (!canvasFastScrollInteraction.finish(pointerId)) return false
-            fastScrollState.onDragStateChange(
-                dragging = false,
-                cancelViewportFling = viewportController::cancelFling,
-                setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
-            )
-            publishSettledViewportMotion(reason)
+            if (wasAccepted) {
+                fastScrollState.onDragStateChange(
+                    dragging = false,
+                    cancelViewportFling = viewportController::cancelFling,
+                    setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
+                )
+                publishSettledViewportMotion(reason)
+            }
             return true
         }
         val fastScrollDraggingState = rememberUpdatedState(fastScrollState.dragging)
@@ -1562,10 +1597,11 @@ internal fun CanvasScreen(
                 )
             },
             cancelViewportFling = viewportController::cancelFling,
-            beginTouchNavigationTransaction = viewportController::beginTouchNavigationTransaction,
-            commitTouchNavigationTransaction = viewportController::commitTouchNavigationTransaction,
-            rollbackTouchNavigationTransaction = { viewportController.rollbackTouchNavigationTransaction() },
+            beginSpeculativeViewportTransaction = viewportController::beginSpeculativeViewportTransaction,
+            commitSpeculativeViewportTransaction = viewportController::commitSpeculativeViewportTransaction,
+            rollbackSpeculativeViewportTransaction = { viewportController.rollbackSpeculativeViewportTransaction() },
             onTouchNavigationInteractionStart = {
+                cancelCanvasLongPress()
                 selectionUiController.clearSelectionUi()
                 pasteMenuState = null
                 beginViewportTouchInteraction()
@@ -1575,6 +1611,7 @@ internal fun CanvasScreen(
             },
             springBackViewportIfNeeded = viewportController::springBackIfNeeded,
             onViewportSettled = ::publishSettledViewportMotion,
+            onTouchNavigationRejected = ::cancelCanvasLongPress,
             canStartViewportFling = {
                 canvasDimensions != null && pageLayout != null && !viewportController.hasDirectTouchOverscroll()
             },
@@ -1627,10 +1664,16 @@ internal fun CanvasScreen(
                 }
             })
         }
+        canvasLongPressDetectorRef[0] = canvasLongPressDetector
 
         fun dispatchCanvasLongPressEvent(event: MotionEvent) {
             if (event.actionMasked == MotionEvent.ACTION_DOWN) pasteMenuState = null
-            if (twoFingerScrollOnlyEnabledState.value || stylusPresenceTracker.stylusPresent) return
+            if (event.isCanceledTermination() || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN ||
+                twoFingerScrollOnlyEnabledState.value || stylusPresenceTracker.stylusPresent
+            ) {
+                cancelCanvasLongPress()
+                return
+            }
             canvasLongPressDetector.onTouchEvent(event)
         }
 
@@ -1725,6 +1768,7 @@ internal fun CanvasScreen(
                         )
                         try {
                             lowLatencyTouchDispatcher.onStylusPresenceChanged()
+                            if (stylusPresenceTracker.stylusPresent) cancelCanvasLongPress()
                             if (
                                 stylusPresenceTracker.stylusPresent &&
                                 canvasInputOwnership.activeOwner() == CanvasInputOwner.FastScroll
@@ -1776,13 +1820,15 @@ internal fun CanvasScreen(
                             }
                             true
                         } else {
-                        val motionAction = when (rawEvent.actionMasked) {
+                        val motionAction = when {
+                            rawEvent.isCanceledTermination() -> CanvasPointerAction.Cancel
+                            else -> when (rawEvent.actionMasked) {
                             MotionEvent.ACTION_DOWN -> CanvasPointerAction.Down
                             MotionEvent.ACTION_MOVE -> CanvasPointerAction.Move
                             MotionEvent.ACTION_UP,
                             MotionEvent.ACTION_POINTER_UP -> CanvasPointerAction.Up
-                            MotionEvent.ACTION_CANCEL -> CanvasPointerAction.Cancel
                             else -> CanvasPointerAction.Other
+                            }
                         }
                         val pointerIndex = rawEvent.actionIndex
                         val isStylusOrEraser = pointerIndex >= 0 && (
@@ -1793,14 +1839,28 @@ internal fun CanvasScreen(
                             )
                         val isTouchPointer = pointerIndex >= 0 &&
                             rawEvent.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_FINGER
+                        val fastScrollAccepted = canvasInputOwnership.activeOwner() == CanvasInputOwner.FastScroll &&
+                            canvasFastScrollInteraction.admission() == FastScrollAdmission.Accepted
                         val fastScrollContactRejected = !isStylusOrEraser && palmRejectionEnabledState.value &&
                             (motionAction == CanvasPointerAction.Down || canvasInputOwnership.activeOwner() == CanvasInputOwner.FastScroll) &&
-                            (fastScrollPalmIntent.observe(rawEvent, ::isSamsungSpenLike) ||
+                            ((!fastScrollAccepted && fastScrollPalmIntent.observe(rawEvent, isSamsungSpenLike = ::isSamsungSpenLike)) ||
                                 (canvasInputOwnership.activeOwner() == CanvasInputOwner.FastScroll &&
-                                    (rawEvent.pointerCount > 1 || rawEvent.flags and MotionEvent.FLAG_CANCELED != 0)))
+                                    (rawEvent.pointerCount > 1 || rawEvent.isCanceledTermination())))
+                        val navigationPalmLikeTouch = palmRejectionEnabledState.value && when {
+                            fastScrollAccepted -> false
+                            !touchNavigationController.hasAcceptedContact() ->
+                                accidentalTouchConfiguration.palmInputConfiguration?.let {
+                                    PalmInputPolicy.eventHasPalmTouch(rawEvent, ::isSamsungSpenLike, it)
+                                } == true
+                            rawEvent.actionMasked == MotionEvent.ACTION_POINTER_DOWN ->
+                                accidentalTouchConfiguration.palmInputConfiguration?.let {
+                                    PalmInputPolicy.isPalmLike(rawEvent, rawEvent.actionIndex, ::isSamsungSpenLike, it)
+                                } == true
+                            else -> false
+                        }
                         val isPalmLikeTouch = fastScrollContactRejected ||
-                            palmRejectionEnabledState.value &&
-                                PalmInputPolicy.eventHasPalmTouch(rawEvent, ::isSamsungSpenLike)
+                            navigationPalmLikeTouch
+                        if (isPalmLikeTouch) cancelCanvasLongPress()
                         if (selectedToolTypeState.value == ToolType.LASSO && isStylusOrEraser) {
                             val handled = selectionOverlayController.handleTouchEvent(
                                 CanvasSelectionOverlayTouchInput(
@@ -1897,13 +1957,9 @@ internal fun CanvasScreen(
                                         track = track,
                                         currentProgress = scrollProgress,
                                     )?.let {
+                                        cancelCanvasLongPress()
                                         Log.d("CanvasInput", "route=fast-scroll note=$noteId")
-                                        viewportController.markUserViewportInteraction()
-                                        fastScrollState.onDragStateChange(
-                                            dragging = true,
-                                            cancelViewportFling = viewportController::cancelFling,
-                                            setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
-                                        )
+                                        Unit
                                     }
                                 }
 
@@ -1918,7 +1974,17 @@ internal fun CanvasScreen(
                                                 eventTime = rawEvent.eventTime,
                                                 contactConfirmed = !palmRejectionEnabledState.value ||
                                                     fastScrollPalmIntent.canNavigate(rawEvent.eventTime),
-                                            )?.let(updateFastScrollProgress)
+                                            )?.let { progress ->
+                                                if (!fastScrollState.dragging) {
+                                                    viewportController.markUserViewportInteraction()
+                                                    fastScrollState.onDragStateChange(
+                                                        dragging = true,
+                                                        cancelViewportFling = viewportController::cancelFling,
+                                                        setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
+                                                    )
+                                                }
+                                                updateFastScrollProgress(progress)
+                                            }
                                         }
                                     }
                                 }
@@ -2003,7 +2069,9 @@ internal fun CanvasScreen(
                                     currentScale = currentCanvasScale(),
                                     screenToDocument = { point -> viewportTransform.screenToDocument(point) },
                                     selectionHandleTouchRadiusPx = selectionHandleTouchRadiusPx,
-                                    isPalmLikeTouch = PalmInputPolicy.eventHasPalmTouch(event, ::isSamsungSpenLike),
+                                    isPalmLikeTouch = accidentalTouchConfiguration.palmInputConfiguration?.let {
+                                        PalmInputPolicy.eventHasPalmTouch(event, ::isSamsungSpenLike, it)
+                                    } == true,
                                 ),
                             )
                         } else {

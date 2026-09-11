@@ -189,6 +189,121 @@ class TouchNavigationControllerTest {
     }
 
     @Test
+    fun acceptedSingleFingerPanIsLatchedAgainstLateShapeGrowth() {
+        val fixture = fixture(palmConfirmationTimeMs = 48L)
+        fixture.down(motionEvent(0, MotionEvent.ACTION_DOWN, floatArrayOf(100f), floatArrayOf(100f),
+            touchMajors = floatArrayOf(10f), sizes = floatArrayOf(0.035f)))
+        fixture.move(motionEvent(16, MotionEvent.ACTION_MOVE, floatArrayOf(100f), floatArrayOf(140f),
+            touchMajors = floatArrayOf(11f), sizes = floatArrayOf(0.04f)))
+        assertTrue(fixture.move(motionEvent(64, MotionEvent.ACTION_MOVE, floatArrayOf(100f), floatArrayOf(180f),
+            touchMajors = floatArrayOf(12f), sizes = floatArrayOf(0.045f))).startedDragging)
+        fixture.move(motionEvent(80, MotionEvent.ACTION_MOVE, floatArrayOf(100f), floatArrayOf(220f),
+            touchMajors = floatArrayOf(12f), sizes = floatArrayOf(0.045f)))
+        val acceptedViewport = fixture.viewport
+
+        val lateGrowth = fixture.move(motionEvent(2_080, MotionEvent.ACTION_MOVE, floatArrayOf(100f), floatArrayOf(240f),
+            touchMajors = floatArrayOf(150f), sizes = floatArrayOf(0.2f)))
+
+        assertTrue(lateGrowth.handled)
+        assertEquals(TouchNavigationState.Dragging, fixture.controller.navigationState())
+        assertTrue(fixture.viewport.screenOriginDocumentY < acceptedViewport.screenOriginDocumentY)
+    }
+
+    @Test
+    fun acceptedPinchIsLatchedAgainstLateShapeGrowth() {
+        val fixture = fixture(palmConfirmationTimeMs = 48L)
+        fixture.down(motionEvent(0, MotionEvent.ACTION_DOWN, floatArrayOf(100f), floatArrayOf(100f), pointerIds = intArrayOf(7)))
+        fixture.down(motionEvent(8, MotionEvent.ACTION_POINTER_DOWN, floatArrayOf(100f, 200f), floatArrayOf(100f, 100f),
+            pointerIds = intArrayOf(7, 3), actionIndex = 1))
+        fixture.move(motionEvent(24, MotionEvent.ACTION_MOVE, floatArrayOf(90f, 230f), floatArrayOf(100f, 100f),
+            pointerIds = intArrayOf(7, 3)))
+        assertTrue(fixture.move(motionEvent(72, MotionEvent.ACTION_MOVE, floatArrayOf(90f, 230f), floatArrayOf(100f, 100f),
+            pointerIds = intArrayOf(7, 3))).startedDragging)
+        fixture.move(motionEvent(88, MotionEvent.ACTION_MOVE, floatArrayOf(70f, 250f), floatArrayOf(100f, 100f),
+            pointerIds = intArrayOf(7, 3)))
+        val acceptedScale = fixture.viewport.scale
+
+        fixture.move(motionEvent(2_088, MotionEvent.ACTION_MOVE, floatArrayOf(60f, 270f), floatArrayOf(100f, 100f),
+            pointerIds = intArrayOf(7, 3), touchMajors = floatArrayOf(12f, 150f), sizes = floatArrayOf(0.04f, 0.2f)))
+
+        assertEquals(TouchNavigationState.Dragging, fixture.controller.navigationState())
+        assertTrue(fixture.viewport.scale > acceptedScale)
+    }
+
+    @Test
+    fun rejectedThirdPointerDoesNotSuppressAcceptedPinch() {
+        val fixture = fixture()
+        fixture.down(motionEvent(0, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f), pointerIds = intArrayOf(7)))
+        fixture.down(motionEvent(4, MotionEvent.ACTION_POINTER_DOWN, floatArrayOf(0f, 20f), floatArrayOf(0f, 0f),
+            pointerIds = intArrayOf(7, 3), actionIndex = 1))
+        fixture.move(motionEvent(8, MotionEvent.ACTION_MOVE, floatArrayOf(0f, 40f), floatArrayOf(0f, 0f),
+            pointerIds = intArrayOf(7, 3)))
+        fixture.move(motionEvent(12, MotionEvent.ACTION_MOVE, floatArrayOf(0f, 60f), floatArrayOf(0f, 0f),
+            pointerIds = intArrayOf(7, 3)))
+        val acceptedViewport = fixture.viewport
+
+        fixture.down(motionEvent(16, MotionEvent.ACTION_POINTER_DOWN, floatArrayOf(0f, 60f, 80f), floatArrayOf(0f, 0f, 0f),
+            pointerIds = intArrayOf(7, 3, 9), actionIndex = 2, touchMajors = floatArrayOf(10f, 10f, 150f)))
+
+        assertEquals(TouchNavigationState.Dragging, fixture.controller.navigationState())
+        assertEquals(acceptedViewport, fixture.viewport)
+        fixture.move(motionEvent(20, MotionEvent.ACTION_MOVE, floatArrayOf(-10f, 70f, 80f), floatArrayOf(0f, 0f, 0f),
+            pointerIds = intArrayOf(7, 3, 9), touchMajors = floatArrayOf(10f, 10f, 150f)))
+        assertTrue(fixture.viewport.scale > acceptedViewport.scale)
+    }
+
+    @Test
+    fun systemCanceledAcceptedPointerPreservesViewportAndRebaselinesRemainingPointer() {
+        val fixture = fixture()
+        fixture.down(motionEvent(0, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f), pointerIds = intArrayOf(7)))
+        fixture.down(motionEvent(4, MotionEvent.ACTION_POINTER_DOWN, floatArrayOf(0f, 20f), floatArrayOf(0f, 0f),
+            pointerIds = intArrayOf(7, 3), actionIndex = 1))
+        fixture.move(motionEvent(8, MotionEvent.ACTION_MOVE, floatArrayOf(0f, 40f), floatArrayOf(0f, 0f),
+            pointerIds = intArrayOf(7, 3)))
+        fixture.move(motionEvent(12, MotionEvent.ACTION_MOVE, floatArrayOf(0f, 60f), floatArrayOf(0f, 0f),
+            pointerIds = intArrayOf(7, 3)))
+        val acceptedViewport = fixture.viewport
+
+        assertNull(fixture.controller.finishNavigation(
+            motionEvent(16, MotionEvent.ACTION_POINTER_UP, floatArrayOf(0f, 60f), floatArrayOf(0f, 0f),
+                pointerIds = intArrayOf(7, 3), actionIndex = 1, flags = MotionEvent.FLAG_CANCELED),
+            palmRejectionEnabled = true,
+            isSamsungSpenLike = { false },
+        ))
+
+        assertEquals(TouchNavigationState.Dragging, fixture.controller.navigationState())
+        assertEquals(acceptedViewport, fixture.viewport)
+        fixture.move(motionEvent(20, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(20f), pointerIds = intArrayOf(7)))
+        assertTrue(fixture.viewport.screenOriginDocumentY < acceptedViewport.screenOriginDocumentY)
+    }
+
+    @Test
+    fun acceptedPointerUpKeepsRemainingPendingMembershipAlive() {
+        val fixture = fixture(palmConfirmationTimeMs = 48L)
+        fixture.down(motionEvent(0, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f), pointerIds = intArrayOf(7)))
+        fixture.move(motionEvent(8, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(20f), pointerIds = intArrayOf(7)))
+        fixture.move(motionEvent(64, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(60f), pointerIds = intArrayOf(7)))
+        assertTrue(fixture.controller.isDragging())
+        fixture.down(motionEvent(72, MotionEvent.ACTION_POINTER_DOWN, floatArrayOf(0f, 30f), floatArrayOf(60f, 60f),
+            pointerIds = intArrayOf(7, 3), actionIndex = 1))
+        assertTrue(fixture.controller.hasPendingContactAdmission())
+
+        assertNull(fixture.controller.finishNavigation(
+            motionEvent(80, MotionEvent.ACTION_POINTER_UP, floatArrayOf(0f, 30f), floatArrayOf(60f, 60f),
+                pointerIds = intArrayOf(7, 3), actionIndex = 0),
+            palmRejectionEnabled = true,
+            isSamsungSpenLike = { false },
+        ))
+
+        assertEquals(TouchNavigationState.Pending, fixture.controller.navigationState())
+        assertTrue(fixture.controller.hasPendingContactAdmission())
+        fixture.move(motionEvent(144, MotionEvent.ACTION_MOVE, floatArrayOf(30f), floatArrayOf(80f), pointerIds = intArrayOf(3)))
+        val accepted = fixture.move(motionEvent(200, MotionEvent.ACTION_MOVE, floatArrayOf(30f), floatArrayOf(100f), pointerIds = intArrayOf(3)))
+        assertTrue(accepted.acceptedPendingInput)
+        assertEquals(TouchNavigationState.Dragging, fixture.controller.navigationState())
+    }
+
+    @Test
     fun tapAndLongPressRemainPendingWithoutMovingViewport() {
         for (releaseTime in listOf(32L, 800L)) {
             val fixture = fixture(palmConfirmationTimeMs = 48L)
@@ -483,7 +598,7 @@ class TouchNavigationControllerTest {
     }
 
     @Test
-    fun twoToOneTransitionRebuildsCandidateAndNeverProducesSingleFingerFling() {
+    fun twoToOneTransitionRebuildsAcceptedBaselineAndNeverProducesSingleFingerFling() {
         val fixture = fixture()
         fixture.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
         fixture.down(
@@ -510,12 +625,12 @@ class TouchNavigationControllerTest {
             isSamsungSpenLike = { false },
         )
         assertNull(pointerUpVelocity)
-        assertEquals(TouchNavigationState.Pending, fixture.controller.navigationState())
+        assertEquals(TouchNavigationState.Dragging, fixture.controller.navigationState())
 
         val resumed = fixture.move(
             motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(12f)),
         )
-        assertTrue(resumed.startedDragging)
+        assertFalse(resumed.startedDragging)
         val finalVelocity = fixture.controller.finishNavigation(
             motionEvent(32L, MotionEvent.ACTION_UP, floatArrayOf(0f), floatArrayOf(36f)),
             palmRejectionEnabled = true,
@@ -527,7 +642,7 @@ class TouchNavigationControllerTest {
     }
 
     @Test
-    fun thirdFingerSuppressesTheWholeStreamUntilEveryFingerIsUp() {
+    fun thirdFingerIsRejectedWithoutSuppressingTheTwoFingerCandidate() {
         val fixture = fixture()
         fixture.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
         fixture.down(
@@ -549,8 +664,8 @@ class TouchNavigationControllerTest {
             ),
         )
 
-        assertEquals(TouchNavigationState.Suppressed, fixture.controller.navigationState())
-        val viewportAtSuppression = fixture.viewport
+        assertEquals(TouchNavigationState.Pending, fixture.controller.navigationState())
+        val viewportAtRejection = fixture.viewport
         fixture.controller.finishNavigation(
             motionEvent(
                 12L,
@@ -562,28 +677,10 @@ class TouchNavigationControllerTest {
             palmRejectionEnabled = true,
             isSamsungSpenLike = { false },
         )
-        fixture.controller.finishNavigation(
-            motionEvent(
-                16L,
-                MotionEvent.ACTION_POINTER_UP,
-                floatArrayOf(0f, 20f),
-                floatArrayOf(0f, 0f),
-                actionIndex = 1,
-            ),
-            palmRejectionEnabled = true,
-            isSamsungSpenLike = { false },
-        )
-        fixture.move(motionEvent(20L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(80f)))
-
-        assertEquals(TouchNavigationState.Suppressed, fixture.controller.navigationState())
-        assertEquals(viewportAtSuppression, fixture.viewport)
-        val velocity = fixture.controller.finishNavigation(
-            motionEvent(24L, MotionEvent.ACTION_UP, floatArrayOf(0f), floatArrayOf(100f)),
-            palmRejectionEnabled = true,
-            isSamsungSpenLike = { false },
-        )
-        assertNull(velocity)
-        assertEquals(TouchNavigationState.Idle, fixture.controller.navigationState())
+        assertEquals(TouchNavigationState.Pending, fixture.controller.navigationState())
+        assertEquals(viewportAtRejection, fixture.viewport)
+        assertTrue(fixture.move(motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(0f, 40f), floatArrayOf(0f, 0f))).startedDragging)
+        assertEquals(TouchNavigationState.Dragging, fixture.controller.navigationState())
     }
 
     @Test
@@ -595,7 +692,7 @@ class TouchNavigationControllerTest {
             motionEvent(8L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(2f)),
             stylusPresent = true,
         )
-        assertFalse(pendingResult.cancelledDragging)
+        assertTrue(pendingResult.handled)
         assertEquals(TouchNavigationState.Suppressed, pending.controller.navigationState())
 
         val dragging = fixture()
@@ -607,7 +704,7 @@ class TouchNavigationControllerTest {
             motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(40f)),
             stylusPresent = true,
         )
-        assertTrue(draggingResult.cancelledDragging)
+        assertTrue(draggingResult.handled)
         assertEquals(TouchNavigationState.Suppressed, dragging.controller.navigationState())
         assertEquals(viewportBeforeStylus, dragging.viewport)
 
@@ -623,7 +720,7 @@ class TouchNavigationControllerTest {
     }
 
     @Test
-    fun canceledPointerUpSuppressesContinuationAndResidualFling() {
+    fun canceledPointerUpPreservesContinuationAndSuppressesResidualFling() {
         val fixture = fixture()
         fixture.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
         fixture.down(
@@ -649,7 +746,7 @@ class TouchNavigationControllerTest {
             palmRejectionEnabled = true,
             isSamsungSpenLike = { false },
         )
-        assertEquals(TouchNavigationState.Suppressed, fixture.controller.navigationState())
+        assertEquals(TouchNavigationState.Dragging, fixture.controller.navigationState())
         val viewportAtCancellation = fixture.viewport
         fixture.move(motionEvent(20L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(100f)))
         val velocity = fixture.controller.finishNavigation(
@@ -658,7 +755,7 @@ class TouchNavigationControllerTest {
             isSamsungSpenLike = { false },
         )
 
-        assertEquals(viewportAtCancellation, fixture.viewport)
+        assertTrue(fixture.viewport != viewportAtCancellation)
         assertNull(velocity)
         assertEquals(TouchNavigationState.Idle, fixture.controller.navigationState())
     }
@@ -691,7 +788,7 @@ class TouchNavigationControllerTest {
     }
 
     @Test
-    fun oneUnknownPointerSuppressesAnOtherwiseValidFingerStream() {
+    fun oneUnknownPointerIsRejectedWithoutSuppressingValidFinger() {
         val fixture = fixture()
         fixture.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
 
@@ -706,7 +803,7 @@ class TouchNavigationControllerTest {
             ),
         )
 
-        assertEquals(TouchNavigationState.Suppressed, fixture.controller.navigationState())
+        assertEquals(TouchNavigationState.Pending, fixture.controller.navigationState())
         fixture.move(
             motionEvent(
                 16L,
@@ -716,7 +813,8 @@ class TouchNavigationControllerTest {
                 toolTypes = intArrayOf(MotionEvent.TOOL_TYPE_FINGER, MotionEvent.TOOL_TYPE_UNKNOWN),
             ),
         )
-        assertEquals(0.0, fixture.viewport.screenOriginDocumentY, 0.001)
+        assertTrue(fixture.viewport.screenOriginDocumentY < 0.0)
+        assertEquals(TouchNavigationState.Dragging, fixture.controller.navigationState())
     }
 
     @Test
@@ -811,7 +909,12 @@ class TouchNavigationControllerTest {
                     actionIndex = 1,
                 ),
             )
-            assertEquals("two-finger down sequence=$sequence", TouchNavigationState.Pending, fixture.controller.navigationState())
+            assertTrue("two-finger admission sequence=$sequence", fixture.controller.hasPendingContactAdmission())
+            assertTrue(
+                "two-finger state sequence=$sequence",
+                fixture.controller.navigationState() == TouchNavigationState.Pending ||
+                    fixture.controller.navigationState() == TouchNavigationState.Dragging,
+            )
 
             repeat(random.nextInt(4)) {
                 time += 4L
@@ -843,8 +946,12 @@ class TouchNavigationControllerTest {
                         actionIndex = 2,
                     ),
                 )
-                assertEquals("third finger sequence=$sequence", TouchNavigationState.Suppressed, fixture.controller.navigationState())
-                val suppressedViewport = fixture.viewport
+                val stateBeforeThirdFinger = fixture.controller.navigationState()
+                val viewportBeforeThirdFinger = fixture.viewport
+                assertTrue(
+                    "third finger must not suppress sequence=$sequence",
+                    fixture.controller.navigationState() != TouchNavigationState.Suppressed,
+                )
                 time += 4L
                 fixture.controller.finishNavigation(
                     motionEvent(
@@ -857,8 +964,8 @@ class TouchNavigationControllerTest {
                     palmRejectionEnabled = true,
                     isSamsungSpenLike = { false },
                 )
-                assertEquals(TouchNavigationState.Suppressed, fixture.controller.navigationState())
-                assertEquals(suppressedViewport, fixture.viewport)
+                assertEquals(stateBeforeThirdFinger, fixture.controller.navigationState())
+                assertEquals(viewportBeforeThirdFinger, fixture.viewport)
             }
 
             time += 4L
@@ -948,7 +1055,7 @@ class TouchNavigationControllerTest {
     }
 
     @Test
-    fun palmDetectedDuringDragCancelsNavigation() {
+    fun palmShapeDetectedAfterAcceptanceDoesNotCancelNavigation() {
         val fixture = fixture()
         fixture.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
         fixture.move(motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(20f)))
@@ -963,13 +1070,13 @@ class TouchNavigationControllerTest {
             ),
         )
 
-        assertTrue(result.cancelledDragging)
-        assertEquals(TouchNavigationState.Suppressed, fixture.controller.navigationState())
-        assertFalse(fixture.strokeInputState.touchNavigationActive)
+        assertTrue(result.handled)
+        assertEquals(TouchNavigationState.Dragging, fixture.controller.navigationState())
+        assertTrue(fixture.strokeInputState.touchNavigationActive)
     }
 
     @Test
-    fun suppressedGestureDoesNotReturnFlingVelocity() {
+    fun acceptedGestureWithLateShapeGrowthCanStillFinishNormally() {
         val fixture = fixture()
         fixture.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
         fixture.move(motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(24f)))
@@ -989,7 +1096,7 @@ class TouchNavigationControllerTest {
             isSamsungSpenLike = { false },
         )
 
-        assertNull(velocity)
+        assertNotNull(velocity)
         assertEquals(TouchNavigationState.Idle, fixture.controller.navigationState())
     }
 

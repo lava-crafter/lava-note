@@ -3,6 +3,12 @@ package com.lavacrafter.notes.canvas.ui
 import androidx.compose.ui.geometry.Offset
 import kotlin.math.abs
 
+internal enum class FastScrollAdmission {
+    Idle,
+    Pending,
+    Accepted,
+}
+
 /** Stateful touch-only fast-scroll drag resolver, independent from the visual indicator. */
 internal class CanvasFastScrollInteraction(
     private val touchSlopPx: Float = 0f,
@@ -13,7 +19,7 @@ internal class CanvasFastScrollInteraction(
     private var initialY = 0f
     private var initialProgress = 0f
     private var motionSince: Long? = null
-    private var confirmed = false
+    private var admission = FastScrollAdmission.Idle
 
     fun start(
         pointerId: Int,
@@ -27,7 +33,7 @@ internal class CanvasFastScrollInteraction(
         initialY = position.y
         initialProgress = currentProgress.coerceIn(0f, 1f)
         motionSince = null
-        confirmed = confirmationTimeMs == 0L
+        admission = if (confirmationTimeMs == 0L) FastScrollAdmission.Accepted else FastScrollAdmission.Pending
         dragAnchorOffsetPx = (position.y - thumbTop).coerceIn(0f, track.thumbHeight)
         return currentProgress.coerceIn(0f, 1f)
     }
@@ -40,11 +46,11 @@ internal class CanvasFastScrollInteraction(
         contactConfirmed: Boolean = true,
     ): Float? {
         if (pointerId != activePointerId) return null
-        if (!confirmed) {
+        if (admission == FastScrollAdmission.Pending) {
             if (abs(position.y - initialY) <= touchSlopPx) return null
             val start = motionSince ?: eventTime.also { motionSince = it }
             if (!contactConfirmed || eventTime - start < confirmationTimeMs) return null
-            confirmed = true
+            admission = FastScrollAdmission.Accepted
             // Accept at the current position; do not replay movement from a resting hand.
             dragAnchorOffsetPx = position.y - track.top - initialProgress * track.thumbTravel
             return initialProgress
@@ -57,8 +63,12 @@ internal class CanvasFastScrollInteraction(
         if (activePointerId == null || (pointerId != null && pointerId != activePointerId)) return false
         activePointerId = null
         dragAnchorOffsetPx = 0f
+        motionSince = null
+        admission = FastScrollAdmission.Idle
         return true
     }
 
     fun activePointerId(): Int? = activePointerId
+
+    fun admission(): FastScrollAdmission = admission
 }

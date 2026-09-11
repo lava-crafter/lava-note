@@ -12,6 +12,7 @@ import kotlin.math.max
 internal class PalmNavigationIntent(
     private val confirmationTimeMs: Long = 32L,
     private val suspiciousConfirmationTimeMs: Long = 120L,
+    private val palmInputConfiguration: PalmInputConfiguration? = PalmInputConfiguration(),
 ) {
     private class Contact {
         var active = false
@@ -39,7 +40,17 @@ internal class PalmNavigationIntent(
         hadUnstableContact = false
     }
 
-    fun observe(event: MotionEvent, isSamsungSpenLike: (MotionEvent) -> Boolean): Boolean {
+    fun removePointer(pointerId: Int) {
+        if (pointerId in contacts.indices) contacts[pointerId].active = false
+        readyAt = 0L
+        for (contact in contacts) if (contact.active) readyAt = max(readyAt, contact.readyAt)
+    }
+
+    fun observe(
+        event: MotionEvent,
+        shouldObservePointer: (Int) -> Boolean = { true },
+        isSamsungSpenLike: (MotionEvent) -> Boolean,
+    ): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) reset()
         if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
             reset()
@@ -47,11 +58,16 @@ internal class PalmNavigationIntent(
         }
         if (rejected) return true
         // Veto the entire batch before navigation sees its final coordinates.
-        if (PalmInputPolicy.eventHasPalmTouch(event, isSamsungSpenLike)) {
+        if (palmInputConfiguration != null && (0 until event.pointerCount).any { index ->
+                shouldObservePointer(index) &&
+                    PalmInputPolicy.isPalmLike(event, index, isSamsungSpenLike, palmInputConfiguration)
+            }
+        ) {
             rejected = true
             return true
         }
         for (index in 0 until event.pointerCount) {
+            if (!shouldObservePointer(index)) continue
             if (event.getToolType(index) != MotionEvent.TOOL_TYPE_FINGER ||
                 StylusInputPolicy.isStylusLike(event, index, isSamsungSpenLike)
             ) continue
@@ -64,9 +80,16 @@ internal class PalmNavigationIntent(
                     event.getHistoricalEventTime(history),
                     max(event.getHistoricalTouchMajor(index, history), event.getHistoricalToolMajor(index, history)),
                     event.getHistoricalSize(index, history),
+                    heuristicsEnabled = palmInputConfiguration != null,
                 )
             }
-            sample(contact, event.eventTime, max(event.getTouchMajor(index), event.getToolMajor(index)), event.getSize(index))
+            sample(
+                contact,
+                event.eventTime,
+                max(event.getTouchMajor(index), event.getToolMajor(index)),
+                event.getSize(index),
+                heuristicsEnabled = palmInputConfiguration != null,
+            )
         }
         readyAt = 0L
         for (contact in contacts) if (contact.active) readyAt = max(readyAt, contact.readyAt)
@@ -79,7 +102,7 @@ internal class PalmNavigationIntent(
 
     fun canNavigate(eventTime: Long): Boolean = !rejected && eventTime >= readyAt
 
-    private fun sample(contact: Contact, time: Long, major: Float, size: Float) {
+    private fun sample(contact: Contact, time: Long, major: Float, size: Float, heuristicsEnabled: Boolean) {
         if (!contact.active) {
             contact.active = true
             contact.downTime = time
@@ -92,12 +115,13 @@ internal class PalmNavigationIntent(
             contact.readyAt = time + confirmationTimeMs
             // Broad contacts are ambiguous, not automatically palms. A stable broad finger
             // may still navigate after a slightly longer settling interval.
-            if (major >= 28f && size >= 0.09f) {
+            if (heuristicsEnabled && major >= 28f && size >= 0.09f) {
                 hadUnstableContact = true
                 contact.readyAt = time + max(confirmationTimeMs, suspiciousConfirmationTimeMs)
             }
             return
         }
+        if (!heuristicsEnabled) return
         // Some devices (and older traces) provide only historical coordinates. Missing
         // contact axes must not erase the last real shape or fabricate a collapse.
         if (!major.isFinite() || !size.isFinite() || major <= 0f || size <= 0f) return
