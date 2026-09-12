@@ -2,25 +2,26 @@ package com.lavacrafter.notes.automation
 
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.test.filters.LargeTest
-import com.lavacrafter.notes.MainActivity
 import com.lavacrafter.notes.R
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
 @LargeTest
 class MainActivityNewNoteMoreMenuE2eTest {
     @get:Rule
-    val composeRule = createAndroidComposeRule<MainActivity>()
+    val composeRule = createFreshMainActivityComposeRule()
 
     @Test
     fun newlyCreatedNoteShowsCanvasMoreMenuAfterInitialLoad() {
@@ -32,9 +33,17 @@ class MainActivityNewNoteMoreMenuE2eTest {
             }.isSuccess
         }
 
-        composeRule.onNodeWithContentDescription(text(R.string.home_create)).performClick()
-        composeRule.onNodeWithContentDescription(text(R.string.home_new_note)).performClick()
-        composeRule.onNodeWithText(text(R.string.home_create)).performClick()
+        composeRule.onNodeWithContentDescription(text(R.string.home_create))
+            .performSemanticsAction(SemanticsActions.OnClick) { action -> assertTrue(action()) }
+        composeRule.onNodeWithContentDescription(text(R.string.home_new_note))
+            .performSemanticsAction(SemanticsActions.OnClick) { action -> assertTrue(action()) }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            runCatching {
+                composeRule.onNodeWithText(text(R.string.home_create)).assertIsDisplayed()
+            }.isSuccess
+        }
+        composeRule.onNodeWithText(text(R.string.home_create))
+            .performSemanticsAction(SemanticsActions.OnClick) { action -> assertTrue(action()) }
 
         val noteId = composeRule.waitForSingleNoteId(fixture)
         composeRule.waitUntil(timeoutMillis = 30_000L) {

@@ -501,7 +501,7 @@ class CanvasToolbarLayerComposeUiTest {
     fun toolbarOverflowExecutesHiddenActionWithoutChangingConfiguredActions() {
         var configChanges = 0
         val harness = setToolbarContent(
-            toolbarWidth = 320.dp,
+            toolbarWidth = 240.dp,
             onToolbarConfigChanged = { configChanges++ },
         )
 
@@ -653,7 +653,7 @@ class CanvasToolbarLayerComposeUiTest {
         ToolbarAction.SHAPES -> AutomationTags.canvasActionShapes
         ToolbarAction.UNDO -> AutomationTags.canvasActionUndo
         ToolbarAction.REDO -> AutomationTags.canvasActionRedo
-        ToolbarAction.TWO_FINGER_SCROLL -> toolbarOverflowActionTag(action)
+        ToolbarAction.TWO_FINGER_SCROLL -> AutomationTags.canvasActionTwoFingerScroll
     }
 
     private fun toolbarOverflowActionTag(action: ToolbarAction): String =

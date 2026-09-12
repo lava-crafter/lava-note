@@ -158,59 +158,12 @@ fun AppSidebar(
             Modifier.padding(horizontal = 4.dp)
         }
 
-        LavaTooltip(text = stringResource(R.string.home_folder)) {
-            NavigationDrawerItem(
-                label = { if (isExpanded) Text(stringResource(R.string.home_folder)) },
-                selected = selectedFolderId == HOME_FOLDER_ID,
-                onClick = { onFolderSelected(HOME_FOLDER_ID) },
-                icon = {
-                    Icon(
-                        Icons.Default.Home,
-                        contentDescription = stringResource(R.string.home_folder),
-                    )
-                },
-                modifier = itemsPadding
-                    .heightIn(min = 48.dp)
-                    .automationTag(AutomationTags.homeFolder),
-            )
-        }
-
-        LavaTooltip(text = stringResource(R.string.home_all_notes)) {
-            NavigationDrawerItem(
-                label = { if (isExpanded) Text(stringResource(R.string.home_all_notes)) },
-                selected = selectedFolderId == null,
-                onClick = { onFolderSelected(null) },
-                icon = {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Note,
-                        contentDescription = stringResource(R.string.home_all_notes),
-                    )
-                },
-                modifier = itemsPadding
-                    .heightIn(min = 48.dp)
-                    .automationTag(AutomationTags.homeAllNotes),
-            )
-        }
-
-        LavaTooltip(text = stringResource(R.string.home_recent)) {
-            NavigationDrawerItem(
-                label = { if (isExpanded) Text(stringResource(R.string.home_recent)) },
-                selected = selectedFolderId == RECENT_FOLDER_ID,
-                onClick = { onFolderSelected(RECENT_FOLDER_ID) },
-                icon = { Icon(Icons.Default.Schedule, contentDescription = stringResource(R.string.home_recent)) },
-                modifier = itemsPadding
-                    .heightIn(min = 48.dp)
-                    .automationTag(AutomationTags.homeRecent),
-            )
-        }
-
-        LavaTooltip(text = stringResource(R.string.home_trash)) {
-            NavigationDrawerItem(
-                label = { if (isExpanded) Text(stringResource(R.string.home_trash)) },
-                selected = selectedFolderId == TRASH_FOLDER_ID,
-                onClick = { onFolderSelected(TRASH_FOLDER_ID) },
-                icon = { Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.home_trash)) },
-                modifier = itemsPadding.heightIn(min = 48.dp),
+        if (!isExpanded || !isCompactHeight) {
+            SidebarDestinations(
+                isExpanded = isExpanded,
+                selectedFolderId = selectedFolderId,
+                onFolderSelected = onFolderSelected,
+                itemsPadding = itemsPadding,
             )
         }
 
@@ -232,6 +185,18 @@ fun AppSidebar(
                 .automationTag(AutomationTags.homeFolderList),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            if (isExpanded && isCompactHeight) {
+                item(key = "destinations") {
+                    Column {
+                        SidebarDestinations(
+                            isExpanded = true,
+                            selectedFolderId = selectedFolderId,
+                            onFolderSelected = onFolderSelected,
+                            itemsPadding = itemsPadding,
+                        )
+                    }
+                }
+            }
             if (isExpanded && isCompactHeight) {
                 item(key = "settings") {
                     LavaTooltip(text = stringResource(R.string.settings_title)) {
@@ -326,6 +291,70 @@ fun AppSidebar(
                 onAddFolder(name, parentId, iconName, iconColor)
                 showAddFolderDialog = false
             },
+        )
+    }
+}
+
+@Composable
+private fun SidebarDestinations(
+    isExpanded: Boolean,
+    selectedFolderId: Long?,
+    onFolderSelected: (Long?) -> Unit,
+    itemsPadding: Modifier,
+) {
+    LavaTooltip(text = stringResource(R.string.home_folder)) {
+        NavigationDrawerItem(
+            label = { if (isExpanded) Text(stringResource(R.string.home_folder)) },
+            selected = selectedFolderId == HOME_FOLDER_ID,
+            onClick = { onFolderSelected(HOME_FOLDER_ID) },
+            icon = {
+                Icon(
+                    Icons.Default.Home,
+                    contentDescription = stringResource(R.string.home_folder),
+                )
+            },
+            modifier = itemsPadding
+                .heightIn(min = 48.dp)
+                .automationTag(AutomationTags.homeFolder),
+        )
+    }
+
+    LavaTooltip(text = stringResource(R.string.home_all_notes)) {
+        NavigationDrawerItem(
+            label = { if (isExpanded) Text(stringResource(R.string.home_all_notes)) },
+            selected = selectedFolderId == null,
+            onClick = { onFolderSelected(null) },
+            icon = {
+                Icon(
+                    Icons.AutoMirrored.Filled.Note,
+                    contentDescription = stringResource(R.string.home_all_notes),
+                )
+            },
+            modifier = itemsPadding
+                .heightIn(min = 48.dp)
+                .automationTag(AutomationTags.homeAllNotes),
+        )
+    }
+
+    LavaTooltip(text = stringResource(R.string.home_recent)) {
+        NavigationDrawerItem(
+            label = { if (isExpanded) Text(stringResource(R.string.home_recent)) },
+            selected = selectedFolderId == RECENT_FOLDER_ID,
+            onClick = { onFolderSelected(RECENT_FOLDER_ID) },
+            icon = { Icon(Icons.Default.Schedule, contentDescription = stringResource(R.string.home_recent)) },
+            modifier = itemsPadding
+                .heightIn(min = 48.dp)
+                .automationTag(AutomationTags.homeRecent),
+        )
+    }
+
+    LavaTooltip(text = stringResource(R.string.home_trash)) {
+        NavigationDrawerItem(
+            label = { if (isExpanded) Text(stringResource(R.string.home_trash)) },
+            selected = selectedFolderId == TRASH_FOLDER_ID,
+            onClick = { onFolderSelected(TRASH_FOLDER_ID) },
+            icon = { Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.home_trash)) },
+            modifier = itemsPadding.heightIn(min = 48.dp),
         )
     }
 }

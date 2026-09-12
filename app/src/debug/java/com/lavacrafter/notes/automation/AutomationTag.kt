@@ -57,6 +57,7 @@ internal object AutomationTags {
     const val canvasActionShapes = "canvas-action-shapes"
     const val canvasActionUndo = "canvas-action-undo"
     const val canvasActionRedo = "canvas-action-redo"
+    const val canvasActionTwoFingerScroll = "canvas-action-two-finger-scroll"
     const val canvasActionMore = "canvas-action-more"
     const val workspaceActionCollapseTabs = "workspace-action-collapse-tabs"
     const val workspaceActionExpandTabs = "workspace-action-expand-tabs"
