@@ -1,0 +1,25 @@
+# Documentation
+
+This directory contains documentation for the currently implemented application.
+There is no active roadmap or long-term implementation plan in this repository.
+
+## Current system documentation
+
+- [`current-architecture.md`](./current-architecture.md) — implemented ownership, runtime boundaries, and data flow.
+- [`storage-format.md`](./storage-format.md) — current on-disk files and serialization formats.
+- [`pdf-rendering.md`](./pdf-rendering.md) — implemented PDF rendering pipeline and cache behavior.
+- [`tools.md`](./tools.md) — currently available drawing and editing tools.
+- [`performance.md`](./performance.md) — performance constraints and measurement guidance.
+- [`testing.md`](./testing.md) — test strategy and coverage boundaries.
+- [`test-guide.md`](./test-guide.md) — executable local and device-test commands.
+- [`ui-semantic-naming.md`](./ui-semantic-naming.md) — stable UI automation naming contract.
+
+## Detailed manuals
+
+- [`../manual/README.md`](../manual/README.md) — manual index.
+- [`../storage.md`](../storage.md) — storage and PDF asset lifecycle.
+
+## Historical material
+
+Completed plans, superseded designs, investigations, and development notes live under
+[`archive/`](./archive/). They are retained for traceability and are not current requirements.

@@ -57,6 +57,7 @@ internal object AutomationTags {
     const val canvasActionShapes = "canvas-action-shapes"
     const val canvasActionUndo = "canvas-action-undo"
     const val canvasActionRedo = "canvas-action-redo"
+    const val canvasActionTwoFingerScroll = "canvas-action-two-finger-scroll"
     const val canvasActionMore = "canvas-action-more"
     const val workspaceActionCollapseTabs = "workspace-action-collapse-tabs"
     const val workspaceActionExpandTabs = "workspace-action-expand-tabs"
@@ -78,7 +79,6 @@ internal object AutomationTags {
 
     fun workspaceTab(id: String): String = "workspace-tab:$id"
     fun workspaceTabClose(id: String): String = "workspace-tab-close:$id"
-    fun noteCard(id: Long): String = "note-card:$id"
     fun folderItem(id: Long): String = "folder-item:$id"
     fun workspaceCard(id: String): String = "workspace-card:$id"
     fun workspacePane(id: String): String = "workspace-pane:$id"

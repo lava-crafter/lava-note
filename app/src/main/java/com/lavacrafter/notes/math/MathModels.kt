@@ -685,30 +685,8 @@ data class MathWidget(
         )
     }
 
-    fun withTransform(block: Matrix.() -> Unit): MathWidget {
-        return copy(transform = Matrix(transform).apply(block))
-    }
-
-    fun transformedObjects(transformer: (GeoObject) -> GeoObject): MathWidget {
-        return copy(geoObjects = geoObjects.map(transformer))
-    }
-
     fun appendObject(geoObject: GeoObject, expandViewport: Boolean = true): MathWidget {
         val updatedObjects = geoObjects + geoObject
-        val updatedViewport = if (expandViewport) {
-            expandViewportFor(geoObject.boundsOrNull())
-        } else {
-            contentViewport?.let { RectF(it) }
-        }
-        return copy(geoObjects = updatedObjects, contentViewport = updatedViewport)
-    }
-
-    fun replaceObject(index: Int, geoObject: GeoObject, expandViewport: Boolean = true): MathWidget {
-        if (index !in geoObjects.indices) {
-            return this
-        }
-        val updatedObjects = geoObjects.toMutableList()
-        updatedObjects[index] = geoObject
         val updatedViewport = if (expandViewport) {
             expandViewportFor(geoObject.boundsOrNull())
         } else {
@@ -723,14 +701,6 @@ data class MathWidget(
         current.union(include)
         current.inset(-paddingPx, -paddingPx)
         return current
-    }
-
-    fun fitFrameToContent(paddingPx: Float = 32f): MathWidget {
-        val contentBounds = calculateMathWidgetBounds(geoObjects) ?: return this
-        val expanded = RectF(contentBounds).apply {
-            inset(-paddingPx, -paddingPx)
-        }
-        return copy(bounds = expanded)
     }
 
     fun fitViewportToContent(paddingPx: Float = 32f): MathWidget {

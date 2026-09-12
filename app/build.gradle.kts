@@ -138,7 +138,6 @@ dependencies {
     implementation("androidx.compose.material3:material3-window-size-class:$material3Version")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.google.android.material:material:1.14.0")
-    implementation("androidx.graphics:graphics-core:1.0.4")
     implementation("androidx.input:input-motionprediction:1.0.0")
 
     val inkVersion = "1.1.0-alpha06"

@@ -31,10 +31,6 @@ class PageBackgroundRendererTest {
             lowerBucket,
             pdfPressureOverrideForNormalBucket(pressureBucket, normalBucket, normalBucket),
         )
-        assertEquals(
-            lowerBucket,
-            pdfPressureOverrideForNormalBucket(pressureBucket, normalBucket, normalBucket),
-        )
     }
 
     @Test

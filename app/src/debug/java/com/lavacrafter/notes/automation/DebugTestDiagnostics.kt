@@ -69,8 +69,7 @@ object DebugTestDiagnostics {
         PDF_PERFORMANCE_FILE_NAME,
     )
 
-    fun reset(context: Context) {
-        eventFile(context).delete()
+    fun reset() {
         PdfRenderDebugDiagnostics.clear()
         ImageRenderDebugDiagnostics.clear()
     }

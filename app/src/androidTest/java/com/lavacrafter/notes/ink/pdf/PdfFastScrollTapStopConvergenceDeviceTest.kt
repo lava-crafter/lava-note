@@ -70,21 +70,18 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         )
 
         val tapStopAt = SystemClock.elapsedRealtime()
-        var extraSyntheticInputCount = 0
         opened.surface.performTouchInput {
             down(center)
             advanceEventTime(32L)
             up()
         }
         // No MOVE, pinch, or second tap is permitted after this stop gesture.
-        assertEquals(0, extraSyntheticInputCount)
         record(
             fixture,
             testId,
             "tap-stop",
             mapOf(
                 "tapStopAt" to tapStopAt,
-                "extraSyntheticInputCount" to extraSyntheticInputCount,
             ),
         )
 
@@ -97,7 +94,6 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
             "high-complete",
             mapOf(
                 "finalMissing" to finalMissing(opened.noteId, complete),
-                "extraSyntheticInputCount" to extraSyntheticInputCount,
             ),
         )
         assertEquals(0, finalMissing(opened.noteId, complete))
@@ -150,7 +146,6 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         assertTrue("Thumb release target must be inside canvas surface", surfaceBounds.contains(targetRoot))
 
         var thumbReleasedAt = 0L
-        var postReleaseSyntheticInputCount = 0
         opened.surface.performTouchInput {
             down(thumbCenterLocal)
             advanceEventTime(48L)
@@ -179,7 +174,6 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
                 "targetLocalY" to targetLocal.y,
                 "targetProgress" to THUMB_RELEASE_TARGET_PROGRESS,
                 "thumbReleasedAt" to thumbReleasedAt,
-                "postReleaseSyntheticInputCount" to postReleaseSyntheticInputCount,
             ),
         )
 
@@ -226,7 +220,6 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         val finalMissingCoordinator = complete.sumOf { it.coordinatorMissingVisibleCount ?: 0 }
         assertEquals(0, finalMissingVisible)
         assertEquals(0, finalMissingCoordinator)
-        assertEquals(0, postReleaseSyntheticInputCount)
         record(
             fixture,
             testId,
@@ -236,7 +229,6 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
                 "finalMissingCoordinator" to finalMissingCoordinator,
                 "highCompletePublishedAt" to highCompletePublishedAt,
                 "completionMs" to completionMs,
-                "postReleaseSyntheticInputCount" to postReleaseSyntheticInputCount,
             ),
         )
         fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-fast-thumb-release-convergence")
@@ -269,7 +261,6 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         )
 
         // Deliberately do not send any event after fling release.
-        val postFlingSyntheticInputCount = 0
         val settled = awaitSettledDemand(opened.noteId, flingReleasedAt, fastRevision)
         val settledPublishedAt = settled.maxOf(PdfRenderDebugSnapshot::observedUptimeMs)
         assertTrue(
@@ -278,14 +269,12 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         )
         recordSettled(fixture, testId, settled, fastRevision, flingReleasedAt)
         val complete = awaitHighComplete(opened.noteId, fastRevision)
-        assertEquals(0, postFlingSyntheticInputCount)
         record(
             fixture,
             testId,
             "high-complete",
             mapOf(
                 "finalMissing" to finalMissing(opened.noteId, complete),
-                "postFlingSyntheticInputCount" to postFlingSyntheticInputCount,
             ),
         )
         assertEquals(0, finalMissing(opened.noteId, complete))

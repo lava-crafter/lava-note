@@ -6,13 +6,11 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
-import com.lavacrafter.notes.MainActivity
 import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.NoteLastSessionEntity
 import com.lavacrafter.notes.workspace.CanvasViewportSnapshot
@@ -30,7 +28,7 @@ import org.junit.Test
 @LargeTest
 class MainActivityPalmRejectionE2eTest {
     @get:Rule
-    val composeRule = createAndroidComposeRule<MainActivity>()
+    val composeRule = createFreshMainActivityComposeRule()
 
     private var originalStylusOnly: Boolean? = null
 

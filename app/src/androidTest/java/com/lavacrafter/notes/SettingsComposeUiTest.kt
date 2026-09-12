@@ -130,7 +130,8 @@ class SettingsComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithTag(AutomationTags.settingsCategoryDisplay).performClick()
+        clickTaggedAction(AutomationTags.settingsCategoryDisplay)
+        waitForContentDescription(composeRule.activity.getString(R.string.settings_shape_square))
         composeRule.onNodeWithContentDescription(
             composeRule.activity.getString(R.string.settings_shape_square),
         )
@@ -142,15 +143,16 @@ class SettingsComposeUiTest {
         composeRule.waitUntil(5_000) {
             runBlocking { preferences.uiShapeProfile.first() == UiShapeProfile.SQUARE }
         }
-        composeRule.onNodeWithTag(AutomationTags.settingsDarkMode).performClick()
+        clickTaggedAction(AutomationTags.settingsDarkMode)
         composeRule.waitUntil(5_000) {
             runBlocking {
                 preferences.isDarkMode.first() && !preferences.isStylusOnly.first()
             }
         }
 
-        composeRule.onNodeWithTag(AutomationTags.settingsCategoryToolbar).performClick()
-        composeRule.onNodeWithTag(AutomationTags.settingsToolbarDocking).performClick()
+        clickTaggedAction(AutomationTags.settingsCategoryToolbar)
+        waitForTag(AutomationTags.settingsToolbarDocking)
+        clickTaggedAction(AutomationTags.settingsToolbarDocking)
         composeRule.waitUntil(5_000) {
             runBlocking { preferences.toolbarDockPolicy.first() == ToolbarDockPolicy.AUTO_EDGE }
         }
@@ -182,21 +184,18 @@ class SettingsComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithTag(AutomationTags.settingsCategoryDisplay).performClick()
+        clickTaggedAction(AutomationTags.settingsCategoryDisplay)
+        waitForContentDescription(composeRule.activity.getString(R.string.settings_default_home_folder))
         composeRule.onNodeWithContentDescription(
             composeRule.activity.getString(R.string.settings_default_home_folder),
         ).assertIsSelected()
-        composeRule.onNodeWithContentDescription(
-            composeRule.activity.getString(R.string.settings_default_home_all_notes),
-        ).performClick()
+        clickContentDescriptionAction(composeRule.activity.getString(R.string.settings_default_home_all_notes))
         composeRule.waitUntil(5_000) {
             runBlocking { preferences.homeLanding.first() == HomeLanding.ALL_NOTES }
         }
         composeRule.onNodeWithTag(AutomationTags.settingsHomeLanding).assertIsDisplayed()
 
-        composeRule.onNodeWithContentDescription(
-            composeRule.activity.getString(R.string.settings_default_home_recent_notes),
-        ).performClick()
+        clickContentDescriptionAction(composeRule.activity.getString(R.string.settings_default_home_recent_notes))
         composeRule.waitUntil(5_000) {
             runBlocking { preferences.homeLanding.first() == HomeLanding.RECENT_NOTES }
         }
@@ -366,6 +365,38 @@ class SettingsComposeUiTest {
         }
         composeRule.waitForIdle()
         return hostWidth
+    }
+
+    private fun clickTaggedAction(tag: String) {
+        waitForTag(tag)
+        composeRule.onNodeWithTag(tag)
+            .performSemanticsAction(SemanticsActions.OnClick) { action ->
+                assertTrue("$tag should invoke its click action", action())
+            }
+        composeRule.waitForIdle()
+    }
+
+    private fun clickContentDescriptionAction(description: String) {
+        waitForContentDescription(description)
+        composeRule.onNodeWithContentDescription(description)
+            .performSemanticsAction(SemanticsActions.OnClick) { action ->
+                assertTrue("$description should invoke its click action", action())
+            }
+        composeRule.waitForIdle()
+    }
+
+    private fun waitForTag(tag: String) {
+        composeRule.waitUntil(5_000L) {
+            runCatching { composeRule.onNodeWithTag(tag).assertIsDisplayed() }.isSuccess
+        }
+    }
+
+    private fun waitForContentDescription(description: String) {
+        composeRule.waitUntil(5_000L) {
+            runCatching {
+                composeRule.onNodeWithContentDescription(description).assertIsDisplayed()
+            }.isSuccess
+        }
     }
 
     private fun scrollCompactSettingsToDisplay() {

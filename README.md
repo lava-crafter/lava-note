@@ -51,10 +51,13 @@ Release signing is optional; the app still builds without the files under `~/.an
 
 ## Rendering model
 
+Simplified persistent and transient layer order:
+
 ```text
-PDF/page background
+page/PDF background
+ -> image and math content
  -> committed strokes
- -> active editing overlay
+ -> active ink/handoff overlay
  -> selection overlay
  -> prediction overlay
 ```
@@ -72,8 +75,8 @@ The app is still a single `:app` module, but most code already lives in separate
 - `ui/toolbar/*`
 - `ui/system/*`
 
-See `docs/current-architecture.md` for the implemented architecture,
-`docs/architecture.md` for the target boundaries, and `storage.md` for storage lifecycle notes.
+See `docs/current-architecture.md` for the implemented architecture and `storage.md`
+for storage lifecycle notes.
 
 ## Tooling
 
@@ -110,11 +113,14 @@ See `docs/performance.md` and `docs/testing.md`.
 
 ## Documentation index
 
+- `docs/README.md`
 - `docs/current-architecture.md`
-- `docs/architecture.md`
 - `docs/storage-format.md`
-- `docs/pdf-annotation-model.md`
+- `docs/pdf-rendering.md`
 - `docs/tools.md`
 - `docs/performance.md`
 - `docs/testing.md`
+- `docs/test-guide.md`
+- `docs/ui-semantic-naming.md`
+- `manual/README.md`
 - `storage.md`

@@ -31,7 +31,6 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.material3.SearchBarValue
 import androidx.compose.material3.rememberSearchBarWithGapState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -178,31 +177,6 @@ class HomeComposeUiTest {
             metadata = WorkspaceMetadata(name = name, isPinned = pinned),
             tabs = mapOf(tabId to WorkspaceTabState(tabId = tabId, noteId = 1L, title = "Note $id")),
         )
-    }
-
-    @Test
-    fun noteGridRendersMinimalNoteCardAndInvokesClick() {
-        val note = NoteEntity(title = "Compose note", folderId = null)
-        var clickedNote: NoteEntity? = null
-
-        composeRule.setContent {
-            LavaNoteTheme(SettingsUiState()) {
-                NoteGrid(
-                    notes = listOf(note),
-                    onNoteClick = { clickedNote = it },
-                    onNoteLongClick = {},
-                )
-            }
-        }
-
-        composeRule.onNodeWithTag(AutomationTags.noteCard(note.id))
-            .assertIsDisplayed()
-            .assertHasClickAction()
-            .performClick()
-
-        composeRule.runOnIdle {
-            assertEquals(note, clickedNote)
-        }
     }
 
     @Test
@@ -887,18 +861,18 @@ class HomeComposeUiTest {
             assertTrue("folder and note widths differ at $width", kotlin.math.abs(folderCard.width - card.width) < 2f)
 
             val folderTitle = composeRule.onNodeWithTag("library-folder-title:folder:${folder.id}", useUnmergedTree = true)
-                .fetchSemanticsNode().boundsInRoot
+                .getUnclippedBoundsInRoot()
             val folderIcon = composeRule.onNodeWithTag("library-folder-icon:${folder.id}:folder", useUnmergedTree = true)
-                .fetchSemanticsNode().boundsInRoot
+                .getUnclippedBoundsInRoot()
             val notePreview = composeRule.onNodeWithTag("library-note-preview:note:${notes.first().id}", useUnmergedTree = true)
-                .fetchSemanticsNode().boundsInRoot
+                .getUnclippedBoundsInRoot()
             val noteTitle = composeRule.onNodeWithTag("library-grid-title:note:${notes.first().id}", useUnmergedTree = true)
-                .fetchSemanticsNode().boundsInRoot
+                .getUnclippedBoundsInRoot()
             assertTrue("folder title is not below its visual card at $width", folderTitle.top >= folderIcon.bottom)
             assertTrue("note title is not below its preview at $width", noteTitle.top >= notePreview.bottom)
-            val oneLineTitleHeight = with(composeRule.density) { 20.dp.toPx() }
-            assertTrue("folder title did not wrap at $width", folderTitle.height > oneLineTitleHeight)
-            assertTrue("note title did not wrap at $width", noteTitle.height > oneLineTitleHeight)
+            val oneLineTitleHeight = 20.dp
+            assertTrue("folder title did not wrap at $width", folderTitle.bottom - folderTitle.top > oneLineTitleHeight)
+            assertTrue("note title did not wrap at $width", noteTitle.bottom - noteTitle.top > oneLineTitleHeight)
         }
     }
 
@@ -909,7 +883,7 @@ class HomeComposeUiTest {
                 Box(Modifier.requiredWidth(600.dp).fillMaxSize()) {
                     LibraryTopBar(
                         queryState = rememberTextFieldState(),
-                        searchBarState = rememberSearchBarWithGapState(initialValue = SearchBarValue.Expanded),
+                        searchBarState = rememberSearchBarWithGapState(),
                         searchPlaceholder = "Search notes",
                         onQueryChange = {},
                         mode = LibraryContentMode.GRID,
@@ -922,11 +896,20 @@ class HomeComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithTag("library-search-expanded-content", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("library-search-input").performClick()
+        composeRule.waitUntil(5_000L) {
+            runCatching {
+                composeRule.onNodeWithTag("library-search-expanded-content", useUnmergedTree = true).assertIsDisplayed()
+            }.isSuccess
+        }
 
         composeRule.activity.onBackPressedDispatcher.onBackPressed()
-        composeRule.waitForIdle()
-        composeRule.onAllNodesWithTag("library-search-expanded-content", useUnmergedTree = true).assertCountEquals(0)
+        composeRule.waitUntil(5_000L) {
+            composeRule.onAllNodesWithTag(
+                "library-search-expanded-content",
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().isEmpty()
+        }
     }
 
     @Test

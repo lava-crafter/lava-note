@@ -35,7 +35,8 @@ The expected lifecycle is:
 2. The default path copies the PDF into `noteDir/pdf/`.
 3. The target branch's `page_content.bin` records per-page metadata and document binding.
 4. `PdfImportResult` reports the inserted range via `insertedPageStart` and `insertedPageCount`.
-5. `NoteContentFileStore` owns later copy/delete/orphan-cleanup behavior.
+5. `NoteContentFileStore` owns note-local路径；`NoteAssetGarbageCollector` 会在页面或分支
+   不再引用资产时清理孤立的 PDF 和图片文件。
 
 The non-default URI-reference strategy is acceptable only when the source URI is intentionally managed outside the app and can be kept valid for the document lifetime.
 

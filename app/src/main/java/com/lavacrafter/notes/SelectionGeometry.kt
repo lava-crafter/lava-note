@@ -626,9 +626,7 @@ fun strokeIntersectsLasso(stroke: Stroke, lassoPoints: List<Offset>, pageRect: R
     val lassoPointsInStrokeSpace = lassoPointsInStrokeSpace(stroke, lassoPoints, pageRect) ?: return false
 
     if (lassoPointsInStrokeSpace.size < 3) {
-        val result = strokePointsTouchPolyline(strokePoints, lassoPointsInStrokeSpace, DEFAULT_LASSO_TOUCH_TOLERANCE * 1.5f)
-        if (result) android.util.Log.d("LassoDebug", "stroke ${stroke.id} intersects (small lasso)")
-        return result
+        return strokePointsTouchPolyline(strokePoints, lassoPointsInStrokeSpace, DEFAULT_LASSO_TOUCH_TOLERANCE * 1.5f)
     }
 
     val strokeBounds = strokeSelectionBoundsInOwnSpace(stroke) ?: return false
@@ -642,7 +640,6 @@ fun strokeIntersectsLasso(stroke: Stroke, lassoPoints: List<Offset>, pageRect: R
     val points = strokePoints
     if (points.isNotEmpty()) {
         if (points.any { region.contains(it.x.roundToInt(), it.y.roundToInt()) }) {
-            android.util.Log.d("LassoDebug", "stroke ${stroke.id} intersects (point in region)")
             return true
         }
 
@@ -650,7 +647,6 @@ fun strokeIntersectsLasso(stroke: Stroke, lassoPoints: List<Offset>, pageRect: R
             val start = points[index - 1]
             val end = points[index]
             if (segmentTouchesRegion(start, end, region)) {
-                android.util.Log.d("LassoDebug", "stroke ${stroke.id} intersects (segment touches region)")
                 return true
             }
         }
