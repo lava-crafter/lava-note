@@ -537,8 +537,12 @@ class DeviceEnvironmentTest(unittest.TestCase):
             run.wait_for_orientation("adb", "serial", "landscape")
 
         all_args = run.instrumentation_args("run", "all")
+        home_args = run.instrumentation_args("run", "home")
         landscape_args = run.instrumentation_args("run", "landscape")
         self.assertNotIn("landscape", all_args)
+        self.assertEqual(["-e", "notClass", ",".join(run.PREPARE_TEST_CLASSES)], all_args[-3:])
+        self.assertEqual(["-e", "class", ",".join(run.HOME_TEST_CLASSES)], home_args[-3:])
+        self.assertNotIn("package", home_args)
         self.assertIn("-e", landscape_args)
         self.assertIn("class", landscape_args)
         landscape_classes = landscape_args[-1]

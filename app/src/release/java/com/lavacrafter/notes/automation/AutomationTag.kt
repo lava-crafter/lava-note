@@ -79,7 +79,6 @@ internal object AutomationTags {
 
     inline fun workspaceTab(id: String): String? = null
     inline fun workspaceTabClose(id: String): String? = null
-    inline fun noteCard(id: Long): String? = null
     inline fun folderItem(id: Long): String? = null
     inline fun workspaceCard(id: String): String? = null
     inline fun workspacePane(id: String): String? = null

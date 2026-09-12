@@ -54,7 +54,7 @@ class DeviceTestFixture(
     fun reset(runId: String, testId: String) = runBlocking {
         database.noteDao().getAllNotesSnapshot().forEach { fileStore.deleteNoteFiles(it.id) }
         database.clearAllTables()
-        DebugTestDiagnostics.reset(context)
+        DebugTestDiagnostics.reset()
         DebugTestDiagnostics.record(context, runId, testId, "fixture", "reset")
     }
 

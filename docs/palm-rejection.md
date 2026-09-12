@@ -29,7 +29,7 @@ viewport changes. The scrollbar uses the same contact checks and motion confirma
   before any viewport movement. See [Android cancellation semantics](https://developer.android.com/develop/ui/views/touch-and-input/stylus-input/advanced-stylus-features#palm-rejection).
 
 Validation uses the unmodified `issue74/hardware-traces/sm-x730.json`: six intentional
-single/pinch streams and seven palm/pinky-edge streams. All BLOCK streams must avoid
+single/pinch streams and six palm/pinky-edge streams. All BLOCK streams must avoid
 viewport movement and fling. The 418 historical ALLOW contact samples must
 also continue to pass the static policy. Geometry/transaction-only tests explicitly set
 confirmation time to zero; separate tests exercise confirmation and short flicks.
@@ -38,11 +38,11 @@ The parameter sweep on this capture (not a universal device benchmark) found:
 
 | Confirmation | Intentional gestures retained | BLOCK streams activating | BLOCK streams visibly moving |
 | --- | --- | --- | --- |
-| 16 ms | 6/6 | 2/7 | 2/7 |
-| 24 ms | 6/6 | 1/7 | 0/7 |
-| 32 ms (default) | 6/6 | 1/7 | 0/7 |
-| 40 ms | 6/6 | 0/7 | 0/7 |
-| 48 ms (previous) | 6/6 | 0/7 | 0/7 |
+| 16 ms | 6/6 | 2/6 | 2/6 |
+| 24 ms | 6/6 | 1/6 | 0/6 |
+| 32 ms (default) | 6/6 | 1/6 | 0/6 |
+| 40 ms | 6/6 | 0/6 | 0/6 |
+| 48 ms (previous) | 6/6 | 0/6 | 0/6 |
 
 32 ms leaves some margin above the observed 24 ms boundary. At 24/32 ms, one pinky-edge
 stream reaches the baseline-only acceptance frame, then is rejected before any movement.

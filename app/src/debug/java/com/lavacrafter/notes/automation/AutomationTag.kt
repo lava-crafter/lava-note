@@ -78,7 +78,6 @@ internal object AutomationTags {
 
     fun workspaceTab(id: String): String = "workspace-tab:$id"
     fun workspaceTabClose(id: String): String = "workspace-tab-close:$id"
-    fun noteCard(id: Long): String = "note-card:$id"
     fun folderItem(id: Long): String = "folder-item:$id"
     fun workspaceCard(id: String): String = "workspace-card:$id"
     fun workspacePane(id: String): String = "workspace-pane:$id"

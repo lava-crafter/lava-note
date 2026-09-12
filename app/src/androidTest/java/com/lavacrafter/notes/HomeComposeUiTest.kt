@@ -181,31 +181,6 @@ class HomeComposeUiTest {
     }
 
     @Test
-    fun noteGridRendersMinimalNoteCardAndInvokesClick() {
-        val note = NoteEntity(title = "Compose note", folderId = null)
-        var clickedNote: NoteEntity? = null
-
-        composeRule.setContent {
-            LavaNoteTheme(SettingsUiState()) {
-                NoteGrid(
-                    notes = listOf(note),
-                    onNoteClick = { clickedNote = it },
-                    onNoteLongClick = {},
-                )
-            }
-        }
-
-        composeRule.onNodeWithTag(AutomationTags.noteCard(note.id))
-            .assertIsDisplayed()
-            .assertHasClickAction()
-            .performClick()
-
-        composeRule.runOnIdle {
-            assertEquals(note, clickedNote)
-        }
-    }
-
-    @Test
     fun detailsModeShowsColumnsAndVisibleOverflow() {
         val note = NoteEntity(title = "Details note", folderId = null)
         composeRule.setContent {

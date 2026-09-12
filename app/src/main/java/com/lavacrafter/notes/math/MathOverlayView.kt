@@ -17,7 +17,6 @@ limitations under the License.
 
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
@@ -25,32 +24,19 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.util.AttributeSet
-import android.util.LruCache
 import android.view.MotionEvent
 import android.view.View
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import kotlin.math.abs
-import kotlin.math.ceil
-import kotlin.math.max
-import kotlin.math.min
 
 class MathOverlayView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
-    private companion object {
-        const val BODY_BITMAP_CACHE_MAX_KB = 16 * 1024
-        const val BODY_BITMAP_MAX_SIDE_PX = 1536
-    }
-
     private val transformMatrix = Matrix()
     private val renderer = MathWidgetRenderer()
-    private val bodyBitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-        isFilterBitmap = true
-        isAntiAlias = true
-    }
     private val pointCoordinateTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.BLACK
         style = Paint.Style.FILL
@@ -63,18 +49,6 @@ class MathOverlayView @JvmOverloads constructor(
         val screenPoint: Offset,
         val text: String
     )
-    private val bodyBitmapCache = object : LruCache<String, Bitmap>(BODY_BITMAP_CACHE_MAX_KB) {
-        override fun sizeOf(key: String, value: Bitmap): Int {
-            return value.allocationByteCount / 1024
-        }
-
-        override fun entryRemoved(evicted: Boolean, key: String, oldValue: Bitmap, newValue: Bitmap?) {
-            if (oldValue !== newValue && !oldValue.isRecycled) {
-                oldValue.recycle()
-            }
-        }
-    }
-
     var viewportRect: RectF? = null
         set(value) {
             if (field == value) {
@@ -432,9 +406,6 @@ class MathOverlayView @JvmOverloads constructor(
         }
 
         if (renderWidgetBody && (renderEmbedBody || !widget.isEmbedWidget())) {
-            // Always render the body with the vector pipeline so geometry stays perfectly aligned
-            // with the document grid. The bitmap cache is kept in place for future use, but bypassed
-            // here because the cached path can introduce coordinate drift for math objects.
             renderer.drawBody(canvas, widget, zoom, visibleDocumentRect = viewport)
         }
 
@@ -546,23 +517,6 @@ class MathOverlayView @JvmOverloads constructor(
         return bestPoint
     }
 
-    private fun resolveBodyRenderScale(widget: MathWidget, zoom: Float): Float {
-        val width = widget.bounds.width().coerceAtLeast(1f)
-        val height = widget.bounds.height().coerceAtLeast(1f)
-        val safeZoom = max(1f, zoom)
-        val bucketStep = if (safeZoom < 2f) 0.25f else 0.5f
-        val bucketedZoom = (ceil(safeZoom / bucketStep).toInt().coerceAtLeast(1) * bucketStep)
-        val maxScaleForSize = min(BODY_BITMAP_MAX_SIDE_PX / width, BODY_BITMAP_MAX_SIDE_PX / height)
-        return min(bucketedZoom, maxScaleForSize)
-    }
-
-    private fun shouldUseBodyBitmapCache(widget: MathWidget, zoom: Float): Boolean {
-        if (widget.geoObjects.any { it is GeoObject.FunctionGraph }) {
-            return false
-        }
-        val projectedMaxSide = max(widget.bounds.width(), widget.bounds.height()) * zoom.coerceAtLeast(0.001f)
-        return projectedMaxSide <= BODY_BITMAP_MAX_SIDE_PX
-    }
 }
 
 private fun MathWidget.rendersFunctionOutsideBounds(): Boolean {

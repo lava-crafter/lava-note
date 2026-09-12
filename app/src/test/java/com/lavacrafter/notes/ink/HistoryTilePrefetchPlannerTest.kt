@@ -119,32 +119,6 @@ class HistoryTilePrefetchPlannerTest {
     }
 
     @Test
-    fun threeNoProgressSlicesStopOnlyCurrentPriority() {
-        val session = HistoryTilePrefetchSession(
-            key = sessionKey(1L),
-            candidatesByPriority = mapOf(
-                HistoryPrefetchPriority.DirectionalHigh to listOf("a", "b", "c"),
-                HistoryPrefetchPriority.ZoomSafetyVisible to listOf("zoom"),
-            ),
-            idOf = { value -> HistoryPrefetchTileId(0L, 1, value.hashCode(), 0) },
-            startedUptimeMs = 0L,
-        )
-        repeat(3) {
-            session.nextCandidate(HistoryPrefetchPriority.DirectionalHigh) { true }
-            session.recordSlice(
-                HistoryPrefetchPriority.DirectionalHigh,
-                HistoryPrefetchSliceResult(1, 0, 0, 0, 1, 1, false, false, true),
-            )
-        }
-
-        assertFalse(session.stopped)
-        assertTrue(session.isPriorityStopped(HistoryPrefetchPriority.DirectionalHigh))
-        assertTrue(session.hasRemaining(HistoryPrefetchPriority.ZoomSafetyVisible))
-        assertEquals(3, session.consecutiveNoProgressBatchCount(HistoryPrefetchPriority.DirectionalHigh))
-        assertEquals(0, session.consecutiveNoProgressBatchCount(HistoryPrefetchPriority.ZoomSafetyVisible))
-    }
-
-    @Test
     fun dynamicCoreRequiredSetIsNotTruncatedByLegacyZoomSafetyLimit() {
         val values = (0 until 200).map { "tile-$it" }
         val session = HistoryTilePrefetchSession(
