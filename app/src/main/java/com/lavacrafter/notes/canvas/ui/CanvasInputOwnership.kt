@@ -1,6 +1,6 @@
 package com.lavacrafter.notes.canvas.ui
 
-/** The route selected for a pointer stream. It is selected only on the initial down event. */
+/** The active route; authoritative Palm takeover may replace a non-Ink owner after DOWN. */
 internal enum class CanvasInputOwner {
     None,
     Ink,

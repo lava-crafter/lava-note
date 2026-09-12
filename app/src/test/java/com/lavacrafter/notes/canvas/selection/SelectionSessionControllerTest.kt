@@ -100,6 +100,130 @@ class SelectionSessionControllerTest {
     }
 
     @Test
+    fun flaggedLassoReleaseCancelsInsteadOfFinalizing() {
+        val drawingData = DrawingData()
+        val selectionController = SelectionController().apply { beginLasso() }
+        val controller = SelectionSessionController(
+            drawingData = drawingData,
+            imageObjects = mutableListOf(),
+            selectionController = selectionController,
+            strokeSelectionState = StrokeSelectionState(),
+            historyController = CanvasHistoryController(drawingData, mutableListOf()),
+        )
+        var finalized = 0
+        var cleared = 0
+        val event = motionEvent(MotionEvent.ACTION_UP, 10f, 10f, MotionEvent.FLAG_CANCELED)
+
+        try {
+            assertTrue(controller.handleLassoTouchEvent(
+                event = event,
+                activePointerId = 0,
+                selectedToolIsLasso = true,
+                palmRejectionEnabled = false,
+                isSamsungSpenLike = { false },
+                currentScale = 1f,
+                screenToDocument = { it },
+                resolvePageIndexForPoint = { 0 },
+                hitSelectionHandle = { _, _, _, _, _, _, _ -> SelectionHandle.NONE },
+                hitImageObject = { null },
+                onRequestDisallowIntercept = {},
+                onSetActivePointerId = {},
+                onBeginSelectionMoveOrTransform = { _, _ -> },
+                onSelectImageObject = {},
+                onBeginNewLasso = { _, _ -> },
+                onAppendLassoPoint = {},
+                onTransformingMove = {},
+                onFinalizeLassoSelection = { finalized += 1 },
+                onCommitSelectionTransform = {},
+                onClearSelectionUi = { cleared += 1 },
+                onCancelSelectionTransform = {},
+                onClearActiveLassoPageIndex = {},
+                selectionHandleTouchRadiusPx = 24f,
+            ))
+        } finally {
+            event.recycle()
+        }
+
+        assertEquals(0, finalized)
+        assertEquals(1, cleared)
+    }
+
+    @Test
+    fun flaggedTransformReleaseCancelsInsteadOfCommitting() {
+        val drawingData = DrawingData()
+        val selectionController = SelectionController().apply {
+            setSelection(SelectionBounds(0f, 0f, 100f, 100f))
+            beginTransform(SelectionHandle.MOVE, Offset(10f, 10f))
+        }
+        val controller = SelectionSessionController(
+            drawingData = drawingData,
+            imageObjects = mutableListOf(),
+            selectionController = selectionController,
+            strokeSelectionState = StrokeSelectionState(),
+            historyController = CanvasHistoryController(drawingData, mutableListOf()),
+        )
+        var committed = 0
+        var canceled = 0
+        val event = motionEvent(MotionEvent.ACTION_UP, 10f, 10f, MotionEvent.FLAG_CANCELED)
+
+        try {
+            controller.handleLassoTouchEvent(
+                event = event, activePointerId = 0, selectedToolIsLasso = true,
+                palmRejectionEnabled = false, isSamsungSpenLike = { false }, currentScale = 1f,
+                screenToDocument = { it }, resolvePageIndexForPoint = { 0 },
+                hitSelectionHandle = { _, _, _, _, _, _, _ -> SelectionHandle.NONE },
+                hitImageObject = { null }, onRequestDisallowIntercept = {}, onSetActivePointerId = {},
+                onBeginSelectionMoveOrTransform = { _, _ -> }, onSelectImageObject = {},
+                onBeginNewLasso = { _, _ -> }, onAppendLassoPoint = {}, onTransformingMove = {},
+                onFinalizeLassoSelection = {}, onCommitSelectionTransform = { committed += 1 },
+                onClearSelectionUi = {}, onCancelSelectionTransform = { canceled += 1 },
+                onClearActiveLassoPageIndex = {}, selectionHandleTouchRadiusPx = 24f,
+            )
+        } finally {
+            event.recycle()
+        }
+
+        assertEquals(0, committed)
+        assertEquals(1, canceled)
+    }
+
+    @Test
+    fun flaggedSecondaryPointerReleaseDoesNotCancelActiveLasso() {
+        val drawingData = DrawingData()
+        val selectionController = SelectionController().apply { beginLasso() }
+        val controller = SelectionSessionController(
+            drawingData = drawingData,
+            imageObjects = mutableListOf(),
+            selectionController = selectionController,
+            strokeSelectionState = StrokeSelectionState(),
+            historyController = CanvasHistoryController(drawingData, mutableListOf()),
+        )
+        var cleared = 0
+        val event = twoPointerEvent(
+            MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+            flags = MotionEvent.FLAG_CANCELED,
+        )
+        try {
+            controller.handleLassoTouchEvent(
+                event = event, activePointerId = 0, selectedToolIsLasso = true,
+                palmRejectionEnabled = false, isSamsungSpenLike = { false }, currentScale = 1f,
+                screenToDocument = { it }, resolvePageIndexForPoint = { 0 },
+                hitSelectionHandle = { _, _, _, _, _, _, _ -> SelectionHandle.NONE },
+                hitImageObject = { null }, onRequestDisallowIntercept = {}, onSetActivePointerId = {},
+                onBeginSelectionMoveOrTransform = { _, _ -> }, onSelectImageObject = {},
+                onBeginNewLasso = { _, _ -> }, onAppendLassoPoint = {}, onTransformingMove = {},
+                onFinalizeLassoSelection = {}, onCommitSelectionTransform = {},
+                onClearSelectionUi = { cleared += 1 }, onCancelSelectionTransform = {},
+                onClearActiveLassoPageIndex = {}, selectionHandleTouchRadiusPx = 24f,
+            )
+        } finally {
+            event.recycle()
+        }
+        assertEquals(0, cleared)
+        assertEquals(com.lavacrafter.notes.SelectionMode.LASSOING, selectionController.mode)
+    }
+
+    @Test
     fun copiedImageCanBePastedAsNewSelectedObjectOnTargetPage() {
         val drawingData = DrawingData()
         val selectionController = SelectionController()
@@ -335,12 +459,35 @@ class SelectionSessionControllerTest {
         }
     }
 
-    private fun motionEvent(action: Int, x: Float, y: Float): MotionEvent = MotionEvent.obtain(
+    private fun motionEvent(action: Int, x: Float, y: Float, flags: Int = 0): MotionEvent = MotionEvent.obtain(
         0L,
         0L,
         action,
-        x,
-        y,
+        1,
+        arrayOf(MotionEvent.PointerProperties().apply {
+            id = 0
+            toolType = MotionEvent.TOOL_TYPE_STYLUS
+        }),
+        arrayOf(MotionEvent.PointerCoords().apply {
+            this.x = x
+            this.y = y
+            pressure = 1f
+            size = 0.1f
+        }),
         0,
-    ).apply { source = InputDevice.SOURCE_STYLUS }
+        0,
+        1f,
+        1f,
+        0,
+        0,
+        InputDevice.SOURCE_STYLUS,
+        flags,
+    )
+
+    private fun twoPointerEvent(action: Int, flags: Int): MotionEvent = MotionEvent.obtain(
+        0L, 1L, action, 2,
+        Array(2) { index -> MotionEvent.PointerProperties().apply { id = index; toolType = MotionEvent.TOOL_TYPE_STYLUS } },
+        Array(2) { index -> MotionEvent.PointerCoords().apply { x = index * 10f; y = index * 10f; pressure = 1f; size = 0.1f } },
+        0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_STYLUS, flags,
+    )
 }
