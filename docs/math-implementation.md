@@ -20,10 +20,9 @@ limitations under the License.
 
 数学模块被拆成四层：
 
-- `app/src/main/java/com/lavacrafter/lavanote/math/`：数学域模型、表达式解析、几何构造、渲染、触摸路由和编辑对话框。
-- `app/src/main/java/com/lavacrafter/lavanote/data/`：数学快照持久化与笔记文件读取。
-- `app/src/main/java/com/lavacrafter/lavanote/interaction/`：通用拖拽逻辑，统一处理数学图元和其他可拖拽对象。
-- `CanvasScreen.kt`：主画布入口，负责数学层嵌入和少量协调逻辑；画布状态、控制器与 UI 层已拆到 `canvas/` 下。
+- `app/src/main/java/com/lavacrafter/notes/math/`：数学域模型、表达式解析、几何构造、渲染、触摸路由和编辑对话框。
+- `app/src/main/java/com/lavacrafter/notes/data/`：数学快照持久化与笔记文件读取。
+- `CanvasScreen.kt` 和 `canvas/`：主画布中的数学嵌入、状态协调和 UI 层。
 
 ## 2. 数据模型
 
@@ -96,10 +95,8 @@ limitations under the License.
 - `MathWidgetRenderer.drawBody(...)` 会接收当前可见的 document 视口，并映射到 widget 的 content 视口，得到本次渲染使用的可见采样范围。
 - `drawFunctionGraph(...)` 会先把函数定义域与可见采样范围求交，再根据缩放倍率重算采样步长，同时限制单帧最大采样点数，确保放大后清晰且不会无限过采样。
 
-`MathOverlayView.kt` 对缓存策略做了分流：
-
-- 函数图像不走 body 位图缓存，统一实时矢量重绘并传入当前可见视口。
-- 点、线、圆等对象仍保留位图缓存路径，维持滚动和缩放时的性能稳定性。
+`MathOverlayView.kt` 统一通过 `MathWidgetRenderer.drawBody(...)` 实时矢量重绘，
+并传入当前可见视口，避免缓存位图在缩放时与文档网格发生坐标漂移。
 
 ## 6. 触摸与编辑
 

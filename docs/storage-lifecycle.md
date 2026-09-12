@@ -49,12 +49,12 @@ Default behavior:
 
 The default strategy is a sandbox copy so the imported PDF remains available even if the original URI changes, is revoked, or lives outside the app's lifetime.
 
-### Dimension scaling
+### Page dimensions
 
-PDF page dimensions are stored in points (72 DPI) but must be converted to screen pixels (96 DPI) for layout:
-- `PageLayout.build()` applies the conversion factor `96f / 72f ≈ 1.333` to PDF dimensions
-- This ensures PDFs display at correct size and aspect ratio relative to standard page formats (A4, etc.)
-- The conversion happens once during page layout construction, not during rendering
+PDF source dimensions are recorded with the imported page metadata. `PageLayout.build()`
+uses the persisted canvas page size directly; it does not apply an independent DPI conversion
+during layout. Renderers must use the canonical viewport transform rather than introducing
+per-renderer scaling.
 
 ## Alternative source strategy
 
@@ -71,7 +71,8 @@ The default remains the sandbox-copy strategy because it gives predictable lifet
 
 `NoteContentFileStore` owns note copying and deletion behavior.
 
-- **Copying a note** copies branch-local page metadata and referenced PDF assets into the destination note directory.
+- **Copying a note** copies the note directory, including branch-local metadata and the current
+  `pdf/` and `images/` asset trees, into the destination note directory.
 - **Deleting a note** removes the note directory and its owned `pdf/` assets.
 - **Deleting pages** must also clear any now-unreferenced PDF assets.
 - **Orphan cleanup** removes copied assets only when no branch-local page/image metadata references them.

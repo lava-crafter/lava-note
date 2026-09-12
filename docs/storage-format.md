@@ -1,6 +1,6 @@
 # Storage Format
 
-This document describes the current on-disk storage layout and the nearby target shape.
+This document describes the current on-disk storage layout.
 
 ## Current layers
 
@@ -47,18 +47,23 @@ Each branch-local `page_content.bin` stores `PageContentSnapshot` / `PageContent
 Current fields:
 
 ```text
+pageId
 pageIndex
-type
-sourcePath
-sourcePageIndex
-sourcePageWidth
-sourcePageHeight
+pageKind
+pageSize
+background
+createdAt
+updatedAt
 ```
 
-`type` is currently:
+`pageKind` is currently:
 
 - `STANDARD`
 - `PDF`
+
+`background` records the page template or asset binding. For PDF pages it includes
+the copied asset path and source-page metrics. The legacy `type`, `sourcePath`, and
+`sourcePage*` accessors are derived compatibility views, not serialized fields.
 
 ## Branch payloads
 
@@ -92,12 +97,6 @@ Important note fields:
 - preserve unknown fields where applicable
 - prefer additive changes
 - avoid reusing field ids or semantic meanings
-
-## Target PDF model
-
-`docs/pdf-annotation-model.md` describes the future PDF-specific model. It is still a target design; the current code base has not introduced `PdfDocumentEntity` / `PdfAnnotationSetEntity` yet.
-- object-level UUIDs
-- conflict resolution at object granularity
 
 ## Performance considerations
 
