@@ -197,6 +197,7 @@ class HistoryCanvasView : View {
     private var lastLoggedPdfRenderStateSignature: String? = null
     private var historyFrameId: Long = 0L
     private var latestHistoryTileDiagnostics: HistoryTileFrameDiagnostics? = null
+    private var pendingHistoryInvalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.Full
     private var historyCoverageAnchor: HistoryCoverageAnchor? = null
     private var nextHistoryCoverageAnchorGeneration: Long = 0L
     private var lastHistoryCoveragePrefetchSignature: String? = null
@@ -914,6 +915,8 @@ class HistoryCanvasView : View {
             viewportGeneration = viewportGeneration,
             sceneGeneration = sceneGeneration,
             contentRevision = currentDrawingData.contentRevision,
+            historyInvalidationScope = pendingHistoryInvalidationScope,
+            onHistoryInvalidationConsumed = ::consumeHistoryInvalidation,
             noteId = noteId,
             activeBranchId = activeBranchId,
             pageContents = pageContents,
@@ -1199,6 +1202,8 @@ class HistoryCanvasView : View {
             viewportGeneration = viewportGeneration,
             sceneGeneration = sceneGeneration,
             contentRevision = currentRevision,
+            historyInvalidationScope = pendingHistoryInvalidationScope,
+            onHistoryInvalidationConsumed = ::consumeHistoryInvalidation,
             noteId = noteId,
             activeBranchId = activeBranchId,
             pageContents = pageContents,
@@ -1495,7 +1500,13 @@ class HistoryCanvasView : View {
     }
 
     internal fun recordHistoryInvalidation(invalidationScope: HistoryInvalidationScope) {
-        // BASE/HIGH identities derive directly from immutable scene/content state.
+        pendingHistoryInvalidationScope = pendingHistoryInvalidationScope.merge(invalidationScope)
+    }
+
+    private fun consumeHistoryInvalidation(contentRevision: Long) {
+        if (drawingData?.contentRevision == contentRevision) {
+            pendingHistoryInvalidationScope = HistoryInvalidationScope.None
+        }
     }
 
     private fun isEffectivelyInteracting(): Boolean {

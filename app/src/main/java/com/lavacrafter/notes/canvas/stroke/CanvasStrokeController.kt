@@ -162,7 +162,7 @@ internal class CanvasStrokeController(
                 "commitFinishedStroke: stored strokeId=${stroke.id} totalStrokes=${drawingData.strokes.size} contentRevision=${drawingData.contentRevision}"
             )
         }
-        val invalidationScope = HistoryInvalidationScope.strokeAdded(stroke)
+        val invalidationScope = HistoryInvalidationScope.handoffStrokeAdded(stroke)
         // Register the append mutation before Compose can request a history draw for the new
         // content revision. The actual redraw remains input-idle deferred.
         historyRedrawScheduler.recordInvalidation(invalidationScope)
@@ -818,7 +818,7 @@ internal class CanvasStrokeController(
                 handoffRecordsByStrokeId[cleanup.strokeId] = repairedRecord
                 historyRedrawScheduler.flushNow(
                     reason = "finished-stroke-history-timeout-repair",
-                    invalidationScope = HistoryInvalidationScope.strokeAdded(repairedRecord.stroke),
+                    invalidationScope = HistoryInvalidationScope.handoffStrokeAdded(repairedRecord.stroke),
                 )
             }
             pendingRealtimeRemovalByStrokeId[cleanup.strokeId] = cleanup.copy(
@@ -970,7 +970,7 @@ internal class CanvasStrokeController(
                 runCatching { onHandoffStrokeAdded(record.stroke) }
                 historyRedrawScheduler.flushNow(
                     reason = "finished-stroke-overlay-timeout-repair",
-                    invalidationScope = HistoryInvalidationScope.strokeAdded(record.stroke),
+                    invalidationScope = HistoryInvalidationScope.handoffStrokeAdded(record.stroke),
                 )
                 handoffRecordsByStrokeId[strokeId] = record.copy(
                     repairAttempts = record.repairAttempts + 1,

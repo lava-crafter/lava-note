@@ -133,6 +133,9 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
     fun clear(): Int = invalidate { true }
     fun entryCount(): Int = synchronized(lock) { entries.size }
     fun residentBytes(): Long = synchronized(lock) { residentBytes }
+    fun residentBytes(keys: Set<K>): Long = synchronized(lock) {
+        keys.sumOf { entries[it]?.allocationBytes ?: 0L }
+    }
     fun hitCount(): Long = synchronized(lock) { hits }
     fun missCount(): Long = synchronized(lock) { misses }
     fun evictionCount(): Long = synchronized(lock) { evictions }

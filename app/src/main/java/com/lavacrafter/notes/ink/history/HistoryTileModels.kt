@@ -123,6 +123,12 @@ internal data class HistoryCompletionStamp(
     val reuseContextSignature: String?,
 )
 
+internal enum class HistoryMutationKind {
+    NONE,
+    APPEND,
+    DESTRUCTIVE,
+}
+
 internal data class HistoryRasterRequest(
     val key: HistoryRasterKey,
     val page: HistoryPageSnapshot,
@@ -150,10 +156,12 @@ internal data class HistoryTileDemand(
     val sceneGeneration: Long,
     val contentIdentity: HistoryContentIdentity,
     val targetHighBucket: HistoryScaleBucketId,
+    val mutationKind: HistoryMutationKind = HistoryMutationKind.NONE,
     val visibleBase: List<HistoryRasterRequest> = emptyList(),
     val visibleHigh: List<HistoryRasterRequest> = emptyList(),
     val guardHigh: List<HistoryRasterRequest> = emptyList(),
     val nearPageBase: List<HistoryRasterRequest> = emptyList(),
+    val budgetBlockedVisibleHighCount: Int = 0,
 ) {
     val requiredRequests: List<HistoryRasterRequest> = visibleBase + visibleHigh + guardHigh + nearPageBase
     val requestsByKey: Map<HistoryRasterKey, HistoryRasterRequest> = requiredRequests.associateBy { it.key }
@@ -216,6 +224,13 @@ internal data class HistoryCoordinatorSnapshot(
     val presentationGeneration: Long,
     val baseCacheBytes: Long,
     val highCacheBytes: Long,
+    val committedHighBytes: Long,
+    val highCacheBudgetBytes: Long,
+    val failedRequestCount: Int,
+    val staleCompletionCount: Long,
+    val admissionFailureCount: Long,
+    val appendSafeBaseCount: Int,
+    val budgetBlockedVisibleHighCount: Int,
 )
 
 internal data class HistoryDisplayPlan(

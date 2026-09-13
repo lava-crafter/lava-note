@@ -152,7 +152,12 @@ invalidate history tiles.
 `BaseHighInkHistoryRenderer` publishes immutable, page-anchored demand from the
 shared render-coordinator cycle. One history worker produces transparent BASE
 page bitmaps and fixed-grid HIGH tiles; BASE remains visible until a complete
-visible HIGH set commits atomically. `PdfRenderCoordinator` independently owns
+visible HIGH set commits atomically. Pure stroke append may retain the preceding
+BASE as a subset-safe handoff resource until the current BASE is ready; remove,
+replace, hidden-set, geometry, and unknown mutations reject preceding snapshots.
+Settled HIGH scale buckets cover the canvas zoom range through `10x`; motion
+continues to reproject the last committed presentation without starting raster
+work. `PdfRenderCoordinator` independently owns
 asynchronous PDF rendering and multi-quality bitmap caches. Predicted strokes
 are transient and never enter history or storage. Layer order is currently
 runtime-only: storage, layer controls, and export migration remain future work.
@@ -161,6 +166,13 @@ History and PDF retain separate queue, cache, and bitmap-retirement ownership.
 History draw passes only compose ready snapshots or the current immutable vector
 fallback; they never rasterize cache misses synchronously. Android View callback
 timing remains in `HistoryCanvasView`.
+
+Committed-content redraw requests retain `HistoryRedrawScheduler` input-idle
+coalescing, but its bridge publishes `CanvasSceneCoordinator` invalidation rather
+than directly rebuilding the history View. Scene publication, viewport motion,
+history/PDF resource readiness, and frame invalidation therefore converge on the
+shared `CanvasRenderCoordinator`; resource-specific demand and caches remain
+separate.
 
 ## Module boundary decision
 

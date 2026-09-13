@@ -10,6 +10,8 @@ sealed class HistoryInvalidationScope {
     data class StrokeMutation(
         val addedStrokes: List<Stroke> = emptyList(),
         val removedStrokes: List<Stroke> = emptyList(),
+        /** True only while another layer visibly owns every added stroke until history confirms it. */
+        val appendSafeBaseAllowed: Boolean = false,
     ) : HistoryInvalidationScope()
 
     fun merge(other: HistoryInvalidationScope): HistoryInvalidationScope {
@@ -20,6 +22,7 @@ sealed class HistoryInvalidationScope {
             this is StrokeMutation && other is StrokeMutation -> StrokeMutation(
                 addedStrokes = this.addedStrokes + other.addedStrokes,
                 removedStrokes = this.removedStrokes + other.removedStrokes,
+                appendSafeBaseAllowed = this.appendSafeBaseAllowed && other.appendSafeBaseAllowed,
             )
             else -> Full
         }
@@ -28,6 +31,10 @@ sealed class HistoryInvalidationScope {
     companion object {
         fun strokeAdded(stroke: Stroke): HistoryInvalidationScope {
             return StrokeMutation(addedStrokes = listOf(stroke))
+        }
+
+        fun handoffStrokeAdded(stroke: Stroke): HistoryInvalidationScope {
+            return StrokeMutation(addedStrokes = listOf(stroke), appendSafeBaseAllowed = true)
         }
 
         fun strokesAdded(strokes: List<Stroke>): HistoryInvalidationScope {

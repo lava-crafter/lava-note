@@ -43,18 +43,31 @@ internal class HistoryRenderCoordinator(
     private var workerJob: Job? = null
     private var renderGeneration = 0L
     private var committedHighKeys = emptySet<HistoryHighKey>()
+    private var appendSafeBaseKeys = emptySet<HistoryBaseKey>()
     private var presentationGeneration = 0L
+    private var staleCompletionCount = 0L
+    private var admissionFailureCount = 0L
     private var closed = false
 
-    fun publishDemand(demand: HistoryTileDemand) {
+    fun publishDemand(requestedDemand: HistoryTileDemand): HistoryTileDemand {
+        val demand = fitDemandToBudget(requestedDemand)
         synchronized(lock) {
-            if (closed || demand.revision < (currentDemand?.revision ?: Long.MIN_VALUE)) return
+            if (closed || demand.revision < (currentDemand?.revision ?: Long.MIN_VALUE)) return demand
+            val previousDemand = currentDemand
             val previousIdentity = currentDemand?.contentIdentity
             currentDemand = demand
             if (previousIdentity != null && previousIdentity != demand.contentIdentity) {
                 committedHighKeys = emptySet()
                 presentationGeneration += 1L
-                baseCache.invalidate { it.pageIdentity.content != demand.contentIdentity }
+                appendSafeBaseKeys = if (demand.mutationKind == HistoryMutationKind.APPEND) {
+                    (appendSafeBaseKeys + previousDemand.orEmptyBaseKeys())
+                        .filterTo(linkedSetOf()) { baseCache.contains(it) && it.isReusableFor(demand.contentIdentity) }
+                } else {
+                    emptySet()
+                }
+                baseCache.invalidate {
+                    it.pageIdentity.content != demand.contentIdentity && it !in appendSafeBaseKeys
+                }
                 highCache.invalidate { it.pageIdentity.content != demand.contentIdentity }
             }
             queue.removeIf { it.key !in demand.requestsByKey }
@@ -66,10 +79,17 @@ internal class HistoryRenderCoordinator(
             enqueueMissingLocked()
             pumpLocked()
         }
+        return demand
     }
 
     fun getBase(key: HistoryBaseKey): HistoryBitmapSnapshot<HistoryBaseKey>? = baseCache.get(key)
     fun getHigh(key: HistoryHighKey): HistoryBitmapSnapshot<HistoryHighKey>? = highCache.get(key)
+    fun getAppendSafeBase(pageIdentity: HistoryPageIdentity): HistoryBitmapSnapshot<HistoryBaseKey>? {
+        val key = synchronized(lock) {
+            appendSafeBaseKeys.firstOrNull { it.pageIdentity.sameStablePage(pageIdentity) }
+        } ?: return null
+        return baseCache.get(key)
+    }
     fun acquireDrawPass(): HistoryBitmapDrawPass = recycleGuard.acquireDrawPass()
 
     fun committedHighKeys(): Set<HistoryHighKey> = synchronized(lock) { committedHighKeys.toSet() }
@@ -86,6 +106,7 @@ internal class HistoryRenderCoordinator(
             queue.clear()
             failures.clear()
             committedHighKeys = emptySet()
+            appendSafeBaseKeys = emptySet()
             renderGeneration += 1L
         }
     }
@@ -102,6 +123,13 @@ internal class HistoryRenderCoordinator(
             presentationGeneration = presentationGeneration,
             baseCacheBytes = baseCache.residentBytes(),
             highCacheBytes = highCache.residentBytes(),
+            committedHighBytes = highCache.residentBytes(committedHighKeys),
+            highCacheBudgetBytes = highCache.budgetBytes,
+            failedRequestCount = failures.size,
+            staleCompletionCount = staleCompletionCount,
+            admissionFailureCount = admissionFailureCount,
+            appendSafeBaseCount = appendSafeBaseKeys.size,
+            budgetBlockedVisibleHighCount = demand?.budgetBlockedVisibleHighCount ?: 0,
         )
     }
 
@@ -119,6 +147,7 @@ internal class HistoryRenderCoordinator(
                     failures.clear()
                     currentDemand = null
                     committedHighKeys = emptySet()
+                    appendSafeBaseKeys = emptySet()
                     renderGeneration += 1L
                     baseCache.clear()
                     highCache.clear()
@@ -135,7 +164,7 @@ internal class HistoryRenderCoordinator(
                     )
                     baseCache.trimToBytes(
                         baseCache.budgetBytes / 2L,
-                        protectedKeys = demand?.visibleBaseKeys.orEmpty(),
+                        protectedKeys = demand?.visibleBaseKeys.orEmpty() + appendSafeBaseKeys,
                     )
                 }
             }
@@ -149,6 +178,7 @@ internal class HistoryRenderCoordinator(
             failures.clear()
             currentDemand = null
             committedHighKeys = emptySet()
+            appendSafeBaseKeys = emptySet()
             presentationGeneration += 1L
             renderGeneration += 1L
         }
@@ -164,6 +194,7 @@ internal class HistoryRenderCoordinator(
             failures.clear()
             currentDemand = null
             committedHighKeys = emptySet()
+            appendSafeBaseKeys = emptySet()
             renderGeneration += 1L
             workerJob?.cancel()
         }
@@ -217,6 +248,7 @@ internal class HistoryRenderCoordinator(
         var ready: HistoryResourceReady? = null
         synchronized(lock) {
             if (renderingKey != job.key || renderingGeneration != generation) {
+                staleCompletionCount += 1L
                 recycleResult(result)
                 return
             }
@@ -238,6 +270,9 @@ internal class HistoryRenderCoordinator(
                     )
                     val admission = admitLocked(snapshot)
                     if (admission.admission == HistoryCacheAdmission.ADMITTED) {
+                        if (job.key is HistoryBaseKey && job.key in demand.visibleBaseKeys) {
+                            retireAppendSafeBaseForPageLocked(job.key.pageIdentity)
+                        }
                         failures.remove(job.key)
                         val committed = tryCommitHighLocked()
                         val affectsPresentation = when (job.key) {
@@ -253,6 +288,7 @@ internal class HistoryRenderCoordinator(
                             )
                         }
                     } else {
+                        admissionFailureCount += 1L
                         result.bitmap?.let(recycleGuard::retire)
                         failures[job.key] = demand.revision
                         if (admission.presentationChanged) {
@@ -265,11 +301,12 @@ internal class HistoryRenderCoordinator(
                         }
                     }
                 } else {
+                    staleCompletionCount += 1L
                     recycleResult(result)
                 }
 
                 HistoryRasterResult.Failure -> if (stillCurrent) failures[job.key] = demand.revision
-                HistoryRasterResult.StaleOrCanceled -> Unit
+                HistoryRasterResult.StaleOrCanceled -> staleCompletionCount += 1L
             }
             if (!closed) {
                 enqueueMissingLocked()
@@ -283,12 +320,25 @@ internal class HistoryRenderCoordinator(
     private fun admitLocked(snapshot: HistoryBitmapSnapshot<HistoryRasterKey>): AdmissionResult {
         val demand = currentDemand ?: return AdmissionResult(HistoryCacheAdmission.PROTECTED_NO_SPACE)
         return when (snapshot.key) {
-            is HistoryBaseKey -> AdmissionResult(
-                baseCache.put(
-                    snapshot as HistoryBitmapSnapshot<HistoryBaseKey>,
-                    protectedKeys = demand.visibleBaseKeys,
-                ),
-            )
+            is HistoryBaseKey -> {
+                val typedSnapshot = snapshot as HistoryBitmapSnapshot<HistoryBaseKey>
+                var admission = baseCache.put(
+                    typedSnapshot,
+                    protectedKeys = demand.visibleBaseKeys + appendSafeBaseKeys,
+                )
+                var presentationChanged = false
+                if (admission == HistoryCacheAdmission.PROTECTED_NO_SPACE &&
+                    snapshot.key in demand.visibleBaseKeys && appendSafeBaseKeys.isNotEmpty()
+                ) {
+                    retireAppendSafeBaseForPageLocked(snapshot.key.pageIdentity)
+                    presentationChanged = true
+                    admission = baseCache.put(
+                        typedSnapshot,
+                        protectedKeys = demand.visibleBaseKeys + appendSafeBaseKeys,
+                    )
+                }
+                AdmissionResult(admission, presentationChanged)
+            }
 
             is HistoryHighKey -> {
                 val typedSnapshot = snapshot as HistoryBitmapSnapshot<HistoryHighKey>
@@ -333,4 +383,43 @@ internal class HistoryRenderCoordinator(
     private fun recycleResult(result: HistoryRasterResult) {
         (result as? HistoryRasterResult.Success)?.bitmap?.let(recycleGuard::retire)
     }
+
+    private fun fitDemandToBudget(demand: HistoryTileDemand): HistoryTileDemand {
+        val visibleBytes = demand.visibleHigh.sumOf(HistoryRasterRequest::estimatedBytes)
+        if (visibleBytes > highCache.budgetBytes) {
+            return demand.copy(
+                visibleHigh = emptyList(),
+                guardHigh = emptyList(),
+                budgetBlockedVisibleHighCount = demand.visibleHigh.size,
+            )
+        }
+        var remaining = (highCache.budgetBytes - visibleBytes).coerceAtLeast(0L)
+        val admittedGuard = demand.guardHigh.takeWhile { request ->
+            if (request.estimatedBytes > remaining) {
+                false
+            } else {
+                remaining -= request.estimatedBytes
+                true
+            }
+        }
+        return if (admittedGuard.size == demand.guardHigh.size) demand else demand.copy(guardHigh = admittedGuard)
+    }
+
+    private fun retireAppendSafeBaseForPageLocked(pageIdentity: HistoryPageIdentity) {
+        val retired = appendSafeBaseKeys.filter { it.pageIdentity.sameStablePage(pageIdentity) }.toSet()
+        if (retired.isEmpty()) return
+        appendSafeBaseKeys = appendSafeBaseKeys - retired
+        baseCache.invalidate { it in retired }
+    }
+
+    private fun HistoryTileDemand?.orEmptyBaseKeys(): Set<HistoryBaseKey> = this?.let { demand ->
+        (demand.visibleBase + demand.nearPageBase).mapTo(linkedSetOf()) { it.key as HistoryBaseKey }
+    }.orEmpty()
+
+    private fun HistoryBaseKey.isReusableFor(content: HistoryContentIdentity): Boolean =
+        pageIdentity.content.copy(contentRevision = content.contentRevision) == content
+
+    private fun HistoryPageIdentity.sameStablePage(other: HistoryPageIdentity): Boolean =
+        pageId == other.pageId && pageIndex == other.pageIndex && documentRect == other.documentRect &&
+            content.copy(contentRevision = other.content.contentRevision) == other.content
 }

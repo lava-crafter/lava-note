@@ -11,7 +11,9 @@ class HistoryScaleAndMotionPolicyTest {
     fun configuredBucketsAreBoundedAndSelectUpward() {
         assertTrue(HistoryScaleBucketPolicy.validate())
         assertEquals(HistoryScaleBucketId(1_250), HistoryScaleBucketPolicy.select(1.1f))
-        assertEquals(HistoryScaleBucketId(6_750), HistoryScaleBucketPolicy.select(20f))
+        assertEquals(HistoryScaleBucketId(10_000), HistoryScaleBucketPolicy.select(20f))
+        assertEquals(HistoryScaleBucketId(8_437), HistoryScaleBucketPolicy.select(8f))
+        assertEquals(HistoryScaleBucketId(10_000), HistoryScaleBucketPolicy.select(10f))
     }
 
     @Test

@@ -352,6 +352,9 @@ internal fun CanvasScreen(
         onBranchMetadataChanged = onBranchMetadataChanged,
         onViewportSettled = ::publishSettledViewportMotion,
         onViewportMotionStopped = ::publishFinalViewportMotion,
+        onHistoryContentInvalidated = {
+            persistentLayerHostRef.value?.dispatchHistoryContentInvalidated()
+        },
     )
     CanvasHistoryRuntimeEffect(
         retainedHistoryCoordinator = retainedHistoryCoordinator,
@@ -363,9 +366,7 @@ internal fun CanvasScreen(
     val missingPreviewBackfillSession = remember(noteId) {
         com.lavacrafter.notes.canvas.MissingPreviewBackfillSession()
     }
-    val sceneCoordinator = remember(noteId, documentState) {
-        com.lavacrafter.notes.canvas.scene.CanvasSceneCoordinator()
-    }
+    val sceneCoordinator = session.sceneCoordinator
     val drawingData = documentState.drawingData
     val mathWidgets = documentState.mathWidgets
     val pageContents = documentState.pageContents
@@ -645,11 +646,6 @@ internal fun CanvasScreen(
                     } else {
                         publishFinalViewportMotion(reason = "history_prefetch_settled")
                     }
-                    view.prefetchHistoryCache(listOf(targetScale))
-                    session.historyRedrawScheduler.requestRedraw(
-                        "history-viewport-prefetch",
-                        HistoryInvalidationScope.None,
-                    )
                     return@launch
                 }
                 if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {

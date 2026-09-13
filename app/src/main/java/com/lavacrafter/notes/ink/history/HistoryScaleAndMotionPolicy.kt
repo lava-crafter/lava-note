@@ -7,6 +7,7 @@ internal object HistoryScaleBucketPolicy {
 
     val DEFAULT_BUCKETS: List<HistoryScaleBucketId> = listOf(
         750, 900, 1_000, 1_250, 1_562, 1_952, 2_440, 3_050, 3_810, 4_760, 5_950, 6_750,
+        8_437, 10_000,
     ).map(::HistoryScaleBucketId)
 
     fun select(requiredScale: Float): HistoryScaleBucketId {

@@ -30,6 +30,7 @@ internal class HistoryRenderParticipant(
         val events = (this as? CanvasRenderEvent.Batch)?.events ?: listOf(this)
         return events.any { event ->
             event is CanvasRenderEvent.ScenePublished ||
+                event is CanvasRenderEvent.ContentInvalidated ||
                 event is CanvasRenderEvent.ViewportChanged ||
                 event is CanvasRenderEvent.InteractionEnded ||
                 event is CanvasRenderEvent.ResourceReady

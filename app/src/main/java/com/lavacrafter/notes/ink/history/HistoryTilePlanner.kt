@@ -25,6 +25,7 @@ internal object HistoryTilePlanner {
         includeAdjacentBase: Boolean,
         completionStamp: HistoryCompletionStamp,
         demandRevision: Long,
+        mutationKind: HistoryMutationKind = HistoryMutationKind.NONE,
     ): HistoryTileDemand {
         val visiblePages = scene.pages.filter { it.identity.documentRect.intersects(viewport) }
         val visibleBase = visiblePages.map { page ->
@@ -77,6 +78,7 @@ internal object HistoryTilePlanner {
             sceneGeneration = scene.sceneGeneration,
             contentIdentity = scene.identity,
             targetHighBucket = targetHighBucket,
+            mutationKind = mutationKind,
             visibleBase = visibleBase,
             visibleHigh = visibleHigh,
             guardHigh = guardHigh,

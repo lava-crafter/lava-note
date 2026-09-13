@@ -126,6 +126,78 @@ class HistoryRenderCoordinatorTest {
         }
     }
 
+    @Test
+    fun visibleHighSetLargerThanBudgetIsSuppressedWithoutPermanentPendingWork() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = HistoryRenderCoordinator(
+            rasterizer = rasterizer,
+            baseCacheBytes = 1_024L,
+            highCacheBytes = 64L,
+        )
+        val first = highRequest(content, 0)
+        val second = highRequest(content, 1)
+        try {
+            val accepted = coordinator.publishDemand(demand(1L, listOf(first, second)))
+
+            assertTrue(accepted.visibleHigh.isEmpty())
+            assertEquals(2, accepted.budgetBlockedVisibleHighCount)
+            assertTrue(eventually { !coordinator.hasPendingWork() })
+            assertEquals(0, rasterizer.callCount.get())
+            assertEquals(2, coordinator.snapshot().budgetBlockedVisibleHighCount)
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun appendKeepsPreviousBaseUntilCurrentBaseIsReady() {
+        val rasterizer = FakeRasterizer(blockCall = 2)
+        val coordinator = coordinator(rasterizer)
+        val oldBase = baseRequest(content)
+        val appendedContent = content.copy(contentRevision = 2L)
+        val currentBase = baseRequest(appendedContent)
+        try {
+            coordinator.publishDemand(baseDemand(1L, oldBase, HistoryMutationKind.NONE))
+            assertTrue(eventually { coordinator.getBase(oldBase.key as HistoryBaseKey) != null })
+
+            coordinator.publishDemand(baseDemand(2L, currentBase, HistoryMutationKind.APPEND))
+            assertTrue(rasterizer.blockedCallStarted.await(2, TimeUnit.SECONDS))
+            assertNotNull(coordinator.getAppendSafeBase(currentBase.key.pageIdentity))
+
+            rasterizer.releaseBlockedCall.countDown()
+            assertTrue(eventually { coordinator.getBase(currentBase.key as HistoryBaseKey) != null })
+            assertTrue(eventually { coordinator.getAppendSafeBase(currentBase.key.pageIdentity) == null })
+        } finally {
+            rasterizer.releaseBlockedCall.countDown()
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun currentBaseReplacesAppendSafeBaseWhenBudgetFitsOnlyOneSnapshot() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = HistoryRenderCoordinator(
+            rasterizer = rasterizer,
+            baseCacheBytes = 64L,
+            highCacheBytes = 1_024L,
+        )
+        val oldBase = baseRequest(content)
+        val appendedContent = content.copy(contentRevision = 2L)
+        val currentBase = baseRequest(appendedContent)
+        try {
+            coordinator.publishDemand(baseDemand(1L, oldBase, HistoryMutationKind.NONE))
+            assertTrue(eventually { coordinator.getBase(oldBase.key as HistoryBaseKey) != null })
+
+            coordinator.publishDemand(baseDemand(2L, currentBase, HistoryMutationKind.APPEND))
+
+            assertTrue(eventually { coordinator.getBase(currentBase.key as HistoryBaseKey) != null })
+            assertEquals(null, coordinator.getAppendSafeBase(currentBase.key.pageIdentity))
+            assertTrue(eventually { !coordinator.hasPendingWork() })
+        } finally {
+            coordinator.close()
+        }
+    }
+
     private fun coordinator(rasterizer: HistoryRasterizer) = HistoryRenderCoordinator(
         rasterizer = rasterizer,
         baseCacheBytes = 1_024L * 1_024L,
@@ -141,6 +213,19 @@ class HistoryRenderCoordinatorTest {
         visibleHigh = high,
         guardHigh = emptyList(),
         nearPageBase = emptyList(),
+    )
+
+    private fun baseDemand(
+        revision: Long,
+        base: HistoryRasterRequest,
+        mutationKind: HistoryMutationKind,
+    ): HistoryTileDemand = HistoryTileDemand(
+        revision = revision,
+        sceneGeneration = revision,
+        contentIdentity = base.key.pageIdentity.content,
+        targetHighBucket = HistoryScaleBucketId(1_000),
+        mutationKind = mutationKind,
+        visibleBase = listOf(base),
     )
 
     private fun highRequest(
@@ -166,6 +251,33 @@ class HistoryRenderCoordinatorTest {
             completionStamp = HistoryCompletionStamp(
                 anchorGeneration = 1L,
                 sceneGeneration = 1L,
+                contentRevision = contentIdentity.contentRevision,
+                noteId = contentIdentity.noteId,
+                branchId = contentIdentity.branchId,
+                reuseContextSignature = null,
+            ),
+        )
+    }
+
+    private fun baseRequest(contentIdentity: HistoryContentIdentity): HistoryRasterRequest {
+        val pageIdentity = HistoryPageIdentity(
+            content = contentIdentity,
+            pageId = 1L,
+            pageIndex = 0,
+            documentRect = HistoryRect(0f, 0f, 100f, 100f),
+        )
+        return HistoryRasterRequest(
+            key = HistoryBaseKey(pageIdentity, HistoryScaleBucketId(750)),
+            page = HistoryPageSnapshot(pageIdentity, emptyList()),
+            widthPx = 4,
+            heightPx = 4,
+            renderScale = .75f,
+            renderDocumentRect = pageIdentity.documentRect,
+            coreDocumentRect = pageIdentity.documentRect,
+            priority = HistoryRasterPriority.VISIBLE_BASE,
+            completionStamp = HistoryCompletionStamp(
+                anchorGeneration = 1L,
+                sceneGeneration = contentIdentity.contentRevision,
                 contentRevision = contentIdentity.contentRevision,
                 noteId = contentIdentity.noteId,
                 branchId = contentIdentity.branchId,

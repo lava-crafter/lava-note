@@ -35,12 +35,14 @@ import com.lavacrafter.notes.canvas.input.CanvasInputRouter
 import com.lavacrafter.notes.canvas.CanvasPersistenceController
 import com.lavacrafter.notes.canvas.CanvasDialogState
 import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
+import com.lavacrafter.notes.canvas.scene.CanvasSceneCoordinator
 import com.lavacrafter.notes.SelectionController
 import com.lavacrafter.notes.StrokeSelectionState
 
 @Stable
 internal data class CanvasSession(
     val documentState: CanvasDocumentState,
+    val sceneCoordinator: CanvasSceneCoordinator,
     val brushState: CanvasBrushState,
     val mathState: CanvasMathState,
     val selectionController: SelectionController,

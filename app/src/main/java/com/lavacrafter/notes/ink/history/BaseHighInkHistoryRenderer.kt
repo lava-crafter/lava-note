@@ -13,8 +13,10 @@ import androidx.ink.brush.ExperimentalInkCustomBrushApi
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.ink.HistoryRenderRequestClass
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.ink.HistoryTileCachedEvent
 import com.lavacrafter.notes.ink.HistoryTileFrameDiagnostics
+import com.lavacrafter.notes.ink.HistoryTileQualityContract
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.InkHistoryRenderer
 import com.lavacrafter.notes.ink.RenderMemoryCoordinator
@@ -84,6 +86,7 @@ internal class BaseHighInkHistoryRenderer(
             return
         }
         scene = captured
+        val mutationKind = mutationKind(currentScene, captured, state.historyInvalidationScope)
 
         val motionState = HistoryMotionPolicy.stateFor(state.viewportInteraction, state.deferCacheMisses)
         val motionPlan = HistoryMotionPolicy.planFor(motionState)
@@ -108,9 +111,10 @@ internal class BaseHighInkHistoryRenderer(
             includeAdjacentBase = motionPlan.includeAdjacentBase,
             completionStamp = completionStamp,
             demandRevision = demandRevision.incrementAndGet(),
+            mutationKind = mutationKind,
         )
-        demand = planned
-        coordinator.publishDemand(planned)
+        demand = coordinator.publishDemand(planned)
+        state.onHistoryInvalidationConsumed?.invoke(state.contentRevision)
     }
 
     override fun render(
@@ -134,6 +138,9 @@ internal class BaseHighInkHistoryRenderer(
         val renderedStrokeIds = linkedSetOf<Int>()
         var drawnHighCount = 0
         var baseFallbackCount = 0
+        var appendSafeBaseCount = 0
+        var minimumVisibleEffectiveDensity: Float? = null
+        var belowVisibleDensityFloorCount = 0
 
         coordinator.acquireDrawPass().use {
             val rootSave = canvas.save()
@@ -150,17 +157,36 @@ internal class BaseHighInkHistoryRenderer(
                         .toList()
                     val highCoreRects = highSnapshots.filter { it.isDrawable }.map { it.coreDocumentRect }
                     val baseRequest = currentDemand.visibleBase.firstOrNull { it.key.pageIdentity == page.identity }
-                    val baseSnapshot = (baseRequest?.key as? HistoryBaseKey)?.let(coordinator::getBase)
+                    val currentBaseSnapshot = (baseRequest?.key as? HistoryBaseKey)?.let(coordinator::getBase)
+                    val baseSnapshot = currentBaseSnapshot ?: coordinator.getAppendSafeBase(page.identity)
 
                     if (baseSnapshot == null) {
                         baseFallbackCount += 1
                         drawVectorFallback(canvas, state, page, highCoreRects, strokeDrawer, renderedStrokeIds)
                     } else {
+                        if (currentBaseSnapshot == null) appendSafeBaseCount += 1
                         drawBase(canvas, baseSnapshot, highCoreRects)
                         renderedStrokeIds += baseSnapshot.renderedStrokeIds
+                        val pageDemandHigh = currentDemand.visibleHighKeys.filter { it.pageIdentity == page.identity }
+                        val baseContributesVisiblePixels = pageDemandHigh.isEmpty() ||
+                            !pageDemandHigh.all { it in committedKeys }
+                        if (baseContributesVisiblePixels) {
+                            val density = baseSnapshot.renderScale / state.viewportTransform.safeScale
+                            minimumVisibleEffectiveDensity = minOf(minimumVisibleEffectiveDensity ?: density, density)
+                            if (density + HistoryTileQualityContract.DENSITY_EPSILON <
+                                HistoryTileQualityContract.MIN_VISIBLE_EFFECTIVE_DENSITY
+                            ) belowVisibleDensityFloorCount += 1
+                        }
                     }
                     highSnapshots.forEach { snapshot ->
-                        if (drawHigh(canvas, snapshot)) drawnHighCount += 1
+                        if (drawHigh(canvas, snapshot)) {
+                            drawnHighCount += 1
+                            val density = snapshot.renderScale / state.viewportTransform.safeScale
+                            minimumVisibleEffectiveDensity = minOf(minimumVisibleEffectiveDensity ?: density, density)
+                            if (density + HistoryTileQualityContract.DENSITY_EPSILON <
+                                HistoryTileQualityContract.MIN_VISIBLE_EFFECTIVE_DENSITY
+                            ) belowVisibleDensityFloorCount += 1
+                        }
                         renderedStrokeIds += snapshot.renderedStrokeIds
                     }
                 }
@@ -172,42 +198,67 @@ internal class BaseHighInkHistoryRenderer(
 
         val visibleHighKeys = currentDemand.visibleHighKeys
         val committedCurrentCount = visibleHighKeys.count { it in committedKeys && coordinator.getHigh(it) != null }
-        val exactMissCount = (visibleHighKeys.size - committedCurrentCount).coerceAtLeast(0)
+        val coordinatorSnapshot = coordinator.snapshot()
+        val exactMissCount = (visibleHighKeys.size - committedCurrentCount).coerceAtLeast(0) +
+            coordinatorSnapshot.budgetBlockedVisibleHighCount
+        val visibleInkTileCount = currentDemand.visibleHigh.count { request ->
+            request.page.strokes.any { stroke ->
+                stroke.documentBounds?.intersects(request.renderDocumentRect) != false
+            }
+        }
+        val visibleEmptyTileCount = visibleHighKeys.count { key ->
+            key in committedKeys && coordinator.getHigh(key)?.bitmap == null
+        }
         state.onHistoryTileFrameDiagnostics?.invoke(
             HistoryTileFrameDiagnostics(
                 frameId = state.historyFrameId,
-                visibleTileCount = visibleHighKeys.size,
+                visibleTileCount = visibleHighKeys.size + coordinatorSnapshot.budgetBlockedVisibleHighCount,
                 visibleTileRange = visibleHighKeys.boundsLabel(),
+                // Draw-only BASE/HIGH never performs a synchronous current-frame raster.
                 renderedCurrentCount = 0,
                 exactHitCount = committedCurrentCount,
                 cacheMissSkipCount = exactMissCount,
-                staleResultCount = 0,
-                skippedTileCount = 0,
-                staleTileCount = 0,
+                staleResultCount = coordinatorSnapshot.staleCompletionCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                skippedTileCount = coordinatorSnapshot.budgetBlockedVisibleHighCount,
+                staleTileCount = coordinatorSnapshot.failedRequestCount,
                 interacting = state.isInteracting,
                 scaleUnsettled = state.viewportScaleUnsettled,
                 zoomOut = state.pdfZoomingOutActive,
                 viewportRect = RectF(state.viewportRect),
                 fallback075Count = baseFallbackCount,
                 visiblePageIds = visiblePages.mapTo(linkedSetOf()) { it.identity.pageId },
-                visibleInkTileCount = visibleHighKeys.size,
+                visibleInkTileCount = visibleInkTileCount,
+                visibleEmptyTileCount = visibleEmptyTileCount,
+                nonExactTileCount = exactMissCount,
+                // A missing BASE is synchronously covered by the current immutable vector scene.
                 visibleUncoveredTileCount = 0,
                 visibleFallbackTileCount = baseFallbackCount,
                 visibleExactMissTileCount = exactMissCount,
                 protectedVisibleTileCount = committedCurrentCount,
                 presentationMode = if (drawnHighCount > 0) "BASE+HIGH" else "BASE",
-                presentationGeneration = coordinator.snapshot().presentationGeneration,
+                presentationGeneration = coordinatorSnapshot.presentationGeneration,
                 presentationBarrierActive = exactMissCount > 0,
                 currentCoverageComplete = visiblePages.all { page ->
                     val request = currentDemand.visibleBase.firstOrNull { it.key.pageIdentity == page.identity }
                     val key = request?.key as? HistoryBaseKey
-                    key != null && coordinator.getBase(key) != null
+                    key != null && (coordinator.getBase(key) != null || coordinator.getAppendSafeBase(page.identity) != null)
                 },
                 pendingExactComplete = exactMissCount == 0,
-                targetRequiredTileCount = visibleHighKeys.size,
+                targetRequiredTileCount = visibleHighKeys.size + coordinatorSnapshot.budgetBlockedVisibleHighCount,
                 targetExactCandidateCount = committedCurrentCount,
                 replacementCommitted = visibleHighKeys.isNotEmpty() && exactMissCount == 0,
                 minimumReachableViewportScale = state.minimumReachableViewportScale,
+                visibleQualityMissTileCount = coordinatorSnapshot.budgetBlockedVisibleHighCount +
+                    belowVisibleDensityFloorCount,
+                visibleBelowDensityTileCount = belowVisibleDensityFloorCount,
+                minimumVisibleEffectiveDensity = minimumVisibleEffectiveDensity,
+                belowVisibleDensityFloorCount = belowVisibleDensityFloorCount,
+                appendSafeCompositeTileCount = appendSafeBaseCount,
+                protectedVisibleBytesKb = (coordinatorSnapshot.committedHighBytes / 1024L).toInt(),
+                cacheOverBudgetKb = ((coordinatorSnapshot.highCacheBytes - coordinatorSnapshot.highCacheBudgetBytes)
+                    .coerceAtLeast(0L) / 1024L).toInt(),
+                cacheTrimBlockedByProtection = coordinatorSnapshot.budgetBlockedVisibleHighCount > 0,
+                nonVisiblePrefetchSuppressedByOverflow = coordinatorSnapshot.budgetBlockedVisibleHighCount > 0,
             ),
         )
     }
@@ -399,5 +450,37 @@ internal class BaseHighInkHistoryRenderer(
     private fun Set<HistoryHighKey>.boundsLabel(): String {
         if (isEmpty()) return "empty"
         return "x=${minOf { it.tileX }}..${maxOf { it.tileX }},y=${minOf { it.tileY }}..${maxOf { it.tileY }}"
+    }
+
+    private fun mutationKind(
+        previous: HistoryInkSceneSnapshot?,
+        current: HistoryInkSceneSnapshot,
+        invalidationScope: HistoryInvalidationScope,
+    ): HistoryMutationKind {
+        if (previous == null || previous.identity == current.identity) return HistoryMutationKind.NONE
+        val mutation = invalidationScope as? HistoryInvalidationScope.StrokeMutation
+            ?: return HistoryMutationKind.DESTRUCTIVE
+        if (!mutation.appendSafeBaseAllowed || mutation.removedStrokes.isNotEmpty() || mutation.addedStrokes.isEmpty()) {
+            return HistoryMutationKind.DESTRUCTIVE
+        }
+        if (previous.identity.copy(contentRevision = current.identity.contentRevision) != current.identity) {
+            return HistoryMutationKind.DESTRUCTIVE
+        }
+        val previousStrokes = previous.pages.asSequence()
+            .flatMap { it.strokes.asSequence() }
+            .associateBy { it.stroke.id }
+        val currentStrokes = current.pages.asSequence()
+            .flatMap { it.strokes.asSequence() }
+            .associateBy { it.stroke.id }
+        if (previousStrokes.any { (id, snapshot) -> currentStrokes[id]?.sourceInstanceId != snapshot.sourceInstanceId }) {
+            return HistoryMutationKind.DESTRUCTIVE
+        }
+        val appendedIds = currentStrokes.keys - previousStrokes.keys
+        val declaredAddedIds = mutation.addedStrokes.mapTo(hashSetOf()) { it.id }
+        return if (appendedIds.isNotEmpty() && appendedIds.all(declaredAddedIds::contains)) {
+            HistoryMutationKind.APPEND
+        } else {
+            HistoryMutationKind.DESTRUCTIVE
+        }
     }
 }

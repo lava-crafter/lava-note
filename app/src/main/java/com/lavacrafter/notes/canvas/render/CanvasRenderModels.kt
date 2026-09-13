@@ -63,6 +63,8 @@ internal data class CanvasRenderIdentity(
 
 internal sealed interface CanvasRenderEvent {
     data class ScenePublished(val snapshot: CanvasSceneSnapshot) : CanvasRenderEvent
+    /** A View-local render input changed even when the persisted scene revision did not. */
+    data class ContentInvalidated(val snapshot: CanvasSceneSnapshot) : CanvasRenderEvent
     data class ViewportChanged(val snapshot: CanvasSceneSnapshot) : CanvasRenderEvent
     data object InteractionStarted : CanvasRenderEvent
     data object InteractionEnded : CanvasRenderEvent

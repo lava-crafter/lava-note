@@ -7,12 +7,19 @@ import android.graphics.RectF
 import android.util.Size
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.ink.HistoryViewportInteraction
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.ink.HistoryTileFrameDiagnostics
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.ink.RenderedStrokeConfirmation
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.manager.StrokePoint
+import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.ToolType
+import androidx.ink.strokes.Stroke as InkStroke
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -154,6 +161,78 @@ class BaseHighInkHistoryRendererTest {
         }
     }
 
+    @Test
+    fun pureAppendUsesPreviousBaseUntilCurrentBaseIsReady() {
+        val rasterizer = ColorRasterizer(blockCall = 3)
+        val renderer = renderer(rasterizer)
+        val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val drawingData = DrawingData()
+        val first = state(drawingData, backgroundRenderer)
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+        try {
+            renderer.prepare(first)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+
+            val added = testStroke(42)
+            drawingData.strokes.add(added)
+            val appended = first.copy(
+                sceneGeneration = 2L,
+                contentRevision = drawingData.contentRevision,
+                historyInvalidationScope = HistoryInvalidationScope.handoffStrokeAdded(added),
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            )
+            renderer.prepare(appended)
+            assertTrue(rasterizer.blockedCallStarted.await(2, TimeUnit.SECONDS))
+
+            val frame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            renderer.render(Canvas(frame), appended) { }
+
+            assertEquals(128, Color.alpha(frame.getPixel(50, 50)))
+            assertTrue(Color.red(frame.getPixel(50, 50)) > 240)
+            assertEquals(1, diagnostics?.appendSafeCompositeTileCount)
+            frame.recycle()
+        } finally {
+            rasterizer.releaseBlockedCall.countDown()
+            renderer.close()
+            backgroundRenderer.close()
+        }
+    }
+
+    @Test
+    fun appendWithoutVisibleHandoffRejectsPreviousBase() {
+        val rasterizer = ColorRasterizer(blockCall = 3)
+        val renderer = renderer(rasterizer)
+        val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val drawingData = DrawingData()
+        val first = state(drawingData, backgroundRenderer)
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+        try {
+            renderer.prepare(first)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+
+            val added = testStroke(43)
+            drawingData.strokes.add(added)
+            val appended = first.copy(
+                sceneGeneration = 2L,
+                contentRevision = drawingData.contentRevision,
+                historyInvalidationScope = HistoryInvalidationScope.strokeAdded(added),
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            )
+            renderer.prepare(appended)
+            assertTrue(rasterizer.blockedCallStarted.await(2, TimeUnit.SECONDS))
+
+            val frame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            renderer.render(Canvas(frame), appended) { }
+
+            assertEquals(0, diagnostics?.appendSafeCompositeTileCount)
+            frame.recycle()
+        } finally {
+            rasterizer.releaseBlockedCall.countDown()
+            renderer.close()
+            backgroundRenderer.close()
+        }
+    }
+
     private fun renderer(rasterizer: HistoryRasterizer) = BaseHighInkHistoryRenderer(
         baseCacheBytes = 1024L * 1024L,
         highCacheBytes = 1024L * 1024L,
@@ -189,6 +268,26 @@ class BaseHighInkHistoryRendererTest {
             Thread.sleep(10L)
         }
         return condition()
+    }
+
+    private fun testStroke(id: Int): Stroke = Stroke(
+        id = id,
+        brush = Brush(type = ToolType.PEN, color = Color.BLACK, size = 4f),
+        inkStroke = allocateWithoutConstructor(InkStroke::class.java),
+        bounds = RectF(10f, 10f, 30f, 30f),
+        points = listOf(
+            StrokePoint(10f, 10f, 1f, 0L),
+            StrokePoint(30f, 30f, 1f, 8L),
+        ),
+        pageIndex = 0,
+        coordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
+    )
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> allocateWithoutConstructor(clazz: Class<T>): T {
+        val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
+        unsafeField.isAccessible = true
+        return (unsafeField.get(null) as sun.misc.Unsafe).allocateInstance(clazz) as T
     }
 
     private class ColorRasterizer(

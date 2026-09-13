@@ -51,6 +51,7 @@ class HistoryRenderParticipantTest {
             CanvasRenderEvent.Batch(
                 listOf(
                     CanvasRenderEvent.ScenePublished(context.sceneSnapshot),
+                    CanvasRenderEvent.ContentInvalidated(context.sceneSnapshot),
                     CanvasRenderEvent.ViewportChanged(context.sceneSnapshot),
                 ),
             ),

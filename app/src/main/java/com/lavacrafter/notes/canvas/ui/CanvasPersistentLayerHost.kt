@@ -175,6 +175,13 @@ internal class CanvasPersistentLayerHost(
         lastDispatchedInteracting = isTransforming
     }
 
+    /** Publishes history-only mutable View inputs through the common render control plane. */
+    internal fun dispatchHistoryContentInvalidated() {
+        val scene = lastDispatchedScene ?: return
+        val motionInput = lastMotionInput ?: return
+        renderCoordinator.dispatch(CanvasRenderEvent.ContentInvalidated(scene), motionInput)
+    }
+
     override fun onDetachedFromWindow() {
         renderCoordinator.detach()
         RenderMemoryCoordinator.unregisterImageRenderCoordinator(imageRenderCoordinator)
@@ -297,12 +304,27 @@ internal class CanvasPersistentLayerHost(
     ): CanvasRenderUiUpdate {
         historyView.applyCanvasRenderContext(context)
         val events = (event as? CanvasRenderEvent.Batch)?.events.orEmpty()
-        if (events.none { it is CanvasRenderEvent.ResourceReady }) return CanvasRenderUiUpdate()
+        val contentInvalidated = events.any {
+            it is CanvasRenderEvent.ScenePublished || it is CanvasRenderEvent.ContentInvalidated
+        }
+        if (events.none { it is CanvasRenderEvent.ResourceReady }) {
+            return CanvasRenderUiUpdate(
+                invalidateResources = if (contentInvalidated) {
+                    setOf(CanvasRenderResourceKind.InkHistory)
+                } else {
+                    emptySet()
+                },
+            )
+        }
         val update = synchronized(historyUpdateLock) {
             pendingHistoryUpdate.also { pendingHistoryUpdate = HistorySnapshotUiUpdatePolicy.NONE }
         }
         return CanvasRenderUiUpdate(
-            invalidateResources = if (update.invalidateCanvas) setOf(CanvasRenderResourceKind.InkHistory) else emptySet(),
+            invalidateResources = if (update.invalidateCanvas || contentInvalidated) {
+                setOf(CanvasRenderResourceKind.InkHistory)
+            } else {
+                emptySet()
+            },
         )
     }
 

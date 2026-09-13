@@ -70,6 +70,10 @@ data class InkHistoryRenderState(
     val historyCoverageAnchorScale: Float = stableRenderScale,
     val sceneGeneration: Long = 0L,
     val contentRevision: Long,
+    /** Mutation semantics captured before this content revision is published to the renderer. */
+    val historyInvalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.Full,
+    /** Clears the captured mutation only if the View still represents this content revision. */
+    val onHistoryInvalidationConsumed: ((Long) -> Unit)? = null,
     val noteId: Long? = null,
     val activeBranchId: String? = null,
     val pageContents: List<PageContentData> = emptyList(),
