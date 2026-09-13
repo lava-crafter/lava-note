@@ -282,6 +282,7 @@ internal class CanvasStrokeSession(
         springBackViewportIfNeeded: () -> Boolean = { false },
         onViewportSettled: () -> Unit = {},
         onTouchNavigationRejected: () -> Unit = {},
+        clearDirectTouchOverscroll: () -> Unit = {},
     ): LowLatencyTouchDispatcher {
         return LowLatencyTouchDispatcher(
             state = strokeInputState,
@@ -304,6 +305,7 @@ internal class CanvasStrokeSession(
             springBackViewportIfNeeded = springBackViewportIfNeeded,
             onViewportSettled = onViewportSettled,
             onTouchNavigationRejected = onTouchNavigationRejected,
+            clearDirectTouchOverscroll = clearDirectTouchOverscroll,
         )
     }
 }

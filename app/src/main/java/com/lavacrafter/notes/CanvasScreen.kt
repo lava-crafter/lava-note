@@ -136,6 +136,8 @@ import com.lavacrafter.notes.canvas.history.CanvasHistoryActions
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.canvas.viewport.rememberCanvasFastScrollState
 import com.lavacrafter.notes.canvas.viewport.CanvasViewportPersistenceCoordinator
+import com.lavacrafter.notes.canvas.viewport.BottomEdgePageCreationPolicy
+import com.lavacrafter.notes.canvas.viewport.BottomEdgePullReleaseListener
 import com.lavacrafter.notes.canvas.page.CanvasNextPageRequest
 import com.lavacrafter.notes.canvas.page.rememberCanvasRoutePageActions
 import com.lavacrafter.notes.data.*
@@ -1275,6 +1277,17 @@ internal fun CanvasScreen(
         val minCanvasScale = routeMetrics.minCanvasScale
         val pageCount = routeMetrics.pageCount
         val currentPageIndex = routeMetrics.currentPageIndex
+        val requiredBottomEdgePullDistancePx = with(density) { 180.dp.toPx() }
+        val bottomEdgePageCreationProgress = if (
+            !readingMode && currentPageIndex == pageCount - 1
+        ) {
+            BottomEdgePageCreationPolicy.progress(
+                pullDistancePx = viewportController.currentBottomEdgePullDistancePx(),
+                requiredPullDistancePx = requiredBottomEdgePullDistancePx,
+            )
+        } else {
+            0f
+        }
 
         fun showReadingPage(index: Int, forceFit: Boolean = false) {
             val layout = pageLayout ?: return
@@ -1388,7 +1401,7 @@ internal fun CanvasScreen(
             mathOverlayBridge.onCurrentPageChanged()
         }
 
-        fun addNextPage() {
+        fun addNextPage(animateScrollToNewPage: Boolean = false) {
             pageActions.addNextPage(
                 CanvasNextPageRequest(
                     currentOffsetX = offsetX,
@@ -1398,9 +1411,11 @@ internal fun CanvasScreen(
                     topAnchorY = topAnchorY,
                     toolbarHeightPx = toolbarHeightPx,
                     canvasTopGapPx = canvasTopGapPx,
+                    animateScrollToNewPage = animateScrollToNewPage,
                     setOffsets = { newOffsetX, newOffsetY ->
                         offsetX = newOffsetX
                         offsetY = newOffsetY
+                        publishSettledViewportMotion("page_added")
                     },
                     clearSelectionUi = {
                         selectionMenuVisible = false
@@ -1609,9 +1624,27 @@ internal fun CanvasScreen(
             onTouchNavigationInteractionEnd = {
                 endViewportTouchInteraction()
             },
-            springBackViewportIfNeeded = viewportController::springBackIfNeeded,
+            springBackViewportIfNeeded = {
+                var shouldAddPage = false
+                val springBackStarted = viewportController.springBackIfNeeded(
+                    BottomEdgePullReleaseListener { release ->
+                        shouldAddPage = !readingMode &&
+                            currentPageIndex == pageCount - 1 &&
+                            !pageActions.inFlight &&
+                            BottomEdgePageCreationPolicy.shouldCreatePage(
+                                release = release,
+                                requiredPullDistancePx = requiredBottomEdgePullDistancePx,
+                            ) &&
+                            !notifyIfDocumentMutationBlocked()
+                        shouldAddPage
+                    },
+                )
+                if (shouldAddPage) addNextPage(animateScrollToNewPage = true)
+                springBackStarted
+            },
             onViewportSettled = ::publishSettledViewportMotion,
             onTouchNavigationRejected = ::cancelCanvasLongPress,
+            clearDirectTouchOverscroll = viewportController::clearDirectTouchOverscroll,
             canStartViewportFling = {
                 canvasDimensions != null && pageLayout != null && !viewportController.hasDirectTouchOverscroll()
             },
@@ -2092,6 +2125,7 @@ internal fun CanvasScreen(
                 state = CanvasRouteLayerStateFactory.overlay(
                     pageLayout = pageLayout,
                     pageCount = pageCount,
+                    bottomEdgePageCreationProgress = bottomEdgePageCreationProgress,
                     viewportTransform = viewportTransform,
                     viewportScale = viewportScale,
                     offsetX = offsetX,
@@ -2500,7 +2534,7 @@ internal fun CanvasScreen(
                 onBeforeSelectedToolTypeChange = toolChangeActions.onToolChanged,
                 onUndo = historyActions::performUndo,
                 onRedo = historyActions::performRedo,
-                onAddPage = ::addNextPage,
+                onAddPage = { addNextPage() },
                 onEnterReading = {
                     readingPageIndex = currentPageIndex
                     pendingReadingFit = true

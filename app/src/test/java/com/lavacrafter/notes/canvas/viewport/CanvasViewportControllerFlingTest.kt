@@ -10,6 +10,9 @@ import com.lavacrafter.notes.model.CanvasConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.suspendCancellableCoroutine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -74,6 +77,119 @@ class CanvasViewportControllerFlingTest {
         assertFalse(controller.springBackIfNeeded())
         assertFalse(state.isTransforming)
         assertNull(state.viewportFlingJob)
+    }
+
+    @Test
+    fun pageCreationScrollMovesThroughIntermediatePositionsAndDecelerates() {
+        val state = preparedState()
+        val observedDocumentY = mutableListOf<Double>()
+        var frameTimeNanos = 0L
+        var animationFinishedCount = 0
+        val controller = controller(
+            state = state,
+            scroller = FakeViewportFlingScroller(emptyList()),
+            onFlingFinished = { animationFinishedCount += 1 },
+            awaitFrameNanos = {
+                observedDocumentY += state.preciseViewportPosition().screenOriginDocumentY
+                frameTimeNanos += 70_000_000L
+                frameTimeNanos
+            },
+        )
+        val startPosition = PreciseViewportPosition(1f, 0.0, 1_000.0)
+        state.updateViewport(startPosition)
+
+        val animationJob = requireNotNull(
+            controller.animateToViewportOffsets(
+                targetOffsetX = 0f,
+                targetOffsetY = -2_000f,
+                targetScale = 1f,
+            ),
+        )
+        observedDocumentY += state.preciseViewportPosition().screenOriginDocumentY
+
+        assertEquals(2_000.0, state.preciseViewportPosition().screenOriginDocumentY, 0.001)
+        assertTrue(observedDocumentY.any { it > 1_000.0 && it < 2_000.0 })
+        assertTrue(observedDocumentY.zipWithNext().all { (previous, next) -> next >= previous })
+        val positiveFrameDeltas = observedDocumentY.zipWithNext()
+            .map { (previous, next) -> next - previous }
+            .filter { it > 0.0 }
+        assertTrue(positiveFrameDeltas.first() > positiveFrameDeltas.last())
+        assertEquals(1, animationFinishedCount)
+        assertTrue(animationJob.isCompleted)
+        assertFalse(state.isTransforming)
+        assertNull(state.viewportFlingJob)
+    }
+
+    @Test
+    fun pageCreationScrollEasingStartsFastAndEndsSlow() {
+        val firstQuarter = fastDeceleratingViewportProgress(0.25f)
+        val thirdQuarter = fastDeceleratingViewportProgress(0.75f)
+
+        assertEquals(0f, fastDeceleratingViewportProgress(0f), 0.001f)
+        assertEquals(1f, fastDeceleratingViewportProgress(1f), 0.001f)
+        assertTrue(firstQuarter > 0.5f)
+        assertTrue(firstQuarter > 1f - thirdQuarter)
+    }
+
+    @Test
+    fun acceptedPageGeometryDoesNotCancelThePageCreationScroll() {
+        val state = preparedState()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = CanvasViewportController(
+            noteId = 1L,
+            state = state,
+            scope = scope,
+            viewportScroller = FakeViewportFlingScroller(emptyList()),
+            defaultCanvasConfigProvider = { CanvasConfig() },
+            canvasPageGapPxProvider = { 0f },
+            pageContentsProvider = { emptyList() },
+            imageObjectsProvider = { emptyList() },
+            mathWidgetsProvider = { emptyList() },
+            layoutRevisionProvider = { 0 },
+            strokePageCountProvider = { 1 },
+            noteDao = unusedNoteDao(),
+            persistChanges = { _, _ -> Job().apply { complete() } },
+            historyCanvasViewProvider = { null },
+            historyRedrawScheduler = NoOpHistoryRedrawScheduler,
+            onViewportFlingFinished = {},
+            awaitFrameNanos = { suspendCancellableCoroutine<Long> { } },
+        )
+        controller.applyStableGeometry()
+        state.updateViewport(PreciseViewportPosition(1f, 0.0, 1_000.0))
+        controller.acceptDocumentGeometryForAnimatedTransition(
+            documentWidthPx = DOCUMENT_WIDTH,
+            documentHeightPx = DOCUMENT_HEIGHT + 1_000f,
+            viewportWidth = VIEWPORT_WIDTH,
+            viewportHeight = VIEWPORT_HEIGHT,
+            topAnchorY = TOOLBAR_HEIGHT,
+            minCanvasScale = 1f,
+        )
+
+        try {
+            val animationJob = requireNotNull(
+                controller.animateToViewportOffsets(
+                    targetOffsetX = 0f,
+                    targetOffsetY = -2_000f,
+                    targetScale = 1f,
+                ),
+            )
+            controller.handleViewportSizeChanged(
+                canvasDimensions = Size(DOCUMENT_WIDTH.toInt(), (DOCUMENT_HEIGHT + 1_000f).toInt()),
+                isRealPageLayout = true,
+                documentWidthPx = DOCUMENT_WIDTH,
+                documentHeightPx = DOCUMENT_HEIGHT + 1_000f,
+                viewportWidth = VIEWPORT_WIDTH,
+                viewportHeight = VIEWPORT_HEIGHT,
+                minCanvasScale = 1f,
+                toolbarHeightPx = TOOLBAR_HEIGHT,
+                canvasTopGapPx = 0f,
+            )
+
+            assertFalse(animationJob.isCancelled)
+            assertTrue(state.isTransforming)
+        } finally {
+            scope.cancel()
+        }
     }
 
     private fun controller(

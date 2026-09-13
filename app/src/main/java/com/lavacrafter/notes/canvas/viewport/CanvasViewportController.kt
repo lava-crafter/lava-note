@@ -37,6 +37,12 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private const val SPRING_BACK_DURATION_NANOS = 180_000_000f
+private const val PAGE_CREATION_SCROLL_DURATION_NANOS = 280_000_000f
+
+internal fun fastDeceleratingViewportProgress(linearProgress: Float): Float {
+    val remaining = 1f - linearProgress.coerceIn(0f, 1f)
+    return 1f - remaining * remaining * remaining
+}
 
 internal class CanvasViewportController(
     private val noteId: Long,
@@ -368,9 +374,14 @@ internal class CanvasViewportController(
         maximumOverscrollPx: Float,
     ): PreciseViewportPosition {
         rememberViewportBounds(viewportWidth, viewportHeight, toolbarHeightPx, canvasTopGapPx)
+        val undampedProposedDocumentY = VerticalViewportBoundaryPolicy.undampedProposedDocumentY(
+            visualProposedDocumentY = proposedScreenOriginDocumentY,
+            previousResult = verticalOverscroll,
+            scale = currentScale,
+        )
         val strictPosition = normalizedViewportPosition(
             proposedScreenOriginDocumentX = proposedScreenOriginDocumentX,
-            proposedScreenOriginDocumentY = proposedScreenOriginDocumentY,
+            proposedScreenOriginDocumentY = undampedProposedDocumentY,
             currentScale = currentScale,
             viewportWidth = viewportWidth,
             viewportHeight = viewportHeight,
@@ -378,7 +389,7 @@ internal class CanvasViewportController(
             canvasTopGapPx = canvasTopGapPx,
         )
         val boundaryResult = VerticalViewportBoundaryPolicy.resolveDirectDrag(
-            proposedDocumentY = proposedScreenOriginDocumentY,
+            proposedDocumentY = undampedProposedDocumentY,
             strictDocumentY = strictPosition.screenOriginDocumentY,
             scale = currentScale,
             viewportHeightPx = viewportHeight,
@@ -390,11 +401,38 @@ internal class CanvasViewportController(
 
     fun hasDirectTouchOverscroll(): Boolean = verticalOverscroll?.edge != null
 
-    fun springBackIfNeeded(): Boolean {
+    /** Ends a one-finger pull when a gesture changes to multi-touch. */
+    fun clearDirectTouchOverscroll() {
+        if (verticalOverscroll == null) return
+        verticalOverscroll = null
+        val currentPosition = currentPreciseViewportPosition()
+        val strictPosition = normalizedViewportPosition(
+            proposedScreenOriginDocumentX = currentPosition.screenOriginDocumentX,
+            proposedScreenOriginDocumentY = currentPosition.screenOriginDocumentY,
+            currentScale = currentPosition.scale,
+            viewportWidth = lastViewportWidth,
+            viewportHeight = lastViewportHeight,
+            toolbarHeightPx = lastToolbarHeight,
+            canvasTopGapPx = lastCanvasTopGap,
+        )
+        if (currentPosition != strictPosition) state.updateViewport(strictPosition)
+    }
+
+    fun currentBottomEdgePullDistancePx(): Float {
+        return verticalOverscroll
+            ?.takeIf { it.edge == ViewportEdge.Bottom }
+            ?.pullDistancePx
+            ?: 0f
+    }
+
+    fun springBackIfNeeded(
+        releaseListener: BottomEdgePullReleaseListener = bottomEdgePullReleaseListener,
+    ): Boolean {
         val overscroll = verticalOverscroll ?: return false
         if (overscroll.edge == ViewportEdge.Bottom) {
-            bottomEdgePullReleaseListener.onBottomEdgePullReleased(
+            releaseListener.onBottomEdgePullReleased(
                 BottomEdgePullRelease(
+                    pullDistancePx = overscroll.pullDistancePx,
                     overscrollDistancePx = overscroll.overscrollDistancePx,
                     releaseVelocityPxPerSecond = 0f,
                     gestureDurationMs = 0L,
@@ -454,6 +492,85 @@ internal class CanvasViewportController(
         return true
     }
 
+    fun acceptDocumentGeometryForAnimatedTransition(
+        documentWidthPx: Float,
+        documentHeightPx: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        topAnchorY: Float,
+        minCanvasScale: Float,
+    ) {
+        state.lastViewportSize = Size(viewportWidth.roundToInt(), viewportHeight.roundToInt())
+        state.lastViewportGeometry = CanvasViewportGeometry(
+            documentWidth = documentWidthPx,
+            documentHeight = documentHeightPx,
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            topAnchorY = topAnchorY,
+            minScale = minCanvasScale,
+        )
+    }
+
+    fun animateToViewportOffsets(
+        targetOffsetX: Float,
+        targetOffsetY: Float,
+        targetScale: Float,
+    ): Job? {
+        if (!targetOffsetX.isFinite() || !targetOffsetY.isFinite() || !targetScale.isFinite() || targetScale <= 0f) {
+            return null
+        }
+        cancelFling(preserveViewportPosition = true)
+        val startPosition = currentPreciseViewportPosition()
+        val targetPosition = PreciseViewport.fromOffsets(
+            scale = targetScale,
+            offsetX = targetOffsetX,
+            offsetY = targetOffsetY,
+        )
+        if (startPosition == targetPosition) return null
+
+        val animationToken = flingLifecycle.start()
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            flingOwnsTransforming = true
+            state.isTransforming = true
+            var startFrameNanos = 0L
+            var reachedTarget = false
+            try {
+                while (flingLifecycle.isCurrent(animationToken)) {
+                    val frameNanos = awaitFrameNanos()
+                    if (startFrameNanos == 0L) startFrameNanos = frameNanos
+                    val linearProgress =
+                        ((frameNanos - startFrameNanos).toFloat() / PAGE_CREATION_SCROLL_DURATION_NANOS)
+                            .coerceIn(0f, 1f)
+                    val easedProgress = fastDeceleratingViewportProgress(linearProgress)
+                    state.updateViewport(
+                        PreciseViewportPosition(
+                            scale = startPosition.scale + (targetPosition.scale - startPosition.scale) * easedProgress,
+                            screenOriginDocumentX = startPosition.screenOriginDocumentX +
+                                (targetPosition.screenOriginDocumentX - startPosition.screenOriginDocumentX) * easedProgress,
+                            screenOriginDocumentY = startPosition.screenOriginDocumentY +
+                                (targetPosition.screenOriginDocumentY - startPosition.screenOriginDocumentY) * easedProgress,
+                        ),
+                    )
+                    if (linearProgress >= 1f) {
+                        reachedTarget = true
+                        break
+                    }
+                }
+            } finally {
+                if (flingLifecycle.isCurrent(animationToken)) {
+                    if (reachedTarget) state.updateViewport(targetPosition)
+                    flingOwnsTransforming = false
+                    state.isTransforming = false
+                    state.viewportFlingJob = null
+                    onViewportFlingFinished()
+                }
+            }
+        }
+        state.viewportFlingJob = job
+        job.start()
+        return job
+    }
+
     private var lastViewportWidth = 0f
     private var lastViewportHeight = 0f
     private var lastToolbarHeight = 0f
@@ -471,7 +588,8 @@ internal class CanvasViewportController(
         lastCanvasTopGap = canvasTopGapPx
     }
 
-    fun cancelFling() {
+    fun cancelFling(preserveViewportPosition: Boolean = false) {
+        val hadDirectTouchOverscroll = verticalOverscroll != null
         flingLifecycle.invalidate()
         viewportScroller.forceFinished(true)
         state.viewportFlingJob?.cancel()
@@ -482,6 +600,22 @@ internal class CanvasViewportController(
             flingOwnsTransforming = false
             springBackOwnsTransforming = false
             state.isTransforming = false
+        }
+        if (hadDirectTouchOverscroll) {
+            val currentPosition = currentPreciseViewportPosition()
+            verticalOverscroll = null
+            if (!preserveViewportPosition) {
+                val targetPosition = normalizedViewportPosition(
+                    proposedScreenOriginDocumentX = currentPosition.screenOriginDocumentX,
+                    proposedScreenOriginDocumentY = currentPosition.screenOriginDocumentY,
+                    currentScale = currentPosition.scale,
+                    viewportWidth = lastViewportWidth,
+                    viewportHeight = lastViewportHeight,
+                    toolbarHeightPx = lastToolbarHeight,
+                    canvasTopGapPx = lastCanvasTopGap,
+                )
+                if (currentPosition != targetPosition) state.updateViewport(targetPosition)
+            }
         }
     }
 
