@@ -37,6 +37,12 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private const val SPRING_BACK_DURATION_NANOS = 180_000_000f
+private const val PAGE_CREATION_SCROLL_DURATION_NANOS = 280_000_000f
+
+internal fun fastDeceleratingViewportProgress(linearProgress: Float): Float {
+    val remaining = 1f - linearProgress.coerceIn(0f, 1f)
+    return 1f - remaining * remaining * remaining
+}
 
 internal class CanvasViewportController(
     private val noteId: Long,
@@ -55,7 +61,7 @@ internal class CanvasViewportController(
     private val historyCanvasViewProvider: () -> HistoryCanvasView?,
     private val historyRedrawScheduler: HistoryRedrawScheduler,
     private val onViewportFlingFinished: () -> Unit,
-    private val bottomEdgePullReleaseListener: BottomEdgePullReleaseListener = BottomEdgePullReleaseListener { false },
+    private val bottomEdgePullReleaseListener: BottomEdgePullReleaseListener = BottomEdgePullReleaseListener {},
     private val onViewportSpringBackFinished: () -> Unit = {},
     private val awaitFrameNanos: suspend () -> Long = { withFrameNanos { it } },
 ) {
@@ -406,7 +412,7 @@ internal class CanvasViewportController(
         releaseListener: BottomEdgePullReleaseListener = bottomEdgePullReleaseListener,
     ): Boolean {
         val overscroll = verticalOverscroll ?: return false
-        val releaseConsumed = if (overscroll.edge == ViewportEdge.Bottom) {
+        if (overscroll.edge == ViewportEdge.Bottom) {
             releaseListener.onBottomEdgePullReleased(
                 BottomEdgePullRelease(
                     pullDistancePx = overscroll.pullDistancePx,
@@ -416,8 +422,6 @@ internal class CanvasViewportController(
                     wasDirectTouch = true,
                 ),
             )
-        } else {
-            false
         }
         val startPosition = currentPreciseViewportPosition()
         val targetPosition = normalizedViewportPosition(
@@ -429,13 +433,6 @@ internal class CanvasViewportController(
             toolbarHeightPx = lastToolbarHeight,
             canvasTopGapPx = lastCanvasTopGap,
         )
-        if (releaseConsumed) {
-            verticalOverscroll = null
-            if (startPosition != targetPosition) {
-                state.updateViewport(targetPosition)
-            }
-            return false
-        }
         if (startPosition == targetPosition) {
             verticalOverscroll = null
             return false
@@ -478,6 +475,85 @@ internal class CanvasViewportController(
         return true
     }
 
+    fun acceptDocumentGeometryForAnimatedTransition(
+        documentWidthPx: Float,
+        documentHeightPx: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        topAnchorY: Float,
+        minCanvasScale: Float,
+    ) {
+        state.lastViewportSize = Size(viewportWidth.roundToInt(), viewportHeight.roundToInt())
+        state.lastViewportGeometry = CanvasViewportGeometry(
+            documentWidth = documentWidthPx,
+            documentHeight = documentHeightPx,
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            topAnchorY = topAnchorY,
+            minScale = minCanvasScale,
+        )
+    }
+
+    fun animateToViewportOffsets(
+        targetOffsetX: Float,
+        targetOffsetY: Float,
+        targetScale: Float,
+    ): Job? {
+        if (!targetOffsetX.isFinite() || !targetOffsetY.isFinite() || !targetScale.isFinite() || targetScale <= 0f) {
+            return null
+        }
+        cancelFling(preserveViewportPosition = true)
+        val startPosition = currentPreciseViewportPosition()
+        val targetPosition = PreciseViewport.fromOffsets(
+            scale = targetScale,
+            offsetX = targetOffsetX,
+            offsetY = targetOffsetY,
+        )
+        if (startPosition == targetPosition) return null
+
+        val animationToken = flingLifecycle.start()
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            flingOwnsTransforming = true
+            state.isTransforming = true
+            var startFrameNanos = 0L
+            var reachedTarget = false
+            try {
+                while (flingLifecycle.isCurrent(animationToken)) {
+                    val frameNanos = awaitFrameNanos()
+                    if (startFrameNanos == 0L) startFrameNanos = frameNanos
+                    val linearProgress =
+                        ((frameNanos - startFrameNanos).toFloat() / PAGE_CREATION_SCROLL_DURATION_NANOS)
+                            .coerceIn(0f, 1f)
+                    val easedProgress = fastDeceleratingViewportProgress(linearProgress)
+                    state.updateViewport(
+                        PreciseViewportPosition(
+                            scale = startPosition.scale + (targetPosition.scale - startPosition.scale) * easedProgress,
+                            screenOriginDocumentX = startPosition.screenOriginDocumentX +
+                                (targetPosition.screenOriginDocumentX - startPosition.screenOriginDocumentX) * easedProgress,
+                            screenOriginDocumentY = startPosition.screenOriginDocumentY +
+                                (targetPosition.screenOriginDocumentY - startPosition.screenOriginDocumentY) * easedProgress,
+                        ),
+                    )
+                    if (linearProgress >= 1f) {
+                        reachedTarget = true
+                        break
+                    }
+                }
+            } finally {
+                if (flingLifecycle.isCurrent(animationToken)) {
+                    if (reachedTarget) state.updateViewport(targetPosition)
+                    flingOwnsTransforming = false
+                    state.isTransforming = false
+                    state.viewportFlingJob = null
+                    onViewportFlingFinished()
+                }
+            }
+        }
+        state.viewportFlingJob = job
+        job.start()
+        return job
+    }
+
     private var lastViewportWidth = 0f
     private var lastViewportHeight = 0f
     private var lastToolbarHeight = 0f
@@ -495,7 +571,7 @@ internal class CanvasViewportController(
         lastCanvasTopGap = canvasTopGapPx
     }
 
-    fun cancelFling() {
+    fun cancelFling(preserveViewportPosition: Boolean = false) {
         val hadDirectTouchOverscroll = verticalOverscroll != null
         flingLifecycle.invalidate()
         viewportScroller.forceFinished(true)
@@ -510,17 +586,19 @@ internal class CanvasViewportController(
         }
         if (hadDirectTouchOverscroll) {
             val currentPosition = currentPreciseViewportPosition()
-            val targetPosition = normalizedViewportPosition(
-                proposedScreenOriginDocumentX = currentPosition.screenOriginDocumentX,
-                proposedScreenOriginDocumentY = currentPosition.screenOriginDocumentY,
-                currentScale = currentPosition.scale,
-                viewportWidth = lastViewportWidth,
-                viewportHeight = lastViewportHeight,
-                toolbarHeightPx = lastToolbarHeight,
-                canvasTopGapPx = lastCanvasTopGap,
-            )
             verticalOverscroll = null
-            if (currentPosition != targetPosition) state.updateViewport(targetPosition)
+            if (!preserveViewportPosition) {
+                val targetPosition = normalizedViewportPosition(
+                    proposedScreenOriginDocumentX = currentPosition.screenOriginDocumentX,
+                    proposedScreenOriginDocumentY = currentPosition.screenOriginDocumentY,
+                    currentScale = currentPosition.scale,
+                    viewportWidth = lastViewportWidth,
+                    viewportHeight = lastViewportHeight,
+                    toolbarHeightPx = lastToolbarHeight,
+                    canvasTopGapPx = lastCanvasTopGap,
+                )
+                if (currentPosition != targetPosition) state.updateViewport(targetPosition)
+            }
         }
     }
 

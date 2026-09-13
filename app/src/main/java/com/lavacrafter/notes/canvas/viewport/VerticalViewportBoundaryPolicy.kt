@@ -79,8 +79,7 @@ internal data class BottomEdgePullRelease(
 )
 
 internal fun interface BottomEdgePullReleaseListener {
-    /** Returns true when the caller consumes the release instead of requesting spring-back. */
-    fun onBottomEdgePullReleased(metrics: BottomEdgePullRelease): Boolean
+    fun onBottomEdgePullReleased(metrics: BottomEdgePullRelease)
 }
 
 internal object BottomEdgePageCreationPolicy {

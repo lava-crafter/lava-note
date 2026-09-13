@@ -20,6 +20,7 @@ internal data class CanvasNextPageRequest(
     val topAnchorY: Float,
     val toolbarHeightPx: Float,
     val canvasTopGapPx: Float,
+    val animateScrollToNewPage: Boolean,
     val setOffsets: (Float, Float) -> Unit,
     val clearSelectionUi: () -> Unit,
 )
@@ -49,6 +50,7 @@ internal class CanvasRoutePageActions(
                 topAnchorY = request.topAnchorY,
                 toolbarHeightPx = request.toolbarHeightPx,
                 canvasTopGapPx = request.canvasTopGapPx,
+                animateScrollToNewPage = request.animateScrollToNewPage,
                 setOffsets = request.setOffsets,
                 clearSelectionUi = request.clearSelectionUi,
             )

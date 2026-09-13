@@ -1401,7 +1401,7 @@ internal fun CanvasScreen(
             mathOverlayBridge.onCurrentPageChanged()
         }
 
-        fun addNextPage() {
+        fun addNextPage(animateScrollToNewPage: Boolean = false) {
             pageActions.addNextPage(
                 CanvasNextPageRequest(
                     currentOffsetX = offsetX,
@@ -1411,6 +1411,7 @@ internal fun CanvasScreen(
                     topAnchorY = topAnchorY,
                     toolbarHeightPx = toolbarHeightPx,
                     canvasTopGapPx = canvasTopGapPx,
+                    animateScrollToNewPage = animateScrollToNewPage,
                     setOffsets = { newOffsetX, newOffsetY ->
                         offsetX = newOffsetX
                         offsetY = newOffsetY
@@ -1638,7 +1639,7 @@ internal fun CanvasScreen(
                         shouldAddPage
                     },
                 )
-                if (shouldAddPage) addNextPage()
+                if (shouldAddPage) addNextPage(animateScrollToNewPage = true)
                 springBackStarted
             },
             onViewportSettled = ::publishSettledViewportMotion,
@@ -2532,7 +2533,7 @@ internal fun CanvasScreen(
                 onBeforeSelectedToolTypeChange = toolChangeActions.onToolChanged,
                 onUndo = historyActions::performUndo,
                 onRedo = historyActions::performRedo,
-                onAddPage = ::addNextPage,
+                onAddPage = { addNextPage() },
                 onEnterReading = {
                     readingPageIndex = currentPageIndex
                     pendingReadingFit = true

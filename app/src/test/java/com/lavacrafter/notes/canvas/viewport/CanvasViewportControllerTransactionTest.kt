@@ -109,9 +109,14 @@ class CanvasViewportControllerTransactionTest {
     }
 
     @Test
-    fun consumedBottomPullReleaseSnapsToBoundaryAndExposesPullDistance() {
+    fun bottomPullReleaseStartsSpringBackAndExposesPullDistance() {
         val state = preparedState()
-        val controller = controller(state)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = controller(
+            state = state,
+            scope = scope,
+            awaitFrameNanos = { suspendCancellableCoroutine<Long> { } },
+        )
         val bottomBoundary = controller.normalizedViewportPosition(
             proposedScreenOriginDocumentX = 0.0,
             proposedScreenOriginDocumentY = 10_000.0,
@@ -135,18 +140,17 @@ class CanvasViewportControllerTransactionTest {
         state.updateViewport(overscrolled)
         var release: BottomEdgePullRelease? = null
 
-        val springBackStarted = controller.springBackIfNeeded(
-            BottomEdgePullReleaseListener {
-                release = it
-                true
-            },
-        )
+        try {
+            val springBackStarted = controller.springBackIfNeeded(
+                BottomEdgePullReleaseListener { release = it },
+            )
 
-        assertFalse(springBackStarted)
-        assertEquals(200f, requireNotNull(release).pullDistancePx, 0.001f)
-        assertEquals(bottomBoundary, state.preciseViewportPosition())
-        assertFalse(controller.hasDirectTouchOverscroll())
-        assertEquals(0f, controller.currentBottomEdgePullDistancePx(), 0.001f)
+            assertTrue(springBackStarted)
+            assertEquals(200f, requireNotNull(release).pullDistancePx, 0.001f)
+            assertTrue(controller.hasDirectTouchOverscroll())
+        } finally {
+            scope.cancel()
+        }
     }
 
     private fun controller(
