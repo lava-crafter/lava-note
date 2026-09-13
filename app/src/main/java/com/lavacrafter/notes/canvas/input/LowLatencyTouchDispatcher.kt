@@ -53,6 +53,7 @@ internal class LowLatencyTouchDispatcher(
     private val springBackViewportIfNeeded: () -> Boolean = { false },
     private val onViewportSettled: () -> Unit = {},
     private val onTouchNavigationRejected: () -> Unit = {},
+    private val clearDirectTouchOverscroll: () -> Unit = {},
 ) {
     fun onStylusPresenceChanged() {
         if (!stylusPresent() || !touchNavigationController.hasTouchNavigationStream()) return
@@ -153,6 +154,9 @@ internal class LowLatencyTouchDispatcher(
                     val hadPendingAdmission = touchNavigationController.hasPendingContactAdmission()
                     val wasDragging = touchNavigationController.isDragging()
                     val wasSuppressed = touchNavigationController.navigationState() == TouchNavigationState.Suppressed
+                    if (wasDragging && event.pointerCount == 2) {
+                        clearDirectTouchOverscroll()
+                    }
                     touchNavigationController.onNavigationPointersChanged(
                         event = event,
                         palmRejectionEnabled = environment.palmRejectionEnabled(),

@@ -1644,6 +1644,7 @@ internal fun CanvasScreen(
             },
             onViewportSettled = ::publishSettledViewportMotion,
             onTouchNavigationRejected = ::cancelCanvasLongPress,
+            clearDirectTouchOverscroll = viewportController::clearDirectTouchOverscroll,
             canStartViewportFling = {
                 canvasDimensions != null && pageLayout != null && !viewportController.hasDirectTouchOverscroll()
             },

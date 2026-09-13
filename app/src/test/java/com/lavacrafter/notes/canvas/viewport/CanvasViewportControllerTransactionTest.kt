@@ -153,6 +153,42 @@ class CanvasViewportControllerTransactionTest {
         }
     }
 
+    @Test
+    fun clearingDirectTouchOverscrollRestoresTheStrictPositionWithoutReleasingThePull() {
+        val state = preparedState()
+        val controller = controller(state)
+        val bottomBoundary = controller.normalizedViewportPosition(
+            proposedScreenOriginDocumentX = 0.0,
+            proposedScreenOriginDocumentY = 10_000.0,
+            currentScale = 1f,
+            viewportWidth = VIEWPORT_WIDTH,
+            viewportHeight = VIEWPORT_HEIGHT,
+            toolbarHeightPx = TOOLBAR_HEIGHT,
+            canvasTopGapPx = 0f,
+        )
+        state.updateViewport(bottomBoundary)
+        state.updateViewport(
+            controller.positionForDirectDrag(
+                proposedScreenOriginDocumentX = bottomBoundary.screenOriginDocumentX,
+                proposedScreenOriginDocumentY = bottomBoundary.screenOriginDocumentY + 200.0,
+                currentScale = 1f,
+                viewportWidth = VIEWPORT_WIDTH,
+                viewportHeight = VIEWPORT_HEIGHT,
+                toolbarHeightPx = TOOLBAR_HEIGHT,
+                canvasTopGapPx = 0f,
+                maximumOverscrollPx = 72f,
+            ),
+        )
+        var releaseCount = 0
+
+        controller.clearDirectTouchOverscroll()
+
+        assertFalse(controller.hasDirectTouchOverscroll())
+        assertEquals(bottomBoundary, state.preciseViewportPosition())
+        assertFalse(controller.springBackIfNeeded(BottomEdgePullReleaseListener { releaseCount += 1 }))
+        assertEquals(0, releaseCount)
+    }
+
     private fun controller(
         state: CanvasUiState,
         scope: CoroutineScope = CoroutineScope(Dispatchers.Unconfined),

@@ -401,6 +401,23 @@ internal class CanvasViewportController(
 
     fun hasDirectTouchOverscroll(): Boolean = verticalOverscroll?.edge != null
 
+    /** Ends a one-finger pull when a gesture changes to multi-touch. */
+    fun clearDirectTouchOverscroll() {
+        if (verticalOverscroll == null) return
+        verticalOverscroll = null
+        val currentPosition = currentPreciseViewportPosition()
+        val strictPosition = normalizedViewportPosition(
+            proposedScreenOriginDocumentX = currentPosition.screenOriginDocumentX,
+            proposedScreenOriginDocumentY = currentPosition.screenOriginDocumentY,
+            currentScale = currentPosition.scale,
+            viewportWidth = lastViewportWidth,
+            viewportHeight = lastViewportHeight,
+            toolbarHeightPx = lastToolbarHeight,
+            canvasTopGapPx = lastCanvasTopGap,
+        )
+        if (currentPosition != strictPosition) state.updateViewport(strictPosition)
+    }
+
     fun currentBottomEdgePullDistancePx(): Float {
         return verticalOverscroll
             ?.takeIf { it.edge == ViewportEdge.Bottom }
