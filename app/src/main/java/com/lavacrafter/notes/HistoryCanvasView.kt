@@ -23,6 +23,7 @@ import android.graphics.Paint
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
+import android.os.Looper
 import android.graphics.RectF
 import android.util.Log
 import android.util.AttributeSet
@@ -35,11 +36,9 @@ import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.ink.InkBackendFactory
-import com.lavacrafter.notes.ink.HistoryDirtyRegionTracker
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.InkHistoryRenderer
-import com.lavacrafter.notes.ink.HistoryTileAppendMutation
 import com.lavacrafter.notes.ink.HistoryTileFrameDiagnostics
 import com.lavacrafter.notes.ink.HistoryViewportInteraction
 import com.lavacrafter.notes.ink.HistoryTileQualityContract
@@ -102,7 +101,6 @@ data class HistoryCanvasRenderInputs(
 class HistoryCanvasView : View {
     private val historyRenderer: InkHistoryRenderer
     private val pageBackgroundRenderer: PageBackgroundRenderer
-    private val historyDirtyRegionTracker = HistoryDirtyRegionTracker()
 
     @JvmOverloads
     constructor(
@@ -209,9 +207,6 @@ class HistoryCanvasView : View {
     private var cacheOnlyComposition: Boolean = false
     private var requestedViewportInteraction: HistoryViewportInteraction = HistoryViewportInteraction.Settled
     private var historyPrefetchInteractionHint: HistoryPrefetchInteractionHint = HistoryPrefetchInteractionHint.Idle
-    private var pendingHistoryInvalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.None
-    private var pendingHistoryInvalidationBaseContentRevision: Long? = null
-    private var lastCommittedHistoryContentRevision: Long? = null
     private var renderingActive: Boolean = true
     private val pdfViewportId: Long = NEXT_PDF_VIEWPORT_ID.getAndIncrement()
     private val pdfViewportMotionTracker = PdfViewportMotionTracker()
@@ -464,6 +459,10 @@ class HistoryCanvasView : View {
         )
 
     private fun handleHistoryTileCached(event: HistoryTileCachedEvent) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            post { handleHistoryTileCached(event) }
+            return
+        }
         publishHistoryUiUpdate(HistorySnapshotUiUpdatePolicy.resolve(event, historySnapshotUiUpdateContext()))
     }
 
@@ -535,6 +534,7 @@ class HistoryCanvasView : View {
             cancelDeferredHistoryCatchUp()
             cancelFastScrollSettle()
             cancelIdleHistoryPrefetch("runtime-inactive")
+            historyRenderer.clearDemand()
             cancelPdfViewportPlan()
         }
     }
@@ -571,10 +571,6 @@ class HistoryCanvasView : View {
 
     fun initData(data: DrawingData) {
         drawingData = data
-        lastCommittedHistoryContentRevision = data.contentRevision
-        pendingHistoryInvalidationBaseContentRevision = null
-        historyDirtyRegionTracker.clear()
-        pendingHistoryInvalidationScope = HistoryInvalidationScope.None
         requestLegacyInvalidate("init-data")
     }
 
@@ -676,9 +672,6 @@ class HistoryCanvasView : View {
         historyRenderer.clearCache()
         pageBackgroundRenderer.clearPrefetchState()
         pdfViewportMotionTracker.reset()
-        historyDirtyRegionTracker.clear()
-        pendingHistoryInvalidationScope = HistoryInvalidationScope.Full
-        pendingHistoryInvalidationBaseContentRevision = null
         viewportGeneration += 1L
         cancelIdleHistoryPrefetch("branch-change")
     }
@@ -934,8 +927,6 @@ class HistoryCanvasView : View {
             deferCacheMisses = isRealtimeInputActive(),
             onCacheMissDeferred = ::scheduleDeferredHistoryCatchUp,
             onRenderedStrokeIds = onRenderedStrokeIds,
-            historyTileInvalidation = historyDirtyRegionTracker,
-            historyTileAppendMutation = resolveHistoryTileAppendMutation(currentDrawingData.contentRevision),
             onHistoryTileCached = ::handleHistoryTileCached,
             onHistoryGapRecoveryProgress = ::scheduleHistoryGapRecoveryProgress,
             onHistoryCoverageCoreActivated = {
@@ -962,6 +953,10 @@ class HistoryCanvasView : View {
     }
 
     fun prefetchHistoryCache(state: InkHistoryRenderState, renderScaleBuckets: Collection<Float>) {
+        if (historyRenderer.usesEventDrivenDemand()) {
+            if (onCoordinatedPdfViewportTrigger == null) historyRenderer.prepare(state)
+            return
+        }
         if (state.drawingData?.strokes?.isEmpty() == true) {
             cancelIdleHistoryPrefetch("empty-strokes")
             return
@@ -1220,22 +1215,16 @@ class HistoryCanvasView : View {
             onRenderedStrokeIds = onRenderedStrokeIds,
             historyFrameId = historyFrameId,
             onHistoryTileFrameDiagnostics = { latestHistoryTileDiagnostics = it },
-            historyTileInvalidation = historyDirtyRegionTracker,
-            historyTileAppendMutation = resolveHistoryTileAppendMutation(currentRevision),
             immediateViewportCatchUp = forceViewportCatchUpAfterInteraction,
             prefetchInteractionHint = historyPrefetchInteractionHint,
         )
-        historyRenderState.historyTileAppendMutation?.let { appendMutation ->
-            logDebug(
-                "historyAppendTransition: phase=render frame=$historyFrameId " +
-                    "baseRevision=${appendMutation.baseContentRevision} " +
-                    "targetRevision=${appendMutation.targetContentRevision}",
-            )
-        }
         clearBeforeHistoryRender(canvas, historyRenderState)
         logHistoryFrame(
             "historyFrameStart: frame=$historyFrameId revision=$currentRevision interacting=$effectiveInteracting interaction=$viewportInteraction cacheOnly=$effectiveCacheOnlyComposition fastScroll=$isFastScrolling zoomOut=$pdfZoomingOutActive scaleUnsettled=$viewportScaleUnsettled renderScaleBucket=$renderScaleBucket historyRenderScaleBucket=$effectiveHistoryRenderScaleBucket viewportRect=$viewportRect"
         )
+        if (historyRenderer.usesEventDrivenDemand() && onCoordinatedPdfViewportTrigger == null) {
+            historyRenderer.prepare(historyRenderState)
+        }
         historyRenderer.render(canvas, historyRenderState)
         val diagnostics = latestHistoryTileDiagnostics
         val movingCoverageIncomplete =
@@ -1248,7 +1237,9 @@ class HistoryCanvasView : View {
             !viewportScaleUnsettled &&
             !pdfZoomingOutActive &&
             diagnostics?.visibleExactMissTileCount?.let { it > 0 } == true
-        if (movingCoverageIncomplete || settledHighQualityIncomplete) {
+        if (!historyRenderer.usesEventDrivenDemand() &&
+            (movingCoverageIncomplete || settledHighQualityIncomplete)
+        ) {
             postInvalidateOnAnimation()
         } else if (!isInteracting && forceViewportCatchUpAfterInteraction &&
             !isFastScrolling && !viewportScaleUnsettled && !pdfZoomingOutActive &&
@@ -1262,28 +1253,6 @@ class HistoryCanvasView : View {
             viewportScaleUnsettled = viewportScaleUnsettled,
             historyRenderScaleBucket = effectiveHistoryRenderScaleBucket,
         )
-        // Keep a pure-append mutation alive until its target tiles have exact coverage. Otherwise
-        // a redraw during the realtime cache-miss defer window loses the proof needed to retain
-        // the old presentation, and every history tile can become transparent at once.
-        val appendTransitionPending = historyRenderState.historyTileAppendMutation != null &&
-            diagnostics?.visibleExactMissTileCount?.let { it > 0 } == true
-        if (appendTransitionPending) {
-            logDebug(
-                "historyAppendTransition: phase=hold frame=$historyFrameId " +
-                    "exactMiss=${diagnostics.visibleExactMissTileCount} " +
-                    "uncovered=${diagnostics.visibleUncoveredTileCount}",
-            )
-        }
-        if (canCommitHistoryInvalidationScopeAfterDraw(
-                effectiveInteracting = effectiveInteracting,
-                pdfZoomingOutActive = pdfZoomingOutActive,
-                viewportScaleUnsettled = viewportScaleUnsettled,
-            ) && !appendTransitionPending
-        ) {
-            pendingHistoryInvalidationScope = HistoryInvalidationScope.None
-            pendingHistoryInvalidationBaseContentRevision = null
-            lastCommittedHistoryContentRevision = currentRevision
-        }
         if (!isInteracting && effectiveInteracting) {
             scheduleSettleInvalidateIfNeeded()
         } else {
@@ -1306,6 +1275,29 @@ class HistoryCanvasView : View {
     ): CanvasRenderUiUpdate {
         if (!context.renderingActive || !renderingActive) return CanvasRenderUiUpdate()
         val state = snapshotRenderState() ?: return CanvasRenderUiUpdate()
+        if (historyRenderer.usesEventDrivenDemand()) {
+            val interaction = when (context.motion.state) {
+                CanvasViewportMotionState.Settled -> HistoryViewportInteraction.Settled
+                CanvasViewportMotionState.SmallMove,
+                CanvasViewportMotionState.MediumMove,
+                -> HistoryViewportInteraction.Pan
+                CanvasViewportMotionState.FarOrFastMove -> HistoryViewportInteraction.FastPanOrFling
+                CanvasViewportMotionState.ZoomUnsettled -> HistoryViewportInteraction.Zoom
+                CanvasViewportMotionState.RealtimeInk -> state.viewportInteraction
+            }
+            historyRenderer.prepare(
+                state.copy(
+                    viewportRect = context.motion.currentViewportRect?.let(::RectF) ?: state.viewportRect,
+                    viewportInteraction = interaction,
+                    isInteracting = context.motion.state != CanvasViewportMotionState.Settled,
+                    isFastScrolling = context.motion.state == CanvasViewportMotionState.FarOrFastMove,
+                    stableRenderScale = context.motion.stableScale,
+                    historyRenderScaleBucket = context.motion.stableScale,
+                    deferCacheMisses = context.motion.state == CanvasViewportMotionState.RealtimeInk,
+                ),
+            )
+            return CanvasRenderUiUpdate()
+        }
         val prefetchEnvironment = resolveHistoryPrefetchEnvironment()
         val triggerPlan = HistoryCoverageTriggerPolicy.resolve(
             motion = context.motion,
@@ -1448,6 +1440,7 @@ class HistoryCanvasView : View {
         cancelPdfViewportPlan()
         pdfViewportMotionTracker.reset()
         pageBackgroundRenderer.close()
+        historyRenderer.close()
         setViewportTransformPresentation(null)
         super.onDetachedFromWindow()
     }
@@ -1502,49 +1495,7 @@ class HistoryCanvasView : View {
     }
 
     internal fun recordHistoryInvalidation(invalidationScope: HistoryInvalidationScope) {
-        val currentRevision = drawingData?.contentRevision ?: 0L
-        if (pendingHistoryInvalidationScope is HistoryInvalidationScope.None) {
-            pendingHistoryInvalidationBaseContentRevision = lastCommittedHistoryContentRevision
-        }
-        pendingHistoryInvalidationScope = pendingHistoryInvalidationScope.merge(invalidationScope)
-        historyDirtyRegionTracker.recordInvalidation(
-            scope = invalidationScope,
-            contentRevision = currentRevision,
-            pageLayout = pageLayout,
-            canvasDimensions = canvasDimensions,
-            canvasConfig = canvasConfig,
-        )
-    }
-
-    private fun resolveHistoryTileAppendMutation(contentRevision: Long): HistoryTileAppendMutation? {
-        if (!BuildConfig.ENABLE_HISTORY_TILE_APPEND_CACHE) {
-            return null
-        }
-        val scope = pendingHistoryInvalidationScope as? HistoryInvalidationScope.StrokeMutation ?: return null
-        if (scope.addedStrokes.isEmpty() || scope.removedStrokes.isNotEmpty()) {
-            return null
-        }
-        val baseContentRevision = pendingHistoryInvalidationBaseContentRevision ?: return null
-        if (baseContentRevision >= contentRevision) {
-            return null
-        }
-        return HistoryTileAppendMutation(
-            addedStrokes = scope.addedStrokes,
-            baseContentRevision = baseContentRevision,
-            targetContentRevision = contentRevision,
-        )
-    }
-
-    private fun canCommitHistoryInvalidationScopeAfterDraw(
-        effectiveInteracting: Boolean,
-        pdfZoomingOutActive: Boolean,
-        viewportScaleUnsettled: Boolean,
-    ): Boolean {
-        return !effectiveInteracting &&
-            !isFastScrolling &&
-            !pdfZoomingOutActive &&
-            !viewportScaleUnsettled &&
-            !isRealtimeInputActive()
+        // BASE/HIGH identities derive directly from immutable scene/content state.
     }
 
     private fun isEffectivelyInteracting(): Boolean {

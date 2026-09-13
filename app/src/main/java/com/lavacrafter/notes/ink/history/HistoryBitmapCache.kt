@@ -1,0 +1,155 @@
+package com.lavacrafter.notes.ink.history
+
+internal enum class HistoryCacheAdmission {
+    ADMITTED,
+    TOO_LARGE,
+    PROTECTED_NO_SPACE,
+}
+
+/** Byte-accounted LRU cache. Empty snapshots are retained as zero-byte readiness markers. */
+internal class HistoryBitmapCache<K : HistoryRasterKey>(
+    val budgetBytes: Long,
+    private val recycleGuard: HistoryBitmapRecycleGuard,
+    private val preferGuardVictims: Boolean,
+    private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
+) {
+    private companion object {
+        const val DEFAULT_MAX_ENTRIES = 4_096
+    }
+
+    init {
+        require(budgetBytes > 0L) { "History cache budget must be positive" }
+        require(maxEntries > 0) { "History cache entry limit must be positive" }
+    }
+
+    private val lock = Any()
+    private val entries = LinkedHashMap<K, HistoryBitmapSnapshot<K>>(16, 0.75f, true)
+    private var residentBytes = 0L
+    private var hits = 0L
+    private var misses = 0L
+    private var evictions = 0L
+    private var protectedEvictionAttempts = 0L
+
+    fun get(key: K): HistoryBitmapSnapshot<K>? = synchronized(lock) {
+        val snapshot = entries[key] ?: run {
+            misses += 1L
+            return@synchronized null
+        }
+        if (snapshot.bitmap?.isRecycled == true) {
+            entries.remove(key)
+            residentBytes = (residentBytes - snapshot.allocationBytes).coerceAtLeast(0L)
+            misses += 1L
+            null
+        } else {
+            hits += 1L
+            snapshot
+        }
+    }
+
+    fun contains(key: K): Boolean = get(key) != null
+
+    fun put(
+        snapshot: HistoryBitmapSnapshot<K>,
+        protectedKeys: Set<K>,
+        guardKeys: Set<K> = emptySet(),
+    ): HistoryCacheAdmission {
+        if (snapshot.bitmap?.isRecycled == true || snapshot.allocationBytes > budgetBytes) {
+            return HistoryCacheAdmission.TOO_LARGE
+        }
+        val retired = ArrayList<android.graphics.Bitmap>()
+        val result = synchronized(lock) {
+            val existing = entries[snapshot.key]
+            var projected = residentBytes - (existing?.allocationBytes ?: 0L) + snapshot.allocationBytes
+            while (projected > budgetBytes) {
+                val victim = selectVictimLocked(snapshot.key, protectedKeys, guardKeys)
+                if (victim == null) {
+                    protectedEvictionAttempts += 1L
+                    return@synchronized HistoryCacheAdmission.PROTECTED_NO_SPACE
+                }
+                entries.remove(victim.key)
+                residentBytes = (residentBytes - victim.allocationBytes).coerceAtLeast(0L)
+                projected -= victim.allocationBytes
+                victim.bitmap?.let(retired::add)
+                evictions += 1L
+            }
+            val replacingExisting = existing != null
+            while (entries.size - (if (replacingExisting) 1 else 0) + 1 > maxEntries) {
+                val victim = selectVictimLocked(snapshot.key, protectedKeys, guardKeys)
+                if (victim == null) {
+                    protectedEvictionAttempts += 1L
+                    return@synchronized HistoryCacheAdmission.PROTECTED_NO_SPACE
+                }
+                entries.remove(victim.key)
+                residentBytes = (residentBytes - victim.allocationBytes).coerceAtLeast(0L)
+                victim.bitmap?.let(retired::add)
+                evictions += 1L
+            }
+            entries.remove(snapshot.key)?.let { replaced ->
+                residentBytes = (residentBytes - replaced.allocationBytes).coerceAtLeast(0L)
+                if (replaced.bitmap !== snapshot.bitmap) replaced.bitmap?.let(retired::add)
+            }
+            entries[snapshot.key] = snapshot
+            residentBytes += snapshot.allocationBytes
+            HistoryCacheAdmission.ADMITTED
+        }
+        retired.forEach(recycleGuard::retire)
+        return result
+    }
+
+    fun invalidate(predicate: (K) -> Boolean): Int {
+        val retired = ArrayList<android.graphics.Bitmap>()
+        val count = synchronized(lock) {
+            val victims = entries.entries.filter { predicate(it.key) }.map { it.value }
+            victims.forEach { snapshot ->
+                entries.remove(snapshot.key)
+                residentBytes = (residentBytes - snapshot.allocationBytes).coerceAtLeast(0L)
+                snapshot.bitmap?.let(retired::add)
+                evictions += 1L
+            }
+            victims.size
+        }
+        retired.forEach(recycleGuard::retire)
+        return count
+    }
+
+    fun trimToBytes(targetBytes: Long, protectedKeys: Set<K>, guardKeys: Set<K> = emptySet()): Int {
+        val retired = ArrayList<android.graphics.Bitmap>()
+        val count = synchronized(lock) {
+            var removed = 0
+            while (residentBytes > targetBytes.coerceAtLeast(0L)) {
+                val victim = selectVictimLocked(null, protectedKeys, guardKeys) ?: break
+                entries.remove(victim.key)
+                residentBytes = (residentBytes - victim.allocationBytes).coerceAtLeast(0L)
+                victim.bitmap?.let(retired::add)
+                evictions += 1L
+                removed += 1
+            }
+            removed
+        }
+        retired.forEach(recycleGuard::retire)
+        return count
+    }
+
+    fun clear(): Int = invalidate { true }
+    fun entryCount(): Int = synchronized(lock) { entries.size }
+    fun residentBytes(): Long = synchronized(lock) { residentBytes }
+    fun hitCount(): Long = synchronized(lock) { hits }
+    fun missCount(): Long = synchronized(lock) { misses }
+    fun evictionCount(): Long = synchronized(lock) { evictions }
+    fun protectedEvictionAttemptCount(): Long = synchronized(lock) { protectedEvictionAttempts }
+
+    private fun selectVictimLocked(
+        incomingKey: K?,
+        protectedKeys: Set<K>,
+        guardKeys: Set<K>,
+    ): HistoryBitmapSnapshot<K>? {
+        val candidates = entries.entries.asSequence()
+            .filter { (key, _) -> key != incomingKey && key !in protectedKeys }
+        return if (preferGuardVictims) {
+            candidates.firstOrNull { it.key in guardKeys }?.value
+                ?: entries.entries.firstOrNull { (key, _) -> key != incomingKey && key !in protectedKeys }?.value
+        } else {
+            candidates.firstOrNull()?.value
+        }
+    }
+}

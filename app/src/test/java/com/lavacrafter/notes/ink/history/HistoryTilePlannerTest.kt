@@ -1,0 +1,133 @@
+package com.lavacrafter.notes.ink.history
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HistoryTilePlannerTest {
+    private val identity = HistoryContentIdentity(
+        noteId = 7L,
+        branchId = "main",
+        sourceInstanceId = 9,
+        contentRevision = 11L,
+        hiddenStrokeIds = emptyList(),
+        geometrySignature = 13,
+    )
+    private val stamp = HistoryCompletionStamp(3L, 5L, 11L, 7L, "main", "reuse")
+
+    @Test
+    fun viewportMovementInsideFixedCellKeepsHighIdentityStable() {
+        val scene = scene(pageCount = 1)
+
+        val first = plan(scene, HistoryRect(10f, 10f, 100f, 100f))
+        val moved = plan(scene, HistoryRect(20f, 20f, 110f, 110f))
+
+        assertEquals(first.visibleHigh.map { it.key }, moved.visibleHigh.map { it.key })
+        assertEquals(setOf(HistoryHighKey(scene.pages.single().identity, HistoryScaleBucketId(1_000), 0, 0)),
+            first.visibleHigh.mapTo(linkedSetOf()) { it.key })
+    }
+
+    @Test
+    fun crossingFixedCellAddsOnlyEnteringHighKey() {
+        val scene = scene(pageCount = 1)
+
+        val first = plan(scene, HistoryRect(400f, 0f, 500f, 100f))
+        val crossed = plan(scene, HistoryRect(500f, 0f, 600f, 100f))
+
+        assertEquals(setOf(0), first.visibleHigh.map { (it.key as HistoryHighKey).tileX }.toSet())
+        assertEquals(setOf(0, 1), crossed.visibleHigh.map { (it.key as HistoryHighKey).tileX }.toSet())
+    }
+
+    @Test
+    fun settledDemandContainsVisibleBaseHighGuardAndAdjacentBase() {
+        val scene = scene(pageCount = 3)
+        val viewport = HistoryRect(100f, 1_100f, 400f, 1_400f)
+
+        val demand = HistoryTilePlanner.plan(
+            scene = scene,
+            viewport = viewport,
+            targetHighBucket = HistoryScaleBucketId(1_000),
+            includeVisibleHigh = true,
+            guardPolicy = HistoryHighGuardPolicy.ONE_RING,
+            includeAdjacentBase = true,
+            completionStamp = stamp,
+            demandRevision = 8L,
+        )
+
+        assertEquals(setOf(1L), demand.visibleBase.map { it.key.pageIdentity.pageId }.toSet())
+        assertTrue(demand.visibleHigh.isNotEmpty())
+        assertTrue(demand.guardHigh.isNotEmpty())
+        assertEquals(setOf(0L, 2L), demand.nearPageBase.map { it.key.pageIdentity.pageId }.toSet())
+        assertTrue(demand.guardHigh.none { it.key in demand.visibleHighKeys })
+    }
+
+    @Test
+    fun baseRasterIsFixedAndCappedForHugePage() {
+        val page = page(pageId = 1L, index = 0, top = 0f, width = 10_000f, height = 20_000f)
+        val scene = HistoryInkSceneSnapshot(identity, 1L, false, listOf(page))
+
+        val request = plan(scene, HistoryRect(0f, 0f, 100f, 100f)).visibleBase.single()
+
+        assertTrue(request.renderScale < HISTORY_BASE_RASTER_SCALE)
+        assertTrue(request.widthPx <= 2_048)
+        assertTrue(request.heightPx <= 2_048)
+    }
+
+    @Test
+    fun highRequestCarriesPaddedRasterAndUnpaddedCore() {
+        val scene = scene(pageCount = 1)
+
+        val request = plan(scene, HistoryRect(500f, 100f, 600f, 200f)).visibleHigh
+            .first { (it.key as HistoryHighKey).tileX == 0 }
+
+        assertTrue(request.renderDocumentRect.right > request.coreDocumentRect.right)
+        assertEquals(0f, request.coreDocumentRect.left, 0f)
+        assertFalse(request.renderDocumentRect == request.coreDocumentRect)
+    }
+
+    @Test
+    fun rasterRequestsPreserveSceneYAxisDirection() {
+        val normal = scene(pageCount = 1)
+        val inverted = normal.copy(invertYAxis = true)
+
+        assertFalse(plan(normal, HistoryRect(0f, 0f, 100f, 100f)).visibleBase.single().invertYAxis)
+        assertTrue(plan(inverted, HistoryRect(0f, 0f, 100f, 100f)).visibleBase.single().invertYAxis)
+        assertTrue(plan(inverted, HistoryRect(0f, 0f, 100f, 100f)).visibleHigh.single().invertYAxis)
+    }
+
+    private fun plan(scene: HistoryInkSceneSnapshot, viewport: HistoryRect): HistoryTileDemand =
+        HistoryTilePlanner.plan(
+            scene = scene,
+            viewport = viewport,
+            targetHighBucket = HistoryScaleBucketId(1_000),
+            includeVisibleHigh = true,
+            guardPolicy = HistoryHighGuardPolicy.NONE,
+            includeAdjacentBase = false,
+            completionStamp = stamp,
+            demandRevision = 1L,
+        )
+
+    private fun scene(pageCount: Int): HistoryInkSceneSnapshot = HistoryInkSceneSnapshot(
+        identity = identity,
+        sceneGeneration = 5L,
+        invertYAxis = false,
+        pages = List(pageCount) { index ->
+            page(
+                pageId = index.toLong(),
+                index = index,
+                top = index * 1_000f,
+                width = 1_000f,
+                height = 900f,
+            )
+        },
+    )
+
+    private fun page(pageId: Long, index: Int, top: Float, width: Float, height: Float): HistoryPageSnapshot {
+        val rect = HistoryRect(0f, top, width, top + height)
+        return HistoryPageSnapshot(
+            identity = HistoryPageIdentity(identity, pageId, index, rect),
+            strokes = emptyList(),
+        )
+    }
+}

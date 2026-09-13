@@ -86,8 +86,6 @@ data class InkHistoryRenderState(
     val onRenderedStrokeIds: ((RenderedStrokeConfirmation) -> Unit)? = null,
     val historyFrameId: Long = 0L,
     val onHistoryTileFrameDiagnostics: ((HistoryTileFrameDiagnostics) -> Unit)? = null,
-    val historyTileInvalidation: HistoryTileInvalidation? = null,
-    val historyTileAppendMutation: HistoryTileAppendMutation? = null,
     /** Completion bridge for the persistent-layer coordinator; cache ownership remains renderer-local. */
     val onHistoryTileCached: ((HistoryTileCachedEvent) -> Unit)? = null,
     /** Requests one more frame only after a bounded zoom-gap raster made progress. */
@@ -244,12 +242,6 @@ data class HistoryTileFrameDiagnostics(
     val zoomOutCoverageSuppressedByEnvironment: Boolean = false,
 )
 
-data class HistoryTileAppendMutation(
-    val addedStrokes: List<Stroke>,
-    val baseContentRevision: Long,
-    val targetContentRevision: Long,
-)
-
 enum class ScrollDirection {
     Up,
     Down,
@@ -257,6 +249,14 @@ enum class ScrollDirection {
 }
 
 interface InkHistoryRenderer {
+    fun usesEventDrivenDemand(): Boolean {
+        return false
+    }
+
+    /** Publishes immutable scene/viewport demand before the draw-only composition pass. */
+    fun prepare(state: InkHistoryRenderState) {
+    }
+
     fun render(
         canvas: Canvas,
         state: InkHistoryRenderState,
@@ -277,6 +277,10 @@ interface InkHistoryRenderer {
     fun cancelPrefetch(reason: String) {
     }
 
+    fun clearDemand() {
+        cancelPrefetch("clear-demand")
+    }
+
     fun nextPrefetchDelayMs(): Long {
         return 16L
     }
@@ -290,6 +294,9 @@ interface InkHistoryRenderer {
     /** Live reconstructible bitmap memory owned by this renderer. */
     fun residentBitmapBytes(): Long {
         return 0L
+    }
+
+    fun close() {
     }
 }
 

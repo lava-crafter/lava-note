@@ -136,7 +136,7 @@ content, and history children from one host:
 ```text
 page/PDF background
 -> ordered image and math body nodes
--> committed history tiles
+-> committed ink history (BASE + HIGH)
 -> active ink/handoff overlays
 -> selection and prediction overlays
 ```
@@ -148,16 +148,19 @@ scene order. Math interaction chrome remains in the UI overlay above realtime
 ink. History renderers only draw committed strokes; image changes do not
 invalidate history tiles.
 
-`HistoryCanvasView` adapts Android View drawing and scheduling to
-`InkHistoryRenderer`. `TiledInkHistoryRenderer` owns committed ink tile caching
-and prefetch. `PdfRenderCoordinator` owns asynchronous PDF rendering and
-multi-quality bitmap caches. Predicted strokes are transient and never enter
-history or storage. Layer order is currently runtime-only: storage, layer
-controls, and export migration remain future work.
+`HistoryCanvasView` adapts Android View composition to `InkHistoryRenderer`.
+`BaseHighInkHistoryRenderer` publishes immutable, page-anchored demand from the
+shared render-coordinator cycle. One history worker produces transparent BASE
+page bitmaps and fixed-grid HIGH tiles; BASE remains visible until a complete
+visible HIGH set commits atomically. `PdfRenderCoordinator` independently owns
+asynchronous PDF rendering and multi-quality bitmap caches. Predicted strokes
+are transient and never enter history or storage. Layer order is currently
+runtime-only: storage, layer controls, and export migration remain future work.
 
-Cache eviction, prefetch selection, PDF queue policy, bitmap retirement, and
-render diagnostics are isolated as testable rendering-policy helpers. Android
-View callback timing remains in `HistoryCanvasView`.
+History and PDF retain separate queue, cache, and bitmap-retirement ownership.
+History draw passes only compose ready snapshots or the current immutable vector
+fallback; they never rasterize cache misses synchronously. Android View callback
+timing remains in `HistoryCanvasView`.
 
 ## Module boundary decision
 
