@@ -55,7 +55,7 @@ internal class CanvasViewportController(
     private val historyCanvasViewProvider: () -> HistoryCanvasView?,
     private val historyRedrawScheduler: HistoryRedrawScheduler,
     private val onViewportFlingFinished: () -> Unit,
-    private val bottomEdgePullReleaseListener: BottomEdgePullReleaseListener = BottomEdgePullReleaseListener {},
+    private val bottomEdgePullReleaseListener: BottomEdgePullReleaseListener = BottomEdgePullReleaseListener { false },
     private val onViewportSpringBackFinished: () -> Unit = {},
     private val awaitFrameNanos: suspend () -> Long = { withFrameNanos { it } },
 ) {
@@ -368,9 +368,14 @@ internal class CanvasViewportController(
         maximumOverscrollPx: Float,
     ): PreciseViewportPosition {
         rememberViewportBounds(viewportWidth, viewportHeight, toolbarHeightPx, canvasTopGapPx)
+        val undampedProposedDocumentY = VerticalViewportBoundaryPolicy.undampedProposedDocumentY(
+            visualProposedDocumentY = proposedScreenOriginDocumentY,
+            previousResult = verticalOverscroll,
+            scale = currentScale,
+        )
         val strictPosition = normalizedViewportPosition(
             proposedScreenOriginDocumentX = proposedScreenOriginDocumentX,
-            proposedScreenOriginDocumentY = proposedScreenOriginDocumentY,
+            proposedScreenOriginDocumentY = undampedProposedDocumentY,
             currentScale = currentScale,
             viewportWidth = viewportWidth,
             viewportHeight = viewportHeight,
@@ -378,7 +383,7 @@ internal class CanvasViewportController(
             canvasTopGapPx = canvasTopGapPx,
         )
         val boundaryResult = VerticalViewportBoundaryPolicy.resolveDirectDrag(
-            proposedDocumentY = proposedScreenOriginDocumentY,
+            proposedDocumentY = undampedProposedDocumentY,
             strictDocumentY = strictPosition.screenOriginDocumentY,
             scale = currentScale,
             viewportHeightPx = viewportHeight,
@@ -390,17 +395,29 @@ internal class CanvasViewportController(
 
     fun hasDirectTouchOverscroll(): Boolean = verticalOverscroll?.edge != null
 
-    fun springBackIfNeeded(): Boolean {
+    fun currentBottomEdgePullDistancePx(): Float {
+        return verticalOverscroll
+            ?.takeIf { it.edge == ViewportEdge.Bottom }
+            ?.pullDistancePx
+            ?: 0f
+    }
+
+    fun springBackIfNeeded(
+        releaseListener: BottomEdgePullReleaseListener = bottomEdgePullReleaseListener,
+    ): Boolean {
         val overscroll = verticalOverscroll ?: return false
-        if (overscroll.edge == ViewportEdge.Bottom) {
-            bottomEdgePullReleaseListener.onBottomEdgePullReleased(
+        val releaseConsumed = if (overscroll.edge == ViewportEdge.Bottom) {
+            releaseListener.onBottomEdgePullReleased(
                 BottomEdgePullRelease(
+                    pullDistancePx = overscroll.pullDistancePx,
                     overscrollDistancePx = overscroll.overscrollDistancePx,
                     releaseVelocityPxPerSecond = 0f,
                     gestureDurationMs = 0L,
                     wasDirectTouch = true,
                 ),
             )
+        } else {
+            false
         }
         val startPosition = currentPreciseViewportPosition()
         val targetPosition = normalizedViewportPosition(
@@ -412,6 +429,13 @@ internal class CanvasViewportController(
             toolbarHeightPx = lastToolbarHeight,
             canvasTopGapPx = lastCanvasTopGap,
         )
+        if (releaseConsumed) {
+            verticalOverscroll = null
+            if (startPosition != targetPosition) {
+                state.updateViewport(targetPosition)
+            }
+            return false
+        }
         if (startPosition == targetPosition) {
             verticalOverscroll = null
             return false
@@ -472,6 +496,7 @@ internal class CanvasViewportController(
     }
 
     fun cancelFling() {
+        val hadDirectTouchOverscroll = verticalOverscroll != null
         flingLifecycle.invalidate()
         viewportScroller.forceFinished(true)
         state.viewportFlingJob?.cancel()
@@ -482,6 +507,20 @@ internal class CanvasViewportController(
             flingOwnsTransforming = false
             springBackOwnsTransforming = false
             state.isTransforming = false
+        }
+        if (hadDirectTouchOverscroll) {
+            val currentPosition = currentPreciseViewportPosition()
+            val targetPosition = normalizedViewportPosition(
+                proposedScreenOriginDocumentX = currentPosition.screenOriginDocumentX,
+                proposedScreenOriginDocumentY = currentPosition.screenOriginDocumentY,
+                currentScale = currentPosition.scale,
+                viewportWidth = lastViewportWidth,
+                viewportHeight = lastViewportHeight,
+                toolbarHeightPx = lastToolbarHeight,
+                canvasTopGapPx = lastCanvasTopGap,
+            )
+            verticalOverscroll = null
+            if (currentPosition != targetPosition) state.updateViewport(targetPosition)
         }
     }
 

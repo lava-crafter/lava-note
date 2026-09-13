@@ -42,8 +42,8 @@ internal class CanvasPageController(
         canvasTopGapPx: Float,
         setOffsets: (Float, Float) -> Unit,
         clearSelectionUi: () -> Unit,
-    ) {
-        persistChanges("addStandardPage noteId=$noteId") {
+    ): Job {
+        return persistChanges("addStandardPage noteId=$noteId") {
             val result = contentRepository.addStandardPage(noteId, currentBranchId()) ?: return@persistChanges
             documentState.pageContents.clear()
             documentState.pageContents.addAll(result.pageContents)
@@ -51,7 +51,6 @@ internal class CanvasPageController(
             refreshPreview("addStandardPage noteId=$noteId")
 
             val updatedLayout = viewportController.currentPageLayout() ?: return@persistChanges
-            viewportController.persistCanvasMetrics()
             clearSelectionUi()
 
             val newPageIndex = updatedLayout.pageIndexForId(result.affectedPageId) ?: return@persistChanges
@@ -66,6 +65,7 @@ internal class CanvasPageController(
                 canvasTopGapPx = canvasTopGapPx,
             )
             setOffsets(normalizedOffsets.x, normalizedOffsets.y)
+            viewportController.persistCanvasMetrics()
         }
     }
 

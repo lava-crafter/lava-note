@@ -136,6 +136,8 @@ import com.lavacrafter.notes.canvas.history.CanvasHistoryActions
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.canvas.viewport.rememberCanvasFastScrollState
 import com.lavacrafter.notes.canvas.viewport.CanvasViewportPersistenceCoordinator
+import com.lavacrafter.notes.canvas.viewport.BottomEdgePageCreationPolicy
+import com.lavacrafter.notes.canvas.viewport.BottomEdgePullReleaseListener
 import com.lavacrafter.notes.canvas.page.CanvasNextPageRequest
 import com.lavacrafter.notes.canvas.page.rememberCanvasRoutePageActions
 import com.lavacrafter.notes.data.*
@@ -1275,6 +1277,17 @@ internal fun CanvasScreen(
         val minCanvasScale = routeMetrics.minCanvasScale
         val pageCount = routeMetrics.pageCount
         val currentPageIndex = routeMetrics.currentPageIndex
+        val requiredBottomEdgePullDistancePx = with(density) { 180.dp.toPx() }
+        val bottomEdgePageCreationProgress = if (
+            !readingMode && currentPageIndex == pageCount - 1
+        ) {
+            BottomEdgePageCreationPolicy.progress(
+                pullDistancePx = viewportController.currentBottomEdgePullDistancePx(),
+                requiredPullDistancePx = requiredBottomEdgePullDistancePx,
+            )
+        } else {
+            0f
+        }
 
         fun showReadingPage(index: Int, forceFit: Boolean = false) {
             val layout = pageLayout ?: return
@@ -1401,6 +1414,7 @@ internal fun CanvasScreen(
                     setOffsets = { newOffsetX, newOffsetY ->
                         offsetX = newOffsetX
                         offsetY = newOffsetY
+                        publishSettledViewportMotion("page_added")
                     },
                     clearSelectionUi = {
                         selectionMenuVisible = false
@@ -1609,7 +1623,24 @@ internal fun CanvasScreen(
             onTouchNavigationInteractionEnd = {
                 endViewportTouchInteraction()
             },
-            springBackViewportIfNeeded = viewportController::springBackIfNeeded,
+            springBackViewportIfNeeded = {
+                var shouldAddPage = false
+                val springBackStarted = viewportController.springBackIfNeeded(
+                    BottomEdgePullReleaseListener { release ->
+                        shouldAddPage = !readingMode &&
+                            currentPageIndex == pageCount - 1 &&
+                            !pageActions.inFlight &&
+                            BottomEdgePageCreationPolicy.shouldCreatePage(
+                                release = release,
+                                requiredPullDistancePx = requiredBottomEdgePullDistancePx,
+                            ) &&
+                            !notifyIfDocumentMutationBlocked()
+                        shouldAddPage
+                    },
+                )
+                if (shouldAddPage) addNextPage()
+                springBackStarted
+            },
             onViewportSettled = ::publishSettledViewportMotion,
             onTouchNavigationRejected = ::cancelCanvasLongPress,
             canStartViewportFling = {
@@ -2092,6 +2123,7 @@ internal fun CanvasScreen(
                 state = CanvasRouteLayerStateFactory.overlay(
                     pageLayout = pageLayout,
                     pageCount = pageCount,
+                    bottomEdgePageCreationProgress = bottomEdgePageCreationProgress,
                     viewportTransform = viewportTransform,
                     viewportScale = viewportScale,
                     offsetX = offsetX,

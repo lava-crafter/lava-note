@@ -40,20 +40,19 @@ internal class CanvasRoutePageActions(
         private set
 
     fun addNextPage(request: CanvasNextPageRequest) {
-        if (notifyIfDocumentMutationBlocked()) {
-            return
+        runPageOperation {
+            pageController.addNextPageAndScrollToIt(
+                currentOffsetX = request.currentOffsetX,
+                viewportWidth = request.viewportWidth,
+                viewportHeight = request.viewportHeight,
+                currentScale = request.currentScale,
+                topAnchorY = request.topAnchorY,
+                toolbarHeightPx = request.toolbarHeightPx,
+                canvasTopGapPx = request.canvasTopGapPx,
+                setOffsets = request.setOffsets,
+                clearSelectionUi = request.clearSelectionUi,
+            )
         }
-        pageController.addNextPageAndScrollToIt(
-            currentOffsetX = request.currentOffsetX,
-            viewportWidth = request.viewportWidth,
-            viewportHeight = request.viewportHeight,
-            currentScale = request.currentScale,
-            topAnchorY = request.topAnchorY,
-            toolbarHeightPx = request.toolbarHeightPx,
-            canvasTopGapPx = request.canvasTopGapPx,
-            setOffsets = request.setOffsets,
-            clearSelectionUi = request.clearSelectionUi,
-        )
     }
 
     fun insertPageAfter(pageIndex: Int) {

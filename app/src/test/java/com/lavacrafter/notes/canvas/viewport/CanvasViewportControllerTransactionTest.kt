@@ -108,6 +108,47 @@ class CanvasViewportControllerTransactionTest {
         }
     }
 
+    @Test
+    fun consumedBottomPullReleaseSnapsToBoundaryAndExposesPullDistance() {
+        val state = preparedState()
+        val controller = controller(state)
+        val bottomBoundary = controller.normalizedViewportPosition(
+            proposedScreenOriginDocumentX = 0.0,
+            proposedScreenOriginDocumentY = 10_000.0,
+            currentScale = 1f,
+            viewportWidth = VIEWPORT_WIDTH,
+            viewportHeight = VIEWPORT_HEIGHT,
+            toolbarHeightPx = TOOLBAR_HEIGHT,
+            canvasTopGapPx = 0f,
+        )
+        state.updateViewport(bottomBoundary)
+        val overscrolled = controller.positionForDirectDrag(
+            proposedScreenOriginDocumentX = bottomBoundary.screenOriginDocumentX,
+            proposedScreenOriginDocumentY = bottomBoundary.screenOriginDocumentY + 200.0,
+            currentScale = 1f,
+            viewportWidth = VIEWPORT_WIDTH,
+            viewportHeight = VIEWPORT_HEIGHT,
+            toolbarHeightPx = TOOLBAR_HEIGHT,
+            canvasTopGapPx = 0f,
+            maximumOverscrollPx = 72f,
+        )
+        state.updateViewport(overscrolled)
+        var release: BottomEdgePullRelease? = null
+
+        val springBackStarted = controller.springBackIfNeeded(
+            BottomEdgePullReleaseListener {
+                release = it
+                true
+            },
+        )
+
+        assertFalse(springBackStarted)
+        assertEquals(200f, requireNotNull(release).pullDistancePx, 0.001f)
+        assertEquals(bottomBoundary, state.preciseViewportPosition())
+        assertFalse(controller.hasDirectTouchOverscroll())
+        assertEquals(0f, controller.currentBottomEdgePullDistancePx(), 0.001f)
+    }
+
     private fun controller(
         state: CanvasUiState,
         scope: CoroutineScope = CoroutineScope(Dispatchers.Unconfined),
