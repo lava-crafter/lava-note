@@ -96,6 +96,27 @@ class HistoryTilePlannerTest {
         assertTrue(plan(inverted, HistoryRect(0f, 0f, 100f, 100f)).visibleHigh.single().invertYAxis)
     }
 
+    @Test
+    fun appendDirtySetUsesPaddedRenderRectsAcrossTileBoundary() {
+        val scene = scene(pageCount = 1)
+
+        val demand = HistoryTilePlanner.plan(
+            scene = scene,
+            viewport = HistoryRect(0f, 0f, 900f, 100f),
+            targetHighBucket = HistoryScaleBucketId(1_000),
+            includeVisibleHigh = true,
+            guardPolicy = HistoryHighGuardPolicy.NONE,
+            includeAdjacentBase = false,
+            completionStamp = stamp,
+            demandRevision = 1L,
+            mutationKind = HistoryMutationKind.APPEND,
+            appendDirtyBoundsByPageId = mapOf(0L to listOf(HistoryRect(520f, 10f, 521f, 20f))),
+            appendStrokeIds = setOf(42),
+        )
+
+        assertEquals(setOf(0, 1), demand.appendDirtyVisibleHighKeys.mapTo(linkedSetOf()) { it.tileX })
+    }
+
     private fun plan(scene: HistoryInkSceneSnapshot, viewport: HistoryRect): HistoryTileDemand =
         HistoryTilePlanner.plan(
             scene = scene,

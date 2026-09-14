@@ -60,6 +60,26 @@ class HistoryRenderParticipantTest {
         assertEquals(1, coverageRequests)
     }
 
+    @Test
+    fun realtimeInkEndedRequestsCoveragePlan() {
+        var coverageRequests = 0
+        val motion = CanvasViewportMotionTracker().resolve(
+            CanvasViewportMotionInput(RectF(0f, 0f, 100f, 100f), 2f, 2f, false, false, false, false),
+        )
+        val context = CanvasRenderContext(testScene(), motion, motion.anchorGeneration, true, 1L)
+        val participant = HistoryRenderParticipant(
+            onCoveragePlanRequested = { _, _ ->
+                coverageRequests += 1
+                CanvasRenderUiUpdate()
+            },
+        )
+
+        val update = participant.onRenderEvent(context, CanvasRenderEvent.RealtimeInkEnded)
+
+        assertEquals(1, coverageRequests)
+        assertEquals(setOf(CanvasRenderResourceKind.InkHistory), update.invalidateResources)
+    }
+
     private fun testScene() = CanvasSceneCoordinator().snapshot(
         CanvasSceneInput(
             noteId = 1L, branchId = "main", drawingData = DrawingData(), layoutRevision = 0L,

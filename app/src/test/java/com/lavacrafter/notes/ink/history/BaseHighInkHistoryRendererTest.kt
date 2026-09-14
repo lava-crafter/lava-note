@@ -188,7 +188,7 @@ class BaseHighInkHistoryRendererTest {
             renderer.render(Canvas(frame), appended) { }
 
             assertEquals(128, Color.alpha(frame.getPixel(50, 50)))
-            assertTrue(Color.red(frame.getPixel(50, 50)) > 240)
+            assertTrue(Color.blue(frame.getPixel(50, 50)) > 240)
             assertEquals(1, diagnostics?.appendSafeCompositeTileCount)
             frame.recycle()
         } finally {
@@ -228,6 +228,50 @@ class BaseHighInkHistoryRendererTest {
             frame.recycle()
         } finally {
             rasterizer.releaseBlockedCall.countDown()
+            renderer.close()
+            backgroundRenderer.close()
+        }
+    }
+
+    @Test
+    fun appendDoesNotConfirmOverlayStrokeUntilDirtyHighHandoffCompletes() {
+        val renderer = renderer(SceneIdsRasterizer())
+        val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val drawingData = DrawingData()
+        val confirmations = mutableListOf<RenderedStrokeConfirmation>()
+        val first = state(drawingData, backgroundRenderer).copy(onRenderedStrokeIds = confirmations::add)
+        try {
+            renderer.prepare(first)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+
+            val added = testStroke(42)
+            drawingData.strokes.add(added)
+            val realtimeAppend = first.copy(
+                sceneGeneration = 2L,
+                contentRevision = drawingData.contentRevision,
+                historyInvalidationScope = HistoryInvalidationScope.handoffStrokeAdded(added),
+                deferCacheMisses = true,
+            )
+            renderer.prepare(realtimeAppend)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+
+            val sourceFrame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            renderer.render(Canvas(sourceFrame), realtimeAppend)
+            assertTrue(confirmations.none { 42 in it.strokeIds })
+            sourceFrame.recycle()
+
+            val settled = realtimeAppend.copy(
+                deferCacheMisses = false,
+                historyInvalidationScope = HistoryInvalidationScope.None,
+            )
+            renderer.prepare(settled)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+
+            val targetFrame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            renderer.render(Canvas(targetFrame), settled)
+            assertTrue(confirmations.any { 42 in it.strokeIds })
+            targetFrame.recycle()
+        } finally {
             renderer.close()
             backgroundRenderer.close()
         }
@@ -313,6 +357,18 @@ class BaseHighInkHistoryRendererTest {
             val bitmap = Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(color)
             return HistoryRasterResult.Success(bitmap, renderedStrokeIds)
+        }
+    }
+
+    private class SceneIdsRasterizer : HistoryRasterizer {
+        override fun rasterize(request: HistoryRasterRequest, isCanceled: () -> Boolean): HistoryRasterResult {
+            if (isCanceled()) return HistoryRasterResult.StaleOrCanceled
+            val bitmap = Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(Color.argb(128, 0, 0, 255))
+            return HistoryRasterResult.Success(
+                bitmap = bitmap,
+                renderedStrokeIds = request.page.strokes.mapTo(linkedSetOf()) { it.stroke.id },
+            )
         }
     }
 }

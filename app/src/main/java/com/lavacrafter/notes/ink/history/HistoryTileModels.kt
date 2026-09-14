@@ -157,6 +157,9 @@ internal data class HistoryTileDemand(
     val contentIdentity: HistoryContentIdentity,
     val targetHighBucket: HistoryScaleBucketId,
     val mutationKind: HistoryMutationKind = HistoryMutationKind.NONE,
+    /** Conservative current-scene bounds for every stroke appended since the presented source. */
+    val appendDirtyBoundsByPageId: Map<Long, List<HistoryRect>> = emptyMap(),
+    val appendStrokeIds: Set<Int> = emptySet(),
     val visibleBase: List<HistoryRasterRequest> = emptyList(),
     val visibleHigh: List<HistoryRasterRequest> = emptyList(),
     val guardHigh: List<HistoryRasterRequest> = emptyList(),
@@ -169,6 +172,12 @@ internal data class HistoryTileDemand(
     val visibleBaseKeys: Set<HistoryBaseKey> = visibleBase.mapTo(LinkedHashSet()) { it.key as HistoryBaseKey }
     val visibleHighKeys: Set<HistoryHighKey> = visibleHigh.mapTo(LinkedHashSet()) { it.key as HistoryHighKey }
     val guardHighKeys: Set<HistoryHighKey> = guardHigh.mapTo(LinkedHashSet()) { it.key as HistoryHighKey }
+    val appendDirtyVisibleHighKeys: Set<HistoryHighKey> = visibleHigh.asSequence()
+        .filter { request ->
+            appendDirtyBoundsByPageId[request.page.identity.pageId].orEmpty()
+                .any(request.renderDocumentRect::intersects)
+        }
+        .mapTo(LinkedHashSet()) { it.key as HistoryHighKey }
 
     companion object {
         fun empty(revision: Long, identity: HistoryContentIdentity): HistoryTileDemand = HistoryTileDemand(
@@ -231,6 +240,15 @@ internal data class HistoryCoordinatorSnapshot(
     val admissionFailureCount: Long,
     val appendSafeBaseCount: Int,
     val budgetBlockedVisibleHighCount: Int,
+    val fallbackHighCount: Int = 0,
+    val appendDirtyPendingCount: Int = 0,
+    val appendTransitionActive: Boolean = false,
+)
+
+internal data class HistoryHighPresentation(
+    val currentKeys: Set<HistoryHighKey>,
+    val fallbackKeys: Set<HistoryHighKey>,
+    val appendTransitionActive: Boolean,
 )
 
 internal data class HistoryDisplayPlan(

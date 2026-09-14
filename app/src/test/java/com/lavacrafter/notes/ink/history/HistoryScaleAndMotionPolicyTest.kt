@@ -37,6 +37,16 @@ class HistoryScaleAndMotionPolicyTest {
     }
 
     @Test
+    fun ordinaryPanKeepsVisibleHighAndGuardWhileHoldingBucket() {
+        val plan = HistoryMotionPolicy.planFor(HistoryMotionState.PAN)
+
+        assertTrue(plan.enqueueVisibleHigh)
+        assertTrue(plan.includeHighGuard)
+        assertFalse(plan.includeAdjacentBase)
+        assertTrue(plan.holdStableHighBucket)
+    }
+
+    @Test
     fun realtimeInkOverridesViewportState() {
         assertEquals(
             HistoryMotionState.REALTIME_INK,

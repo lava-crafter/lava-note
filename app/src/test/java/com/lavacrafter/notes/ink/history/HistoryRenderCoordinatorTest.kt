@@ -35,7 +35,7 @@ class HistoryRenderCoordinatorTest {
     }
 
     @Test
-    fun visibleHighCommitsOnlyWhenWholeVisibleSetIsReady() {
+    fun visibleHighBecomesPresentableAsEachTileIsReady() {
         val rasterizer = FakeRasterizer(blockCall = 2)
         val coordinator = coordinator(rasterizer)
         val first = highRequest(content, 0)
@@ -44,7 +44,7 @@ class HistoryRenderCoordinatorTest {
             coordinator.publishDemand(demand(1L, listOf(first, second)))
             assertTrue(rasterizer.blockedCallStarted.await(2, TimeUnit.SECONDS))
             assertNotNull(coordinator.getHigh(first.key as HistoryHighKey))
-            assertTrue(coordinator.committedHighKeys().isEmpty())
+            assertEquals(setOf(first.key), coordinator.committedHighKeys())
 
             rasterizer.releaseBlockedCall.countDown()
 
@@ -127,6 +127,33 @@ class HistoryRenderCoordinatorTest {
     }
 
     @Test
+    fun scaleChangeKeepsOldHighAsFallbackUntilTargetTileIsReady() {
+        val rasterizer = FakeRasterizer(blockCall = 2)
+        val coordinator = coordinator(rasterizer)
+        val old = highRequest(content, 0, HistoryScaleBucketId(1_000))
+        val target = highRequest(content, 0, HistoryScaleBucketId(1_250))
+        try {
+            coordinator.publishDemand(demand(1L, listOf(old)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(old.key) })
+
+            coordinator.publishDemand(demand(2L, listOf(target)))
+            assertTrue(rasterizer.blockedCallStarted.await(2, TimeUnit.SECONDS))
+
+            val pending = coordinator.highPresentation()
+            assertTrue(pending.currentKeys.isEmpty())
+            assertEquals(setOf(old.key), pending.fallbackKeys)
+
+            rasterizer.releaseBlockedCall.countDown()
+
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(target.key) })
+            assertTrue(coordinator.highPresentation().fallbackKeys.isEmpty())
+        } finally {
+            rasterizer.releaseBlockedCall.countDown()
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun visibleHighSetLargerThanBudgetIsSuppressedWithoutPermanentPendingWork() {
         val rasterizer = FakeRasterizer()
         val coordinator = HistoryRenderCoordinator(
@@ -166,7 +193,8 @@ class HistoryRenderCoordinatorTest {
 
             rasterizer.releaseBlockedCall.countDown()
             assertTrue(eventually { coordinator.getBase(currentBase.key as HistoryBaseKey) != null })
-            assertTrue(eventually { coordinator.getAppendSafeBase(currentBase.key.pageIdentity) == null })
+            assertNotNull(coordinator.getAppendSafeBase(currentBase.key.pageIdentity))
+            assertTrue(coordinator.isAppendTransitionActive())
         } finally {
             rasterizer.releaseBlockedCall.countDown()
             coordinator.close()
@@ -174,7 +202,7 @@ class HistoryRenderCoordinatorTest {
     }
 
     @Test
-    fun currentBaseReplacesAppendSafeBaseWhenBudgetFitsOnlyOneSnapshot() {
+    fun appendSafeBaseIsNotDroppedWhileOverlayOwnsTheAppend() {
         val rasterizer = FakeRasterizer()
         val coordinator = HistoryRenderCoordinator(
             rasterizer = rasterizer,
@@ -190,9 +218,161 @@ class HistoryRenderCoordinatorTest {
 
             coordinator.publishDemand(baseDemand(2L, currentBase, HistoryMutationKind.APPEND))
 
-            assertTrue(eventually { coordinator.getBase(currentBase.key as HistoryBaseKey) != null })
-            assertEquals(null, coordinator.getAppendSafeBase(currentBase.key.pageIdentity))
             assertTrue(eventually { !coordinator.hasPendingWork() })
+            assertEquals(null, coordinator.getBase(currentBase.key as HistoryBaseKey))
+            assertNotNull(coordinator.getAppendSafeBase(currentBase.key.pageIdentity))
+            assertTrue(coordinator.isAppendTransitionActive())
+            assertTrue(eventually { !coordinator.hasPendingWork() })
+        } finally {
+            coordinator.close()
+        }
+    }
+
+
+    @Test
+    fun appendRekeysCleanHighAndAtomicallyHandsOffDirtyVisibleHigh() {
+        val rasterizer = FakeRasterizer(blockCall = 3)
+        val coordinator = coordinator(rasterizer)
+        val first = highRequest(content, 0)
+        val second = highRequest(content, 1)
+        val appendedContent = content.copy(contentRevision = 2L)
+        val targetFirst = highRequest(appendedContent, 0)
+        val targetSecond = highRequest(appendedContent, 1)
+        try {
+            coordinator.publishDemand(demand(1L, listOf(first, second)))
+            assertTrue(eventually { coordinator.committedHighKeys().size == 2 })
+
+            coordinator.publishDemand(
+                HistoryTileDemand(
+                    revision = 2L,
+                    sceneGeneration = 2L,
+                    contentIdentity = appendedContent,
+                    targetHighBucket = HistoryScaleBucketId(1_000),
+                    mutationKind = HistoryMutationKind.APPEND,
+                    appendDirtyBoundsByPageId = mapOf(1L to listOf(HistoryRect(4f, 0f, 8f, 4f))),
+                    appendStrokeIds = setOf(42),
+                    visibleHigh = listOf(targetFirst, targetSecond),
+                ),
+            )
+            assertTrue(rasterizer.blockedCallStarted.await(2, TimeUnit.SECONDS))
+
+            val pending = coordinator.highPresentation()
+            assertEquals(setOf(targetFirst.key), pending.currentKeys)
+            assertEquals(setOf(second.key), pending.fallbackKeys)
+            assertTrue(pending.appendTransitionActive)
+            assertEquals(3, rasterizer.callCount.get())
+
+            rasterizer.releaseBlockedCall.countDown()
+
+            assertTrue(eventually { !coordinator.isAppendTransitionActive() })
+            assertEquals(setOf(targetFirst.key, targetSecond.key), coordinator.committedHighKeys())
+            assertTrue(coordinator.highPresentation().fallbackKeys.isEmpty())
+        } finally {
+            rasterizer.releaseBlockedCall.countDown()
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun appendUsesBoundedTransitionHeadroomWithoutDroppingDirtyFallback() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = HistoryRenderCoordinator(
+            rasterizer = rasterizer,
+            baseCacheBytes = 1_024L,
+            highCacheBytes = 128L,
+            transitionHeadroomBytes = 64L,
+        )
+        val first = highRequest(content, 0)
+        val second = highRequest(content, 1)
+        val appendedContent = content.copy(contentRevision = 2L)
+        val targetFirst = highRequest(appendedContent, 0)
+        val targetSecond = highRequest(appendedContent, 1)
+        try {
+            coordinator.publishDemand(demand(1L, listOf(first, second)))
+            assertTrue(eventually { coordinator.committedHighKeys().size == 2 })
+
+            coordinator.publishDemand(
+                HistoryTileDemand(
+                    revision = 2L,
+                    sceneGeneration = 2L,
+                    contentIdentity = appendedContent,
+                    targetHighBucket = HistoryScaleBucketId(1_000),
+                    mutationKind = HistoryMutationKind.APPEND,
+                    appendDirtyBoundsByPageId = mapOf(1L to listOf(HistoryRect(4f, 0f, 8f, 4f))),
+                    appendStrokeIds = setOf(42),
+                    visibleHigh = listOf(targetFirst, targetSecond),
+                ),
+            )
+
+            assertTrue(eventually { !coordinator.isAppendTransitionActive() })
+            assertEquals(setOf(targetFirst.key, targetSecond.key), coordinator.committedHighKeys())
+            assertTrue(coordinator.snapshot().highCacheBytes <= coordinator.snapshot().highCacheBudgetBytes)
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun appendDuringScaleChangeKeepsFallbackUntilDirtyAndCleanTargetsAreReady() {
+        val rasterizer = FakeRasterizer(blockCall = 4)
+        val coordinator = coordinator(rasterizer)
+        val oldFirst = highRequest(content, 0)
+        val oldSecond = highRequest(content, 1)
+        val appendedContent = content.copy(contentRevision = 2L)
+        val dirtyTarget = highRequest(appendedContent, 1, HistoryScaleBucketId(1_250))
+        val cleanTarget = highRequest(appendedContent, 0, HistoryScaleBucketId(1_250))
+        try {
+            coordinator.publishDemand(demand(1L, listOf(oldFirst, oldSecond)))
+            assertTrue(eventually { coordinator.committedHighKeys().size == 2 })
+
+            coordinator.publishDemand(
+                HistoryTileDemand(
+                    revision = 2L,
+                    sceneGeneration = 2L,
+                    contentIdentity = appendedContent,
+                    targetHighBucket = HistoryScaleBucketId(1_250),
+                    mutationKind = HistoryMutationKind.APPEND,
+                    appendDirtyBoundsByPageId = mapOf(1L to listOf(HistoryRect(4f, 0f, 8f, 4f))),
+                    appendStrokeIds = setOf(42),
+                    visibleHigh = listOf(dirtyTarget, cleanTarget),
+                ),
+            )
+            assertTrue(rasterizer.blockedCallStarted.await(2, TimeUnit.SECONDS))
+
+            val pending = coordinator.highPresentation()
+            assertTrue(pending.appendTransitionActive)
+            assertTrue(pending.fallbackKeys.isNotEmpty())
+            assertTrue(pending.currentKeys.isEmpty())
+
+            rasterizer.releaseBlockedCall.countDown()
+            assertTrue(eventually { !coordinator.isAppendTransitionActive() })
+            assertEquals(setOf(dirtyTarget.key, cleanTarget.key), coordinator.committedHighKeys())
+        } finally {
+            rasterizer.releaseBlockedCall.countDown()
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun sequentialAppendKeepsOriginalSafeBaseInsteadOfIntermediateCandidate() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = coordinator(rasterizer)
+        val original = baseRequest(content)
+        val secondContent = content.copy(contentRevision = 2L)
+        val second = baseRequest(secondContent)
+        val thirdContent = content.copy(contentRevision = 3L)
+        val third = baseRequest(thirdContent)
+        try {
+            coordinator.publishDemand(baseDemand(1L, original, HistoryMutationKind.NONE))
+            assertTrue(eventually { coordinator.getBase(original.key as HistoryBaseKey) != null })
+            coordinator.publishDemand(baseDemand(2L, second, HistoryMutationKind.APPEND))
+            assertTrue(eventually { coordinator.getBase(second.key as HistoryBaseKey) != null })
+
+            coordinator.publishDemand(baseDemand(3L, third, HistoryMutationKind.APPEND))
+
+            val safe = coordinator.getAppendSafeBase(third.key.pageIdentity)
+            assertEquals(content.contentRevision, safe?.key?.pageIdentity?.content?.contentRevision)
+            assertEquals(null, coordinator.getBase(second.key as HistoryBaseKey))
         } finally {
             coordinator.close()
         }

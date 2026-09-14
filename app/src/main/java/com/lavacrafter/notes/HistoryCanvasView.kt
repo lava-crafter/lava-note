@@ -175,6 +175,8 @@ class HistoryCanvasView : View {
     @Volatile
     private var pendingDeferredHistoryCatchUp: Boolean = false
     @Volatile
+    private var pendingRealtimeInputSettle: Boolean = false
+    @Volatile
     private var pendingIdleHistoryPrefetch: Boolean = false
     @Volatile
     private var viewportGeneration: Long = 0L
@@ -266,6 +268,21 @@ class HistoryCanvasView : View {
             deferredHistoryCatchUpWanted = false
             logDebug("historyCatchUp: run postInvalidate")
             postInvalidateOnAnimation()
+        }
+    }
+    private val realtimeInputSettleRunnable = Runnable {
+        pendingRealtimeInputSettle = false
+        if (isRealtimeInputActive()) {
+            scheduleRealtimeInputSettle()
+        } else {
+            logDebug("historyRealtime: settled")
+            val settledCallback = onRealtimeInputSettled
+            if (settledCallback != null) {
+                settledCallback.invoke()
+            } else {
+                schedulePdfViewportPlan()
+                postInvalidateOnAnimation()
+            }
         }
     }
     private val fastScrollSettleRunnable = Runnable {
@@ -396,6 +413,9 @@ class HistoryCanvasView : View {
 
     /** Lets the owning canvas session publish realtime-ink motion through the shared tracker. */
     internal var onRealtimeInputActivity: (() -> Unit)? = null
+
+    /** Publishes the terminal non-realtime sample instead of waiting for unrelated UI activity. */
+    internal var onRealtimeInputSettled: (() -> Unit)? = null
 
     private val historyDebugTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
@@ -843,6 +863,7 @@ class HistoryCanvasView : View {
 
     fun markRealtimeInputActive() {
         realtimeInputActiveUntilUptimeMs = SystemClock.uptimeMillis() + REALTIME_INPUT_HISTORY_DEFER_WINDOW_MS
+        scheduleRealtimeInputSettle()
         cancelIdleHistoryPrefetch("realtime-input")
         if (onRealtimeInputActivity == null) {
             schedulePdfViewportPlan()
@@ -1441,6 +1462,7 @@ class HistoryCanvasView : View {
         cancelSettleInvalidate()
         cancelStableRenderScaleApply()
         cancelDeferredHistoryCatchUp()
+        cancelRealtimeInputSettle()
         cancelIdleHistoryPrefetch("detached")
         cancelPdfViewportPlan()
         pdfViewportMotionTracker.reset()
@@ -1464,6 +1486,19 @@ class HistoryCanvasView : View {
         pendingDeferredHistoryCatchUp = true
         logDebug("historyCatchUp: cacheMissDeferred active=${isRealtimeInputActive()} delay=$delayMs")
         postDelayed(deferredHistoryCatchUpRunnable, delayMs)
+    }
+
+    private fun scheduleRealtimeInputSettle() {
+        removeCallbacks(realtimeInputSettleRunnable)
+        val delayMs = (realtimeInputActiveUntilUptimeMs - SystemClock.uptimeMillis()).coerceAtLeast(0L) +
+            SETTLE_INVALIDATE_MARGIN_MS
+        pendingRealtimeInputSettle = true
+        postDelayed(realtimeInputSettleRunnable, delayMs)
+    }
+
+    private fun cancelRealtimeInputSettle() {
+        removeCallbacks(realtimeInputSettleRunnable)
+        pendingRealtimeInputSettle = false
     }
 
     private fun scheduleHistoryGapRecoveryProgress() {

@@ -124,6 +124,7 @@ internal class CanvasPersistentLayerHost(
         backgroundView.onCoordinatedPdfViewportTrigger = ::requestCoordinatedPdfViewportPlan
         historyView.onCoordinatedPdfViewportTrigger = ::requestCoordinatedPdfViewportPlan
         historyView.onRealtimeInputActivity = ::dispatchRealtimeInkMotion
+        historyView.onRealtimeInputSettled = ::dispatchRealtimeInkSettledMotion
         backgroundView.onPdfSnapshotUiUpdate = ::enqueuePdfSnapshotUiUpdate
         historyView.onHistorySnapshotUiUpdate = ::enqueueHistorySnapshotUiUpdate
         renderCoordinator.register(historyParticipant)
@@ -278,6 +279,9 @@ internal class CanvasPersistentLayerHost(
         // motion sample for this PDF plan.
         val renderState = backgroundView.snapshotRenderState() ?: historyView.snapshotRenderState()
         val motionInput = previousMotionInput.copy(
+            viewportRect = renderState?.viewportRect?.let(::RectF) ?: previousMotionInput.viewportRect,
+            stableScale = renderState?.stableRenderScale ?: previousMotionInput.stableScale,
+            liveScale = renderState?.viewportTransform?.safeScale ?: previousMotionInput.liveScale,
             isMoving = renderState?.isInteracting ?: previousMotionInput.isMoving,
             isFastScrolling = renderState?.isFastScrolling ?: previousMotionInput.isFastScrolling,
             zoomUnsettled = renderState?.let {
@@ -293,9 +297,33 @@ internal class CanvasPersistentLayerHost(
 
     private fun dispatchRealtimeInkMotion() {
         val scene = lastDispatchedScene ?: return
-        val motionInput = lastMotionInput?.copy(realtimeInk = true) ?: return
+        val motionInput = sampleCurrentMotionInput(realtimeInk = true) ?: return
         lastMotionInput = motionInput
-        renderCoordinator.dispatch(CanvasRenderEvent.ViewportChanged(scene), motionInput)
+        renderCoordinator.dispatch(CanvasRenderEvent.RealtimeInkStarted, motionInput)
+    }
+
+    private fun dispatchRealtimeInkSettledMotion() {
+        lastDispatchedScene ?: return
+        val motionInput = sampleCurrentMotionInput(realtimeInk = false) ?: return
+        lastMotionInput = motionInput
+        renderCoordinator.dispatch(CanvasRenderEvent.RealtimeInkEnded, motionInput)
+    }
+
+    private fun sampleCurrentMotionInput(realtimeInk: Boolean): CanvasViewportMotionInput? {
+        val previous = lastMotionInput ?: return null
+        val state = historyView.snapshotRenderState() ?: backgroundView.snapshotRenderState()
+        return previous.copy(
+            viewportRect = state?.viewportRect?.let(::RectF) ?: previous.viewportRect,
+            stableScale = state?.stableRenderScale ?: previous.stableScale,
+            liveScale = state?.viewportTransform?.safeScale ?: previous.liveScale,
+            isMoving = state?.isInteracting ?: previous.isMoving,
+            isFastScrolling = state?.isFastScrolling ?: previous.isFastScrolling,
+            zoomUnsettled = state?.let { it.pdfZoomingOutActive || it.viewportScaleUnsettled }
+                ?: previous.zoomUnsettled,
+            realtimeInk = realtimeInk,
+            documentVelocityX = state?.viewportMotion?.velocityX ?: previous.documentVelocityX,
+            documentVelocityY = state?.viewportMotion?.velocityY ?: previous.documentVelocityY,
+        )
     }
 
     private fun applyHistoryRenderContext(

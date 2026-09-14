@@ -16,9 +16,14 @@ internal class HistoryRenderParticipant(
         val contextUpdate = onEvent(context, event)
         if (!event.requestsHistoryCoveragePlan()) return contextUpdate
         val coverageUpdate = onCoveragePlanRequested(context, event)
+        val terminalInvalidate = if (event.containsRealtimeInkEnded()) {
+            setOf(CanvasRenderResourceKind.InkHistory)
+        } else {
+            emptySet()
+        }
         return CanvasRenderUiUpdate(
             requestPlanCycle = contextUpdate.requestPlanCycle || coverageUpdate.requestPlanCycle,
-            invalidateResources = contextUpdate.invalidateResources + coverageUpdate.invalidateResources,
+            invalidateResources = contextUpdate.invalidateResources + coverageUpdate.invalidateResources + terminalInvalidate,
         )
     }
 
@@ -33,7 +38,14 @@ internal class HistoryRenderParticipant(
                 event is CanvasRenderEvent.ContentInvalidated ||
                 event is CanvasRenderEvent.ViewportChanged ||
                 event is CanvasRenderEvent.InteractionEnded ||
+                event is CanvasRenderEvent.RealtimeInkStarted ||
+                event is CanvasRenderEvent.RealtimeInkEnded ||
                 event is CanvasRenderEvent.ResourceReady
         }
+    }
+
+    private fun CanvasRenderEvent.containsRealtimeInkEnded(): Boolean {
+        val events = (this as? CanvasRenderEvent.Batch)?.events ?: listOf(this)
+        return events.any { it is CanvasRenderEvent.RealtimeInkEnded }
     }
 }

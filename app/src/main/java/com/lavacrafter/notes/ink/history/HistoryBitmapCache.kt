@@ -52,15 +52,17 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
         snapshot: HistoryBitmapSnapshot<K>,
         protectedKeys: Set<K>,
         guardKeys: Set<K> = emptySet(),
+        maxResidentBytes: Long = budgetBytes,
     ): HistoryCacheAdmission {
-        if (snapshot.bitmap?.isRecycled == true || snapshot.allocationBytes > budgetBytes) {
+        val residentLimit = maxResidentBytes.coerceAtLeast(budgetBytes)
+        if (snapshot.bitmap?.isRecycled == true || snapshot.allocationBytes > residentLimit) {
             return HistoryCacheAdmission.TOO_LARGE
         }
         val retired = ArrayList<android.graphics.Bitmap>()
         val result = synchronized(lock) {
             val existing = entries[snapshot.key]
             var projected = residentBytes - (existing?.allocationBytes ?: 0L) + snapshot.allocationBytes
-            while (projected > budgetBytes) {
+            while (projected > residentLimit) {
                 val victim = selectVictimLocked(snapshot.key, protectedKeys, guardKeys)
                 if (victim == null) {
                     protectedEvictionAttempts += 1L
@@ -110,6 +112,29 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
         }
         retired.forEach(recycleGuard::retire)
         return count
+    }
+
+    /** Moves immutable bitmap ownership to an equivalent logical key without copying or recycling. */
+    fun rekey(
+        oldKey: K,
+        newKey: K,
+        transform: (HistoryBitmapSnapshot<K>) -> HistoryBitmapSnapshot<K>,
+    ): Boolean {
+        val retired = ArrayList<android.graphics.Bitmap>()
+        val moved = synchronized(lock) {
+            if (oldKey == newKey) return@synchronized entries.containsKey(oldKey)
+            val source = entries.remove(oldKey) ?: return@synchronized false
+            val replacement = transform(source)
+            require(replacement.key == newKey) { "Rekeyed history snapshot must use the target key" }
+            entries.remove(newKey)?.let { existing ->
+                residentBytes = (residentBytes - existing.allocationBytes).coerceAtLeast(0L)
+                if (existing.bitmap !== source.bitmap) existing.bitmap?.let(retired::add)
+            }
+            entries[newKey] = replacement
+            true
+        }
+        retired.forEach(recycleGuard::retire)
+        return moved
     }
 
     fun trimToBytes(targetBytes: Long, protectedKeys: Set<K>, guardKeys: Set<K> = emptySet()): Int {

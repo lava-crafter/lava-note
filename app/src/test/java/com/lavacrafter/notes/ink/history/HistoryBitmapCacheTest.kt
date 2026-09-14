@@ -61,15 +61,16 @@ class HistoryBitmapCacheTest {
     fun evictedBitmapRecyclesOnlyAfterActiveDrawPassEnds() {
         val cache = HistoryBitmapCache<HistoryHighKey>(64L, guard, preferGuardVictims = true)
         val original = snapshot(key(0), bitmap())
+        val originalBitmap = checkNotNull(original.bitmap)
         cache.put(original, emptySet())
         val drawPass = guard.acquireDrawPass()
 
         cache.clear()
 
-        assertFalse(original.bitmap!!.isRecycled)
+        assertFalse(originalBitmap.isRecycled)
         assertEquals(64L, guard.retiredByteCount())
         drawPass.close()
-        assertTrue(original.bitmap!!.isRecycled)
+        assertTrue(originalBitmap.isRecycled)
     }
 
     @Test
@@ -96,6 +97,23 @@ class HistoryBitmapCacheTest {
 
         assertEquals(2, cache.entryCount())
         assertEquals(1L, cache.evictionCount())
+    }
+
+    @Test
+    fun rekeyTransfersBitmapOwnershipWithoutCopyOrRecycle() {
+        val cache = HistoryBitmapCache<HistoryHighKey>(128L, guard, preferGuardVictims = true)
+        val source = snapshot(key(0), bitmap())
+        val targetContent = content.copy(contentRevision = 2L)
+        val targetKey = source.key.copy(pageIdentity = source.key.pageIdentity.copy(content = targetContent))
+        cache.put(source, emptySet())
+
+        assertTrue(cache.rekey(source.key, targetKey) { it.copy(key = targetKey) })
+
+        assertNull(cache.get(source.key))
+        assertTrue(cache.get(targetKey)?.bitmap === source.bitmap)
+        assertFalse(source.bitmap!!.isRecycled)
+        assertEquals(64L, cache.residentBytes())
+        cache.clear()
     }
 
     private fun key(x: Int): HistoryHighKey = HistoryHighKey(

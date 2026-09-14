@@ -383,6 +383,32 @@ class HistoryCanvasViewTest {
     }
 
     @Test
+    fun realtimeInputExpiryPublishesTerminalCoordinatorTrigger() {
+        val view = testHistoryCanvasView()
+        var settledCount = 0
+        view.onRealtimeInputSettled = { settledCount++ }
+
+        view.markRealtimeInputActive()
+        setPrivateLong(view, "realtimeInputActiveUntilUptimeMs", SystemClock.uptimeMillis() - 1L)
+        runPrivateRunnable(view, "realtimeInputSettleRunnable")
+
+        assertEquals(1, settledCount)
+        assertFalse(getPrivateBoolean(view, "pendingRealtimeInputSettle"))
+    }
+
+    @Test
+    fun standaloneRealtimeInputExpiryRequestsHistoryCatchUp() {
+        val view = testHistoryCanvasView()
+        view.onRealtimeInputSettled = null
+        view.markRealtimeInputActive()
+        setPrivateLong(view, "realtimeInputActiveUntilUptimeMs", SystemClock.uptimeMillis() - 1L)
+
+        runPrivateRunnable(view, "realtimeInputSettleRunnable")
+
+        assertTrue(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
+    }
+
+    @Test
     fun fastScrollSettlesWithoutAnotherViewportSampleAndRequestsCatchUp() {
         val view = testHistoryCanvasView()
         view.initData(DrawingData())

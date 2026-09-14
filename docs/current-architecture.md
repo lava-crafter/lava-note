@@ -151,13 +151,21 @@ invalidate history tiles.
 `HistoryCanvasView` adapts Android View composition to `InkHistoryRenderer`.
 `BaseHighInkHistoryRenderer` publishes immutable, page-anchored demand from the
 shared render-coordinator cycle. One history worker produces transparent BASE
-page bitmaps and fixed-grid HIGH tiles; BASE remains visible until a complete
-visible HIGH set commits atomically. Pure stroke append may retain the preceding
-BASE as a subset-safe handoff resource until the current BASE is ready; remove,
-replace, hidden-set, geometry, and unknown mutations reject preceding snapshots.
+page bitmaps and fixed-grid HIGH tiles. Same-content scale changes retain the
+previous HIGH bucket while current-bucket tiles take ownership progressively;
+BASE is clipped out under both, and fallback HIGH is clipped out under current
+HIGH so translucent ink is composed once. A verified pure stroke append rekeys
+unaffected HIGH tiles and rebuilds only padded tiles intersecting the appended
+stroke bounds. The realtime/handoff overlay owns the new strokes until that
+visible dirty subset commits atomically, after which history confirmation releases
+the overlay. Remove, replace, hidden-set, geometry, and unknown mutations reject
+preceding snapshots. A bounded scratch-backed transition allowance prevents the
+dirty handoff from deadlocking under normal cache pressure, and target planning
+selects a lower resident HIGH bucket instead of permanently suppressing HIGH.
 Settled HIGH scale buckets cover the canvas zoom range through `10x`; motion
-continues to reproject the last committed presentation without starting raster
-work. `PdfRenderCoordinator` independently owns
+continues to reproject the last presented HIGH without starting raster work.
+Realtime-input expiry and final scale settling publish explicit render events so
+HIGH convergence does not depend on another pointer or draw. `PdfRenderCoordinator` independently owns
 asynchronous PDF rendering and multi-quality bitmap caches. Predicted strokes
 are transient and never enter history or storage. Layer order is currently
 runtime-only: storage, layer controls, and export migration remain future work.
