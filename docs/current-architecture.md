@@ -137,7 +137,7 @@ content, and history children from one host:
 page/PDF background
 -> ordered image and math body nodes
 -> committed ink history (BASE + HIGH)
--> active ink/handoff overlays
+-> active realtime ink
 -> selection and prediction overlays
 ```
 
@@ -156,9 +156,11 @@ previous HIGH bucket while current-bucket tiles take ownership progressively;
 BASE is clipped out under both, and fallback HIGH is clipped out under current
 HIGH so translucent ink is composed once. A verified pure stroke append rekeys
 unaffected HIGH tiles and rebuilds only padded tiles intersecting the appended
-stroke bounds. The realtime/handoff overlay owns the new strokes until that
-visible dirty subset commits atomically, after which history confirmation releases
-the overlay. Remove, replace, hidden-set, geometry, and unknown mutations reject
+stroke bounds. During that rebuild, the history View draws appended strokes as an
+exact vector tail over retained tiles. Its draw confirmation releases the realtime
+copy; the same history View later replaces the vector tail and dirty HIGH tiles
+atomically. There is no third handoff View. Remove, replace, hidden-set, geometry,
+and unknown mutations reject
 preceding snapshots. A bounded scratch-backed transition allowance prevents the
 dirty handoff from deadlocking under normal cache pressure, and target planning
 selects a lower resident HIGH bucket instead of permanently suppressing HIGH.

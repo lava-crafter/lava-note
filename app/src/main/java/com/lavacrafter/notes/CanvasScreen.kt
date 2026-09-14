@@ -248,7 +248,6 @@ internal fun CanvasScreen(
     val persistentLayerHostRef = viewRefs.persistentLayerHostRef
     val pageBackgroundCanvasViewRef = viewRefs.pageBackgroundCanvasViewRef
     val historyCanvasViewRef = viewRefs.historyCanvasViewRef
-    val finishedStrokeHandoffOverlayRef = viewRefs.finishedStrokeHandoffOverlayRef
     val mathOverlayViewRef = viewRefs.mathOverlayViewRef
     val documentContentViewRef = viewRefs.documentContentViewRef
     val strokeSessionRef = remember { AtomicReference<CanvasStrokeSession?>(null) }
@@ -706,17 +705,12 @@ internal fun CanvasScreen(
     }
 
 
-    fun clearFinishedStrokeHandoffOverlay() {
-        strokeSessionRef.get()?.clearHandoffState()
-        finishedStrokeHandoffOverlayRef.value?.clearStrokes()
+    fun clearFinishedStrokeHandoff() {
+        strokeSessionRef.get()?.discardPendingAndroidxInkCompletion(inProgressViewRef.value)
     }
 
     fun onHistoryStrokeIdsRendered(confirmation: com.lavacrafter.notes.ink.RenderedStrokeConfirmation) {
         strokeSessionRef.get()?.onHistoryStrokeIdsRendered(inProgressViewRef.value, confirmation)
-    }
-
-    fun onHandoffOverlayStrokeIdsRendered(renderedStrokeIds: Set<Int>) {
-        strokeSessionRef.get()?.onHandoffOverlayStrokeIdsRendered(inProgressViewRef.value, renderedStrokeIds)
     }
 
     fun drainFinishedInkCleanupQueue(inkView: InProgressStrokesView) {
@@ -767,20 +761,6 @@ internal fun CanvasScreen(
             )
         },
         onLowLatencyHostRender = { lowLatencyHostRef.value?.render() },
-        onHandoffStrokeAdded = { stroke ->
-            finishedStrokeHandoffOverlayRef.value?.addStroke(stroke) != null
-        },
-        onHandoffStrokeRemoveRequested = { strokeIds ->
-            finishedStrokeHandoffOverlayRef.value?.removeStrokes(strokeIds)
-        },
-        scheduleAfterNextFrame = { block ->
-            val scheduler = finishedStrokeHandoffOverlayRef.value ?: lowLatencyHostRef.value
-            if (scheduler != null) {
-                scheduler.postOnAnimation { block() }
-            } else {
-                android.os.Handler(android.os.Looper.getMainLooper()).post(block)
-            }
-        },
         inkBackend = inkBackend,
         touchNavigationController = touchNavigationController,
         shapeRecognitionScope = scope,
@@ -845,7 +825,7 @@ internal fun CanvasScreen(
         loadController = loadController,
         loadUiResetController = loadUiResetController,
         defaultCanvasPageHeight = defaultCanvasConfig.dimensions?.height?.toFloat(),
-        clearFinishedStrokeHandoffOverlay = ::clearFinishedStrokeHandoffOverlay,
+        clearFinishedStrokeHandoff = ::clearFinishedStrokeHandoff,
         refreshMissingPreview = { loadResult ->
             if (
                 loadResult.contentLoaded &&
@@ -1161,7 +1141,7 @@ internal fun CanvasScreen(
             persistMathWidgets = ::persistMathWidgets,
             setSelectionMenuVisible = { selectionMenuVisible = it },
             rebuildSelectionFromCurrentStrokes = { rebuildSelectionFromCurrentStrokes(showMenu = false) },
-            clearFinishedStrokeHandoffOverlay = ::clearFinishedStrokeHandoffOverlay,
+            clearFinishedStrokeHandoff = ::clearFinishedStrokeHandoff,
         )
     }
 
@@ -1171,7 +1151,7 @@ internal fun CanvasScreen(
         selectionMenuVisible = false
         selectionMenuAnchor = null
         selectedImageObjectId = null
-        clearFinishedStrokeHandoffOverlay()
+        clearFinishedStrokeHandoff()
     }
 
     val pageActions = rememberCanvasRoutePageActions(
@@ -1210,7 +1190,7 @@ internal fun CanvasScreen(
     }
 
     LaunchedEffect(pageLayout?.renderSignature) {
-        clearFinishedStrokeHandoffOverlay()
+        clearFinishedStrokeHandoff()
         viewportController.persistCanvasMetrics()
     }
 
@@ -1736,7 +1716,6 @@ internal fun CanvasScreen(
                     onPageBackgroundCanvasViewCreated = { pageBackgroundCanvasViewRef.value = it },
                     onPersistentLayerHostCreated = { persistentLayerHostRef.value = it },
                     onHistoryStrokeIdsRendered = { renderedStrokeIds -> onHistoryStrokeIdsRendered(renderedStrokeIds) },
-                    onHandoffOverlayStrokeIdsRendered = { renderedStrokeIds -> onHandoffOverlayStrokeIdsRendered(renderedStrokeIds) },
                     onMathOverlayViewCreated = { mathOverlayViewRef.value = it },
                     onDocumentContentViewCreated = { documentContentViewRef.value = it },
                     onMathOverlayTouchEvent = { event ->
@@ -1751,7 +1730,6 @@ internal fun CanvasScreen(
                         }
                     },
                     onHistoryCanvasViewCreated = { historyCanvasViewRef.value = it },
-                    onFinishedStrokeHandoffOverlayCreated = { finishedStrokeHandoffOverlayRef.value = it },
                     onLowLatencyHostCreated = { lowLatencyHostRef.value = it },
                     onInProgressViewCreated = { inProgressViewRef.value = it },
                     onLowLatencyHoverEvent = { event ->
@@ -2298,7 +2276,7 @@ internal fun CanvasScreen(
                             if (result != null) {
                                 selectionMenuVisible = false
                                 selectedImageObjectId = null
-                                clearFinishedStrokeHandoffOverlay()
+                                clearFinishedStrokeHandoff()
                                 loadVersion += 1
                             }
                         } finally {
@@ -2312,7 +2290,7 @@ internal fun CanvasScreen(
                         branchActionInFlight = true
                         try {
                             session.noteBranchController.rename(branchId, name)
-                            clearFinishedStrokeHandoffOverlay()
+                            clearFinishedStrokeHandoff()
                             loadVersion += 1
                         } finally {
                             branchActionInFlight = false
@@ -2329,7 +2307,7 @@ internal fun CanvasScreen(
                             session.noteBranchController.duplicate(branchId, name)
                             selectionMenuVisible = false
                             selectedImageObjectId = null
-                            clearFinishedStrokeHandoffOverlay()
+                            clearFinishedStrokeHandoff()
                             loadVersion += 1
                         } finally {
                             branchActionInFlight = false
@@ -2352,7 +2330,7 @@ internal fun CanvasScreen(
                                     selectionMenuVisible = false
                                     selectedImageObjectId = null
                                 }
-                                clearFinishedStrokeHandoffOverlay()
+                                clearFinishedStrokeHandoff()
                                 loadVersion += 1
                             }
                         } finally {
@@ -2370,7 +2348,7 @@ internal fun CanvasScreen(
                             session.noteBranchController.createAndSwitchTo(name)
                             selectionMenuVisible = false
                             selectedImageObjectId = null
-                            clearFinishedStrokeHandoffOverlay()
+                            clearFinishedStrokeHandoff()
                             loadVersion += 1
                         } finally {
                             branchActionInFlight = false
@@ -2387,7 +2365,7 @@ internal fun CanvasScreen(
                             session.noteBranchController.createEmptyAndSwitchTo(name)
                             selectionMenuVisible = false
                             selectedImageObjectId = null
-                            clearFinishedStrokeHandoffOverlay()
+                            clearFinishedStrokeHandoff()
                             loadVersion += 1
                         } finally {
                             branchActionInFlight = false

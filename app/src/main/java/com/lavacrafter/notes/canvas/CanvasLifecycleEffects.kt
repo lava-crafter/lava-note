@@ -108,7 +108,7 @@ internal fun CanvasDocumentLoadEffect(
     loadController: CanvasLoadController,
     loadUiResetController: CanvasLoadUiResetController,
     defaultCanvasPageHeight: Float?,
-    clearFinishedStrokeHandoffOverlay: () -> Unit,
+    clearFinishedStrokeHandoff: () -> Unit,
     refreshMissingPreview: suspend (CanvasLoadResult) -> Unit,
     onLoadingChanged: (Boolean) -> Unit,
 ) {
@@ -116,7 +116,7 @@ internal fun CanvasDocumentLoadEffect(
         onLoadingChanged(true)
         try {
             fun resetAfterLoad(loadResult: CanvasLoadResult) {
-                clearFinishedStrokeHandoffOverlay()
+                clearFinishedStrokeHandoff()
                 loadUiResetController.resetAfterLoad(
                     loadResult = loadResult,
                     defaultCanvasPageHeight = defaultCanvasPageHeight,

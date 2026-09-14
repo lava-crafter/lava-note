@@ -61,9 +61,6 @@ internal class CanvasStrokeSession(
     strokePredictionEnabledProvider: () -> Boolean,
     viewportProvider: () -> com.lavacrafter.notes.model.CanvasViewportTransform,
     onLowLatencyHostRender: () -> Unit,
-    onHandoffStrokeAdded: (Stroke) -> Boolean,
-    onHandoffStrokeRemoveRequested: (Set<Int>) -> Unit,
-    scheduleAfterNextFrame: (() -> Unit) -> Unit,
     inkBackend: InkInputBackend,
     private val completionTracker: AndroidxInkCompletionTracker,
 ) {
@@ -74,8 +71,6 @@ internal class CanvasStrokeSession(
         drawingData = drawingData,
         historyController = historyController,
         historyRedrawScheduler = historyRedrawScheduler,
-        currentBrushProvider = currentBrushProvider,
-        currentStrokeUnitLengthCmProvider = currentStrokeUnitLengthCmProvider,
         currentBranchIdProvider = currentBranchIdProvider,
         noteId = noteId,
         currentSceneGenerationProvider = currentSceneGenerationProvider,
@@ -89,9 +84,6 @@ internal class CanvasStrokeSession(
         onCommitFinishedStroke = { stroke, metadata -> commitOrQueueFinishedStroke(stroke, metadata) },
         onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,
         onLowLatencyHostRender = onLowLatencyHostRender,
-        onHandoffStrokeAdded = onHandoffStrokeAdded,
-        onHandoffStrokeRemoveRequested = onHandoffStrokeRemoveRequested,
-        scheduleAfterNextFrame = scheduleAfterNextFrame,
         inkBackend = inkBackend,
         completionTracker = completionTracker,
     )
@@ -227,17 +219,6 @@ internal class CanvasStrokeSession(
         confirmation: RenderedStrokeConfirmation,
     ) {
         strokeController.onHistoryStrokeIdsRendered(inkView, confirmation)
-    }
-
-    fun onHandoffOverlayStrokeIdsRendered(
-        inkView: InProgressStrokesView?,
-        renderedStrokeIds: Set<Int>,
-    ) {
-        strokeController.onHandoffOverlayStrokeIdsRendered(inkView, renderedStrokeIds)
-    }
-
-    fun clearHandoffState() {
-        strokeController.clearHandoffState()
     }
 
     fun resetInputRoutingState() {

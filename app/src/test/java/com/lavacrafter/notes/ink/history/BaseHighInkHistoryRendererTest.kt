@@ -234,7 +234,7 @@ class BaseHighInkHistoryRendererTest {
     }
 
     @Test
-    fun appendDoesNotConfirmOverlayStrokeUntilDirtyHighHandoffCompletes() {
+    fun appendVectorTailConfirmsStrokeBeforeDirtyHighHandoffCompletes() {
         val renderer = renderer(SceneIdsRasterizer())
         val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
         val drawingData = DrawingData()
@@ -256,8 +256,10 @@ class BaseHighInkHistoryRendererTest {
             assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
 
             val sourceFrame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
-            renderer.render(Canvas(sourceFrame), realtimeAppend)
-            assertTrue(confirmations.none { 42 in it.strokeIds })
+            var vectorTailDrawCount = 0
+            renderer.render(Canvas(sourceFrame), realtimeAppend) { vectorTailDrawCount += 1 }
+            assertEquals(1, vectorTailDrawCount)
+            assertTrue(confirmations.any { 42 in it.strokeIds })
             sourceFrame.recycle()
 
             val settled = realtimeAppend.copy(
@@ -268,8 +270,9 @@ class BaseHighInkHistoryRendererTest {
             assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
 
             val targetFrame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
-            renderer.render(Canvas(targetFrame), settled)
+            renderer.render(Canvas(targetFrame), settled) { vectorTailDrawCount += 1 }
             assertTrue(confirmations.any { 42 in it.strokeIds })
+            assertEquals(1, vectorTailDrawCount)
             targetFrame.recycle()
         } finally {
             renderer.close()

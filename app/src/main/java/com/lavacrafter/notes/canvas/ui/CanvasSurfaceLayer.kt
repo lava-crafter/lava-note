@@ -34,7 +34,6 @@ import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.viewinterop.AndroidView
-import com.lavacrafter.notes.FinishedStrokeHandoffOverlayView
 import com.lavacrafter.notes.HistoryCanvasView
 import com.lavacrafter.notes.HistoryCanvasRenderInputs
 import com.lavacrafter.notes.LowLatencyInProgressStrokesHost
@@ -179,12 +178,10 @@ internal data class CanvasSurfaceCallbacks(
     val onPageBackgroundCanvasViewCreated: (HistoryCanvasView?) -> Unit,
     val onPersistentLayerHostCreated: (CanvasPersistentLayerHost?) -> Unit,
     val onHistoryStrokeIdsRendered: (RenderedStrokeConfirmation) -> Unit,
-    val onHandoffOverlayStrokeIdsRendered: (Set<Int>) -> Unit,
     val onMathOverlayViewCreated: (MathOverlayView?) -> Unit,
     val onDocumentContentViewCreated: (CanvasDocumentContentView?) -> Unit,
     val onMathOverlayTouchEvent: (MotionEvent) -> Boolean,
     val onHistoryCanvasViewCreated: (HistoryCanvasView?) -> Unit,
-    val onFinishedStrokeHandoffOverlayCreated: (FinishedStrokeHandoffOverlayView?) -> Unit,
     val onLowLatencyHostCreated: (LowLatencyInProgressStrokesHost?) -> Unit,
     val onInProgressViewCreated: (InProgressStrokesView?) -> Unit,
     val onLowLatencyHoverEvent: (MotionEvent) -> Unit,
@@ -410,42 +407,6 @@ internal fun BoxScope.CanvasSurfaceLayer(
             view.invalidate()
             CanvasSceneDiagnostics.record("math-interactive", renderState.sceneSnapshot)
             callbacks.onMathOverlayViewCreated(view)
-        }
-    )
-
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            FinishedStrokeHandoffOverlayView(ctx).apply {
-                setBackgroundColor(Color.TRANSPARENT)
-                isClickable = false
-                isFocusable = false
-                isFocusableInTouchMode = false
-                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                viewportTransform = renderState.viewportTransform
-                sceneGeneration = renderState.sceneSnapshot.generation.value
-                viewportRect = renderState.viewportRect
-                pageLayout = contentState.pageLayout
-                onRenderedStrokeIds = callbacks.onHandoffOverlayStrokeIdsRendered
-                callbacks.onFinishedStrokeHandoffOverlayCreated(this)
-            }
-        },
-        update = { view ->
-            view.onRenderedStrokeIds = callbacks.onHandoffOverlayStrokeIdsRendered
-            view.sceneGeneration = renderState.sceneSnapshot.generation.value
-            if (sharedPresentationTransform != null) {
-                view.setViewportTransformPresentation(sharedPresentationTransform)
-                CanvasSceneDiagnostics.record("finished-stroke", renderState.sceneSnapshot)
-                callbacks.onFinishedStrokeHandoffOverlayCreated(view)
-                return@AndroidView
-            }
-
-            view.setViewportTransformPresentation(null)
-            view.viewportTransform = renderState.viewportTransform
-            view.viewportRect = renderState.viewportRect
-            view.pageLayout = contentState.pageLayout
-            CanvasSceneDiagnostics.record("finished-stroke", renderState.sceneSnapshot)
-            callbacks.onFinishedStrokeHandoffOverlayCreated(view)
         }
     )
 

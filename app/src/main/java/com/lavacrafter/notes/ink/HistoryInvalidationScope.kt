@@ -10,7 +10,7 @@ sealed class HistoryInvalidationScope {
     data class StrokeMutation(
         val addedStrokes: List<Stroke> = emptyList(),
         val removedStrokes: List<Stroke> = emptyList(),
-        /** True only while another layer visibly owns every added stroke until history confirms it. */
+        /** True when history may retain old tiles and bridge the append with its vector tail. */
         val appendSafeBaseAllowed: Boolean = false,
     ) : HistoryInvalidationScope()
 

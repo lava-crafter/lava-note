@@ -279,6 +279,16 @@ internal class BaseHighInkHistoryRenderer(
                         }
                         renderedStrokeIds += snapshot.confirmableStrokeIds(page)
                     }
+                    if (presentation.appendTransitionActive) {
+                        drawAppendVectorTail(
+                            canvas = canvas,
+                            state = state,
+                            page = page,
+                            appendStrokeIds = currentDemand.appendStrokeIds,
+                            strokeDrawer = strokeDrawer,
+                            renderedStrokeIds = renderedStrokeIds,
+                        )
+                    }
                 }
             } finally {
                 canvas.restoreToCount(rootSave)
@@ -431,28 +441,76 @@ internal class BaseHighInkHistoryRenderer(
         strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
         renderedStrokeIds: MutableSet<Int>,
     ) {
+        drawPageVectorStrokes(
+            canvas = canvas,
+            state = state,
+            page = page,
+            excludedCoreRects = highCoreRects,
+            includedStrokeIds = null,
+            strokeDrawer = strokeDrawer,
+            renderedStrokeIds = renderedStrokeIds,
+        )
+    }
+
+    /**
+     * Keeps newly finished strokes in the history View while their dirty HIGH tiles are built.
+     * The old tiles and this vector tail are replaced together by one later history draw, so the
+     * realtime View never has to hand directly to a differently sampled bitmap.
+     */
+    private fun drawAppendVectorTail(
+        canvas: Canvas,
+        state: InkHistoryRenderState,
+        page: HistoryPageSnapshot,
+        appendStrokeIds: Set<Int>,
+        strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
+        renderedStrokeIds: MutableSet<Int>,
+    ) {
+        if (appendStrokeIds.isEmpty()) return
+        drawPageVectorStrokes(
+            canvas = canvas,
+            state = state,
+            page = page,
+            excludedCoreRects = emptyList(),
+            includedStrokeIds = appendStrokeIds,
+            strokeDrawer = strokeDrawer,
+            renderedStrokeIds = renderedStrokeIds,
+        )
+    }
+
+    private fun drawPageVectorStrokes(
+        canvas: Canvas,
+        state: InkHistoryRenderState,
+        page: HistoryPageSnapshot,
+        excludedCoreRects: List<HistoryRect>,
+        includedStrokeIds: Set<Int>?,
+        strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
+        renderedStrokeIds: MutableSet<Int>,
+    ) {
         val pageRect = page.identity.documentRect.toRectF()
         val pageSave = canvas.save()
         try {
             canvas.clipRect(pageRect)
-            highCoreRects.forEach { canvas.clipOutHistoryRect(it.toRectF()) }
-            page.strokes.forEach { snapshot ->
-                val stroke = snapshot.stroke
-                val matrix = StrokeSpaceHelper.strokeToScreenMatrix(stroke, pageRect, state.viewportTransform) ?: return@forEach
-                val strokeSave = canvas.save()
-                try {
-                    if (stroke.coordinateSpace == StrokeCoordinateSpace.PageLocal) {
-                        canvas.translate(pageRect.left, pageRect.top)
+            excludedCoreRects.forEach { canvas.clipOutHistoryRect(it.toRectF()) }
+            page.strokes.asSequence()
+                .filter { includedStrokeIds == null || it.stroke.id in includedStrokeIds }
+                .forEach { snapshot ->
+                    val stroke = snapshot.stroke
+                    val matrix = StrokeSpaceHelper.strokeToScreenMatrix(stroke, pageRect, state.viewportTransform)
+                        ?: return@forEach
+                    val strokeSave = canvas.save()
+                    try {
+                        if (stroke.coordinateSpace == StrokeCoordinateSpace.PageLocal) {
+                            canvas.translate(pageRect.left, pageRect.top)
+                        }
+                        if (strokeDrawer != null) strokeDrawer(stroke.inkStroke)
+                        else vectorRenderer.draw(canvas, stroke.inkStroke, matrix)
+                        renderedStrokeIds += stroke.id
+                    } catch (_: RuntimeException) {
+                        // A malformed stroke must not prevent the rest of history from drawing.
+                    } finally {
+                        canvas.restoreToCount(strokeSave)
                     }
-                    if (strokeDrawer != null) strokeDrawer(stroke.inkStroke)
-                    else vectorRenderer.draw(canvas, stroke.inkStroke, matrix)
-                    renderedStrokeIds += stroke.id
-                } catch (_: RuntimeException) {
-                    // Keep composing other committed strokes if one malformed stroke cannot draw.
-                } finally {
-                    canvas.restoreToCount(strokeSave)
                 }
-            }
         } finally {
             canvas.restoreToCount(pageSave)
         }
