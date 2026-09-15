@@ -29,63 +29,65 @@ internal class AndroidHistoryRasterizer : HistoryRasterizer {
         } catch (_: OutOfMemoryError) {
             return HistoryRasterResult.Failure
         }
-        val canvas = Canvas(bitmap)
-        val transform = CanvasViewportTransform(
-            scale = request.renderScale,
-            offsetX = 0f,
-            offsetY = if (request.invertYAxis) request.renderDocumentRect.height * request.renderScale else 0f,
-            invertYAxis = request.invertYAxis,
-        )
-        val renderedIds = linkedSetOf<Int>()
-        val pageRect = request.page.identity.documentRect.toRectF()
-        val originX = request.renderDocumentRect.left.toDouble()
-        val originY = request.renderDocumentRect.top.toDouble()
-        val pageLocalLeft = pageRect.left - request.renderDocumentRect.left
-        val pageLocalTop = pageRect.top - request.renderDocumentRect.top
-        val pageLocalRight = pageRect.right - request.renderDocumentRect.left
-        val pageLocalBottom = pageRect.bottom - request.renderDocumentRect.top
-
-        val rootSave = canvas.save()
+        var transfersBitmapOwnership = false
         try {
-            canvas.concat(transform.documentToScreenMatrix())
-            canvas.clipRect(pageLocalLeft, pageLocalTop, pageLocalRight, pageLocalBottom)
-            for (snapshot in renderable) {
-                if (isCanceled()) {
-                    bitmap.recycle()
-                    return HistoryRasterResult.StaleOrCanceled
-                }
-                val stroke = snapshot.stroke
-                val strokeToScreen = StrokeSpaceHelper.strokeToScreenMatrix(
-                    stroke = stroke,
-                    pageRect = pageRect,
-                    viewportTransform = transform,
-                    localDocumentOriginX = originX,
-                    localDocumentOriginY = originY,
-                ) ?: continue
-                val save = canvas.save()
-                try {
-                    if (stroke.coordinateSpace == StrokeCoordinateSpace.PageLocal) {
-                        canvas.translate(
-                            (pageRect.left.toDouble() - originX).toFloat(),
-                            (pageRect.top.toDouble() - originY).toFloat(),
-                        )
+            val canvas = Canvas(bitmap)
+            val transform = CanvasViewportTransform(
+                scale = request.renderScale,
+                offsetX = 0f,
+                offsetY = if (request.invertYAxis) request.renderDocumentRect.height * request.renderScale else 0f,
+                invertYAxis = request.invertYAxis,
+            )
+            val renderedIds = linkedSetOf<Int>()
+            val pageRect = request.page.identity.documentRect.toRectF()
+            val originX = request.renderDocumentRect.left.toDouble()
+            val originY = request.renderDocumentRect.top.toDouble()
+            val pageLocalLeft = pageRect.left - request.renderDocumentRect.left
+            val pageLocalTop = pageRect.top - request.renderDocumentRect.top
+            val pageLocalRight = pageRect.right - request.renderDocumentRect.left
+            val pageLocalBottom = pageRect.bottom - request.renderDocumentRect.top
+
+            val rootSave = canvas.save()
+            try {
+                canvas.concat(transform.documentToScreenMatrix())
+                canvas.clipRect(pageLocalLeft, pageLocalTop, pageLocalRight, pageLocalBottom)
+                for (snapshot in renderable) {
+                    if (isCanceled()) return HistoryRasterResult.StaleOrCanceled
+                    val stroke = snapshot.stroke
+                    val strokeToScreen = StrokeSpaceHelper.strokeToScreenMatrix(
+                        stroke = stroke,
+                        pageRect = pageRect,
+                        viewportTransform = transform,
+                        localDocumentOriginX = originX,
+                        localDocumentOriginY = originY,
+                    ) ?: continue
+                    val save = canvas.save()
+                    try {
+                        if (stroke.coordinateSpace == StrokeCoordinateSpace.PageLocal) {
+                            canvas.translate(
+                                (pageRect.left.toDouble() - originX).toFloat(),
+                                (pageRect.top.toDouble() - originY).toFloat(),
+                            )
+                        }
+                        strokeRenderer.draw(canvas, stroke.inkStroke, strokeToScreen)
+                        renderedIds += stroke.id
+                    } catch (_: RuntimeException) {
+                        // One malformed stroke must not poison the page/tile or the worker.
+                    } finally {
+                        canvas.restoreToCount(save)
                     }
-                    strokeRenderer.draw(canvas, stroke.inkStroke, strokeToScreen)
-                    renderedIds += stroke.id
-                } catch (_: RuntimeException) {
-                    // One malformed stroke must not poison the page/tile or the worker.
-                } finally {
-                    canvas.restoreToCount(save)
                 }
+            } finally {
+                canvas.restoreToCount(rootSave)
+            }
+            return if (renderedIds.isEmpty()) {
+                HistoryRasterResult.Success(null, emptySet())
+            } else {
+                transfersBitmapOwnership = true
+                HistoryRasterResult.Success(bitmap, renderedIds)
             }
         } finally {
-            canvas.restoreToCount(rootSave)
-        }
-        return if (renderedIds.isEmpty()) {
-            bitmap.recycle()
-            HistoryRasterResult.Success(null, emptySet())
-        } else {
-            HistoryRasterResult.Success(bitmap, renderedIds)
+            if (!transfersBitmapOwnership && !bitmap.isRecycled) bitmap.recycle()
         }
     }
 }

@@ -234,6 +234,46 @@ class BaseHighInkHistoryRendererTest {
     }
 
     @Test
+    fun reorderedStrokePrefixRejectsAppendReuse() {
+        val rasterizer = ColorRasterizer(blockCall = 3)
+        val renderer = renderer(rasterizer)
+        val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val drawingData = DrawingData()
+        val firstStroke = testStroke(40)
+        val secondStroke = testStroke(41)
+        drawingData.strokes.addAll(listOf(firstStroke, secondStroke))
+        val first = state(drawingData, backgroundRenderer)
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+        try {
+            renderer.prepare(first)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+
+            val added = testStroke(42)
+            drawingData.strokes.replaceAll(listOf(secondStroke, firstStroke, added))
+            val reordered = first.copy(
+                sceneGeneration = 2L,
+                contentRevision = drawingData.contentRevision,
+                historyInvalidationScope = HistoryInvalidationScope.handoffStrokeAdded(added),
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            )
+            renderer.prepare(reordered)
+            assertTrue(rasterizer.blockedCallStarted.await(2, TimeUnit.SECONDS))
+
+            val frame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            var vectorDrawCount = 0
+            renderer.render(Canvas(frame), reordered) { vectorDrawCount += 1 }
+
+            assertEquals(0, diagnostics?.appendSafeCompositeTileCount)
+            assertEquals(3, vectorDrawCount)
+            frame.recycle()
+        } finally {
+            rasterizer.releaseBlockedCall.countDown()
+            renderer.close()
+            backgroundRenderer.close()
+        }
+    }
+
+    @Test
     fun appendVectorTailConfirmsStrokeBeforeDirtyHighHandoffCompletes() {
         val renderer = renderer(SceneIdsRasterizer())
         val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())

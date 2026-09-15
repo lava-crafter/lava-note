@@ -236,9 +236,9 @@ internal class HistoryRenderCoordinator(
             appendSafeBaseKeys = emptySet()
             presentationGeneration += 1L
             renderGeneration += 1L
+            baseCache.clear()
+            highCache.clear()
         }
-        baseCache.clear()
-        highCache.clear()
     }
 
     override fun close() {

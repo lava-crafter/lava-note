@@ -39,6 +39,11 @@ internal class BaseHighInkHistoryRenderer(
         val strokeIds: Set<Int>,
     )
 
+    private data class AppendedStroke(
+        val page: HistoryPageSnapshot,
+        val stroke: HistoryStrokeSnapshot,
+    )
+
     companion object {
         private const val BASE_CACHE_RATIO = 0.45f
 
@@ -627,18 +632,9 @@ internal class BaseHighInkHistoryRenderer(
         if (previous.identity.copy(contentRevision = current.identity.contentRevision) != current.identity) {
             return HistoryMutationKind.DESTRUCTIVE
         }
-        val previousStrokes = previous.pages.asSequence()
-            .flatMap { it.strokes.asSequence() }
-            .associateBy { it.stroke.id }
-        val currentStrokes = current.pages.asSequence()
-            .flatMap { it.strokes.asSequence() }
-            .associateBy { it.stroke.id }
-        if (previousStrokes.any { (id, snapshot) -> currentStrokes[id]?.sourceInstanceId != snapshot.sourceInstanceId }) {
-            return HistoryMutationKind.DESTRUCTIVE
-        }
-        val appendedIds = currentStrokes.keys - previousStrokes.keys
+        val appended = strictAppendedStrokes(previous, current) ?: return HistoryMutationKind.DESTRUCTIVE
         val declaredAddedIds = mutation.addedStrokes.mapTo(hashSetOf()) { it.id }
-        return if (appendedIds.isNotEmpty() && appendedIds.all(declaredAddedIds::contains)) {
+        return if (appended.all { it.stroke.stroke.id in declaredAddedIds }) {
             HistoryMutationKind.APPEND
         } else {
             HistoryMutationKind.DESTRUCTIVE
@@ -650,31 +646,50 @@ internal class BaseHighInkHistoryRenderer(
         current: HistoryInkSceneSnapshot,
     ): AppendAnalysis? {
         if (source.identity.copy(contentRevision = current.identity.contentRevision) != current.identity) return null
-        val sourceStrokes = source.pages.asSequence().flatMap { it.strokes.asSequence() }
-            .associateBy { it.stroke.id }
-        val currentStrokes = current.pages.asSequence().flatMap { it.strokes.asSequence() }
-            .associateBy { it.stroke.id }
-        if (sourceStrokes.any { (id, snapshot) ->
-                currentStrokes[id]?.sourceInstanceId != snapshot.sourceInstanceId
-            }
-        ) return null
-        val appendedIds = currentStrokes.keys - sourceStrokes.keys
-        if (appendedIds.isEmpty()) return null
+        val appended = strictAppendedStrokes(source, current) ?: return null
         val dirtyBounds = linkedMapOf<Long, MutableList<HistoryRect>>()
-        current.pages.forEach { page ->
-            page.strokes.asSequence()
-                .filter { it.stroke.id in appendedIds }
-                .forEach { stroke ->
-                    val brushRadius = (stroke.stroke.brush.size.takeIf { it.isFinite() && it > 0f } ?: 0f) * 0.5f + 2f
-                    dirtyBounds.getOrPut(page.identity.pageId, ::mutableListOf) +=
-                        (stroke.documentBounds?.takeIf(HistoryRect::isValid)?.expanded(brushRadius)
-                            ?.takeIf(HistoryRect::isValid) ?: page.identity.documentRect)
-                }
+        appended.forEach { appendedStroke ->
+            val page = appendedStroke.page
+            val stroke = appendedStroke.stroke
+            val brushRadius = (stroke.stroke.brush.size.takeIf { it.isFinite() && it > 0f } ?: 0f) * 0.5f + 2f
+            dirtyBounds.getOrPut(page.identity.pageId, ::mutableListOf) +=
+                (stroke.documentBounds?.takeIf(HistoryRect::isValid)?.expanded(brushRadius)
+                    ?.takeIf(HistoryRect::isValid) ?: page.identity.documentRect)
         }
         return AppendAnalysis(
             dirtyBoundsByPageId = dirtyBounds.mapValues { it.value.toList() },
-            strokeIds = appendedIds,
+            strokeIds = appended.mapTo(linkedSetOf()) { it.stroke.stroke.id },
         )
+    }
+
+    /**
+     * A reusable append must preserve page order and every existing per-page stroke prefix.
+     * Comparing maps by stroke ID is insufficient because compositing order is part of the pixels.
+     */
+    private fun strictAppendedStrokes(
+        source: HistoryInkSceneSnapshot,
+        current: HistoryInkSceneSnapshot,
+    ): List<AppendedStroke>? {
+        if (source.pages.size != current.pages.size) return null
+        val appended = ArrayList<AppendedStroke>()
+        source.pages.indices.forEach { pageIndex ->
+            val sourcePage = source.pages[pageIndex]
+            val currentPage = current.pages[pageIndex]
+            if (!sourcePage.identity.sameStablePage(currentPage.identity) ||
+                sourcePage.strokes.size > currentPage.strokes.size
+            ) return null
+            sourcePage.strokes.indices.forEach { strokeIndex ->
+                val sourceStroke = sourcePage.strokes[strokeIndex]
+                val currentStroke = currentPage.strokes[strokeIndex]
+                if (sourceStroke.stroke.id != currentStroke.stroke.id ||
+                    sourceStroke.sourceInstanceId != currentStroke.sourceInstanceId
+                ) return null
+            }
+            currentPage.strokes.drop(sourcePage.strokes.size).forEach { stroke ->
+                appended += AppendedStroke(currentPage, stroke)
+            }
+        }
+        return appended.takeIf { it.isNotEmpty() }
     }
 
     private fun feasibleBucketCandidates(requested: HistoryScaleBucketId): List<HistoryScaleBucketId> {

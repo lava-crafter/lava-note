@@ -299,6 +299,46 @@ class CanvasStrokeControllerTest {
     }
 
     @Test
+    fun failedRealtimeRemovalRetainsHandoffUntilRemovalCanBeRetried() {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null).apply {
+            inProgressOverlayVisible = true
+        }
+        val drawingData = DrawingData()
+        val inkId = allocateWithoutConstructor(InProgressStrokeId::class.java)
+        val stroke = testStroke(12, StrokeCoordinateSpace.PageLocal, RectF(10f, 20f, 40f, 60f))
+        val backend = RecordingInkBackend(removeFailuresRemaining = 1)
+        val controller = CanvasStrokeController(
+            state = state,
+            drawingData = drawingData,
+            historyController = CanvasHistoryController(drawingData, mutableListOf()),
+            historyRedrawScheduler = NoOpHistoryRedrawScheduler,
+            currentBranchIdProvider = { "test" },
+            noteId = 1L,
+            currentSceneGenerationProvider = { 3L },
+            currentViewportGenerationProvider = { 3L },
+            onCommittedContentChanged = {},
+            persistStrokeAdded = { _, _ -> },
+            inProgressInkBrushes = mutableMapOf(inkId to stroke.brush),
+            committedInkIds = mutableMapOf(),
+            pendingInkStrokeMetadataByInkId = mutableMapOf(inkId to metadataFor(stroke)),
+            pendingFinishedInkIds = mutableMapOf(inkId to true),
+            onCommitFinishedStroke = { _, _ -> },
+            onRefreshInProgressOverlayVisibility = {},
+            onLowLatencyHostRender = {},
+            inkBackend = backend,
+        )
+        val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
+
+        assertEquals(1, controller.commitAndDrainFinishedSdkStrokes(inkView, mapOf(inkId to stroke.inkStroke)))
+        val confirmation = renderedConfirmation(stroke.id, sceneGeneration = 3L)
+        controller.onHistoryStrokeIdsRendered(inkView, confirmation)
+        controller.onHistoryStrokeIdsRendered(inkView, confirmation)
+
+        assertEquals(listOf(inkId, inkId), backend.removeFinishedInkStrokeAttempts)
+        assertEquals(listOf(inkId), backend.removeFinishedInkStrokeCalls)
+    }
+
+    @Test
     fun historyTimeoutRetainsRealtimeStrokeAndRequestsImmediateRepair() {
         val state = CanvasUiState(initialSavedCanvasPageHeight = null).apply {
             inProgressOverlayVisible = true
@@ -540,10 +580,12 @@ class CanvasStrokeControllerTest {
 
     private class RecordingInkBackend(
         private val finishedPoints: List<StrokePoint> = emptyList(),
+        private var removeFailuresRemaining: Int = 0,
     ) : InkInputBackend {
         override val name: String = "test"
         override val displayName: String = "Test"
         val cancelInkStrokeCalls = mutableListOf<InProgressStrokeId>()
+        val removeFinishedInkStrokeAttempts = mutableListOf<InProgressStrokeId>()
         val removeFinishedInkStrokeCalls = mutableListOf<InProgressStrokeId>()
 
         override fun prepareInProgressView(view: InProgressStrokesView) = Unit
@@ -572,6 +614,11 @@ class CanvasStrokeControllerTest {
         }
         override fun getFinishedInkStrokes(view: InProgressStrokesView): Map<InProgressStrokeId, InkStroke> = emptyMap()
         override fun removeFinishedInkStrokes(view: InProgressStrokesView, ids: Set<InProgressStrokeId>) {
+            removeFinishedInkStrokeAttempts += ids
+            if (removeFailuresRemaining > 0) {
+                removeFailuresRemaining -= 1
+                error("injected remove failure")
+            }
             removeFinishedInkStrokeCalls += ids
         }
     }

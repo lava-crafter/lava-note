@@ -256,10 +256,10 @@ internal class CanvasStrokeController(
     ) {
         if (confirmation.strokeIds.isEmpty() || inkView == null) return
         historyHandoffInkView = inkView
-        val ready = pendingHistoryHandoffsByStrokeId.values.filter { pending ->
+        val confirmed = pendingHistoryHandoffsByStrokeId.values.filter { pending ->
             pending.strokeId in confirmation.strokeIds && isValidHistoryConfirmation(pending, confirmation)
         }
-        ready.forEach { pending ->
+        val released = confirmed.filter { pending ->
             removeOrCancelRealtimeInkStroke(
                 inkView = inkView,
                 inkId = pending.inkId,
@@ -267,17 +267,17 @@ internal class CanvasStrokeController(
                 cleanupEvent = pending.cleanupEvent,
                 reason = "history-vector-tail-drawn",
             )
-            pendingHistoryHandoffsByStrokeId.remove(pending.strokeId)
         }
+        released.forEach { pending -> pendingHistoryHandoffsByStrokeId.remove(pending.strokeId) }
         if (pendingHistoryHandoffsByStrokeId.isEmpty()) {
             historyHandoffInkView = null
             mainHandler.removeCallbacks(historyHandoffRepairRunnable)
         } else {
             scheduleHistoryHandoffRepair()
         }
-        if (ready.isNotEmpty()) {
+        if (released.isNotEmpty()) {
             logHandoffDebug(
-                "finishedInkCleanup: historyTailConfirmed strokeIds=${ready.map { it.strokeId }} " +
+                "finishedInkCleanup: historyTailConfirmed strokeIds=${released.map { it.strokeId }} " +
                     "pendingAfter=${pendingHistoryHandoffsByStrokeId.size}"
             )
             onLowLatencyHostRender()
@@ -296,7 +296,7 @@ internal class CanvasStrokeController(
         }.distinctBy { it.inkId }
 
         targets.forEach { target ->
-            if (target.inkView != null) {
+            val released = if (target.inkView != null) {
                 removeOrCancelRealtimeInkStroke(
                     inkView = target.inkView,
                     inkId = target.inkId,
@@ -307,8 +307,9 @@ internal class CanvasStrokeController(
             } else {
                 clearFinishedInkTrackingAfterRemove(target.inkId)
                 recycleCleanupEvent(target.cleanupEvent)
+                true
             }
-            clearPendingHistoryHandoff(target.strokeId, target.inkId, recycleEvent = false)
+            if (released) clearPendingHistoryHandoff(target.strokeId, target.inkId, recycleEvent = false)
         }
         logHandoffDebug("shapeSourceSuperseded: strokeIds=$strokeIds realtimeTargets=${targets.size}")
         logHandoffState("discardSupersededShapeSourceStrokes")
@@ -502,7 +503,7 @@ internal class CanvasStrokeController(
         strokeId: Int?,
         cleanupEvent: MotionEvent?,
         reason: String,
-    ) {
+    ): Boolean {
         var finishedContainsInkId = false
         var removedFinished = false
         var canceledRealtime = false
@@ -542,12 +543,14 @@ internal class CanvasStrokeController(
         }
 
         logHandoffDebug(
-            "finishedInkCleanup: reason=$reason inkId=$inkId strokeId=$strokeId finishedContains=$finishedContainsInkId removedFinished=$removedFinished canceledRealtime=$canceledRealtime trackingCleared=true"
+            "finishedInkCleanup: reason=$reason inkId=$inkId strokeId=$strokeId finishedContains=$finishedContainsInkId removedFinished=$removedFinished canceledRealtime=$canceledRealtime trackingCleared=${removedFinished || canceledRealtime}"
         )
+        if (!removedFinished && !canceledRealtime) return false
         clearFinishedInkTrackingAfterRemove(inkId)
         recycleCleanupEvent(cleanupEvent)
         onLowLatencyHostRender()
         scheduleHideRealtimeHostAfterHandoff()
+        return true
     }
 
     private fun recycleCleanupEvent(event: MotionEvent?) {
