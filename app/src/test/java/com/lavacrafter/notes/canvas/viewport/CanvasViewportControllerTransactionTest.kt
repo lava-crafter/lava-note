@@ -56,6 +56,25 @@ class CanvasViewportControllerTransactionTest {
     }
 
     @Test
+    fun rollbackBeforeAnExternalInputResetClearsTheOldCheckpointForTheNextStream() {
+        val state = preparedState()
+        val controller = controller(state)
+        val firstCheckpoint = PreciseViewportPosition(1f, 10.0, 20.0)
+        val secondCheckpoint = PreciseViewportPosition(1.5f, 30.0, 40.0)
+        state.updateViewport(firstCheckpoint)
+        controller.beginSpeculativeViewportTransaction()
+
+        // Tool/mode changes resolve pending admission before resetting input routing.
+        assertTrue(controller.rollbackSpeculativeViewportTransaction())
+        state.updateViewport(secondCheckpoint)
+        controller.beginSpeculativeViewportTransaction()
+        state.updateViewport(PreciseViewportPosition(2f, 50.0, 60.0))
+
+        assertTrue(controller.rollbackSpeculativeViewportTransaction())
+        assertEquals(secondCheckpoint, state.preciseViewportPosition())
+    }
+
+    @Test
     fun rollbackRestoresExactPositionCancelsFlingAndClearsDirectTouchOverscroll() {
         val state = preparedState()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)

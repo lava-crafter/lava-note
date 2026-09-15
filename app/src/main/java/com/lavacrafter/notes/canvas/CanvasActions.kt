@@ -100,11 +100,20 @@ internal fun rememberCanvasToolChangeActions(
     setShapesModeEnabled: (Boolean) -> Unit,
     resetLassoState: () -> Unit,
     resetLassoInputState: () -> Unit = {},
+    rollbackPendingViewportTransaction: () -> Unit = {},
 ): CanvasToolChangeActions {
-    return remember(strokeSession, selectionUiController, setShapesModeEnabled, resetLassoState, resetLassoInputState) {
+    return remember(
+        strokeSession,
+        selectionUiController,
+        setShapesModeEnabled,
+        resetLassoState,
+        resetLassoInputState,
+        rollbackPendingViewportTransaction,
+    ) {
         CanvasToolChangeActions(
             onToolChanged = { selectedToolType ->
                 ShapeDebugRecorder.log("tool_changed", "tool=$selectedToolType")
+                rollbackPendingViewportTransaction()
                 strokeSession.resetInputRoutingState()
                 if (selectedToolType != ToolType.SHAPES) {
                     strokeSession.flushPendingShapeStrokes("tool-changed")

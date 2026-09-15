@@ -187,6 +187,10 @@ internal class TouchNavigationController(
             return
         }
         if (twoFingerScrollOnly) {
+            if (shouldSuppressTwoFingerNavigation(event, palmRejectionEnabled, isSamsungSpenLike)) {
+                suppress(event, strictFingerOnly = palmRejectionEnabled)
+                return
+            }
             onTwoFingerScrollOnlyPointersChanged(event, excludeActionIndex)
             return
         }
@@ -262,6 +266,9 @@ internal class TouchNavigationController(
         latestFinishAcceptedPendingInput = false
         latestFinishRejectedPendingInput = false
         if (twoFingerScrollOnly) {
+            if (shouldSuppressTwoFingerNavigation(event, palmRejectionEnabled, isSamsungSpenLike)) {
+                suppress(event, strictFingerOnly = palmRejectionEnabled)
+            }
             return finishTwoFingerScrollOnlyNavigation(event, excludeActionIndex)
         }
         if (navigationState == TouchNavigationState.Suppressed) {
@@ -503,6 +510,10 @@ internal class TouchNavigationController(
             }
         }
         if (twoFingerScrollOnly) {
+            if (shouldSuppressTwoFingerNavigation(event, palmRejectionEnabled, isSamsungSpenLike)) {
+                suppress(event, strictFingerOnly = palmRejectionEnabled)
+                return TouchNavigationMoveResult(handled = true)
+            }
             return applyTwoFingerScrollOnlyGesture(
                 event = event,
                 currentViewportPosition = currentViewportPosition,
@@ -624,6 +635,17 @@ internal class TouchNavigationController(
         recordMeaningfulMotion(pan, event.eventTime)
         updateTouchNavigationTracking(points, active = true)
         return TouchNavigationMoveResult(handled = true)
+    }
+
+    private fun shouldSuppressTwoFingerNavigation(
+        event: MotionEvent,
+        palmRejectionEnabled: Boolean,
+        isSamsungSpenLike: (MotionEvent) -> Boolean,
+    ): Boolean {
+        if (event.pointerCount > 2) return true
+        return palmRejectionEnabled && configuration.palmInputConfiguration?.let {
+            PalmInputPolicy.eventHasPalmTouch(event, isSamsungSpenLike, it)
+        } == true
     }
 
     private fun onTwoFingerScrollOnlyPointersChanged(
