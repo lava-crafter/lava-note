@@ -428,6 +428,14 @@ internal class InkStrokeInputHandler(
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 if (pointerId == activePointerId) {
+                    if (event.isCanceledTermination()) {
+                        cancelActiveStroke(
+                            inkView = inkView,
+                            sourceEvent = event,
+                            reason = "canceled-termination",
+                        )
+                        return true
+                    }
                     try {
                         logStrokeReleaseInput(event, documentPoint, activePointerId)
                         val inkId = state.inProgressInkId

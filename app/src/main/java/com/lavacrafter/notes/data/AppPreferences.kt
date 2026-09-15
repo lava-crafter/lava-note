@@ -57,11 +57,26 @@ enum class ToolbarDockPolicy {
     }
 }
 
+enum class HomeLanding {
+    HOME_FOLDER,
+    ALL_NOTES,
+    RECENT_NOTES;
+
+    companion object {
+        fun fromStored(value: String?): HomeLanding =
+            entries.firstOrNull { it.name == value } ?: HOME_FOLDER
+    }
+}
+
 sealed interface LibraryLocationKey {
     val storageKey: String
 
     data object All : LibraryLocationKey {
         override val storageKey = "all"
+    }
+
+    data object Home : LibraryLocationKey {
+        override val storageKey = "home"
     }
 
     data object Recent : LibraryLocationKey {
@@ -83,6 +98,7 @@ sealed interface LibraryLocationKey {
     companion object {
         fun fromStorageKey(value: String?): LibraryLocationKey? = when (value) {
             All.storageKey -> All
+            Home.storageKey -> Home
             Recent.storageKey -> Recent
             Trash.storageKey -> Trash
             else -> value
@@ -137,6 +153,7 @@ class AppPreferences(private val context: Context) {
         val STROKE_PREDICTION_ENABLED = booleanPreferencesKey("stroke_prediction_enabled")
         val UI_SHAPE_PROFILE = stringPreferencesKey("ui_shape_profile")
         val TOOLBAR_DOCK_POLICY = stringPreferencesKey("toolbar_dock_policy")
+        val HOME_LANDING = stringPreferencesKey("home_landing")
         private const val LIBRARY_VIEW_MODE_PREFIX = "library_view_mode:"
     }
 
@@ -197,6 +214,9 @@ class AppPreferences(private val context: Context) {
 
     val toolbarDockPolicy: Flow<ToolbarDockPolicy> = context.dataStore.data
         .map { preferences -> ToolbarDockPolicy.fromStored(preferences[TOOLBAR_DOCK_POLICY]) }
+
+    val homeLanding: Flow<HomeLanding> = context.dataStore.data
+        .map { preferences -> HomeLanding.fromStored(preferences[HOME_LANDING]) }
 
     fun libraryContentMode(location: LibraryLocationKey): Flow<LibraryContentMode> = context.dataStore.data
         .map { preferences ->
@@ -279,6 +299,12 @@ class AppPreferences(private val context: Context) {
     suspend fun setToolbarDockPolicy(policy: ToolbarDockPolicy) {
         context.dataStore.edit { preferences ->
             preferences[TOOLBAR_DOCK_POLICY] = policy.name
+        }
+    }
+
+    suspend fun setHomeLanding(landing: HomeLanding) {
+        context.dataStore.edit { preferences ->
+            preferences[HOME_LANDING] = landing.name
         }
     }
 

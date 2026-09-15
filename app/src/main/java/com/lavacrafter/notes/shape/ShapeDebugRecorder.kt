@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.shape
 
 import android.util.Log
+import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokePoint
@@ -13,12 +14,13 @@ object ShapeDebugRecorder {
     private const val FILE_NAME = "shape_debug.jsonl"
     private val fileLock = Any()
 
-    /** Temporarily enabled for end-to-end Shape Tool diagnosis on device builds. */
     @Suppress("UNUSED_PARAMETER")
-    fun isEnabled(fileStore: NoteContentFileStore): Boolean = true
+    fun isEnabled(fileStore: NoteContentFileStore): Boolean = BuildConfig.DEBUG
 
     fun log(event: String, details: String = "") {
-        Log.d(LOG_TAG, "event=$event${if (details.isBlank()) "" else " $details"}")
+        if (BuildConfig.DEBUG) {
+            Log.d(LOG_TAG, "event=$event${if (details.isBlank()) "" else " $details"}")
+        }
     }
 
     fun appendSession(
@@ -32,6 +34,8 @@ object ShapeDebugRecorder {
         outputStroke: Stroke?,
         recognitionDurationMs: Float,
     ) {
+        if (!BuildConfig.DEBUG) return
+
         val accepted = outcome as? ShapeRecognitionOutcome.Accepted
         val rejected = outcome as? ShapeRecognitionOutcome.Rejected
         val metrics = accepted?.metrics ?: rejected?.metrics

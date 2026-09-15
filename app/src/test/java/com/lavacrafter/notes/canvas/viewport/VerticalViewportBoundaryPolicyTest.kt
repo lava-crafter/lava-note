@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.canvas.viewport
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -49,7 +50,49 @@ class VerticalViewportBoundaryPolicyTest {
         assertNotNull(atOneX.edge)
     }
 
-    private fun resolve(proposedY: Double, strictY: Double, scale: Float = 1f): VerticalDragBoundaryResult {
+    @Test
+    fun pullDistanceAccumulatesUndampedDragAcrossMoveEvents() {
+        val first = resolve(proposedY = 20.0, strictY = 0.0)
+        val secondUndampedY = VerticalViewportBoundaryPolicy.undampedProposedDocumentY(
+            visualProposedDocumentY = first.resolvedDocumentY + 20.0,
+            previousResult = first,
+            scale = 1f,
+        )
+        val second = resolve(
+            proposedY = secondUndampedY,
+            strictY = 0.0,
+        )
+        val reversedUndampedY = VerticalViewportBoundaryPolicy.undampedProposedDocumentY(
+            visualProposedDocumentY = second.resolvedDocumentY - 20.0,
+            previousResult = second,
+            scale = 1f,
+        )
+        val reversed = resolve(proposedY = reversedUndampedY, strictY = 0.0)
+
+        assertEquals(20f, first.pullDistancePx, 0.001f)
+        assertEquals(40f, second.pullDistancePx, 0.001f)
+        assertEquals(20f, reversed.pullDistancePx, 0.001f)
+        assertTrue(second.overscrollDistancePx < second.pullDistancePx)
+    }
+
+    @Test
+    fun pageCreationRequiresFullDirectTouchPull() {
+        val requiredDistance = 180f
+        val almostReady = BottomEdgePullRelease(179f, 60f, 0f, 0L, wasDirectTouch = true)
+        val ready = almostReady.copy(pullDistancePx = requiredDistance)
+        val nonTouch = ready.copy(wasDirectTouch = false)
+
+        assertEquals(179f / requiredDistance, BottomEdgePageCreationPolicy.progress(179f, requiredDistance), 0.001f)
+        assertFalse(BottomEdgePageCreationPolicy.shouldCreatePage(almostReady, requiredDistance))
+        assertTrue(BottomEdgePageCreationPolicy.shouldCreatePage(ready, requiredDistance))
+        assertFalse(BottomEdgePageCreationPolicy.shouldCreatePage(nonTouch, requiredDistance))
+    }
+
+    private fun resolve(
+        proposedY: Double,
+        strictY: Double,
+        scale: Float = 1f,
+    ): VerticalDragBoundaryResult {
         return VerticalViewportBoundaryPolicy.resolveDirectDrag(
             proposedDocumentY = proposedY,
             strictDocumentY = strictY,

@@ -126,6 +126,7 @@ internal object CanvasRouteLayerStateFactory {
     fun overlay(
         pageLayout: PageLayout?,
         pageCount: Int,
+        bottomEdgePageCreationProgress: Float,
         viewportTransform: CanvasViewportTransform,
         viewportScale: Float,
         offsetX: Float,
@@ -157,6 +158,7 @@ internal object CanvasRouteLayerStateFactory {
         return CanvasOverlayUiState.from(
             pageLayout = pageLayout,
             pageCount = pageCount,
+            bottomEdgePageCreationProgress = bottomEdgePageCreationProgress,
             viewportTransform = viewportTransform,
             viewportScale = viewportScale,
             offsetX = offsetX,

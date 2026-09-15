@@ -158,7 +158,7 @@ class PdfViewportPerformanceE2eTest {
                 ),
             )
             fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-viewport-performance-e2e-invalid")
-            return
+            throw AssertionError("Representative PDF scale $highZoomScale is outside the accepted range")
         }
 
         repeat(HIGH_ZOOM_FORWARD_PANS) {
@@ -220,7 +220,7 @@ class PdfViewportPerformanceE2eTest {
                 ),
             )
             fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-viewport-performance-e2e-invalid")
-            return
+            throw AssertionError("PDF renderer did not enter SETTLED within ${waitToSettledMs}ms")
         }
 
         val settled = requireNotNull(settledSnapshot)

@@ -69,6 +69,10 @@ secrets.properties
 .kotlin/
 .scripts/
 
+# Python
+__pycache__/
+*.py[cod]
+
 # Build
 bin/
 gen/

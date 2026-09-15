@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -31,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.automation.AutomationTags
+import com.lavacrafter.notes.library.HOME_FOLDER_ID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -40,6 +42,32 @@ import org.junit.Test
 class AppSidebarComposeUiTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun homeFolderDestinationIsSelectedAndInvokesItsSyntheticScope() {
+        var selectedFolderId: Long? = null
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(modifier = Modifier.width(320.dp).fillMaxHeight()) {
+                    AppSidebar(
+                        folders = emptyList(),
+                        selectedFolderId = HOME_FOLDER_ID,
+                        isExpanded = true,
+                        onFolderSelected = { selectedFolderId = it },
+                        onAddFolder = { _, _, _, _ -> },
+                        onSettingsClick = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag(AutomationTags.homeFolder)
+            .assertIsDisplayed()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, true))
+            .performClick()
+        composeRule.runOnIdle { assertEquals(HOME_FOLDER_ID, selectedFolderId) }
+    }
 
     @Test
     fun expandedTreeTogglesDescendantsWithoutSelectingFolder() {

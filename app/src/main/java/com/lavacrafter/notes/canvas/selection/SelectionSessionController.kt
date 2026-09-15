@@ -19,6 +19,7 @@ limitations under the License.
 import android.graphics.RectF
 import android.view.InputDevice
 import android.view.MotionEvent
+import com.lavacrafter.notes.canvas.input.isCanceledTermination
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.SelectionHandle
 import com.lavacrafter.notes.SelectionBounds
@@ -471,7 +472,18 @@ internal class SelectionSessionController(
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
-                if (pointerId == activePointerId) {
+                if (event.actionMasked == MotionEvent.ACTION_POINTER_UP && pointerId != activePointerId) {
+                    return true
+                }
+                if (event.isCanceledTermination()) {
+                    when (selectionController.mode) {
+                        SelectionMode.LASSOING -> onClearSelectionUi()
+                        SelectionMode.TRANSFORMING -> onCancelSelectionTransform()
+                        else -> Unit
+                    }
+                    onSetActivePointerId(-1)
+                    onClearActiveLassoPageIndex()
+                } else if (pointerId == activePointerId) {
                     when (selectionController.mode) {
                         SelectionMode.LASSOING -> onFinalizeLassoSelection()
                         SelectionMode.TRANSFORMING -> onCommitSelectionTransform()

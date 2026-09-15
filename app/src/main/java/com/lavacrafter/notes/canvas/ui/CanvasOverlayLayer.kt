@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -133,6 +134,7 @@ import kotlinx.coroutines.withContext
 internal data class CanvasOverlayUiState(
     val pageLayout: PageLayout?,
     val pageCount: Int,
+    val bottomEdgePageCreationProgress: Float,
     val viewportTransform: CanvasViewportTransform,
     val viewportScale: Float,
     val offsetX: Float,
@@ -167,6 +169,7 @@ internal data class CanvasOverlayUiState(
         fun from(
             pageLayout: PageLayout?,
             pageCount: Int,
+            bottomEdgePageCreationProgress: Float,
             viewportTransform: CanvasViewportTransform,
             viewportScale: Float,
             offsetX: Float,
@@ -198,6 +201,7 @@ internal data class CanvasOverlayUiState(
             return CanvasOverlayUiState(
                 pageLayout = pageLayout,
                 pageCount = pageCount,
+                bottomEdgePageCreationProgress = bottomEdgePageCreationProgress,
                 viewportTransform = viewportTransform,
                 viewportScale = viewportScale,
                 offsetX = offsetX,
@@ -266,6 +270,7 @@ internal fun BoxScope.CanvasOverlayLayer(
 ) {
     val pageLayout = state.pageLayout
     val pageCount = state.pageCount
+    val bottomEdgePageCreationProgress = state.bottomEdgePageCreationProgress
     val viewportTransform = state.viewportTransform
     val viewportScale = state.viewportScale
     val isEraserActive = state.isEraserActive
@@ -383,6 +388,10 @@ internal fun BoxScope.CanvasOverlayLayer(
         }
     }
 
+    BottomEdgePageCreationIndicator(
+        progress = if (readingModeActive) 0f else bottomEdgePageCreationProgress,
+    )
+
     if (!readingModeActive && isEraserActive && cursorPosition != null) {
         val screenCursorRadius = EraserRadius.screenRadiusPx(eraserSize = eraserSize)
         val screenCursorCenter = viewportTransform.documentToScreen(cursorPosition)
@@ -432,6 +441,54 @@ internal fun BoxScope.CanvasOverlayLayer(
             activeStylusStroke = state.activeStylusStroke,
             onBoundsChanged = onSidebarToggleBoundsChanged,
         )
+    }
+}
+
+@Composable
+private fun BoxScope.BottomEdgePageCreationIndicator(progress: Float) {
+    val safeProgress = progress.coerceIn(0f, 1f)
+    val ready = safeProgress >= 1f
+    AnimatedVisibility(
+        visible = safeProgress > 0f,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(bottom = 28.dp),
+        enter = fadeIn(animationSpec = tween(durationMillis = 100)),
+        exit = fadeOut(animationSpec = tween(durationMillis = 100)),
+    ) {
+        Surface(
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+            shadowElevation = 4.dp,
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(236.dp)
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(
+                        if (ready) R.string.canvas_release_to_add_page else R.string.canvas_pull_to_add_page,
+                    ),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (ready) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+                LinearProgressIndicator(
+                    progress = { safeProgress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                )
+            }
+        }
     }
 }
 

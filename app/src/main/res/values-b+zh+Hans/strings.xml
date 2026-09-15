@@ -23,4 +23,6 @@
     <string name="math_circle_current_mode_three_point">当前模式：三点圆</string>
     <string name="lava_menu_submenu_expanded">已展开</string>
     <string name="lava_menu_submenu_collapsed">已收起</string>
+    <string name="canvas_pull_to_add_page">继续上拉以添加新页面</string>
+    <string name="canvas_release_to_add_page">松手添加新页面</string>
 </resources>

@@ -1,13 +1,13 @@
 # Current Architecture
 
 This document describes the implemented architecture. Historical files under
-`docs/` may explain why a subsystem exists, but this file and the production
+`docs/archive/` may explain why a subsystem exists, but this file and the production
 code are the source of truth for current ownership.
 
 ## Application shell
 
-The project currently ships as one Android `:app` module. `MainActivity` starts
-AndroidX Ink and hosts the Compose application. Root navigation has three
+The project currently ships as one Android `:app` module. `MainActivity` hosts the
+Compose application; canvas sessions create the AndroidX Ink backend when needed. Root navigation has three
 destinations:
 
 ```text

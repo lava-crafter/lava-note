@@ -6,18 +6,22 @@ import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
-import com.lavacrafter.notes.MainActivity
 import com.lavacrafter.notes.automation.DebugTestDiagnostics
 import com.lavacrafter.notes.automation.DeviceTestFixture
 import com.lavacrafter.notes.automation.TestRun
+import com.lavacrafter.notes.automation.createFreshMainActivityComposeRule
 import com.lavacrafter.notes.data.BranchPageContentStore
 import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.PageMetadataStore
@@ -40,7 +44,7 @@ import org.junit.runner.RunWith
 @OptIn(ExperimentalSerializationApi::class)
 class PdfStationaryConvergenceDeviceTest {
     @get:Rule
-    val composeRule = createAndroidComposeRule<MainActivity>()
+    val composeRule = createFreshMainActivityComposeRule()
 
     @Test
     fun settledAndPanStoppedViewportsConvergeWithoutFurtherInput() {
@@ -55,7 +59,15 @@ class PdfStationaryConvergenceDeviceTest {
         composeRule.waitUntil(15_000L) {
             composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
+        composeRule.onNode(
+            hasClickAction() and
+                SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick) and
+                hasAnyAncestor(hasTestTag("library-entry:note:$noteId")),
+            useUnmergedTree = true,
+        )
+            .performSemanticsAction(SemanticsActions.OnClick) { action ->
+                assertTrue("note row should invoke its open action", action())
+            }
         composeRule.waitUntil(30_000L) {
             composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty()
         }

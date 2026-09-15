@@ -8,14 +8,18 @@ internal data class PalmInputConfiguration(
     val largeContactMajorPx: Float = 40f,
     val largeContactSize: Float = 0.13f,
     val palmContactSize: Float = 0.8f,
+    val elongatedContactMajorPx: Float = 40f,
+    val elongatedContactAspectRatio: Float = 3.5f,
 )
 
 internal object PalmInputPolicy {
+    private val defaultConfiguration = PalmInputConfiguration()
+
     fun isPalmLike(
         event: MotionEvent,
         pointerIndex: Int,
         isSamsungSpenLike: (MotionEvent) -> Boolean,
-        configuration: PalmInputConfiguration = PalmInputConfiguration(),
+        configuration: PalmInputConfiguration = defaultConfiguration,
     ): Boolean {
         if (pointerIndex !in 0 until event.pointerCount) {
             return false
@@ -23,19 +27,47 @@ internal object PalmInputPolicy {
         if (StylusInputPolicy.isStylusLike(event, pointerIndex, isSamsungSpenLike)) {
             return false
         }
-        val touchMajor = event.getTouchMajor(pointerIndex)
-        val toolMajor = event.getToolMajor(pointerIndex)
+        for (history in 0 until event.historySize) {
+            if (isPalmContact(
+                    event.getHistoricalTouchMajor(pointerIndex, history),
+                    event.getHistoricalTouchMinor(pointerIndex, history),
+                    event.getHistoricalToolMajor(pointerIndex, history),
+                    event.getHistoricalToolMinor(pointerIndex, history),
+                    event.getHistoricalSize(pointerIndex, history),
+                    configuration,
+                )
+            ) return true
+        }
+        return isPalmContact(
+            event.getTouchMajor(pointerIndex), event.getTouchMinor(pointerIndex),
+            event.getToolMajor(pointerIndex), event.getToolMinor(pointerIndex),
+            event.getSize(pointerIndex), configuration,
+        )
+    }
+
+    private fun isPalmContact(
+        touchMajor: Float,
+        touchMinor: Float,
+        toolMajor: Float,
+        toolMinor: Float,
+        contactSize: Float,
+        configuration: PalmInputConfiguration,
+    ): Boolean {
         val contactMajor = max(touchMajor, toolMajor)
-        val contactSize = event.getSize(pointerIndex)
+        // Compare axes from the same ellipse. Zero/missing minor axes are not evidence.
+        val elongated = (touchMajor >= configuration.elongatedContactMajorPx && touchMinor > 0f &&
+            touchMajor / touchMinor >= configuration.elongatedContactAspectRatio) ||
+            (toolMajor >= configuration.elongatedContactMajorPx && toolMinor > 0f &&
+                toolMajor / toolMinor >= configuration.elongatedContactAspectRatio)
         return contactMajor >= configuration.palmContactMajorPx ||
             (contactMajor >= configuration.largeContactMajorPx && contactSize >= configuration.largeContactSize) ||
-            contactSize >= configuration.palmContactSize
+            contactSize >= configuration.palmContactSize || elongated
     }
 
     fun eventHasPalmTouch(
         event: MotionEvent,
         isSamsungSpenLike: (MotionEvent) -> Boolean,
-        configuration: PalmInputConfiguration = PalmInputConfiguration(),
+        configuration: PalmInputConfiguration = defaultConfiguration,
     ): Boolean {
         return activePointerIndices(event).any { pointerIndex ->
             isPalmLike(event, pointerIndex, isSamsungSpenLike, configuration)

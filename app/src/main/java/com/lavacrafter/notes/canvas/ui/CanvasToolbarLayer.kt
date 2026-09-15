@@ -660,6 +660,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                     contentDescription = stringResource(R.string.toolbar_action_two_finger_scroll),
                     selected = twoFingerScrollOnlyEnabled,
                     onClick = { performToolbarAction(ToolbarAction.TWO_FINGER_SCROLL) },
+                    modifier = Modifier.automationTag(AutomationTags.canvasActionTwoFingerScroll),
                     buttonSize = metrics.actionSlotSize,
                     iconSize = metrics.glyphSize(),
                     visualInset = metrics.selectionVisualInset,

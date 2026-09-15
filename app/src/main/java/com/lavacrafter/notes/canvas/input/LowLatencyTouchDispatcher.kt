@@ -34,12 +34,15 @@ private const val EXPECTED_MOVE_DROP_REASON = "outsideInputBounds"
 
 internal class LowLatencyTouchDispatcher(
     private val state: StrokeInputState,
-    private val isStylusLikeToolType: (Int) -> Boolean,
     private val isSamsungSpenLike: (MotionEvent) -> Boolean,
     private val environment: CanvasInputEnvironment,
     private val touchNavigationController: TouchNavigationController,
+    private val stylusPresent: () -> Boolean,
     private val onApplyTouchNavigationGesture: (MotionEvent) -> TouchNavigationMoveResult,
     private val cancelViewportFling: () -> Unit,
+    private val beginSpeculativeViewportTransactionCallback: () -> Unit,
+    private val commitSpeculativeViewportTransactionCallback: () -> Unit,
+    private val rollbackSpeculativeViewportTransactionCallback: () -> Unit,
     private val onTouchNavigationInteractionStart: () -> Unit,
     private val onTouchNavigationInteractionEnd: () -> Unit,
     private val canStartViewportFling: () -> Boolean,
@@ -49,9 +52,23 @@ internal class LowLatencyTouchDispatcher(
     private val eraserController: CanvasEraserController,
     private val springBackViewportIfNeeded: () -> Boolean = { false },
     private val onViewportSettled: () -> Unit = {},
+    private val onTouchNavigationRejected: () -> Unit = {},
+    private val clearDirectTouchOverscroll: () -> Unit = {},
 ) {
     private val mappedDocumentPoint = FloatArray(2)
     private val realtimeActivityThrottler = RealtimeInputActivityThrottler()
+
+    fun onStylusPresenceChanged() {
+        if (!stylusPresent() || !touchNavigationController.hasTouchNavigationStream()) return
+        if (touchNavigationController.navigationState() == TouchNavigationState.Suppressed) return
+        val hadPendingAdmission = touchNavigationController.hasPendingContactAdmission()
+        val wasDragging = touchNavigationController.isDragging()
+        touchNavigationController.cancelTouchNavigation(suppressUntilAllPointersUp = true)
+        if (hadPendingAdmission) rollbackSpeculativeViewportTransaction()
+        onTouchNavigationRejected()
+        if (wasDragging) onTouchNavigationInteractionEnd()
+        onViewportSettled()
+    }
 
     fun onTouch(inkView: InProgressStrokesView, rawEvent: MotionEvent): Boolean {
         val event = rawEvent
@@ -81,7 +98,7 @@ internal class LowLatencyTouchDispatcher(
         }
         val toolType = if (toolCheckIndex != -1) event.getToolType(toolCheckIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
         val isStylusSource = event.isFromSource(InputDevice.SOURCE_STYLUS)
-        val isStylusLikeTool = isStylusLikeToolType(toolType) || isStylusSource || isSamsungSpenLike(event)
+        val isStylusLikeTool = StylusInputPolicy.isStylusLike(event, toolCheckIndex, isSamsungSpenLike)
         val palmRejectionEnabled = environment.palmRejectionEnabled()
         val selectedToolType = environment.selectedToolType()
         val twoFingerScrollOnly = environment.twoFingerScrollOnlyEnabled()
@@ -103,62 +120,116 @@ internal class LowLatencyTouchDispatcher(
 
         val isActivePointerStylus = if (activePointerId != -1) {
             val idx = event.findPointerIndex(activePointerId)
-            if (idx != -1) isStylusLikeToolType(event.getToolType(idx)) else false
+            if (idx != -1) StylusInputPolicy.isStylusLike(event, idx, isSamsungSpenLike) else false
         } else {
             false
         }
 
-        if (isStylusLikeTool && (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN)) {
-            val wasDragging = touchNavigationController.isDragging()
-            cancelViewportFling()
-            touchNavigationController.cancelTouchNavigation()
-            if (wasDragging) {
-                onTouchNavigationInteractionEnd()
-                settleTouchNavigation()
+        // Stylus identity wins arbitration even when palm rejection is disabled. A finger
+        // arriving during hover/contact is consumed rather than being allowed to draw or
+        // start a navigation stream.
+        if (stylusPresent() && !isStylusLikeTool) {
+            onStylusPresenceChanged()
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN,
+                MotionEvent.ACTION_POINTER_DOWN -> touchNavigationController.onNavigationPointersChanged(
+                    event = event,
+                    palmRejectionEnabled = environment.palmRejectionEnabled(),
+                    isSamsungSpenLike = isSamsungSpenLike,
+                    stylusPresent = true,
+                    twoFingerScrollOnly = environment.twoFingerScrollOnlyEnabled(),
+                )
+
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_POINTER_UP -> if (touchNavigationController.hasTouchNavigationStream()) {
+                    touchNavigationController.finishNavigation(
+                        event = event,
+                        excludeActionIndex = true,
+                        palmRejectionEnabled = environment.palmRejectionEnabled(),
+                        isSamsungSpenLike = isSamsungSpenLike,
+                        stylusPresent = true,
+                        twoFingerScrollOnly = environment.twoFingerScrollOnlyEnabled(),
+                    )
+                }
+
+                MotionEvent.ACTION_CANCEL -> touchNavigationController.cancelTouchNavigation()
             }
+            logInputRoute(event, "finger-suppressed-for-stylus")
+            return true
+        }
+
+        if (isStylusLikeTool && (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN)) {
+            cancelViewportFling()
+            onStylusPresenceChanged()
         }
 
         if ((isTouchNavigationCandidate || touchNavigationController.hasTouchNavigationStream()) &&
             !isStylusLikeTool && !isActivePointerStylus
         ) {
             when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN,
-            MotionEvent.ACTION_POINTER_DOWN -> {
+                MotionEvent.ACTION_DOWN,
+                MotionEvent.ACTION_POINTER_DOWN -> {
                 logInputRoute(event, "touch-navigation")
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                     cancelViewportFling()
                     }
+                    val hadStream = touchNavigationController.hasTouchNavigationStream()
+                    val hadPendingAdmission = touchNavigationController.hasPendingContactAdmission()
                     val wasDragging = touchNavigationController.isDragging()
+                    val wasSuppressed = touchNavigationController.navigationState() == TouchNavigationState.Suppressed
+                    if (wasDragging && event.pointerCount == 2) {
+                        clearDirectTouchOverscroll()
+                    }
                     touchNavigationController.onNavigationPointersChanged(
                         event = event,
                         palmRejectionEnabled = palmRejectionEnabled,
                         isSamsungSpenLike = isSamsungSpenLike,
+                        stylusPresent = stylusPresent(),
                         twoFingerScrollOnly = twoFingerScrollOnly,
                     )
+                    if (!hadPendingAdmission && touchNavigationController.hasPendingContactAdmission()) {
+                        beginSpeculativeViewportTransaction()
+                    }
                     if (!wasDragging && touchNavigationController.isDragging()) {
                         onTouchNavigationInteractionStart()
-                    } else if (wasDragging && !touchNavigationController.isDragging()) {
-                        onTouchNavigationInteractionEnd()
-                        settleTouchNavigation()
+                    } else if (hadStream && !wasSuppressed &&
+                        touchNavigationController.navigationState() == TouchNavigationState.Suppressed
+                    ) {
+                        rejectTouchNavigationInteraction(
+                            wasDragging = wasDragging,
+                            rollbackPendingInput = hadPendingAdmission,
+                        )
                     }
                     return true
                 }
 
                 MotionEvent.ACTION_MOVE -> if (touchNavigationController.hasTouchNavigationStream()) {
+                    val wasDragging = touchNavigationController.isDragging()
+                    val wasSuppressed = touchNavigationController.navigationState() == TouchNavigationState.Suppressed
                     val result = onApplyTouchNavigationGesture(event)
                     if (result.startedDragging) {
                         onTouchNavigationInteractionStart()
                     }
-                    if (result.cancelledDragging) {
-                        onTouchNavigationInteractionEnd()
-                        settleTouchNavigation()
-                    }
-                    if (!result.handled) {
-                        val wasDragging = touchNavigationController.isDragging()
-                        touchNavigationController.cancelTouchNavigation()
-                        if (wasDragging) {
-                            onTouchNavigationInteractionEnd()
+                    if (result.acceptedPendingInput) commitSpeculativeViewportTransaction()
+                    if (result.rejectedPendingInput) {
+                        rollbackSpeculativeViewportTransaction()
+                        if (touchNavigationController.navigationState() != TouchNavigationState.Suppressed) {
+                            onTouchNavigationRejected()
                         }
+                    }
+                    val becameSuppressed = !wasSuppressed &&
+                        touchNavigationController.navigationState() == TouchNavigationState.Suppressed
+                    if (becameSuppressed) {
+                        rejectTouchNavigationInteraction(
+                            wasDragging = wasDragging || result.startedDragging,
+                            rollbackPendingInput = !result.rejectedPendingInput,
+                        )
+                    } else if (!result.handled) {
+                        touchNavigationController.cancelTouchNavigation()
+                        rejectTouchNavigationInteraction(
+                            wasDragging = wasDragging || result.startedDragging,
+                            rollbackPendingInput = !result.rejectedPendingInput,
+                        )
                     }
                     return true
                 }
@@ -171,21 +242,53 @@ internal class LowLatencyTouchDispatcher(
                         excludeActionIndex = true,
                         palmRejectionEnabled = palmRejectionEnabled,
                         isSamsungSpenLike = isSamsungSpenLike,
+                        stylusPresent = stylusPresent(),
                         twoFingerScrollOnly = twoFingerScrollOnly,
                     )
-                    if (wasDragging && !touchNavigationController.isDragging()) {
+                    val acceptedPendingInput = touchNavigationController.latestFinishAcceptedPendingInput()
+                    val deferPendingCommitUntilInteractionStart = acceptedPendingInput && !wasDragging && flingVelocity != null
+                    if (acceptedPendingInput && !deferPendingCommitUntilInteractionStart) {
+                        commitSpeculativeViewportTransaction()
+                    }
+                    if (touchNavigationController.latestFinishRejectedPendingInput()) {
+                        rollbackSpeculativeViewportTransaction()
+                        if (!touchNavigationController.latestNavigationFinishWasRejected()) {
+                            onTouchNavigationRejected()
+                        }
+                        if (touchNavigationController.hasPendingContactAdmission()) {
+                            beginSpeculativeViewportTransaction()
+                        }
+                    }
+                    if (touchNavigationController.latestNavigationFinishWasRejected()) {
+                        rejectTouchNavigationInteraction(
+                            wasDragging = wasDragging,
+                            rollbackPendingInput = false,
+                        )
+                    } else if (!touchNavigationController.hasTouchNavigationStream()) {
+                        if (!wasDragging && flingVelocity != null) {
+                            // A completed fast swipe may be accepted on UP while still pending.
+                            onTouchNavigationInteractionStart()
+                        }
+                        if (deferPendingCommitUntilInteractionStart) commitSpeculativeViewportTransaction()
+                        if (wasDragging || flingVelocity != null) {
+                            completeTouchNavigationInteraction(flingVelocity)
+                        }
+                    } else if (wasDragging && !touchNavigationController.isDragging() &&
+                        !touchNavigationController.hasPendingContactAdmission()
+                    ) {
                         completeTouchNavigationInteraction(flingVelocity)
                     }
                     return true
                 }
 
                 MotionEvent.ACTION_CANCEL -> if (touchNavigationController.hasTouchNavigationStream()) {
+                    val hadPendingAdmission = touchNavigationController.hasPendingContactAdmission()
                     val wasDragging = touchNavigationController.isDragging()
                     touchNavigationController.cancelTouchNavigation()
-                    if (wasDragging) {
-                        onTouchNavigationInteractionEnd()
-                        settleTouchNavigation()
-                    }
+                    if (hadPendingAdmission) rollbackSpeculativeViewportTransaction()
+                    onTouchNavigationRejected()
+                    if (wasDragging) onTouchNavigationInteractionEnd()
+                    onViewportSettled()
                     return true
                 }
             }
@@ -553,6 +656,28 @@ internal class LowLatencyTouchDispatcher(
         if (flingVelocity != null && canStartViewportFling()) {
             startViewportFling(flingVelocity.x, flingVelocity.y)
         } else settleTouchNavigation()
+    }
+
+    private fun rejectTouchNavigationInteraction(
+        wasDragging: Boolean,
+        rollbackPendingInput: Boolean,
+    ) {
+        if (rollbackPendingInput) rollbackSpeculativeViewportTransaction()
+        onTouchNavigationRejected()
+        if (wasDragging) onTouchNavigationInteractionEnd()
+        onViewportSettled()
+    }
+
+    private fun beginSpeculativeViewportTransaction() {
+        beginSpeculativeViewportTransactionCallback()
+    }
+
+    private fun commitSpeculativeViewportTransaction() {
+        commitSpeculativeViewportTransactionCallback()
+    }
+
+    private fun rollbackSpeculativeViewportTransaction() {
+        rollbackSpeculativeViewportTransactionCallback()
     }
 
     private fun settleTouchNavigation() {

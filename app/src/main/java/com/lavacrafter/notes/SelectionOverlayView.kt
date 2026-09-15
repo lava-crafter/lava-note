@@ -121,12 +121,6 @@ class SelectionOverlayView @JvmOverloads constructor(
         }
     }
 
-    @Deprecated("Use setViewportTransform")
-    fun setTransform(matrix: Matrix) {
-        transformMatrix.set(matrix)
-        invalidate()
-    }
-
     fun updateSelection(state: SelectionOverlayState, previewRenderer: ((Canvas) -> Unit)? = null) {
         this.selectionBounds = state.bounds
         this.selectionTransform = state.transform

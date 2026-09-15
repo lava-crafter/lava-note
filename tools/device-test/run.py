@@ -68,6 +68,17 @@ LANDSCAPE_TEST_CLASSES = (
     "com.lavacrafter.notes.canvas.ui.ColorSettingsPanelComposeUiTest",
     "com.lavacrafter.notes.workspace.ui.WorkspaceChromeHostComposeUiTest",
 )
+HOME_TEST_CLASSES = (
+    "com.lavacrafter.notes.HomeComposeUiTest",
+    "com.lavacrafter.notes.HomeSidebarComposeUiTest",
+    "com.lavacrafter.notes.AppSidebarComposeUiTest",
+    "com.lavacrafter.notes.FolderDialogsComposeUiTest",
+)
+PREPARE_TEST_CLASSES = (
+    "com.lavacrafter.notes.automation.DeviceFixtureGuidedStylusPrepareTest",
+    "com.lavacrafter.notes.automation.WorkspaceRecoveryPrepareTest",
+    "com.lavacrafter.notes.automation.TrashWorkspacePrepareTest",
+)
 DEVICE_SETTING_SPECS = {
     "accelerometer_rotation": ("system", "accelerometer_rotation"),
     "user_rotation": ("system", "user_rotation"),
@@ -1607,7 +1618,6 @@ def instrumentation_args(run_id: str, suite: str, extra_args: dict[str, str] | N
         args += ["-e", key, value]
     suite_packages = {
         "workspace": "com.lavacrafter.notes.workspace",
-        "home": "com.lavacrafter.notes",
         "data": "com.lavacrafter.notes.data",
     }
     smoke_classes = ",".join((
@@ -1622,6 +1632,8 @@ def instrumentation_args(run_id: str, suite: str, extra_args: dict[str, str] | N
     ))
     if suite == "smoke":
         args += ["-e", "class", smoke_classes]
+    elif suite == "home":
+        args += ["-e", "class", ",".join(HOME_TEST_CLASSES)]
     elif suite == "pdf-performance":
         args += ["-e", "class", ",".join(PDF_PERFORMANCE_TEST_CLASSES), "-e", "pdfPerformance", "true"]
     elif suite == "pdf-regression":
@@ -1632,6 +1644,8 @@ def instrumentation_args(run_id: str, suite: str, extra_args: dict[str, str] | N
         args += ["-e", "class", ",".join(LANDSCAPE_TEST_CLASSES)]
     elif suite in suite_packages:
         args += ["-e", "package", suite_packages[suite]]
+    elif suite == "all":
+        args += ["-e", "notClass", ",".join(PREPARE_TEST_CLASSES)]
     elif suite != "all":
         args += ["-e", "class", suite]
     return args

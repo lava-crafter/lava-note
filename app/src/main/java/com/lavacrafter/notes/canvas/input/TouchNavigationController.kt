@@ -17,18 +17,22 @@ limitations under the License.
 */
 
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.unit.Velocity
 import com.lavacrafter.notes.canvas.viewport.PreciseViewport
 import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 internal data class TouchNavigationConfiguration(
     val touchSlopPx: Float,
+    val pinchSlopPx: Float = touchSlopPx,
     val minimumFlingVelocityPxPerSecond: Float = 0f,
     val maximumFlingVelocityPxPerSecond: Float = Float.MAX_VALUE,
     val releaseIdleTimeoutMs: Long = Long.MAX_VALUE,
+    val palmConfirmationTimeMs: Long = 32L,
+    val palmInputConfiguration: PalmInputConfiguration? = PalmInputConfiguration(),
 )
 
 internal enum class TouchNavigationState {
@@ -38,34 +42,43 @@ internal enum class TouchNavigationState {
     Suppressed,
 }
 
+internal enum class TouchContactAdmission {
+    Pending,
+    Accepted,
+    Rejected,
+}
+
 internal data class TouchNavigationMoveResult(
     val handled: Boolean,
     val startedDragging: Boolean = false,
-    val cancelledDragging: Boolean = false,
+    val acceptedPendingInput: Boolean = false,
+    val rejectedPendingInput: Boolean = false,
 )
-
-internal data class ViewportVelocitySample(
-    val uptimeMillis: Long,
-    val position: Offset,
-)
-
-internal fun calculateViewportFlingVelocity(samples: Iterable<ViewportVelocitySample>): Velocity {
-    val velocityTracker = VelocityTracker()
-    samples.forEach { sample -> velocityTracker.addPosition(sample.uptimeMillis, sample.position) }
-    return velocityTracker.calculateVelocity()
-}
 
 internal class TouchNavigationController(
     private val state: StrokeInputState,
     private val configuration: TouchNavigationConfiguration = TouchNavigationConfiguration(touchSlopPx = 0f),
 ) {
-    private val velocitySamples = mutableListOf<ViewportVelocitySample>()
+    private var velocityTracker: VelocityTracker? = null
     private var gestureHadMultiTouch = false
     private var navigationState = TouchNavigationState.Idle
     private var initialCentroid: Offset? = null
-    private var initialUptimeMillis = 0L
+    private var initialSpan: Float? = null
     private var totalDragDistancePx = 0f
     private var lastMeaningfulMoveUptimeMillis = 0L
+    private var latestFinishWasRejected = false
+    private val palmNavigationIntent = PalmNavigationIntent(
+        confirmationTimeMs = configuration.palmConfirmationTimeMs,
+        palmInputConfiguration = configuration.palmInputConfiguration,
+    )
+    private var pendingMovementWasHeld = false
+    private var pendingMotionSince: Long? = null
+    private val singleFingerFlickTracker = SingleFingerFlickTracker(configuration.touchSlopPx)
+    private val contactAdmissions = arrayOfNulls<TouchContactAdmission>(32)
+    private var pendingAdmissionStartedWhileDragging = false
+    private var gestureHadUnstableContact = false
+    private var latestFinishAcceptedPendingInput = false
+    private var latestFinishRejectedPendingInput = false
 
     fun navigationState(): TouchNavigationState = navigationState
 
@@ -73,16 +86,66 @@ internal class TouchNavigationController(
 
     fun isDragging(): Boolean = navigationState == TouchNavigationState.Dragging
 
-    fun touchNavigationPoints(event: MotionEvent, excludeActionIndex: Boolean = false): List<Offset> {
+    fun hasPendingContactAdmission(): Boolean =
+        contactAdmissions.any { it == TouchContactAdmission.Pending }
+
+    fun hasAcceptedContact(): Boolean =
+        contactAdmissions.any { it == TouchContactAdmission.Accepted }
+
+    /** Valid only immediately after [finishNavigation] returns. */
+    fun latestNavigationFinishWasRejected(): Boolean = latestFinishWasRejected
+
+    /** Valid only immediately after [finishNavigation] returns. */
+    fun latestFinishAcceptedPendingInput(): Boolean = latestFinishAcceptedPendingInput
+
+    /** Valid only immediately after [finishNavigation] returns. */
+    fun latestFinishRejectedPendingInput(): Boolean = latestFinishRejectedPendingInput
+
+    fun touchNavigationPoints(
+        event: MotionEvent,
+        excludeActionIndex: Boolean = false,
+        strictFingerOnly: Boolean = false,
+    ): List<Offset> {
         val points = ArrayList<Offset>(event.pointerCount)
         for (index in 0 until event.pointerCount) {
             if (excludeActionIndex && index == event.actionIndex) continue
             val toolType = event.getToolType(index)
-            if (toolType == MotionEvent.TOOL_TYPE_FINGER || toolType == MotionEvent.TOOL_TYPE_UNKNOWN) {
+            if (toolType == MotionEvent.TOOL_TYPE_FINGER ||
+                (!strictFingerOnly && toolType == MotionEvent.TOOL_TYPE_UNKNOWN)
+            ) {
                 points += Offset(event.getX(index), event.getY(index))
             }
         }
         return points
+    }
+
+    private fun admittedTouchNavigationPoints(
+        event: MotionEvent,
+        admission: TouchContactAdmission,
+        excludeActionIndex: Boolean = false,
+    ): List<Offset> {
+        val points = ArrayList<Offset>(event.pointerCount)
+        for (index in 0 until event.pointerCount) {
+            if (excludeActionIndex && index == event.actionIndex) continue
+            val pointerId = event.getPointerId(index)
+            if (pointerId in contactAdmissions.indices && contactAdmissions[pointerId] == admission) {
+                points += Offset(event.getX(index), event.getY(index))
+            }
+        }
+        return points
+    }
+
+    private fun activeAdmittedPointerCount(): Int = contactAdmissions.count {
+        it == TouchContactAdmission.Pending || it == TouchContactAdmission.Accepted
+    }
+
+    private fun setAdmission(pointerId: Int, admission: TouchContactAdmission?) {
+        if (pointerId in contactAdmissions.indices) contactAdmissions[pointerId] = admission
+    }
+
+    private fun resetAdmissions() {
+        contactAdmissions.fill(null)
+        pendingAdmissionStartedWhileDragging = false
     }
 
     private fun updateTouchNavigationTracking(points: List<Offset>, active: Boolean) {
@@ -109,39 +172,85 @@ internal class TouchNavigationController(
         excludeActionIndex: Boolean = false,
         palmRejectionEnabled: Boolean,
         isSamsungSpenLike: (MotionEvent) -> Boolean,
+        stylusPresent: Boolean = false,
         twoFingerScrollOnly: Boolean = false,
     ) {
-        if (twoFingerScrollOnly) {
-            onTwoFingerScrollOnlyPointersChanged(
-                event = event,
-                excludeActionIndex = excludeActionIndex,
-                palmRejectionEnabled = palmRejectionEnabled,
-                isSamsungSpenLike = isSamsungSpenLike,
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            reset()
+        }
+        singleFingerFlickTracker.observe(event)
+        if (navigationState == TouchNavigationState.Suppressed) {
+            updateTouchNavigationTracking(
+                touchNavigationPoints(event, excludeActionIndex),
+                active = false,
             )
             return
         }
-        if (navigationState == TouchNavigationState.Suppressed) {
-            updateTouchNavigationTracking(touchNavigationPoints(event, excludeActionIndex), active = false)
+        if (twoFingerScrollOnly) {
+            if (shouldSuppressTwoFingerNavigation(event, palmRejectionEnabled, isSamsungSpenLike)) {
+                suppress(event, strictFingerOnly = palmRejectionEnabled)
+                return
+            }
+            onTwoFingerScrollOnlyPointersChanged(event, excludeActionIndex)
             return
         }
-        if (palmRejectionEnabled && PalmInputPolicy.eventHasPalmTouch(event, isSamsungSpenLike)) {
-            suppress(event)
+
+        val actionIndex = event.actionIndex
+        val pointerId = event.getPointerId(actionIndex)
+        val alreadyHadPendingAdmission = hasPendingContactAdmission()
+        val invalidPointer = stylusPresent ||
+            event.pointerCount > 2 ||
+            (palmRejectionEnabled && event.getToolType(actionIndex) != MotionEvent.TOOL_TYPE_FINGER) ||
+            (palmRejectionEnabled && configuration.palmInputConfiguration?.let {
+                PalmInputPolicy.isPalmLike(event, actionIndex, isSamsungSpenLike, it)
+            } == true) ||
+            activeAdmittedPointerCount() >= 2
+        if (invalidPointer) {
+            setAdmission(pointerId, TouchContactAdmission.Rejected)
+            latestFinishWasRejected = !hasAcceptedContact()
+            if (!hasAcceptedContact() && !hasPendingContactAdmission()) {
+                suppress(event, strictFingerOnly = palmRejectionEnabled)
+            } else {
+                val acceptedPoints = admittedTouchNavigationPoints(event, TouchContactAdmission.Accepted)
+                updateTouchNavigationTracking(acceptedPoints, active = isDragging())
+            }
             return
         }
-        val points = touchNavigationPoints(event, excludeActionIndex)
+
+        val wasDragging = isDragging()
+        setAdmission(pointerId, TouchContactAdmission.Pending)
+        if (!alreadyHadPendingAdmission) palmNavigationIntent.reset()
+        palmNavigationIntent.observe(event, shouldObservePointer = { index ->
+            val id = event.getPointerId(index)
+            id in contactAdmissions.indices && contactAdmissions[id] == TouchContactAdmission.Pending
+        }, isSamsungSpenLike = isSamsungSpenLike)
+        pendingAdmissionStartedWhileDragging = pendingAdmissionStartedWhileDragging || wasDragging
+        val pendingPoints = admittedTouchNavigationPoints(event, TouchContactAdmission.Pending, excludeActionIndex)
+            .ifEmpty { admittedTouchNavigationPoints(event, TouchContactAdmission.Pending) }
         if (navigationState == TouchNavigationState.Idle) {
             clearGestureTracking()
             navigationState = TouchNavigationState.Pending
-            initialCentroid = points.takeIf { it.isNotEmpty() }?.let(::calculateCentroid)
-            initialUptimeMillis = event.eventTime
+            initialCentroid = pendingPoints.takeIf { it.isNotEmpty() }?.let(::calculateCentroid)
             lastMeaningfulMoveUptimeMillis = event.eventTime
+            beginVelocityTracking(event)
+        } else {
+            addVelocityMovement(event)
         }
-        if (points.size >= 2) {
+        if (!wasDragging && activeAdmittedPointerCount() == 2) {
             gestureHadMultiTouch = true
-            activate(points, event.eventTime)
+            transitionToPending(
+                admittedTouchNavigationPoints(event, TouchContactAdmission.Pending),
+                event.eventTime,
+                preserveMultiTouch = true,
+            )
             return
         }
-        updateTouchNavigationTracking(points, active = isDragging())
+        val trackedPoints = if (wasDragging) {
+            admittedTouchNavigationPoints(event, TouchContactAdmission.Accepted)
+        } else {
+            admittedTouchNavigationPoints(event, TouchContactAdmission.Pending)
+        }
+        updateTouchNavigationTracking(trackedPoints, active = wasDragging)
     }
 
     fun finishNavigation(
@@ -149,47 +258,169 @@ internal class TouchNavigationController(
         excludeActionIndex: Boolean = true,
         palmRejectionEnabled: Boolean,
         isSamsungSpenLike: (MotionEvent) -> Boolean,
+        stylusPresent: Boolean = false,
         twoFingerScrollOnly: Boolean = false,
     ): Velocity? {
+        singleFingerFlickTracker.observe(event)
+        latestFinishWasRejected = navigationState == TouchNavigationState.Suppressed
+        latestFinishAcceptedPendingInput = false
+        latestFinishRejectedPendingInput = false
         if (twoFingerScrollOnly) {
-            return finishTwoFingerScrollOnlyNavigation(
-                event = event,
-                excludeActionIndex = excludeActionIndex,
-                palmRejectionEnabled = palmRejectionEnabled,
-                isSamsungSpenLike = isSamsungSpenLike,
+            if (shouldSuppressTwoFingerNavigation(event, palmRejectionEnabled, isSamsungSpenLike)) {
+                suppress(event, strictFingerOnly = palmRejectionEnabled)
+            }
+            return finishTwoFingerScrollOnlyNavigation(event, excludeActionIndex)
+        }
+        if (navigationState == TouchNavigationState.Suppressed) {
+            val remainingPoints = touchNavigationPoints(
+                event,
+                excludeActionIndex,
+                strictFingerOnly = palmRejectionEnabled,
             )
+            if (remainingPoints.isEmpty()) reset()
+            else updateTouchNavigationTracking(remainingPoints, active = false)
+            return null
         }
-        if (palmRejectionEnabled && PalmInputPolicy.eventHasPalmTouch(event, isSamsungSpenLike)) {
-            suppress(event)
+
+        val pointerId = event.getPointerId(event.actionIndex)
+        val liftedAdmission = contactAdmissions.getOrNull(pointerId)
+        val canceledTermination = event.actionMasked == MotionEvent.ACTION_CANCEL ||
+            ((event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_POINTER_UP) &&
+                event.flags and MotionEvent.FLAG_CANCELED != 0)
+        if (stylusPresent || canceledTermination) {
+            latestFinishWasRejected = false
+            latestFinishRejectedPendingInput = liftedAdmission == TouchContactAdmission.Pending ||
+                event.actionMasked == MotionEvent.ACTION_CANCEL && hasPendingContactAdmission()
+            if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                reset()
+                return null
+            }
+            setAdmission(pointerId, null)
+            val remainingAccepted = admittedTouchNavigationPoints(
+                event,
+                TouchContactAdmission.Accepted,
+                excludeActionIndex = true,
+            )
+            val remainingPending = admittedTouchNavigationPoints(
+                event,
+                TouchContactAdmission.Pending,
+                excludeActionIndex = true,
+            )
+            when {
+                remainingAccepted.isNotEmpty() -> {
+                    navigationState = TouchNavigationState.Dragging
+                    updateTouchNavigationTracking(remainingAccepted, active = true)
+                    beginVelocityTracking(event)
+                }
+                remainingPending.isNotEmpty() -> transitionToPending(remainingPending, event.eventTime)
+                else -> {
+                    latestFinishWasRejected = liftedAdmission == TouchContactAdmission.Pending
+                    reset()
+                }
+            }
+            return null
         }
-        val activePoints = touchNavigationPoints(event)
+
+        addVelocityMovement(event)
+        if (liftedAdmission == TouchContactAdmission.Rejected) {
+            setAdmission(pointerId, null)
+            val remainingAccepted = admittedTouchNavigationPoints(event, TouchContactAdmission.Accepted, excludeActionIndex = true)
+            if (remainingAccepted.isNotEmpty()) {
+                navigationState = TouchNavigationState.Dragging
+                updateTouchNavigationTracking(remainingAccepted, active = true)
+            } else if (event.actionMasked == MotionEvent.ACTION_UP) reset()
+            return null
+        }
+        if (liftedAdmission == TouchContactAdmission.Pending) {
+            latestFinishRejectedPendingInput = true
+            val pendingContactWasUnstable = palmNavigationIntent.hadUnstableContact
+            setAdmission(pointerId, null)
+            palmNavigationIntent.removePointer(pointerId)
+            val remainingAccepted = admittedTouchNavigationPoints(event, TouchContactAdmission.Accepted, excludeActionIndex = true)
+            val remainingPending = admittedTouchNavigationPoints(event, TouchContactAdmission.Pending, excludeActionIndex = true)
+            when {
+                remainingAccepted.isNotEmpty() -> {
+                    pendingAdmissionStartedWhileDragging = false
+                    navigationState = TouchNavigationState.Dragging
+                    updateTouchNavigationTracking(remainingAccepted, active = true)
+                    beginVelocityTracking(event)
+                }
+                remainingPending.isNotEmpty() -> transitionToPending(remainingPending, event.eventTime)
+                else -> {
+                    val completedFlick = if (!gestureHadMultiTouch && palmRejectionEnabled &&
+                        !pendingContactWasUnstable
+                    ) singleFingerFlickTracker.completedFlick(event) else null
+                    if (completedFlick != null) latestFinishAcceptedPendingInput = true
+                    else latestFinishRejectedPendingInput = false // A stationary accepted tap had no speculative side effect.
+                    val decision = completedFlick?.let {
+                        ViewportFlingPolicy.evaluate(
+                            ViewportFlingRequest(
+                                gestureActivated = true,
+                                gestureHadMultiTouch = false,
+                                totalDragDistancePx = it.distancePx,
+                                releaseUptimeMs = event.eventTime,
+                                lastMeaningfulMoveUptimeMs = it.lastMotionUptimeMs,
+                                rawVelocityX = it.velocity.x,
+                                rawVelocityY = it.velocity.y,
+                                minimumFlingVelocity = configuration.minimumFlingVelocityPxPerSecond,
+                                maximumFlingVelocity = configuration.maximumFlingVelocityPxPerSecond,
+                                releaseIdleTimeoutMs = configuration.releaseIdleTimeoutMs,
+                            ),
+                        )
+                    }
+                    latestFinishAcceptedPendingInput = true
+                    latestFinishRejectedPendingInput = false
+                    palmNavigationIntent.reset()
+                    reset()
+                    return (decision as? ViewportFlingDecision.Accepted)?.let { Velocity(it.velocityX, it.velocityY) }
+                }
+            }
+            return null
+        }
+
+        val activePoints = admittedTouchNavigationPoints(event, TouchContactAdmission.Accepted)
         if (navigationState == TouchNavigationState.Dragging && activePoints.size >= 2) {
             gestureHadMultiTouch = true
         }
-        if (navigationState == TouchNavigationState.Dragging && activePoints.size == 1) {
-            recordVelocitySample(activePoints, event.eventTime)
-        }
-
-        val remainingPoints = touchNavigationPoints(event, excludeActionIndex)
+        setAdmission(pointerId, null)
+        val remainingPoints = admittedTouchNavigationPoints(
+            event,
+            TouchContactAdmission.Accepted,
+            excludeActionIndex,
+        )
         if (navigationState == TouchNavigationState.Dragging && remainingPoints.size >= 2) {
             gestureHadMultiTouch = true
         }
         if (remainingPoints.isNotEmpty()) {
-            updateTouchNavigationTracking(remainingPoints, active = isDragging())
+            navigationState = TouchNavigationState.Dragging
+            updateTouchNavigationTracking(remainingPoints, active = true)
+            beginVelocityTracking(event)
             return null
         }
-        val rawVelocity = if (velocitySamples.size >= 2) {
-            calculateViewportFlingVelocity(velocitySamples)
-        } else {
-            Velocity.Zero
+        val remainingPendingPoints = admittedTouchNavigationPoints(
+            event,
+            TouchContactAdmission.Pending,
+            excludeActionIndex,
+        )
+        if (remainingPendingPoints.isNotEmpty()) {
+            transitionToPending(
+                points = remainingPendingPoints,
+                eventTime = event.eventTime,
+                preserveMultiTouch = true,
+            )
+            return null
         }
+        val completedFlick = if (totalDragDistancePx == 0f && !gestureHadMultiTouch &&
+            palmRejectionEnabled && !gestureHadUnstableContact
+        ) singleFingerFlickTracker.completedFlick(event) else null
+        val rawVelocity = completedFlick?.velocity ?: calculateViewportFlingVelocity(pointerId)
         val decision = ViewportFlingPolicy.evaluate(
             ViewportFlingRequest(
-                gestureActivated = isDragging(),
+                gestureActivated = isDragging() || completedFlick != null,
                 gestureHadMultiTouch = gestureHadMultiTouch,
-                totalDragDistancePx = totalDragDistancePx,
+                totalDragDistancePx = completedFlick?.distancePx ?: totalDragDistancePx,
                 releaseUptimeMs = event.eventTime,
-                lastMeaningfulMoveUptimeMs = lastMeaningfulMoveUptimeMillis,
+                lastMeaningfulMoveUptimeMs = completedFlick?.lastMotionUptimeMs ?: lastMeaningfulMoveUptimeMillis,
                 rawVelocityX = rawVelocity.x,
                 rawVelocityY = rawVelocity.y,
                 minimumFlingVelocity = configuration.minimumFlingVelocityPxPerSecond,
@@ -202,10 +433,11 @@ internal class TouchNavigationController(
     }
 
     fun cancelTouchNavigation(suppressUntilAllPointersUp: Boolean = false) {
-        if (suppressUntilAllPointersUp && hasTouchNavigationStream()) {
+        if (suppressUntilAllPointersUp) {
+            latestFinishWasRejected = true
             navigationState = TouchNavigationState.Suppressed
             initialCentroid = null
-            initialUptimeMillis = 0L
+            initialSpan = null
             totalDragDistancePx = 0f
             lastMeaningfulMoveUptimeMillis = 0L
             updateTouchNavigationTracking(emptyList(), active = false)
@@ -226,9 +458,62 @@ internal class TouchNavigationController(
         applyViewportPosition: (PreciseViewportPosition) -> Unit,
         palmRejectionEnabled: Boolean,
         isSamsungSpenLike: (MotionEvent) -> Boolean,
+        stylusPresent: Boolean = false,
         twoFingerScrollOnly: Boolean = false,
     ): TouchNavigationMoveResult {
+        if (!hasTouchNavigationStream()) {
+            return TouchNavigationMoveResult(handled = false)
+        }
+        if (navigationState == TouchNavigationState.Suppressed) {
+            return TouchNavigationMoveResult(handled = true)
+        }
+        singleFingerFlickTracker.observe(event)
+        if (stylusPresent || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            val rejectedPending = hasPendingContactAdmission()
+            cancelTouchNavigation(suppressUntilAllPointersUp = event.actionMasked != MotionEvent.ACTION_CANCEL)
+            return TouchNavigationMoveResult(handled = true, rejectedPendingInput = rejectedPending)
+        }
+        if (hasPendingContactAdmission() && palmRejectionEnabled) {
+            val pendingRejected = (0 until event.pointerCount).any { index ->
+                val id = event.getPointerId(index)
+                id in contactAdmissions.indices && contactAdmissions[id] == TouchContactAdmission.Pending &&
+                    (event.getToolType(index) != MotionEvent.TOOL_TYPE_FINGER ||
+                        configuration.palmInputConfiguration?.let {
+                            PalmInputPolicy.isPalmLike(event, index, isSamsungSpenLike, it)
+                        } == true)
+            } || palmNavigationIntent.observe(event, shouldObservePointer = { index ->
+                val id = event.getPointerId(index)
+                id in contactAdmissions.indices && contactAdmissions[id] == TouchContactAdmission.Pending
+            }, isSamsungSpenLike = isSamsungSpenLike)
+            if (pendingRejected) {
+                rejectPendingAdmission(event)
+                return TouchNavigationMoveResult(handled = true, rejectedPendingInput = true)
+            }
+            val points = admittedTouchNavigationPoints(event, TouchContactAdmission.Pending)
+            val centroid = calculateCentroid(points)
+            val panIntent = pendingAdmissionStartedWhileDragging ||
+                initialCentroid?.let { (centroid - it).getDistance() > configuration.touchSlopPx } == true
+            val span = calculateSpan(points, centroid)
+            val pinchIntent = span != null && initialSpan?.let { abs(span - it) > configuration.pinchSlopPx } == true
+            if ((panIntent || pinchIntent) && pendingMotionSince == null) pendingMotionSince = event.eventTime
+            val motionConfirmed = pendingMotionSince?.let {
+                event.eventTime - it >= configuration.palmConfirmationTimeMs
+            } ?: true
+            if (!palmNavigationIntent.canNavigate(event.eventTime) || !motionConfirmed) {
+                pendingMovementWasHeld = true
+                val acceptedPoints = admittedTouchNavigationPoints(event, TouchContactAdmission.Accepted)
+                updateTouchNavigationTracking(
+                    if (acceptedPoints.isNotEmpty()) acceptedPoints else points,
+                    active = acceptedPoints.isNotEmpty() && isDragging(),
+                )
+                return TouchNavigationMoveResult(handled = true)
+            }
+        }
         if (twoFingerScrollOnly) {
+            if (shouldSuppressTwoFingerNavigation(event, palmRejectionEnabled, isSamsungSpenLike)) {
+                suppress(event, strictFingerOnly = palmRejectionEnabled)
+                return TouchNavigationMoveResult(handled = true)
+            }
             return applyTwoFingerScrollOnlyGesture(
                 event = event,
                 currentViewportPosition = currentViewportPosition,
@@ -239,29 +524,48 @@ internal class TouchNavigationController(
                 normalizeViewportPosition = normalizeViewportPosition,
                 resolveDirectDragViewportPosition = resolveDirectDragViewportPosition,
                 applyViewportPosition = applyViewportPosition,
-                palmRejectionEnabled = palmRejectionEnabled,
-                isSamsungSpenLike = isSamsungSpenLike,
             )
         }
-        if (!hasTouchNavigationStream()) {
-            return TouchNavigationMoveResult(handled = false)
+        addVelocityMovement(event)
+        if (hasPendingContactAdmission() && pendingAdmissionStartedWhileDragging) {
+            acceptPendingAdmission()
+            val points = admittedTouchNavigationPoints(event, TouchContactAdmission.Accepted)
+            navigationState = TouchNavigationState.Dragging
+            updateTouchNavigationTracking(points, active = true)
+            beginVelocityTracking(event)
+            return TouchNavigationMoveResult(handled = true, acceptedPendingInput = true)
         }
-        if (navigationState == TouchNavigationState.Suppressed) {
-            return TouchNavigationMoveResult(handled = true)
-        }
-        if (palmRejectionEnabled && PalmInputPolicy.eventHasPalmTouch(event, isSamsungSpenLike)) {
-            val cancelledDragging = isDragging()
-            suppress(event)
-            return TouchNavigationMoveResult(handled = true, cancelledDragging = cancelledDragging)
-        }
-        val points = touchNavigationPoints(event)
-        if (points.isEmpty()) {
-            reset()
-            return TouchNavigationMoveResult(handled = false)
+
+        val points = if (hasAcceptedContact()) {
+            admittedTouchNavigationPoints(event, TouchContactAdmission.Accepted)
+        } else {
+            admittedTouchNavigationPoints(event, TouchContactAdmission.Pending)
         }
 
         val centroid = calculateCentroid(points)
-        if (navigationState == TouchNavigationState.Pending && points.size < 2) {
+        if (navigationState == TouchNavigationState.Pending) {
+            if (points.size == 2) {
+                gestureHadMultiTouch = true
+                val span = calculateSpan(points, centroid)
+                val baselineCentroid = initialCentroid ?: centroid.also { initialCentroid = it }
+                val baselineSpan = initialSpan ?: span.also { initialSpan = it }
+                val panIntent = (centroid - baselineCentroid).getDistance() > configuration.touchSlopPx
+                val pinchIntent = span != null && baselineSpan != null &&
+                    abs(span - baselineSpan) > configuration.pinchSlopPx
+                if (!panIntent && !pinchIntent) {
+                    updateTouchNavigationTracking(points, active = false)
+                    return TouchNavigationMoveResult(handled = true)
+                }
+                // Pending movement is evidence only. Establish a fresh active baseline so
+                // activation cannot replay the candidate movement as a viewport jump.
+                activate(points, event.eventTime)
+                return TouchNavigationMoveResult(
+                    handled = true,
+                    startedDragging = true,
+                    acceptedPendingInput = true,
+                )
+            }
+
             val initial = initialCentroid ?: centroid.also { initialCentroid = it }
             val rawPan = centroid - initial
             val distance = rawPan.getDistance()
@@ -270,7 +574,17 @@ internal class TouchNavigationController(
                 return TouchNavigationMoveResult(handled = true)
             }
             val adjustedPan = rawPan * ((distance - configuration.touchSlopPx) / distance)
+            val held = pendingMovementWasHeld
             activate(points, event.eventTime)
+            if (held) {
+                // Candidate motion must never be replayed when the contact is accepted.
+                beginVelocityTracking(event)
+                return TouchNavigationMoveResult(
+                    handled = true,
+                    startedDragging = true,
+                    acceptedPendingInput = true,
+                )
+            }
             applyGesture(
                 centroid = centroid,
                 pan = adjustedPan,
@@ -286,14 +600,13 @@ internal class TouchNavigationController(
                 directDrag = true,
             )
             recordMeaningfulMotion(adjustedPan, event.eventTime)
-            recordVelocitySample(points, event.eventTime)
-            return TouchNavigationMoveResult(handled = true, startedDragging = true)
+            return TouchNavigationMoveResult(
+                handled = true,
+                startedDragging = true,
+                acceptedPendingInput = true,
+            )
         }
 
-        val startedDragging = navigationState == TouchNavigationState.Pending
-        if (startedDragging) {
-            activate(points, event.eventTime)
-        }
         val pan = state.touchNavigationCentroid?.let { previousCentroid ->
             Offset(centroid.x - previousCentroid.x, centroid.y - previousCentroid.y)
         } ?: Offset.Zero
@@ -321,41 +634,41 @@ internal class TouchNavigationController(
         )
         recordMeaningfulMotion(pan, event.eventTime)
         updateTouchNavigationTracking(points, active = true)
-        if (points.size < 2) {
-            recordVelocitySample(points, event.eventTime)
-        }
-        return TouchNavigationMoveResult(handled = true, startedDragging = startedDragging)
+        return TouchNavigationMoveResult(handled = true)
+    }
+
+    private fun shouldSuppressTwoFingerNavigation(
+        event: MotionEvent,
+        palmRejectionEnabled: Boolean,
+        isSamsungSpenLike: (MotionEvent) -> Boolean,
+    ): Boolean {
+        if (event.pointerCount > 2) return true
+        return palmRejectionEnabled && configuration.palmInputConfiguration?.let {
+            PalmInputPolicy.eventHasPalmTouch(event, isSamsungSpenLike, it)
+        } == true
     }
 
     private fun onTwoFingerScrollOnlyPointersChanged(
         event: MotionEvent,
         excludeActionIndex: Boolean,
-        palmRejectionEnabled: Boolean,
-        isSamsungSpenLike: (MotionEvent) -> Boolean,
     ) {
         if (navigationState == TouchNavigationState.Suppressed) {
-            updateTouchNavigationTracking(touchNavigationPoints(event, excludeActionIndex), active = false)
-            return
-        }
-        if (palmRejectionEnabled && PalmInputPolicy.eventHasPalmTouch(event, isSamsungSpenLike)) {
-            suppress(event)
+            updateTouchNavigationTracking(
+                touchNavigationPoints(event, excludeActionIndex),
+                active = false,
+            )
             return
         }
         val points = touchNavigationPoints(event, excludeActionIndex)
-        if (points.size > 2) {
-            suppress(event)
-            return
-        }
         if (navigationState == TouchNavigationState.Idle) {
             clearGestureTracking()
             navigationState = TouchNavigationState.Pending
             initialCentroid = points.takeIf { it.isNotEmpty() }?.let(::calculateCentroid)
-            initialUptimeMillis = event.eventTime
             lastMeaningfulMoveUptimeMillis = event.eventTime
         }
         if (points.size == 2) {
             gestureHadMultiTouch = true
-            activate(points, event.eventTime)
+            transitionToPending(points, event.eventTime, preserveMultiTouch = true)
             return
         }
         updateTouchNavigationTracking(points, active = false)
@@ -364,18 +677,7 @@ internal class TouchNavigationController(
     private fun finishTwoFingerScrollOnlyNavigation(
         event: MotionEvent,
         excludeActionIndex: Boolean,
-        palmRejectionEnabled: Boolean,
-        isSamsungSpenLike: (MotionEvent) -> Boolean,
     ): Velocity? {
-        if (navigationState != TouchNavigationState.Suppressed &&
-            palmRejectionEnabled && PalmInputPolicy.eventHasPalmTouch(event, isSamsungSpenLike)
-        ) {
-            suppress(event)
-        }
-        val activePoints = touchNavigationPoints(event)
-        if (navigationState != TouchNavigationState.Suppressed && activePoints.size > 2) {
-            suppress(event)
-        }
         val remainingPoints = touchNavigationPoints(event, excludeActionIndex)
         if (navigationState == TouchNavigationState.Suppressed) {
             if (remainingPoints.isEmpty()) reset()
@@ -404,36 +706,34 @@ internal class TouchNavigationController(
         normalizeViewportPosition: (Double, Double, Float, Float, Float) -> PreciseViewportPosition,
         resolveDirectDragViewportPosition: (Double, Double, Float, Float, Float) -> PreciseViewportPosition,
         applyViewportPosition: (PreciseViewportPosition) -> Unit,
-        palmRejectionEnabled: Boolean,
-        isSamsungSpenLike: (MotionEvent) -> Boolean,
     ): TouchNavigationMoveResult {
         if (!hasTouchNavigationStream()) return TouchNavigationMoveResult(handled = false)
         if (navigationState == TouchNavigationState.Suppressed) {
             return TouchNavigationMoveResult(handled = true)
         }
-        if (palmRejectionEnabled && PalmInputPolicy.eventHasPalmTouch(event, isSamsungSpenLike)) {
-            val cancelledDragging = isDragging()
-            suppress(event)
-            return TouchNavigationMoveResult(handled = true, cancelledDragging = cancelledDragging)
-        }
         val points = touchNavigationPoints(event)
-        if (points.size > 2) {
-            val cancelledDragging = isDragging()
-            suppress(event)
-            return TouchNavigationMoveResult(handled = true, cancelledDragging = cancelledDragging)
-        }
         if (points.isEmpty()) {
             reset()
             return TouchNavigationMoveResult(handled = false)
         }
         if (points.size != 2) {
-            val cancelledDragging = isDragging()
-            if (cancelledDragging) transitionToPending(points, event.eventTime)
+            if (isDragging()) transitionToPending(points, event.eventTime)
             else updateTouchNavigationTracking(points, active = false)
-            return TouchNavigationMoveResult(handled = true, cancelledDragging = cancelledDragging)
+            return TouchNavigationMoveResult(handled = true)
         }
         if (navigationState == TouchNavigationState.Pending) {
             gestureHadMultiTouch = true
+            val centroid = calculateCentroid(points)
+            val span = calculateSpan(points, centroid)
+            val baselineCentroid = initialCentroid ?: centroid.also { initialCentroid = it }
+            val baselineSpan = initialSpan ?: span.also { initialSpan = it }
+            val panIntent = (centroid - baselineCentroid).getDistance() > configuration.touchSlopPx
+            val pinchIntent = span != null && baselineSpan != null &&
+                abs(span - baselineSpan) > configuration.pinchSlopPx
+            if (!panIntent && !pinchIntent) {
+                updateTouchNavigationTracking(points, active = false)
+                return TouchNavigationMoveResult(handled = true)
+            }
             activate(points, event.eventTime)
             return TouchNavigationMoveResult(handled = true, startedDragging = true)
         }
@@ -519,16 +819,6 @@ internal class TouchNavigationController(
         return sqrt(averageSquaredDistance).toFloat()
     }
 
-    private fun recordVelocitySample(points: List<Offset>, eventTime: Long) {
-        if (points.isEmpty()) {
-            return
-        }
-        velocitySamples += ViewportVelocitySample(
-            uptimeMillis = eventTime,
-            position = calculateCentroid(points),
-        )
-    }
-
     private fun recordMeaningfulMotion(pan: Offset, eventTime: Long) {
         val distance = pan.getDistance()
         if (distance > 0f) {
@@ -538,40 +828,109 @@ internal class TouchNavigationController(
     }
 
     private fun clearGestureTracking() {
-        velocitySamples.clear()
+        velocityTracker?.recycle()
+        velocityTracker = null
         gestureHadMultiTouch = false
+        gestureHadUnstableContact = false
     }
 
     private fun activate(points: List<Offset>, eventTime: Long) {
         if (navigationState == TouchNavigationState.Dragging) return
+        acceptPendingAdmission()
         navigationState = TouchNavigationState.Dragging
         updateTouchNavigationTracking(points, active = true)
-        initialCentroid?.let { velocitySamples += ViewportVelocitySample(initialUptimeMillis, it) }
     }
 
-    private fun suppress(event: MotionEvent) {
+    private fun acceptPendingAdmission() {
+        gestureHadUnstableContact = gestureHadUnstableContact || palmNavigationIntent.hadUnstableContact
+        for (id in contactAdmissions.indices) {
+            if (contactAdmissions[id] == TouchContactAdmission.Pending) {
+                contactAdmissions[id] = TouchContactAdmission.Accepted
+            }
+        }
+        pendingAdmissionStartedWhileDragging = false
+        pendingMovementWasHeld = false
+        pendingMotionSince = null
+        palmNavigationIntent.reset()
+    }
+
+    private fun rejectPendingAdmission(event: MotionEvent) {
+        for (id in contactAdmissions.indices) {
+            if (contactAdmissions[id] == TouchContactAdmission.Pending) {
+                contactAdmissions[id] = TouchContactAdmission.Rejected
+            }
+        }
+        pendingAdmissionStartedWhileDragging = false
+        pendingMovementWasHeld = false
+        pendingMotionSince = null
+        palmNavigationIntent.reset()
+        val acceptedPoints = admittedTouchNavigationPoints(event, TouchContactAdmission.Accepted)
+        if (acceptedPoints.isEmpty()) {
+            suppress(event, strictFingerOnly = true)
+        } else {
+            navigationState = TouchNavigationState.Dragging
+            updateTouchNavigationTracking(acceptedPoints, active = true)
+            beginVelocityTracking(event)
+        }
+    }
+
+    private fun beginVelocityTracking(event: MotionEvent) {
+        velocityTracker?.recycle()
+        velocityTracker = VelocityTracker.obtain().also { tracker ->
+            tracker.clear()
+            tracker.addMovement(event)
+        }
+    }
+
+    private fun addVelocityMovement(event: MotionEvent) {
+        velocityTracker?.addMovement(event)
+    }
+
+    private fun calculateViewportFlingVelocity(pointerId: Int): Velocity {
+        val tracker = velocityTracker ?: return Velocity.Zero
+        tracker.computeCurrentVelocity(1_000)
+        return Velocity(tracker.getXVelocity(pointerId), tracker.getYVelocity(pointerId))
+    }
+
+    private fun suppress(event: MotionEvent, strictFingerOnly: Boolean = false) {
+        latestFinishWasRejected = true
         navigationState = TouchNavigationState.Suppressed
         clearGestureTracking()
-        updateTouchNavigationTracking(touchNavigationPoints(event), active = false)
+        updateTouchNavigationTracking(
+            touchNavigationPoints(event, strictFingerOnly = strictFingerOnly),
+            active = false,
+        )
     }
 
-    private fun transitionToPending(points: List<Offset>, eventTime: Long) {
+    private fun transitionToPending(
+        points: List<Offset>,
+        eventTime: Long,
+        preserveMultiTouch: Boolean = false,
+    ) {
+        val hadMultiTouch = gestureHadMultiTouch || preserveMultiTouch
         navigationState = TouchNavigationState.Pending
         initialCentroid = points.takeIf { it.isNotEmpty() }?.let(::calculateCentroid)
-        initialUptimeMillis = eventTime
+        initialSpan = initialCentroid?.let { centroid -> calculateSpan(points, centroid) }
+        pendingMovementWasHeld = false
+        pendingMotionSince = null
         totalDragDistancePx = 0f
         lastMeaningfulMoveUptimeMillis = eventTime
         updateTouchNavigationTracking(points, active = false)
         clearGestureTracking()
+        gestureHadMultiTouch = hadMultiTouch
     }
 
     private fun reset() {
+        singleFingerFlickTracker.reset()
+        palmNavigationIntent.reset()
+        pendingMovementWasHeld = false
+        pendingMotionSince = null
         navigationState = TouchNavigationState.Idle
         initialCentroid = null
-        initialUptimeMillis = 0L
+        initialSpan = null
         totalDragDistancePx = 0f
         lastMeaningfulMoveUptimeMillis = 0L
+        resetAdmissions()
         updateTouchNavigationTracking(emptyList(), active = false)
-        clearGestureTracking()
     }
 }

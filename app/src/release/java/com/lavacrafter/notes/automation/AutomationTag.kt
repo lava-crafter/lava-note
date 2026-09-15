@@ -9,6 +9,7 @@ internal inline fun Modifier.automationTag(tag: String?): Modifier = this
 @Suppress("UNUSED_PARAMETER", "NOTHING_TO_INLINE")
 internal object AutomationTags {
     inline val homeRoot: String? get() = null
+    inline val homeFolder: String? get() = null
     inline val homeAllNotes: String? get() = null
     inline val homeRecent: String? get() = null
     inline val homeToggleSidebar: String? get() = null
@@ -22,6 +23,7 @@ internal object AutomationTags {
     inline val settingsPostStrokeCorrection: String? get() = null
     inline val settingsStrokePrediction: String? get() = null
     inline val settingsDarkMode: String? get() = null
+    inline val settingsHomeLanding: String? get() = null
     inline val settingsUiShape: String? get() = null
     inline val settingsToolbarDocking: String? get() = null
     inline val settingsToolbarReset: String? get() = null
@@ -56,6 +58,7 @@ internal object AutomationTags {
     inline val canvasActionShapes: String? get() = null
     inline val canvasActionUndo: String? get() = null
     inline val canvasActionRedo: String? get() = null
+    inline val canvasActionTwoFingerScroll: String? get() = null
     inline val canvasActionMore: String? get() = null
     inline val workspaceActionCollapseTabs: String? get() = null
     inline val workspaceActionExpandTabs: String? get() = null
@@ -77,7 +80,6 @@ internal object AutomationTags {
 
     inline fun workspaceTab(id: String): String? = null
     inline fun workspaceTabClose(id: String): String? = null
-    inline fun noteCard(id: Long): String? = null
     inline fun folderItem(id: Long): String? = null
     inline fun workspaceCard(id: String): String? = null
     inline fun workspacePane(id: String): String? = null

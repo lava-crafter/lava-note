@@ -176,7 +176,7 @@ class NoteBranchIsolationTest {
     }
 
     @Test
-    fun deletingBranchKeepsSharedAssetsAndMathWorkspace() = runBlocking {
+    fun deletingBranchRemovesOrphanedAssetsAndKeepsMathWorkspace() = runBlocking {
         repository.loadPageContents(noteId)
         repository.saveMathWidgets(
             noteId,

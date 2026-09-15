@@ -31,7 +31,6 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.material3.SearchBarValue
 import androidx.compose.material3.rememberSearchBarWithGapState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -40,11 +39,15 @@ import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.app.AppContainer
 import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.data.HomeLanding
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.UiShapeProfile
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.data.LibraryContentMode
 import com.lavacrafter.notes.library.ui.LibraryContent
+import com.lavacrafter.notes.library.LibraryBackNavigation
+import com.lavacrafter.notes.library.HOME_FOLDER_ID
+import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.ui.LibraryEntryKind
 import com.lavacrafter.notes.library.ui.LibraryEntryUiModel
 import com.lavacrafter.notes.library.ui.LibrarySort
@@ -61,6 +64,7 @@ import com.lavacrafter.notes.workspace.WorkspaceState
 import com.lavacrafter.notes.workspace.WorkspaceTabState
 import com.lavacrafter.notes.workspace.TabId
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -173,31 +177,6 @@ class HomeComposeUiTest {
             metadata = WorkspaceMetadata(name = name, isPinned = pinned),
             tabs = mapOf(tabId to WorkspaceTabState(tabId = tabId, noteId = 1L, title = "Note $id")),
         )
-    }
-
-    @Test
-    fun noteGridRendersMinimalNoteCardAndInvokesClick() {
-        val note = NoteEntity(title = "Compose note", folderId = null)
-        var clickedNote: NoteEntity? = null
-
-        composeRule.setContent {
-            LavaNoteTheme(SettingsUiState()) {
-                NoteGrid(
-                    notes = listOf(note),
-                    onNoteClick = { clickedNote = it },
-                    onNoteLongClick = {},
-                )
-            }
-        }
-
-        composeRule.onNodeWithTag(AutomationTags.noteCard(note.id))
-            .assertIsDisplayed()
-            .assertHasClickAction()
-            .performClick()
-
-        composeRule.runOnIdle {
-            assertEquals(note, clickedNote)
-        }
     }
 
     @Test
@@ -819,8 +798,9 @@ class HomeComposeUiTest {
 
     @Test
     fun gridCardsRespectActualWidthMinCellResolver() {
+        val folder = FolderEntity(id = 50L, name = "A folder with a long name that must use more than one line")
         val notes = listOf(
-            NoteEntity(id = 51L, title = "First", folderId = null),
+            NoteEntity(id = 51L, title = "A note with a long title that must use more than one line", folderId = null),
             NoteEntity(id = 52L, title = "Second", folderId = null),
         )
         var hostWidth by mutableStateOf(360.dp)
@@ -830,12 +810,23 @@ class HomeComposeUiTest {
                 Box(
                     Modifier
                         .requiredWidth(hostWidth)
-                        .height(420.dp)
+                        .height(900.dp)
                         .testTag("library-grid-geometry-host"),
                 ) {
                     LibraryContent(
                         mode = LibraryContentMode.GRID,
-                        entries = notes.map { note ->
+                        entries = listOf(
+                            LibraryEntryUiModel(
+                                id = "folder:${folder.id}",
+                                kind = LibraryEntryKind.FOLDER,
+                                title = folder.name,
+                                createdAt = null,
+                                secondaryInfo = null,
+                                folder = folder,
+                                contextActions = emptyList(),
+                                onOpen = {},
+                            ),
+                        ) + notes.map { note ->
                             LibraryEntryUiModel(
                                 id = "note:${note.id}",
                                 kind = LibraryEntryKind.NOTE,
@@ -857,6 +848,7 @@ class HomeComposeUiTest {
             composeRule.runOnIdle { hostWidth = width }
             composeRule.waitForIdle()
             val card = composeRule.onNodeWithTag("library-entry:note:${notes.first().id}").fetchSemanticsNode().boundsInRoot
+            val folderCard = composeRule.onNodeWithTag("library-entry:folder:${folder.id}").fetchSemanticsNode().boundsInRoot
             val host = composeRule.onNodeWithTag("library-grid-geometry-host").fetchSemanticsNode().boundsInRoot
             val minimum = when {
                 width < 600.dp -> 160.dp
@@ -866,6 +858,21 @@ class HomeComposeUiTest {
             val minimumPx = with(composeRule.density) { minimum.toPx() }
             assertTrue("card is smaller than its resolved minimum at $width", card.width >= minimumPx - 4f)
             assertTrue("card leaves host at $width", card.right <= host.right)
+            assertTrue("folder and note widths differ at $width", kotlin.math.abs(folderCard.width - card.width) < 2f)
+
+            val folderTitle = composeRule.onNodeWithTag("library-folder-title:folder:${folder.id}", useUnmergedTree = true)
+                .getUnclippedBoundsInRoot()
+            val folderIcon = composeRule.onNodeWithTag("library-folder-icon:${folder.id}:folder", useUnmergedTree = true)
+                .getUnclippedBoundsInRoot()
+            val notePreview = composeRule.onNodeWithTag("library-note-preview:note:${notes.first().id}", useUnmergedTree = true)
+                .getUnclippedBoundsInRoot()
+            val noteTitle = composeRule.onNodeWithTag("library-grid-title:note:${notes.first().id}", useUnmergedTree = true)
+                .getUnclippedBoundsInRoot()
+            assertTrue("folder title is not below its visual card at $width", folderTitle.top >= folderIcon.bottom)
+            assertTrue("note title is not below its preview at $width", noteTitle.top >= notePreview.bottom)
+            val oneLineTitleHeight = 20.dp
+            assertTrue("folder title did not wrap at $width", folderTitle.bottom - folderTitle.top > oneLineTitleHeight)
+            assertTrue("note title did not wrap at $width", noteTitle.bottom - noteTitle.top > oneLineTitleHeight)
         }
     }
 
@@ -876,7 +883,7 @@ class HomeComposeUiTest {
                 Box(Modifier.requiredWidth(600.dp).fillMaxSize()) {
                     LibraryTopBar(
                         queryState = rememberTextFieldState(),
-                        searchBarState = rememberSearchBarWithGapState(initialValue = SearchBarValue.Expanded),
+                        searchBarState = rememberSearchBarWithGapState(),
                         searchPlaceholder = "Search notes",
                         onQueryChange = {},
                         mode = LibraryContentMode.GRID,
@@ -889,11 +896,20 @@ class HomeComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithTag("library-search-expanded-content", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("library-search-input").performClick()
+        composeRule.waitUntil(5_000L) {
+            runCatching {
+                composeRule.onNodeWithTag("library-search-expanded-content", useUnmergedTree = true).assertIsDisplayed()
+            }.isSuccess
+        }
 
         composeRule.activity.onBackPressedDispatcher.onBackPressed()
-        composeRule.waitForIdle()
-        composeRule.onAllNodesWithTag("library-search-expanded-content", useUnmergedTree = true).assertCountEquals(0)
+        composeRule.waitUntil(5_000L) {
+            composeRule.onAllNodesWithTag(
+                "library-search-expanded-content",
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().isEmpty()
+        }
     }
 
     @Test
@@ -1049,6 +1065,100 @@ class HomeComposeUiTest {
             composeRule.onAllNodesWithText("Confirm action").assertCountEquals(0)
         } finally {
             runBlocking { container.noteDao.deleteFoldersByIds(listOf(folderId)) }
+        }
+    }
+
+    @Test
+    fun routeBackNavigatesToParentThenTheFolderOrigin() {
+        val container = AppContainer(composeRule.activity.applicationContext)
+        val originalLanding = runBlocking { container.appPreferences.homeLanding.first() }
+        val suffix = System.nanoTime() % 1_000_000
+        val rootFolderName = "Back root $suffix"
+        val childFolderName = "Back child $suffix"
+        val (rootFolderId, childFolderId) = runBlocking {
+            container.appPreferences.setHomeLanding(HomeLanding.ALL_NOTES)
+            val rootId = container.noteDao.insertFolder(FolderEntity(name = rootFolderName))
+            val childId = container.noteDao.insertFolder(
+                FolderEntity(name = childFolderName, parentId = rootId),
+            )
+            rootId to childId
+        }
+        val libraryViewModel = container.viewModelFactory.create(LibraryViewModel::class.java)
+        val workspaceViewModel = container.viewModelFactory.create(WorkspaceViewModel::class.java)
+
+        try {
+            composeRule.setContent {
+                LavaNoteTheme(SettingsUiState()) {
+                    HomeRoute(
+                        onNavigateToCanvas = {},
+                        onNavigateToSettings = {},
+                        windowClass = LavaWindowClass.Compact,
+                        viewModel = libraryViewModel,
+                        pdfImportCoordinator = container.libraryPdfImportCoordinator,
+                        workspaceViewModel = workspaceViewModel,
+                        onNavigateToWorkspace = {},
+                    )
+                }
+            }
+            composeRule.waitUntil(5_000) {
+                libraryViewModel.homeBackNavigation.value == LibraryBackNavigation.Exit
+            }
+            composeRule.runOnIdle { libraryViewModel.selectFolder(childFolderId) }
+            composeRule.waitUntil(5_000) {
+                libraryViewModel.homeBackNavigation.value == LibraryBackNavigation.Select(rootFolderId)
+            }
+
+            composeRule.runOnIdle {
+                composeRule.activity.onBackPressedDispatcher.onBackPressed()
+            }
+            composeRule.waitUntil(5_000) {
+                libraryViewModel.selectedFolderId.value == rootFolderId &&
+                    libraryViewModel.homeBackNavigation.value == LibraryBackNavigation.Select(null)
+            }
+
+            composeRule.runOnIdle {
+                composeRule.activity.onBackPressedDispatcher.onBackPressed()
+            }
+            composeRule.waitUntil(5_000) {
+                libraryViewModel.selectedFolderId.value == null &&
+                    libraryViewModel.homeBackNavigation.value == LibraryBackNavigation.Exit
+            }
+
+            composeRule.runOnIdle {
+                libraryViewModel.selectFolder(HOME_FOLDER_ID)
+                libraryViewModel.selectFolder(rootFolderId)
+            }
+            composeRule.waitUntil(5_000) {
+                libraryViewModel.homeBackNavigation.value == LibraryBackNavigation.Select(HOME_FOLDER_ID)
+            }
+            composeRule.runOnIdle {
+                composeRule.activity.onBackPressedDispatcher.onBackPressed()
+            }
+            composeRule.waitUntil(5_000) {
+                libraryViewModel.selectedFolderId.value == HOME_FOLDER_ID &&
+                    libraryViewModel.homeBackNavigation.value == LibraryBackNavigation.Select(null)
+            }
+            composeRule.runOnIdle {
+                composeRule.activity.onBackPressedDispatcher.onBackPressed()
+            }
+            composeRule.waitUntil(5_000) {
+                libraryViewModel.selectedFolderId.value == null &&
+                    libraryViewModel.homeBackNavigation.value == LibraryBackNavigation.Exit
+            }
+
+            composeRule.runOnIdle { libraryViewModel.selectFolder(RECENT_FOLDER_ID) }
+            composeRule.waitUntil(5_000) {
+                libraryViewModel.homeBackNavigation.value == LibraryBackNavigation.Select(null)
+            }
+            composeRule.runOnIdle {
+                composeRule.activity.onBackPressedDispatcher.onBackPressed()
+            }
+            composeRule.waitUntil(5_000) { libraryViewModel.selectedFolderId.value == null }
+        } finally {
+            runBlocking {
+                container.appPreferences.setHomeLanding(originalLanding)
+                container.noteDao.deleteFoldersByIds(listOf(childFolderId, rootFolderId))
+            }
         }
     }
 

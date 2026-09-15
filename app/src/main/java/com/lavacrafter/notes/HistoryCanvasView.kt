@@ -19,7 +19,6 @@ limitations under the License.
 import android.content.Context
 import android.content.ComponentCallbacks2
 import android.graphics.Color
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.os.Build
 import android.os.PowerManager
@@ -864,11 +863,6 @@ class HistoryCanvasView : View {
         cancelIdleHistoryPrefetch("clear-cache")
         historyRenderer.clearCache()
         requestLegacyInvalidate("clear-cache")
-    }
-
-    @Deprecated("Use setViewportTransform")
-    fun setTransform(matrix: Matrix) {
-        viewportTransform = matrix.toCanvasViewportTransform(viewportTransform)
     }
 
     fun snapshotRenderState(renderScaleBucket: Float? = null): InkHistoryRenderState? {
@@ -2034,24 +2028,6 @@ class HistoryCanvasView : View {
         }
         removeCallbacks(fastScrollSettleRunnable)
         pendingFastScrollSettle = false
-    }
-
-    private fun Matrix.toCanvasViewportTransform(fallback: CanvasViewportTransform): CanvasViewportTransform {
-        if (!isAffine) {
-            return fallback
-        }
-        val values = FloatArray(9)
-        getValues(values)
-        val scaleX = values[Matrix.MSCALE_X]
-        val scaleY = values[Matrix.MSCALE_Y]
-        val translateX = values[Matrix.MTRANS_X]
-        val translateY = values[Matrix.MTRANS_Y]
-        return CanvasViewportTransform(
-            scale = scaleX.takeIf { it != 0f } ?: fallback.scale,
-            offsetX = translateX,
-            offsetY = translateY,
-            invertYAxis = scaleY < 0f
-        )
     }
 
     private fun samePageLayout(left: PageLayout?, right: PageLayout?): Boolean {

@@ -10,20 +10,32 @@ import java.util.concurrent.atomic.AtomicLong
 internal object WorkspaceInputTrace {
     private val nextStreamId = AtomicLong(1L)
     private val streamIdsByDownTime = mutableMapOf<Long, Long>()
+    private val hoverStreamIdsByDeviceId = mutableMapOf<Int, Long>()
 
     fun beginAtActivity(event: MotionEvent) {
-        if (!LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED || event.actionMasked != MotionEvent.ACTION_DOWN) return
-        streamIdsByDownTime.getOrPut(event.downTime) { nextStreamId.getAndIncrement() }
+        if (!LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) return
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> streamIdsByDownTime.getOrPut(event.downTime) { nextStreamId.getAndIncrement() }
+            MotionEvent.ACTION_HOVER_ENTER,
+            MotionEvent.ACTION_HOVER_MOVE -> hoverStreamIdsByDeviceId.getOrPut(event.deviceId) { nextStreamId.getAndIncrement() }
+        }
     }
 
     fun finishAtActivity(event: MotionEvent) {
         if (!LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) return
-        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
-            streamIdsByDownTime.remove(event.downTime)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_CANCEL -> streamIdsByDownTime.remove(event.downTime)
+            MotionEvent.ACTION_HOVER_EXIT -> hoverStreamIdsByDeviceId.remove(event.deviceId)
         }
     }
 
-    fun streamId(event: MotionEvent): String = streamIdsByDownTime[event.downTime]?.toString() ?: "untracked"
+    fun streamId(event: MotionEvent): String = when (event.actionMasked) {
+        MotionEvent.ACTION_HOVER_ENTER,
+        MotionEvent.ACTION_HOVER_MOVE,
+        MotionEvent.ACTION_HOVER_EXIT -> hoverStreamIdsByDeviceId[event.deviceId]?.toString() ?: "untracked"
+        else -> streamIdsByDownTime[event.downTime]?.toString() ?: "untracked"
+    }
 
     fun eventSummary(event: MotionEvent): String {
         val actionIndex = event.actionIndex.coerceIn(0, (event.pointerCount - 1).coerceAtLeast(0))
@@ -52,7 +64,9 @@ internal object WorkspaceInputTrace {
         MotionEvent.ACTION_UP,
         MotionEvent.ACTION_CANCEL,
         MotionEvent.ACTION_POINTER_DOWN,
-        MotionEvent.ACTION_POINTER_UP -> true
+        MotionEvent.ACTION_POINTER_UP,
+        MotionEvent.ACTION_HOVER_ENTER,
+        MotionEvent.ACTION_HOVER_EXIT -> true
         else -> false
     }
 

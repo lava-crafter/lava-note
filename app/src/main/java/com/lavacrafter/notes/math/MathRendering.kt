@@ -16,10 +16,9 @@ limitations under the License.
 */
 
 
-import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Paint
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -38,8 +37,6 @@ class MathWidgetRenderer {
         const val MAX_GRAPH_SAMPLE_POINTS = 64_000
         const val GRAPH_SAMPLE_SPACING_SCREEN_PX = 2f
         const val RENDER_OVERSCAN_SCREEN_PX = 48f
-        const val BODY_BITMAP_MAX_SIDE_PX = 1536f
-        const val BODY_BITMAP_MAX_BYTES = 8 * 1024 * 1024
     }
 
     private val reusablePath = Path()
@@ -94,33 +91,6 @@ class MathWidgetRenderer {
         } finally {
             canvas.restoreToCount(saveCount)
         }
-    }
-
-    internal fun renderBodyBitmap(widget: MathWidget, renderScale: Float): Bitmap? {
-        val bounds = widget.bounds
-        if (bounds.width() <= 0f || bounds.height() <= 0f) {
-            return null
-        }
-
-        val safeScale = renderScale.coerceAtLeast(1f)
-        val maxScaleForWidth = BODY_BITMAP_MAX_SIDE_PX / bounds.width().coerceAtLeast(1f)
-        val maxScaleForHeight = BODY_BITMAP_MAX_SIDE_PX / bounds.height().coerceAtLeast(1f)
-        val effectiveScale = safeScale.coerceAtMost(min(maxScaleForWidth, maxScaleForHeight))
-        val bitmapWidth = (bounds.width() * effectiveScale).roundToInt().coerceAtLeast(1)
-        val bitmapHeight = (bounds.height() * effectiveScale).roundToInt().coerceAtLeast(1)
-        val estimatedBytes = bitmapWidth.toLong() * bitmapHeight.toLong() * 4L
-        if (estimatedBytes > BODY_BITMAP_MAX_BYTES) {
-            return null
-        }
-
-        val bitmap = Bitmap.createBitmap(bitmapWidth, bitmapHeight, Bitmap.Config.ARGB_8888)
-        val bitmapCanvas = Canvas(bitmap)
-        bitmapCanvas.concat(Matrix().apply {
-            setScale(effectiveScale, effectiveScale)
-            postTranslate(-bounds.left, -bounds.top)
-        })
-        drawBody(bitmapCanvas, widget, effectiveScale)
-        return bitmap
     }
 
     internal fun drawBody(
