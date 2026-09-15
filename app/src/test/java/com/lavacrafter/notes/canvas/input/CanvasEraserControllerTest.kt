@@ -1,10 +1,13 @@
 package com.lavacrafter.notes.canvas.input
 
 import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.RectF
 import androidx.compose.ui.geometry.Offset
 import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.history.ImmediateHistoryRedrawScheduler
+import com.lavacrafter.notes.canvas.geometry.PageGeometry
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.ToolType
@@ -24,8 +27,9 @@ class CanvasEraserControllerTest {
         var persistedIds: List<Int>? = null
         var requestedRadius = -1f
         var requestedPoint: Offset? = null
+        val inputState = StrokeInputState(CanvasUiState(initialSavedCanvasPageHeight = null))
         val controller = CanvasEraserController(
-            state = StrokeInputState(CanvasUiState(initialSavedCanvasPageHeight = null)),
+            state = inputState,
             eraseStrokesAt = { x, y, radius, _ ->
                 requestedPoint = Offset(x, y)
                 requestedRadius = radius
@@ -47,6 +51,46 @@ class CanvasEraserControllerTest {
         assertEquals(Offset(10f, 20f), requestedPoint)
         assertEquals(30f, requestedRadius, 0.0001f)
         assertEquals(listOf(7), persistedIds)
+        assertEquals(Offset(10f, 20f), inputState.cursorPosition)
+        assertEquals(true, inputState.isEraserActive)
+    }
+
+    @Test
+    fun handleDownOwnsOnePointerUntilTheEraserStreamIsCancelled() {
+        val inputState = StrokeInputState(CanvasUiState(initialSavedCanvasPageHeight = null))
+        val controller = CanvasEraserController(
+            state = inputState,
+            eraseStrokesAt = { _, _, _, _ -> emptyList() },
+            eraserSizeProvider = { 40f },
+            historyRedrawScheduler = ImmediateHistoryRedrawScheduler(onCommittedRedraw = { _, _ -> }),
+            currentBranchIdProvider = { "main" },
+            persistRemovedStrokeIds = { _, _ -> },
+        )
+
+        controller.handleDown(
+            pointerId = 7,
+            eventToDocumentMatrix = Matrix(),
+            currentScale = 2f,
+            pageGeometry = PageGeometry(
+                pageIndex = 3,
+                pageId = 4L,
+                visualPageRect = RectF(0f, 0f, 100f, 100f),
+                inputAcceptRect = RectF(-5f, -5f, 105f, 105f),
+            ),
+            documentPoint = Offset(12f, 24f),
+        )
+
+        assertEquals(7, inputState.activePointerId)
+        assertEquals(3, inputState.activeStrokePageIndex)
+        assertEquals(Offset(12f, 24f), inputState.cursorPosition)
+        assertEquals(true, inputState.isEraserActive)
+
+        controller.handleUpOrCancel()
+
+        assertEquals(-1, inputState.activePointerId)
+        assertEquals(null, inputState.activeStrokePageIndex)
+        assertEquals(null, inputState.cursorPosition)
+        assertEquals(false, inputState.isEraserActive)
     }
 
     @Test

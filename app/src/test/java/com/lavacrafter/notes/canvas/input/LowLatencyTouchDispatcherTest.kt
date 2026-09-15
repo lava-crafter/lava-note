@@ -101,6 +101,53 @@ class LowLatencyTouchDispatcherTest {
         )
     }
 
+    @Test
+    fun aNewPrimaryDownReplacesAnUnfinishedInputStream() {
+        assertTrue(
+            shouldCancelActiveInputBeforeDispatch(
+                actionMasked = MotionEvent.ACTION_DOWN,
+                activePointerId = 7,
+                hasActiveInkStroke = true,
+            ),
+        )
+        assertTrue(
+            shouldCancelActiveInputBeforeDispatch(
+                actionMasked = MotionEvent.ACTION_DOWN,
+                activePointerId = MotionEvent.INVALID_POINTER_ID,
+                hasActiveInkStroke = true,
+            ),
+        )
+        assertFalse(
+            shouldCancelActiveInputBeforeDispatch(
+                actionMasked = MotionEvent.ACTION_POINTER_DOWN,
+                activePointerId = 7,
+                hasActiveInkStroke = true,
+            ),
+        )
+    }
+
+    @Test
+    fun aSecondaryPointerCannotTakeOverAnActiveDrawingStream() {
+        assertFalse(
+            shouldStartDrawingInput(
+                actionMasked = MotionEvent.ACTION_POINTER_DOWN,
+                activePointerId = 7,
+            ),
+        )
+        assertTrue(
+            shouldStartDrawingInput(
+                actionMasked = MotionEvent.ACTION_POINTER_DOWN,
+                activePointerId = MotionEvent.INVALID_POINTER_ID,
+            ),
+        )
+        assertTrue(
+            shouldStartDrawingInput(
+                actionMasked = MotionEvent.ACTION_DOWN,
+                activePointerId = MotionEvent.INVALID_POINTER_ID,
+            ),
+        )
+    }
+
     private fun multiPointerEvent(): MotionEvent {
         val pointerProperties = arrayOf(
             MotionEvent.PointerProperties().apply {

@@ -18,7 +18,6 @@ limitations under the License.
 
 import android.graphics.Matrix
 import android.graphics.RectF
-import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.canvas.geometry.PageGeometry
 import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
@@ -33,28 +32,6 @@ internal class CanvasEraserController(
     private val currentBranchIdProvider: () -> String,
     private val persistRemovedStrokeIds: (String, List<Int>) -> Unit,
 ) {
-    fun updateCursorState(
-        event: MotionEvent,
-        documentPoint: Offset?,
-        isEraserActive: Boolean,
-    ) {
-        if (!isEraserActive) {
-            clearCursorState()
-            return
-        }
-
-        state.activePredictionSession = null
-        when (event.actionMasked) {
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
-                clearActiveEraserState()
-            }
-            else -> {
-                if (documentPoint != null) state.cursorPosition = documentPoint
-                state.isEraserActive = true
-            }
-        }
-    }
-
     fun handleDown(
         pointerId: Int,
         eventToDocumentMatrix: Matrix,
@@ -62,11 +39,13 @@ internal class CanvasEraserController(
         pageGeometry: PageGeometry,
         documentPoint: Offset,
     ): Boolean {
+        state.activePredictionSession = null
         state.activePointerId = pointerId
         state.activeStrokeEventToDocumentMatrix = Matrix().apply { set(eventToDocumentMatrix) }
         state.activeStrokePageIndex = pageGeometry.pageIndex
         state.activeStrokePageBounds = RectF(pageGeometry.visualPageRect)
         state.activeStrokeInputBounds = RectF(pageGeometry.inputAcceptRect)
+        updateCursor(documentPoint)
         val removedStrokes = eraseStrokesAt(
             documentPoint.x,
             documentPoint.y,
@@ -82,6 +61,7 @@ internal class CanvasEraserController(
         currentScale: Float,
         documentPoint: Offset,
     ): Boolean {
+        updateCursor(documentPoint)
         val removedStrokes = eraseStrokesAt(
             documentPoint.x,
             documentPoint.y,
@@ -99,6 +79,11 @@ internal class CanvasEraserController(
     private fun clearCursorState() {
         state.cursorPosition = null
         state.isEraserActive = false
+    }
+
+    private fun updateCursor(documentPoint: Offset) {
+        state.cursorPosition = documentPoint
+        state.isEraserActive = true
     }
 
     private fun clearActiveEraserState() {

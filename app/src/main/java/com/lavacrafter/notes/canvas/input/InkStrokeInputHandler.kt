@@ -124,6 +124,7 @@ internal class InkStrokeInputHandler(
     )
 
     private var realtimeInputStarted = false
+    private var activeInkView: InProgressStrokesView? = null
     private var predictionInputView: InProgressStrokesView? = null
     private var reusablePredictionSession: StrokePredictionSession? = null
     private val sdkFinishedDrainRunnable = Runnable { drainPendingSdkFinishedStrokes() }
@@ -163,8 +164,6 @@ internal class InkStrokeInputHandler(
         logDiagnostics(
             "cleanupRealtimeInkStroke: inkId=$inkId reason=$reason finishedContains=$finishedContainsInkId removedFinished=$removedFinished"
         )
-        onLowLatencyHostRender()
-        onRefreshInProgressOverlayVisibility()
     }
 
     private fun scheduleSdkFinishedDrain(
@@ -317,73 +316,84 @@ internal class InkStrokeInputHandler(
                         pageRect = resolvedPageGeometry.visualPageRect,
                         coordinateSpace = strokeCoordinateSpace,
                     )
-                    val inkId = try {
-                        inkBackend.startInkStroke(
-                            inkView,
-                            event,
-                            pointerId,
-                            inkBackend.createInkBrush(activeBrush),
-                            motionEventToWorldMatrix,
-                            strokeToWorldMatrix,
+                    val inkId = inkBackend.startInkStroke(
+                        inkView,
+                        event,
+                        pointerId,
+                        inkBackend.createInkBrush(activeBrush),
+                        motionEventToWorldMatrix,
+                        strokeToWorldMatrix,
+                    )
+                    activeInkView = inkView
+                    try {
+                        onInProgressInkIdChanged(inkId)
+                        if (event.actionMasked == MotionEvent.ACTION_DOWN && isStylusLikeTool) {
+                            runCatching { unbufferedDispatchRequester.request(inkView, rawEvent) }
+                                .onFailure { error ->
+                                    Log.w("CanvasScreen", "requestUnbufferedDispatch failed; continuing buffered input", error)
+                                }
+                        }
+                        onActivePointerIdChanged(pointerId)
+                        // This barrier is local to the canvas route. Publish it only after the
+                        // AndroidX start succeeds; clearActiveStrokeState handles every terminal
+                        // and failed-start path.
+                        state.activeStylusStroke = isStylusLikeTool
+                        state.inProgressStrokeClipBounds = RectF(resolvedPageGeometry.visualPageRect)
+                        onInProgressOverlayVisibleChanged(true)
+                        onRefreshInProgressOverlayVisibility()
+
+                        val appStrokeId = inkBackend.allocateStrokeId()
+                        val strokeUnitLengthCm = currentStrokeUnitLengthCm()
+                        onInProgressStrokeIdChanged(appStrokeId)
+                        onUpdateTouchNavigationTracking(emptyList())
+                        onActiveStrokeEventToDocumentMatrixChanged(Matrix(eventToDocumentMatrix))
+                        onActiveStrokePageIndexChanged(resolvedPageGeometry.pageIndex)
+                        onActiveStrokePageBoundsChanged(RectF(resolvedPageGeometry.visualPageRect))
+                        onActiveStrokeCoordinateSpaceChanged(strokeCoordinateSpace)
+                        state.activeStrokeInputBounds = RectF(resolvedPageGeometry.inputAcceptRect)
+                        inProgressInkBrushes[inkId] = activeBrush
+                        pendingInkStrokeMetadataByInkId[inkId] = PendingInkStrokeMetadata(
+                            noteId = noteId,
+                            branchId = currentBranchId(),
+                            strokeId = appStrokeId,
+                            brush = activeBrush,
+                            pageIndex = resolvedPageGeometry.pageIndex,
+                            pageId = resolvedPageGeometry.pageId,
+                            strokeUnitLengthCm = strokeUnitLengthCm,
+                            coordinateSpace = strokeCoordinateSpace,
+                            startSceneGeneration = currentSceneGeneration(),
                         )
+                        completionTracker.markActive(inkId, appStrokeId)
+                        onActivePredictionSessionChanged(
+                            if (strokePredictionEnabledProvider() && predictionProfile.enabled) {
+                                obtainPredictionSession(inkView).also { it.start(event, pointerId) }
+                            } else {
+                                null
+                            },
+                        )
+                        if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+                            lastActualInputSample = captureInputSampleDiagnostics(event, pointerId, documentPoint)
+                            lastPredictedInputSample = null
+                        }
+                        logPageLocalStrokeStart(
+                            pageGeometry = resolvedPageGeometry,
+                            coordinateSpace = strokeCoordinateSpace,
+                            viewport = viewport,
+                            motionEventToWorldMatrix = motionEventToWorldMatrix,
+                            strokeToWorldMatrix = strokeToWorldMatrix,
+                        )
+                        notifyRealtimeInputStarted()
                     } catch (error: Throwable) {
-                        clearActiveStrokeState(clearClip = true)
+                        cancelActiveStroke(
+                            inkId = inkId,
+                            inkView = inkView,
+                            sourceEvent = event,
+                            reason = "start-stroke-initialization-failed",
+                            failureReason = "start-stroke-initialization-failed",
+                            failureCause = error,
+                        )
                         throw error
                     }
-                    onInProgressInkIdChanged(inkId)
-                    if (event.actionMasked == MotionEvent.ACTION_DOWN && isStylusLikeTool) {
-                        unbufferedDispatchRequester.request(inkView, rawEvent)
-                    }
-                    onActivePointerIdChanged(pointerId)
-                    // This barrier is local to the canvas route. Publish it only after the
-                    // AndroidX start succeeds; clearActiveStrokeState handles every terminal
-                    // and failed-start path.
-                    state.activeStylusStroke = isStylusLikeTool
-                    state.inProgressStrokeClipBounds = RectF(resolvedPageGeometry.visualPageRect)
-                    onInProgressOverlayVisibleChanged(true)
-                    onRefreshInProgressOverlayVisibility()
-
-                    val appStrokeId = inkBackend.allocateStrokeId()
-                    val strokeUnitLengthCm = currentStrokeUnitLengthCm()
-                    onInProgressStrokeIdChanged(appStrokeId)
-                    onUpdateTouchNavigationTracking(emptyList())
-                    onActiveStrokeEventToDocumentMatrixChanged(Matrix(eventToDocumentMatrix))
-                    onActiveStrokePageIndexChanged(resolvedPageGeometry.pageIndex)
-                    onActiveStrokePageBoundsChanged(RectF(resolvedPageGeometry.visualPageRect))
-                    onActiveStrokeCoordinateSpaceChanged(strokeCoordinateSpace)
-                    state.activeStrokeInputBounds = RectF(resolvedPageGeometry.inputAcceptRect)
-                    inProgressInkBrushes[inkId] = activeBrush
-                    pendingInkStrokeMetadataByInkId[inkId] = PendingInkStrokeMetadata(
-                        noteId = noteId,
-                        branchId = currentBranchId(),
-                        strokeId = appStrokeId,
-                        brush = activeBrush,
-                        pageIndex = resolvedPageGeometry.pageIndex,
-                        pageId = resolvedPageGeometry.pageId,
-                        strokeUnitLengthCm = strokeUnitLengthCm,
-                        coordinateSpace = strokeCoordinateSpace,
-                        startSceneGeneration = currentSceneGeneration(),
-                    )
-                    completionTracker.markActive(inkId, appStrokeId)
-                    onActivePredictionSessionChanged(
-                        if (strokePredictionEnabledProvider() && predictionProfile.enabled) {
-                            obtainPredictionSession(inkView).also { it.start(event, pointerId) }
-                        } else {
-                            null
-                        },
-                    )
-                    if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
-                        lastActualInputSample = captureInputSampleDiagnostics(event, pointerId, documentPoint)
-                        lastPredictedInputSample = null
-                    }
-                    logPageLocalStrokeStart(
-                        pageGeometry = resolvedPageGeometry,
-                        coordinateSpace = strokeCoordinateSpace,
-                        viewport = viewport,
-                        motionEventToWorldMatrix = motionEventToWorldMatrix,
-                        strokeToWorldMatrix = strokeToWorldMatrix,
-                    )
-                    notifyRealtimeInputStarted()
                 } else {
                     state.activePredictionSession?.record(event)
                 }
@@ -424,27 +434,28 @@ internal class InkStrokeInputHandler(
                         if (inkId != null) {
                             pendingFinishedInkIds[inkId] = true
                             completionTracker.markAwaitingFinishedStroke(inkId, state.inProgressStrokeId)
-                            try {
+                            val finishError = try {
                                 inkBackend.finishInkStroke(inkView, event, activePointerId, inkId)
+                                null
+                            } catch (error: Throwable) {
+                                error
+                            }
+                            if (finishError != null) {
+                                Log.w("CanvasScreen", "finishInkStroke failed on ACTION_UP inkId=$inkId", finishError)
+                                cancelActiveStroke(
+                                    inkId = inkId,
+                                    inkView = inkView,
+                                    sourceEvent = event,
+                                    reason = "finish-ink-stroke-failed",
+                                    failureReason = "finish-stroke-failed",
+                                    failureCause = finishError,
+                                )
+                            } else {
                                 onLowLatencyHostRender()
                                 scheduleSdkFinishedDrain(inkView, inkId, MotionEvent.obtain(event))
-                            } catch (error: Throwable) {
-                                Log.w("CanvasScreen", "finishInkStroke failed on ACTION_UP inkId=$inkId", error)
-                                clearPendingSdkFinishedDrain(inkId)
-                                cleanupRealtimeInkStroke(inkView, inkId, event, "finish-ink-stroke-failed")
-                                inProgressInkBrushes.remove(inkId)
-                                pendingInkStrokeMetadataByInkId.remove(inkId)
-                                pendingFinishedInkIds.remove(inkId)
-                                completionTracker.markFailed(
-                                    inkId = inkId,
-                                    strokeId = state.inProgressStrokeId,
-                                    reason = "finish-stroke-failed",
-                                    cause = error,
-                                )
-                                completionTracker.complete(inkId, clearFailure = false)
+                                clearActiveStrokeState(clearClip = false)
                             }
                         }
-                        clearActiveStrokeState(clearClip = false)
                     } finally {
                         notifyPotentialRealtimeInputEnded()
                     }
@@ -452,26 +463,11 @@ internal class InkStrokeInputHandler(
             }
 
             MotionEvent.ACTION_CANCEL -> {
-                try {
-                    state.inProgressInkId?.let { inkId ->
-                        clearPendingSdkFinishedDrain(inkId)
-                        runCatching {
-                            inkBackend.cancelInkStroke(inkView, inkId, event)
-                        }.onFailure { error ->
-                            Log.w("CanvasScreen", "cancelInkStroke failed on ACTION_CANCEL inkId=$inkId", error)
-                        }
-                        inProgressInkBrushes.remove(inkId)
-                        pendingInkStrokeMetadataByInkId.remove(inkId)
-                        pendingFinishedInkIds.remove(inkId)
-                        completionTracker.complete(inkId)
-                    }
-                    onLowLatencyHostRender()
-                    clearActiveStrokeState(clearClip = true)
-                    onInProgressOverlayVisibleChanged(false)
-                    onRefreshInProgressOverlayVisibility()
-                } finally {
-                    notifyPotentialRealtimeInputEnded()
-                }
+                cancelActiveStroke(
+                    inkView = inkView,
+                    sourceEvent = event,
+                    reason = "action-cancel",
+                )
             }
 
             else -> return false
@@ -483,6 +479,68 @@ internal class InkStrokeInputHandler(
     /** Initializes the predictor outside the first stylus DOWN hot path. */
     fun prepareStrokePrediction(inkView: InProgressStrokesView) {
         if (strokePredictionEnabledProvider()) obtainPredictionSession(inkView)
+    }
+
+    /**
+     * Cancels the AndroidX stroke before releasing the application-side routing state.
+     * This is the only non-completion path that may discard an active ink stream.
+     */
+    fun cancelActiveStroke(
+        inkView: InProgressStrokesView? = null,
+        sourceEvent: MotionEvent? = null,
+        reason: String,
+    ): Boolean {
+        val inkId = state.inProgressInkId ?: return false
+        return cancelActiveStroke(
+            inkId = inkId,
+            inkView = activeInkView ?: inkView,
+            sourceEvent = sourceEvent,
+            reason = reason,
+            failureReason = null,
+            failureCause = null,
+        )
+    }
+
+    private fun cancelActiveStroke(
+        inkId: InProgressStrokeId,
+        inkView: InProgressStrokesView?,
+        sourceEvent: MotionEvent?,
+        reason: String,
+        failureReason: String?,
+        failureCause: Throwable?,
+    ): Boolean {
+        val strokeId = state.inProgressStrokeId
+        val cleanupEvent = createCancellationEvent(sourceEvent)
+        try {
+            clearPendingSdkFinishedDrain(inkId)
+            if (inkView != null) {
+                cleanupRealtimeInkStroke(inkView, inkId, cleanupEvent, reason)
+            } else {
+                Log.w("CanvasScreen", "Unable to cancel active AndroidX stroke without its view inkId=$inkId reason=$reason")
+            }
+            inProgressInkBrushes.remove(inkId)
+            pendingInkStrokeMetadataByInkId.remove(inkId)
+            pendingFinishedInkIds.remove(inkId)
+            if (failureReason != null) {
+                completionTracker.markFailed(
+                    inkId = inkId,
+                    strokeId = strokeId,
+                    reason = failureReason,
+                    cause = failureCause,
+                )
+                completionTracker.complete(inkId, clearFailure = false)
+            } else {
+                completionTracker.complete(inkId)
+            }
+            clearActiveStrokeState(clearClip = true)
+            onInProgressOverlayVisibleChanged(false)
+            onLowLatencyHostRender()
+            onRefreshInProgressOverlayVisibility()
+            return true
+        } finally {
+            recycleCleanupEvent(cleanupEvent)
+            notifyPotentialRealtimeInputEnded()
+        }
     }
 
     private fun obtainPredictionSession(inkView: InProgressStrokesView): StrokePredictionSession {
@@ -521,8 +579,15 @@ internal class InkStrokeInputHandler(
                 0f,
                 0,
             )
-            if (inkView != null) {
-                cleanupRealtimeInkStroke(inkView, inkId, cleanupEvent, "session-detached")
+            val ownerView = when {
+                inkId == activeInkId -> activeInkView ?: inkView
+                pending != null -> pending.inkView
+                else -> inkView
+            }
+            if (ownerView != null) {
+                cleanupRealtimeInkStroke(ownerView, inkId, cleanupEvent, "session-detached")
+            } else {
+                Log.w("CanvasScreen", "Unable to discard AndroidX stroke without its view inkId=$inkId")
             }
             recycleCleanupEvent(cleanupEvent)
             inProgressInkBrushes.remove(inkId)
@@ -534,6 +599,7 @@ internal class InkStrokeInputHandler(
         pendingSdkFinishedDrains.clear()
         clearActiveStrokeState(clearClip = true)
         onInProgressOverlayVisibleChanged(false)
+        onLowLatencyHostRender()
         onRefreshInProgressOverlayVisibility()
         notifyPotentialRealtimeInputEnded()
         if (inkView == null || predictionInputView === inkView) {
@@ -543,6 +609,7 @@ internal class InkStrokeInputHandler(
     }
 
     private fun clearActiveStrokeState(clearClip: Boolean) {
+        activeInkView = null
         state.activeStylusStroke = false
         onActivePredictionSessionChanged(null)
         onInProgressInkIdChanged(null)
@@ -615,6 +682,21 @@ internal class InkStrokeInputHandler(
 
     private fun recycleCleanupEvent(event: MotionEvent?) {
         runCatching { event?.recycle() }
+    }
+
+    private fun createCancellationEvent(sourceEvent: MotionEvent?): MotionEvent {
+        return if (sourceEvent != null) {
+            MotionEvent.obtain(sourceEvent).apply { action = MotionEvent.ACTION_CANCEL }
+        } else {
+            MotionEvent.obtain(
+                0L,
+                SystemClock.uptimeMillis(),
+                MotionEvent.ACTION_CANCEL,
+                0f,
+                0f,
+                0,
+            )
+        }
     }
 
     private fun notifyRealtimeInputStarted() {

@@ -113,4 +113,16 @@ internal class CanvasStrokeInputController(
     fun prepareStrokePrediction(inkView: InProgressStrokesView) {
         handler.prepareStrokePrediction(inkView)
     }
+
+    fun cancelActiveStroke(
+        inkView: InProgressStrokesView? = null,
+        event: MotionEvent? = null,
+        reason: String,
+    ): Boolean {
+        return handler.cancelActiveStroke(
+            inkView = inkView,
+            sourceEvent = event,
+            reason = reason,
+        )
+    }
 }

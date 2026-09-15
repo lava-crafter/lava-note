@@ -55,6 +55,14 @@ internal class LowLatencyTouchDispatcher(
 
     fun onTouch(inkView: InProgressStrokesView, rawEvent: MotionEvent): Boolean {
         val event = rawEvent
+        if (shouldCancelActiveInputBeforeDispatch(
+                actionMasked = event.actionMasked,
+                activePointerId = state.activePointerId,
+                hasActiveInkStroke = state.inProgressInkId != null,
+            )
+        ) {
+            cancelActiveInput(inkView, event, "new-primary-down")
+        }
         val activePointerId = state.activePointerId
         if (shouldUseActiveStylusMoveHotPath(
                 actionMasked = event.actionMasked,
@@ -185,13 +193,13 @@ internal class LowLatencyTouchDispatcher(
 
         if (selectedToolType == ToolType.LASSO) {
             logInputRoute(event, "lasso")
-            clearActiveStrokeState()
+            cancelActiveInput(inkView, event, "lasso-route")
             return false
         }
 
         if (rawEvent.pointerCount >= 2 && !isStylusLikeTool && !isActivePointerStylus) {
             logInputRoute(event, "multi-touch")
-            clearActiveStrokeState()
+            cancelActiveInput(inkView, event, "multi-touch-route")
             return false
         }
 
@@ -227,16 +235,10 @@ internal class LowLatencyTouchDispatcher(
             else -> null
         }
 
-        eraserController.updateCursorState(
-            event = event,
-            documentPoint = documentPoint,
-            isEraserActive = effectivelyEraser,
-        )
-
         var handled = true
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                if (state.inProgressInkId == null) {
+                if (shouldStartDrawingInput(event.actionMasked, activePointerId)) {
                     val downDocumentPoint = requireNotNull(documentPoint)
                     logInputDown(rawEvent, actionIndex, downDocumentPoint, pageGeometry, viewport)
                     logInputRoute(
@@ -287,7 +289,7 @@ internal class LowLatencyTouchDispatcher(
                         val activeDocumentPoint = requireNotNull(documentPoint)
                         val activeSampleX = activeDocumentPoint.x
                         val activeSampleY = activeDocumentPoint.y
-                        if (!effectivelyEraser && state.inProgressStrokeId == null) {
+                        if (state.inProgressInkId != null && state.inProgressStrokeId == null) {
                             logInputMoveDropped(
                                 reason = "activeStrokeIdNull",
                                 strokeId = null,
@@ -309,7 +311,7 @@ internal class LowLatencyTouchDispatcher(
                             )
                             return true
                         }
-                        if (effectivelyEraser) {
+                        if (state.inProgressInkId == null) {
                             val eraserPageIndex = state.activeStrokePageIndex ?: return false
                             eraserController.handleMove(eraserPageIndex, currentScale, activeDocumentPoint)
                         } else {
@@ -333,7 +335,7 @@ internal class LowLatencyTouchDispatcher(
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 if (pointerId == activePointerId) {
-                    if (effectivelyEraser) {
+                    if (state.inProgressInkId == null) {
                         eraserController.handleUpOrCancel()
                     } else {
                         strokeInputController.handleTouchEvent(
@@ -354,7 +356,7 @@ internal class LowLatencyTouchDispatcher(
             }
 
             MotionEvent.ACTION_CANCEL -> {
-                if (effectivelyEraser) {
+                if (state.inProgressInkId == null) {
                     eraserController.handleUpOrCancel()
                 } else {
                     strokeInputController.handleTouchEvent(
@@ -377,6 +379,20 @@ internal class LowLatencyTouchDispatcher(
         }
 
         return handled
+    }
+
+    private fun cancelActiveInput(
+        inkView: InProgressStrokesView,
+        event: MotionEvent,
+        reason: String,
+    ) {
+        strokeInputController.cancelActiveStroke(
+            inkView = inkView,
+            event = event,
+            reason = reason,
+        )
+        eraserController.handleUpOrCancel()
+        realtimeActivityThrottler.reset()
     }
 
     private fun handleActiveStylusMove(
@@ -532,20 +548,6 @@ internal class LowLatencyTouchDispatcher(
         )
     }
 
-    private fun clearActiveStrokeState() {
-        state.activePredictionSession = null
-        state.inProgressInkId = null
-        state.inProgressStrokeId = null
-        state.activeStrokePageIndex = null
-        state.activeStrokePageBounds = null
-        state.activeStrokeCoordinateSpace = null
-        state.activeStrokeInputBounds = null
-        state.inProgressStrokeClipBounds = null
-        state.activePointerId = -1
-        state.activeStrokeEventToDocumentMatrix = null
-        state.inProgressOverlayVisible = false
-    }
-
     private fun completeTouchNavigationInteraction(flingVelocity: Velocity?) {
         onTouchNavigationInteractionEnd()
         if (flingVelocity != null && canStartViewportFling()) {
@@ -582,6 +584,19 @@ internal fun shouldUseActiveStylusMoveHotPath(
     activePointerId != MotionEvent.INVALID_POINTER_ID &&
     activeStylusStroke &&
     (buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) == 0
+
+internal fun shouldCancelActiveInputBeforeDispatch(
+    actionMasked: Int,
+    activePointerId: Int,
+    hasActiveInkStroke: Boolean,
+): Boolean = actionMasked == MotionEvent.ACTION_DOWN &&
+    (activePointerId != MotionEvent.INVALID_POINTER_ID || hasActiveInkStroke)
+
+internal fun shouldStartDrawingInput(
+    actionMasked: Int,
+    activePointerId: Int,
+): Boolean = (actionMasked == MotionEvent.ACTION_DOWN || actionMasked == MotionEvent.ACTION_POINTER_DOWN) &&
+    activePointerId == MotionEvent.INVALID_POINTER_ID
 
 internal class RealtimeInputActivityThrottler(
     private val intervalMs: Long = 48L,

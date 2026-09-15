@@ -61,6 +61,11 @@ internal class LowLatencyInProgressStrokesHost(context: Context) : android.widge
         )
     }
 
+    override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
+        super.onSizeChanged(width, height, oldWidth, oldHeight)
+        updateMaskPath(lastMaskVisibleBounds, lastMaskOcclusionBounds)
+    }
+
     fun render() {
         inProgressView.postInvalidateOnAnimation()
     }
