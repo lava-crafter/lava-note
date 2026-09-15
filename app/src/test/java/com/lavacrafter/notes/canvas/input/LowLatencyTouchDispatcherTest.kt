@@ -4,7 +4,9 @@ import android.graphics.Matrix
 import android.view.InputDevice
 import android.view.MotionEvent
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -47,6 +49,56 @@ class LowLatencyTouchDispatcherTest {
         } finally {
             event.recycle()
         }
+    }
+
+    @Test
+    fun realtimeActivityNotificationsAreThrottledButBoundariesAreImmediate() {
+        val throttler = RealtimeInputActivityThrottler(intervalMs = 48L)
+
+        assertTrue(throttler.shouldNotify(eventTimeMs = 1_000L, force = true))
+        assertFalse(throttler.shouldNotify(eventTimeMs = 1_004L))
+        assertFalse(throttler.shouldNotify(eventTimeMs = 1_047L))
+        assertTrue(throttler.shouldNotify(eventTimeMs = 1_048L))
+        assertTrue(throttler.shouldNotify(eventTimeMs = 1_050L, force = true))
+
+        throttler.reset()
+        assertTrue(throttler.shouldNotify(eventTimeMs = 1_051L))
+    }
+
+    @Test
+    fun activeStylusMoveHotPathRequiresAnUnmodifiedInkStream() {
+        assertTrue(
+            shouldUseActiveStylusMoveHotPath(
+                MotionEvent.ACTION_MOVE,
+                activePointerId = 7,
+                activeStylusStroke = true,
+                buttonState = 0,
+            ),
+        )
+        assertFalse(
+            shouldUseActiveStylusMoveHotPath(
+                MotionEvent.ACTION_UP,
+                activePointerId = 7,
+                activeStylusStroke = true,
+                buttonState = 0,
+            ),
+        )
+        assertFalse(
+            shouldUseActiveStylusMoveHotPath(
+                MotionEvent.ACTION_MOVE,
+                activePointerId = MotionEvent.INVALID_POINTER_ID,
+                activeStylusStroke = true,
+                buttonState = 0,
+            ),
+        )
+        assertFalse(
+            shouldUseActiveStylusMoveHotPath(
+                MotionEvent.ACTION_MOVE,
+                activePointerId = 7,
+                activeStylusStroke = true,
+                buttonState = MotionEvent.BUTTON_STYLUS_PRIMARY,
+            ),
+        )
     }
 
     private fun multiPointerEvent(): MotionEvent {

@@ -109,4 +109,8 @@ internal class CanvasStrokeInputController(
     fun discardPendingAndroidxInkCompletion(inkView: InProgressStrokesView?) {
         handler.discardPendingAndroidxInkCompletion(inkView)
     }
+
+    fun prepareStrokePrediction(inkView: InProgressStrokesView) {
+        handler.prepareStrokePrediction(inkView)
+    }
 }

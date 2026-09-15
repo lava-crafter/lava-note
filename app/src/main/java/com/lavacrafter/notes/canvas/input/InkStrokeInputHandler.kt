@@ -124,6 +124,8 @@ internal class InkStrokeInputHandler(
     )
 
     private var realtimeInputStarted = false
+    private var predictionInputView: InProgressStrokesView? = null
+    private var reusablePredictionSession: StrokePredictionSession? = null
     private val sdkFinishedDrainRunnable = Runnable { drainPendingSdkFinishedStrokes() }
     private val pendingSdkFinishedDrains = LinkedHashMap<InProgressStrokeId, PendingSdkFinishedDrain>()
 
@@ -302,14 +304,12 @@ internal class InkStrokeInputHandler(
                     val resolvedPageGeometry = pageGeometry ?: return false
                     val activeBrush = currentBrush()
                     val strokeCoordinateSpace = resolveCoordinateSpace(activeBrush)
-                    val strokeUnitLengthCm = currentStrokeUnitLengthCm()
-                    val appStrokeId = inkBackend.allocateStrokeId()
                     val predictionProfile = resolveStrokePredictionProfile(
                         isStylusInput = isStylusLikeTool,
                     )
-                    val strokeEventToDocumentMatrix = Matrix().apply { set(eventToDocumentMatrix) }
+                    val viewport = viewportProvider()
                     val motionEventToWorldMatrix = createMotionEventToWorldMatrix(
-                        viewport = viewportProvider(),
+                        viewport = viewport,
                         pageRect = resolvedPageGeometry.visualPageRect,
                         coordinateSpace = strokeCoordinateSpace,
                     )
@@ -317,40 +317,7 @@ internal class InkStrokeInputHandler(
                         pageRect = resolvedPageGeometry.visualPageRect,
                         coordinateSpace = strokeCoordinateSpace,
                     )
-                    val strokeBounds = when (strokeCoordinateSpace) {
-                        StrokeCoordinateSpace.DocumentGlobal -> RectF(resolvedPageGeometry.inputAcceptRect)
-                        StrokeCoordinateSpace.PageLocal -> StrokeSpaceHelper.pageBoundsInStrokeSpace(
-                            coordinateSpace = strokeCoordinateSpace,
-                            pageRect = resolvedPageGeometry.visualPageRect,
-                        )
-                    }
-
-                    onActivePointerIdChanged(pointerId)
-                    onUpdateTouchNavigationTracking(emptyList())
-                    onActiveStrokeEventToDocumentMatrixChanged(strokeEventToDocumentMatrix)
-                    onActivePredictionSessionChanged(
-                        if (strokePredictionEnabledProvider() && predictionProfile.enabled) {
-                            StrokePredictionSession(
-                                inputView = inkView,
-                                enabled = predictionProfile.enabled,
-                                predictorFactory = predictorFactory,
-                            )
-                        } else {
-                            null
-                        },
-                    )
-                    state.activePredictionSession?.record(event)
-                    lastActualInputSample = captureInputSampleDiagnostics(event, pointerId, documentPoint)
-                    lastPredictedInputSample = null
-                    onActiveStrokePageIndexChanged(resolvedPageGeometry.pageIndex)
-                    onActiveStrokePageBoundsChanged(RectF(resolvedPageGeometry.visualPageRect))
-                    onActiveStrokeCoordinateSpaceChanged(strokeCoordinateSpace)
-                    state.activeStrokeInputBounds = RectF(resolvedPageGeometry.inputAcceptRect)
-                    state.inProgressStrokeClipBounds = RectF(resolvedPageGeometry.visualPageRect)
-                    onInProgressStrokeIdChanged(appStrokeId)
-
                     val inkId = try {
-                        inkBackend.prepareInProgressView(inkView)
                         inkBackend.startInkStroke(
                             inkView,
                             event,
@@ -367,10 +334,24 @@ internal class InkStrokeInputHandler(
                     if (event.actionMasked == MotionEvent.ACTION_DOWN && isStylusLikeTool) {
                         unbufferedDispatchRequester.request(inkView, rawEvent)
                     }
+                    onActivePointerIdChanged(pointerId)
                     // This barrier is local to the canvas route. Publish it only after the
                     // AndroidX start succeeds; clearActiveStrokeState handles every terminal
                     // and failed-start path.
                     state.activeStylusStroke = isStylusLikeTool
+                    state.inProgressStrokeClipBounds = RectF(resolvedPageGeometry.visualPageRect)
+                    onInProgressOverlayVisibleChanged(true)
+                    onRefreshInProgressOverlayVisibility()
+
+                    val appStrokeId = inkBackend.allocateStrokeId()
+                    val strokeUnitLengthCm = currentStrokeUnitLengthCm()
+                    onInProgressStrokeIdChanged(appStrokeId)
+                    onUpdateTouchNavigationTracking(emptyList())
+                    onActiveStrokeEventToDocumentMatrixChanged(Matrix(eventToDocumentMatrix))
+                    onActiveStrokePageIndexChanged(resolvedPageGeometry.pageIndex)
+                    onActiveStrokePageBoundsChanged(RectF(resolvedPageGeometry.visualPageRect))
+                    onActiveStrokeCoordinateSpaceChanged(strokeCoordinateSpace)
+                    state.activeStrokeInputBounds = RectF(resolvedPageGeometry.inputAcceptRect)
                     inProgressInkBrushes[inkId] = activeBrush
                     pendingInkStrokeMetadataByInkId[inkId] = PendingInkStrokeMetadata(
                         noteId = noteId,
@@ -384,18 +365,25 @@ internal class InkStrokeInputHandler(
                         startSceneGeneration = currentSceneGeneration(),
                     )
                     completionTracker.markActive(inkId, appStrokeId)
+                    onActivePredictionSessionChanged(
+                        if (strokePredictionEnabledProvider() && predictionProfile.enabled) {
+                            obtainPredictionSession(inkView).also { it.start(event, pointerId) }
+                        } else {
+                            null
+                        },
+                    )
+                    if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+                        lastActualInputSample = captureInputSampleDiagnostics(event, pointerId, documentPoint)
+                        lastPredictedInputSample = null
+                    }
                     logPageLocalStrokeStart(
                         pageGeometry = resolvedPageGeometry,
                         coordinateSpace = strokeCoordinateSpace,
-                        strokeBounds = strokeBounds,
-                        viewport = viewportProvider(),
+                        viewport = viewport,
                         motionEventToWorldMatrix = motionEventToWorldMatrix,
                         strokeToWorldMatrix = strokeToWorldMatrix,
                     )
                     notifyRealtimeInputStarted()
-                    onInProgressOverlayVisibleChanged(true)
-                    onRefreshInProgressOverlayVisibility()
-                    onLowLatencyHostRender()
                 } else {
                     state.activePredictionSession?.record(event)
                 }
@@ -403,11 +391,17 @@ internal class InkStrokeInputHandler(
 
             MotionEvent.ACTION_MOVE -> {
                 if (activePointerId != -1 && event.findPointerIndex(activePointerId) != -1) {
-                    val predictionEvent = state.activePredictionSession?.predict()
+                    val predictionSession = state.activePredictionSession
+                    val predictionCandidate = predictionSession?.predict()
+                    val predictionEvent = predictionCandidate?.takeIf { prediction ->
+                        predictionSession.isPredictionUsable(prediction, activePointerId)
+                    }
                     try {
-                        lastActualInputSample = captureInputSampleDiagnostics(event, activePointerId, documentPoint)
-                        lastPredictedInputSample = predictionEvent?.let { predicted ->
-                            captureInputSampleDiagnostics(predicted, activePointerId, documentPoint = null)
+                        if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+                            lastActualInputSample = captureInputSampleDiagnostics(event, activePointerId, documentPoint)
+                            lastPredictedInputSample = predictionEvent?.let { predicted ->
+                                captureInputSampleDiagnostics(predicted, activePointerId, documentPoint = null)
+                            }
                         }
                         state.inProgressInkId?.let { inkId ->
                             if (predictionEvent != null) {
@@ -417,7 +411,7 @@ internal class InkStrokeInputHandler(
                             }
                         }
                     } finally {
-                        predictionEvent?.let(recyclePredictedEvent)
+                        predictionCandidate?.let(recyclePredictedEvent)
                     }
                 }
             }
@@ -486,6 +480,24 @@ internal class InkStrokeInputHandler(
         return true
     }
 
+    /** Initializes the predictor outside the first stylus DOWN hot path. */
+    fun prepareStrokePrediction(inkView: InProgressStrokesView) {
+        if (strokePredictionEnabledProvider()) obtainPredictionSession(inkView)
+    }
+
+    private fun obtainPredictionSession(inkView: InProgressStrokesView): StrokePredictionSession {
+        val current = reusablePredictionSession
+        if (predictionInputView === inkView && current?.isAvailable == true) return current
+        return StrokePredictionSession(
+            inputView = inkView,
+            enabled = true,
+            predictorFactory = predictorFactory,
+        ).also { created ->
+            predictionInputView = inkView
+            reusablePredictionSession = created
+        }
+    }
+
     private fun clearPendingSdkFinishedDrain(inkId: InProgressStrokeId) {
         pendingSdkFinishedDrains.remove(inkId)?.cleanupEvent?.let(::recycleCleanupEvent)
         reschedulePendingSdkFinishedDrain()
@@ -524,6 +536,10 @@ internal class InkStrokeInputHandler(
         onInProgressOverlayVisibleChanged(false)
         onRefreshInProgressOverlayVisibility()
         notifyPotentialRealtimeInputEnded()
+        if (inkView == null || predictionInputView === inkView) {
+            predictionInputView = null
+            reusablePredictionSession = null
+        }
     }
 
     private fun clearActiveStrokeState(clearClip: Boolean) {
@@ -660,7 +676,6 @@ internal class InkStrokeInputHandler(
     private fun logPageLocalStrokeStart(
         pageGeometry: PageGeometry,
         coordinateSpace: StrokeCoordinateSpace,
-        strokeBounds: RectF,
         viewport: com.lavacrafter.notes.model.CanvasViewportTransform,
         motionEventToWorldMatrix: Matrix,
         strokeToWorldMatrix: Matrix,
@@ -670,7 +685,7 @@ internal class InkStrokeInputHandler(
         }
         Log.d(
             LONG_NOTE_INK_EXPERIMENT_TAG,
-            "pageLocalStrokeStart: pageIndex=${pageGeometry.pageIndex} coordinateSpace=$coordinateSpace pageRect=${pageGeometry.visualPageRect} inputAcceptRect=${pageGeometry.inputAcceptRect} strokeBounds=$strokeBounds viewportScale=${viewport.safeScale} viewportOrigin=(${viewport.screenOriginDocumentX},${viewport.screenOriginDocumentY}) motionEventToWorld=${matrixSummary(motionEventToWorldMatrix)} strokeToWorld=${matrixSummary(strokeToWorldMatrix)}"
+            "pageLocalStrokeStart: pageIndex=${pageGeometry.pageIndex} coordinateSpace=$coordinateSpace pageRect=${pageGeometry.visualPageRect} inputAcceptRect=${pageGeometry.inputAcceptRect} viewportScale=${viewport.safeScale} viewportOrigin=(${viewport.screenOriginDocumentX},${viewport.screenOriginDocumentY}) motionEventToWorld=${matrixSummary(motionEventToWorldMatrix)} strokeToWorld=${matrixSummary(strokeToWorldMatrix)}"
         )
     }
 

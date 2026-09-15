@@ -261,6 +261,10 @@ internal class CanvasStrokeSession(
         completionTracker.clearAll()
     }
 
+    fun prepareStrokePrediction(inkView: InProgressStrokesView) {
+        strokeInputController.prepareStrokePrediction(inkView)
+    }
+
     fun finishActiveStrokeForCompaction(): Stroke? {
         return strokeController.finishActiveStrokeForCompaction()
     }

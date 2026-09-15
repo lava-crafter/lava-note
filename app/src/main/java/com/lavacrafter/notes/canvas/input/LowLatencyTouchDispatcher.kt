@@ -51,10 +51,20 @@ internal class LowLatencyTouchDispatcher(
     private val onViewportSettled: () -> Unit = {},
 ) {
     private val mappedDocumentPoint = FloatArray(2)
+    private val realtimeActivityThrottler = RealtimeInputActivityThrottler()
 
     fun onTouch(inkView: InProgressStrokesView, rawEvent: MotionEvent): Boolean {
         val event = rawEvent
         val activePointerId = state.activePointerId
+        if (shouldUseActiveStylusMoveHotPath(
+                actionMasked = event.actionMasked,
+                activePointerId = activePointerId,
+                activeStylusStroke = state.activeStylusStroke,
+                buttonState = event.buttonState,
+            )
+        ) {
+            return handleActiveStylusMove(inkView, event, activePointerId)
+        }
         val actionIndex = event.actionIndex
         val pointerId = event.getPointerId(actionIndex)
         val toolCheckIndex = when (event.actionMasked) {
@@ -64,20 +74,23 @@ internal class LowLatencyTouchDispatcher(
         val toolType = if (toolCheckIndex != -1) event.getToolType(toolCheckIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
         val isStylusSource = event.isFromSource(InputDevice.SOURCE_STYLUS)
         val isStylusLikeTool = isStylusLikeToolType(toolType) || isStylusSource || isSamsungSpenLike(event)
+        val palmRejectionEnabled = environment.palmRejectionEnabled()
+        val selectedToolType = environment.selectedToolType()
+        val twoFingerScrollOnly = environment.twoFingerScrollOnlyEnabled()
         // Fingers always navigate while the lasso tool is active. The selection overlay
         // accepts stylus input only, so routing fingers here avoids creating a zero-length
         // lasso on tap and keeps one/two-finger pan and zoom available.
-        val isTouchNavigationCandidate = environment.palmRejectionEnabled() ||
-            environment.selectedToolType() == ToolType.LASSO ||
-            environment.twoFingerScrollOnlyEnabled()
+        val isTouchNavigationCandidate = palmRejectionEnabled ||
+            selectedToolType == ToolType.LASSO ||
+            twoFingerScrollOnly
 
         logInputClassification(
             event = event,
             toolType = toolType,
             isStylusSource = isStylusSource,
             isStylusLikeTool = isStylusLikeTool,
-            palmRejectionEnabled = environment.palmRejectionEnabled(),
-            selectedToolType = environment.selectedToolType(),
+            palmRejectionEnabled = palmRejectionEnabled,
+            selectedToolType = selectedToolType,
         )
 
         val isActivePointerStylus = if (activePointerId != -1) {
@@ -110,9 +123,9 @@ internal class LowLatencyTouchDispatcher(
                     val wasDragging = touchNavigationController.isDragging()
                     touchNavigationController.onNavigationPointersChanged(
                         event = event,
-                        palmRejectionEnabled = environment.palmRejectionEnabled(),
+                        palmRejectionEnabled = palmRejectionEnabled,
                         isSamsungSpenLike = isSamsungSpenLike,
-                        twoFingerScrollOnly = environment.twoFingerScrollOnlyEnabled(),
+                        twoFingerScrollOnly = twoFingerScrollOnly,
                     )
                     if (!wasDragging && touchNavigationController.isDragging()) {
                         onTouchNavigationInteractionStart()
@@ -148,9 +161,9 @@ internal class LowLatencyTouchDispatcher(
                     val flingVelocity = touchNavigationController.finishNavigation(
                         event = event,
                         excludeActionIndex = true,
-                        palmRejectionEnabled = environment.palmRejectionEnabled(),
+                        palmRejectionEnabled = palmRejectionEnabled,
                         isSamsungSpenLike = isSamsungSpenLike,
-                        twoFingerScrollOnly = environment.twoFingerScrollOnlyEnabled(),
+                        twoFingerScrollOnly = twoFingerScrollOnly,
                     )
                     if (wasDragging && !touchNavigationController.isDragging()) {
                         completeTouchNavigationInteraction(flingVelocity)
@@ -170,7 +183,7 @@ internal class LowLatencyTouchDispatcher(
             }
         }
 
-        if (environment.selectedToolType() == ToolType.LASSO) {
+        if (selectedToolType == ToolType.LASSO) {
             logInputRoute(event, "lasso")
             clearActiveStrokeState()
             return false
@@ -207,7 +220,7 @@ internal class LowLatencyTouchDispatcher(
             else -> null
         }
         val isSideButtonPressed = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
-        val effectivelyEraser = environment.selectedToolType() == ToolType.ERASER || isSideButtonPressed
+        val effectivelyEraser = selectedToolType == ToolType.ERASER || isSideButtonPressed
         val pageGeometry = when (event.actionMasked) {
             MotionEvent.ACTION_DOWN,
             MotionEvent.ACTION_POINTER_DOWN -> documentPoint?.let(environment::resolvePageGeometryForDocumentPoint)
@@ -241,7 +254,6 @@ internal class LowLatencyTouchDispatcher(
                             documentPoint = downDocumentPoint,
                         )
                     } else {
-                        onRealtimeInkInputActivity()
                         strokeInputController.handleTouchEvent(
                             inkView = inkView,
                             event = event,
@@ -254,6 +266,7 @@ internal class LowLatencyTouchDispatcher(
                             eventToDocumentMatrix = eventToDocumentMatrix,
                             isStylusLikeTool = isStylusLikeTool,
                         )
+                        notifyRealtimeInkInputActivity(event, force = true)
                     }
                 }
             }
@@ -300,7 +313,6 @@ internal class LowLatencyTouchDispatcher(
                             val eraserPageIndex = state.activeStrokePageIndex ?: return false
                             eraserController.handleMove(eraserPageIndex, currentScale, activeDocumentPoint)
                         } else {
-                            onRealtimeInkInputActivity()
                             strokeInputController.handleTouchEvent(
                                 inkView = inkView,
                                 event = event,
@@ -313,6 +325,7 @@ internal class LowLatencyTouchDispatcher(
                                 eventToDocumentMatrix = eventToDocumentMatrix,
                                 isStylusLikeTool = isStylusLikeTool,
                             )
+                            notifyRealtimeInkInputActivity(event)
                         }
                     }
                 }
@@ -323,7 +336,6 @@ internal class LowLatencyTouchDispatcher(
                     if (effectivelyEraser) {
                         eraserController.handleUpOrCancel()
                     } else {
-                        onRealtimeInkInputActivity()
                         strokeInputController.handleTouchEvent(
                             inkView = inkView,
                             event = event,
@@ -336,6 +348,7 @@ internal class LowLatencyTouchDispatcher(
                             eventToDocumentMatrix = eventToDocumentMatrix,
                             isStylusLikeTool = isStylusLikeTool,
                         )
+                        notifyRealtimeInkInputActivity(event, force = true)
                     }
                 }
             }
@@ -344,7 +357,6 @@ internal class LowLatencyTouchDispatcher(
                 if (effectivelyEraser) {
                     eraserController.handleUpOrCancel()
                 } else {
-                    onRealtimeInkInputActivity()
                     strokeInputController.handleTouchEvent(
                         inkView = inkView,
                         event = event,
@@ -357,6 +369,7 @@ internal class LowLatencyTouchDispatcher(
                         eventToDocumentMatrix = eventToDocumentMatrix,
                         isStylusLikeTool = isStylusLikeTool,
                     )
+                    notifyRealtimeInkInputActivity(event, force = true)
                 }
             }
 
@@ -364,6 +377,83 @@ internal class LowLatencyTouchDispatcher(
         }
 
         return handled
+    }
+
+    private fun handleActiveStylusMove(
+        inkView: InProgressStrokesView,
+        event: MotionEvent,
+        activePointerId: Int,
+    ): Boolean {
+        val pointerIndex = event.findPointerIndex(activePointerId)
+        if (pointerIndex == -1) {
+            logInputMoveDropped(
+                reason = "invalidPointerIndex",
+                strokeId = state.inProgressStrokeId,
+                pageIndex = state.activeStrokePageIndex,
+                sampleX = null,
+                sampleY = null,
+                bounds = state.activeStrokeInputBounds,
+            )
+            return true
+        }
+        val eventToDocumentMatrix = state.activeStrokeEventToDocumentMatrix
+            ?: environment.viewportTransformProvider().screenToDocumentMatrix()
+        val documentPoint = requireNotNull(
+            mapMotionEventPointerToDocumentPoint(
+                event = event,
+                pointerIndex = pointerIndex,
+                eventToDocumentMatrix = eventToDocumentMatrix,
+                outPoint = mappedDocumentPoint,
+            ),
+        )
+        if (state.inProgressStrokeId == null) {
+            logInputMoveDropped(
+                reason = "activeStrokeIdNull",
+                strokeId = null,
+                pageIndex = state.activeStrokePageIndex,
+                sampleX = documentPoint.x,
+                sampleY = documentPoint.y,
+                bounds = state.activeStrokeInputBounds,
+            )
+        }
+        val inputBounds = state.activeStrokeInputBounds
+        if (inputBounds != null && !inputBounds.contains(documentPoint.x, documentPoint.y)) {
+            logInputMoveDropped(
+                reason = EXPECTED_MOVE_DROP_REASON,
+                strokeId = state.inProgressStrokeId,
+                pageIndex = state.activeStrokePageIndex,
+                sampleX = documentPoint.x,
+                sampleY = documentPoint.y,
+                bounds = inputBounds,
+            )
+            return true
+        }
+        val handled = strokeInputController.handleTouchEvent(
+            inkView = inkView,
+            event = event,
+            rawEvent = event,
+            activePointerId = activePointerId,
+            actionIndex = event.actionIndex,
+            pointerId = activePointerId,
+            documentPoint = documentPoint,
+            pageGeometry = null,
+            eventToDocumentMatrix = eventToDocumentMatrix,
+            isStylusLikeTool = true,
+        )
+        notifyRealtimeInkInputActivity(event)
+        return handled
+    }
+
+    private fun notifyRealtimeInkInputActivity(event: MotionEvent, force: Boolean = false) {
+        if (realtimeActivityThrottler.shouldNotify(event.eventTime, force)) {
+            onRealtimeInkInputActivity()
+        }
+        if (event.actionMasked == MotionEvent.ACTION_UP ||
+            event.actionMasked == MotionEvent.ACTION_POINTER_UP ||
+            event.actionMasked == MotionEvent.ACTION_CANCEL
+        ) {
+            realtimeActivityThrottler.reset()
+        }
     }
 
     private fun logInputDown(
@@ -481,4 +571,32 @@ internal fun mapMotionEventPointerToDocumentPoint(
     outPoint[1] = event.getY(pointerIndex)
     eventToDocumentMatrix.mapPoints(outPoint)
     return Offset(outPoint[0], outPoint[1])
+}
+
+internal fun shouldUseActiveStylusMoveHotPath(
+    actionMasked: Int,
+    activePointerId: Int,
+    activeStylusStroke: Boolean,
+    buttonState: Int,
+): Boolean = actionMasked == MotionEvent.ACTION_MOVE &&
+    activePointerId != MotionEvent.INVALID_POINTER_ID &&
+    activeStylusStroke &&
+    (buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) == 0
+
+internal class RealtimeInputActivityThrottler(
+    private val intervalMs: Long = 48L,
+) {
+    private var nextNotificationTimeMs = Long.MIN_VALUE
+
+    fun shouldNotify(eventTimeMs: Long, force: Boolean = false): Boolean {
+        if (!force && nextNotificationTimeMs != Long.MIN_VALUE && eventTimeMs < nextNotificationTimeMs) {
+            return false
+        }
+        nextNotificationTimeMs = eventTimeMs + intervalMs
+        return true
+    }
+
+    fun reset() {
+        nextNotificationTimeMs = Long.MIN_VALUE
+    }
 }

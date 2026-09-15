@@ -83,7 +83,6 @@ class InkStrokeInputHandlerTest {
         assertEquals(StrokeCoordinateSpace.PageLocal, stored.coordinateSpace)
         assertEquals(9L, stored.startSceneGeneration)
         assertNotNull(state.activePredictionSession)
-        assertEquals(1, backend.prepareInProgressViewCalls)
     }
 
     @Test
@@ -190,11 +189,65 @@ class InkStrokeInputHandlerTest {
     }
 
     @Test
+    fun preparedPredictorIsReusedWhenTheStrokeStarts() {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null)
+        val backend = RecordingInkBackend()
+        val predictor = RecordingPredictor()
+        var predictorFactoryCalls = 0
+        val handler = testHandler(
+            state = state,
+            backend = backend,
+            predictorFactory = MotionEventPredictorFactory {
+                predictorFactoryCalls += 1
+                predictor
+            },
+        )
+        val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
+        val down = motionEvent(0L, 0L, MotionEvent.ACTION_DOWN, 10f, 20f)
+
+        try {
+            handler.prepareStrokePrediction(inkView)
+            dispatchInput(handler, inkView, down, activePointerId = -1, pageGeometry = pageGeometry())
+        } finally {
+            down.recycle()
+        }
+
+        assertEquals(1, predictorFactoryCalls)
+        assertEquals(1, predictor.recordCalls)
+        assertNotNull(state.activePredictionSession)
+    }
+
+    @Test
+    fun lazyPredictorCreationHappensAfterAndroidxStrokeStart() {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null)
+        val backend = RecordingInkBackend()
+        var startCallsAtPredictorCreation = -1
+        val handler = testHandler(
+            state = state,
+            backend = backend,
+            predictorFactory = MotionEventPredictorFactory {
+                startCallsAtPredictorCreation = backend.startInkStrokeCalls
+                RecordingPredictor()
+            },
+        )
+        val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
+        val down = motionEvent(0L, 0L, MotionEvent.ACTION_DOWN, 10f, 20f)
+
+        try {
+            dispatchInput(handler, inkView, down, activePointerId = -1, pageGeometry = pageGeometry())
+        } finally {
+            down.recycle()
+        }
+
+        assertEquals(1, startCallsAtPredictorCreation)
+    }
+
+    @Test
     fun moveForwardsPredictedEventToTheBackendAndRecyclesIt() {
         val state = CanvasUiState(initialSavedCanvasPageHeight = null)
         val backend = RecordingInkBackend()
-        val predicted = motionEvent(0L, 12L, MotionEvent.ACTION_MOVE, 14f, 24f)
-        val predictor = RecordingPredictor(predicted)
+        val predicted = motionEvent(0L, 18L, MotionEvent.ACTION_MOVE, 16f, 26f)
+        val predictor = RecordingPredictor(null, predicted)
         val recycledEvents = mutableListOf<MotionEvent>()
         val handler = testHandler(
             state = state,
@@ -207,22 +260,25 @@ class InkStrokeInputHandlerTest {
         )
         val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
         val down = motionEvent(0L, 0L, MotionEvent.ACTION_DOWN, 10f, 20f)
-        val move = motionEvent(0L, 10L, MotionEvent.ACTION_MOVE, 12f, 22f)
+        val firstMove = motionEvent(0L, 5L, MotionEvent.ACTION_MOVE, 12f, 22f)
+        val move = motionEvent(0L, 10L, MotionEvent.ACTION_MOVE, 14f, 24f)
 
         try {
             dispatchInput(handler, inkView, down, activePointerId = -1, pageGeometry = pageGeometry())
+            dispatchInput(handler, inkView, firstMove, activePointerId = 0)
             dispatchInput(handler, inkView, move, activePointerId = 0)
         } finally {
             down.recycle()
+            firstMove.recycle()
             move.recycle()
         }
 
-        val call = backend.addInkStrokeCalls.single()
+        val call = backend.addInkStrokeCalls.last()
         assertSame(move, call.event)
         assertSame(predicted, call.predictedEvent)
         assertEquals(listOf(predicted), recycledEvents)
-        assertEquals(2, predictor.recordCalls)
-        assertEquals(1, predictor.predictCalls)
+        assertEquals(3, predictor.recordCalls)
+        assertEquals(2, predictor.predictCalls)
     }
 
     @Test
@@ -657,16 +713,11 @@ class InkStrokeInputHandlerTest {
         override val name: String = "test"
         override val displayName: String = "Test"
         var startInkStrokeCalls = 0
-        var prepareInProgressViewCalls = 0
         var startInkStrokeError: Throwable? = null
         val addInkStrokeCalls = mutableListOf<AddInkStrokeCall>()
         val finishInkStrokeCalls = mutableListOf<InProgressStrokeId>()
         val cancelInkStrokeCalls = mutableListOf<InProgressStrokeId>()
         var finishInkStrokeError: Throwable? = null
-
-        override fun prepareInProgressView(view: InProgressStrokesView) {
-            prepareInProgressViewCalls += 1
-        }
 
         override fun createInkBrush(brush: Brush): InkBrush = allocateWithoutConstructor(InkBrush::class.java)
         override fun allocateStrokeId(): Int = 42
@@ -741,8 +792,9 @@ class InkStrokeInputHandlerTest {
     )
 
     private class RecordingPredictor(
-        private val prediction: MotionEvent?,
+        vararg predictions: MotionEvent?,
     ) : MotionEventPredictor {
+        private val predictions = ArrayDeque(predictions.toList())
         var recordCalls = 0
         var predictCalls = 0
 
@@ -752,7 +804,7 @@ class InkStrokeInputHandlerTest {
 
         override fun predict(): MotionEvent? {
             predictCalls += 1
-            return prediction
+            return if (predictions.isEmpty()) null else predictions.removeFirst()
         }
     }
 

@@ -17,6 +17,13 @@ internal enum class CanvasPointerAction {
     Other,
 }
 
+/** Active stylus moves cannot change ownership; diagnostics deliberately retain the full route. */
+internal fun shouldDirectDispatchActiveStylusMove(
+    activeStylusStroke: Boolean,
+    isMove: Boolean,
+    diagnosticsEnabled: Boolean,
+): Boolean = activeStylusStroke && isMove && !diagnosticsEnabled
+
 internal fun canvasInputOwnerForDown(
     isStylusOrEraser: Boolean,
     isFastScrollGutterHit: Boolean,

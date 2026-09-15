@@ -18,7 +18,6 @@ limitations under the License.
 
 import android.content.Context
 import android.graphics.Color
-import android.graphics.Rect as AndroidRect
 import android.util.Log
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -61,7 +60,6 @@ import com.lavacrafter.notes.canvas.math.CanvasMathState
 import com.lavacrafter.notes.canvas.scene.CanvasSceneDiagnostics
 import com.lavacrafter.notes.canvas.scene.CanvasSceneSnapshot
 import com.lavacrafter.notes.canvas.scene.CanvasDocumentContentView
-import com.lavacrafter.notes.canvas.viewport.toInProgressStrokeMaskPath
 
 internal data class CanvasSurfaceContentState(
     val sceneSnapshot: CanvasSceneSnapshot,
@@ -524,7 +522,6 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 val inkView = host.inProgressView
                 val requestedClipRect = renderState.inProgressStrokeClipBounds
                 val shouldRender = renderState.inProgressOverlayVisible && !renderState.isTransforming
-                val previousClipRect = inkView.clipBounds?.let(::AndroidRect)
                 val outsideHost = requestedClipRect != null && (
                     requestedClipRect.right <= 0 ||
                         requestedClipRect.bottom <= 0 ||
@@ -540,15 +537,8 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 }
                 host.lastClipStateInvalid = invalidClip
                 val appliedClipRect = if (shouldRender && !invalidClip) requestedClipRect else null
-                if (!sameRect(previousClipRect, appliedClipRect)) {
-                    host.setClipRect(appliedClipRect)
-                }
-                inkView.clipBounds = appliedClipRect
-                inkView.maskPath = appliedClipRect.toInProgressStrokeMaskPath(
-                    viewWidth = host.width,
-                    viewHeight = host.height,
-                    occlusionBounds = renderState.inProgressStrokeMaskOcclusionBounds,
-                )
+                host.setClipRect(appliedClipRect)
+                host.updateMaskPath(appliedClipRect, renderState.inProgressStrokeMaskOcclusionBounds)
                 host.visibility = android.view.View.VISIBLE
                 host.alpha = if (shouldRender) 1f else 0f
                 inkView.visibility = android.view.View.VISIBLE
@@ -561,16 +551,6 @@ internal fun BoxScope.CanvasSurfaceLayer(
         )
     }
 
-}
-
-private fun sameRect(left: AndroidRect?, right: AndroidRect?): Boolean {
-    if (left == null || right == null) {
-        return left == null && right == null
-    }
-    return left.left == right.left &&
-        left.top == right.top &&
-        left.right == right.right &&
-        left.bottom == right.bottom
 }
 
 private fun historyCanvasRenderInputs(

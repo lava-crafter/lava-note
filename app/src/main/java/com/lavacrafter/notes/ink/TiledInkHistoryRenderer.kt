@@ -59,6 +59,7 @@ class TiledInkHistoryRenderer(
     private val scaleBucketStep: Float = 0.125f,
     private val presentationMode: PresentationMode = PresentationMode.LEGACY,
     private val nanoTime: () -> Long = { SystemClock.elapsedRealtimeNanos() },
+    private val historyTileExperimentLogsEnabled: Boolean = LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED,
 ) : InkHistoryRenderer {
     enum class PresentationMode(
         val logName: String,
@@ -92,8 +93,6 @@ class TiledInkHistoryRenderer(
         BuildConfig.DEBUG && DISABLE_HISTORY_TILE_BITMAP_SAMPLING_FOR_DEBUG
     private val historyTileDestinationRectSnapOverrideEnabled =
         BuildConfig.DEBUG && SNAP_HISTORY_TILE_DESTINATION_RECTS_TO_INTEGER_PIXELS_FOR_DEBUG
-    private val historyTileExperimentLogsEnabled =
-        LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
     private val historyTileVisualOverlayEnabled = historyTileExperimentLogsEnabled
 
     private companion object {
