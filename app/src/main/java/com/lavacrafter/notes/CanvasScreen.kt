@@ -1066,6 +1066,7 @@ internal fun CanvasScreen(
         setShapesModeEnabled = { shapesModeEnabled = it },
         resetLassoState = ::resetLassoState,
         resetLassoInputState = selectionOverlayController::resetInputState,
+        rollbackPendingViewportTransaction = { viewportController.rollbackSpeculativeViewportTransaction() },
     )
 
     fun setSidebarVisible(visible: Boolean) {
@@ -2650,6 +2651,7 @@ internal fun CanvasScreen(
                     if (enabled != twoFingerScrollOnlyEnabled) {
                         val hadNavigationStream = touchNavigationController.hasTouchNavigationStream()
                         val wasDragging = touchNavigationController.isDragging()
+                        viewportController.rollbackSpeculativeViewportTransaction()
                         touchNavigationController.cancelTouchNavigation(
                             suppressUntilAllPointersUp = hadNavigationStream,
                         )
