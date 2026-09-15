@@ -9,6 +9,8 @@ import android.view.View
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
+import com.lavacrafter.notes.ink.HistoryRenderRequestClass
+import com.lavacrafter.notes.ink.HistoryTileCachedEvent
 import com.lavacrafter.notes.ink.HistoryTileFrameDiagnostics
 import com.lavacrafter.notes.ink.HistoryPrefetchInteractionHint
 import com.lavacrafter.notes.ink.HistoryViewportInteraction
@@ -885,6 +887,44 @@ class HistoryCanvasViewTest {
         assertEquals(2f, demandState.historyRenderScaleBucket ?: 0f, 0f)
         assertEquals(HistoryViewportInteraction.Settled, demandState.viewportInteraction)
         assertTrue(historyRenderer.prefetchStates.isEmpty())
+    }
+
+    @Test
+    fun standaloneEventDrivenDemandKeepsCompletionWakeupWhenPreparedFromDraw() {
+        val historyRenderer = RecordingDemandHistoryRenderer()
+        val view = testHistoryCanvasView(historyRenderer = historyRenderer)
+        view.applyRenderInputs(renderInputs(DrawingData()))
+        view.layout(0, 0, 100, 100)
+
+        invokePrivate(
+            view,
+            "onDraw",
+            Canvas::class.java,
+            Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+        )
+
+        val prepared = historyRenderer.preparedStates.single()
+        var completionWakeupReceived = false
+        view.onHistorySnapshotUiUpdate = { update -> completionWakeupReceived = update.invalidateCanvas }
+        prepared.onHistoryTileCached?.invoke(
+            HistoryTileCachedEvent(
+                requestClass = HistoryRenderRequestClass.VisibleExact,
+                anchorGeneration = prepared.historyCoverageAnchorGeneration,
+                sceneGeneration = prepared.sceneGeneration,
+                contentRevision = prepared.contentRevision,
+                noteId = prepared.noteId,
+                branchId = prepared.activeBranchId,
+                reuseContextSignature = prepared.historyCoverageReuseContextSignature,
+                pageId = 0L,
+                scaleBucketBits = 1f.toBits(),
+                tileX = 0,
+                tileY = 0,
+                affectsCurrentPresentation = true,
+            ),
+        )
+
+        assertTrue(prepared.historyCoverageReuseContextSignature?.isNotEmpty() == true)
+        assertTrue(completionWakeupReceived)
     }
 
     @Test

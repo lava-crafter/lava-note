@@ -34,13 +34,15 @@ internal class HistoryRenderParticipant(
     private fun CanvasRenderEvent.requestsHistoryCoveragePlan(): Boolean {
         val events = (this as? CanvasRenderEvent.Batch)?.events ?: listOf(this)
         return events.any { event ->
+            // The history coordinator pumps the complete published demand after every completion.
+            // ResourceReady only needs the onEvent UI update; replanning here would rebuild and
+            // reprioritize the same remaining demand once per visible tile.
             event is CanvasRenderEvent.ScenePublished ||
                 event is CanvasRenderEvent.ContentInvalidated ||
                 event is CanvasRenderEvent.ViewportChanged ||
                 event is CanvasRenderEvent.InteractionEnded ||
                 event is CanvasRenderEvent.RealtimeInkStarted ||
-                event is CanvasRenderEvent.RealtimeInkEnded ||
-                event is CanvasRenderEvent.ResourceReady
+                event is CanvasRenderEvent.RealtimeInkEnded
         }
     }
 

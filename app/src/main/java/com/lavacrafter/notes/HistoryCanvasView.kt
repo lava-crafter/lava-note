@@ -1241,8 +1241,11 @@ class HistoryCanvasView : View {
             onRenderedStrokeIds = onRenderedStrokeIds,
             historyFrameId = historyFrameId,
             onHistoryTileFrameDiagnostics = { latestHistoryTileDiagnostics = it },
+            onHistoryTileCached = ::handleHistoryTileCached,
+            historyCoverageReuseContextSignature = historyCoverageReuseContextSignature(),
             immediateViewportCatchUp = forceViewportCatchUpAfterInteraction,
             prefetchInteractionHint = historyPrefetchInteractionHint,
+            settledIdleDurationMs = settledIdleDurationMs(),
         )
         clearBeforeHistoryRender(canvas, historyRenderState)
         logHistoryFrame(
