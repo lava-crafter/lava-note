@@ -10,6 +10,7 @@ import com.lavacrafter.notes.canvas.scene.CanvasSceneInput
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.math.MathEditorOperation
 import com.lavacrafter.notes.math.MathEditorRequest
+import com.lavacrafter.notes.math.MathRenderConfig
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.ToolType
@@ -46,6 +47,7 @@ class CanvasRouteLayerStateFactoryTest {
             mathState = CanvasMathState(
                 initialMathEditorRequest = MathEditorRequest(MathEditorOperation.FUNCTION, com.lavacrafter.notes.math.MathPoint(0.0, 0.0)),
             ),
+            mathRenderConfig = MathRenderConfig.fromDecimalPlaces(5),
             loadVersion = 0,
             appliedLoadVersion = 0,
             useAndroidxInkBackend = true,
@@ -59,5 +61,6 @@ class CanvasRouteLayerStateFactoryTest {
         )
 
         assertEquals(0.28f, result.render.minimumReachableViewportScale, 0f)
+        assertEquals(5, result.math.renderConfig.decimalPlaces)
     }
 }

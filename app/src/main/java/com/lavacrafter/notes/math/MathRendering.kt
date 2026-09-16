@@ -32,8 +32,9 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-class MathWidgetRenderer {
-    var decimalPlaces: Int = DEFAULT_MATH_DECIMAL_PLACES
+class MathWidgetRenderer(
+    var renderConfig: MathRenderConfig = MathRenderConfig.Default,
+) {
     private companion object {
         const val MAX_GRAPH_SAMPLE_POINTS = 64_000
         const val GRAPH_SAMPLE_SPACING_SCREEN_PX = 2f
@@ -562,7 +563,7 @@ class MathWidgetRenderer {
         val lineHeight = textSize * 1.35f
         val maxVisible = measurements.take(4)
         val widthEstimate = maxVisible.maxOf { measurement ->
-            measurementTextPaint.measureText("${measurement.label}: ${measurement.formattedValue(decimalPlaces)}")
+            measurementTextPaint.measureText("${measurement.label}: ${measurement.formattedValue(renderConfig.decimalPlaces)}")
         }.coerceAtLeast(120f / zoom.coerceAtLeast(0.001f))
         val heightEstimate = lineHeight * maxVisible.size + padding * 2f
         val background = RectF(
@@ -578,7 +579,7 @@ class MathWidgetRenderer {
 
         var textY = background.top + padding + lineHeight * 0.8f
         maxVisible.forEach { measurement ->
-            canvas.drawText("${measurement.label}: ${measurement.formattedValue(decimalPlaces)}", background.left + padding, textY, measurementTextPaint)
+            canvas.drawText("${measurement.label}: ${measurement.formattedValue(renderConfig.decimalPlaces)}", background.left + padding, textY, measurementTextPaint)
             textY += lineHeight
         }
         return background
@@ -753,11 +754,11 @@ class MathWidgetRenderer {
     }
 
     private fun formatCoordinate(value: Float): String {
-        return MathNumberFormatter.format(value.toDouble(), decimalPlaces)
+        return MathNumberFormatter.format(value.toDouble(), renderConfig.decimalPlaces)
     }
 
     private fun formatCoordinate(value: Double): String {
-        return MathNumberFormatter.format(value, decimalPlaces)
+        return MathNumberFormatter.format(value, renderConfig.decimalPlaces)
     }
 
     private data class PointCoordinateLabel(

@@ -37,12 +37,11 @@ class MathOverlayView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
     private val transformMatrix = Matrix()
     private val renderer = MathWidgetRenderer()
-    var decimalPlaces: Int = DEFAULT_MATH_DECIMAL_PLACES
+    var renderConfig: MathRenderConfig = MathRenderConfig.Default
         set(value) {
-            val normalized = value.coerceIn(MIN_MATH_DECIMAL_PLACES, MAX_MATH_DECIMAL_PLACES)
-            if (field == normalized) return
-            field = normalized
-            renderer.decimalPlaces = normalized
+            if (field == value) return
+            field = value
+            renderer.renderConfig = value
             postInvalidate()
         }
     private val pointCoordinateTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -395,11 +394,11 @@ class MathOverlayView @JvmOverloads constructor(
     }
 
     private fun formatCoordinate(value: Float): String {
-        return MathNumberFormatter.format(value.toDouble(), decimalPlaces)
+        return MathNumberFormatter.format(value.toDouble(), renderConfig.decimalPlaces)
     }
 
     private fun formatCoordinate(value: Double): String {
-        return MathNumberFormatter.format(value, decimalPlaces)
+        return MathNumberFormatter.format(value, renderConfig.decimalPlaces)
     }
 
     private fun drawWidget(

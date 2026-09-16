@@ -35,6 +35,7 @@ import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.math.MathEditorDialog
 import com.lavacrafter.notes.math.MathEditorRequest
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathRenderConfig
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.PageLayout
 
@@ -57,7 +58,7 @@ internal fun BoxScope.CanvasDialogs(
     imageObjects: List<ImageObjectData>,
     mathWidgets: List<MathWidget>,
     noteContentFileStore: NoteContentFileStore?,
-    mathDecimalPlaces: Int,
+    mathRenderConfig: MathRenderConfig,
     pdfExportInFlight: Boolean,
     onDismissPdfExportScreen: () -> Unit,
     onConfirmPdfExport: (String, NotePdfExportOptions) -> Unit,
@@ -100,7 +101,7 @@ internal fun BoxScope.CanvasDialogs(
                 pageContents = pageContents,
                 imageObjects = imageObjects,
                 noteContentFileStore = noteContentFileStore,
-                mathDecimalPlaces = mathDecimalPlaces,
+                mathRenderConfig = mathRenderConfig,
                 exporting = pdfExportInFlight,
                 onDismiss = onDismissPdfExportScreen,
                 onConfirm = onConfirmPdfExport,

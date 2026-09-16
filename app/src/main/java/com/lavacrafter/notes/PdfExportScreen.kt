@@ -64,6 +64,7 @@ import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
+import com.lavacrafter.notes.math.MathRenderConfig
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.PageSpec
@@ -108,7 +109,7 @@ fun PdfExportScreen(
     pageContents: List<PageContentData>,
     imageObjects: List<ImageObjectData>,
     noteContentFileStore: NoteContentFileStore?,
-    mathDecimalPlaces: Int,
+    mathRenderConfig: MathRenderConfig,
     exporting: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (String, NotePdfExportOptions) -> Unit,
@@ -214,7 +215,7 @@ fun PdfExportScreen(
                                     imageObjects = imageObjects,
                                     noteContentFileStore = noteContentFileStore,
                                     colorMode = state.colorMode,
-                                    mathDecimalPlaces = mathDecimalPlaces,
+                                    mathRenderConfig = mathRenderConfig,
                                     labelColor = MaterialTheme.colorScheme.onSurface,
                                 )
                             }
@@ -250,7 +251,7 @@ fun PdfExportScreen(
                             imageObjects = imageObjects,
                             noteContentFileStore = noteContentFileStore,
                             colorMode = state.colorMode,
-                            mathDecimalPlaces = mathDecimalPlaces,
+                            mathRenderConfig = mathRenderConfig,
                         )
                     }
                 }
@@ -392,7 +393,7 @@ private fun PdfExportPreviewList(
     imageObjects: List<ImageObjectData>,
     noteContentFileStore: NoteContentFileStore?,
     colorMode: PdfExportColorMode,
-    mathDecimalPlaces: Int,
+    mathRenderConfig: MathRenderConfig,
 ) {
     LazyColumn(
         modifier = modifier
@@ -423,7 +424,7 @@ private fun PdfExportPreviewList(
                     imageObjects = imageObjects,
                     noteContentFileStore = noteContentFileStore,
                     colorMode = colorMode,
-                    mathDecimalPlaces = mathDecimalPlaces,
+                    mathRenderConfig = mathRenderConfig,
                 )
             }
         }
@@ -442,7 +443,7 @@ private fun PdfExportPreviewPage(
     imageObjects: List<ImageObjectData>,
     noteContentFileStore: NoteContentFileStore?,
     colorMode: PdfExportColorMode,
-    mathDecimalPlaces: Int,
+    mathRenderConfig: MathRenderConfig,
     labelColor: Color = Color.White,
 ) {
     val context = LocalContext.current
@@ -454,7 +455,7 @@ private fun PdfExportPreviewPage(
         pageContents.hashCode(),
         imageObjects.hashCode(),
         colorMode,
-        mathDecimalPlaces,
+        mathRenderConfig,
     ) {
         value = withContext(Dispatchers.Default) {
             val targetWidth = 620
@@ -478,7 +479,7 @@ private fun PdfExportPreviewPage(
                     handlesByPath = handlesByPath,
                     outputScale = outputScale,
                     colorMode = colorMode,
-                    mathDecimalPlaces = mathDecimalPlaces,
+                    mathRenderConfig = mathRenderConfig,
                 )
             } finally {
                 handlesByPath.values.forEach { handle -> runCatching { handle.close() } }

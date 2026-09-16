@@ -25,7 +25,7 @@ import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
 import com.lavacrafter.notes.math.MathWidget
-import com.lavacrafter.notes.math.DEFAULT_MATH_DECIMAL_PLACES
+import com.lavacrafter.notes.math.MathRenderConfig
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.PageLayout
 import kotlin.math.roundToInt
@@ -51,7 +51,7 @@ class NotePdfExporter(
         imageObjects: List<ImageObjectData>,
         noteContentFileStore: NoteContentFileStore?,
         options: NotePdfExportOptions = NotePdfExportOptions(pageIndices = pageLayout.orderedPageSpecs().map { it.index }),
-        mathDecimalPlaces: Int = DEFAULT_MATH_DECIMAL_PLACES,
+        mathRenderConfig: MathRenderConfig = MathRenderConfig.Default,
     ) {
         val document = PdfDocument()
         val handlesByPath = LinkedHashMap<String, PdfiumDocumentHandle>()
@@ -82,7 +82,7 @@ class NotePdfExporter(
                         handlesByPath = handlesByPath,
                         outputScale = outputScale,
                         colorMode = options.colorMode,
-                        mathDecimalPlaces = mathDecimalPlaces,
+                        mathRenderConfig = mathRenderConfig,
                     )
                 } finally {
                     document.finishPage(page)

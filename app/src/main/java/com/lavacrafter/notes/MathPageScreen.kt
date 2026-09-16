@@ -184,6 +184,9 @@ internal fun MathPageScreen(
     val persistenceScope = (context as? ComponentActivity)?.lifecycleScope ?: scope
     val density = LocalDensity.current
     val mathDecimalPlaces by appPreferences.mathDecimalPlaces.collectAsState(initial = com.lavacrafter.notes.math.DEFAULT_MATH_DECIMAL_PLACES)
+    val mathRenderConfig = remember(mathDecimalPlaces) {
+        com.lavacrafter.notes.math.MathRenderConfig.fromDecimalPlaces(mathDecimalPlaces)
+    }
     val quickColorSettings by appPreferences.quickColorSettings.collectAsState(initial = com.lavacrafter.notes.data.QuickColorSettingsSnapshot())
     val lastMathElementColor by appPreferences.lastMathElementColor.collectAsState(initial = quickColorSettings.penColors.first())
     val mathHitRadiusPx = with(density) { 40.dp.toPx() }
@@ -1475,7 +1478,7 @@ internal fun MathPageScreen(
                         view.pivotX = 0f
                         view.pivotY = 0f
                         view.viewportTransform = viewportTransformState.value
-                        view.decimalPlaces = mathDecimalPlaces
+                        view.renderConfig = mathRenderConfig
                         view.viewportRect = viewportRect
                         view.mathWidgets = mathWidgets.toList()
                         view.previewWidgets = buildList {
@@ -1537,7 +1540,7 @@ internal fun MathPageScreen(
                             viewportTransform = viewportTransformState.value,
                             request = mathEditorRequest,
                             widgets = mathWidgets.toList(),
-                            decimalPlaces = mathDecimalPlaces,
+                            renderConfig = mathRenderConfig,
                         )
                     }
                 }
@@ -1991,7 +1994,7 @@ private fun DrawScope.drawAngleLengthLinePreview(
     viewportTransform: CanvasViewportTransform,
     request: MathEditorRequest,
     widgets: List<MathWidget>,
-    decimalPlaces: Int,
+    renderConfig: com.lavacrafter.notes.math.MathRenderConfig,
 ) {
     val start = request.lineStart ?: request.selectedWidgetIds.firstOrNull()?.let { widgetId ->
         widgets.firstOrNull { it.id == widgetId }.firstPointDocumentOrNull()?.let(com.lavacrafter.notes.math.MathPoint::from)
@@ -2030,7 +2033,7 @@ private fun DrawScope.drawAngleLengthLinePreview(
         x = screenStart.x + kotlin.math.cos(midAngle).toFloat() * (arcRadius + 18f),
         y = screenStart.y + kotlin.math.sin(midAngle).toFloat() * (arcRadius + 18f)
     )
-    val label = "${com.lavacrafter.notes.math.MathNumberFormatter.format(angle.toDouble(), decimalPlaces)}°"
+    val label = "${com.lavacrafter.notes.math.MathNumberFormatter.format(angle.toDouble(), renderConfig.decimalPlaces)}°"
     drawIntoCanvas { canvas ->
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.color = android.graphics.Color.BLACK

@@ -14,6 +14,7 @@ import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NotePageDefaults
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathRenderConfig
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
@@ -84,6 +85,7 @@ internal object CanvasRouteLayerStateFactory {
     fun surface(
         sceneSnapshot: CanvasSceneSnapshot,
         mathState: CanvasMathState,
+        mathRenderConfig: MathRenderConfig,
         loadVersion: Int,
         appliedLoadVersion: Int,
         useAndroidxInkBackend: Boolean,
@@ -103,6 +105,7 @@ internal object CanvasRouteLayerStateFactory {
             math = CanvasSurfaceMathState.from(
                 mathState = mathState,
                 currentMathPageWidgets = sceneSnapshot.mathWidgets,
+                renderConfig = mathRenderConfig,
             ),
             render = CanvasSurfaceRenderState.from(
                 sceneSnapshot = sceneSnapshot,
@@ -148,6 +151,8 @@ internal object CanvasRouteLayerStateFactory {
         noteId: Long,
         pageContents: List<PageContentData>,
         imageObjects: List<ImageObjectData>,
+        mathWidgets: List<MathWidget>,
+        mathRenderConfig: MathRenderConfig,
         noteBranches: List<NoteBranchMeta>,
         activeNoteBranchId: String,
         branchActionInFlight: Boolean,
@@ -180,6 +185,8 @@ internal object CanvasRouteLayerStateFactory {
             noteId = noteId,
             pageContents = pageContents,
             imageObjects = imageObjects,
+            mathWidgets = mathWidgets,
+            mathRenderConfig = mathRenderConfig,
             noteBranches = noteBranches,
             activeNoteBranchId = activeNoteBranchId,
             branchActionInFlight = branchActionInFlight,

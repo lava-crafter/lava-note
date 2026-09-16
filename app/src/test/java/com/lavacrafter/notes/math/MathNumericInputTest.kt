@@ -49,6 +49,25 @@ class MathNumericInputTest {
     }
 
     @Test
+    fun renderConfigCoversAllPrecisionCheckpointsWithoutChangingTheValue() {
+        val value = 1.23456789123
+        val expected = mapOf(
+            0 to "1",
+            2 to "1.23",
+            5 to "1.23457",
+            10 to "1.2345678912",
+        )
+
+        expected.forEach { (places, formatted) ->
+            val config = MathRenderConfig.fromDecimalPlaces(places)
+            assertEquals(formatted, MathNumberFormatter.format(value, config.decimalPlaces))
+        }
+        assertEquals(0, MathRenderConfig.fromDecimalPlaces(-1).decimalPlaces)
+        assertEquals(10, MathRenderConfig.fromDecimalPlaces(11).decimalPlaces)
+        assertEquals(1.23456789123, value, 0.0)
+    }
+
+    @Test
     fun editorCoordinatesDoNotRoundTripThroughFloat() {
         val exactX = evaluateMathConstant("\\frac{1}{3}")!!
         val exactY = evaluateMathConstant("16777217.125")!!

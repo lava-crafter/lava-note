@@ -23,7 +23,7 @@ import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetRenderer
-import com.lavacrafter.notes.math.DEFAULT_MATH_DECIMAL_PLACES
+import com.lavacrafter.notes.math.MathRenderConfig
 import com.lavacrafter.notes.math.drawMathWidget
 import com.lavacrafter.notes.math.isRenderableOnMainNote
 import com.lavacrafter.notes.math.matchesCanvasNotePage
@@ -53,6 +53,8 @@ internal interface NotePreviewPagePainter {
         pageContents: List<PageContentData>,
         noteContentFileStore: NoteContentFileStore?,
         handlesByPath: MutableMap<String, PdfiumDocumentHandle>,
+        mathWidgets: List<MathWidget> = emptyList(),
+        mathRenderConfig: MathRenderConfig = MathRenderConfig.Default,
         outputScale: Float = 1f,
     ): PdfBackgroundRenderStatus
 }
@@ -87,9 +89,9 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
         handlesByPath: MutableMap<String, PdfiumDocumentHandle>,
         outputScale: Float = 1f,
         colorMode: PdfExportColorMode = PdfExportColorMode.COLOR,
-        mathDecimalPlaces: Int = DEFAULT_MATH_DECIMAL_PLACES,
+        mathRenderConfig: MathRenderConfig = MathRenderConfig.Default,
     ) {
-        mathWidgetRenderer.decimalPlaces = mathDecimalPlaces.coerceIn(0, 10)
+        mathWidgetRenderer.renderConfig = mathRenderConfig
         val safeScale = outputScale.coerceAtLeast(0.001f)
         val saveCount = canvas.save()
         try {
@@ -157,10 +159,7 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
         }
     }
 
-    /**
-     * Draws the two layers that are valid for a note preview: the physical paper/PDF page and ink.
-     * It deliberately excludes templates, math, and image objects.
-     */
+    /** Draws the physical page, ink, and main-note math used by note previews. */
     override fun drawPdfAndInkPage(
         canvas: Canvas,
         noteId: Long,
@@ -171,8 +170,11 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
         pageContents: List<PageContentData>,
         noteContentFileStore: NoteContentFileStore?,
         handlesByPath: MutableMap<String, PdfiumDocumentHandle>,
+        mathWidgets: List<MathWidget>,
+        mathRenderConfig: MathRenderConfig,
         outputScale: Float,
     ): PdfBackgroundRenderStatus {
+        mathWidgetRenderer.renderConfig = mathRenderConfig
         val safeScale = outputScale.coerceAtLeast(0.001f)
         drawPaperBackground(canvas, pageSpec.widthPx, pageSpec.heightPx)
         val pdfStatus = drawPdfBackground(
@@ -197,6 +199,13 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
             pageContents = pageContents,
             imageObjects = emptyList(),
             noteContentFileStore = noteContentFileStore,
+        )
+        drawMathWidgets(
+            canvas = canvas,
+            pageLayout = pageLayout,
+            pageSpec = pageSpec,
+            mathWidgets = mathWidgets,
+            embedOnly = false,
         )
         return pdfStatus
     }

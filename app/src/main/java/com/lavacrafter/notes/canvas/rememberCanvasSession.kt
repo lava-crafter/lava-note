@@ -60,6 +60,7 @@ import com.lavacrafter.notes.canvas.scene.CanvasSceneCoordinator
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.math.MathEditorOperation
+import com.lavacrafter.notes.math.MathRenderConfig
 import com.lavacrafter.notes.math.defaultMathEditorRequest
 import com.lavacrafter.notes.model.CanvasConfig
 
@@ -76,7 +77,7 @@ internal fun rememberCanvasSession(
     notePdfExporter: NotePdfExporter,
     canvasPageGapPx: Float,
     noteContentFileStore: NoteContentFileStore?,
-    mathDecimalPlacesProvider: () -> Int,
+    mathRenderConfigProvider: () -> MathRenderConfig,
     historyCanvasViewProvider: () -> com.lavacrafter.notes.HistoryCanvasView?,
     completionTracker: AndroidxInkCompletionTracker,
     onPreviewPathUpdated: (NotePreviewGenerationResult) -> Unit,
@@ -319,7 +320,7 @@ internal fun rememberCanvasSession(
                         pageContents = documentState.pageContents.toList(),
                         imageObjects = documentState.imageObjects.toList(),
                         noteContentFileStore = noteContentFileStore,
-                        mathDecimalPlaces = mathDecimalPlacesProvider(),
+                        mathRenderConfig = mathRenderConfigProvider(),
                     )
                 }
             },

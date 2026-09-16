@@ -9,6 +9,7 @@ internal class StrokeMutationService(
     private val strokeManager: StrokeManager,
     private val strokeBranchStore: StrokeBranchStore,
     private val branchPageContentStore: BranchPageContentStore,
+    private val branchMathEmbedStore: BranchMathEmbedStore,
 ) {
     fun appendAdd(noteId: Long, branchId: String, stroke: Stroke) {
         strokeBranchStore.appendAdd(
@@ -67,6 +68,7 @@ internal class StrokeMutationService(
         return NotePreviewContent(
             strokes = previewStrokes,
             pageContents = pages,
+            mathWidgets = branchMathEmbedStore.readWidgets(noteId, branchId),
         )
     }
 

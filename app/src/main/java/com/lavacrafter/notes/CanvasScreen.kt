@@ -308,8 +308,8 @@ internal fun CanvasScreen(
     val viewportScroller = remember(context.applicationContext) { OverScroller(context.applicationContext) }
     val notePdfExporter = remember(context.applicationContext) { NotePdfExporter(context.applicationContext) }
     val noteContentFileStore = remember(contentRepository) { contentRepository.noteContentFileStore() }
-    var mathDecimalPlaces by remember(appPreferences) {
-        mutableStateOf(com.lavacrafter.notes.math.DEFAULT_MATH_DECIMAL_PLACES)
+    var mathRenderConfig by remember(appPreferences) {
+        mutableStateOf(com.lavacrafter.notes.math.MathRenderConfig.Default)
     }
     val canvasConfig = defaultCanvasConfig
     val canvasPageGapPx = with(density) { 18.dp.toPx() }
@@ -342,7 +342,7 @@ internal fun CanvasScreen(
         notePdfExporter = notePdfExporter,
         canvasPageGapPx = canvasPageGapPx,
         noteContentFileStore = noteContentFileStore,
-        mathDecimalPlacesProvider = { mathDecimalPlaces },
+        mathRenderConfigProvider = { mathRenderConfig },
         historyCanvasViewProvider = { historyCanvasViewRef.value },
         completionTracker = androidxInkCompletionTracker,
         onPreviewPathUpdated = onPreviewPathUpdated,
@@ -897,11 +897,13 @@ internal fun CanvasScreen(
     }
 
     LaunchedEffect(appPreferences) {
-        appPreferences.mathDecimalPlaces.collect { mathDecimalPlaces = it }
+        appPreferences.mathDecimalPlaces.collect {
+            mathRenderConfig = com.lavacrafter.notes.math.MathRenderConfig.fromDecimalPlaces(it)
+        }
     }
 
-    LaunchedEffect(mathDecimalPlaces, documentContentViewRef.value) {
-        documentContentViewRef.value?.setMathDecimalPlaces(mathDecimalPlaces)
+    LaunchedEffect(mathRenderConfig, documentContentViewRef.value) {
+        documentContentViewRef.value?.setMathRenderConfig(mathRenderConfig)
     }
 
     val brushSettingsSnapshot = brushState.snapshot()
@@ -1730,6 +1732,7 @@ internal fun CanvasScreen(
             val surfaceLayerState = CanvasRouteLayerStateFactory.surface(
                 sceneSnapshot = sceneSnapshot,
                 mathState = mathState,
+                mathRenderConfig = mathRenderConfig,
                 loadVersion = loadVersion,
                 appliedLoadVersion = appliedLoadVersion,
                 useAndroidxInkBackend = useAndroidxInkBackend,
@@ -2147,6 +2150,8 @@ internal fun CanvasScreen(
                     noteId = noteId,
                     pageContents = pageContents,
                     imageObjects = imageObjects,
+                    mathWidgets = mathController.currentMainNoteWidgets(),
+                    mathRenderConfig = mathRenderConfig,
                     noteBranches = documentState.noteBranches.toList(),
                     activeNoteBranchId = documentState.activeNoteBranchId,
                     branchActionInFlight = branchActionInFlight,
@@ -2676,7 +2681,7 @@ internal fun CanvasScreen(
                 imageObjects = imageObjects,
                 mathWidgets = mathWidgets.toList(),
                 noteContentFileStore = noteContentFileStore,
-                mathDecimalPlaces = mathDecimalPlaces,
+                mathRenderConfig = mathRenderConfig,
                 mathState = mathState,
                 currentMathPageWidgets = mathController.currentMathPageWidgets(),
             )

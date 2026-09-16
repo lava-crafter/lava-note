@@ -17,3 +17,16 @@ object MathNumberFormatter {
         return if (rounded.signum() == 0) "0" else rounded.toPlainString()
     }
 }
+
+@JvmInline
+value class MathRenderConfig private constructor(
+    val decimalPlaces: Int,
+) {
+    companion object {
+        val Default = MathRenderConfig(DEFAULT_MATH_DECIMAL_PLACES)
+
+        fun fromDecimalPlaces(decimalPlaces: Int): MathRenderConfig = MathRenderConfig(
+            decimalPlaces.coerceIn(MIN_MATH_DECIMAL_PLACES, MAX_MATH_DECIMAL_PLACES),
+        )
+    }
+}

@@ -113,6 +113,8 @@ import com.lavacrafter.notes.data.PageBackgroundKind
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageSizeData
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
+import com.lavacrafter.notes.math.MathRenderConfig
+import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
@@ -158,6 +160,8 @@ internal data class CanvasOverlayUiState(
     val noteId: Long,
     val pageContents: List<PageContentData>,
     val imageObjects: List<ImageObjectData>,
+    val mathWidgets: List<MathWidget>,
+    val mathRenderConfig: MathRenderConfig,
     val noteBranches: List<NoteBranchMeta>,
     val activeNoteBranchId: String,
     val branchActionInFlight: Boolean,
@@ -191,6 +195,8 @@ internal data class CanvasOverlayUiState(
             noteId: Long,
             pageContents: List<PageContentData>,
             imageObjects: List<ImageObjectData>,
+            mathWidgets: List<MathWidget>,
+            mathRenderConfig: MathRenderConfig,
             noteBranches: List<NoteBranchMeta>,
             activeNoteBranchId: String,
             branchActionInFlight: Boolean,
@@ -225,6 +231,8 @@ internal data class CanvasOverlayUiState(
                 noteId = noteId,
                 pageContents = pageContents,
                 imageObjects = imageObjects,
+                mathWidgets = mathWidgets,
+                mathRenderConfig = mathRenderConfig,
                 noteBranches = noteBranches,
                 activeNoteBranchId = activeNoteBranchId,
                 branchActionInFlight = branchActionInFlight,
@@ -663,6 +671,8 @@ internal fun BoxScope.CanvasSidebarLayer(
                                 noteId = state.noteId,
                                 pageContents = state.pageContents,
                                 imageObjects = state.imageObjects,
+                                mathWidgets = state.mathWidgets,
+                                mathRenderConfig = state.mathRenderConfig,
                                 activeNoteBranchId = state.activeNoteBranchId,
                                 noteContentFileStore = state.noteContentFileStore,
                                 onPageSelected = onPageSelected,
@@ -787,6 +797,8 @@ private fun PageThumbnailList(
     noteId: Long,
     pageContents: List<PageContentData>,
     imageObjects: List<ImageObjectData>,
+    mathWidgets: List<MathWidget>,
+    mathRenderConfig: MathRenderConfig,
     activeNoteBranchId: String,
     noteContentFileStore: NoteContentFileStore?,
     onPageSelected: (Int) -> Unit,
@@ -869,6 +881,8 @@ private fun PageThumbnailList(
                 noteId = noteId,
                 pageContents = pageContents,
                 imageObjects = imageObjects,
+                mathWidgets = mathWidgets,
+                mathRenderConfig = mathRenderConfig,
                 activeNoteBranchId = activeNoteBranchId,
                 noteContentFileStore = noteContentFileStore,
                 onPageSelected = onPageSelected,
@@ -920,6 +934,8 @@ private fun PageThumbnailItem(
     noteId: Long,
     pageContents: List<PageContentData>,
     imageObjects: List<ImageObjectData>,
+    mathWidgets: List<MathWidget>,
+    mathRenderConfig: MathRenderConfig,
     activeNoteBranchId: String,
     noteContentFileStore: NoteContentFileStore?,
     onPageSelected: (Int) -> Unit,
@@ -944,6 +960,8 @@ private fun PageThumbnailItem(
         activeNoteBranchId,
         drawingData.contentRevision,
         imageObjects.hashCode(),
+        mathWidgets.hashCode(),
+        mathRenderConfig,
         thumbnailWidthPx,
     ) {
         delay(300)
@@ -968,7 +986,7 @@ private fun PageThumbnailItem(
                         canvas = canvas,
                         noteId = noteId,
                         drawingData = drawingData,
-                        mathWidgets = emptyList(),
+                        mathWidgets = mathWidgets,
                         pageLayout = layout,
                         pageSpec = pageSpec,
                         canvasConfig = canvasConfig,
@@ -977,6 +995,7 @@ private fun PageThumbnailItem(
                         noteContentFileStore = noteContentFileStore,
                         handlesByPath = handlesByPath,
                         outputScale = thumbnailSize.width.toFloat() / pageSpec.widthPx.coerceAtLeast(1f),
+                        mathRenderConfig = mathRenderConfig,
                     )
                 } finally {
                     handlesByPath.values.forEach { handle -> runCatching(handle::close) }
