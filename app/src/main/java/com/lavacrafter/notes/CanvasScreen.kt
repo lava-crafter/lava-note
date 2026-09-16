@@ -126,6 +126,7 @@ import com.lavacrafter.notes.canvas.ui.canvasFastScrollTrack
 import com.lavacrafter.notes.canvas.ui.CanvasInputOwnership
 import com.lavacrafter.notes.canvas.ui.CanvasInputOwner
 import com.lavacrafter.notes.canvas.ui.CanvasPointerAction
+import com.lavacrafter.notes.canvas.ui.shouldDirectDispatchActiveStylusMove
 import com.lavacrafter.notes.canvas.ui.CanvasInputRouteState
 import com.lavacrafter.notes.canvas.ui.CanvasRouteMetrics
 import com.lavacrafter.notes.canvas.ui.CanvasRouteViewportState
@@ -1703,7 +1704,8 @@ internal fun CanvasScreen(
         fun dispatchCanvasLongPressEvent(event: MotionEvent) {
             if (event.actionMasked == MotionEvent.ACTION_DOWN) pasteMenuState = null
             if (event.isCanceledTermination() || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN ||
-                twoFingerScrollOnlyEnabledState.value || stylusPresenceTracker.stylusPresent
+                twoFingerScrollOnlyEnabledState.value || stylusPresenceTracker.stylusPresent ||
+                event.pointerCount == 0 || event.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER
             ) {
                 cancelCanvasLongPress()
                 return
@@ -1791,7 +1793,10 @@ internal fun CanvasScreen(
                     onHistoryCanvasViewCreated = { historyCanvasViewRef.value = it },
                     onFinishedStrokeHandoffOverlayCreated = { finishedStrokeHandoffOverlayRef.value = it },
                     onLowLatencyHostCreated = { lowLatencyHostRef.value = it },
-                    onInProgressViewCreated = { inProgressViewRef.value = it },
+                    onInProgressViewCreated = { inkView ->
+                        inProgressViewRef.value = inkView
+                        inkView?.let(strokeSession::prepareStrokePrediction)
+                    },
                     onLowLatencyHoverEvent = { event ->
                         stylusPresenceTracker.onMotionEvent(event)
                         val palmTrace = PalmInputDiagnostics.begin(
@@ -1817,6 +1822,14 @@ internal fun CanvasScreen(
                         }
                     },
                     onLowLatencyTouchEvent = lowLatencyTouch@ { inkView, rawEvent ->
+                        if (!documentMutationBlocked && shouldDirectDispatchActiveStylusMove(
+                                activeStylusStroke = inputRouteState.activeStylusStroke,
+                                isMove = rawEvent.actionMasked == MotionEvent.ACTION_MOVE,
+                                diagnosticsEnabled = LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED,
+                            )
+                        ) {
+                            return@lowLatencyTouch lowLatencyTouchDispatcher.onTouch(inkView, rawEvent)
+                        }
                         // Keep one stable full-screen input target for every tool. The ink host
                         // receives the stream first and dispatches it to lasso or ink below.
                         // Switching Android input targets here used to lose the first physical
@@ -1870,7 +1883,7 @@ internal fun CanvasScreen(
                                 rawEvent.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_ERASER ||
                                 rawEvent.isFromSource(android.view.InputDevice.SOURCE_STYLUS) ||
                                 isSamsungSpenLike(rawEvent)
-                            )
+                        )
                         val isTouchPointer = pointerIndex >= 0 &&
                             rawEvent.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_FINGER
                         val fastScrollAccepted = canvasInputOwnership.activeOwner() == CanvasInputOwner.FastScroll &&

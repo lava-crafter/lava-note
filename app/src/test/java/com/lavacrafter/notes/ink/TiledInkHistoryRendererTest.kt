@@ -2833,6 +2833,7 @@ class TiledInkHistoryRendererTest {
             tileSizePx = 100,
             maxCacheSizeKb = 1024,
             presentationMode = TiledInkHistoryRenderer.PresentationMode.SAMSUNG_SAFE,
+            historyTileExperimentLogsEnabled = true,
         )
         val tracker = HistoryDirtyRegionTracker()
         val canvas = RecordingBitmapCanvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))

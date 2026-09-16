@@ -7,6 +7,14 @@ import org.junit.Test
 
 class CanvasInputOwnershipTest {
     @Test
+    fun onlyActiveStylusMovesWithoutDiagnosticsUseTheDirectRoute() {
+        assertTrue(shouldDirectDispatchActiveStylusMove(true, isMove = true, diagnosticsEnabled = false))
+        assertFalse(shouldDirectDispatchActiveStylusMove(false, isMove = true, diagnosticsEnabled = false))
+        assertFalse(shouldDirectDispatchActiveStylusMove(true, isMove = false, diagnosticsEnabled = false))
+        assertFalse(shouldDirectDispatchActiveStylusMove(true, isMove = true, diagnosticsEnabled = true))
+    }
+
+    @Test
     fun stylusAndEraserDownInGutterAlwaysRouteToInk() {
         assertEquals(CanvasInputOwner.Ink, canvasInputOwnerForDown(true, true, true))
     }

@@ -242,23 +242,18 @@ internal class CanvasStrokeSession(
 
     fun resetInputRoutingState() {
         touchNavigationController.cancelTouchNavigation()
-        strokeInputState.activePredictionSession = null
-        strokeInputState.inProgressInkId = null
-        strokeInputState.inProgressStrokeId = null
-        strokeInputState.activeStrokePageIndex = null
-        strokeInputState.activeStrokePageBounds = null
-        strokeInputState.activeStrokeCoordinateSpace = null
-        strokeInputState.activeStrokeInputBounds = null
-        strokeInputState.inProgressStrokeClipBounds = null
-        strokeInputState.activeStrokeEventToDocumentMatrix = null
-        strokeInputState.activePointerId = -1
-        strokeInputState.inProgressOverlayVisible = false
+        strokeInputController.cancelActiveStroke(reason = "input-routing-reset")
+        eraserController.handleUpOrCancel()
     }
 
     fun discardPendingAndroidxInkCompletion(inkView: InProgressStrokesView?) {
         strokeInputController.discardPendingAndroidxInkCompletion(inkView)
         strokeController.discardPendingAndroidxInkCompletion(inkView)
         completionTracker.clearAll()
+    }
+
+    fun prepareStrokePrediction(inkView: InProgressStrokesView) {
+        strokeInputController.prepareStrokePrediction(inkView)
     }
 
     fun finishActiveStrokeForCompaction(): Stroke? {

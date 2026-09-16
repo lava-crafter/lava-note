@@ -3,7 +3,7 @@ package com.lavacrafter.notes.canvas
 import com.lavacrafter.notes.BuildConfig
 
 internal const val LONG_NOTE_INK_EXPERIMENT_TAG = "LongNoteInkExperiment"
-internal const val ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS = true
+internal const val ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS = false
 internal val LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED: Boolean
     get() = BuildConfig.DEBUG && ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
 internal const val FORCE_HISTORY_CANVAS_SOFTWARE_LAYER_FOR_DEBUG = false
