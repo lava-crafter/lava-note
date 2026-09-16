@@ -38,8 +38,8 @@ data class MathPointSettingsDraft(
     companion object {
         fun fromWidget(widget: MathWidget, point: GeoObject.Point): MathPointSettingsDraft =
             MathPointSettingsDraft(
-                MathNumberFormatter.format(point.x, MAX_MATH_DECIMAL_PLACES),
-                MathNumberFormatter.format(point.y, MAX_MATH_DECIMAL_PLACES),
+                point.x.toString(),
+                point.y.toString(),
                 widget.measurementDisplayMode,
                 point.color,
             )
@@ -89,20 +89,7 @@ fun MathPointSettingsDialog(
 
     val parsedX = parseMathCoordinate(xText)
     val parsedY = parseMathCoordinate(yText)
-    val updatedPoint = point.copy(
-        x = parsedX?.doubleValue ?: point.x,
-        y = parsedY?.doubleValue ?: point.y,
-        color = colorArgb,
-    )
-    val updatedWidget = widget.withPoint(updatedPoint).copy(
-        measurementDisplayMode = displayMode,
-        dependency = widget.dependency?.copy(
-            pointX = updatedPoint.x,
-            pointY = updatedPoint.y,
-            colorArgb = colorArgb,
-            measurementDisplayMode = displayMode,
-        ),
-    )
+    val updatedWidget = widget.applyPointSettingsDraft(currentDraft()) ?: widget
     val hasValidCoordinates = parsedX != null && parsedY != null
     val isDirty = hasValidCoordinates && updatedWidget != widget
 
@@ -247,5 +234,21 @@ private fun MathWidget.withPoint(point: GeoObject.Point): MathWidget {
         geoObjects = updatedObjects,
         contentViewport = calculateMathWidgetBounds(updatedObjects)?.expanded(48f) ?: contentViewport,
         bounds = calculateMathWidgetBounds(updatedObjects)?.expanded(48f) ?: bounds
+    )
+}
+
+internal fun MathWidget.applyPointSettingsDraft(draft: MathPointSettingsDraft): MathWidget? {
+    val point = firstPointOrNull() ?: return null
+    val x = parseMathCoordinate(draft.xText)?.doubleValue ?: return null
+    val y = parseMathCoordinate(draft.yText)?.doubleValue ?: return null
+    val updatedPoint = point.copy(x = x, y = y, color = draft.colorArgb)
+    return withPoint(updatedPoint).copy(
+        measurementDisplayMode = draft.displayMode,
+        dependency = dependency?.copy(
+            pointX = x,
+            pointY = y,
+            colorArgb = draft.colorArgb,
+            measurementDisplayMode = draft.displayMode,
+        ),
     )
 }

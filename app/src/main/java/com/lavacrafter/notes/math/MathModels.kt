@@ -534,6 +534,23 @@ data class MathWidget(
         return Offset(values[0], values[1])
     }
 
+    fun contentToDocument(point: MathPoint): MathPoint {
+        val values = FloatArray(9)
+        contentToDocumentMatrix().getValues(values)
+        val denominator = values[Matrix.MPERSP_0].toDouble() * point.x +
+            values[Matrix.MPERSP_1].toDouble() * point.y +
+            values[Matrix.MPERSP_2].toDouble()
+        if (!denominator.isFinite() || denominator == 0.0) return point
+        return MathPoint(
+            x = (values[Matrix.MSCALE_X].toDouble() * point.x +
+                values[Matrix.MSKEW_X].toDouble() * point.y +
+                values[Matrix.MTRANS_X].toDouble()) / denominator,
+            y = (values[Matrix.MSKEW_Y].toDouble() * point.x +
+                values[Matrix.MSCALE_Y].toDouble() * point.y +
+                values[Matrix.MTRANS_Y].toDouble()) / denominator,
+        )
+    }
+
     fun documentToContent(point: Offset): Offset? {
         val matrix = documentToContentMatrix()
         val values = floatArrayOf(point.x, point.y)
@@ -813,6 +830,11 @@ fun GeoObject.Point.constraintLineOrNull(): MathLine? {
     val endX = constraintLineEndX ?: return null
     val endY = constraintLineEndY ?: return null
     return MathLine(MathPoint(startX, startY), MathPoint(endX, endY))
+}
+
+fun MathWidget.firstPointDocumentMathPointOrNull(): MathPoint? {
+    val point = geoObjects.firstOrNull { it is GeoObject.Point } as? GeoObject.Point ?: return null
+    return contentToDocument(MathPoint(point.x, point.y))
 }
 
 fun GeoObject.asPreview(alphaScale: Float = 0.55f): GeoObject {

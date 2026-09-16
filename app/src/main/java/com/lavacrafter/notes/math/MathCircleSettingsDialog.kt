@@ -37,7 +37,7 @@ data class MathCircleSettingsDraft(
     companion object {
         fun fromWidget(widget: MathWidget, circle: GeoObject.Circle): MathCircleSettingsDraft =
             MathCircleSettingsDraft(
-                MathNumberFormatter.format(circle.radius, MAX_MATH_DECIMAL_PLACES),
+                circle.radius.toString(),
                 widget.measurementDisplayMode,
                 circle.color,
             )
@@ -91,23 +91,7 @@ fun MathCircleSettingsDialog(
 
     val radiusValue = parseMathNumericValue(radiusText, 0.0..MAX_MATH_DOCUMENT_COORDINATE)
     val hasValidRadius = radiusValue != null && radiusValue.doubleValue > 0.0
-    val updatedCircle = if (isRadiusCircle && hasValidRadius) {
-        circle.copy(radius = radiusValue.doubleValue, color = colorArgb)
-    } else {
-        circle.copy(color = colorArgb)
-    }
-    val updatedWidget = widget
-        .withCircle(updatedCircle)
-        .copy(
-            measurementDisplayMode = displayMode,
-            dependency = widget.dependency?.copy(
-                circleRadius = if (isRadiusCircle && hasValidRadius) radiusValue.doubleValue else widget.dependency.circleRadius,
-                colorArgb = colorArgb,
-                circleRadiusPointX = if (isRadiusCircle && hasValidRadius) null else widget.dependency.circleRadiusPointX,
-                circleRadiusPointY = if (isRadiusCircle && hasValidRadius) null else widget.dependency.circleRadiusPointY,
-                measurementDisplayMode = displayMode
-            )
-        )
+    val updatedWidget = widget.applyCircleSettingsDraft(currentDraft()) ?: widget
     val isDirty = updatedWidget != widget
     val canConfirm = if (isRadiusCircle) hasValidRadius && isDirty else isDirty
 
@@ -253,4 +237,30 @@ private fun MathWidget.withCircle(circle: GeoObject.Circle): MathWidget {
 
 private fun MathWidget.firstCircleOrNull(): GeoObject.Circle? {
     return geoObjects.firstOrNull { it is GeoObject.Circle } as? GeoObject.Circle
+}
+
+internal fun MathWidget.applyCircleSettingsDraft(draft: MathCircleSettingsDraft): MathWidget? {
+    val circle = firstCircleOrNull() ?: return null
+    val circleMode = dependency
+        ?.takeIf { it.operation == MathEditorOperation.CIRCLE }
+        ?.circleMode
+        ?: MathCircleDefinitionMode.RADIUS
+    val radius = parseMathNumericValue(draft.radiusText, 0.0..MAX_MATH_DOCUMENT_COORDINATE)
+        ?.doubleValue
+        ?.takeIf { it > 0.0 }
+    if (circleMode == MathCircleDefinitionMode.RADIUS && radius == null) return null
+    val updatedCircle = circle.copy(
+        radius = if (circleMode == MathCircleDefinitionMode.RADIUS) radius!! else circle.radius,
+        color = draft.colorArgb,
+    )
+    return withCircle(updatedCircle).copy(
+        measurementDisplayMode = draft.displayMode,
+        dependency = dependency?.copy(
+            circleRadius = if (circleMode == MathCircleDefinitionMode.RADIUS) radius else dependency.circleRadius,
+            colorArgb = draft.colorArgb,
+            circleRadiusPointX = if (circleMode == MathCircleDefinitionMode.RADIUS) null else dependency.circleRadiusPointX,
+            circleRadiusPointY = if (circleMode == MathCircleDefinitionMode.RADIUS) null else dependency.circleRadiusPointY,
+            measurementDisplayMode = draft.displayMode,
+        ),
+    )
 }

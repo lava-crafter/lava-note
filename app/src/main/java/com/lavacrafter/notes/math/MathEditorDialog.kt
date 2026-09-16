@@ -49,7 +49,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -179,6 +178,55 @@ data class MathEditorDraft(
                 colorArgb = request.colorArgb,
             )
         }
+    }
+}
+
+internal fun MathEditorDraft.hasValidNumericInputs(): Boolean {
+    fun optionalCoordinate(value: String) = value.isBlank() || parseMathCoordinate(value) != null
+    fun optionalScalar(value: String) = value.isBlank() || parseMathNumericValue(value) != null
+    fun optionalPositive(value: String) = value.isBlank() ||
+        (parseMathNumericValue(value, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) > 0.0
+    fun requiredPositive(value: String) = value.isNotBlank() && optionalPositive(value)
+    fun optionalPoint(x: String, y: String) = optionalCoordinate(x) && optionalCoordinate(y)
+    fun searchInputs() = optionalPoint(guessX, guessY) &&
+        optionalCoordinate(searchStartValue) && optionalCoordinate(searchEndValue)
+
+    return when (operation) {
+        MathEditorOperation.NEW_PAGE -> requiredPositive(frameWidth) && requiredPositive(frameHeight)
+        MathEditorOperation.POINT -> when (pointMode) {
+            MathPointDefinitionMode.COORDINATE,
+            MathPointDefinitionMode.INTEGER -> optionalPoint(pointX, pointY)
+            MathPointDefinitionMode.INTERSECTION,
+            MathPointDefinitionMode.EXTREMUM_MIN,
+            MathPointDefinitionMode.EXTREMUM_MAX -> searchInputs()
+        }
+        MathEditorOperation.LINE -> optionalPoint(lineStartX, lineStartY) &&
+            optionalPoint(lineEndX, lineEndY) &&
+            (lineMode != MathLineDefinitionMode.ANGLE ||
+                (optionalScalar(lineAngleDegrees) && optionalPositive(lineLengthInput)))
+        MathEditorOperation.CIRCLE -> when (circleMode) {
+            MathCircleDefinitionMode.RADIUS -> optionalPoint(circleCenterX, circleCenterY) &&
+                optionalPoint(circleRadiusPointX, circleRadiusPointY) && optionalPositive(circleRadius)
+            MathCircleDefinitionMode.THREE_POINT -> optionalPoint(circlePoint1X, circlePoint1Y) &&
+                optionalPoint(circlePoint2X, circlePoint2Y) && optionalPoint(circlePoint3X, circlePoint3Y)
+        }
+        MathEditorOperation.INTERSECTION,
+        MathEditorOperation.ZERO,
+        MathEditorOperation.EXTREMUM_MIN,
+        MathEditorOperation.EXTREMUM_MAX,
+        MathEditorOperation.PARALLEL,
+        MathEditorOperation.PERPENDICULAR,
+        MathEditorOperation.PERPENDICULAR_BISECTOR,
+        MathEditorOperation.EXTEND_LINE,
+        MathEditorOperation.TANGENT,
+        MathEditorOperation.ANGLE_BISECTOR,
+        MathEditorOperation.MIRROR_CENTER -> searchInputs()
+        MathEditorOperation.N_DIVISION -> evaluateMathInteger(nDivision, minimum = 2) != null
+        MathEditorOperation.ROTATE -> searchInputs() && optionalScalar(angleValue)
+        MathEditorOperation.MIRROR_AXIS -> searchInputs() && optionalPoint(axisStartX, axisStartY) &&
+            optionalPoint(axisEndX, axisEndY)
+        MathEditorOperation.FUNCTION,
+        MathEditorOperation.MIDPOINT -> true
     }
 }
 
@@ -424,24 +472,7 @@ fun MathEditorDialog(
     }
 
     val currentRequest = buildRequest()
-    val coordinateExpressionTexts = listOf(
-        pointX, pointY, lineStartX, lineStartY, lineEndX, lineEndY,
-        circleCenterX, circleCenterY,
-        circleRadiusPointX, circleRadiusPointY, circlePoint1X, circlePoint1Y,
-        circlePoint2X, circlePoint2Y, circlePoint3X, circlePoint3Y,
-        guessX, guessY, searchStartValue, searchEndValue,
-        axisStartX, axisStartY, axisEndX, axisEndY,
-    )
-    val scalarExpressionTexts = listOf(lineAngleDegrees, angleValue)
-    val positiveExpressionTexts = listOf(lineLengthInput, circleRadius, searchRadius, frameWidth, frameHeight)
-    val allNumericExpressionsValid = coordinateExpressionTexts
-        .filter { it.isNotBlank() }
-        .all { parseMathCoordinate(it) != null } &&
-        scalarExpressionTexts.filter { it.isNotBlank() }.all { parseMathNumericValue(it) != null } &&
-        evaluateMathInteger(nDivision, minimum = 2) != null &&
-        positiveExpressionTexts.filter { it.isNotBlank() }.all {
-            (parseMathNumericValue(it, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) > 0.0
-        }
+    val allNumericExpressionsValid = buildDraft(currentRequest).hasValidNumericInputs()
     val selectionHint = selectionHintFor(currentRequest, widgets)
     val previewWidgets = remember(currentRequest, widgets, pageIndex) { buildMathWidgetsFromRequest(currentRequest, widgets, pageIndex = pageIndex) }
     val canPreview = previewWidgets.isNotEmpty()
@@ -484,12 +515,12 @@ fun MathEditorDialog(
     val selectedLinePointWidgets = currentRequest.selectedWidgetIds.take(2).map { widgetId ->
         widgets.firstOrNull { it.id == widgetId }
     }
-    val selectedLinePoints = selectedLinePointWidgets.mapNotNull { it.firstPointDocumentOrNull() }
+    val selectedLinePoints = selectedLinePointWidgets.mapNotNull { it?.firstPointDocumentMathPointOrNull() }
     val selectedLineLength = if (currentRequest.lineMode == MathLineDefinitionMode.ANGLE) {
         currentRequest.lineStart?.let { start -> currentRequest.lineEnd?.let(start::distanceTo) }
     } else {
         selectedLinePoints.takeIf { it.size == 2 }?.let { points ->
-            distance(points[0], points[1]).toDouble()
+            points[0].distanceTo(points[1])
         }
     }
 
@@ -1511,8 +1542,8 @@ private fun operationLabel(operation: MathEditorOperation): String {
 @Composable
 private fun pointSelectionSummary(widget: MathWidget?): String {
     val pointObject = widget?.geoObjects?.firstOrNull { it is GeoObject.Point } as? GeoObject.Point
-    val point = widget.firstPointDocumentOrNull() ?: return stringResource(R.string.math_not_selected)
-    val label = widget?.label?.takeIf { it.isNotBlank() }
+    val point = widget?.firstPointDocumentMathPointOrNull() ?: return stringResource(R.string.math_not_selected)
+    val label = widget.label?.takeIf { it.isNotBlank() }
         ?: pointObject?.label?.takeIf { it.isNotBlank() }
         ?: stringResource(R.string.math_operation_point)
     return stringResource(
@@ -1521,11 +1552,6 @@ private fun pointSelectionSummary(widget: MathWidget?): String {
         formatLength(point.x),
         formatLength(point.y)
     )
-}
-
-private fun MathWidget?.firstPointDocumentOrNull(): Offset? {
-    val point = this?.geoObjects?.firstOrNull { it is GeoObject.Point } as? GeoObject.Point ?: return null
-    return contentToDocument(MathPoint(point.x, point.y).toOffset())
 }
 
 private fun MathWidget.firstFunctionGraphOrNull(): GeoObject.FunctionGraph? {

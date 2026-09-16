@@ -1,6 +1,8 @@
 package com.lavacrafter.notes.math
 
+import androidx.compose.ui.geometry.Offset
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -83,6 +85,102 @@ class MathNumericInputTest {
         assertEquals(exactY, point.y, 0.0)
         assertEquals(exactX, widget.dependency!!.pointX!!, 0.0)
         assertEquals(exactY, widget.dependency!!.pointY!!, 0.0)
+    }
+
+    @Test
+    fun selectingExistingPrecisePointsKeepsLineEndpointsAndDependencyExact() {
+        val firstPoint = MathPoint(16_777_217.125, -16_777_217.875)
+        val secondPoint = MathPoint(16_777_219.625, -16_777_214.375)
+        val widgets = listOf(
+            MathWidget(id = 41L, geoObjects = listOf(GeoObject.Point(firstPoint.x, firstPoint.y))),
+            MathWidget(id = 42L, geoObjects = listOf(GeoObject.Point(secondPoint.x, secondPoint.y))),
+        )
+        val initial = MathEditorRequest(MathEditorOperation.LINE, center = MathPoint(0.0, 0.0))
+        val selectedFirst = initial.applyCanvasSelection(MathWidgetPickTarget.Widget(41L), Offset.Zero, widgets)
+        val selectedBoth = selectedFirst.applyCanvasSelection(MathWidgetPickTarget.Widget(42L), Offset.Zero, widgets)
+
+        val lineWidget = buildMathWidgetsFromRequest(selectedBoth, widgets).single()
+        val line = lineWidget.geoObjects.single() as GeoObject.LineSegment
+        assertSameBits(firstPoint.x, line.startX)
+        assertSameBits(firstPoint.y, line.startY)
+        assertSameBits(secondPoint.x, line.endX)
+        assertSameBits(secondPoint.y, line.endY)
+        assertSameBits(firstPoint.x, lineWidget.dependency!!.lineStartX!!)
+        assertSameBits(secondPoint.x, lineWidget.dependency!!.lineEndX!!)
+    }
+
+    @Test
+    fun graphZeroAndExtremumStayInDoubleDomain() {
+        val exactAxis = 16_777_217.125
+        val zero = nearestZeroPoint(
+            graph = GeoObject.FunctionGraph("x - 16777217.125"),
+            guess = MathPoint(exactAxis, 0.0),
+            searchRadiusPx = 2.0,
+        )!!
+        assertSameBits(exactAxis, zero.x)
+
+        val minimum = nearestExtremumPoint(
+            graph = GeoObject.FunctionGraph("(x - 16777217.125)^2"),
+            guess = MathPoint(exactAxis, 0.0),
+            searchRadiusPx = 2.0,
+        )!!
+        assertEquals(exactAxis, minimum.x, 0.01)
+        assertFalse(minimum.x == minimum.x.toFloat().toDouble())
+    }
+
+    @Test
+    fun settingsColorOnlyChangePreservesPointAndCircleDoubleBits() {
+        val pointX = 1.0 / 3.0
+        val pointY = 1.12345678901234
+        val pointWidget = MathWidget(
+            id = 51L,
+            geoObjects = listOf(GeoObject.Point(pointX, pointY)),
+            dependency = MathEditorRequest(
+                operation = MathEditorOperation.POINT,
+                center = MathPoint(0.0, 0.0),
+                point = MathPoint(pointX, pointY),
+            ).toDependencySpec(510L, emptyList()),
+        )
+        val pointDraft = MathPointSettingsDraft.fromWidget(
+            pointWidget,
+            pointWidget.geoObjects.single() as GeoObject.Point,
+        ).copy(colorArgb = 0xFF123456.toInt())
+        val updatedPointWidget = pointWidget.applyPointSettingsDraft(pointDraft)!!
+        val updatedPoint = updatedPointWidget.geoObjects.single() as GeoObject.Point
+        assertSameBits(pointX, updatedPoint.x)
+        assertSameBits(pointY, updatedPoint.y)
+        assertSameBits(pointX, updatedPointWidget.dependency!!.pointX!!)
+
+        val radius = 1.12345678901234
+        val circleWidget = MathWidget(
+            id = 52L,
+            geoObjects = listOf(GeoObject.Circle(2.0, 3.0, radius)),
+            dependency = MathEditorRequest(
+                operation = MathEditorOperation.CIRCLE,
+                center = MathPoint(0.0, 0.0),
+                circleCenter = MathPoint(2.0, 3.0),
+                circleRadius = radius,
+            ).toDependencySpec(520L, emptyList()),
+        )
+        val circleDraft = MathCircleSettingsDraft.fromWidget(
+            circleWidget,
+            circleWidget.geoObjects.single() as GeoObject.Circle,
+        ).copy(colorArgb = 0xFF654321.toInt())
+        val updatedCircleWidget = circleWidget.applyCircleSettingsDraft(circleDraft)!!
+        val updatedCircle = updatedCircleWidget.geoObjects.single() as GeoObject.Circle
+        assertSameBits(radius, updatedCircle.radius)
+        assertSameBits(radius, updatedCircleWidget.dependency!!.circleRadius!!)
+    }
+
+    @Test
+    fun editorValidationIgnoresHiddenFieldsAndRequiresNewPageDimensions() {
+        val base = MathEditorDraft.fromRequest(
+            MathEditorRequest(MathEditorOperation.POINT, center = MathPoint(0.0, 0.0)),
+        )
+        assertTrue(base.copy(operation = MathEditorOperation.LINE, pointX = "not a number").hasValidNumericInputs())
+        assertFalse(base.copy(operation = MathEditorOperation.NEW_PAGE, frameWidth = "").hasValidNumericInputs())
+        assertFalse(base.copy(operation = MathEditorOperation.NEW_PAGE, frameHeight = "").hasValidNumericInputs())
+        assertTrue(base.copy(operation = MathEditorOperation.NEW_PAGE, frameWidth = "640", frameHeight = "420").hasValidNumericInputs())
     }
 
     @Test
@@ -210,5 +308,12 @@ class MathNumericInputTest {
         ).single()
         assertTrue(function.geoObjects.all { it.primaryColor() == color })
         assertEquals(color, function.dependency?.colorArgb)
+    }
+
+    private fun assertSameBits(expected: Double, actual: Double) {
+        assertEquals(
+            java.lang.Double.doubleToRawLongBits(expected),
+            java.lang.Double.doubleToRawLongBits(actual),
+        )
     }
 }

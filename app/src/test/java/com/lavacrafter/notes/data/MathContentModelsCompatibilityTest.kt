@@ -1,8 +1,6 @@
 package com.lavacrafter.notes.data
 
 import com.lavacrafter.notes.math.MathMeasurementDisplayMode
-import com.lavacrafter.notes.math.MathEditorOperation
-import com.lavacrafter.notes.math.MathLineDefinitionMode
 import com.lavacrafter.notes.math.MathWidgetInteractionMode
 import com.lavacrafter.notes.math.MathWidgetStorageRole
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -24,61 +22,7 @@ class MathContentModelsCompatibilityTest {
 
     @Test
     fun oldV7Bytes_decodeRuntimeDoublesAndResaveLegacyAndPreciseFields() {
-        val dependency = LegacyMathWidgetDependencySpec(
-            groupId = 700L,
-            operation = MathEditorOperation.LINE,
-            centerX = 1234.25f,
-            centerY = -987.5f,
-            lineMode = MathLineDefinitionMode.SEGMENT,
-            lineStartX = 16_777_216f,
-            lineStartY = 4.25f,
-            lineEndX = 16_777_220f,
-            lineEndY = 8.5f,
-            selectedWidgetIds = listOf(71L, 72L),
-            measurementDisplayMode = MathMeasurementDisplayMode.ALWAYS_ON,
-        )
-        val legacyBytes = encodeLegacySnapshot(
-            LegacyMathWidgetData(
-                id = 77L,
-                bounds = RectSnapshot(10f, 20f, 410f, 320f),
-                geoObjects = listOf(
-                    MathGeoObjectData.Point(
-                        x = 16_777_216f,
-                        y = 1.25f,
-                        radius = 7f,
-                        color = 0xFF123456.toInt(),
-                        alpha = 0.75f,
-                        label = "P",
-                    ),
-                    MathGeoObjectData.LineSegment(
-                        startX = -12.5f,
-                        startY = 2.75f,
-                        endX = 45.125f,
-                        endY = 99.5f,
-                        strokeWidth = 3f,
-                        color = 0xFFABCDEF.toInt(),
-                        alpha = 0.5f,
-                        label = "l",
-                    ),
-                    MathGeoObjectData.Circle(
-                        centerX = 31.5f,
-                        centerY = -47.25f,
-                        radius = 18.125f,
-                        strokeWidth = 2f,
-                        color = 0xFF2468AC.toInt(),
-                        alpha = 0.875f,
-                        fillColor = 0xFF13579B.toInt(),
-                        fillAlpha = 0.25f,
-                        label = "c",
-                    ),
-                ),
-                frameColor = 0xFF102030.toInt(),
-                gridColor = 0xFF405060.toInt(),
-                axisColor = 0xFF708090.toInt(),
-                measurementDisplayMode = MathMeasurementDisplayMode.ALWAYS_ON,
-                dependency = dependency,
-            ),
-        )
+        val legacyBytes = java.util.Base64.getDecoder().decode(V7_GOLDEN_BASE64)
 
         val decodedData = ProtoBuf.decodeFromByteArray(MathSnapshot.serializer(), legacyBytes).widgets.single()
         assertTrue(decodedData.preciseGeoObjects.isEmpty())
@@ -201,5 +145,11 @@ class MathContentModelsCompatibilityTest {
         DIRECT,
         LOCKED,
         FUNCTION,
+    }
+
+    private companion object {
+        // Frozen output from the v7 serializer before precise fields were introduced.
+        const val V7_GOLDEN_BASE64 =
+            "Ep8DCE0SFA0AACBBFQAAoEEdAADNQyUAAKBDKlgKMmNvbS5sYXZhY3JhZnRlci5ub3Rlcy5kYXRhLk1hdGhHZW9PYmplY3REYXRhLlBvaW50EiINAACASxUAAKA/HQAA4EAg1ujI+P//////AS0AAEA/MgFQKmgKOGNvbS5sYXZhY3JhZnRlci5ub3Rlcy5kYXRhLk1hdGhHZW9PYmplY3REYXRhLkxpbmVTZWdtZW50EiwNAABIwRUAADBAHQCANEIlAADHQi0AAEBAMO+br/3//////wE9AAAAP0oBbCpuCjNjb20ubGF2YWNyYWZ0ZXIubm90ZXMuZGF0YS5NYXRoR2VvT2JqZWN0RGF0YS5DaXJjbGUSNw0AAPxBFQAAPcIdAACRQSUAAABAKKzRkfn//////wE1AABgPzibr834//////8BRQAAgD5KAWNYsMDA+P//////AWDgoIH6//////8BaJCBwvv//////wGAAQCSASwIvAUQAh0ASJpEJQDgdsRlAACAS20AAIhAdQIAgEt9AAAIQfgCR/gCSIADAA=="
     }
 }

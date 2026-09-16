@@ -58,6 +58,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -362,6 +363,10 @@ private fun InputSettingsSection(uiState: SettingsUiState, viewModel: SettingsVi
 
 @Composable
 private fun DisplaySettingsSection(uiState: SettingsUiState, viewModel: SettingsViewModel) {
+    var mathDecimalPlacesSlider by remember(uiState.mathDecimalPlaces) {
+        mutableFloatStateOf(uiState.mathDecimalPlaces.toFloat())
+    }
+    val pendingMathDecimalPlaces = mathDecimalPlacesSlider.roundToInt()
     SettingsGroup(stringResource(R.string.settings_display)) {
         SettingsSwitchItem(
             title = stringResource(R.string.settings_dark_mode),
@@ -375,14 +380,19 @@ private fun DisplaySettingsSection(uiState: SettingsUiState, viewModel: Settings
             title = stringResource(R.string.settings_math_decimal_places),
             description = stringResource(
                 R.string.settings_math_decimal_places_description,
-                uiState.mathDecimalPlaces,
-                com.lavacrafter.notes.math.MathNumberFormatter.format(1.23456789, uiState.mathDecimalPlaces),
+                pendingMathDecimalPlaces,
+                com.lavacrafter.notes.math.MathNumberFormatter.format(1.23456789, pendingMathDecimalPlaces),
             ),
             icon = Icons.Default.Functions,
         ) {
             Slider(
-                value = uiState.mathDecimalPlaces.toFloat(),
-                onValueChange = { viewModel.setMathDecimalPlaces(it.roundToInt()) },
+                value = mathDecimalPlacesSlider,
+                onValueChange = { mathDecimalPlacesSlider = it },
+                onValueChangeFinished = {
+                    if (pendingMathDecimalPlaces != uiState.mathDecimalPlaces) {
+                        viewModel.setMathDecimalPlaces(pendingMathDecimalPlaces)
+                    }
+                },
                 valueRange = 0f..10f,
                 steps = 9,
                 modifier = Modifier.fillMaxWidth(),

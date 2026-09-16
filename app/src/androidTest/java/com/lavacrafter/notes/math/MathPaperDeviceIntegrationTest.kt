@@ -112,14 +112,20 @@ class MathPaperDeviceIntegrationTest {
     fun mathPreferencesClampAndPersistOnDevice() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val preferences = AppPreferences(context)
+        val originalDecimalPlaces = preferences.mathDecimalPlaces.first()
+        val originalColor = preferences.lastMathElementColor.first()
+        try {
+            preferences.setMathDecimalPlaces(99)
+            assertEquals(10, AppPreferences(context).mathDecimalPlaces.first())
+            preferences.setMathDecimalPlaces(-3)
+            assertEquals(0, AppPreferences(context).mathDecimalPlaces.first())
 
-        preferences.setMathDecimalPlaces(99)
-        assertEquals(10, AppPreferences(context).mathDecimalPlaces.first())
-        preferences.setMathDecimalPlaces(-3)
-        assertEquals(0, AppPreferences(context).mathDecimalPlaces.first())
-
-        preferences.setLastMathElementColor(0x00123456)
-        assertEquals(0xFF123456.toInt(), AppPreferences(context).lastMathElementColor.first())
+            preferences.setLastMathElementColor(0x00123456)
+            assertEquals(0xFF123456.toInt(), AppPreferences(context).lastMathElementColor.first())
+        } finally {
+            preferences.setMathDecimalPlaces(originalDecimalPlaces)
+            preferences.setLastMathElementColor(originalColor)
+        }
     }
 
     @Test
