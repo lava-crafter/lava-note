@@ -116,12 +116,19 @@ internal fun rootPointsInRangeDouble(
     residual: (Double) -> Double?,
     pointAt: (Double) -> MathPoint?,
 ): List<MathPoint> {
-    if (!start.isFinite() || !end.isFinite() || end <= start ||
+    if (!start.isFinite() || !end.isFinite() || end < start ||
         !valueTolerance.isFinite() || valueTolerance < 0.0 ||
         !rootTolerance.isFinite() || rootTolerance <= 0.0 ||
         minSamples <= 0 || maxSamples < minSamples
     ) {
         return emptyList()
+    }
+
+    if (start == end) {
+        val value = residual(start)?.takeIf(Double::isFinite) ?: return emptyList()
+        if (abs(value) > valueTolerance) return emptyList()
+        val point = pointAt(start)?.takeIf(MathPoint::isFinite) ?: return emptyList()
+        return listOf(point)
     }
 
     val width = end - start

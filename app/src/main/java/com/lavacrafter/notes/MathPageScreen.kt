@@ -1093,12 +1093,15 @@ internal fun MathPageScreen(
                             val hoverPoint = if (target is MathWidgetPickTarget.PointOnLine) {
                                 target.projectedPoint
                             } else if (isIntegerPoint) {
-                                Offset(selectionPoint.x.roundToInt().toFloat(), selectionPoint.y.roundToInt().toFloat())
+                                com.lavacrafter.notes.math.MathPoint(
+                                    selectionPoint.x.roundToInt().toDouble(),
+                                    selectionPoint.y.roundToInt().toDouble(),
+                                )
                             } else {
-                                selectionPoint
+                                com.lavacrafter.notes.math.MathPoint.from(selectionPoint)
                             }
                             mathEditorRequest.copy(
-                                point = com.lavacrafter.notes.math.MathPoint.from(hoverPoint),
+                                point = hoverPoint,
                                 pointConstraintWidgetId = if (target is MathWidgetPickTarget.PointOnLine) target.widgetId else null,
                                 pointConstraintLineIndex = if (target is MathWidgetPickTarget.PointOnLine) target.lineIndex else null
                             )

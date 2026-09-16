@@ -460,7 +460,7 @@ private fun MathWidgetPickTarget.selectionMathPoint(widgets: List<MathWidget>, f
                 ?.contentToDocument(anchorHit.anchor.toMathPoint())
                 ?: anchorHit.anchor.toMathPoint()
         }
-        is MathWidgetPickTarget.PointOnLine -> MathPoint.from(projectedPoint)
+        is MathWidgetPickTarget.PointOnLine -> projectedPoint
     }
 }
 

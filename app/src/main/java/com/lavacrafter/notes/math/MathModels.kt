@@ -101,7 +101,7 @@ sealed class MathWidgetPickTarget {
     data class PointOnLine(
         val widgetId: Long,
         val lineIndex: Int,
-        val projectedPoint: Offset
+        val projectedPoint: MathPoint
     ) : MathWidgetPickTarget()
 }
 
@@ -667,16 +667,24 @@ data class MathWidget(
                 }
 
                 is GeoObject.LineSegment -> {
-                    val lineStart = contentToDocument(MathPoint(geoObject.startX, geoObject.startY).toOffset())
-                    val lineEnd = contentToDocument(MathPoint(geoObject.endX, geoObject.endY).toOffset())
-                    val projected = projectPointToRepresentedLine(point, lineStart, lineEnd, geoObject.representation)
-                    val lineLength = distance(lineStart, lineEnd)
+                    val lineStart = contentToDocument(MathPoint(geoObject.startX, geoObject.startY))
+                    val lineEnd = contentToDocument(MathPoint(geoObject.endX, geoObject.endY))
+                    val projectedPoint = projectPointToRepresentedLine(
+                        MathPoint.from(point),
+                        lineStart,
+                        lineEnd,
+                        geoObject.representation,
+                    )
+                    val lineStartOffset = lineStart.toOffset()
+                    val lineEndOffset = lineEnd.toOffset()
+                    val projected = projectedPoint.toOffset()
+                    val lineLength = distance(lineStartOffset, lineEndOffset)
                     val endpointGap = min(hitRadiusPx * 1.35f, lineLength * 0.4f)
                     val awayFromEndpoints =
                         lineLength <= 1e-4f ||
-                            (distance(projected, lineStart) > endpointGap && distance(projected, lineEnd) > endpointGap)
+                            (distance(projected, lineStartOffset) > endpointGap && distance(projected, lineEndOffset) > endpointGap)
                     if (awayFromEndpoints && distance(point, projected) <= hitRadiusPx) {
-                        return MathWidgetPickTarget.PointOnLine(widgetId = id, lineIndex = objectIndex, projectedPoint = projected)
+                        return MathWidgetPickTarget.PointOnLine(widgetId = id, lineIndex = objectIndex, projectedPoint = projectedPoint)
                     }
                 }
 
@@ -1020,6 +1028,29 @@ private fun projectPointToRepresentedLine(
     return Offset(
         x = start.x + lineVector.x * clampedT,
         y = start.y + lineVector.y * clampedT
+    )
+}
+
+private fun projectPointToRepresentedLine(
+    point: MathPoint,
+    start: MathPoint,
+    end: MathPoint,
+    representation: LineRepresentation,
+): MathPoint {
+    val lineVector = MathPoint(end.x - start.x, end.y - start.y)
+    val lengthSquared = lineVector.x * lineVector.x + lineVector.y * lineVector.y
+    if (lengthSquared <= 1e-8) return start
+
+    val pointVector = MathPoint(point.x - start.x, point.y - start.y)
+    val t = (pointVector.x * lineVector.x + pointVector.y * lineVector.y) / lengthSquared
+    val clampedT = when (representation) {
+        LineRepresentation.SEGMENT -> t.coerceIn(0.0, 1.0)
+        LineRepresentation.RAY -> t.coerceAtLeast(0.0)
+        LineRepresentation.LINE -> t
+    }
+    return MathPoint(
+        x = start.x + lineVector.x * clampedT,
+        y = start.y + lineVector.y * clampedT,
     )
 }
 

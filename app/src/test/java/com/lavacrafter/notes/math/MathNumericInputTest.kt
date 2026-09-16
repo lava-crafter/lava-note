@@ -3,6 +3,7 @@ package com.lavacrafter.notes.math
 import androidx.compose.ui.geometry.Offset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -143,6 +144,24 @@ class MathNumericInputTest {
     }
 
     @Test
+    fun selectingPointOnLineKeepsProjectedDoubleBits() {
+        val projected = MathPoint(16_777_217.125, -16_777_217.875)
+        val selected = MathEditorRequest(MathEditorOperation.POINT, center = MathPoint(0.0, 0.0))
+            .applyCanvasSelection(
+                target = MathWidgetPickTarget.PointOnLine(
+                    widgetId = 44L,
+                    lineIndex = 0,
+                    projectedPoint = projected,
+                ),
+                documentPoint = Offset.Zero,
+                widgets = emptyList(),
+            )
+
+        assertSameBits(projected.x, selected.point!!.x)
+        assertSameBits(projected.y, selected.point!!.y)
+    }
+
+    @Test
     fun graphLineEndpointIntersectionUsesDoubleRange() {
         val base = 16_777_217.125
         val graph = GeoObject.FunctionGraph(
@@ -186,6 +205,57 @@ class MathNumericInputTest {
             )
             assertNull(nearestIntersection(listOf(firstGraph, verticalLine), MathPoint(10.0, 0.0)))
         }
+    }
+
+    @Test
+    fun closedDomainEndpointIntersectionsArePreserved() {
+        val graph = GeoObject.FunctionGraph("0", domainStart = 0.0, domainEnd = 1.0)
+        val endpointLine = GeoObject.LineSegment(
+            startX = 1.0,
+            startY = -1.0,
+            endX = 1.0,
+            endY = 1.0,
+        )
+        val lineIntersection = nearestIntersection(listOf(graph, endpointLine), MathPoint(1.0, 0.0))
+        assertNotNull(lineIntersection)
+        assertEquals(1.0, lineIntersection!!.x, 0.0)
+        assertEquals(0.0, lineIntersection.y, 0.0)
+
+        val touchingGraph = GeoObject.FunctionGraph("0", domainStart = 1.0, domainEnd = 2.0)
+        val graphIntersection = nearestIntersection(listOf(graph, touchingGraph), MathPoint(1.0, 0.0))
+        assertNotNull(graphIntersection)
+        assertEquals(1.0, graphIntersection!!.x, 0.0)
+        assertEquals(0.0, graphIntersection.y, 0.0)
+
+        val endpointCircle = GeoObject.Circle(centerX = 2.0, centerY = 0.0, radius = 1.0)
+        val circleIntersection = nearestIntersection(listOf(graph, endpointCircle), MathPoint(1.0, 0.0))
+        assertNotNull(circleIntersection)
+        assertEquals(1.0, circleIntersection!!.x, 0.0)
+        assertEquals(0.0, circleIntersection.y, 0.0)
+
+        val outsideLine = endpointLine.copy(startX = 1.0001, endX = 1.0001)
+        assertNull(nearestIntersection(listOf(graph, outsideLine), MathPoint(1.0001, 0.0)))
+    }
+
+    @Test
+    fun singlePointRootRangeEvaluatesItsEndpointOnce() {
+        var evaluations = 0
+        val roots = rootPointsInRangeDouble(
+            start = 1.0,
+            end = 1.0,
+            valueTolerance = 1e-9,
+            rootTolerance = 1e-12,
+            minSamples = 16,
+            maxSamples = 64,
+            residual = { axis ->
+                evaluations += 1
+                axis - 1.0
+            },
+            pointAt = { axis -> MathPoint(axis, 0.0) },
+        )
+
+        assertEquals(1, evaluations)
+        assertEquals(listOf(MathPoint(1.0, 0.0)), roots)
     }
 
     @Test

@@ -85,6 +85,15 @@ class MathPaperDeviceIntegrationTest {
             endY = 1.0,
         )
         assertNull(nearestIntersection(listOf(graph, disjointSegment), MathPoint(10.0, 0.0)))
+
+        val endpointLine = disjointSegment.copy(startX = 1.0, endX = 1.0)
+        assertNotNull(nearestIntersection(listOf(graph, endpointLine), MathPoint(1.0, 0.0)))
+        val touchingGraph = GeoObject.FunctionGraph("0", domainStart = 1.0, domainEnd = 2.0)
+        assertNotNull(nearestIntersection(listOf(graph, touchingGraph), MathPoint(1.0, 0.0)))
+        val endpointCircle = GeoObject.Circle(centerX = 2.0, centerY = 0.0, radius = 1.0)
+        assertNotNull(nearestIntersection(listOf(graph, endpointCircle), MathPoint(1.0, 0.0)))
+        val outsideLine = endpointLine.copy(startX = 1.0001, endX = 1.0001)
+        assertNull(nearestIntersection(listOf(graph, outsideLine), MathPoint(1.0001, 0.0)))
     }
 
     @Test
