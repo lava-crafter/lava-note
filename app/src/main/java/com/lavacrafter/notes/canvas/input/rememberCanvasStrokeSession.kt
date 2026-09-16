@@ -11,7 +11,6 @@ import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.ink.InkInputBackend
-import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.CanvasViewportTransform
@@ -44,9 +43,6 @@ internal fun rememberCanvasStrokeSession(
     strokePredictionEnabledProvider: () -> Boolean,
     viewportProvider: () -> CanvasViewportTransform,
     onLowLatencyHostRender: () -> Unit,
-    onHandoffStrokeAdded: (Stroke) -> Boolean,
-    onHandoffStrokeRemoveRequested: (Set<Int>) -> Unit,
-    scheduleAfterNextFrame: (() -> Unit) -> Unit,
     inkBackend: InkInputBackend,
     touchNavigationController: TouchNavigationController,
     shapeRecognitionScope: CoroutineScope,
@@ -107,9 +103,6 @@ internal fun rememberCanvasStrokeSession(
             strokePredictionEnabledProvider = strokePredictionEnabledProvider,
             viewportProvider = viewportProvider,
             onLowLatencyHostRender = onLowLatencyHostRender,
-            onHandoffStrokeAdded = onHandoffStrokeAdded,
-            onHandoffStrokeRemoveRequested = onHandoffStrokeRemoveRequested,
-            scheduleAfterNextFrame = scheduleAfterNextFrame,
             inkBackend = inkBackend,
             completionTracker = completionTracker,
         )

@@ -31,6 +31,7 @@ internal class CanvasEraserController(
     private val historyRedrawScheduler: HistoryRedrawScheduler,
     private val currentBranchIdProvider: () -> String,
     private val persistRemovedStrokeIds: (String, List<Int>) -> Unit,
+    private val discardErasedStrokeHandoffs: (Set<Int>) -> Unit = {},
 ) {
     fun handleDown(
         pointerId: Int,
@@ -101,6 +102,7 @@ internal class CanvasEraserController(
         if (removedStrokes.isEmpty()) {
             return
         }
+        discardErasedStrokeHandoffs(removedStrokes.mapTo(linkedSetOf()) { it.id })
         historyRedrawScheduler.flushNow(
             reason = "strokes-erased",
             invalidationScope = HistoryInvalidationScope.strokesRemoved(removedStrokes),

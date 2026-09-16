@@ -1,0 +1,136 @@
+package com.lavacrafter.notes.ink.history
+
+import android.graphics.Bitmap
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class HistoryBitmapCacheTest {
+    private val content = HistoryContentIdentity(
+        noteId = 1L,
+        branchId = "main",
+        sourceInstanceId = 1,
+        contentRevision = 1L,
+        hiddenStrokeIds = emptyList(),
+        geometrySignature = 1,
+    )
+    private val guard = HistoryBitmapRecycleGuard()
+
+    @Test
+    fun protectedEntriesAreNotEvictedToAdmitAnotherBitmap() {
+        val cache = HistoryBitmapCache<HistoryHighKey>(128L, guard, preferGuardVictims = true)
+        val first = snapshot(key(0), bitmap())
+        val second = snapshot(key(1), bitmap())
+        val incoming = snapshot(key(2), bitmap())
+        cache.put(first, emptySet())
+        cache.put(second, emptySet())
+
+        val admission = cache.put(incoming, setOf(first.key, second.key))
+
+        assertEquals(HistoryCacheAdmission.PROTECTED_NO_SPACE, admission)
+        assertEquals(2, cache.entryCount())
+        assertEquals(1L, cache.protectedEvictionAttemptCount())
+        incoming.bitmap?.recycle()
+        cache.clear()
+    }
+
+    @Test
+    fun highCacheEvictsGuardBeforeOlderNonGuardEntry() {
+        val cache = HistoryBitmapCache<HistoryHighKey>(128L, guard, preferGuardVictims = true)
+        val nonGuard = snapshot(key(0), bitmap())
+        val guardEntry = snapshot(key(1), bitmap())
+        cache.put(nonGuard, emptySet())
+        cache.put(guardEntry, emptySet())
+        cache.get(guardEntry.key)
+
+        cache.put(snapshot(key(2), bitmap()), protectedKeys = emptySet(), guardKeys = setOf(guardEntry.key))
+
+        assertNull(cache.get(guardEntry.key))
+        assertTrue(cache.contains(nonGuard.key))
+        cache.clear()
+    }
+
+    @Test
+    fun evictedBitmapRecyclesOnlyAfterActiveDrawPassEnds() {
+        val cache = HistoryBitmapCache<HistoryHighKey>(64L, guard, preferGuardVictims = true)
+        val original = snapshot(key(0), bitmap())
+        val originalBitmap = checkNotNull(original.bitmap)
+        cache.put(original, emptySet())
+        val drawPass = guard.acquireDrawPass()
+
+        cache.clear()
+
+        assertFalse(originalBitmap.isRecycled)
+        assertEquals(64L, guard.retiredByteCount())
+        drawPass.close()
+        assertTrue(originalBitmap.isRecycled)
+    }
+
+    @Test
+    fun emptyReadinessMarkersRemainEntryBounded() {
+        val cache = HistoryBitmapCache<HistoryHighKey>(
+            budgetBytes = 64L,
+            recycleGuard = guard,
+            preferGuardVictims = true,
+            maxEntries = 2,
+        )
+        repeat(3) { x ->
+            cache.put(
+                HistoryBitmapSnapshot(
+                    key = key(x),
+                    bitmap = null,
+                    renderDocumentRect = HistoryRect(0f, 0f, 4f, 4f),
+                    coreDocumentRect = HistoryRect(0f, 0f, 4f, 4f),
+                    renderScale = 1f,
+                    renderedStrokeIds = emptySet(),
+                ),
+                protectedKeys = emptySet(),
+            )
+        }
+
+        assertEquals(2, cache.entryCount())
+        assertEquals(1L, cache.evictionCount())
+    }
+
+    @Test
+    fun rekeyTransfersBitmapOwnershipWithoutCopyOrRecycle() {
+        val cache = HistoryBitmapCache<HistoryHighKey>(128L, guard, preferGuardVictims = true)
+        val source = snapshot(key(0), bitmap())
+        val targetContent = content.copy(contentRevision = 2L)
+        val targetKey = source.key.copy(pageIdentity = source.key.pageIdentity.copy(content = targetContent))
+        cache.put(source, emptySet())
+
+        assertTrue(cache.rekey(source.key, targetKey) { it.copy(key = targetKey) })
+
+        assertNull(cache.get(source.key))
+        assertTrue(cache.get(targetKey)?.bitmap === source.bitmap)
+        assertFalse(source.bitmap!!.isRecycled)
+        assertEquals(64L, cache.residentBytes())
+        cache.clear()
+    }
+
+    private fun key(x: Int): HistoryHighKey = HistoryHighKey(
+        pageIdentity = HistoryPageIdentity(content, 1L, 0, HistoryRect(0f, 0f, 1_000f, 1_000f)),
+        scaleBucket = HistoryScaleBucketId(1_000),
+        tileX = x,
+        tileY = 0,
+    )
+
+    private fun bitmap(): Bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
+
+    private fun snapshot(key: HistoryHighKey, bitmap: Bitmap) = HistoryBitmapSnapshot(
+        key = key,
+        bitmap = bitmap,
+        renderDocumentRect = HistoryRect(0f, 0f, 4f, 4f),
+        coreDocumentRect = HistoryRect(0f, 0f, 4f, 4f),
+        renderScale = 1f,
+        renderedStrokeIds = emptySet(),
+    )
+}

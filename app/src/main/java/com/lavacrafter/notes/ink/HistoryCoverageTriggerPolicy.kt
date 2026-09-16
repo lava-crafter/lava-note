@@ -38,12 +38,10 @@ internal object HistoryCoverageTriggerPolicy {
             return suspended(cacheOnly = true)
         }
 
-        val allowed = HistoryPrefetchExecutionPolicy.allowedPriorities(environment)
-        val visibleExactAllowed = !deferCacheMisses && HistoryPrefetchPriority.VisibleExact in allowed
-        val coreAllowed = !deferCacheMisses &&
-            HistoryPrefetchPriority.ZoomOutNearCoverage in allowed &&
-            HistoryPrefetchPriority.ZoomOutMinimumOverview in allowed
-        val progressiveAllowed = coreAllowed && HistoryPrefetchPriority.ZoomOutProgressiveCoverage in allowed
+        val visibleExactAllowed = !deferCacheMisses
+        val coreAllowed = !deferCacheMisses && !environment.powerSaveMode &&
+            environment.thermalLevel == HistoryPrefetchThermalLevel.Normal
+        val progressiveAllowed = coreAllowed
 
         return when (motion.state) {
             CanvasViewportMotionState.Settled -> HistoryCoverageTriggerPlan(

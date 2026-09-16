@@ -9,6 +9,8 @@ import android.view.View
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
+import com.lavacrafter.notes.ink.HistoryRenderRequestClass
+import com.lavacrafter.notes.ink.HistoryTileCachedEvent
 import com.lavacrafter.notes.ink.HistoryTileFrameDiagnostics
 import com.lavacrafter.notes.ink.HistoryPrefetchInteractionHint
 import com.lavacrafter.notes.ink.HistoryViewportInteraction
@@ -383,6 +385,32 @@ class HistoryCanvasViewTest {
     }
 
     @Test
+    fun realtimeInputExpiryPublishesTerminalCoordinatorTrigger() {
+        val view = testHistoryCanvasView()
+        var settledCount = 0
+        view.onRealtimeInputSettled = { settledCount++ }
+
+        view.markRealtimeInputActive()
+        setPrivateLong(view, "realtimeInputActiveUntilUptimeMs", SystemClock.uptimeMillis() - 1L)
+        runPrivateRunnable(view, "realtimeInputSettleRunnable")
+
+        assertEquals(1, settledCount)
+        assertFalse(getPrivateBoolean(view, "pendingRealtimeInputSettle"))
+    }
+
+    @Test
+    fun standaloneRealtimeInputExpiryRequestsHistoryCatchUp() {
+        val view = testHistoryCanvasView()
+        view.onRealtimeInputSettled = null
+        view.markRealtimeInputActive()
+        setPrivateLong(view, "realtimeInputActiveUntilUptimeMs", SystemClock.uptimeMillis() - 1L)
+
+        runPrivateRunnable(view, "realtimeInputSettleRunnable")
+
+        assertTrue(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
+    }
+
+    @Test
     fun fastScrollSettlesWithoutAnotherViewportSampleAndRequestsCatchUp() {
         val view = testHistoryCanvasView()
         view.initData(DrawingData())
@@ -401,7 +429,7 @@ class HistoryCanvasViewTest {
     }
 
     @Test
-    fun stableRenderScaleApplyRunnableReschedulesWhileHoldRemainsActive() {
+    fun stableRenderScaleApplyRunnableDefersWithoutPollingWhileHoldRemainsActive() {
         val view = testHistoryCanvasView()
 
         view.setInteracting(true)
@@ -410,7 +438,7 @@ class HistoryCanvasViewTest {
         assertTrue(getPrivateBoolean(view, "pendingStableRenderScaleApply"))
         runPrivateRunnable(view, "stableRenderScaleApplyRunnable")
 
-        assertTrue(getPrivateBoolean(view, "pendingStableRenderScaleApply"))
+        assertFalse(getPrivateBoolean(view, "pendingStableRenderScaleApply"))
     }
 
     @Test
@@ -835,6 +863,71 @@ class HistoryCanvasViewTest {
     }
 
     @Test
+    fun eventDrivenHistoryDemandUsesSharedSettledScaleWithoutWaitingForViewDelay() {
+        val historyRenderer = RecordingDemandHistoryRenderer()
+        val view = testHistoryCanvasView(historyRenderer = historyRenderer)
+        val drawingData = DrawingData().apply {
+            strokes += testStroke(id = 76, bounds = RectF(0f, 0f, 10f, 10f))
+        }
+        view.applyRenderInputs(renderInputs(drawingData).copy(renderScaleBucket = 1f))
+        view.layout(0, 0, 100, 100)
+        val baseContext = coordinatorRenderContext()
+        val context = baseContext.copy(
+            motion = baseContext.motion.copy(stableScale = 2f, liveScale = 2f),
+        )
+
+        view.applyCanvasRenderContext(context)
+        view.requestHistoryCoveragePlanFromCoordinator(
+            context,
+            CanvasRenderEvent.InteractionEnded,
+        )
+
+        val demandState = historyRenderer.preparedStates.single()
+        assertEquals(2f, demandState.stableRenderScale, 0f)
+        assertEquals(2f, demandState.historyRenderScaleBucket ?: 0f, 0f)
+        assertEquals(HistoryViewportInteraction.Settled, demandState.viewportInteraction)
+        assertTrue(historyRenderer.prefetchStates.isEmpty())
+    }
+
+    @Test
+    fun standaloneEventDrivenDemandKeepsCompletionWakeupWhenPreparedFromDraw() {
+        val historyRenderer = RecordingDemandHistoryRenderer()
+        val view = testHistoryCanvasView(historyRenderer = historyRenderer)
+        view.applyRenderInputs(renderInputs(DrawingData()))
+        view.layout(0, 0, 100, 100)
+
+        invokePrivate(
+            view,
+            "onDraw",
+            Canvas::class.java,
+            Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+        )
+
+        val prepared = historyRenderer.preparedStates.single()
+        var completionWakeupReceived = false
+        view.onHistorySnapshotUiUpdate = { update -> completionWakeupReceived = update.invalidateCanvas }
+        prepared.onHistoryTileCached?.invoke(
+            HistoryTileCachedEvent(
+                requestClass = HistoryRenderRequestClass.VisibleExact,
+                anchorGeneration = prepared.historyCoverageAnchorGeneration,
+                sceneGeneration = prepared.sceneGeneration,
+                contentRevision = prepared.contentRevision,
+                noteId = prepared.noteId,
+                branchId = prepared.activeBranchId,
+                reuseContextSignature = prepared.historyCoverageReuseContextSignature,
+                pageId = 0L,
+                scaleBucketBits = 1f.toBits(),
+                tileX = 0,
+                tileY = 0,
+                affectsCurrentPresentation = true,
+            ),
+        )
+
+        assertTrue(prepared.historyCoverageReuseContextSignature?.isNotEmpty() == true)
+        assertTrue(completionWakeupReceived)
+    }
+
+    @Test
     fun visibleExactMissDoesNotPreventCoverageSessionCreation() {
         val historyRenderer = RecordingPrefetchHistoryRenderer()
         val view = testHistoryCanvasView(historyRenderer = historyRenderer)
@@ -900,75 +993,6 @@ class HistoryCanvasViewTest {
         runPrivateRunnable(view, "idleHistoryPrefetchRunnable")
 
         assertEquals(1, historyRenderer.prefetchStates.size)
-    }
-
-    @Test
-    fun appendTileMutationIsCreatedForPureStrokeAddition() {
-        val view = testHistoryCanvasView()
-        setPrivateField(
-            target = view,
-            fieldName = "pendingHistoryInvalidationScope",
-            value = HistoryInvalidationScope.strokeAdded(testStroke(id = 7, bounds = RectF(0f, 0f, 10f, 10f))),
-        )
-        setPrivateField(
-            target = view,
-            fieldName = "pendingHistoryInvalidationBaseContentRevision",
-            value = 0L,
-        )
-
-        val mutation = invokePrivateWithResult<Any?>(view, "resolveHistoryTileAppendMutation", Long::class.javaPrimitiveType!!, 1L)
-
-        assertTrue(mutation != null)
-    }
-
-    @Test
-    fun appendTileMutationSurvivesDeferredRedrawsAndClearsAfterExactCoverage() {
-        val historyRenderer = ExactMissHistoryRenderer()
-        val view = testHistoryCanvasView(historyRenderer = historyRenderer)
-        val drawingData = DrawingData().apply {
-            strokes += testStroke(id = 8, bounds = RectF(0f, 0f, 10f, 10f))
-        }
-        view.applyRenderInputs(renderInputs(drawingData))
-        view.layout(0, 0, 100, 100)
-        setPrivateField(
-            target = view,
-            fieldName = "pendingHistoryInvalidationScope",
-            value = HistoryInvalidationScope.strokeAdded(testStroke(id = 9, bounds = RectF(10f, 10f, 20f, 20f))),
-        )
-        setPrivateField(
-            target = view,
-            fieldName = "pendingHistoryInvalidationBaseContentRevision",
-            value = drawingData.contentRevision - 1,
-        )
-
-        invokePrivate(
-            view,
-            "onDraw",
-            Canvas::class.java,
-            Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
-        )
-        invokePrivate(
-            view,
-            "onDraw",
-            Canvas::class.java,
-            Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
-        )
-
-        assertEquals(2, historyRenderer.states.size)
-        assertTrue(historyRenderer.states.all { it.historyTileAppendMutation != null })
-
-        historyRenderer.reportExactCoverage = true
-        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", SystemClock.uptimeMillis() - 1_000L)
-        invokePrivate(
-            view,
-            "onDraw",
-            Canvas::class.java,
-            Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
-        )
-
-        assertNull(
-            invokePrivateWithResult<Any?>(view, "resolveHistoryTileAppendMutation", Long::class.javaPrimitiveType!!, drawingData.contentRevision),
-        )
     }
 
     @Test
@@ -1343,34 +1367,24 @@ class HistoryCanvasViewTest {
         }
     }
 
-    private class ExactMissHistoryRenderer : InkHistoryRenderer {
-        val states = mutableListOf<InkHistoryRenderState>()
-        var reportExactCoverage = false
+    private class RecordingDemandHistoryRenderer : InkHistoryRenderer {
+        val preparedStates = mutableListOf<InkHistoryRenderState>()
+        val prefetchStates = mutableListOf<InkHistoryRenderState>()
+
+        override fun usesEventDrivenDemand(): Boolean = true
+
+        override fun prepare(state: InkHistoryRenderState) {
+            preparedStates += state
+        }
 
         override fun render(
             canvas: Canvas,
             state: InkHistoryRenderState,
             strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
-        ) {
-            states += state
-            state.onHistoryTileFrameDiagnostics?.invoke(
-                HistoryTileFrameDiagnostics(
-                    frameId = state.historyFrameId,
-                    visibleTileCount = 1,
-                    visibleTileRange = "0,0",
-                    renderedCurrentCount = 0,
-                    exactHitCount = if (reportExactCoverage) 1 else 0,
-                    cacheMissSkipCount = if (reportExactCoverage) 0 else 1,
-                    staleResultCount = 0,
-                    skippedTileCount = if (reportExactCoverage) 0 else 1,
-                    staleTileCount = 0,
-                    interacting = false,
-                    scaleUnsettled = false,
-                    zoomOut = false,
-                    viewportRect = state.viewportRect,
-                    visibleExactMissTileCount = if (reportExactCoverage) 0 else 1,
-                ),
-            )
+        ) = Unit
+
+        override fun prefetch(state: InkHistoryRenderState) {
+            prefetchStates += state
         }
     }
 

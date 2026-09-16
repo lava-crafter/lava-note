@@ -70,6 +70,10 @@ data class InkHistoryRenderState(
     val historyCoverageAnchorScale: Float = stableRenderScale,
     val sceneGeneration: Long = 0L,
     val contentRevision: Long,
+    /** Mutation semantics captured before this content revision is published to the renderer. */
+    val historyInvalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.Full,
+    /** Clears the captured mutation only if the View still represents this content revision. */
+    val onHistoryInvalidationConsumed: ((Long) -> Unit)? = null,
     val noteId: Long? = null,
     val activeBranchId: String? = null,
     val pageContents: List<PageContentData> = emptyList(),
@@ -86,8 +90,6 @@ data class InkHistoryRenderState(
     val onRenderedStrokeIds: ((RenderedStrokeConfirmation) -> Unit)? = null,
     val historyFrameId: Long = 0L,
     val onHistoryTileFrameDiagnostics: ((HistoryTileFrameDiagnostics) -> Unit)? = null,
-    val historyTileInvalidation: HistoryTileInvalidation? = null,
-    val historyTileAppendMutation: HistoryTileAppendMutation? = null,
     /** Completion bridge for the persistent-layer coordinator; cache ownership remains renderer-local. */
     val onHistoryTileCached: ((HistoryTileCachedEvent) -> Unit)? = null,
     /** Requests one more frame only after a bounded zoom-gap raster made progress. */
@@ -173,8 +175,8 @@ data class HistoryTileFrameDiagnostics(
     val qualityFloor: Float = HistoryTileQualityContract.MIN_VISIBLE_EFFECTIVE_DENSITY,
     /** Number of actually drawn snapshots below [qualityFloor]; normal rendering keeps this at zero. */
     val belowVisibleDensityFloorCount: Int = 0,
-    /** Visible tiles using an explicitly proven append-safe composite base. */
-    val appendSafeCompositeTileCount: Int = 0,
+    /** Visible pages using a source BASE whose mutation-dirty pixels are owned elsewhere. */
+    val continuityBasePageCount: Int = 0,
     /** Exact-current visible-high entries protected across all currently visible pages. */
     val protectedVisibleTileCount: Int = 0,
     val protectedVisibleBytesKb: Int = 0,
@@ -244,12 +246,6 @@ data class HistoryTileFrameDiagnostics(
     val zoomOutCoverageSuppressedByEnvironment: Boolean = false,
 )
 
-data class HistoryTileAppendMutation(
-    val addedStrokes: List<Stroke>,
-    val baseContentRevision: Long,
-    val targetContentRevision: Long,
-)
-
 enum class ScrollDirection {
     Up,
     Down,
@@ -257,6 +253,14 @@ enum class ScrollDirection {
 }
 
 interface InkHistoryRenderer {
+    fun usesEventDrivenDemand(): Boolean {
+        return false
+    }
+
+    /** Publishes immutable scene/viewport demand before the draw-only composition pass. */
+    fun prepare(state: InkHistoryRenderState) {
+    }
+
     fun render(
         canvas: Canvas,
         state: InkHistoryRenderState,
@@ -277,6 +281,10 @@ interface InkHistoryRenderer {
     fun cancelPrefetch(reason: String) {
     }
 
+    fun clearDemand() {
+        cancelPrefetch("clear-demand")
+    }
+
     fun nextPrefetchDelayMs(): Long {
         return 16L
     }
@@ -290,6 +298,9 @@ interface InkHistoryRenderer {
     /** Live reconstructible bitmap memory owned by this renderer. */
     fun residentBitmapBytes(): Long {
         return 0L
+    }
+
+    fun close() {
     }
 }
 
@@ -789,10 +800,14 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
         ) ?: return false
         val saveCount = canvas.save()
         try {
-            if (stroke.coordinateSpace == StrokeCoordinateSpace.PageLocal) {
-                canvas.translate(
+            when (stroke.coordinateSpace) {
+                StrokeCoordinateSpace.PageLocal -> canvas.translate(
                     (pageRectDocument.left.toDouble() - localDocumentOriginX).toFloat(),
                     (pageRectDocument.top.toDouble() - localDocumentOriginY).toFloat(),
+                )
+                StrokeCoordinateSpace.DocumentGlobal -> canvas.translate(
+                    -localDocumentOriginX.toFloat(),
+                    -localDocumentOriginY.toFloat(),
                 )
             }
             // Canvas is already transformed; this tells Ink the real screen scale for sampling.

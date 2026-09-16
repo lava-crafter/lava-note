@@ -36,6 +36,7 @@ internal class CanvasRenderCoordinator(
         if (detached) return
         when (event) {
             is CanvasRenderEvent.ScenePublished -> latestScene = event.snapshot
+            is CanvasRenderEvent.ContentInvalidated -> latestScene = event.snapshot
             is CanvasRenderEvent.ViewportChanged -> latestScene = event.snapshot
             CanvasRenderEvent.Attached -> renderingActive = true
             CanvasRenderEvent.Detached -> {

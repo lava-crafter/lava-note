@@ -136,8 +136,8 @@ content, and history children from one host:
 ```text
 page/PDF background
 -> ordered image and math body nodes
--> committed history tiles
--> active ink/handoff overlays
+-> committed ink history (BASE + HIGH)
+-> active realtime ink
 -> selection and prediction overlays
 ```
 
@@ -148,16 +148,46 @@ scene order. Math interaction chrome remains in the UI overlay above realtime
 ink. History renderers only draw committed strokes; image changes do not
 invalidate history tiles.
 
-`HistoryCanvasView` adapts Android View drawing and scheduling to
-`InkHistoryRenderer`. `TiledInkHistoryRenderer` owns committed ink tile caching
-and prefetch. `PdfRenderCoordinator` owns asynchronous PDF rendering and
-multi-quality bitmap caches. Predicted strokes are transient and never enter
-history or storage. Layer order is currently runtime-only: storage, layer
-controls, and export migration remain future work.
+`HistoryCanvasView` adapts Android View composition to `InkHistoryRenderer`.
+`BaseHighInkHistoryRenderer` publishes immutable, page-anchored demand from the
+shared render-coordinator cycle. One history worker produces transparent BASE
+page bitmaps and fixed-grid HIGH tiles. Same-content scale changes retain the
+previous HIGH bucket while current-bucket tiles take ownership progressively;
+BASE is clipped out under both, and fallback HIGH is clipped out under current
+HIGH so translucent ink is composed once. A verified pure stroke append rekeys
+unaffected HIGH tiles and rebuilds only padded tiles intersecting the appended
+stroke bounds. During that rebuild, the history View draws appended strokes as an
+exact vector tail over retained tiles. Its draw confirmation releases the realtime
+copy; the same history View later replaces the vector tail and dirty HIGH tiles
+atomically. There is no third handoff View. A verified removal retains preceding
+BASE/HIGH only outside conservative removed-stroke bounds; the dirty region is
+drawn from the current BASE or immutable vector scene until replacement HIGH is
+ready. Replace, hidden-set, geometry, and unknown mutations reject preceding
+snapshots. A bounded scratch-backed transition allowance prevents the
+dirty handoff from deadlocking under normal cache pressure, and target planning
+selects a lower resident HIGH bucket instead of permanently suppressing HIGH.
+Settled HIGH scale buckets cover the canvas zoom range through `10x`; motion
+continues to reproject the last presented HIGH and requests only continuity BASE
+work, without starting moving HIGH/guard work. Battery saver and elevated thermal
+states also suppress settled guard and adjacent-page speculation while retaining
+visible coverage.
+Realtime-input expiry and final scale settling publish explicit render events so
+HIGH convergence does not depend on another pointer or draw. `PdfRenderCoordinator` independently owns
+asynchronous PDF rendering and multi-quality bitmap caches. Predicted strokes
+are transient and never enter history or storage. Layer order is currently
+runtime-only: storage, layer controls, and export migration remain future work.
 
-Cache eviction, prefetch selection, PDF queue policy, bitmap retirement, and
-render diagnostics are isolated as testable rendering-policy helpers. Android
-View callback timing remains in `HistoryCanvasView`.
+History and PDF retain separate queue, cache, and bitmap-retirement ownership.
+History draw passes only compose ready snapshots or the current immutable vector
+fallback; they never rasterize cache misses synchronously. Android View callback
+timing remains in `HistoryCanvasView`.
+
+Committed-content redraw requests retain `HistoryRedrawScheduler` input-idle
+coalescing, but its bridge publishes `CanvasSceneCoordinator` invalidation rather
+than directly rebuilding the history View. Scene publication, viewport motion,
+history/PDF resource readiness, and frame invalidation therefore converge on the
+shared `CanvasRenderCoordinator`; resource-specific demand and caches remain
+separate.
 
 ## Module boundary decision
 
