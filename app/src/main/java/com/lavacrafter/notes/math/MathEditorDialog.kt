@@ -138,40 +138,40 @@ data class MathEditorDraft(
                 circleMode = request.circleMode,
                 pointConstraintWidgetId = request.pointConstraintWidgetId,
                 pointConstraintLineIndex = request.pointConstraintLineIndex,
-                pointX = request.point?.x?.toString().orEmpty(),
-                pointY = request.point?.y?.toString().orEmpty(),
-                lineStartX = request.lineStart?.x?.toString().orEmpty(),
-                lineStartY = request.lineStart?.y?.toString().orEmpty(),
-                lineEndX = request.lineEnd?.x?.toString().orEmpty(),
-                lineEndY = request.lineEnd?.y?.toString().orEmpty(),
-                lineAngleDegrees = request.lineAngleDegrees?.toString().orEmpty(),
-                lineLengthInput = request.lineLength?.toString().orEmpty(),
-                circleCenterX = request.circleCenter?.x?.toString().orEmpty(),
-                circleCenterY = request.circleCenter?.y?.toString().orEmpty(),
-                circleRadius = request.circleRadius?.toString().orEmpty(),
-                circleRadiusPointX = request.circleRadiusPoint?.x?.toString().orEmpty(),
-                circleRadiusPointY = request.circleRadiusPoint?.y?.toString().orEmpty(),
-                circlePoint1X = request.circlePoint1?.x?.toString().orEmpty(),
-                circlePoint1Y = request.circlePoint1?.y?.toString().orEmpty(),
-                circlePoint2X = request.circlePoint2?.x?.toString().orEmpty(),
-                circlePoint2Y = request.circlePoint2?.y?.toString().orEmpty(),
-                circlePoint3X = request.circlePoint3?.x?.toString().orEmpty(),
-                circlePoint3Y = request.circlePoint3?.y?.toString().orEmpty(),
-                guessX = request.guess?.x?.toString().orEmpty(),
-                guessY = request.guess?.y?.toString().orEmpty(),
-                searchStartValue = request.searchStartValue?.toString().orEmpty(),
-                searchEndValue = request.searchEndValue?.toString().orEmpty(),
+                pointX = request.point?.x?.let(::editableMathDouble).orEmpty(),
+                pointY = request.point?.y?.let(::editableMathDouble).orEmpty(),
+                lineStartX = request.lineStart?.x?.let(::editableMathDouble).orEmpty(),
+                lineStartY = request.lineStart?.y?.let(::editableMathDouble).orEmpty(),
+                lineEndX = request.lineEnd?.x?.let(::editableMathDouble).orEmpty(),
+                lineEndY = request.lineEnd?.y?.let(::editableMathDouble).orEmpty(),
+                lineAngleDegrees = request.lineAngleDegrees?.let(::editableMathDouble).orEmpty(),
+                lineLengthInput = request.lineLength?.let(::editableMathDouble).orEmpty(),
+                circleCenterX = request.circleCenter?.x?.let(::editableMathDouble).orEmpty(),
+                circleCenterY = request.circleCenter?.y?.let(::editableMathDouble).orEmpty(),
+                circleRadius = request.circleRadius?.let(::editableMathDouble).orEmpty(),
+                circleRadiusPointX = request.circleRadiusPoint?.x?.let(::editableMathDouble).orEmpty(),
+                circleRadiusPointY = request.circleRadiusPoint?.y?.let(::editableMathDouble).orEmpty(),
+                circlePoint1X = request.circlePoint1?.x?.let(::editableMathDouble).orEmpty(),
+                circlePoint1Y = request.circlePoint1?.y?.let(::editableMathDouble).orEmpty(),
+                circlePoint2X = request.circlePoint2?.x?.let(::editableMathDouble).orEmpty(),
+                circlePoint2Y = request.circlePoint2?.y?.let(::editableMathDouble).orEmpty(),
+                circlePoint3X = request.circlePoint3?.x?.let(::editableMathDouble).orEmpty(),
+                circlePoint3Y = request.circlePoint3?.y?.let(::editableMathDouble).orEmpty(),
+                guessX = request.guess?.x?.let(::editableMathDouble).orEmpty(),
+                guessY = request.guess?.y?.let(::editableMathDouble).orEmpty(),
+                searchStartValue = request.searchStartValue?.let(::editableMathDouble).orEmpty(),
+                searchEndValue = request.searchEndValue?.let(::editableMathDouble).orEmpty(),
                 searchSelectionMode = request.searchSelectionMode,
-                searchRadius = request.searchRadius.toString(),
-                frameWidth = request.frameWidthPx.toString(),
-                frameHeight = request.frameHeightPx.toString(),
+                searchRadius = editableMathDouble(request.searchRadius),
+                frameWidth = editableMathDouble(request.frameWidthPx),
+                frameHeight = editableMathDouble(request.frameHeightPx),
                 nDivision = request.n.toString(),
-                angleValue = request.angle.toString(),
+                angleValue = editableMathDouble(request.angle),
                 useRadians = request.useRadians,
-                axisStartX = request.axisStart?.x?.toString().orEmpty(),
-                axisStartY = request.axisStart?.y?.toString().orEmpty(),
-                axisEndX = request.axisEnd?.x?.toString().orEmpty(),
-                axisEndY = request.axisEnd?.y?.toString().orEmpty(),
+                axisStartX = request.axisStart?.x?.let(::editableMathDouble).orEmpty(),
+                axisStartY = request.axisStart?.y?.let(::editableMathDouble).orEmpty(),
+                axisEndX = request.axisEnd?.x?.let(::editableMathDouble).orEmpty(),
+                axisEndY = request.axisEnd?.y?.let(::editableMathDouble).orEmpty(),
                 measurementDisplayMode = request.measurementDisplayMode,
                 gridVisible = request.gridVisible,
                 axisVisible = request.axisVisible,
@@ -187,15 +187,25 @@ internal fun MathEditorDraft.hasValidNumericInputs(): Boolean {
     fun optionalPositive(value: String) = value.isBlank() ||
         (parseMathNumericValue(value, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) > 0.0
     fun requiredPositive(value: String) = value.isNotBlank() && optionalPositive(value)
-    fun optionalPoint(x: String, y: String) = optionalCoordinate(x) && optionalCoordinate(y)
-    fun searchInputs() = optionalPoint(guessX, guessY) &&
-        optionalCoordinate(searchStartValue) && optionalCoordinate(searchEndValue)
+    fun optionalPoint(x: String, y: String) = if (x.isBlank() && y.isBlank()) {
+        true
+    } else {
+        x.isNotBlank() && y.isNotBlank() && parseMathCoordinate(x) != null && parseMathCoordinate(y) != null
+    }
+    fun requiredPoint(x: String, y: String) =
+        x.isNotBlank() && y.isNotBlank() && parseMathCoordinate(x) != null && parseMathCoordinate(y) != null
+    fun optionalRange(start: String, end: String) = if (start.isBlank() && end.isBlank()) {
+        true
+    } else {
+        start.isNotBlank() && end.isNotBlank() && parseMathCoordinate(start) != null && parseMathCoordinate(end) != null
+    }
+    fun searchInputs() = optionalPoint(guessX, guessY) && optionalRange(searchStartValue, searchEndValue)
 
     return when (operation) {
         MathEditorOperation.NEW_PAGE -> requiredPositive(frameWidth) && requiredPositive(frameHeight)
         MathEditorOperation.POINT -> when (pointMode) {
             MathPointDefinitionMode.COORDINATE,
-            MathPointDefinitionMode.INTEGER -> optionalPoint(pointX, pointY)
+            MathPointDefinitionMode.INTEGER -> requiredPoint(pointX, pointY)
             MathPointDefinitionMode.INTERSECTION,
             MathPointDefinitionMode.EXTREMUM_MIN,
             MathPointDefinitionMode.EXTREMUM_MAX -> searchInputs()

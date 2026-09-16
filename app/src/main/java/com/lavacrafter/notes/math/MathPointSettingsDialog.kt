@@ -38,8 +38,8 @@ data class MathPointSettingsDraft(
     companion object {
         fun fromWidget(widget: MathWidget, point: GeoObject.Point): MathPointSettingsDraft =
             MathPointSettingsDraft(
-                point.x.toString(),
-                point.y.toString(),
+                editableMathDouble(point.x),
+                editableMathDouble(point.y),
                 widget.measurementDisplayMode,
                 point.color,
             )

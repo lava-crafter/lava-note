@@ -80,10 +80,13 @@ enum class MathWidgetFrameHandle {
 }
 
 data class GeoObjectAnchor(
-    val x: Float,
-    val y: Float,
+    val x: Double,
+    val y: Double,
     val kind: GeoObjectAnchorKind = GeoObjectAnchorKind.GENERIC
-)
+) {
+    fun toMathPoint(): MathPoint = MathPoint(x, y)
+    fun toOffset(): Offset = Offset(x.toFloat(), y.toFloat())
+}
 
 data class MathWidgetAnchorHit(
     val widgetId: Long,
@@ -164,7 +167,7 @@ sealed class GeoObject {
         val constraintLineEndY: Double? = null,
     ) : GeoObject() {
         override fun anchors(): List<GeoObjectAnchor> {
-            return listOf(GeoObjectAnchor(x = x.toFloat(), y = y.toFloat(), kind = GeoObjectAnchorKind.CENTER))
+            return listOf(GeoObjectAnchor(x = x, y = y, kind = GeoObjectAnchorKind.CENTER))
         }
 
         override fun boundsOrNull(): RectF {
@@ -234,8 +237,8 @@ sealed class GeoObject {
     ) : GeoObject() {
         override fun anchors(): List<GeoObjectAnchor> {
             return listOf(
-                GeoObjectAnchor(x = startX.toFloat(), y = startY.toFloat(), kind = GeoObjectAnchorKind.START),
-                GeoObjectAnchor(x = endX.toFloat(), y = endY.toFloat(), kind = GeoObjectAnchorKind.END)
+                GeoObjectAnchor(x = startX, y = startY, kind = GeoObjectAnchorKind.START),
+                GeoObjectAnchor(x = endX, y = endY, kind = GeoObjectAnchorKind.END)
             )
         }
 
@@ -305,8 +308,8 @@ sealed class GeoObject {
     ) : GeoObject() {
         override fun anchors(): List<GeoObjectAnchor> {
             return listOf(
-                GeoObjectAnchor(x = centerX.toFloat(), y = centerY.toFloat(), kind = GeoObjectAnchorKind.CENTER),
-                GeoObjectAnchor(x = (centerX + radius).toFloat(), y = centerY.toFloat(), kind = GeoObjectAnchorKind.RADIUS)
+                GeoObjectAnchor(x = centerX, y = centerY, kind = GeoObjectAnchorKind.CENTER),
+                GeoObjectAnchor(x = centerX + radius, y = centerY, kind = GeoObjectAnchorKind.RADIUS)
             )
         }
 
@@ -618,7 +621,7 @@ data class MathWidget(
                 return@forEachIndexed
             }
             geoObject.anchors().forEachIndexed { anchorIndex, anchor ->
-                val documentAnchor = contentToDocument(Offset(anchor.x, anchor.y))
+                val documentAnchor = contentToDocument(anchor.toMathPoint()).toOffset()
                 if (distance(point, documentAnchor) <= hitRadiusPx) {
                     return MathWidgetAnchorHit(widgetId = id, objectIndex = objectIndex, anchorIndex = anchorIndex, anchor = anchor)
                 }

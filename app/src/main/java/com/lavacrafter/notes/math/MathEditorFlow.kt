@@ -457,8 +457,8 @@ private fun MathWidgetPickTarget.selectionMathPoint(widgets: List<MathWidget>, f
         }
         is MathWidgetPickTarget.Anchor -> {
             widgets.firstOrNull { it.id == anchorHit.widgetId }
-                ?.contentToDocument(MathPoint(anchorHit.anchor.x.toDouble(), anchorHit.anchor.y.toDouble()))
-                ?: MathPoint(anchorHit.anchor.x.toDouble(), anchorHit.anchor.y.toDouble())
+                ?.contentToDocument(anchorHit.anchor.toMathPoint())
+                ?: anchorHit.anchor.toMathPoint()
         }
         is MathWidgetPickTarget.PointOnLine -> MathPoint.from(projectedPoint)
     }

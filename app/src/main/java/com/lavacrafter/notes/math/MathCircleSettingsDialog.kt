@@ -37,7 +37,7 @@ data class MathCircleSettingsDraft(
     companion object {
         fun fromWidget(widget: MathWidget, circle: GeoObject.Circle): MathCircleSettingsDraft =
             MathCircleSettingsDraft(
-                circle.radius.toString(),
+                editableMathDouble(circle.radius),
                 widget.measurementDisplayMode,
                 circle.color,
             )

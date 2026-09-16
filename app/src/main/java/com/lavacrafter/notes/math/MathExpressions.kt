@@ -18,6 +18,7 @@ limitations under the License.
 
 import net.objecthunter.exp4j.Expression
 import net.objecthunter.exp4j.ExpressionBuilder
+import java.math.BigDecimal
 import net.objecthunter.exp4j.function.Function
 
 data class ParsedGraphInput(
@@ -30,6 +31,14 @@ data class MathNumericValue(
     val doubleValue: Double,
     val renderFloat: Float,
 )
+
+fun editableMathDouble(value: Double): String {
+    return if (value.isFinite()) {
+        BigDecimal.valueOf(value).stripTrailingZeros().toPlainString()
+    } else {
+        value.toString()
+    }
+}
 
 const val MAX_MATH_DOCUMENT_COORDINATE = 100_000_000.0
 
@@ -259,7 +268,13 @@ private fun insertImplicitMultiplication(input: String, variableName: String): S
         if (index > 0 && needsImplicitMultiplication(tokens[index - 1], token, variableName)) {
             builder.append('*')
         }
-        builder.append(token)
+        builder.append(
+            if (classifyToken(token, variableName) == TokenType.NUMBER && (token.contains('e') || token.contains('E'))) {
+                BigDecimal(token).toPlainString()
+            } else {
+                token
+            },
+        )
     }
     return builder.toString()
 }
@@ -294,7 +309,7 @@ private fun classifyToken(token: String, variableName: String): TokenType {
         token == ")" -> TokenType.CLOSE_PAREN
         token == "," -> TokenType.COMMA
         token in listOf("+", "-", "*", "/", "^") -> TokenType.OPERATOR
-        token.matches(Regex("^[0-9.]+$")) -> TokenType.NUMBER
+        token.matches(Regex("^(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?$")) -> TokenType.NUMBER
         token.matches(Regex("^[A-Za-z_][A-Za-z0-9_]*$")) && token.lowercase() in knownFunctions -> TokenType.FUNCTION
         token.matches(Regex("^[A-Za-z_][A-Za-z0-9_]*$")) || token == variableName -> TokenType.IDENTIFIER
         else -> TokenType.OTHER
@@ -317,6 +332,19 @@ private fun tokenizeExpression(input: String): List<String> {
                         index += 1
                     } else {
                         break
+                    }
+                }
+                if (index < input.length && (input[index] == 'e' || input[index] == 'E')) {
+                    var exponentEnd = index + 1
+                    if (exponentEnd < input.length && (input[exponentEnd] == '+' || input[exponentEnd] == '-')) {
+                        exponentEnd += 1
+                    }
+                    val exponentDigitsStart = exponentEnd
+                    while (exponentEnd < input.length && input[exponentEnd].isDigit()) {
+                        exponentEnd += 1
+                    }
+                    if (exponentEnd > exponentDigitsStart) {
+                        index = exponentEnd
                     }
                 }
                 tokens += input.substring(start, index)

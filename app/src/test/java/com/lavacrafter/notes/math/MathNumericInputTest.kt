@@ -42,6 +42,18 @@ class MathNumericInputTest {
     }
 
     @Test
+    fun editableDoubleAndScientificNotationRoundTripWithoutBreakingEulerMultiplication() {
+        val large = 16_777_217.125
+        val small = 1e-7
+        assertEquals("16777217.125", editableMathDouble(large))
+        assertEquals("0.0000001", editableMathDouble(small))
+        assertSameBits(large, parseMathCoordinate(editableMathDouble(large))!!.doubleValue)
+        assertSameBits(small, parseMathCoordinate(editableMathDouble(small))!!.doubleValue)
+        assertSameBits(small, parseMathCoordinate("1e-7")!!.doubleValue)
+        assertEquals(2.0 * Math.E, evaluateMathConstant("2e")!!, 1e-14)
+    }
+
+    @Test
     fun numberFormatterUsesMaximumDigitsAndNormalizesNegativeZero() {
         assertEquals("1.23", MathNumberFormatter.format(1.23001, 2))
         assertEquals("1.2", MathNumberFormatter.format(1.2, 6))
@@ -110,6 +122,45 @@ class MathNumericInputTest {
     }
 
     @Test
+    fun selectingPreciseCircleAnchorKeepsCenterBits() {
+        val center = MathPoint(16_777_217.125, -16_777_217.875)
+        val circle = GeoObject.Circle(center.x, center.y, 3.25)
+        val widget = MathWidget(id = 43L, geoObjects = listOf(circle))
+        val anchor = circle.anchors().first { it.kind == GeoObjectAnchorKind.CENTER }
+        val selected = MathEditorRequest(MathEditorOperation.POINT, center = MathPoint(0.0, 0.0))
+            .applyCanvasSelection(
+                target = MathWidgetPickTarget.Anchor(
+                    MathWidgetAnchorHit(widget.id, objectIndex = 0, anchorIndex = 0, anchor = anchor),
+                ),
+                documentPoint = Offset.Zero,
+                widgets = listOf(widget),
+            )
+
+        assertSameBits(center.x, selected.point!!.x)
+        assertSameBits(center.y, selected.point!!.y)
+    }
+
+    @Test
+    fun graphLineEndpointIntersectionUsesDoubleRange() {
+        val base = 16_777_217.125
+        val graph = GeoObject.FunctionGraph(
+            expression = "0",
+            domainStart = base,
+            domainEnd = base + 2.0,
+        )
+        val line = GeoObject.LineSegment(
+            startX = base,
+            startY = 0.0,
+            endX = base + 1.0,
+            endY = 1.0,
+        )
+
+        val intersection = nearestIntersection(listOf(graph, line), MathPoint(base, 0.0))!!
+        assertSameBits(base, intersection.x)
+        assertSameBits(0.0, intersection.y)
+    }
+
+    @Test
     fun graphZeroAndExtremumStayInDoubleDomain() {
         val exactAxis = 16_777_217.125
         val zero = nearestZeroPoint(
@@ -145,11 +196,19 @@ class MathNumericInputTest {
             pointWidget,
             pointWidget.geoObjects.single() as GeoObject.Point,
         ).copy(colorArgb = 0xFF123456.toInt())
+        assertSameBits(pointX, parseMathCoordinate(pointDraft.xText)!!.doubleValue)
         val updatedPointWidget = pointWidget.applyPointSettingsDraft(pointDraft)!!
         val updatedPoint = updatedPointWidget.geoObjects.single() as GeoObject.Point
         assertSameBits(pointX, updatedPoint.x)
         assertSameBits(pointY, updatedPoint.y)
         assertSameBits(pointX, updatedPointWidget.dependency!!.pointX!!)
+
+        val largePoint = GeoObject.Point(16_777_217.125, pointY)
+        val largeDraft = MathPointSettingsDraft.fromWidget(
+            MathWidget(geoObjects = listOf(largePoint)),
+            largePoint,
+        )
+        assertSameBits(largePoint.x, parseMathCoordinate(largeDraft.xText)!!.doubleValue)
 
         val radius = 1.12345678901234
         val circleWidget = MathWidget(
@@ -181,6 +240,22 @@ class MathNumericInputTest {
         assertFalse(base.copy(operation = MathEditorOperation.NEW_PAGE, frameWidth = "").hasValidNumericInputs())
         assertFalse(base.copy(operation = MathEditorOperation.NEW_PAGE, frameHeight = "").hasValidNumericInputs())
         assertTrue(base.copy(operation = MathEditorOperation.NEW_PAGE, frameWidth = "640", frameHeight = "420").hasValidNumericInputs())
+        assertFalse(base.copy(operation = MathEditorOperation.POINT, pointX = "12", pointY = "").hasValidNumericInputs())
+        assertTrue(base.copy(operation = MathEditorOperation.POINT, pointX = "12", pointY = "4").hasValidNumericInputs())
+        assertFalse(
+            base.copy(
+                operation = MathEditorOperation.ZERO,
+                searchStartValue = "-10",
+                searchEndValue = "",
+            ).hasValidNumericInputs(),
+        )
+        assertTrue(
+            base.copy(
+                operation = MathEditorOperation.ZERO,
+                searchStartValue = "-10",
+                searchEndValue = "10",
+            ).hasValidNumericInputs(),
+        )
     }
 
     @Test

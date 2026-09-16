@@ -684,17 +684,45 @@ private fun representedLineAxisRange(
     orientation: GraphOrientation,
     viewport: RectF?
 ): AxisRange? {
-    val represented = sampleRepresentedLine(line, viewport)
-    if (represented.size < 2) {
-        return null
+    val start = when (orientation) {
+        GraphOrientation.Y_OF_X -> line.startX
+        GraphOrientation.X_OF_Y -> line.startY
     }
-    val values = represented.map { point ->
-        when (orientation) {
-            GraphOrientation.Y_OF_X -> point.x
-            GraphOrientation.X_OF_Y -> point.y
+    val end = when (orientation) {
+        GraphOrientation.Y_OF_X -> line.endX
+        GraphOrientation.X_OF_Y -> line.endY
+    }
+    val direction = end - start
+    fun nonEmptyRange(first: Double, second: Double): AxisRange {
+        val left = min(first, second)
+        val right = max(first, second)
+        return if (right - left <= FUNCTION_ROOT_TOLERANCE) {
+            AxisRange(left - FUNCTION_ROOT_TOLERANCE, right + FUNCTION_ROOT_TOLERANCE)
+        } else {
+            AxisRange(left, right)
         }
     }
-    return orderedRange(values.minOrNull()?.toDouble() ?: return null, values.maxOrNull()?.toDouble() ?: return null)
+    val viewportStart = when (orientation) {
+        GraphOrientation.Y_OF_X -> viewport?.left?.toDouble()
+        GraphOrientation.X_OF_Y -> viewport?.top?.toDouble()
+    } ?: -MAX_MATH_DOCUMENT_COORDINATE
+    val viewportEnd = when (orientation) {
+        GraphOrientation.Y_OF_X -> viewport?.right?.toDouble()
+        GraphOrientation.X_OF_Y -> viewport?.bottom?.toDouble()
+    } ?: MAX_MATH_DOCUMENT_COORDINATE
+    return when (line.representation) {
+        LineRepresentation.SEGMENT -> nonEmptyRange(start, end)
+        LineRepresentation.RAY -> when {
+            abs(direction) <= GEOMETRY_EPSILON -> nonEmptyRange(start, start)
+            direction > 0.0 -> nonEmptyRange(start, max(start, viewportEnd))
+            else -> nonEmptyRange(min(start, viewportStart), start)
+        }
+        LineRepresentation.LINE -> if (abs(direction) <= GEOMETRY_EPSILON) {
+            nonEmptyRange(start, start)
+        } else {
+            nonEmptyRange(viewportStart, viewportEnd)
+        }
+    }
 }
 
 private fun pointOnRepresentedLine(point: Offset, line: GeoObject.LineSegment): Boolean {

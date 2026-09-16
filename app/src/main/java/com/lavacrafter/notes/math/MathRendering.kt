@@ -518,7 +518,7 @@ class MathWidgetRenderer(
         }
         widget.geoObjects.forEach { geoObject ->
             geoObject.anchors().forEach { anchor ->
-                drawHandle(canvas, Offset(anchor.x, anchor.y), radius, strokeScale)
+                drawHandle(canvas, anchor.toOffset(), radius, strokeScale)
             }
         }
     }
