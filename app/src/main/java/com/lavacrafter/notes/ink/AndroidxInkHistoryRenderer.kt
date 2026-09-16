@@ -175,8 +175,8 @@ data class HistoryTileFrameDiagnostics(
     val qualityFloor: Float = HistoryTileQualityContract.MIN_VISIBLE_EFFECTIVE_DENSITY,
     /** Number of actually drawn snapshots below [qualityFloor]; normal rendering keeps this at zero. */
     val belowVisibleDensityFloorCount: Int = 0,
-    /** Visible tiles using an explicitly proven append-safe composite base. */
-    val appendSafeCompositeTileCount: Int = 0,
+    /** Visible pages using a source BASE whose mutation-dirty pixels are owned elsewhere. */
+    val continuityBasePageCount: Int = 0,
     /** Exact-current visible-high entries protected across all currently visible pages. */
     val protectedVisibleTileCount: Int = 0,
     val protectedVisibleBytesKb: Int = 0,
@@ -800,10 +800,14 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
         ) ?: return false
         val saveCount = canvas.save()
         try {
-            if (stroke.coordinateSpace == StrokeCoordinateSpace.PageLocal) {
-                canvas.translate(
+            when (stroke.coordinateSpace) {
+                StrokeCoordinateSpace.PageLocal -> canvas.translate(
                     (pageRectDocument.left.toDouble() - localDocumentOriginX).toFloat(),
                     (pageRectDocument.top.toDouble() - localDocumentOriginY).toFloat(),
+                )
+                StrokeCoordinateSpace.DocumentGlobal -> canvas.translate(
+                    -localDocumentOriginX.toFloat(),
+                    -localDocumentOriginY.toFloat(),
                 )
             }
             // Canvas is already transformed; this tells Ink the real screen scale for sampling.

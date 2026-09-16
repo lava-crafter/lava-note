@@ -22,6 +22,7 @@ class CanvasEraserControllerTest {
         val removedStroke = testStroke(id = 7)
         var redrawCount = 0
         var persistedIds: List<Int>? = null
+        var discardedHandoffIds: Set<Int>? = null
         var requestedRadius = -1f
         val controller = CanvasEraserController(
             state = StrokeInputState(CanvasUiState(initialSavedCanvasPageHeight = null)),
@@ -33,6 +34,7 @@ class CanvasEraserControllerTest {
             historyRedrawScheduler = ImmediateHistoryRedrawScheduler(onCommittedRedraw = { redrawCount += 1 }),
             currentBranchIdProvider = { "main" },
             persistRemovedStrokeIds = { _, ids -> persistedIds = ids },
+            discardErasedStrokeHandoffs = { discardedHandoffIds = it },
         )
 
         val event = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_MOVE, 10f, 20f, 0)
@@ -50,6 +52,7 @@ class CanvasEraserControllerTest {
         assertEquals(1, redrawCount)
         assertEquals(30f, requestedRadius, 0.0001f)
         assertEquals(listOf(7), persistedIds)
+        assertEquals(setOf(7), discardedHandoffIds)
     }
 
     @Test

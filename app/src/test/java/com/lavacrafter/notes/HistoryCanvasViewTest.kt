@@ -429,7 +429,7 @@ class HistoryCanvasViewTest {
     }
 
     @Test
-    fun stableRenderScaleApplyRunnableReschedulesWhileHoldRemainsActive() {
+    fun stableRenderScaleApplyRunnableDefersWithoutPollingWhileHoldRemainsActive() {
         val view = testHistoryCanvasView()
 
         view.setInteracting(true)
@@ -438,7 +438,7 @@ class HistoryCanvasViewTest {
         assertTrue(getPrivateBoolean(view, "pendingStableRenderScaleApply"))
         runPrivateRunnable(view, "stableRenderScaleApplyRunnable")
 
-        assertTrue(getPrivateBoolean(view, "pendingStableRenderScaleApply"))
+        assertFalse(getPrivateBoolean(view, "pendingStableRenderScaleApply"))
     }
 
     @Test

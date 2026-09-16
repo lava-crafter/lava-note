@@ -156,6 +156,7 @@ internal class CanvasStrokeSession(
         historyRedrawScheduler = historyRedrawScheduler,
         currentBranchIdProvider = currentBranchIdProvider,
         persistRemovedStrokeIds = persistRemovedStrokeIds,
+        discardErasedStrokeHandoffs = strokeController::discardErasedStrokes,
     )
 
     init {

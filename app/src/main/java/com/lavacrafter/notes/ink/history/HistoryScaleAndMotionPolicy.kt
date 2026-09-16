@@ -49,9 +49,9 @@ internal object HistoryMotionPolicy {
 
     fun planFor(state: HistoryMotionState): HistoryMotionPlan = when (state) {
         HistoryMotionState.SETTLED -> HistoryMotionPlan(true, true, true, false)
-        // A bounded guard keeps newly exposed edges sharp during ordinary drags. Budget fitting
-        // drops guard work before visible HIGH, while far/fast movement remains BASE-only.
-        HistoryMotionState.PAN -> HistoryMotionPlan(true, true, false, true)
+        // Motion is composition-only: keep drawing retained HIGH plus BASE/vector continuity, but
+        // do not change quality underneath the pointer or burn CPU on demand that moves each frame.
+        HistoryMotionState.PAN -> HistoryMotionPlan(false, false, false, true)
         HistoryMotionState.FAST_MOVE,
         HistoryMotionState.ZOOM_UNSETTLED,
         HistoryMotionState.REALTIME_INK,

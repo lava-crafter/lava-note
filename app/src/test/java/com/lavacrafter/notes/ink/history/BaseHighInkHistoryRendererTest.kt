@@ -3,11 +3,13 @@ package com.lavacrafter.notes.ink.history
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.RectF
 import android.util.Size
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.ink.HistoryViewportInteraction
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
+import com.lavacrafter.notes.ink.HistoryPrefetchEnvironment
 import com.lavacrafter.notes.ink.HistoryTileFrameDiagnostics
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
@@ -138,12 +140,113 @@ class BaseHighInkHistoryRendererTest {
     }
 
     @Test
+    fun removalKeepsUnchangedHighPixelsAndClearsOnlyTheDirtyRegionWhileReplacementBuilds() {
+        val rasterizer = ColorRasterizer(blockCall = 3)
+        val renderer = renderer(rasterizer)
+        val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val drawingData = DrawingData()
+        val removedStroke = testStroke(42)
+        drawingData.strokes.addAll(listOf(removedStroke, testStroke(43)))
+        val first = state(drawingData, backgroundRenderer)
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+        try {
+            renderer.prepare(first)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+
+            drawingData.strokes.remove(removedStroke)
+            val removed = first.copy(
+                sceneGeneration = 2L,
+                contentRevision = drawingData.contentRevision,
+                historyInvalidationScope = HistoryInvalidationScope.strokesRemoved(listOf(removedStroke)),
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            )
+            renderer.prepare(removed)
+            assertTrue(rasterizer.blockedCallStarted.await(2, TimeUnit.SECONDS))
+
+            val frame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            val frameCanvas = Canvas(frame)
+            val vectorPaint = Paint().apply { color = Color.GREEN }
+            renderer.render(frameCanvas, removed) {
+                frameCanvas.drawRect(0f, 0f, 100f, 100f, vectorPaint)
+            }
+
+            assertEquals(Color.GREEN, frame.getPixel(20, 20))
+            assertEquals(128, Color.alpha(frame.getPixel(50, 50)))
+            assertTrue(Color.blue(frame.getPixel(50, 50)) > 240)
+            assertEquals(1, diagnostics?.continuityBasePageCount)
+            frame.recycle()
+        } finally {
+            rasterizer.releaseBlockedCall.countDown()
+            renderer.close()
+            backgroundRenderer.close()
+        }
+    }
+
+    @Test
+    fun removalUsesCurrentBaseForDirtyPixelsWithoutDroppingUnchangedHigh() {
+        val rasterizer = ColorRasterizer(blockCall = 4)
+        val renderer = renderer(rasterizer)
+        val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val drawingData = DrawingData()
+        val removedStroke = testStroke(42)
+        drawingData.strokes.add(removedStroke)
+        val first = state(drawingData, backgroundRenderer)
+        try {
+            renderer.prepare(first)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+
+            drawingData.strokes.remove(removedStroke)
+            val removed = first.copy(
+                sceneGeneration = 2L,
+                contentRevision = drawingData.contentRevision,
+                historyInvalidationScope = HistoryInvalidationScope.strokesRemoved(listOf(removedStroke)),
+            )
+            renderer.prepare(removed)
+            assertTrue(rasterizer.blockedCallStarted.await(2, TimeUnit.SECONDS))
+
+            val frame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            renderer.render(Canvas(frame), removed) { }
+
+            assertEquals(128, Color.alpha(frame.getPixel(20, 20)))
+            assertTrue(Color.red(frame.getPixel(20, 20)) > 240)
+            assertTrue(Color.blue(frame.getPixel(50, 50)) > 240)
+            frame.recycle()
+        } finally {
+            rasterizer.releaseBlockedCall.countDown()
+            renderer.close()
+            backgroundRenderer.close()
+        }
+    }
+
+    @Test
+    fun powerSaveKeepsVisibleCoverageButSkipsGuardRaster() {
+        val rasterizer = ColorRasterizer(blockCall = null)
+        val renderer = renderer(rasterizer)
+        val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val state = state(DrawingData(), backgroundRenderer).copy(
+            canvasDimensions = Size(2_000, 100),
+            viewportRect = RectF(0f, 0f, 100f, 100f),
+            prefetchEnvironment = HistoryPrefetchEnvironment(powerSaveMode = true),
+        )
+        try {
+            renderer.prepare(state)
+
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            assertEquals(2, rasterizer.callCount.get())
+        } finally {
+            renderer.close()
+            backgroundRenderer.close()
+        }
+    }
+
+    @Test
     fun drawnCurrentSnapshotConfirmsFinishedStrokeHandoffIdentity() {
         val rasterizer = ColorRasterizer(blockCall = null, renderedStrokeIds = setOf(42))
         val renderer = renderer(rasterizer)
         val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
         val confirmations = mutableListOf<RenderedStrokeConfirmation>()
-        val state = state(DrawingData(), backgroundRenderer).copy(onRenderedStrokeIds = confirmations::add)
+        val drawingData = DrawingData().apply { strokes.add(testStroke(42)) }
+        val state = state(drawingData, backgroundRenderer).copy(onRenderedStrokeIds = confirmations::add)
         try {
             renderer.prepare(state)
             assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
@@ -189,7 +292,7 @@ class BaseHighInkHistoryRendererTest {
 
             assertEquals(128, Color.alpha(frame.getPixel(50, 50)))
             assertTrue(Color.blue(frame.getPixel(50, 50)) > 240)
-            assertEquals(1, diagnostics?.appendSafeCompositeTileCount)
+            assertEquals(1, diagnostics?.continuityBasePageCount)
             frame.recycle()
         } finally {
             rasterizer.releaseBlockedCall.countDown()
@@ -224,7 +327,7 @@ class BaseHighInkHistoryRendererTest {
             val frame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
             renderer.render(Canvas(frame), appended) { }
 
-            assertEquals(0, diagnostics?.appendSafeCompositeTileCount)
+            assertEquals(0, diagnostics?.continuityBasePageCount)
             frame.recycle()
         } finally {
             rasterizer.releaseBlockedCall.countDown()
@@ -263,7 +366,7 @@ class BaseHighInkHistoryRendererTest {
             var vectorDrawCount = 0
             renderer.render(Canvas(frame), reordered) { vectorDrawCount += 1 }
 
-            assertEquals(0, diagnostics?.appendSafeCompositeTileCount)
+            assertEquals(0, diagnostics?.continuityBasePageCount)
             assertEquals(3, vectorDrawCount)
             frame.recycle()
         } finally {

@@ -159,13 +159,18 @@ unaffected HIGH tiles and rebuilds only padded tiles intersecting the appended
 stroke bounds. During that rebuild, the history View draws appended strokes as an
 exact vector tail over retained tiles. Its draw confirmation releases the realtime
 copy; the same history View later replaces the vector tail and dirty HIGH tiles
-atomically. There is no third handoff View. Remove, replace, hidden-set, geometry,
-and unknown mutations reject
-preceding snapshots. A bounded scratch-backed transition allowance prevents the
+atomically. There is no third handoff View. A verified removal retains preceding
+BASE/HIGH only outside conservative removed-stroke bounds; the dirty region is
+drawn from the current BASE or immutable vector scene until replacement HIGH is
+ready. Replace, hidden-set, geometry, and unknown mutations reject preceding
+snapshots. A bounded scratch-backed transition allowance prevents the
 dirty handoff from deadlocking under normal cache pressure, and target planning
 selects a lower resident HIGH bucket instead of permanently suppressing HIGH.
 Settled HIGH scale buckets cover the canvas zoom range through `10x`; motion
-continues to reproject the last presented HIGH without starting raster work.
+continues to reproject the last presented HIGH and requests only continuity BASE
+work, without starting moving HIGH/guard work. Battery saver and elevated thermal
+states also suppress settled guard and adjacent-page speculation while retaining
+visible coverage.
 Realtime-input expiry and final scale settling publish explicit render events so
 HIGH convergence does not depend on another pointer or draw. `PdfRenderCoordinator` independently owns
 asynchronous PDF rendering and multi-quality bitmap caches. Predicted strokes

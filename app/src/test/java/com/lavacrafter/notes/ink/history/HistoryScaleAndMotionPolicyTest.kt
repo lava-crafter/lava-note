@@ -37,11 +37,11 @@ class HistoryScaleAndMotionPolicyTest {
     }
 
     @Test
-    fun ordinaryPanKeepsVisibleHighAndGuardWhileHoldingBucket() {
+    fun ordinaryPanReusesCoverageWithoutStartingHighRasterWork() {
         val plan = HistoryMotionPolicy.planFor(HistoryMotionState.PAN)
 
-        assertTrue(plan.enqueueVisibleHigh)
-        assertTrue(plan.includeHighGuard)
+        assertFalse(plan.enqueueVisibleHigh)
+        assertFalse(plan.includeHighGuard)
         assertFalse(plan.includeAdjacentBase)
         assertTrue(plan.holdStableHighBucket)
     }

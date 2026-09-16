@@ -71,16 +71,18 @@ internal class CanvasStrokeController(
         val committedContentRevision: Long,
         val sceneGeneration: Long,
         val inkId: InProgressStrokeId,
+        val inkView: InProgressStrokesView,
         val queuedAtUptimeMillis: Long,
         val cleanupEvent: MotionEvent?,
         val repairAttempts: Int = 0,
+        val cleanupOnlyReason: String? = null,
     )
 
     private data class SupersededRealtimeStroke(
         val strokeId: Int,
         val inkId: InProgressStrokeId,
         val cleanupEvent: MotionEvent?,
-        val inkView: InProgressStrokesView?,
+        val inkView: InProgressStrokesView,
     )
 
     private val committedInkIdOrder = ArrayDeque<InProgressStrokeId>()
@@ -254,14 +256,14 @@ internal class CanvasStrokeController(
         inkView: InProgressStrokesView?,
         confirmation: RenderedStrokeConfirmation,
     ) {
-        if (confirmation.strokeIds.isEmpty() || inkView == null) return
-        historyHandoffInkView = inkView
+        if (confirmation.strokeIds.isEmpty()) return
+        if (inkView != null) historyHandoffInkView = inkView
         val confirmed = pendingHistoryHandoffsByStrokeId.values.filter { pending ->
             pending.strokeId in confirmation.strokeIds && isValidHistoryConfirmation(pending, confirmation)
         }
         val released = confirmed.filter { pending ->
             removeOrCancelRealtimeInkStroke(
-                inkView = inkView,
+                inkView = pending.inkView,
                 inkId = pending.inkId,
                 strokeId = pending.strokeId,
                 cleanupEvent = pending.cleanupEvent,
@@ -288,31 +290,45 @@ internal class CanvasStrokeController(
 
     /** Releases source ink after shape recognition replaces it with a new stroke ID. */
     fun discardSupersededShapeSourceStrokes(strokeIds: Set<Int>) {
+        discardPendingHistoryHandoffs(strokeIds, reason = "shape-source-superseded")
+    }
+
+    /** An erased committed stroke can no longer receive a history visibility confirmation. */
+    fun discardErasedStrokes(strokeIds: Set<Int>) {
+        discardPendingHistoryHandoffs(strokeIds, reason = "stroke-erased")
+    }
+
+    private fun discardPendingHistoryHandoffs(strokeIds: Set<Int>, reason: String) {
         if (strokeIds.isEmpty()) return
         val targets = strokeIds.mapNotNull { strokeId ->
             pendingHistoryHandoffsByStrokeId[strokeId]?.let { pending ->
-                SupersededRealtimeStroke(strokeId, pending.inkId, pending.cleanupEvent, historyHandoffInkView)
+                SupersededRealtimeStroke(strokeId, pending.inkId, pending.cleanupEvent, pending.inkView)
             }
         }.distinctBy { it.inkId }
 
         targets.forEach { target ->
-            val released = if (target.inkView != null) {
-                removeOrCancelRealtimeInkStroke(
-                    inkView = target.inkView,
+            pendingHistoryHandoffsByStrokeId[target.strokeId]?.let { pending ->
+                pendingHistoryHandoffsByStrokeId[target.strokeId] = pending.copy(cleanupOnlyReason = reason)
+            }
+            val released = removeOrCancelRealtimeInkStroke(
+                inkView = target.inkView,
+                inkId = target.inkId,
+                strokeId = target.strokeId,
+                cleanupEvent = target.cleanupEvent,
+                reason = reason,
+            )
+            if (released) {
+                clearPendingHistoryHandoff(target.strokeId, target.inkId, recycleEvent = false)
+            } else {
+                completionTracker.markFailed(
                     inkId = target.inkId,
                     strokeId = target.strokeId,
-                    cleanupEvent = target.cleanupEvent,
-                    reason = "shape-source-superseded",
+                    reason = "$reason-realtime-cleanup-failed",
                 )
-            } else {
-                clearFinishedInkTrackingAfterRemove(target.inkId)
-                recycleCleanupEvent(target.cleanupEvent)
-                true
             }
-            if (released) clearPendingHistoryHandoff(target.strokeId, target.inkId, recycleEvent = false)
         }
-        logHandoffDebug("shapeSourceSuperseded: strokeIds=$strokeIds realtimeTargets=${targets.size}")
-        logHandoffState("discardSupersededShapeSourceStrokes")
+        logHandoffDebug("discardPendingHistoryHandoffs: reason=$reason strokeIds=$strokeIds realtimeTargets=${targets.size}")
+        logHandoffState("discardPendingHistoryHandoffs")
     }
 
     private fun clearHandoffState() {
@@ -382,6 +398,7 @@ internal class CanvasStrokeController(
             sceneGeneration = pendingInkStrokeMetadataByInkId[inkId]?.startSceneGeneration
                 ?: currentSceneGenerationProvider(),
             inkId = inkId,
+            inkView = inkView,
             queuedAtUptimeMillis = android.os.SystemClock.uptimeMillis(),
             cleanupEvent = cleanupEvent,
         )
@@ -468,6 +485,30 @@ internal class CanvasStrokeController(
         }
 
         expired.forEach { pending ->
+            val cleanupOnlyReason = pending.cleanupOnlyReason
+            if (cleanupOnlyReason != null) {
+                val released = removeOrCancelRealtimeInkStroke(
+                    inkView = pending.inkView,
+                    inkId = pending.inkId,
+                    strokeId = pending.strokeId,
+                    cleanupEvent = pending.cleanupEvent,
+                    reason = cleanupOnlyReason,
+                )
+                if (released) {
+                    clearPendingHistoryHandoff(pending.strokeId, pending.inkId, recycleEvent = false)
+                } else {
+                    pendingHistoryHandoffsByStrokeId[pending.strokeId] = pending.copy(
+                        queuedAtUptimeMillis = now,
+                        repairAttempts = pending.repairAttempts + 1,
+                    )
+                    completionTracker.markFailed(
+                        inkId = pending.inkId,
+                        strokeId = pending.strokeId,
+                        reason = "$cleanupOnlyReason-realtime-cleanup-failed",
+                    )
+                }
+                return@forEach
+            }
             val repaired = pending.copy(
                 queuedAtUptimeMillis = now,
                 repairAttempts = pending.repairAttempts + 1,

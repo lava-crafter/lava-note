@@ -26,7 +26,7 @@ internal object HistoryTilePlanner {
         completionStamp: HistoryCompletionStamp,
         demandRevision: Long,
         mutationKind: HistoryMutationKind = HistoryMutationKind.NONE,
-        appendDirtyBoundsByPageId: Map<Long, List<HistoryRect>> = emptyMap(),
+        mutationDirtyBoundsByPageId: Map<Long, List<HistoryRect>> = emptyMap(),
         appendStrokeIds: Set<Int> = emptySet(),
     ): HistoryTileDemand {
         val visiblePages = scene.pages.filter { it.identity.documentRect.intersects(viewport) }
@@ -81,7 +81,7 @@ internal object HistoryTilePlanner {
             contentIdentity = scene.identity,
             targetHighBucket = targetHighBucket,
             mutationKind = mutationKind,
-            appendDirtyBoundsByPageId = appendDirtyBoundsByPageId,
+            mutationDirtyBoundsByPageId = mutationDirtyBoundsByPageId,
             appendStrokeIds = appendStrokeIds,
             visibleBase = visibleBase,
             visibleHigh = visibleHigh,

@@ -246,8 +246,9 @@ class HistoryCanvasView : View {
     private val stableRenderScaleApplyRunnable = Runnable {
         pendingStableRenderScaleApply = false
         if (shouldHoldStableRenderScale()) {
-            logDebug("pdfSettleRefresh: scheduled reason=stable_scale_hold")
-            scheduleStableRenderScaleApplyIfNeeded()
+            // The interaction-end path schedules the one required settle application. Polling
+            // throughout a long gesture only wakes the UI thread without making progress.
+            logDebug("pdfSettleRefresh: deferred reason=stable_scale_hold")
             return@Runnable
         }
         if (applyRequestedRenderScaleBucket()) {
@@ -959,6 +960,7 @@ class HistoryCanvasView : View {
             historyCoverageReuseContextSignature = historyCoverageReuseContextSignature(),
             immediateViewportCatchUp = forceViewportCatchUpAfterInteraction,
             settledIdleDurationMs = settledIdleDurationMs(),
+            prefetchEnvironment = resolveHistoryPrefetchEnvironment(),
         )
     }
 
@@ -1246,6 +1248,7 @@ class HistoryCanvasView : View {
             immediateViewportCatchUp = forceViewportCatchUpAfterInteraction,
             prefetchInteractionHint = historyPrefetchInteractionHint,
             settledIdleDurationMs = settledIdleDurationMs(),
+            prefetchEnvironment = resolveHistoryPrefetchEnvironment(),
         )
         clearBeforeHistoryRender(canvas, historyRenderState)
         logHistoryFrame(

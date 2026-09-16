@@ -45,9 +45,9 @@ internal class HistoryRenderCoordinator(
     private var renderGeneration = 0L
     private var committedHighKeys = emptySet<HistoryHighKey>()
     private var fallbackHighKeys = emptySet<HistoryHighKey>()
-    private var appendDirtyTargetKeys = emptySet<HistoryHighKey>()
-    private var appendTransitionActive = false
-    private var appendSafeBaseKeys = emptySet<HistoryBaseKey>()
+    private var mutationDirtyTargetKeys = emptySet<HistoryHighKey>()
+    private var mutationTransitionKind = HistoryMutationKind.NONE
+    private var continuityBaseKeys = emptySet<HistoryBaseKey>()
     private var presentationGeneration = 0L
     private var staleCompletionCount = 0L
     private var admissionFailureCount = 0L
@@ -59,26 +59,26 @@ internal class HistoryRenderCoordinator(
             if (closed || demand.revision < (currentDemand?.revision ?: Long.MIN_VALUE)) return demand
             val previousDemand = currentDemand
             val previousIdentity = currentDemand?.contentIdentity
-            val wasAppendTransitionActive = appendTransitionActive
+            val previousTransitionKind = mutationTransitionKind
             val previouslyPresentedHigh = (committedHighKeys + fallbackHighKeys)
                 .filterTo(linkedSetOf(), highCache::contains)
             currentDemand = demand
             if (previousIdentity != null && previousIdentity != demand.contentIdentity) {
-                if (demand.mutationKind == HistoryMutationKind.APPEND) {
+                if (demand.mutationKind.isBoundedTransition) {
                     committedHighKeys = emptySet()
                     fallbackHighKeys = previouslyPresentedHigh
-                    appendDirtyTargetKeys = emptySet()
-                    appendTransitionActive = true
+                    mutationDirtyTargetKeys = emptySet()
+                    mutationTransitionKind = demand.mutationKind
                 } else {
                     committedHighKeys = emptySet()
                     fallbackHighKeys = emptySet()
-                    appendDirtyTargetKeys = emptySet()
-                    appendTransitionActive = false
+                    mutationDirtyTargetKeys = emptySet()
+                    mutationTransitionKind = HistoryMutationKind.NONE
                 }
                 presentationGeneration += 1L
-                appendSafeBaseKeys = if (demand.mutationKind == HistoryMutationKind.APPEND) {
-                    val sourceBaseKeys = if (wasAppendTransitionActive) {
-                        appendSafeBaseKeys
+                continuityBaseKeys = if (demand.mutationKind.isBoundedTransition) {
+                    val sourceBaseKeys = if (previousTransitionKind.isBoundedTransition) {
+                        continuityBaseKeys
                     } else {
                         previousDemand.orEmptyBaseKeys()
                     }
@@ -88,15 +88,15 @@ internal class HistoryRenderCoordinator(
                     emptySet()
                 }
                 baseCache.invalidate {
-                    it.pageIdentity.content != demand.contentIdentity && it !in appendSafeBaseKeys
+                    it.pageIdentity.content != demand.contentIdentity && it !in continuityBaseKeys
                 }
                 highCache.invalidate {
                     it.pageIdentity.content != demand.contentIdentity && it !in fallbackHighKeys
                 }
             }
-            if (appendTransitionActive && demand.mutationKind == HistoryMutationKind.APPEND) {
-                configureAppendPresentationLocked(demand)
-            } else if (!appendTransitionActive) {
+            if (mutationTransitionKind.isBoundedTransition && demand.mutationKind == mutationTransitionKind) {
+                configureMutationPresentationLocked(demand)
+            } else if (!mutationTransitionKind.isBoundedTransition) {
                 updateSameContentPresentationLocked(demand)
             }
             queue.removeIf { it.key !in demand.requestsByKey }
@@ -113,9 +113,9 @@ internal class HistoryRenderCoordinator(
 
     fun getBase(key: HistoryBaseKey): HistoryBitmapSnapshot<HistoryBaseKey>? = baseCache.get(key)
     fun getHigh(key: HistoryHighKey): HistoryBitmapSnapshot<HistoryHighKey>? = highCache.get(key)
-    fun getAppendSafeBase(pageIdentity: HistoryPageIdentity): HistoryBitmapSnapshot<HistoryBaseKey>? {
+    fun getContinuityBase(pageIdentity: HistoryPageIdentity): HistoryBitmapSnapshot<HistoryBaseKey>? {
         val key = synchronized(lock) {
-            appendSafeBaseKeys.firstOrNull { it.pageIdentity.sameStablePage(pageIdentity) }
+            continuityBaseKeys.firstOrNull { it.pageIdentity.sameStablePage(pageIdentity) }
         } ?: return null
         return baseCache.get(key)
     }
@@ -127,11 +127,11 @@ internal class HistoryRenderCoordinator(
         HistoryHighPresentation(
             currentKeys = committedHighKeys.toSet(),
             fallbackKeys = fallbackHighKeys.toSet(),
-            appendTransitionActive = appendTransitionActive,
+            mutationKind = mutationTransitionKind,
         )
     }
 
-    fun isAppendTransitionActive(): Boolean = synchronized(lock) { appendTransitionActive }
+    fun mutationTransitionKind(): HistoryMutationKind = synchronized(lock) { mutationTransitionKind }
 
     fun hasPendingWork(): Boolean = synchronized(lock) { renderingKey != null || queue.size() > 0 }
 
@@ -150,9 +150,9 @@ internal class HistoryRenderCoordinator(
             failures.clear()
             committedHighKeys = emptySet()
             fallbackHighKeys = emptySet()
-            appendDirtyTargetKeys = emptySet()
-            appendTransitionActive = false
-            appendSafeBaseKeys = emptySet()
+            mutationDirtyTargetKeys = emptySet()
+            mutationTransitionKind = HistoryMutationKind.NONE
+            continuityBaseKeys = emptySet()
             renderGeneration += 1L
         }
     }
@@ -174,11 +174,11 @@ internal class HistoryRenderCoordinator(
             failedRequestCount = failures.size,
             staleCompletionCount = staleCompletionCount,
             admissionFailureCount = admissionFailureCount,
-            appendSafeBaseCount = appendSafeBaseKeys.size,
+            continuityBaseCount = continuityBaseKeys.size,
             budgetBlockedVisibleHighCount = demand?.budgetBlockedVisibleHighCount ?: 0,
             fallbackHighCount = fallbackHighKeys.size,
-            appendDirtyPendingCount = appendDirtyTargetKeys.count { !highCache.contains(it) },
-            appendTransitionActive = appendTransitionActive,
+            mutationDirtyPendingCount = mutationDirtyTargetKeys.count { !highCache.contains(it) },
+            mutationTransitionKind = mutationTransitionKind,
         )
     }
 
@@ -197,9 +197,9 @@ internal class HistoryRenderCoordinator(
                     currentDemand = null
                     committedHighKeys = emptySet()
                     fallbackHighKeys = emptySet()
-                    appendDirtyTargetKeys = emptySet()
-                    appendTransitionActive = false
-                    appendSafeBaseKeys = emptySet()
+                    mutationDirtyTargetKeys = emptySet()
+                    mutationTransitionKind = HistoryMutationKind.NONE
+                    continuityBaseKeys = emptySet()
                     renderGeneration += 1L
                     baseCache.clear()
                     highCache.clear()
@@ -216,7 +216,7 @@ internal class HistoryRenderCoordinator(
                     )
                     baseCache.trimToBytes(
                         baseCache.budgetBytes / 2L,
-                        protectedKeys = demand?.visibleBaseKeys.orEmpty() + appendSafeBaseKeys,
+                        protectedKeys = demand?.visibleBaseKeys.orEmpty() + continuityBaseKeys,
                     )
                 }
             }
@@ -231,9 +231,9 @@ internal class HistoryRenderCoordinator(
             currentDemand = null
             committedHighKeys = emptySet()
             fallbackHighKeys = emptySet()
-            appendDirtyTargetKeys = emptySet()
-            appendTransitionActive = false
-            appendSafeBaseKeys = emptySet()
+            mutationDirtyTargetKeys = emptySet()
+            mutationTransitionKind = HistoryMutationKind.NONE
+            continuityBaseKeys = emptySet()
             presentationGeneration += 1L
             renderGeneration += 1L
             baseCache.clear()
@@ -250,9 +250,9 @@ internal class HistoryRenderCoordinator(
             currentDemand = null
             committedHighKeys = emptySet()
             fallbackHighKeys = emptySet()
-            appendDirtyTargetKeys = emptySet()
-            appendTransitionActive = false
-            appendSafeBaseKeys = emptySet()
+            mutationDirtyTargetKeys = emptySet()
+            mutationTransitionKind = HistoryMutationKind.NONE
+            continuityBaseKeys = emptySet()
             renderGeneration += 1L
             workerJob?.cancel()
         }
@@ -290,8 +290,7 @@ internal class HistoryRenderCoordinator(
         val result = try {
             rasterizer.rasterize(job.request) {
                 synchronized(lock) {
-                    closed || generation != renderGeneration || renderingKey != job.key ||
-                        job.key !in currentDemand?.requestsByKey.orEmpty()
+                    shouldCancelRasterLocked(job, generation)
                 }
             }
         } catch (_: OutOfMemoryError) {
@@ -315,9 +314,10 @@ internal class HistoryRenderCoordinator(
             workerJob = null
             val demand = currentDemand
             val currentRequest = demand?.requestsByKey?.get(job.key)
-            val stillCurrent = !closed && generation == renderGeneration && currentRequest != null
+            val contentStillCurrent = !closed && generation == renderGeneration && demand != null &&
+                job.key.pageIdentity.content == demand.contentIdentity
             when (result) {
-                is HistoryRasterResult.Success -> if (stillCurrent) {
+                is HistoryRasterResult.Success -> if (contentStillCurrent) {
                     val snapshot = HistoryBitmapSnapshot(
                         key = job.key,
                         bitmap = result.bitmap,
@@ -328,16 +328,18 @@ internal class HistoryRenderCoordinator(
                     )
                     val admission = admitLocked(snapshot)
                     if (admission.admission == HistoryCacheAdmission.ADMITTED) {
-                        if (job.key is HistoryBaseKey && job.key in demand.visibleBaseKeys && !appendTransitionActive) {
-                            retireAppendSafeBaseForPageLocked(job.key.pageIdentity)
+                        if (job.key is HistoryBaseKey && job.key in demand.visibleBaseKeys &&
+                            !mutationTransitionKind.isBoundedTransition
+                        ) {
+                            retireContinuityBaseForPageLocked(job.key.pageIdentity)
                         }
                         failures.remove(job.key)
                         val committed = tryCommitHighLocked()
                         val affectsPresentation = when (job.key) {
-                            is HistoryBaseKey -> job.key in demand.visibleBaseKeys
-                            is HistoryHighKey -> committed || admission.presentationChanged
+                            is HistoryBaseKey -> currentRequest != null && job.key in demand.visibleBaseKeys
+                            is HistoryHighKey -> currentRequest != null && (committed || admission.presentationChanged)
                         }
-                        if (affectsPresentation) {
+                        if (affectsPresentation && currentRequest != null) {
                             ready = HistoryResourceReady(
                                 key = job.key,
                                 demandRevision = demand.revision,
@@ -348,8 +350,8 @@ internal class HistoryRenderCoordinator(
                     } else {
                         admissionFailureCount += 1L
                         result.bitmap?.let(recycleGuard::retire)
-                        failures[job.key] = demand.revision
-                        if (admission.presentationChanged) {
+                        if (currentRequest != null) failures[job.key] = demand.revision
+                        if (admission.presentationChanged && currentRequest != null) {
                             ready = HistoryResourceReady(
                                 key = job.key,
                                 demandRevision = demand.revision,
@@ -363,7 +365,9 @@ internal class HistoryRenderCoordinator(
                     recycleResult(result)
                 }
 
-                HistoryRasterResult.Failure -> if (stillCurrent) failures[job.key] = demand.revision
+                HistoryRasterResult.Failure -> if (contentStillCurrent && currentRequest != null) {
+                    failures[job.key] = demand.revision
+                }
                 HistoryRasterResult.StaleOrCanceled -> staleCompletionCount += 1L
             }
             if (!closed) {
@@ -374,6 +378,16 @@ internal class HistoryRenderCoordinator(
         ready?.let(onResourceReady)
     }
 
+    private fun shouldCancelRasterLocked(job: HistoryRasterQueueJob, generation: Long): Boolean {
+        if (closed || generation != renderGeneration || renderingKey != job.key) return true
+        val demand = currentDemand ?: return true
+        if (job.key.pageIdentity.content != demand.contentIdentity) return true
+        if (job.key in demand.requestsByKey) return false
+        // A single no-longer-visible raster may finish for reuse during composition-only motion,
+        // but it must never delay missing coverage for the currently visible viewport.
+        return demand.visibleKeys.any { !isCached(it) }
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun admitLocked(snapshot: HistoryBitmapSnapshot<HistoryRasterKey>): AdmissionResult {
         val demand = currentDemand ?: return AdmissionResult(HistoryCacheAdmission.PROTECTED_NO_SPACE)
@@ -382,18 +396,19 @@ internal class HistoryRenderCoordinator(
                 val typedSnapshot = snapshot as HistoryBitmapSnapshot<HistoryBaseKey>
                 var admission = baseCache.put(
                     typedSnapshot,
-                    protectedKeys = demand.visibleBaseKeys + appendSafeBaseKeys,
+                    protectedKeys = demand.visibleBaseKeys + continuityBaseKeys,
                 )
                 var presentationChanged = false
                 if (admission == HistoryCacheAdmission.PROTECTED_NO_SPACE &&
-                    snapshot.key in demand.visibleBaseKeys && appendSafeBaseKeys.isNotEmpty() &&
-                    !appendTransitionActive
+                    snapshot.key in demand.visibleBaseKeys && continuityBaseKeys.isNotEmpty() &&
+                    (mutationTransitionKind == HistoryMutationKind.NONE ||
+                        mutationTransitionKind == HistoryMutationKind.REMOVE)
                 ) {
-                    retireAppendSafeBaseForPageLocked(snapshot.key.pageIdentity)
+                    retireContinuityBaseForPageLocked(snapshot.key.pageIdentity)
                     presentationChanged = true
                     admission = baseCache.put(
                         typedSnapshot,
-                        protectedKeys = demand.visibleBaseKeys + appendSafeBaseKeys,
+                        protectedKeys = demand.visibleBaseKeys + continuityBaseKeys,
                     )
                 }
                 AdmissionResult(admission, presentationChanged)
@@ -401,8 +416,9 @@ internal class HistoryRenderCoordinator(
 
             is HistoryHighKey -> {
                 val typedSnapshot = snapshot as HistoryBitmapSnapshot<HistoryHighKey>
-                val appendTarget = appendTransitionActive && snapshot.key in appendDirtyTargetKeys
-                if (appendTarget) {
+                val mutationTarget = mutationTransitionKind.isBoundedTransition &&
+                    snapshot.key in mutationDirtyTargetKeys
+                if (mutationTarget) {
                     highCache.trimToBytes(
                         targetBytes = highCache.budgetBytes,
                         protectedKeys = committedHighKeys + fallbackHighKeys + demand.visibleHighKeys,
@@ -413,7 +429,7 @@ internal class HistoryRenderCoordinator(
                     typedSnapshot,
                     protectedKeys = demand.visibleHighKeys + committedHighKeys + fallbackHighKeys,
                     guardKeys = demand.guardHighKeys,
-                    maxResidentBytes = if (appendTarget) {
+                    maxResidentBytes = if (mutationTarget) {
                         (highCache.budgetBytes + transitionHeadroomBytes).coerceAtLeast(highCache.budgetBytes)
                     } else {
                         highCache.budgetBytes
@@ -422,7 +438,7 @@ internal class HistoryRenderCoordinator(
                 var presentationChanged = false
                 if (admission == HistoryCacheAdmission.PROTECTED_NO_SPACE &&
                     snapshot.key in demand.visibleHighKeys && fallbackHighKeys.isNotEmpty() &&
-                    !appendTransitionActive
+                    !mutationTransitionKind.isBoundedTransition
                 ) {
                     val incomingCore = snapshot.coreDocumentRect
                     val victims = fallbackHighKeys.sortedByDescending { fallback ->
@@ -448,27 +464,24 @@ internal class HistoryRenderCoordinator(
 
     private fun tryCommitHighLocked(): Boolean {
         val demand = currentDemand ?: return false
-        if (demand.visibleHighKeys.isEmpty()) return false
+        if (demand.visibleHighKeys.isEmpty()) return tryFinishRemovalWithoutHighLocked(demand)
         val previousCurrent = committedHighKeys
         val previousFallback = fallbackHighKeys
-        if (appendTransitionActive) {
+        if (mutationTransitionKind.isBoundedTransition) {
             committedHighKeys = demand.visibleHighKeys
-                .filterTo(linkedSetOf()) { it !in appendDirtyTargetKeys && highCache.contains(it) }
-            if (appendDirtyTargetKeys.isNotEmpty() && appendDirtyTargetKeys.all(highCache::contains) &&
-                demand.visibleHighKeys.all(highCache::contains)
-            ) {
+                .filterTo(linkedSetOf()) { it !in mutationDirtyTargetKeys && highCache.contains(it) }
+            val currentBaseReady = demand.visibleBaseKeys.all(baseCache::contains)
+            val dirtyCoverageReady = mutationDirtyTargetKeys.all(highCache::contains) &&
+                (mutationDirtyTargetKeys.isNotEmpty() || currentBaseReady)
+            val canFinishTransition = dirtyCoverageReady &&
+                demand.visibleHighKeys.all(highCache::contains) &&
+                (mutationTransitionKind != HistoryMutationKind.REMOVE || currentBaseReady)
+            if (canFinishTransition) {
                 committedHighKeys = demand.visibleHighKeys.filterTo(linkedSetOf(), highCache::contains)
                 fallbackHighKeys = emptySet()
-                appendDirtyTargetKeys = emptySet()
-                appendTransitionActive = false
-                demand.visibleBase.forEach { request ->
-                    val key = request.key as HistoryBaseKey
-                    if (baseCache.contains(key)) {
-                        retireAppendSafeBaseForPageLocked(key.pageIdentity)
-                    } else {
-                        failures.remove(key)
-                    }
-                }
+                mutationDirtyTargetKeys = emptySet()
+                mutationTransitionKind = HistoryMutationKind.NONE
+                retireAllContinuityBasesLocked()
                 highCache.invalidate { it.pageIdentity.content != demand.contentIdentity }
                 highCache.trimToBytes(
                     highCache.budgetBytes,
@@ -485,12 +498,38 @@ internal class HistoryRenderCoordinator(
         return changed
     }
 
-    private fun configureAppendPresentationLocked(demand: HistoryTileDemand) {
-        if (demand.visibleHighKeys.isEmpty()) return
+    private fun tryFinishRemovalWithoutHighLocked(demand: HistoryTileDemand): Boolean {
+        if (mutationTransitionKind != HistoryMutationKind.REMOVE) return false
+        val currentBaseReady = demand.visibleBaseKeys.all(baseCache::contains)
+        val hasNoVisiblePage = demand.visibleBaseKeys.isEmpty()
+        val highCannotBePresented = demand.budgetBlockedVisibleHighCount > 0
+        if (!currentBaseReady || (!hasNoVisiblePage && !highCannotBePresented)) return false
+        committedHighKeys = emptySet()
+        fallbackHighKeys = emptySet()
+        mutationDirtyTargetKeys = emptySet()
+        mutationTransitionKind = HistoryMutationKind.NONE
+        retireAllContinuityBasesLocked()
+        highCache.invalidate { it.pageIdentity.content != demand.contentIdentity }
+        presentationGeneration += 1L
+        return true
+    }
+
+    private fun configureMutationPresentationLocked(demand: HistoryTileDemand) {
         val previousCurrent = committedHighKeys
         val previousFallback = fallbackHighKeys
+        // Source HIGH remains useful on both sides of a bounded mutation. Removal rendering clips
+        // its conservative dirty rectangles, preserving identical pixels everywhere else.
         val sourceKeys = (committedHighKeys + fallbackHighKeys).filterTo(linkedSetOf(), highCache::contains)
-        val dirtyTargets = demand.appendDirtyVisibleHighKeys
+        if (demand.visibleHighKeys.isEmpty()) {
+            committedHighKeys = emptySet()
+            fallbackHighKeys = sourceKeys
+            mutationDirtyTargetKeys = emptySet()
+            if (previousCurrent != committedHighKeys || previousFallback != fallbackHighKeys) {
+                presentationGeneration += 1L
+            }
+            return
+        }
+        val dirtyTargets = demand.mutationDirtyVisibleHighKeys
         val current = linkedSetOf<HistoryHighKey>()
         val retainedFallback = sourceKeys.toMutableSet()
         demand.visibleHighKeys.forEach { target ->
@@ -508,7 +547,7 @@ internal class HistoryRenderCoordinator(
         }
         committedHighKeys = current
         fallbackHighKeys = retainedFallback.filterTo(linkedSetOf(), highCache::contains)
-        appendDirtyTargetKeys = dirtyTargets
+        mutationDirtyTargetKeys = dirtyTargets
         val committed = tryCommitHighLocked()
         if (!committed && (previousCurrent != committedHighKeys || previousFallback != fallbackHighKeys)) {
             presentationGeneration += 1L
@@ -565,10 +604,17 @@ internal class HistoryRenderCoordinator(
         return if (admittedGuard.size == demand.guardHigh.size) demand else demand.copy(guardHigh = admittedGuard)
     }
 
-    private fun retireAppendSafeBaseForPageLocked(pageIdentity: HistoryPageIdentity) {
-        val retired = appendSafeBaseKeys.filter { it.pageIdentity.sameStablePage(pageIdentity) }.toSet()
+    private fun retireContinuityBaseForPageLocked(pageIdentity: HistoryPageIdentity) {
+        val retired = continuityBaseKeys.filter { it.pageIdentity.sameStablePage(pageIdentity) }.toSet()
         if (retired.isEmpty()) return
-        appendSafeBaseKeys = appendSafeBaseKeys - retired
+        continuityBaseKeys = continuityBaseKeys - retired
+        baseCache.invalidate { it in retired }
+    }
+
+    private fun retireAllContinuityBasesLocked() {
+        val retired = continuityBaseKeys
+        if (retired.isEmpty()) return
+        continuityBaseKeys = emptySet()
         baseCache.invalidate { it in retired }
     }
 
@@ -588,4 +634,7 @@ internal class HistoryRenderCoordinator(
             pageIdentity.sameStablePage(other.pageIdentity)
 
     private fun HistoryHighKey.coreDocumentRectOrNull(): HistoryRect? = HistoryTilePlanner.coreRectFor(this)
+
+    private val HistoryMutationKind.isBoundedTransition: Boolean
+        get() = this == HistoryMutationKind.APPEND || this == HistoryMutationKind.REMOVE
 }

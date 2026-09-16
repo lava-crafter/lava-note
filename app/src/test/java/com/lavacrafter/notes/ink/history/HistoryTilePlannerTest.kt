@@ -110,11 +110,11 @@ class HistoryTilePlannerTest {
             completionStamp = stamp,
             demandRevision = 1L,
             mutationKind = HistoryMutationKind.APPEND,
-            appendDirtyBoundsByPageId = mapOf(0L to listOf(HistoryRect(520f, 10f, 521f, 20f))),
+            mutationDirtyBoundsByPageId = mapOf(0L to listOf(HistoryRect(520f, 10f, 521f, 20f))),
             appendStrokeIds = setOf(42),
         )
 
-        assertEquals(setOf(0, 1), demand.appendDirtyVisibleHighKeys.mapTo(linkedSetOf()) { it.tileX })
+        assertEquals(setOf(0, 1), demand.mutationDirtyVisibleHighKeys.mapTo(linkedSetOf()) { it.tileX })
     }
 
     private fun plan(scene: HistoryInkSceneSnapshot, viewport: HistoryRect): HistoryTileDemand =

@@ -282,6 +282,7 @@ class CanvasStrokeControllerTest {
             inkBackend = backend,
         )
         val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
+        val replacementInkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
 
         assertEquals(
             1,
@@ -291,11 +292,12 @@ class CanvasStrokeControllerTest {
             ),
         )
         val confirmation = renderedConfirmation(stroke.id, sceneGeneration = 3L)
-        controller.onHistoryStrokeIdsRendered(inkView, confirmation)
-        controller.onHistoryStrokeIdsRendered(inkView, confirmation)
+        controller.onHistoryStrokeIdsRendered(replacementInkView, confirmation)
+        controller.onHistoryStrokeIdsRendered(replacementInkView, confirmation)
 
         assertTrue(backend.cancelInkStrokeCalls.isEmpty())
         assertEquals(listOf(inkId), backend.removeFinishedInkStrokeCalls)
+        assertSame(inkView, backend.removeFinishedInkStrokeAttemptViews.single())
     }
 
     @Test
@@ -375,6 +377,51 @@ class CanvasStrokeControllerTest {
 
         assertTrue(backend.cancelInkStrokeCalls.isEmpty())
         assertEquals(listOf("finished-stroke-history-timeout-repair"), redrawScheduler.flushReasons)
+    }
+
+    @Test
+    fun erasingPendingHistoryHandoffRemovesRealtimeStrokeAndStopsRepair() {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null).apply {
+            inProgressOverlayVisible = true
+        }
+        val drawingData = DrawingData()
+        val inkId = allocateWithoutConstructor(InProgressStrokeId::class.java)
+        val stroke = testStroke(22, StrokeCoordinateSpace.PageLocal, RectF(0f, 0f, 20f, 20f))
+        val backend = RecordingInkBackend(removeFailuresRemaining = 1)
+        val redrawScheduler = RecordingHistoryRedrawScheduler()
+        val completionTracker = AndroidxInkCompletionTracker()
+        val controller = CanvasStrokeController(
+            state = state,
+            drawingData = drawingData,
+            historyController = CanvasHistoryController(drawingData, mutableListOf()),
+            historyRedrawScheduler = redrawScheduler,
+            currentBranchIdProvider = { "test" },
+            noteId = 1L,
+            currentSceneGenerationProvider = { 4L },
+            currentViewportGenerationProvider = { 4L },
+            onCommittedContentChanged = {},
+            persistStrokeAdded = { _, _ -> },
+            inProgressInkBrushes = mutableMapOf(inkId to stroke.brush),
+            committedInkIds = mutableMapOf(),
+            pendingInkStrokeMetadataByInkId = mutableMapOf(inkId to metadataFor(stroke)),
+            pendingFinishedInkIds = mutableMapOf(inkId to true),
+            onCommitFinishedStroke = { committedStroke, _ -> drawingData.strokes.add(committedStroke) },
+            onRefreshInProgressOverlayVisibility = {},
+            onLowLatencyHostRender = {},
+            inkBackend = backend,
+            completionTracker = completionTracker,
+        )
+        val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
+        assertEquals(1, controller.commitAndDrainFinishedSdkStrokes(inkView, mapOf(inkId to stroke.inkStroke)))
+
+        controller.discardErasedStrokes(setOf(stroke.id))
+        assertFalse(completionTracker.hasBlockingAndroidxInkCompletion)
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(1_501L))
+
+        assertEquals(listOf(inkId, inkId), backend.removeFinishedInkStrokeAttempts)
+        assertEquals(listOf(inkId), backend.removeFinishedInkStrokeCalls)
+        assertTrue(redrawScheduler.flushReasons.isEmpty())
+        assertFalse(completionTracker.hasPendingAndroidxInkCompletion)
     }
 
     @Test
@@ -587,6 +634,7 @@ class CanvasStrokeControllerTest {
         val cancelInkStrokeCalls = mutableListOf<InProgressStrokeId>()
         val removeFinishedInkStrokeAttempts = mutableListOf<InProgressStrokeId>()
         val removeFinishedInkStrokeCalls = mutableListOf<InProgressStrokeId>()
+        val removeFinishedInkStrokeAttemptViews = mutableListOf<InProgressStrokesView>()
 
         override fun prepareInProgressView(view: InProgressStrokesView) = Unit
         override fun createInkBrush(brush: Brush): InkBrush = throw UnsupportedOperationException()
@@ -615,6 +663,7 @@ class CanvasStrokeControllerTest {
         override fun getFinishedInkStrokes(view: InProgressStrokesView): Map<InProgressStrokeId, InkStroke> = emptyMap()
         override fun removeFinishedInkStrokes(view: InProgressStrokesView, ids: Set<InProgressStrokeId>) {
             removeFinishedInkStrokeAttempts += ids
+            removeFinishedInkStrokeAttemptViews += view
             if (removeFailuresRemaining > 0) {
                 removeFailuresRemaining -= 1
                 error("injected remove failure")

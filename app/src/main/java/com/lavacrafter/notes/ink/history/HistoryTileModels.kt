@@ -126,6 +126,7 @@ internal data class HistoryCompletionStamp(
 internal enum class HistoryMutationKind {
     NONE,
     APPEND,
+    REMOVE,
     DESTRUCTIVE,
 }
 
@@ -157,8 +158,8 @@ internal data class HistoryTileDemand(
     val contentIdentity: HistoryContentIdentity,
     val targetHighBucket: HistoryScaleBucketId,
     val mutationKind: HistoryMutationKind = HistoryMutationKind.NONE,
-    /** Conservative current-scene bounds for every stroke appended since the presented source. */
-    val appendDirtyBoundsByPageId: Map<Long, List<HistoryRect>> = emptyMap(),
+    /** Conservative bounds of every pixel that can differ from the retained source scene. */
+    val mutationDirtyBoundsByPageId: Map<Long, List<HistoryRect>> = emptyMap(),
     val appendStrokeIds: Set<Int> = emptySet(),
     val visibleBase: List<HistoryRasterRequest> = emptyList(),
     val visibleHigh: List<HistoryRasterRequest> = emptyList(),
@@ -172,9 +173,9 @@ internal data class HistoryTileDemand(
     val visibleBaseKeys: Set<HistoryBaseKey> = visibleBase.mapTo(LinkedHashSet()) { it.key as HistoryBaseKey }
     val visibleHighKeys: Set<HistoryHighKey> = visibleHigh.mapTo(LinkedHashSet()) { it.key as HistoryHighKey }
     val guardHighKeys: Set<HistoryHighKey> = guardHigh.mapTo(LinkedHashSet()) { it.key as HistoryHighKey }
-    val appendDirtyVisibleHighKeys: Set<HistoryHighKey> = visibleHigh.asSequence()
+    val mutationDirtyVisibleHighKeys: Set<HistoryHighKey> = visibleHigh.asSequence()
         .filter { request ->
-            appendDirtyBoundsByPageId[request.page.identity.pageId].orEmpty()
+            mutationDirtyBoundsByPageId[request.page.identity.pageId].orEmpty()
                 .any(request.renderDocumentRect::intersects)
         }
         .mapTo(LinkedHashSet()) { it.key as HistoryHighKey }
@@ -238,18 +239,20 @@ internal data class HistoryCoordinatorSnapshot(
     val failedRequestCount: Int,
     val staleCompletionCount: Long,
     val admissionFailureCount: Long,
-    val appendSafeBaseCount: Int,
+    val continuityBaseCount: Int,
     val budgetBlockedVisibleHighCount: Int,
     val fallbackHighCount: Int = 0,
-    val appendDirtyPendingCount: Int = 0,
-    val appendTransitionActive: Boolean = false,
+    val mutationDirtyPendingCount: Int = 0,
+    val mutationTransitionKind: HistoryMutationKind = HistoryMutationKind.NONE,
 )
 
 internal data class HistoryHighPresentation(
     val currentKeys: Set<HistoryHighKey>,
     val fallbackKeys: Set<HistoryHighKey>,
-    val appendTransitionActive: Boolean,
-)
+    val mutationKind: HistoryMutationKind,
+) {
+    val mutationTransitionActive: Boolean get() = mutationKind != HistoryMutationKind.NONE
+}
 
 internal data class HistoryDisplayPlan(
     val scene: HistoryInkSceneSnapshot,
