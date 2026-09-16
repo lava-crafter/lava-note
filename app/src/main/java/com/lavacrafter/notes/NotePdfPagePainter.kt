@@ -23,6 +23,7 @@ import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetRenderer
+import com.lavacrafter.notes.math.DEFAULT_MATH_DECIMAL_PLACES
 import com.lavacrafter.notes.math.drawMathWidget
 import com.lavacrafter.notes.math.isRenderableOnMainNote
 import com.lavacrafter.notes.math.matchesCanvasNotePage
@@ -86,7 +87,9 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
         handlesByPath: MutableMap<String, PdfiumDocumentHandle>,
         outputScale: Float = 1f,
         colorMode: PdfExportColorMode = PdfExportColorMode.COLOR,
+        mathDecimalPlaces: Int = DEFAULT_MATH_DECIMAL_PLACES,
     ) {
+        mathWidgetRenderer.decimalPlaces = mathDecimalPlaces.coerceIn(0, 10)
         val safeScale = outputScale.coerceAtLeast(0.001f)
         val saveCount = canvas.save()
         try {

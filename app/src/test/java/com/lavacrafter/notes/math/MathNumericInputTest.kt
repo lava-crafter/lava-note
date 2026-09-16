@@ -59,6 +59,37 @@ class MathNumericInputTest {
     }
 
     @Test
+    fun intersectionsAndTangentRootSearchUseDoubleIntermediates() {
+        val first = MathLine(
+            start = Offset.Zero,
+            end = Offset(1f, 1f),
+            preciseStart = MathPoint(0.0, 0.0),
+            preciseEnd = MathPoint(1.0, 1.0),
+        )
+        val second = MathLine(
+            start = Offset(0f, 1e-8f),
+            end = Offset(1f, 1f),
+            preciseStart = MathPoint(0.0, 1e-8),
+            preciseEnd = MathPoint(1.0, 1.0 + 2e-8),
+        )
+        val intersection = lineIntersection(first, second)
+        assertEquals(-1.0, intersection!!.x.toDouble(), 1e-5)
+        assertEquals(-1.0, intersection.y.toDouble(), 1e-5)
+
+        val tangentRoots = rootPointsInRangeDouble(
+            start = -2.0,
+            end = 2.0,
+            valueTolerance = 1e-12,
+            rootTolerance = 1e-14,
+            minSamples = 64,
+            maxSamples = 256,
+            residual = { x -> (x - 1.0 / 3.0) * (x - 1.0 / 3.0) },
+            pointAt = { x -> Offset(x.toFloat(), 0f) },
+        )
+        assertTrue(tangentRoots.any { kotlin.math.abs(it.x.toDouble() - 1.0 / 3.0) < 1e-6 })
+    }
+
+    @Test
     fun selectedColorAppliesToBasicAndDerivedObjects() {
         val color = 0xFF1565C0.toInt()
         val point = buildMathWidgetsFromRequest(

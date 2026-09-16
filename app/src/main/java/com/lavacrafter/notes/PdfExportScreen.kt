@@ -108,6 +108,7 @@ fun PdfExportScreen(
     pageContents: List<PageContentData>,
     imageObjects: List<ImageObjectData>,
     noteContentFileStore: NoteContentFileStore?,
+    mathDecimalPlaces: Int,
     exporting: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (String, NotePdfExportOptions) -> Unit,
@@ -213,6 +214,7 @@ fun PdfExportScreen(
                                     imageObjects = imageObjects,
                                     noteContentFileStore = noteContentFileStore,
                                     colorMode = state.colorMode,
+                                    mathDecimalPlaces = mathDecimalPlaces,
                                     labelColor = MaterialTheme.colorScheme.onSurface,
                                 )
                             }
@@ -248,6 +250,7 @@ fun PdfExportScreen(
                             imageObjects = imageObjects,
                             noteContentFileStore = noteContentFileStore,
                             colorMode = state.colorMode,
+                            mathDecimalPlaces = mathDecimalPlaces,
                         )
                     }
                 }
@@ -389,6 +392,7 @@ private fun PdfExportPreviewList(
     imageObjects: List<ImageObjectData>,
     noteContentFileStore: NoteContentFileStore?,
     colorMode: PdfExportColorMode,
+    mathDecimalPlaces: Int,
 ) {
     LazyColumn(
         modifier = modifier
@@ -419,6 +423,7 @@ private fun PdfExportPreviewList(
                     imageObjects = imageObjects,
                     noteContentFileStore = noteContentFileStore,
                     colorMode = colorMode,
+                    mathDecimalPlaces = mathDecimalPlaces,
                 )
             }
         }
@@ -437,6 +442,7 @@ private fun PdfExportPreviewPage(
     imageObjects: List<ImageObjectData>,
     noteContentFileStore: NoteContentFileStore?,
     colorMode: PdfExportColorMode,
+    mathDecimalPlaces: Int,
     labelColor: Color = Color.White,
 ) {
     val context = LocalContext.current
@@ -448,6 +454,7 @@ private fun PdfExportPreviewPage(
         pageContents.hashCode(),
         imageObjects.hashCode(),
         colorMode,
+        mathDecimalPlaces,
     ) {
         value = withContext(Dispatchers.Default) {
             val targetWidth = 620
@@ -471,6 +478,7 @@ private fun PdfExportPreviewPage(
                     handlesByPath = handlesByPath,
                     outputScale = outputScale,
                     colorMode = colorMode,
+                    mathDecimalPlaces = mathDecimalPlaces,
                 )
             } finally {
                 handlesByPath.values.forEach { handle -> runCatching { handle.close() } }

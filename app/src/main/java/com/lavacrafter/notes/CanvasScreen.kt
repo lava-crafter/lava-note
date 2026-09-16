@@ -308,6 +308,9 @@ internal fun CanvasScreen(
     val viewportScroller = remember(context.applicationContext) { OverScroller(context.applicationContext) }
     val notePdfExporter = remember(context.applicationContext) { NotePdfExporter(context.applicationContext) }
     val noteContentFileStore = remember(contentRepository) { contentRepository.noteContentFileStore() }
+    var mathDecimalPlaces by remember(appPreferences) {
+        mutableStateOf(com.lavacrafter.notes.math.DEFAULT_MATH_DECIMAL_PLACES)
+    }
     val canvasConfig = defaultCanvasConfig
     val canvasPageGapPx = with(density) { 18.dp.toPx() }
     fun publishFinalViewportMotion(reason: String) {
@@ -339,6 +342,7 @@ internal fun CanvasScreen(
         notePdfExporter = notePdfExporter,
         canvasPageGapPx = canvasPageGapPx,
         noteContentFileStore = noteContentFileStore,
+        mathDecimalPlacesProvider = { mathDecimalPlaces },
         historyCanvasViewProvider = { historyCanvasViewRef.value },
         completionTracker = androidxInkCompletionTracker,
         onPreviewPathUpdated = onPreviewPathUpdated,
@@ -381,7 +385,6 @@ internal fun CanvasScreen(
     val brushController = session.brushController
     val quickColorSettingsState = remember(appPreferences) { QuickColorSettingsState() }
     var quickColorSettingsLoaded by remember(appPreferences) { mutableStateOf(false) }
-    var mathDecimalPlaces by remember(appPreferences) { mutableStateOf(com.lavacrafter.notes.math.DEFAULT_MATH_DECIMAL_PLACES) }
     val viewportState = canvasUiState.viewport
     val toolState = canvasUiState.tool
     val selectionState = canvasUiState.selection
@@ -2686,6 +2689,7 @@ internal fun CanvasScreen(
                 imageObjects = imageObjects,
                 mathWidgets = mathWidgets.toList(),
                 noteContentFileStore = noteContentFileStore,
+                mathDecimalPlaces = mathDecimalPlaces,
                 mathState = mathState,
                 currentMathPageWidgets = mathController.currentMathPageWidgets(),
             )

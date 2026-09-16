@@ -41,6 +41,7 @@ internal data class CanvasPdfExportSnapshot(
     val pageContents: List<PageContentData>,
     val imageObjects: List<ImageObjectData>,
     val noteContentFileStore: NoteContentFileStore?,
+    val mathDecimalPlaces: Int = com.lavacrafter.notes.math.DEFAULT_MATH_DECIMAL_PLACES,
 )
 
 internal class CanvasPdfExportController(
@@ -114,6 +115,7 @@ internal class CanvasPdfExportController(
                         imageObjects = snapshot.imageObjects,
                         noteContentFileStore = snapshot.noteContentFileStore,
                         options = exportOptions,
+                        mathDecimalPlaces = snapshot.mathDecimalPlaces,
                     )
                 }
                 onSuccess()

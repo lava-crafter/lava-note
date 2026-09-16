@@ -506,7 +506,7 @@ private fun functionFunctionIntersections(
             },
             pointAt = { axis ->
                 val value = evaluateGraph(firstEvaluator, axis) ?: return@rootPointsInRange null
-                axisValueToPoint(axis, value, first.orientation)
+                axisValueToPoint(axis.toFloat(), value.toFloat(), first.orientation)
             }
         )
     } else {
@@ -518,7 +518,7 @@ private fun functionFunctionIntersections(
             valueTolerance = FUNCTION_ROOT_TOLERANCE,
             residual = { x ->
                 val y = evaluateGraph(yGraph, x) ?: return@rootPointsInRange null
-                if (!axisInGraphRange(xGraph.graph, y, viewport)) {
+                if (!axisInGraphRange(xGraph.graph, y.toFloat(), viewport)) {
                     return@rootPointsInRange null
                 }
                 val xFromY = evaluateGraph(xGraph, y) ?: return@rootPointsInRange null
@@ -526,7 +526,7 @@ private fun functionFunctionIntersections(
             },
             pointAt = { x ->
                 val y = evaluateGraph(yGraph, x) ?: return@rootPointsInRange null
-                Offset(x, y)
+                Offset(x.toFloat(), y.toFloat())
             }
         )
     }
@@ -579,8 +579,8 @@ private fun functionLineIntersections(
         pointAt = { axis ->
             val graphValue = evaluateGraph(evaluator, axis) ?: return@rootPointsInRange null
             when (graph.orientation) {
-                GraphOrientation.Y_OF_X -> Offset(axis, graphValue)
-                GraphOrientation.X_OF_Y -> Offset(graphValue, axis)
+                GraphOrientation.Y_OF_X -> Offset(axis.toFloat(), graphValue.toFloat())
+                GraphOrientation.X_OF_Y -> Offset(graphValue.toFloat(), axis.toFloat())
             }.takeIf { pointOnRepresentedLine(it, line) }
         }
     )
@@ -604,19 +604,17 @@ private fun functionCircleIntersections(
         valueTolerance = residualTolerance,
         residual = { axis ->
             val graphValue = evaluateGraph(evaluator, axis) ?: return@rootPointsInRange null
-            val point = when (graph.orientation) {
-                GraphOrientation.Y_OF_X -> Offset(axis, graphValue)
-                GraphOrientation.X_OF_Y -> Offset(graphValue, axis)
-            }
-            val dx = point.x - circle.centerX
-            val dy = point.y - circle.centerY
-            dx * dx + dy * dy - circle.radius * circle.radius
+            val pointX = if (graph.orientation == GraphOrientation.Y_OF_X) axis else graphValue
+            val pointY = if (graph.orientation == GraphOrientation.Y_OF_X) graphValue else axis
+            val dx = pointX - circle.preciseCenterX
+            val dy = pointY - circle.preciseCenterY
+            dx * dx + dy * dy - circle.preciseRadius * circle.preciseRadius
         },
         pointAt = { axis ->
             val graphValue = evaluateGraph(evaluator, axis) ?: return@rootPointsInRange null
             when (graph.orientation) {
-                GraphOrientation.Y_OF_X -> Offset(axis, graphValue)
-                GraphOrientation.X_OF_Y -> Offset(graphValue, axis)
+                GraphOrientation.Y_OF_X -> Offset(axis.toFloat(), graphValue.toFloat())
+                GraphOrientation.X_OF_Y -> Offset(graphValue.toFloat(), axis.toFloat())
             }
         }
     ).filter { point ->
@@ -627,14 +625,14 @@ private fun functionCircleIntersections(
 private fun rootPointsInRange(
     range: AxisRange,
     valueTolerance: Float,
-    residual: (Float) -> Float?,
-    pointAt: (Float) -> Offset?
+    residual: (Double) -> Double?,
+    pointAt: (Double) -> Offset?
 ): List<Offset> {
-    return rootPointsInRange(
-        start = range.start,
-        end = range.end,
-        valueTolerance = valueTolerance,
-        rootTolerance = FUNCTION_ROOT_TOLERANCE,
+    return rootPointsInRangeDouble(
+        start = range.start.toDouble(),
+        end = range.end.toDouble(),
+        valueTolerance = valueTolerance.toDouble(),
+        rootTolerance = FUNCTION_ROOT_TOLERANCE.toDouble(),
         minSamples = FUNCTION_INTERSECTION_MIN_SAMPLES,
         maxSamples = FUNCTION_INTERSECTION_MAX_SAMPLES,
         residual = residual,
@@ -648,9 +646,11 @@ private fun buildGraphEvaluator(graph: GeoObject.FunctionGraph): GraphEvaluator?
     return GraphEvaluator(graph, expression)
 }
 
-private fun evaluateGraph(evaluator: GraphEvaluator, axis: Float): Float? {
-    return evaluateExpression(evaluator.expression, evaluator.graph.variableName, axis.toDouble())?.toFloat()?.takeIf { it.isFinite() }
-}
+private fun evaluateGraph(evaluator: GraphEvaluator, axis: Double): Double? =
+    evaluateExpression(evaluator.expression, evaluator.graph.variableName, axis)?.takeIf { it.isFinite() }
+
+private fun evaluateGraph(evaluator: GraphEvaluator, axis: Float): Float? =
+    evaluateGraph(evaluator, axis.toDouble())?.toFloat()?.takeIf { it.isFinite() }
 
 private fun graphAxisRange(graph: GeoObject.FunctionGraph, viewport: RectF?): AxisRange? {
     val fallbackViewport = viewport ?: RectF(-1024f, -1024f, 1024f, 1024f)

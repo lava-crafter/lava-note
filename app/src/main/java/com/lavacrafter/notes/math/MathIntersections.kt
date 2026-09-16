@@ -7,6 +7,7 @@ import kotlin.math.sqrt
 
 private const val INTERSECTION_EPSILON = 1e-9
 private data class RootSample(val axis: Float, val value: Float?)
+private data class DoubleRootSample(val axis: Double, val value: Double?)
 
 data class MathLine(
     val start: Offset,
@@ -130,3 +131,101 @@ private fun minimizeAbsResidual(residual: (Float) -> Float?, start: Float, end: 
 }
 
 private fun rootSign(value: Float): Int = when { value > 1e-4f -> 1; value < -1e-4f -> -1; else -> 0 }
+
+/** Double-precision root search used by function intersections and extrema. */
+internal fun rootPointsInRangeDouble(
+    start: Double,
+    end: Double,
+    valueTolerance: Double,
+    rootTolerance: Double,
+    minSamples: Int,
+    maxSamples: Int,
+    residual: (Double) -> Double?,
+    pointAt: (Double) -> Offset?,
+): List<Offset> {
+    if (!start.isFinite() || !end.isFinite() || end - start <= 1e-10) return emptyList()
+    val width = abs(end - start)
+    val sampleCount = width.toInt().coerceIn(minSamples, maxSamples)
+    val step = width / sampleCount.toDouble()
+    val samples = List(sampleCount + 1) { index ->
+        val axis = if (index == sampleCount) end else start + step * index.toDouble()
+        DoubleRootSample(axis, residual(axis)?.takeIf { it.isFinite() })
+    }
+    val roots = mutableListOf<Offset>()
+    fun addRoot(axis: Double) {
+        val point = pointAt(axis) ?: return
+        if (point.x.isFinite() && point.y.isFinite() && roots.none { distance(it, point) <= .25f }) roots += point
+    }
+    samples.forEach { sample ->
+        if (sample.value != null && abs(sample.value) <= valueTolerance) addRoot(sample.axis)
+    }
+    for (index in 1 until samples.size) {
+        val left = samples[index - 1]
+        val right = samples[index]
+        val leftValue = left.value ?: continue
+        val rightValue = right.value ?: continue
+        if (doubleRootSign(leftValue) != 0 && doubleRootSign(rightValue) != 0 && doubleRootSign(leftValue) != doubleRootSign(rightValue)) {
+            bisectDoubleRoot(residual, left.axis, right.axis, rootTolerance)?.let(::addRoot)
+        }
+    }
+    for (index in 1 until samples.lastIndex) {
+        val previous = samples[index - 1].value ?: continue
+        val current = samples[index].value ?: continue
+        val next = samples[index + 1].value ?: continue
+        if (abs(current) <= abs(previous) && abs(current) <= abs(next)) {
+            val axis = minimizeDoubleAbsResidual(residual, samples[index - 1].axis, samples[index + 1].axis)
+            if (abs(residual(axis)?.takeIf { it.isFinite() } ?: continue) <= valueTolerance) addRoot(axis)
+        }
+    }
+    return roots
+}
+
+private fun bisectDoubleRoot(
+    residual: (Double) -> Double?,
+    start: Double,
+    end: Double,
+    tolerance: Double,
+): Double? {
+    var left = start
+    var right = end
+    var leftValue = residual(left)?.takeIf { it.isFinite() } ?: return null
+    val rightValue = residual(right)?.takeIf { it.isFinite() } ?: return null
+    if (doubleRootSign(leftValue) == 0) return left
+    if (doubleRootSign(rightValue) == 0) return right
+    if (doubleRootSign(leftValue) == doubleRootSign(rightValue)) return null
+    repeat(64) {
+        val middle = (left + right) * 0.5
+        val middleValue = residual(middle)?.takeIf { it.isFinite() } ?: return null
+        if (abs(middleValue) <= tolerance) return middle
+        if (doubleRootSign(leftValue) != doubleRootSign(middleValue)) {
+            right = middle
+        } else {
+            left = middle
+            leftValue = middleValue
+        }
+    }
+    return (left + right) * 0.5
+}
+
+private fun minimizeDoubleAbsResidual(
+    residual: (Double) -> Double?,
+    start: Double,
+    end: Double,
+): Double {
+    var left = start
+    var right = end
+    repeat(56) {
+        val first = left + (right - left) / 3.0
+        val second = right - (right - left) / 3.0
+        val firstValue = residual(first)?.takeIf { it.isFinite() }?.let(::abs) ?: Double.POSITIVE_INFINITY
+        val secondValue = residual(second)?.takeIf { it.isFinite() }?.let(::abs) ?: Double.POSITIVE_INFINITY
+        if (firstValue <= secondValue) right = second else left = first
+    }
+    return (left + right) * 0.5
+}
+
+private fun doubleRootSign(value: Double): Int = when {
+    value > 1e-10 -> 1
+    value < -1e-10 -> -1
+    else -> 0
+}

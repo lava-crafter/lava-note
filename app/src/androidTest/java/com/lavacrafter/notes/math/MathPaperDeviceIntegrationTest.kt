@@ -1,0 +1,221 @@
+package com.lavacrafter.notes.math
+
+import android.graphics.RectF
+import android.view.InputDevice
+import android.view.MotionEvent
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTextReplacement
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.MediumTest
+import androidx.test.platform.app.InstrumentationRegistry
+import com.lavacrafter.notes.SettingsUiState
+import com.lavacrafter.notes.app.LavaNoteTheme
+import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.data.MathSnapshot
+import com.lavacrafter.notes.data.toMathWidget
+import com.lavacrafter.notes.data.toSnapshot
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@MediumTest
+@RunWith(AndroidJUnit4::class)
+class MathPaperDeviceIntegrationTest {
+    @get:Rule
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun latexDoubleCalculationAndFormattingRunOnDevice() {
+        assertEquals(1.0 / 3.0, evaluateMathConstant("\\frac{1}{3}")!!, 1e-14)
+        assertEquals(kotlin.math.sqrt(2.0), evaluateMathConstant("\\sqrt{2}")!!, 1e-14)
+        assertEquals(Math.PI, evaluateMathConstant("\\pi")!!, 1e-14)
+        assertNull(evaluateMathConstant("x = 1"))
+        assertNull(evaluateMathInteger("2.5", minimum = 2))
+        assertEquals("1.23", MathNumberFormatter.format(1.23001, 2))
+        assertEquals("0", MathNumberFormatter.format(-0.00001, 2))
+
+        val first = MathLine(
+            start = Offset.Zero,
+            end = Offset(1f, 1f),
+            preciseStart = MathPoint(0.0, 0.0),
+            preciseEnd = MathPoint(1.0, 1.0),
+        )
+        val second = MathLine(
+            start = Offset(0f, 1e-8f),
+            end = Offset(1f, 1f),
+            preciseStart = MathPoint(0.0, 1e-8),
+            preciseEnd = MathPoint(1.0, 1.0 + 2e-8),
+        )
+        val intersection = lineIntersection(first, second)
+        assertNotNull(intersection)
+        assertEquals(-1.0, intersection!!.x.toDouble(), 1e-5)
+
+        val roots = rootPointsInRangeDouble(
+            start = -2.0,
+            end = 2.0,
+            valueTolerance = 1e-12,
+            rootTolerance = 1e-14,
+            minSamples = 64,
+            maxSamples = 256,
+            residual = { x -> (x - 1.0 / 3.0) * (x - 1.0 / 3.0) },
+            pointAt = { x -> Offset(x.toFloat(), 0f) },
+        )
+        assertTrue(roots.any { kotlin.math.abs(it.x.toDouble() - 1.0 / 3.0) < 1e-6 })
+    }
+
+    @Test
+    fun preciseV7SnapshotDualWriteRoundTripsOnDevice() {
+        val exactX = 16_777_217.125
+        val exactY = -16_777_217.875
+        val dependency = MathEditorRequest(
+            operation = MathEditorOperation.POINT,
+            center = Offset.Zero,
+            point = Offset(exactX.toFloat(), exactY.toFloat()),
+            precisePoint = MathPoint(exactX, exactY),
+            colorArgb = 0xFF7B1FA2.toInt(),
+        ).toDependencySpec(77L, emptyList())
+        val widget = MathWidget(
+            id = 19L,
+            bounds = RectF(0f, 0f, 100f, 100f),
+            geoObjects = listOf(
+                GeoObject.Point(
+                    x = exactX.toFloat(),
+                    y = exactY.toFloat(),
+                    color = 0xFF7B1FA2.toInt(),
+                    preciseX = exactX,
+                    preciseY = exactY,
+                ),
+            ),
+            dependency = dependency,
+        )
+        val snapshot = MathSnapshot(widgets = listOf(widget.toSnapshot()))
+        assertEquals(7, snapshot.version)
+        assertTrue(snapshot.widgets.single().geoObjects.isNotEmpty())
+        assertTrue(snapshot.widgets.single().preciseGeoObjects.isNotEmpty())
+        assertNotNull(snapshot.widgets.single().dependency)
+        assertNotNull(snapshot.widgets.single().preciseDependency)
+
+        val restored = snapshot.widgets.single().toMathWidget()
+        val restoredPoint = restored.geoObjects.single() as GeoObject.Point
+        assertEquals(exactX, restoredPoint.preciseX, 0.0)
+        assertEquals(exactY, restoredPoint.preciseY, 0.0)
+        assertEquals(exactX, restored.dependency!!.pointX!!, 0.0)
+        assertEquals(0xFF7B1FA2.toInt(), restored.dependency!!.colorArgb)
+    }
+
+    @Test
+    fun mathPreferencesClampAndPersistOnDevice() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val preferences = AppPreferences(context)
+
+        preferences.setMathDecimalPlaces(99)
+        assertEquals(10, AppPreferences(context).mathDecimalPlaces.first())
+        preferences.setMathDecimalPlaces(-3)
+        assertEquals(0, AppPreferences(context).mathDecimalPlaces.first())
+
+        preferences.setLastMathElementColor(0x00123456)
+        assertEquals(0xFF123456.toInt(), AppPreferences(context).lastMathElementColor.first())
+    }
+
+    @Test
+    fun customMathColorPickerUpdatesOpaqueColorOnDevice() {
+        var selectedColor by mutableStateOf(0xFF112233.toInt())
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                MathElementColorPicker(
+                    colorArgb = selectedColor,
+                    onColorChange = { selectedColor = it },
+                    presets = listOf(0xFF112233.toInt(), 0xFF445566.toInt()),
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("#112233").performTextReplacement("#3f7ad8")
+        composeRule.runOnIdle {
+            assertEquals(0xFF3F7AD8.toInt(), selectedColor)
+        }
+    }
+
+    @Test
+    fun pageReplacementCancelsOldGestureAndUsesStableWidgetIdOnDevice() {
+        var widgets = listOf(
+            MathWidget(
+                id = 101L,
+                bounds = RectF(0f, 0f, 100f, 80f),
+                interactionMode = MathWidgetInteractionMode.EMBED,
+                storageRole = MathWidgetStorageRole.EMBED,
+            ),
+        )
+        var focusedWidgetId: Long? = null
+        val router = MathTouchRouter(
+            widgetsProvider = { widgets },
+            updateWidget = { _, _ -> },
+            screenToDocument = { x, y -> Offset(x, y) },
+            frameHandleRadiusPx = 12f,
+            onFocusedWidgetChanged = { focusedWidgetId = it },
+        )
+
+        fingerEvent(MotionEvent.ACTION_DOWN, 25f, 20f).let { event ->
+            try {
+            assertTrue(router.onTouchEvent(event))
+            } finally {
+                event.recycle()
+            }
+        }
+        assertEquals(101L, focusedWidgetId)
+
+        router.cancelInteraction()
+        widgets = listOf(widgets.single().copy(id = 202L))
+        assertNull(focusedWidgetId)
+
+        fingerEvent(MotionEvent.ACTION_DOWN, 25f, 20f).let { event ->
+            try {
+                assertTrue(router.onTouchEvent(event))
+            } finally {
+                event.recycle()
+            }
+        }
+        assertEquals(202L, focusedWidgetId)
+    }
+
+    private fun fingerEvent(action: Int, x: Float, y: Float): MotionEvent {
+        val properties = MotionEvent.PointerProperties().apply {
+            id = 0
+            toolType = MotionEvent.TOOL_TYPE_FINGER
+        }
+        val coordinates = MotionEvent.PointerCoords().apply {
+            this.x = x
+            this.y = y
+            pressure = if (action == MotionEvent.ACTION_UP) 0f else 1f
+            size = 0.1f
+        }
+        return MotionEvent.obtain(
+            0L,
+            16L,
+            action,
+            1,
+            arrayOf(properties),
+            arrayOf(coordinates),
+            0,
+            0,
+            1f,
+            1f,
+            0,
+            0,
+            InputDevice.SOURCE_TOUCHSCREEN,
+            0,
+        )
+    }
+}

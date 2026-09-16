@@ -99,6 +99,7 @@ internal class CanvasDialogState(
         imageObjects: List<ImageObjectData>,
         mathWidgets: List<MathWidget>,
         noteContentFileStore: NoteContentFileStore?,
+        mathDecimalPlaces: Int,
         mathState: CanvasMathState,
         currentMathPageWidgets: List<MathWidget>,
     ): CanvasDialogsUiState {
@@ -112,6 +113,7 @@ internal class CanvasDialogState(
             imageObjects = imageObjects,
             mathWidgets = mathWidgets,
             noteContentFileStore = noteContentFileStore,
+            mathDecimalPlaces = mathDecimalPlaces,
             pdfExportInFlight = pdfExport.inFlight,
             pdfImportAnchorPageIndex = pdfImport.anchorPageIndex,
             pdfImportAnchorPageCount = pdfImport.anchorPageCount,

@@ -76,6 +76,7 @@ internal fun rememberCanvasSession(
     notePdfExporter: NotePdfExporter,
     canvasPageGapPx: Float,
     noteContentFileStore: NoteContentFileStore?,
+    mathDecimalPlacesProvider: () -> Int,
     historyCanvasViewProvider: () -> com.lavacrafter.notes.HistoryCanvasView?,
     completionTracker: AndroidxInkCompletionTracker,
     onPreviewPathUpdated: (NotePreviewGenerationResult) -> Unit,
@@ -317,6 +318,7 @@ internal fun rememberCanvasSession(
                         pageContents = documentState.pageContents.toList(),
                         imageObjects = documentState.imageObjects.toList(),
                         noteContentFileStore = noteContentFileStore,
+                        mathDecimalPlaces = mathDecimalPlacesProvider(),
                     )
                 }
             },
