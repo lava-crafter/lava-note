@@ -33,6 +33,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 class MathWidgetRenderer {
+    var decimalPlaces: Int = DEFAULT_MATH_DECIMAL_PLACES
     private companion object {
         const val MAX_GRAPH_SAMPLE_POINTS = 64_000
         const val GRAPH_SAMPLE_SPACING_SCREEN_PX = 2f
@@ -431,7 +432,7 @@ class MathWidgetRenderer {
 
                 var x = start
                 while (x <= end + 0.001f) {
-                    val y = evaluateExpression(expression, graph.variableName, x)
+                    val y = evaluateExpression(expression, graph.variableName, x.toDouble())?.toFloat()
                     if (y != null && y.isFinite() && y >= dependentMin - dependentMargin && y <= dependentMax + dependentMargin) {
                         if (!hasPreviousPoint || abs(y - previousAxisValue) > jumpThreshold) {
                             reusablePath.moveTo(x, y)
@@ -467,7 +468,7 @@ class MathWidgetRenderer {
 
                 var y = start
                 while (y <= end + 0.001f) {
-                    val x = evaluateExpression(expression, graph.variableName, y)
+                    val x = evaluateExpression(expression, graph.variableName, y.toDouble())?.toFloat()
                     if (x != null && x.isFinite() && x >= dependentMin - dependentMargin && x <= dependentMax + dependentMargin) {
                         if (!hasPreviousPoint || abs(x - previousAxisValue) > jumpThreshold) {
                             reusablePath.moveTo(x, y)
@@ -561,7 +562,7 @@ class MathWidgetRenderer {
         val lineHeight = textSize * 1.35f
         val maxVisible = measurements.take(4)
         val widthEstimate = maxVisible.maxOf { measurement ->
-            measurementTextPaint.measureText("${measurement.label}: ${measurement.formattedValue()}")
+            measurementTextPaint.measureText("${measurement.label}: ${measurement.formattedValue(decimalPlaces)}")
         }.coerceAtLeast(120f / zoom.coerceAtLeast(0.001f))
         val heightEstimate = lineHeight * maxVisible.size + padding * 2f
         val background = RectF(
@@ -577,7 +578,7 @@ class MathWidgetRenderer {
 
         var textY = background.top + padding + lineHeight * 0.8f
         maxVisible.forEach { measurement ->
-            canvas.drawText("${measurement.label}: ${measurement.formattedValue()}", background.left + padding, textY, measurementTextPaint)
+            canvas.drawText("${measurement.label}: ${measurement.formattedValue(decimalPlaces)}", background.left + padding, textY, measurementTextPaint)
             textY += lineHeight
         }
         return background
@@ -752,8 +753,7 @@ class MathWidgetRenderer {
     }
 
     private fun formatCoordinate(value: Float): String {
-        val normalized = if (abs(value) < 0.0005f) 0f else value
-        return "%1$.2f".format(normalized).trimEnd('0').trimEnd('.')
+        return MathNumberFormatter.format(value.toDouble(), decimalPlaces)
     }
 
     private data class PointCoordinateLabel(

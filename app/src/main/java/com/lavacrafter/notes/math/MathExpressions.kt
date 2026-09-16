@@ -168,14 +168,42 @@ fun buildExpression(expression: String, variableName: String): Expression? {
     }
 }
 
-fun evaluateExpression(expression: Expression, variableName: String, value: Float): Float? {
+fun evaluateExpression(expression: Expression, variableName: String, value: Double): Double? {
     return try {
-        expression.setVariable(variableName, value.toDouble())
-        expression.evaluate().toFloat()
+        expression.setVariable(variableName, value)
+        expression.evaluate().takeIf { it.isFinite() }
     } catch (_: Throwable) {
         null
     }
 }
+
+fun evaluateMathConstant(rawInput: String): Double? {
+    val stripped = stripMathDelimiters(rawInput.trim())
+    if (stripped.isBlank() || '=' in stripped) return null
+    val normalized = normalizeMathExpression(stripped, "__constant__")
+    if (Regex("[A-Za-z_]").containsMatchIn(normalized.replace(Regex("(?i)(sin|cos|tan|asin|acos|atan|sinh|cosh|tanh|abs|sqrt|log|ln|exp|floor|ceil|round|min|max|sec|csc|cot)"), ""))) {
+        return null
+    }
+    return try {
+        ExpressionBuilder(normalized)
+            .functions(customFunctions)
+            .build()
+            .evaluate()
+            .takeIf { it.isFinite() }
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+fun evaluateMathInteger(rawInput: String, minimum: Int = Int.MIN_VALUE): Int? {
+    val value = evaluateMathConstant(rawInput) ?: return null
+    val rounded = kotlin.math.round(value)
+    if (kotlin.math.abs(value - rounded) > 1e-10 || rounded < minimum || rounded > Int.MAX_VALUE) return null
+    return rounded.toInt()
+}
+
+internal fun parseMathFloat(rawInput: String): Float? =
+    evaluateMathConstant(rawInput)?.toFloat()?.takeIf { it.isFinite() }
 
 private fun stripMathDelimiters(input: String): String {
     var result = input.trim()

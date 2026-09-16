@@ -12,7 +12,7 @@ fun sampleFunctionGraph(graph: GeoObject.FunctionGraph, viewport: RectF, zoom: F
     val end = graph.domainEnd ?: if (graph.orientation == GraphOrientation.Y_OF_X) viewport.right else viewport.bottom
     var axis = start
     while (axis <= end + .0001f) {
-        val value = evaluateExpression(expression, graph.variableName, axis)
+        val value = evaluateExpression(expression, graph.variableName, axis.toDouble())?.toFloat()
         points += if (value != null && value.isFinite()) {
             if (graph.orientation == GraphOrientation.Y_OF_X) Offset(axis, value) else Offset(value, axis)
         } else Offset(Float.NaN, Float.NaN)

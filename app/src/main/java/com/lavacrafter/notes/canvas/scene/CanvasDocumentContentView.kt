@@ -29,6 +29,13 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
     private val compositor = CanvasDocumentCompositor()
     private val mathRenderer = MathWidgetRenderer()
+
+    fun setMathDecimalPlaces(decimalPlaces: Int) {
+        val normalized = decimalPlaces.coerceIn(0, 10)
+        if (mathRenderer.decimalPlaces == normalized) return
+        mathRenderer.decimalPlaces = normalized
+        postInvalidateOnAnimation()
+    }
     private var imageRenderer: ImageObjectRenderer? = null
     private var snapshot: CanvasSceneSnapshot? = null
     private var visibleDocumentRect: RectF? = null

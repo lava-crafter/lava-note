@@ -37,6 +37,14 @@ class MathOverlayView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
     private val transformMatrix = Matrix()
     private val renderer = MathWidgetRenderer()
+    var decimalPlaces: Int = DEFAULT_MATH_DECIMAL_PLACES
+        set(value) {
+            val normalized = value.coerceIn(MIN_MATH_DECIMAL_PLACES, MAX_MATH_DECIMAL_PLACES)
+            if (field == normalized) return
+            field = normalized
+            renderer.decimalPlaces = normalized
+            postInvalidate()
+        }
     private val pointCoordinateTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.BLACK
         style = Paint.Style.FILL
@@ -387,8 +395,7 @@ class MathOverlayView @JvmOverloads constructor(
     }
 
     private fun formatCoordinate(value: Float): String {
-        val normalized = if (abs(value) < 0.0005f) 0f else value
-        return "%1$.2f".format(normalized).trimEnd('0').trimEnd('.')
+        return MathNumberFormatter.format(value.toDouble(), decimalPlaces)
     }
 
     private fun drawWidget(
@@ -473,7 +480,7 @@ class MathOverlayView @JvmOverloads constructor(
                 dependentMin = visibleContentRect.top,
                 dependentMax = visibleContentRect.bottom
             ) { axisValue ->
-                evaluateExpression(expression, graph.variableName, axisValue)
+                evaluateExpression(expression, graph.variableName, axisValue.toDouble())?.toFloat()
             }?.let { (x, y) -> Offset(x, y) }
             GraphOrientation.X_OF_Y -> findVisibleFunctionPoint(
                 start = visibleContentRect.top,
@@ -481,7 +488,7 @@ class MathOverlayView @JvmOverloads constructor(
                 dependentMin = visibleContentRect.left,
                 dependentMax = visibleContentRect.right
             ) { axisValue ->
-                evaluateExpression(expression, graph.variableName, axisValue)
+                evaluateExpression(expression, graph.variableName, axisValue.toDouble())?.toFloat()
             }?.let { (y, x) -> Offset(x, y) }
         } ?: return null
         return contentToDocument(contentPoint)

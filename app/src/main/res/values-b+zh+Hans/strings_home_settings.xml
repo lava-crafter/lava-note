@@ -252,4 +252,6 @@
     <string name="external_pdf_saved_in_lost_found">已安全保存到 Lost+found</string>
     <string name="external_pdf_save_to_library">保存到资料库</string>
     <string name="external_pdf_placement_failed">无法移动此笔记；笔记仍安全保留在 Lost+found。</string>
+    <string name="settings_math_decimal_places">数学数值小数位数</string>
+    <string name="settings_math_decimal_places_description">最多显示 %1$d 位小数（示例：%2$s）</string>
 </resources>

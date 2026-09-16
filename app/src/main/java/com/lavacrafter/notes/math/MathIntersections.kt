@@ -5,41 +5,60 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.sqrt
 
-private const val INTERSECTION_EPSILON = 1e-4f
+private const val INTERSECTION_EPSILON = 1e-9
 private data class RootSample(val axis: Float, val value: Float?)
 
-data class MathLine(val start: Offset, val end: Offset)
-data class MathCircle(val center: Offset, val radius: Float)
+data class MathLine(
+    val start: Offset,
+    val end: Offset,
+    val preciseStart: MathPoint = MathPoint.from(start),
+    val preciseEnd: MathPoint = MathPoint.from(end),
+)
+
+data class MathCircle(
+    val center: Offset,
+    val radius: Float,
+    val preciseCenter: MathPoint = MathPoint.from(center),
+    val preciseRadius: Double = radius.toDouble(),
+)
 
 fun lineIntersection(first: MathLine, second: MathLine): Offset? {
-    val x1 = first.start.x; val y1 = first.start.y; val x2 = first.end.x; val y2 = first.end.y
-    val x3 = second.start.x; val y3 = second.start.y; val x4 = second.end.x; val y4 = second.end.y
+    val x1 = first.preciseStart.x; val y1 = first.preciseStart.y; val x2 = first.preciseEnd.x; val y2 = first.preciseEnd.y
+    val x3 = second.preciseStart.x; val y3 = second.preciseStart.y; val x4 = second.preciseEnd.x; val y4 = second.preciseEnd.y
     val denominator = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4)
     if (abs(denominator) <= INTERSECTION_EPSILON) return null
     val det1 = x1 * y2 - y1 * x2; val det2 = x3 * y4 - y3 * x4
-    return Offset((det1 * (x3 - x4) - (x1 - x2) * det2) / denominator, (det1 * (y3 - y4) - (y1 - y2) * det2) / denominator)
+    return Offset(
+        ((det1 * (x3 - x4) - (x1 - x2) * det2) / denominator).toFloat(),
+        ((det1 * (y3 - y4) - (y1 - y2) * det2) / denominator).toFloat(),
+    )
 }
 
 fun circleLineIntersections(circle: MathCircle, line: MathLine): List<Offset> {
-    val dx = line.end.x - line.start.x; val dy = line.end.y - line.start.y
-    val fx = line.start.x - circle.center.x; val fy = line.start.y - circle.center.y; val a = dx * dx + dy * dy
+    val dx = line.preciseEnd.x - line.preciseStart.x; val dy = line.preciseEnd.y - line.preciseStart.y
+    val fx = line.preciseStart.x - circle.preciseCenter.x; val fy = line.preciseStart.y - circle.preciseCenter.y; val a = dx * dx + dy * dy
     if (a <= INTERSECTION_EPSILON) return emptyList()
-    val b = 2f * (fx * dx + fy * dy); val c = fx * fx + fy * fy - circle.radius * circle.radius; val discriminant = b * b - 4f * a * c
+    val radius = circle.preciseRadius
+    val b = 2.0 * (fx * dx + fy * dy); val c = fx * fx + fy * fy - radius * radius; val discriminant = b * b - 4.0 * a * c
     if (discriminant < -INTERSECTION_EPSILON) return emptyList()
-    val root = sqrt(discriminant.coerceAtLeast(0f)); val firstT = (-b - root) / (2f * a); val secondT = (-b + root) / (2f * a)
-    return buildList { add(Offset(line.start.x + firstT * dx, line.start.y + firstT * dy)); if (abs(secondT - firstT) > INTERSECTION_EPSILON) add(Offset(line.start.x + secondT * dx, line.start.y + secondT * dy)) }
+    val root = sqrt(discriminant.coerceAtLeast(0.0)); val firstT = (-b - root) / (2.0 * a); val secondT = (-b + root) / (2.0 * a)
+    return buildList {
+        add(Offset((line.preciseStart.x + firstT * dx).toFloat(), (line.preciseStart.y + firstT * dy).toFloat()))
+        if (abs(secondT - firstT) > INTERSECTION_EPSILON) add(Offset((line.preciseStart.x + secondT * dx).toFloat(), (line.preciseStart.y + secondT * dy).toFloat()))
+    }
 }
 
 fun circleCircleIntersections(first: MathCircle, second: MathCircle): List<Offset> {
-    val dx = second.center.x - first.center.x; val dy = second.center.y - first.center.y; val centerDistance = hypot(dx, dy)
+    val dx = second.preciseCenter.x - first.preciseCenter.x; val dy = second.preciseCenter.y - first.preciseCenter.y; val centerDistance = hypot(dx, dy)
     if (centerDistance <= INTERSECTION_EPSILON) return emptyList()
-    val sumRadius = first.radius + second.radius; val radiusDelta = abs(first.radius - second.radius)
+    val firstRadius = first.preciseRadius; val secondRadius = second.preciseRadius
+    val sumRadius = firstRadius + secondRadius; val radiusDelta = abs(firstRadius - secondRadius)
     if (centerDistance > sumRadius + INTERSECTION_EPSILON || centerDistance < radiusDelta - INTERSECTION_EPSILON) return emptyList()
-    val a = (first.radius * first.radius - second.radius * second.radius + centerDistance * centerDistance) / (2f * centerDistance); val heightSquared = first.radius * first.radius - a * a
+    val a = (firstRadius * firstRadius - secondRadius * secondRadius + centerDistance * centerDistance) / (2.0 * centerDistance); val heightSquared = firstRadius * firstRadius - a * a
     if (heightSquared < -INTERSECTION_EPSILON) return emptyList()
-    val height = sqrt(heightSquared.coerceAtLeast(0f)); val xm = first.center.x + a * dx / centerDistance; val ym = first.center.y + a * dy / centerDistance; val rx = -dy * height / centerDistance; val ry = dx * height / centerDistance
-    val firstPoint = Offset(xm + rx, ym + ry)
-    return if (height <= INTERSECTION_EPSILON) listOf(firstPoint) else listOf(firstPoint, Offset(xm - rx, ym - ry))
+    val height = sqrt(heightSquared.coerceAtLeast(0.0)); val xm = first.preciseCenter.x + a * dx / centerDistance; val ym = first.preciseCenter.y + a * dy / centerDistance; val rx = -dy * height / centerDistance; val ry = dx * height / centerDistance
+    val firstPoint = Offset((xm + rx).toFloat(), (ym + ry).toFloat())
+    return if (height <= INTERSECTION_EPSILON) listOf(firstPoint) else listOf(firstPoint, Offset((xm - rx).toFloat(), (ym - ry).toFloat()))
 }
 
 /** Numerically resolves crossing and tangent roots for graph intersection callers. */
@@ -53,7 +72,7 @@ internal fun rootPointsInRange(
     residual: (Float) -> Float?,
     pointAt: (Float) -> Offset?,
 ): List<Offset> {
-    if (!start.isFinite() || !end.isFinite() || end - start <= INTERSECTION_EPSILON) return emptyList()
+    if (!start.isFinite() || !end.isFinite() || end - start <= 1e-4f) return emptyList()
     val width = abs(end - start)
     val sampleCount = width.toInt().coerceIn(minSamples, maxSamples)
     val step = width / sampleCount
@@ -110,4 +129,4 @@ private fun minimizeAbsResidual(residual: (Float) -> Float?, start: Float, end: 
     return (left + right) * .5f
 }
 
-private fun rootSign(value: Float): Int = when { value > INTERSECTION_EPSILON -> 1; value < -INTERSECTION_EPSILON -> -1; else -> 0 }
+private fun rootSign(value: Float): Int = when { value > 1e-4f -> 1; value < -1e-4f -> -1; else -> 0 }

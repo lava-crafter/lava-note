@@ -381,6 +381,7 @@ internal fun CanvasScreen(
     val brushController = session.brushController
     val quickColorSettingsState = remember(appPreferences) { QuickColorSettingsState() }
     var quickColorSettingsLoaded by remember(appPreferences) { mutableStateOf(false) }
+    var mathDecimalPlaces by remember(appPreferences) { mutableStateOf(com.lavacrafter.notes.math.DEFAULT_MATH_DECIMAL_PLACES) }
     val viewportState = canvasUiState.viewport
     val toolState = canvasUiState.tool
     val selectionState = canvasUiState.selection
@@ -913,6 +914,14 @@ internal fun CanvasScreen(
             quickColorSettingsState.restore(settings)
             quickColorSettingsLoaded = true
         }
+    }
+
+    LaunchedEffect(appPreferences) {
+        appPreferences.mathDecimalPlaces.collect { mathDecimalPlaces = it }
+    }
+
+    LaunchedEffect(mathDecimalPlaces, documentContentViewRef.value) {
+        documentContentViewRef.value?.setMathDecimalPlaces(mathDecimalPlaces)
     }
 
     val brushSettingsSnapshot = brushState.snapshot()

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DoNotTouch
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Palette
@@ -48,6 +49,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -91,6 +93,7 @@ import com.lavacrafter.notes.ui.design.component.LavaTooltip
 import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 import com.lavacrafter.notes.ui.adaptive.LavaSettingsLayout
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -368,6 +371,23 @@ private fun DisplaySettingsSection(uiState: SettingsUiState, viewModel: Settings
             checked = uiState.isDarkMode,
             onCheckedChange = viewModel::toggleDarkMode,
         )
+        SettingsChoiceItem(
+            title = stringResource(R.string.settings_math_decimal_places),
+            description = stringResource(
+                R.string.settings_math_decimal_places_description,
+                uiState.mathDecimalPlaces,
+                com.lavacrafter.notes.math.MathNumberFormatter.format(1.23456789, uiState.mathDecimalPlaces),
+            ),
+            icon = Icons.Default.Functions,
+        ) {
+            Slider(
+                value = uiState.mathDecimalPlaces.toFloat(),
+                onValueChange = { viewModel.setMathDecimalPlaces(it.roundToInt()) },
+                valueRange = 0f..10f,
+                steps = 9,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         SettingsChoiceItem(
             title = stringResource(R.string.settings_default_home),
             description = stringResource(R.string.settings_default_home_description),

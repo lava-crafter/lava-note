@@ -56,15 +56,15 @@ fun nDivisionPoints(first: Offset, second: Offset, n: Int): List<Offset> {
 }
 
 fun circleThroughThreePoints(first: Offset, second: Offset, third: Offset): MathCircle? {
-    val ax = first.x
-    val ay = first.y
-    val bx = second.x
-    val by = second.y
-    val cx = third.x
-    val cy = third.y
+    val ax = first.x.toDouble()
+    val ay = first.y.toDouble()
+    val bx = second.x.toDouble()
+    val by = second.y.toDouble()
+    val cx = third.x.toDouble()
+    val cy = third.y.toDouble()
 
-    val determinant = 2f * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
-    if (abs(determinant) <= NUMERICAL_EPSILON) {
+    val determinant = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    if (abs(determinant) <= 1e-10) {
         return null
     }
 
@@ -74,12 +74,17 @@ fun circleThroughThreePoints(first: Offset, second: Offset, third: Offset): Math
 
     val centerX = (aSquared * (by - cy) + bSquared * (cy - ay) + cSquared * (ay - by)) / determinant
     val centerY = (aSquared * (cx - bx) + bSquared * (ax - cx) + cSquared * (bx - ax)) / determinant
-    val center = Offset(centerX, centerY)
-    val radius = distance(center, first)
-    if (!radius.isFinite() || radius <= NUMERICAL_EPSILON) {
+    val center = Offset(centerX.toFloat(), centerY.toFloat())
+    val radius = hypot(centerX - ax, centerY - ay)
+    if (!radius.isFinite() || radius <= NUMERICAL_EPSILON.toDouble()) {
         return null
     }
-    return MathCircle(center = center, radius = radius)
+    return MathCircle(
+        center = center,
+        radius = radius.toFloat(),
+        preciseCenter = MathPoint(centerX, centerY),
+        preciseRadius = radius,
+    )
 }
 
 fun parallelLineThrough(reference: GeoObject.LineSegment, through: Offset, length: Float = LARGE_LINE_LENGTH): GeoObject.LineSegment {
@@ -187,21 +192,25 @@ fun angleBisector(first: Offset, vertex: Offset, second: Offset, length: Float =
 fun rotateObject(objectToRotate: GeoObject, pivot: Offset, degrees: Float): GeoObject {
     val radians = Math.toRadians(degrees.toDouble())
     return when (objectToRotate) {
-        is GeoObject.Point -> objectToRotate.copy(
-            x = rotateX(objectToRotate.x, objectToRotate.y, pivot, radians),
-            y = rotateY(objectToRotate.x, objectToRotate.y, pivot, radians)
-        )
+        is GeoObject.Point -> rotatePrecisePoint(MathPoint(objectToRotate.preciseX, objectToRotate.preciseY), pivot, radians).let { point ->
+            objectToRotate.copy(x = point.x.toFloat(), y = point.y.toFloat(), preciseX = point.x, preciseY = point.y)
+        }
 
-        is GeoObject.LineSegment -> objectToRotate.copy(
-            startX = rotateX(objectToRotate.startX, objectToRotate.startY, pivot, radians),
-            startY = rotateY(objectToRotate.startX, objectToRotate.startY, pivot, radians),
-            endX = rotateX(objectToRotate.endX, objectToRotate.endY, pivot, radians),
-            endY = rotateY(objectToRotate.endX, objectToRotate.endY, pivot, radians)
-        )
+        is GeoObject.LineSegment -> {
+            val start = rotatePrecisePoint(MathPoint(objectToRotate.preciseStartX, objectToRotate.preciseStartY), pivot, radians)
+            val end = rotatePrecisePoint(MathPoint(objectToRotate.preciseEndX, objectToRotate.preciseEndY), pivot, radians)
+            objectToRotate.copy(
+                startX = start.x.toFloat(), startY = start.y.toFloat(), endX = end.x.toFloat(), endY = end.y.toFloat(),
+                preciseStartX = start.x, preciseStartY = start.y, preciseEndX = end.x, preciseEndY = end.y,
+            )
+        }
 
         is GeoObject.Circle -> {
-            val center = rotatePoint(Offset(objectToRotate.centerX, objectToRotate.centerY), pivot, radians)
-            objectToRotate.copy(centerX = center.x, centerY = center.y)
+            val center = rotatePrecisePoint(MathPoint(objectToRotate.preciseCenterX, objectToRotate.preciseCenterY), pivot, radians)
+            objectToRotate.copy(
+                centerX = center.x.toFloat(), centerY = center.y.toFloat(),
+                preciseCenterX = center.x, preciseCenterY = center.y,
+            )
         }
 
         is GeoObject.FunctionGraph -> objectToRotate
@@ -214,19 +223,50 @@ fun mirrorObjectAcrossPoint(objectToMirror: GeoObject, center: Offset): GeoObjec
 
 fun mirrorObjectAcrossLine(objectToMirror: GeoObject, axisStart: Offset, axisEnd: Offset): GeoObject {
     return when (objectToMirror) {
-        is GeoObject.Point -> objectToMirror.copy(pointAcrossLine(Offset(objectToMirror.x, objectToMirror.y), axisStart, axisEnd).let { it.x }, pointAcrossLine(Offset(objectToMirror.x, objectToMirror.y), axisStart, axisEnd).let { it.y })
-        is GeoObject.LineSegment -> objectToMirror.copy(
-            startX = pointAcrossLine(Offset(objectToMirror.startX, objectToMirror.startY), axisStart, axisEnd).x,
-            startY = pointAcrossLine(Offset(objectToMirror.startX, objectToMirror.startY), axisStart, axisEnd).y,
-            endX = pointAcrossLine(Offset(objectToMirror.endX, objectToMirror.endY), axisStart, axisEnd).x,
-            endY = pointAcrossLine(Offset(objectToMirror.endX, objectToMirror.endY), axisStart, axisEnd).y
-        )
+        is GeoObject.Point -> mirrorPrecisePoint(MathPoint(objectToMirror.preciseX, objectToMirror.preciseY), axisStart, axisEnd).let { point ->
+            objectToMirror.copy(x = point.x.toFloat(), y = point.y.toFloat(), preciseX = point.x, preciseY = point.y)
+        }
+        is GeoObject.LineSegment -> {
+            val start = mirrorPrecisePoint(MathPoint(objectToMirror.preciseStartX, objectToMirror.preciseStartY), axisStart, axisEnd)
+            val end = mirrorPrecisePoint(MathPoint(objectToMirror.preciseEndX, objectToMirror.preciseEndY), axisStart, axisEnd)
+            objectToMirror.copy(
+                startX = start.x.toFloat(), startY = start.y.toFloat(), endX = end.x.toFloat(), endY = end.y.toFloat(),
+                preciseStartX = start.x, preciseStartY = start.y, preciseEndX = end.x, preciseEndY = end.y,
+            )
+        }
         is GeoObject.Circle -> {
-            val mirroredCenter = pointAcrossLine(Offset(objectToMirror.centerX, objectToMirror.centerY), axisStart, axisEnd)
-            objectToMirror.copy(centerX = mirroredCenter.x, centerY = mirroredCenter.y)
+            val center = mirrorPrecisePoint(MathPoint(objectToMirror.preciseCenterX, objectToMirror.preciseCenterY), axisStart, axisEnd)
+            objectToMirror.copy(
+                centerX = center.x.toFloat(), centerY = center.y.toFloat(),
+                preciseCenterX = center.x, preciseCenterY = center.y,
+            )
         }
         is GeoObject.FunctionGraph -> objectToMirror
     }
+}
+
+private fun rotatePrecisePoint(point: MathPoint, pivot: Offset, radians: Double): MathPoint {
+    val translatedX = point.x - pivot.x.toDouble()
+    val translatedY = point.y - pivot.y.toDouble()
+    val cosine = cos(radians)
+    val sine = sin(radians)
+    return MathPoint(
+        x = pivot.x.toDouble() + translatedX * cosine - translatedY * sine,
+        y = pivot.y.toDouble() + translatedX * sine + translatedY * cosine,
+    )
+}
+
+private fun mirrorPrecisePoint(point: MathPoint, axisStart: Offset, axisEnd: Offset): MathPoint {
+    val startX = axisStart.x.toDouble()
+    val startY = axisStart.y.toDouble()
+    val dx = axisEnd.x.toDouble() - startX
+    val dy = axisEnd.y.toDouble() - startY
+    val lengthSquared = dx * dx + dy * dy
+    if (lengthSquared <= 1e-18) return point
+    val projection = ((point.x - startX) * dx + (point.y - startY) * dy) / lengthSquared
+    val projectedX = startX + projection * dx
+    val projectedY = startY + projection * dy
+    return MathPoint(2.0 * projectedX - point.x, 2.0 * projectedY - point.y)
 }
 
 fun measureGeoObject(geoObject: GeoObject): List<MathMeasurement> {
@@ -609,7 +649,7 @@ private fun buildGraphEvaluator(graph: GeoObject.FunctionGraph): GraphEvaluator?
 }
 
 private fun evaluateGraph(evaluator: GraphEvaluator, axis: Float): Float? {
-    return evaluateExpression(evaluator.expression, evaluator.graph.variableName, axis)?.takeIf { it.isFinite() }
+    return evaluateExpression(evaluator.expression, evaluator.graph.variableName, axis.toDouble())?.toFloat()?.takeIf { it.isFinite() }
 }
 
 private fun graphAxisRange(graph: GeoObject.FunctionGraph, viewport: RectF?): AxisRange? {
@@ -1054,7 +1094,7 @@ private fun bisectRoot(
 private fun evaluateGraphAt(graph: GeoObject.FunctionGraph, axisValue: Float): Float? {
     val normalized = normalizeMathExpression(graph.expression, graph.variableName)
     val expression = buildExpression(normalized, graph.variableName) ?: return null
-    return evaluateExpression(expression, graph.variableName, axisValue)
+    return evaluateExpression(expression, graph.variableName, axisValue.toDouble())?.toFloat()
 }
 
 private fun axisValueToPoint(axisValue: Float, dependentValue: Float, orientation: GraphOrientation): Offset {
@@ -1101,11 +1141,21 @@ private fun distanceToLine(point: Offset, line: MathLine): Float {
 }
 
 private fun lineFrom(segment: GeoObject.LineSegment): MathLine {
-    return MathLine(Offset(segment.startX, segment.startY), Offset(segment.endX, segment.endY))
+    return MathLine(
+        start = Offset(segment.startX, segment.startY),
+        end = Offset(segment.endX, segment.endY),
+        preciseStart = MathPoint(segment.preciseStartX, segment.preciseStartY),
+        preciseEnd = MathPoint(segment.preciseEndX, segment.preciseEndY),
+    )
 }
 
 private fun circleFrom(circle: GeoObject.Circle): MathCircle {
-    return MathCircle(Offset(circle.centerX, circle.centerY), circle.radius)
+    return MathCircle(
+        center = Offset(circle.centerX, circle.centerY),
+        radius = circle.radius,
+        preciseCenter = MathPoint(circle.preciseCenterX, circle.preciseCenterY),
+        preciseRadius = circle.preciseRadius,
+    )
 }
 
 private fun segmentIntersection(firstStart: Offset, firstEnd: Offset, secondStart: Offset, secondEnd: Offset): Offset? {

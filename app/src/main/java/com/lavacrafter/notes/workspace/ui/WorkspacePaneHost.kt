@@ -265,6 +265,7 @@ internal fun WorkspacePaneHost(
                             workspaceId = destination.workspaceId,
                             workspacePageId = destination.workspacePageId,
                             contentRepository = contentRepository,
+                            appPreferences = appPreferences,
                             returnTarget = destination.returnTarget,
                             onConfirmEmbedSelection = { workspaceViewModel.confirmMathEmbed(paneId, noteId, it) },
                             onNavigateBack = { workspaceViewModel.showCanvas(paneId, noteId) },

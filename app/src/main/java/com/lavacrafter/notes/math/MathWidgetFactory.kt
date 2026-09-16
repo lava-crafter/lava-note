@@ -125,7 +125,8 @@ fun createMathPointWidgetAt(
     constraintLineStart: Offset? = null,
     constraintLineEnd: Offset? = null,
     interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
-    dependency: MathWidgetDependencySpec? = null
+    dependency: MathWidgetDependencySpec? = null,
+    precisePoint: MathPoint = MathPoint.from(point),
 ): MathWidget {
     return createMathWidgetFromGeoObjects(
         geoObjects = listOf(
@@ -139,7 +140,9 @@ fun createMathPointWidgetAt(
                 constraintLineStartX = constraintLineStart?.x,
                 constraintLineStartY = constraintLineStart?.y,
                 constraintLineEndX = constraintLineEnd?.x,
-                constraintLineEndY = constraintLineEnd?.y
+                constraintLineEndY = constraintLineEnd?.y,
+                preciseX = precisePoint.x,
+                preciseY = precisePoint.y,
             )
         ),
         label = label,
@@ -186,7 +189,9 @@ fun createMathLineWidgetBetween(
     representation: LineRepresentation = LineRepresentation.SEGMENT,
     pageIndex: Int = 0,
     interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
-    dependency: MathWidgetDependencySpec? = null
+    dependency: MathWidgetDependencySpec? = null,
+    preciseStart: MathPoint = MathPoint.from(start),
+    preciseEnd: MathPoint = MathPoint.from(end),
 ): MathWidget {
     return createMathWidgetFromGeoObjects(
         geoObjects = listOf(
@@ -197,7 +202,11 @@ fun createMathLineWidgetBetween(
                 endY = end.y,
                 strokeWidth = strokeWidth,
                 representation = representation,
-                label = label
+                label = label,
+                preciseStartX = preciseStart.x,
+                preciseStartY = preciseStart.y,
+                preciseEndX = preciseEnd.x,
+                preciseEndY = preciseEnd.y,
             )
         ),
         label = label,

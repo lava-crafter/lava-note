@@ -5,6 +5,7 @@ import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -69,6 +70,35 @@ class MathTouchRouterTest {
         assertTrue(resized.height() > 80f)
         assertEquals(100f, resized.right, 0.001f)
         assertEquals(80f, resized.bottom, 0.001f)
+    }
+
+    @Test
+    fun cancelInteractionClearsFocusedStableWidgetIdBeforePageReplacement() {
+        var widgets = listOf(
+            MathWidget(
+                id = 101L,
+                bounds = RectF(0f, 0f, 100f, 80f),
+                interactionMode = MathWidgetInteractionMode.EMBED,
+                storageRole = MathWidgetStorageRole.EMBED,
+            ),
+        )
+        var focusedWidgetId: Long? = null
+        val router = MathTouchRouter(
+            widgetsProvider = { widgets },
+            updateWidget = { _, _ -> },
+            screenToDocument = { x, y -> Offset(x, y) },
+            frameHandleRadiusPx = 12f,
+            onFocusedWidgetChanged = { focusedWidgetId = it },
+        )
+
+        assertTrue(router.onTouchEvent(fingerEvent(MotionEvent.ACTION_DOWN, 25f, 20f)))
+        assertEquals(101L, focusedWidgetId)
+        router.cancelInteraction()
+        widgets = listOf(widgets.single().copy(id = 202L))
+
+        assertNull(focusedWidgetId)
+        assertTrue(router.onTouchEvent(fingerEvent(MotionEvent.ACTION_DOWN, 25f, 20f)))
+        assertEquals(202L, focusedWidgetId)
     }
 
     private fun fingerEvent(action: Int, x: Float, y: Float): MotionEvent {

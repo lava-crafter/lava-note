@@ -50,6 +50,17 @@ enum class GraphOrientation {
 
 private const val EXTENDED_LINE_BOUND_LENGTH = 100_000f
 
+data class MathPoint(
+    val x: Double,
+    val y: Double,
+) {
+    fun toOffset(): Offset = Offset(x.toFloat(), y.toFloat())
+
+    companion object {
+        fun from(offset: Offset): MathPoint = MathPoint(offset.x.toDouble(), offset.y.toDouble())
+    }
+}
+
 enum class MathWidgetFrameHandle {
     NONE,
     MOVE,
@@ -114,17 +125,12 @@ fun chooseAdaptiveGridSpacing(
 
 data class MathMeasurement(
     val label: String,
-    val value: Float,
+    val value: Double,
     val unit: String = "",
-    val precision: Int = 2
 ) {
-    fun formattedValue(): String {
-        val digits = precision.coerceIn(0, 6)
-        return if (unit.isBlank()) {
-            "%1$.${digits}f".format(value)
-        } else {
-            "%1$.${digits}f %2\$s".format(value, unit)
-        }
+    fun formattedValue(decimalPlaces: Int = DEFAULT_MATH_DECIMAL_PLACES): String {
+        val formatted = MathNumberFormatter.format(value, decimalPlaces)
+        return if (unit.isBlank()) formatted else "$formatted $unit"
     }
 }
 
@@ -151,7 +157,13 @@ sealed class GeoObject {
         val constraintLineStartX: Float? = null,
         val constraintLineStartY: Float? = null,
         val constraintLineEndX: Float? = null,
-        val constraintLineEndY: Float? = null
+        val constraintLineEndY: Float? = null,
+        val preciseX: Double = x.toDouble(),
+        val preciseY: Double = y.toDouble(),
+        val preciseConstraintLineStartX: Double? = constraintLineStartX?.toDouble(),
+        val preciseConstraintLineStartY: Double? = constraintLineStartY?.toDouble(),
+        val preciseConstraintLineEndX: Double? = constraintLineEndX?.toDouble(),
+        val preciseConstraintLineEndY: Double? = constraintLineEndY?.toDouble(),
     ) : GeoObject() {
         override fun anchors(): List<GeoObjectAnchor> {
             return listOf(GeoObjectAnchor(x = x, y = y, kind = GeoObjectAnchorKind.CENTER))
@@ -164,8 +176,8 @@ sealed class GeoObject {
         override fun measurements(): List<MathMeasurement> {
             val name = label?.takeIf { it.isNotBlank() } ?: "Point"
             return listOf(
-                MathMeasurement("$name.x", x, precision = 3),
-                MathMeasurement("$name.y", y, precision = 3)
+                MathMeasurement("$name.x", preciseX),
+                MathMeasurement("$name.y", preciseY)
             )
         }
 
@@ -176,7 +188,13 @@ sealed class GeoObject {
                 constraintLineStartX = constraintLineStartX?.plus(dx),
                 constraintLineStartY = constraintLineStartY?.plus(dy),
                 constraintLineEndX = constraintLineEndX?.plus(dx),
-                constraintLineEndY = constraintLineEndY?.plus(dy)
+                constraintLineEndY = constraintLineEndY?.plus(dy),
+                preciseX = preciseX + dx.toDouble(),
+                preciseY = preciseY + dy.toDouble(),
+                preciseConstraintLineStartX = preciseConstraintLineStartX?.plus(dx.toDouble()),
+                preciseConstraintLineStartY = preciseConstraintLineStartY?.plus(dy.toDouble()),
+                preciseConstraintLineEndX = preciseConstraintLineEndX?.plus(dx.toDouble()),
+                preciseConstraintLineEndY = preciseConstraintLineEndY?.plus(dy.toDouble()),
             )
         }
 
@@ -201,7 +219,13 @@ sealed class GeoObject {
                 constraintLineStartX = mappedConstraintStart?.x,
                 constraintLineStartY = mappedConstraintStart?.y,
                 constraintLineEndX = mappedConstraintEnd?.x,
-                constraintLineEndY = mappedConstraintEnd?.y
+                constraintLineEndY = mappedConstraintEnd?.y,
+                preciseX = mappedCenter.x.toDouble(),
+                preciseY = mappedCenter.y.toDouble(),
+                preciseConstraintLineStartX = mappedConstraintStart?.x?.toDouble(),
+                preciseConstraintLineStartY = mappedConstraintStart?.y?.toDouble(),
+                preciseConstraintLineEndX = mappedConstraintEnd?.x?.toDouble(),
+                preciseConstraintLineEndY = mappedConstraintEnd?.y?.toDouble(),
             )
         }
     }
@@ -215,7 +239,11 @@ sealed class GeoObject {
         val color: Int = Color.BLACK,
         val alpha: Float = 1f,
         val representation: LineRepresentation = LineRepresentation.SEGMENT,
-        val label: String? = null
+        val label: String? = null,
+        val preciseStartX: Double = startX.toDouble(),
+        val preciseStartY: Double = startY.toDouble(),
+        val preciseEndX: Double = endX.toDouble(),
+        val preciseEndY: Double = endY.toDouble(),
     ) : GeoObject() {
         override fun anchors(): List<GeoObjectAnchor> {
             return listOf(
@@ -241,18 +269,18 @@ sealed class GeoObject {
         }
 
         override fun measurements(): List<MathMeasurement> {
-            val deltaX = endX - startX
-            val deltaY = endY - startY
+            val deltaX = preciseEndX - preciseStartX
+            val deltaY = preciseEndY - preciseStartY
             val length = hypot(deltaX, deltaY)
-            val angle = Math.toDegrees(atan2(deltaY.toDouble(), deltaX.toDouble())).toFloat()
+            val angle = Math.toDegrees(atan2(deltaY, deltaX))
             val name = label?.takeIf { it.isNotBlank() } ?: when (representation) {
                 LineRepresentation.SEGMENT -> "Segment"
                 LineRepresentation.LINE -> "Line"
                 LineRepresentation.RAY -> "Ray"
             }
             return listOf(
-                MathMeasurement("$name.length", length, precision = 2),
-                MathMeasurement("$name.angle", angle, unit = "°", precision = 2)
+                MathMeasurement("$name.length", length),
+                MathMeasurement("$name.angle", angle, unit = "°")
             )
         }
 
@@ -261,14 +289,27 @@ sealed class GeoObject {
                 startX = startX + dx,
                 startY = startY + dy,
                 endX = endX + dx,
-                endY = endY + dy
+                endY = endY + dy,
+                preciseStartX = preciseStartX + dx.toDouble(),
+                preciseStartY = preciseStartY + dy.toDouble(),
+                preciseEndX = preciseEndX + dx.toDouble(),
+                preciseEndY = preciseEndY + dy.toDouble(),
             )
         }
 
         override fun transformedBy(matrix: Matrix): GeoObject {
             val start = mapPoint(matrix, startX, startY)
             val end = mapPoint(matrix, endX, endY)
-            return copy(startX = start.x, startY = start.y, endX = end.x, endY = end.y)
+            return copy(
+                startX = start.x,
+                startY = start.y,
+                endX = end.x,
+                endY = end.y,
+                preciseStartX = start.x.toDouble(),
+                preciseStartY = start.y.toDouble(),
+                preciseEndX = end.x.toDouble(),
+                preciseEndY = end.y.toDouble(),
+            )
         }
     }
 
@@ -281,7 +322,10 @@ sealed class GeoObject {
         val alpha: Float = 1f,
         val fillColor: Int? = null,
         val fillAlpha: Float = 0f,
-        val label: String? = null
+        val label: String? = null,
+        val preciseCenterX: Double = centerX.toDouble(),
+        val preciseCenterY: Double = centerY.toDouble(),
+        val preciseRadius: Double = radius.toDouble(),
     ) : GeoObject() {
         override fun anchors(): List<GeoObjectAnchor> {
             return listOf(
@@ -296,31 +340,43 @@ sealed class GeoObject {
                 centerX - radius - halfStroke,
                 centerY - radius - halfStroke,
                 centerX + radius + halfStroke,
-                centerY + radius + halfStroke
+                centerY + radius + halfStroke,
             )
         }
 
         override fun measurements(): List<MathMeasurement> {
-            val circumference = (2.0 * Math.PI * radius).toFloat()
-            val area = (Math.PI * radius * radius).toFloat()
+            val circumference = 2.0 * Math.PI * preciseRadius
+            val area = Math.PI * preciseRadius * preciseRadius
             val name = label?.takeIf { it.isNotBlank() } ?: "Circle"
             return listOf(
-                MathMeasurement("$name.radius", radius, precision = 2),
-                MathMeasurement("$name.diameter", radius * 2f, precision = 2),
-                MathMeasurement("$name.circumference", circumference, precision = 2),
-                MathMeasurement("$name.area", area, precision = 2)
+                MathMeasurement("$name.radius", preciseRadius),
+                MathMeasurement("$name.diameter", preciseRadius * 2.0),
+                MathMeasurement("$name.circumference", circumference),
+                MathMeasurement("$name.area", area)
             )
         }
 
         override fun translatedBy(dx: Float, dy: Float): GeoObject {
-            return copy(centerX = centerX + dx, centerY = centerY + dy)
+            return copy(
+                centerX = centerX + dx,
+                centerY = centerY + dy,
+                preciseCenterX = preciseCenterX + dx.toDouble(),
+                preciseCenterY = preciseCenterY + dy.toDouble(),
+            )
         }
 
         override fun transformedBy(matrix: Matrix): GeoObject {
             val center = mapPoint(matrix, centerX, centerY)
             val radiusPoint = mapPoint(matrix, centerX + radius, centerY)
             val mappedRadius = hypot(radiusPoint.x - center.x, radiusPoint.y - center.y).coerceAtLeast(0.001f)
-            return copy(centerX = center.x, centerY = center.y, radius = mappedRadius)
+            return copy(
+                centerX = center.x,
+                centerY = center.y,
+                radius = mappedRadius,
+                preciseCenterX = center.x.toDouble(),
+                preciseCenterY = center.y.toDouble(),
+                preciseRadius = mappedRadius.toDouble(),
+            )
         }
     }
 
@@ -334,17 +390,19 @@ sealed class GeoObject {
         val orientation: GraphOrientation = GraphOrientation.Y_OF_X,
         val domainStart: Float? = null,
         val domainEnd: Float? = null,
-        val label: String? = null
+        val label: String? = null,
+        val preciseDomainStart: Double? = domainStart?.toDouble(),
+        val preciseDomainEnd: Double? = domainEnd?.toDouble(),
     ) : GeoObject() {
         override fun measurements(): List<MathMeasurement> {
-            val domainStartValue = domainStart
-            val domainEndValue = domainEnd
+            val domainStartValue = preciseDomainStart
+            val domainEndValue = preciseDomainEnd
             if (domainStartValue == null || domainEndValue == null) {
                 return emptyList()
             }
             val name = label?.takeIf { it.isNotBlank() } ?: "Graph"
             return listOf(
-                MathMeasurement("$name.domain", (domainEndValue - domainStartValue).absoluteValue(), precision = 2)
+                MathMeasurement("$name.domain", kotlin.math.abs(domainEndValue - domainStartValue))
             )
         }
 
@@ -715,10 +773,10 @@ data class MathWidget(
         val items = mutableListOf<MathMeasurement>()
         if (geoObjects.isEmpty() && bounds.width() > 0f && bounds.height() > 0f) {
             val frameName = label?.takeIf { it.isNotBlank() } ?: "Widget"
-            items += MathMeasurement("$frameName.width", bounds.width(), precision = 2)
-            items += MathMeasurement("$frameName.height", bounds.height(), precision = 2)
-            items += MathMeasurement("$frameName.perimeter", 2f * (bounds.width() + bounds.height()), precision = 2)
-            items += MathMeasurement("$frameName.area", bounds.width() * bounds.height(), precision = 2)
+            items += MathMeasurement("$frameName.width", bounds.width().toDouble())
+            items += MathMeasurement("$frameName.height", bounds.height().toDouble())
+            items += MathMeasurement("$frameName.perimeter", 2.0 * (bounds.width() + bounds.height()))
+            items += MathMeasurement("$frameName.area", bounds.width().toDouble() * bounds.height())
         }
         geoObjects.forEachIndexed { index, geoObject ->
             val prefix = geoObjectLabel(index, geoObject)

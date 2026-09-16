@@ -22,6 +22,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.lavacrafter.notes.model.CanvasConfig
@@ -32,6 +33,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
+import com.lavacrafter.notes.math.DEFAULT_MATH_DECIMAL_PLACES
+import com.lavacrafter.notes.math.MAX_MATH_DECIMAL_PLACES
+import com.lavacrafter.notes.math.MIN_MATH_DECIMAL_PLACES
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
@@ -154,6 +158,8 @@ class AppPreferences(private val context: Context) {
         val UI_SHAPE_PROFILE = stringPreferencesKey("ui_shape_profile")
         val TOOLBAR_DOCK_POLICY = stringPreferencesKey("toolbar_dock_policy")
         val HOME_LANDING = stringPreferencesKey("home_landing")
+        val MATH_DECIMAL_PLACES = intPreferencesKey("math_decimal_places")
+        val LAST_MATH_ELEMENT_COLOR = intPreferencesKey("last_math_element_color")
         private const val LIBRARY_VIEW_MODE_PREFIX = "library_view_mode:"
     }
 
@@ -217,6 +223,15 @@ class AppPreferences(private val context: Context) {
 
     val homeLanding: Flow<HomeLanding> = context.dataStore.data
         .map { preferences -> HomeLanding.fromStored(preferences[HOME_LANDING]) }
+
+    val mathDecimalPlaces: Flow<Int> = context.dataStore.data.map { preferences ->
+        (preferences[MATH_DECIMAL_PLACES] ?: DEFAULT_MATH_DECIMAL_PLACES)
+            .coerceIn(MIN_MATH_DECIMAL_PLACES, MAX_MATH_DECIMAL_PLACES)
+    }
+
+    val lastMathElementColor: Flow<Int> = context.dataStore.data.map { preferences ->
+        (preferences[LAST_MATH_ELEMENT_COLOR] ?: QuickColorSettingsSnapshot.DefaultPenColors.first()) or 0xFF000000.toInt()
+    }
 
     fun libraryContentMode(location: LibraryLocationKey): Flow<LibraryContentMode> = context.dataStore.data
         .map { preferences ->
@@ -287,6 +302,18 @@ class AppPreferences(private val context: Context) {
     suspend fun setStrokePredictionEnabled(enabled: Boolean) {
         context.dataStore.edit { preferences ->
             preferences[STROKE_PREDICTION_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setMathDecimalPlaces(decimalPlaces: Int) {
+        context.dataStore.edit { preferences ->
+            preferences[MATH_DECIMAL_PLACES] = decimalPlaces.coerceIn(MIN_MATH_DECIMAL_PLACES, MAX_MATH_DECIMAL_PLACES)
+        }
+    }
+
+    suspend fun setLastMathElementColor(colorArgb: Int) {
+        context.dataStore.edit { preferences ->
+            preferences[LAST_MATH_ELEMENT_COLOR] = colorArgb or 0xFF000000.toInt()
         }
     }
 

@@ -252,4 +252,6 @@
     <string name="external_pdf_saved_in_lost_found">Safely saved in Lost+found</string>
     <string name="external_pdf_save_to_library">Save to library</string>
     <string name="external_pdf_placement_failed">Could not move this note. It remains safe in Lost+found.</string>
+    <string name="settings_math_decimal_places">Math decimal places</string>
+    <string name="settings_math_decimal_places_description">Show up to %1$d decimal places (example: %2$s)</string>
 </resources>
