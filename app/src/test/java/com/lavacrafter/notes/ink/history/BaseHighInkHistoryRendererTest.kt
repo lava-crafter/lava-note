@@ -240,6 +240,43 @@ class BaseHighInkHistoryRendererTest {
     }
 
     @Test
+    fun ordinaryPanBuildsNewVisibleHighButFastPanDefersIt() {
+        val rasterizer = ColorRasterizer(blockCall = null)
+        val renderer = renderer(rasterizer)
+        val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val settled = state(DrawingData(), backgroundRenderer).copy(
+            canvasDimensions = Size(2_000, 100),
+            viewportRect = RectF(0f, 0f, 100f, 100f),
+        )
+        try {
+            renderer.prepare(settled)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            assertEquals(3, rasterizer.callCount.get()) // BASE, visible HIGH, settled guard HIGH.
+
+            val pan = settled.copy(
+                viewportRect = RectF(1_100f, 0f, 1_200f, 100f),
+                viewportInteraction = HistoryViewportInteraction.Pan,
+                isInteracting = true,
+            )
+            renderer.prepare(pan)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            assertEquals(4, rasterizer.callCount.get())
+
+            val fastPan = pan.copy(
+                viewportRect = RectF(1_600f, 0f, 1_700f, 100f),
+                viewportInteraction = HistoryViewportInteraction.FastPanOrFling,
+                isFastScrolling = true,
+            )
+            renderer.prepare(fastPan)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            assertEquals(4, rasterizer.callCount.get())
+        } finally {
+            renderer.close()
+            backgroundRenderer.close()
+        }
+    }
+
+    @Test
     fun drawnCurrentSnapshotConfirmsFinishedStrokeHandoffIdentity() {
         val rasterizer = ColorRasterizer(blockCall = null, renderedStrokeIds = setOf(42))
         val renderer = renderer(rasterizer)
