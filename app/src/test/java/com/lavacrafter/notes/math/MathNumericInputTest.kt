@@ -51,6 +51,8 @@ class MathNumericInputTest {
         assertSameBits(small, parseMathCoordinate(editableMathDouble(small))!!.doubleValue)
         assertSameBits(small, parseMathCoordinate("1e-7")!!.doubleValue)
         assertEquals(2.0 * Math.E, evaluateMathConstant("2e")!!, 1e-14)
+        assertNull(evaluateMathConstant("1e9999999999"))
+        assertNull(evaluateMathConstant("1e1000000"))
     }
 
     @Test
@@ -158,6 +160,32 @@ class MathNumericInputTest {
         val intersection = nearestIntersection(listOf(graph, line), MathPoint(base, 0.0))!!
         assertSameBits(base, intersection.x)
         assertSameBits(0.0, intersection.y)
+    }
+
+    @Test
+    fun disjointGraphAndLineDomainsDoNotProduceIntersections() {
+        val firstGraph = GeoObject.FunctionGraph(
+            expression = "0",
+            domainStart = 0.0,
+            domainEnd = 1.0,
+        )
+        val secondGraph = GeoObject.FunctionGraph(
+            expression = "x - 5",
+            domainStart = 10.0,
+            domainEnd = 11.0,
+        )
+        assertNull(nearestIntersection(listOf(firstGraph, secondGraph), MathPoint(5.0, 0.0)))
+
+        listOf(LineRepresentation.SEGMENT, LineRepresentation.RAY).forEach { representation ->
+            val verticalLine = GeoObject.LineSegment(
+                startX = 10.0,
+                startY = -1.0,
+                endX = 10.0,
+                endY = 1.0,
+                representation = representation,
+            )
+            assertNull(nearestIntersection(listOf(firstGraph, verticalLine), MathPoint(10.0, 0.0)))
+        }
     }
 
     @Test

@@ -42,6 +42,8 @@ class MathPaperDeviceIntegrationTest {
         assertEquals(kotlin.math.sqrt(2.0), evaluateMathConstant("\\sqrt{2}")!!, 1e-14)
         assertEquals(Math.PI, evaluateMathConstant("\\pi")!!, 1e-14)
         assertEquals(1e-7, evaluateMathConstant("1e-7")!!, 0.0)
+        assertNull(evaluateMathConstant("1e9999999999"))
+        assertNull(evaluateMathConstant("1e1000000"))
         assertEquals("16777217.125", editableMathDouble(16_777_217.125))
         assertEquals(16_777_217.125, parseMathCoordinate(editableMathDouble(16_777_217.125))!!.doubleValue, 0.0)
         assertNull(evaluateMathConstant("x = 1"))
@@ -72,6 +74,17 @@ class MathPaperDeviceIntegrationTest {
             pointAt = { x -> MathPoint(x, 0.0) },
         )
         assertTrue(roots.any { kotlin.math.abs(it.x.toDouble() - 1.0 / 3.0) < 1e-6 })
+
+        val graph = GeoObject.FunctionGraph("0", domainStart = 0.0, domainEnd = 1.0)
+        val disjointGraph = GeoObject.FunctionGraph("x - 5", domainStart = 10.0, domainEnd = 11.0)
+        assertNull(nearestIntersection(listOf(graph, disjointGraph), MathPoint(5.0, 0.0)))
+        val disjointSegment = GeoObject.LineSegment(
+            startX = 10.0,
+            startY = -1.0,
+            endX = 10.0,
+            endY = 1.0,
+        )
+        assertNull(nearestIntersection(listOf(graph, disjointSegment), MathPoint(10.0, 0.0)))
     }
 
     @Test

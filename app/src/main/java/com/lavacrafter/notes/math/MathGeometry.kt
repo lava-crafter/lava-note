@@ -800,7 +800,13 @@ private fun orderedRange(start: Float, end: Float): AxisRange? =
     orderedRange(start.toDouble(), end.toDouble())
 
 private fun AxisRange.intersect(other: AxisRange): AxisRange? {
-    return orderedRange(max(start, other.start), min(end, other.end))
+    val left = max(start, other.start)
+    val right = min(end, other.end)
+    return if (right - left > FUNCTION_ROOT_TOLERANCE) {
+        AxisRange(left, right)
+    } else {
+        null
+    }
 }
 
 private fun AxisRange.containsX(value: Float): Boolean {

@@ -268,15 +268,17 @@ private fun insertImplicitMultiplication(input: String, variableName: String): S
         if (index > 0 && needsImplicitMultiplication(tokens[index - 1], token, variableName)) {
             builder.append('*')
         }
-        builder.append(
-            if (classifyToken(token, variableName) == TokenType.NUMBER && (token.contains('e') || token.contains('E'))) {
-                BigDecimal(token).toPlainString()
-            } else {
-                token
-            },
-        )
+        builder.append(normalizeNumericToken(token, variableName))
     }
     return builder.toString()
+}
+
+private fun normalizeNumericToken(token: String, variableName: String): String {
+    if (classifyToken(token, variableName) != TokenType.NUMBER || (!token.contains('e') && !token.contains('E'))) {
+        return token
+    }
+    val value = token.toDoubleOrNull()?.takeIf(Double::isFinite) ?: return "__invalid_numeric_literal__"
+    return editableMathDouble(value)
 }
 
 private fun needsImplicitMultiplication(previousToken: String, nextToken: String, variableName: String): Boolean {
