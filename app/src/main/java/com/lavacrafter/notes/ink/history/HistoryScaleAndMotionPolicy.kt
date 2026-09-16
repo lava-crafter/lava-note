@@ -49,9 +49,10 @@ internal object HistoryMotionPolicy {
 
     fun planFor(state: HistoryMotionState): HistoryMotionPlan = when (state) {
         HistoryMotionState.SETTLED -> HistoryMotionPlan(true, true, true, false)
-        // Motion is composition-only: keep drawing retained HIGH plus BASE/vector continuity, but
-        // do not change quality underneath the pointer or burn CPU on demand that moves each frame.
-        HistoryMotionState.PAN -> HistoryMotionPlan(false, false, false, true)
+        // Like PDF small/medium motion, ordinary pan keeps visible HIGH demand live. The settled
+        // one-ring normally covers short moves; newly exposed tiles during longer local moves are
+        // still promoted without waiting for the pointer to stop.
+        HistoryMotionState.PAN -> HistoryMotionPlan(true, false, false, true)
         HistoryMotionState.FAST_MOVE,
         HistoryMotionState.ZOOM_UNSETTLED,
         HistoryMotionState.REALTIME_INK,

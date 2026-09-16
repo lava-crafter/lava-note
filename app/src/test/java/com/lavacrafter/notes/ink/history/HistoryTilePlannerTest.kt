@@ -87,6 +87,33 @@ class HistoryTilePlannerTest {
     }
 
     @Test
+    fun highCoreCropUsesExactPixelGridAcrossEveryScaleBucket() {
+        val page = page(pageId = 1L, index = 0, top = 0f, width = 5_000f, height = 1_000f)
+        val scene = HistoryInkSceneSnapshot(identity, 1L, false, listOf(page))
+
+        HistoryScaleBucketPolicy.DEFAULT_BUCKETS.forEach { bucket ->
+            val demand = HistoryTilePlanner.plan(
+                scene = scene,
+                viewport = page.identity.documentRect,
+                targetHighBucket = bucket,
+                includeVisibleHigh = true,
+                guardPolicy = HistoryHighGuardPolicy.NONE,
+                includeAdjacentBase = false,
+                completionStamp = stamp,
+                demandRevision = 1L,
+            )
+            val interiorRequests = demand.visibleHigh
+                .filter { (it.key as HistoryHighKey).tileX > 0 && it.coreBitmapRect.right < it.widthPx }
+            assertTrue("bucket=$bucket", interiorRequests.isNotEmpty())
+            interiorRequests.forEach { request ->
+                assertEquals("bucket=$bucket key=${request.key}", 32, request.coreBitmapRect.left)
+                assertEquals(HISTORY_HIGH_TILE_EDGE_PX, request.coreBitmapRect.width)
+                assertTrue(request.coreBitmapRect.right <= request.widthPx)
+            }
+        }
+    }
+
+    @Test
     fun rasterRequestsPreserveSceneYAxisDirection() {
         val normal = scene(pageCount = 1)
         val inverted = normal.copy(invertYAxis = true)

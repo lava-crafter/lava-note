@@ -26,8 +26,6 @@ import com.lavacrafter.notes.ink.RenderMemoryCoordinator
 import com.lavacrafter.notes.ink.confirmRenderedStrokes
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.ceil
-import kotlin.math.floor
 
 /** BASE continuity plus atomically committed HIGH detail; [render] never starts raster work. */
 @OptIn(ExperimentalInkCustomBrushApi::class)
@@ -721,13 +719,11 @@ internal class BaseHighInkHistoryRenderer(
     }
 
     private fun sourceRect(snapshot: HistoryBitmapSnapshot<HistoryHighKey>, bitmap: Bitmap): Rect? {
-        val scale = snapshot.renderScale
-        val render = snapshot.renderDocumentRect
-        val core = snapshot.coreDocumentRect
-        val left = floor((core.left - render.left) * scale).toInt().coerceIn(0, bitmap.width)
-        val top = floor((core.top - render.top) * scale).toInt().coerceIn(0, bitmap.height)
-        val right = ceil((core.right - render.left) * scale).toInt().coerceIn(left, bitmap.width)
-        val bottom = ceil((core.bottom - render.top) * scale).toInt().coerceIn(top, bitmap.height)
+        val core = snapshot.coreBitmapRect
+        val left = core.left.coerceIn(0, bitmap.width)
+        val top = core.top.coerceIn(0, bitmap.height)
+        val right = core.right.coerceIn(left, bitmap.width)
+        val bottom = core.bottom.coerceIn(top, bitmap.height)
         return Rect(left, top, right, bottom).takeIf { it.width() > 0 && it.height() > 0 }
     }
 

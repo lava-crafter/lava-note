@@ -323,6 +323,7 @@ internal class HistoryRenderCoordinator(
                         bitmap = result.bitmap,
                         renderDocumentRect = job.request.renderDocumentRect,
                         coreDocumentRect = job.request.coreDocumentRect,
+                        coreBitmapRect = job.request.coreBitmapRect,
                         renderScale = job.request.renderScale,
                         renderedStrokeIds = result.renderedStrokeIds,
                     )

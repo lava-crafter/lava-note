@@ -43,6 +43,23 @@ internal data class HistoryRect(
     }
 }
 
+/** Integer bitmap-space geometry. Tile crop bounds must not be reconstructed from floats. */
+internal data class HistoryPixelRect(
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+) {
+    init {
+        require(left >= 0 && top >= 0 && right > left && bottom > top) {
+            "History pixel rect must be non-empty and non-negative"
+        }
+    }
+
+    val width: Int get() = right - left
+    val height: Int get() = bottom - top
+}
+
 /** Viewport-independent identity for one immutable committed-ink appearance. */
 internal data class HistoryContentIdentity(
     val noteId: Long?,
@@ -137,6 +154,8 @@ internal data class HistoryRasterRequest(
     val coreDocumentRect: HistoryRect,
     val widthPx: Int,
     val heightPx: Int,
+    /** Exact core bounds in this raster bitmap's pixel grid. */
+    val coreBitmapRect: HistoryPixelRect,
     val renderScale: Float,
     val priority: HistoryRasterPriority,
     val completionStamp: HistoryCompletionStamp,
@@ -146,6 +165,9 @@ internal data class HistoryRasterRequest(
         require(key.pageIdentity == page.identity) { "History request page must match its key" }
         require(renderDocumentRect.isValid && coreDocumentRect.isValid) { "History raster rects must be valid" }
         require(widthPx > 0 && heightPx > 0) { "History raster dimensions must be positive" }
+        require(coreBitmapRect.right <= widthPx && coreBitmapRect.bottom <= heightPx) {
+            "History core bitmap rect must fit inside the raster"
+        }
         require(renderScale.isFinite() && renderScale > 0f) { "History raster scale must be positive" }
     }
 
@@ -205,6 +227,7 @@ internal data class HistoryBitmapSnapshot<K : HistoryRasterKey>(
     val bitmap: Bitmap?,
     val renderDocumentRect: HistoryRect,
     val coreDocumentRect: HistoryRect,
+    val coreBitmapRect: HistoryPixelRect,
     val renderScale: Float,
     val renderedStrokeIds: Set<Int>,
 ) {
