@@ -141,7 +141,7 @@ class ImageRenderCoordinatorTest {
     }
 
     @Test
-    fun detachClearsQueuedWorkWhileInflightDecodeMayPopulateCache() {
+    fun clearDemandInvalidatesInflightDecodeAndClearsQueuedWork() {
         val decoder = FakeDecoder(blockFirst = true)
         val coordinator = coordinator(decoder)
         val inflight = request("images/inflight.png", 128)
@@ -152,9 +152,10 @@ class ImageRenderCoordinatorTest {
             coordinator.clearDemand()
             decoder.releaseFirst.countDown()
 
-            assertTrue(eventually { coordinator.snapshot().cacheEntryCount == 1 })
+            assertTrue(eventually { decoder.decodedBitmaps.firstOrNull()?.isRecycled == true })
+            assertEquals(0, coordinator.snapshot().cacheEntryCount)
             assertEquals(listOf(inflight.key), decoder.calledKeys.toList())
-            assertTrue(cachedSnapshot(coordinator, inflight) != null)
+            assertNull(cachedSnapshot(coordinator, inflight))
             assertNull(cachedSnapshot(coordinator, queued))
         } finally {
             decoder.releaseFirst.countDown()

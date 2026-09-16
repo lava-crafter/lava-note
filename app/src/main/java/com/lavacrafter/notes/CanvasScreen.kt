@@ -401,8 +401,8 @@ internal fun CanvasScreen(
     var scale by routeViewportState::scale
     var offsetX by routeViewportState::offsetX
     var offsetY by routeViewportState::offsetY
-    var preciseScreenOriginDocumentX by routeViewportState::preciseScreenOriginDocumentX
-    var preciseScreenOriginDocumentY by routeViewportState::preciseScreenOriginDocumentY
+    val preciseScreenOriginDocumentX by routeViewportState::preciseScreenOriginDocumentX
+    val preciseScreenOriginDocumentY by routeViewportState::preciseScreenOriginDocumentY
     var isTransforming by routeViewportState::isTransforming
 
     val toolbarRouteBindings = CanvasToolbarRouteBindings.from(toolState, brushState)

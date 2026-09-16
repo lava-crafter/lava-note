@@ -388,8 +388,10 @@ internal class CanvasPersistenceController(
 
     private companion object {
         const val APPEND_BATCH_DELAY_MS = 48L
-        const val AUTO_COMPACT_IDLE_DELAY_MS = 192L
-        const val AUTO_COMPACT_THRESHOLD = 50
+        // Full compaction replays and rewrites the entire branch and regenerates its preview.
+        // Keep short writing pauses on the append-only path; lifecycle flushes still compact now.
+        const val AUTO_COMPACT_IDLE_DELAY_MS = 1_000L
+        const val AUTO_COMPACT_THRESHOLD = 200
         const val NO_PENDING_ACTIVITY_UPTIME_MS = -1L
     }
 }

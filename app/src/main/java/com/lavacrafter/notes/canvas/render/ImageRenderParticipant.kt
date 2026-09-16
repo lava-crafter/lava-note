@@ -9,6 +9,7 @@ internal class ImageRenderParticipant(
     private val publishDemand: (ImageDemand) -> Unit,
     private val onDemandPlanned: (CanvasRenderContext, ImageDemand) -> Unit = { _, _ -> },
     private val onTrimMemory: (Int) -> Unit = {},
+    private val onInactiveCallback: () -> Unit = {},
     private val onDetachedCallback: () -> Unit = {},
 ) : CanvasRenderParticipant {
     constructor(
@@ -20,7 +21,8 @@ internal class ImageRenderParticipant(
         publishDemand = coordinator::publishDemand,
         onDemandPlanned = onDemandPlanned,
         onTrimMemory = coordinator::trimMemory,
-        onDetachedCallback = coordinator::clearDemand,
+        onInactiveCallback = coordinator::clearDemand,
+        onDetachedCallback = coordinator::close,
     )
 
     override val resourceKind = CanvasRenderResourceKind.Image
@@ -45,6 +47,10 @@ internal class ImageRenderParticipant(
     }
 
     override fun onDetached() = onDetachedCallback()
+
+    override fun onRenderingActiveChanged(active: Boolean) {
+        if (!active) onInactiveCallback()
+    }
 
     override fun trimMemory(level: Int) = onTrimMemory(level)
 

@@ -402,7 +402,6 @@ internal fun BoxScope.CanvasSurfaceLayer(
             view.renderEmbedBody = false
             view.showWidgetChrome = true
             view.viewportTransform = renderState.viewportTransform
-            view.invalidate()
             CanvasSceneDiagnostics.record("math-interactive", renderState.sceneSnapshot)
             callbacks.onMathOverlayViewCreated(view)
         }
