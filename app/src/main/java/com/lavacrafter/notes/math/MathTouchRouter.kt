@@ -31,6 +31,7 @@ class MathTouchRouter(
     private val hitRadiusPx: Float = 40f,
     private val frameHandleRadiusPx: Float = hitRadiusPx,
     private val displayScaleProvider: () -> Float = { 1f },
+    private val interactionReadyProvider: () -> Boolean = { true },
     private val onWidgetsChanged: (Set<Long>) -> Unit = {},
     private val onDragFinished: (MathWidget) -> Unit = {},
     private val onFocusedWidgetChanged: (Long?) -> Unit = {},
@@ -63,6 +64,10 @@ class MathTouchRouter(
     }
 
     fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!interactionReadyProvider()) {
+            clearGestureState()
+            return false
+        }
         val actionIndex = event.actionIndex
         val toolType = if (actionIndex in 0 until event.pointerCount) event.getToolType(actionIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
         val isFingerTool = toolType == MotionEvent.TOOL_TYPE_FINGER
@@ -113,6 +118,7 @@ class MathTouchRouter(
     }
 
     fun pickTargetAt(point: Offset): MathWidgetPickTarget? {
+        if (!interactionReadyProvider()) return null
         pickPointTargetAt(point)?.let { return it }
         val widgets = widgetsProvider()
         val effectiveHitRadius = currentHitRadiusPx()
@@ -132,6 +138,7 @@ class MathTouchRouter(
     }
 
     fun pickSearchTargetAt(point: Offset): MathWidgetPickTarget? {
+        if (!interactionReadyProvider()) return null
         val widgets = widgetsProvider()
         val effectiveHitRadius = currentHitRadiusPx()
         for (widgetIndex in widgets.indices.reversed()) {
@@ -148,6 +155,7 @@ class MathTouchRouter(
     }
 
     fun pickPointTargetAt(point: Offset): MathWidgetPickTarget? {
+        if (!interactionReadyProvider()) return null
         val widgets = widgetsProvider()
         val effectiveHitRadius = currentHitRadiusPx()
         for (widgetIndex in widgets.indices.reversed()) {

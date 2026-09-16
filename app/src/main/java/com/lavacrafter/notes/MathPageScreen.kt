@@ -769,6 +769,7 @@ internal fun MathPageScreen(
                 screenToDocument = { x, y -> viewportTransformState.value.screenToDocument(Offset(x, y)) },
                 hitRadiusPx = mathHitRadiusPx,
                 displayScaleProvider = { viewportTransformState.value.safeScale },
+                interactionReadyProvider = { mathWidgetsLoaded },
                 onWidgetsChanged = { changedWidgetIds ->
                     val didRebuild = rebuildMathWorkspaceDependentWidgets(mathWidgets, changedWidgetIds)
                     changedWidgetIds.firstOrNull()?.let { changedWidgetId ->
