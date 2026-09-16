@@ -71,6 +71,7 @@ class HistoryRasterizerTest {
             coreDocumentRect = HistoryRect(40f, 80f, 160f, 220f),
             widthPx = 240,
             heightPx = 280,
+            coreBitmapRect = HistoryPixelRect(0, 0, 240, 280),
             renderScale = 2f,
             priority = HistoryRasterPriority.VISIBLE_BASE,
             completionStamp = HistoryCompletionStamp(

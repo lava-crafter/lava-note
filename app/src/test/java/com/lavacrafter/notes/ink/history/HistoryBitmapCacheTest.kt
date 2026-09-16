@@ -88,6 +88,7 @@ class HistoryBitmapCacheTest {
                     bitmap = null,
                     renderDocumentRect = HistoryRect(0f, 0f, 4f, 4f),
                     coreDocumentRect = HistoryRect(0f, 0f, 4f, 4f),
+                    coreBitmapRect = HistoryPixelRect(0, 0, 4, 4),
                     renderScale = 1f,
                     renderedStrokeIds = emptySet(),
                 ),
@@ -130,6 +131,7 @@ class HistoryBitmapCacheTest {
         bitmap = bitmap,
         renderDocumentRect = HistoryRect(0f, 0f, 4f, 4f),
         coreDocumentRect = HistoryRect(0f, 0f, 4f, 4f),
+        coreBitmapRect = HistoryPixelRect(0, 0, 4, 4),
         renderScale = 1f,
         renderedStrokeIds = emptySet(),
     )

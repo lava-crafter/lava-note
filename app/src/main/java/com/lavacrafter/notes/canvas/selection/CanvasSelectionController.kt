@@ -263,6 +263,7 @@ internal class CanvasSelectionController(
             activeLassoPageIndex = lassoPageIndex,
             strokeIntersectsLasso = strokeIntersectsLasso,
             selectionBoundsFromStrokes = selectionBoundsFromStrokesProvider,
+            pageRectForIndex = { pageIndex -> currentPageLayoutProvider()?.pageRect(pageIndex) },
             selectedImageIds = { pageIndex, lasso ->
                 imageObjectsProvider().filter { image ->
                     image.pageIndex == pageIndex && lassoIntersectsPolygon(

@@ -63,6 +63,7 @@ internal class CanvasRenderCoordinator(
         if (detached || renderingActive == active) return
         renderingActive = active
         if (!active) pendingEvents.clear()
+        participants.values.forEach { it.onRenderingActiveChanged(active) }
     }
 
     fun currentAnchorGeneration(): Long = latestMotion?.anchorGeneration ?: 0L

@@ -3,6 +3,8 @@ package com.lavacrafter.notes.canvas.ui
 import android.content.Context
 import android.graphics.Color
 import android.graphics.RectF
+import android.os.Build
+import android.os.PowerManager
 import android.util.Log
 import android.view.View
 import android.widget.FrameLayout
@@ -90,7 +92,7 @@ internal class CanvasPersistentLayerHost(
         onTrimMemory = backgroundView::trimMemory,
     )
     private val imageParticipant: CanvasRenderParticipant = ImageRenderParticipant(
-        planner = ImageRenderPlanner(imageCacheBytes),
+        planner = ImageRenderPlanner(imageCacheBytes) { speculativeRenderWorkAllowed() },
         coordinator = imageRenderCoordinator,
         onDemandPlanned = { context, demand ->
             latestImagePlanStamp = ImagePlanStamp(
@@ -107,6 +109,14 @@ internal class CanvasPersistentLayerHost(
             )
         },
     )
+
+    private fun speculativeRenderWorkAllowed(): Boolean {
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (powerManager?.isPowerSaveMode == true) return false
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+            (powerManager?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE) <
+            PowerManager.THERMAL_STATUS_MODERATE
+    }
     internal val renderCoordinator = CanvasRenderCoordinator(
         postToUi = ::post,
         postToFrame = ::postOnAnimation,

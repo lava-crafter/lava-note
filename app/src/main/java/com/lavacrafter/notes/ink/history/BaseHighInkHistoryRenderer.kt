@@ -26,8 +26,6 @@ import com.lavacrafter.notes.ink.RenderMemoryCoordinator
 import com.lavacrafter.notes.ink.confirmRenderedStrokes
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.ceil
-import kotlin.math.floor
 
 /** BASE continuity plus atomically committed HIGH detail; [render] never starts raster work. */
 @OptIn(ExperimentalInkCustomBrushApi::class)
@@ -721,13 +719,11 @@ internal class BaseHighInkHistoryRenderer(
     }
 
     private fun sourceRect(snapshot: HistoryBitmapSnapshot<HistoryHighKey>, bitmap: Bitmap): Rect? {
-        val scale = snapshot.renderScale
-        val render = snapshot.renderDocumentRect
-        val core = snapshot.coreDocumentRect
-        val left = floor((core.left - render.left) * scale).toInt().coerceIn(0, bitmap.width)
-        val top = floor((core.top - render.top) * scale).toInt().coerceIn(0, bitmap.height)
-        val right = ceil((core.right - render.left) * scale).toInt().coerceIn(left, bitmap.width)
-        val bottom = ceil((core.bottom - render.top) * scale).toInt().coerceIn(top, bitmap.height)
+        val core = snapshot.coreBitmapRect
+        val left = core.left.coerceIn(0, bitmap.width)
+        val top = core.top.coerceIn(0, bitmap.height)
+        val right = core.right.coerceIn(left, bitmap.width)
+        val bottom = core.bottom.coerceIn(top, bitmap.height)
         return Rect(left, top, right, bottom).takeIf { it.width() > 0 && it.height() > 0 }
     }
 
@@ -766,7 +762,7 @@ internal class BaseHighInkHistoryRenderer(
             return HistoryMutationKind.DESTRUCTIVE
         }
         if (mutation.appendSafeBaseAllowed && mutation.removedStrokes.isEmpty() && mutation.addedStrokes.isNotEmpty()) {
-            val appended = strictAppendedStrokes(previous, current) ?: return HistoryMutationKind.DESTRUCTIVE
+            val appended = appendedStrokes(previous, current) ?: return HistoryMutationKind.DESTRUCTIVE
             val actualIds = appended.mapTo(hashSetOf()) { it.stroke.stroke.id }
             val declaredIds = mutation.addedStrokes.mapTo(hashSetOf()) { it.id }
             return if (actualIds == declaredIds) HistoryMutationKind.APPEND else HistoryMutationKind.DESTRUCTIVE
@@ -785,7 +781,7 @@ internal class BaseHighInkHistoryRenderer(
         current: HistoryInkSceneSnapshot,
     ): MutationAnalysis? {
         if (source.identity.copy(contentRevision = current.identity.contentRevision) != current.identity) return null
-        val appended = strictAppendedStrokes(source, current) ?: return null
+        val appended = appendedStrokes(source, current) ?: return null
         val dirtyBounds = linkedMapOf<Long, MutableList<HistoryRect>>()
         appended.forEach { appendedStroke ->
             val page = appendedStroke.page
@@ -799,6 +795,21 @@ internal class BaseHighInkHistoryRenderer(
             dirtyBoundsByPageId = dirtyBounds.mapValues { it.value.toList() },
             appendStrokeIds = appended.mapTo(linkedSetOf()) { it.stroke.stroke.id },
         )
+    }
+
+    private fun appendedStrokes(
+        source: HistoryInkSceneSnapshot,
+        current: HistoryInkSceneSnapshot,
+    ): List<AppendedStroke>? {
+        val delta = current.appendDelta
+        if (delta != null && delta.sourceIdentity == source.identity) {
+            val pagesById = current.pagesById
+            return delta.appendedStrokes.mapNotNull { appended ->
+                val page = pagesById[appended.pageId] ?: return null
+                AppendedStroke(page, appended.stroke)
+            }.takeIf { it.size == delta.appendedStrokes.size && it.isNotEmpty() }
+        }
+        return strictAppendedStrokes(source, current)
     }
 
     private fun analyzeRemoval(
@@ -926,6 +937,4 @@ internal class BaseHighInkHistoryRenderer(
     private val HistoryMutationKind.isBoundedTransition: Boolean
         get() = this == HistoryMutationKind.APPEND || this == HistoryMutationKind.REMOVE
 
-    private val HistoryPrefetchEnvironment.allowsSpeculativeWork: Boolean
-        get() = runtimeActive && !powerSaveMode && thermalLevel == HistoryPrefetchThermalLevel.Normal
 }

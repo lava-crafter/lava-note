@@ -63,6 +63,12 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
 
     fun applyScene(snapshot: CanvasSceneSnapshot): Boolean {
         if (this.snapshot === snapshot) return false
+        if (this.snapshot?.generation == snapshot.generation) {
+            // Gesture snapshots only change the presentation transform. That transform is applied
+            // separately, so replacing the reference must not schedule another document redraw.
+            this.snapshot = snapshot
+            return false
+        }
         this.snapshot = snapshot
         postInvalidateOnAnimation()
         return true

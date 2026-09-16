@@ -27,7 +27,11 @@ internal fun eraseStrokesAt(
 ): List<Stroke> {
     synchronized(drawingData.lock) {
         val documentSelectionRect = RectF(x - radius, y - radius, x + radius, y + radius)
-        val pageStrokes = drawingData.strokesInPage(pageIndex).toList()
+        val pageStrokes = drawingData.strokesInPage(
+            pageIndex = pageIndex,
+            viewportRect = documentSelectionRect,
+            pageRect = pageRectResolver(pageIndex),
+        )
         val removedStrokes = mutableListOf<Stroke>()
         pageStrokes.forEach { stroke ->
             val strokePageRect = pageRectResolver(stroke.pageIndex)
@@ -43,11 +47,11 @@ internal fun eraseStrokesAt(
                     radius = max(selectionRect.width(), selectionRect.height()) / 2f,
                 )
             ) {
-                historyController.removeStrokeById(stroke.id)
                 removedStrokes.add(stroke)
             }
         }
         if (removedStrokes.isNotEmpty()) {
+            historyController.removeStrokesById(removedStrokes)
             historyController.addUndoAction(com.lavacrafter.notes.data.HistoryAction.RemoveStrokes(removedStrokes))
             historyController.clearRedo()
         }

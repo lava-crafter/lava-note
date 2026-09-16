@@ -13,7 +13,7 @@ internal enum class HistoryHighGuardPolicy {
 
 /** Pure page-anchored planner. BASE and HIGH are the only runtime quality resources. */
 internal object HistoryTilePlanner {
-    private const val HIGH_RENDER_PADDING_PX = 32f
+    private const val HIGH_RENDER_PADDING_PX = 32
     private const val MAX_BASE_DIMENSION_PX = 2_048
 
     fun plan(
@@ -126,13 +126,16 @@ internal object HistoryTilePlanner {
         )
         val renderScale = min(HISTORY_BASE_RASTER_SCALE, dimensionScale).coerceAtLeast(0.001f)
         val bucket = HistoryScaleBucketId((renderScale * 1_000f).roundToInt().coerceAtLeast(1))
+        val widthPx = pixelDimension(pageRect.width, renderScale).coerceAtLeast(1)
+        val heightPx = pixelDimension(pageRect.height, renderScale).coerceAtLeast(1)
         return HistoryRasterRequest(
             key = HistoryBaseKey(page.identity, bucket),
             page = page,
             renderDocumentRect = pageRect,
             coreDocumentRect = pageRect,
-            widthPx = pixelDimension(pageRect.width, renderScale).coerceAtLeast(1),
-            heightPx = pixelDimension(pageRect.height, renderScale).coerceAtLeast(1),
+            widthPx = widthPx,
+            heightPx = heightPx,
+            coreBitmapRect = HistoryPixelRect(0, 0, widthPx, heightPx),
             renderScale = renderScale,
             priority = priority,
             completionStamp = completionStamp,
@@ -190,26 +193,55 @@ internal object HistoryTilePlanner {
         completionStamp: HistoryCompletionStamp,
         invertYAxis: Boolean,
     ): List<HistoryRasterRequest> = buildList {
+        val pageRect = page.identity.documentRect
+        val scale = bucket.rasterScale
+        val pageWidthPx = pixelDimension(pageRect.width, scale)
+        val pageHeightPx = pixelDimension(pageRect.height, scale)
         for (tileY in range.firstY..range.lastY) for (tileX in range.firstX..range.lastX) {
             val key = HistoryHighKey(page.identity, bucket, tileX, tileY)
-            val core = coreRectFor(key) ?: continue
-            val padding = HIGH_RENDER_PADDING_PX / bucket.rasterScale
-            val pageRect = page.identity.documentRect
-            val renderRect = HistoryRect(
-                left = (core.left - padding).coerceAtLeast(pageRect.left),
-                top = (core.top - padding).coerceAtLeast(pageRect.top),
-                right = (core.right + padding).coerceAtMost(pageRect.right),
-                bottom = (core.bottom + padding).coerceAtMost(pageRect.bottom),
-            )
+            val coreLeftPx = tileX * HISTORY_HIGH_TILE_EDGE_PX
+            val coreTopPx = tileY * HISTORY_HIGH_TILE_EDGE_PX
+            val coreRightPx = min(
+                coreLeftPx.toLong() + HISTORY_HIGH_TILE_EDGE_PX,
+                pageWidthPx.toLong(),
+            ).toInt()
+            val coreBottomPx = min(
+                coreTopPx.toLong() + HISTORY_HIGH_TILE_EDGE_PX,
+                pageHeightPx.toLong(),
+            ).toInt()
+            val renderLeftPx = max(0, coreLeftPx - HIGH_RENDER_PADDING_PX)
+            val renderTopPx = max(0, coreTopPx - HIGH_RENDER_PADDING_PX)
+            val renderRightPx = min(
+                pageWidthPx.toLong(),
+                coreRightPx.toLong() + HIGH_RENDER_PADDING_PX,
+            ).toInt()
+            val renderBottomPx = min(
+                pageHeightPx.toLong(),
+                coreBottomPx.toLong() + HIGH_RENDER_PADDING_PX,
+            ).toInt()
+            val core = documentRectForPixels(
+                pageRect, scale, pageWidthPx, pageHeightPx,
+                coreLeftPx, coreTopPx, coreRightPx, coreBottomPx,
+            ) ?: continue
+            val renderRect = documentRectForPixels(
+                pageRect, scale, pageWidthPx, pageHeightPx,
+                renderLeftPx, renderTopPx, renderRightPx, renderBottomPx,
+            ) ?: continue
             add(
                 HistoryRasterRequest(
                     key = key,
                     page = page,
                     renderDocumentRect = renderRect,
                     coreDocumentRect = core,
-                    widthPx = pixelDimension(renderRect.width, bucket.rasterScale).coerceAtLeast(1),
-                    heightPx = pixelDimension(renderRect.height, bucket.rasterScale).coerceAtLeast(1),
-                    renderScale = bucket.rasterScale,
+                    widthPx = renderRightPx - renderLeftPx,
+                    heightPx = renderBottomPx - renderTopPx,
+                    coreBitmapRect = HistoryPixelRect(
+                        left = coreLeftPx - renderLeftPx,
+                        top = coreTopPx - renderTopPx,
+                        right = coreRightPx - renderLeftPx,
+                        bottom = coreBottomPx - renderTopPx,
+                    ),
+                    renderScale = scale,
                     priority = priority,
                     completionStamp = completionStamp,
                     invertYAxis = invertYAxis,
@@ -240,6 +272,34 @@ internal object HistoryTilePlanner {
         val columns = if (width == 0) 0 else 1 + (width - 1) / HISTORY_HIGH_TILE_EDGE_PX
         val rows = if (height == 0) 0 else 1 + (height - 1) / HISTORY_HIGH_TILE_EDGE_PX
         return columns to rows
+    }
+
+    private fun documentRectForPixels(
+        page: HistoryRect,
+        scale: Float,
+        pageWidthPx: Int,
+        pageHeightPx: Int,
+        leftPx: Int,
+        topPx: Int,
+        rightPx: Int,
+        bottomPx: Int,
+    ): HistoryRect? = HistoryRect(
+        left = documentCoordinate(page.left, page.right, leftPx, pageWidthPx, scale),
+        top = documentCoordinate(page.top, page.bottom, topPx, pageHeightPx, scale),
+        right = documentCoordinate(page.left, page.right, rightPx, pageWidthPx, scale),
+        bottom = documentCoordinate(page.top, page.bottom, bottomPx, pageHeightPx, scale),
+    ).takeIf(HistoryRect::isValid)
+
+    private fun documentCoordinate(
+        start: Float,
+        end: Float,
+        pixel: Int,
+        dimensionPx: Int,
+        scale: Float,
+    ): Float = when {
+        pixel <= 0 -> start
+        pixel >= dimensionPx -> end
+        else -> start + pixel / scale
     }
 
     private fun pixelDimension(value: Float, scale: Float): Int {

@@ -46,9 +46,7 @@ internal class CanvasPageController(
     ): Job {
         return persistChanges("addStandardPage noteId=$noteId") {
             val result = contentRepository.addStandardPage(noteId, currentBranchId()) ?: return@persistChanges
-            documentState.pageContents.clear()
-            documentState.pageContents.addAll(result.pageContents)
-            documentState.bumpLayoutRevision()
+            documentState.replacePageContents(result.pageContents)
             val updatedLayout = viewportController.currentPageLayout() ?: return@persistChanges
             clearSelectionUi()
 

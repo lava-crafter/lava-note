@@ -28,8 +28,8 @@ internal class CanvasRouteViewportState(
     var scale by viewportState::scale
     var offsetX by viewportState::offsetX
     var offsetY by viewportState::offsetY
-    var preciseScreenOriginDocumentX by viewportState::preciseScreenOriginDocumentX
-    var preciseScreenOriginDocumentY by viewportState::preciseScreenOriginDocumentY
+    val preciseScreenOriginDocumentX by viewportState::preciseScreenOriginDocumentX
+    val preciseScreenOriginDocumentY by viewportState::preciseScreenOriginDocumentY
     var isTransforming by viewportState::isTransforming
     var savedCanvasWidth by viewportState::savedCanvasWidth
     var savedCanvasHeight by viewportState::savedCanvasHeight

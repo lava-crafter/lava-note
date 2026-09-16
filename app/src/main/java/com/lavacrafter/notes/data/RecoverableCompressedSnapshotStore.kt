@@ -58,7 +58,7 @@ internal class RecoverableCompressedSnapshotStore(private val proto: ProtoBuf) {
             return primary
         }
         // Previous releases used .tmp/.bak; AtomicFile uses .new/.bak.
-        val recovery = listOf(File("${target.path}.bak"), File("${target.path}.tmp"), File("${target.path}.new"))
+        val recovery = listOf(File("${target.path}.bak"), File("${target.path}.tmp"))
             .asSequence()
             .filter { it.isFile }
             .map { file -> file to decode(file, serializer, versionOf, supportedVersions) }

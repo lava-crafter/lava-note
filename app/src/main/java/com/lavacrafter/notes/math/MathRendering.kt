@@ -26,6 +26,7 @@ import android.util.Log
 import androidx.compose.ui.geometry.Offset
 import net.objecthunter.exp4j.Expression
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
@@ -59,6 +60,20 @@ class MathWidgetRenderer(
     }
     private val expressionCache = object : LinkedHashMap<String, Expression>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Expression>): Boolean {
+            return size > 64
+        }
+    }
+    private data class GraphPathKey(
+        val graph: GeoObject.FunctionGraph,
+        val zoomBits: Int,
+        val viewportLeftBits: Int,
+        val viewportTopBits: Int,
+        val viewportRightBits: Int,
+        val viewportBottomBits: Int,
+        val ignoreDomain: Boolean,
+    )
+    private val graphPathCache = object : LinkedHashMap<GraphPathKey, Path>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<GraphPathKey, Path>): Boolean {
             return size > 64
         }
     }
@@ -402,9 +417,23 @@ class MathWidgetRenderer(
         viewport: RectF,
         ignoreDomain: Boolean = false
     ) {
+        val safeZoom = zoom.coerceAtLeast(0.001f)
+        val samplingViewport = quantizedGraphViewport(viewport, safeZoom)
+        val pathKey = GraphPathKey(
+            graph = graph,
+            zoomBits = zoom.toBits(),
+            viewportLeftBits = samplingViewport.left.toBits(),
+            viewportTopBits = samplingViewport.top.toBits(),
+            viewportRightBits = samplingViewport.right.toBits(),
+            viewportBottomBits = samplingViewport.bottom.toBits(),
+            ignoreDomain = ignoreDomain,
+        )
+        graphPathCache[pathKey]?.let { cachedPath ->
+            drawGraphPath(canvas, cachedPath, graph, zoom)
+            return
+        }
         val normalized = normalizeMathExpression(graph.expression, graph.variableName)
         val expression = compileExpression(normalized, graph.variableName) ?: return
-        val safeZoom = zoom.coerceAtLeast(0.001f)
         val targetScreenSpacing = min(graph.sampleSpacingPx, GRAPH_SAMPLE_SPACING_SCREEN_PX)
         val baseSpacing = (targetScreenSpacing / safeZoom).coerceIn(0.001f, 24f)
 
@@ -413,8 +442,8 @@ class MathWidgetRenderer(
         var previousAxisValue = 0f
         when (graph.orientation) {
             GraphOrientation.Y_OF_X -> {
-                val defaultStart = viewport.left
-                val defaultEnd = viewport.right
+                val defaultStart = samplingViewport.left
+                val defaultEnd = samplingViewport.right
                 val domainStart = if (ignoreDomain) defaultStart else graph.domainStart?.toFloat() ?: defaultStart
                 val domainEnd = if (ignoreDomain) defaultEnd else graph.domainEnd?.toFloat() ?: defaultEnd
                 val start = max(min(domainStart, domainEnd), defaultStart)
@@ -425,8 +454,8 @@ class MathWidgetRenderer(
 
                 val axisSpan = (end - start).coerceAtLeast(1f)
                 val spacing = max(baseSpacing, axisSpan / MAX_GRAPH_SAMPLE_POINTS)
-                val dependentMin = viewport.top
-                val dependentMax = viewport.bottom
+                val dependentMin = samplingViewport.top
+                val dependentMax = samplingViewport.bottom
                 val dependentSpan = (dependentMax - dependentMin).coerceAtLeast(1f)
                 val dependentMargin = dependentSpan * 0.35f
                 val jumpThreshold = dependentSpan * 1.5f
@@ -449,8 +478,8 @@ class MathWidgetRenderer(
                 }
             }
             GraphOrientation.X_OF_Y -> {
-                val defaultStart = viewport.top
-                val defaultEnd = viewport.bottom
+                val defaultStart = samplingViewport.top
+                val defaultEnd = samplingViewport.bottom
                 val domainStart = if (ignoreDomain) defaultStart else graph.domainStart?.toFloat() ?: defaultStart
                 val domainEnd = if (ignoreDomain) defaultEnd else graph.domainEnd?.toFloat() ?: defaultEnd
                 val start = max(min(domainStart, domainEnd), defaultStart)
@@ -461,8 +490,8 @@ class MathWidgetRenderer(
 
                 val axisSpan = (end - start).coerceAtLeast(1f)
                 val spacing = max(baseSpacing, axisSpan / MAX_GRAPH_SAMPLE_POINTS)
-                val dependentMin = viewport.left
-                val dependentMax = viewport.right
+                val dependentMin = samplingViewport.left
+                val dependentMax = samplingViewport.right
                 val dependentSpan = (dependentMax - dependentMin).coerceAtLeast(1f)
                 val dependentMargin = dependentSpan * 0.35f
                 val jumpThreshold = dependentSpan * 1.5f
@@ -490,11 +519,32 @@ class MathWidgetRenderer(
             return
         }
 
+        val cachedPath = Path(reusablePath)
+        graphPathCache[pathKey] = cachedPath
+        drawGraphPath(canvas, cachedPath, graph, zoom)
+    }
+
+    private fun drawGraphPath(
+        canvas: Canvas,
+        path: Path,
+        graph: GeoObject.FunctionGraph,
+        zoom: Float,
+    ) {
         val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
         configurePaint(graphPaint, graph.color, graph.alpha, Paint.Style.STROKE, graph.strokeWidth * strokeScale)
         graphPaint.strokeCap = Paint.Cap.ROUND
         graphPaint.strokeJoin = Paint.Join.ROUND
-        canvas.drawPath(reusablePath, graphPaint)
+        canvas.drawPath(path, graphPaint)
+    }
+
+    private fun quantizedGraphViewport(viewport: RectF, safeZoom: Float): RectF {
+        val quantum = (256f / safeZoom).coerceIn(0.05f, 512f)
+        return RectF(
+            floor(viewport.left / quantum) * quantum,
+            floor(viewport.top / quantum) * quantum,
+            ceil(viewport.right / quantum) * quantum,
+            ceil(viewport.bottom / quantum) * quantum,
+        )
     }
 
     private fun compileExpression(expression: String, variableName: String): Expression? {

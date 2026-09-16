@@ -52,8 +52,8 @@ internal class CanvasViewportState(private val state: CanvasUiState) {
     var scale by state::scale
     var offsetX by state::offsetX
     var offsetY by state::offsetY
-    var preciseScreenOriginDocumentX by state::preciseScreenOriginDocumentX
-    var preciseScreenOriginDocumentY by state::preciseScreenOriginDocumentY
+    val preciseScreenOriginDocumentX by state::preciseScreenOriginDocumentX
+    val preciseScreenOriginDocumentY by state::preciseScreenOriginDocumentY
     var isTransforming by state::isTransforming
     var savedCanvasWidth by state::savedCanvasWidth
     var savedCanvasHeight by state::savedCanvasHeight
@@ -123,33 +123,39 @@ internal class CanvasTransientState(private val state: CanvasUiState) {
 internal class CanvasUiState(
     initialSavedCanvasPageHeight: Float?,
 ) {
+    private data class ViewportValues(
+        val scale: Float,
+        val offsetX: Float,
+        val offsetY: Float,
+        val preciseOriginX: Double,
+        val preciseOriginY: Double,
+    )
+
     var loadVersion by mutableStateOf(0)
     var appliedLoadVersion by mutableStateOf(-1)
 
     var selectionMenuVisible by mutableStateOf(false)
     var selectionMenuAnchor by mutableStateOf<SelectionMenuAnchor?>(null)
 
-    private var scaleState by mutableStateOf(-1f)
-    private var offsetXState by mutableStateOf(0f)
-    private var offsetYState by mutableStateOf(0f)
-    var preciseScreenOriginDocumentX by mutableStateOf(0.0)
-    var preciseScreenOriginDocumentY by mutableStateOf(0.0)
+    private var viewportValues by mutableStateOf(ViewportValues(-1f, 0f, 0f, 0.0, 0.0))
+    val preciseScreenOriginDocumentX: Double
+        get() = viewportValues.preciseOriginX
+    val preciseScreenOriginDocumentY: Double
+        get() = viewportValues.preciseOriginY
     var scale: Float
-        get() = scaleState
+        get() = viewportValues.scale
         set(value) {
-            scaleState = value
+            viewportValues = viewportValues.copy(scale = value)
         }
     var offsetX: Float
-        get() = offsetXState
+        get() = viewportValues.offsetX
         set(value) {
-            offsetXState = value
-            syncPreciseViewportFromProjectedOffsets()
+            updateProjectedOffsets(value, viewportValues.offsetY)
         }
     var offsetY: Float
-        get() = offsetYState
+        get() = viewportValues.offsetY
         set(value) {
-            offsetYState = value
-            syncPreciseViewportFromProjectedOffsets()
+            updateProjectedOffsets(viewportValues.offsetX, value)
         }
     var isTransforming by mutableStateOf(false)
 
@@ -260,11 +266,13 @@ internal class CanvasUiState(
     }
 
     fun updateViewport(position: PreciseViewportPosition) {
-        scaleState = position.scale
-        preciseScreenOriginDocumentX = position.screenOriginDocumentX
-        preciseScreenOriginDocumentY = position.screenOriginDocumentY
-        offsetXState = PreciseViewport.offsetX(position)
-        offsetYState = PreciseViewport.offsetY(position)
+        viewportValues = ViewportValues(
+            scale = position.scale,
+            offsetX = PreciseViewport.offsetX(position),
+            offsetY = PreciseViewport.offsetY(position),
+            preciseOriginX = position.screenOriginDocumentX,
+            preciseOriginY = position.screenOriginDocumentY,
+        )
     }
 
     fun updateViewport(scale: Float, offsetX: Float, offsetY: Float) {
@@ -276,14 +284,18 @@ internal class CanvasUiState(
         updateViewport(precise)
     }
 
-    private fun syncPreciseViewportFromProjectedOffsets() {
+    private fun updateProjectedOffsets(offsetX: Float, offsetY: Float) {
         val precise = PreciseViewport.fromOffsets(
-            scale = scaleState,
-            offsetX = offsetXState,
-            offsetY = offsetYState,
+            scale = viewportValues.scale,
+            offsetX = offsetX,
+            offsetY = offsetY,
         )
-        preciseScreenOriginDocumentX = precise.screenOriginDocumentX
-        preciseScreenOriginDocumentY = precise.screenOriginDocumentY
+        viewportValues = viewportValues.copy(
+            offsetX = offsetX,
+            offsetY = offsetY,
+            preciseOriginX = precise.screenOriginDocumentX,
+            preciseOriginY = precise.screenOriginDocumentY,
+        )
     }
 }
 

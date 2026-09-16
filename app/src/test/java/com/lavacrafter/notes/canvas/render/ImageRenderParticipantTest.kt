@@ -61,20 +61,24 @@ class ImageRenderParticipantTest {
     }
 
     @Test
-    fun detachClearsDemandAndTrimIsForwarded() {
+    fun inactiveClearsDemandWhileDetachClosesAndTrimIsForwarded() {
+        var inactive = 0
         var detached = 0
         var trimLevel = -1
         val participant = ImageRenderParticipant(
             planner = ImageRenderPlanner(),
             publishDemand = {},
             onTrimMemory = { trimLevel = it },
+            onInactiveCallback = { inactive += 1 },
             onDetachedCallback = { detached += 1 },
         )
 
         participant.trimMemory(42)
+        participant.onRenderingActiveChanged(false)
         participant.onDetached()
 
         assertEquals(42, trimLevel)
+        assertEquals(1, inactive)
         assertEquals(1, detached)
     }
 

@@ -5,6 +5,7 @@ import android.util.Size
 import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.ink.InkHistoryRenderState
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokePoint
@@ -121,6 +122,35 @@ class HistorySceneSnapshotFactoryTest {
 
             assertNotSame(firstSnapshot, replacementSnapshot)
             assertEquals(HistoryRect(50f, 60f, 70f, 80f), replacementSnapshot.documentBounds)
+        } finally {
+            backgroundRenderer.close()
+        }
+    }
+
+    @Test
+    fun provenTailAppendCapturesOnlyDeltaAndSharesExistingChunks() {
+        val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val original = testStroke(id = 20, bounds = RectF(10f, 20f, 30f, 40f))
+        val appended = testStroke(id = 21, bounds = RectF(40f, 50f, 60f, 70f))
+        val drawingData = DrawingData().apply { strokes += original }
+        val initialState = state(drawingData, backgroundRenderer).copy(contentRevision = drawingData.contentRevision)
+        try {
+            val first = checkNotNull(HistorySceneSnapshotFactory.capture(initialState))
+            val originalSnapshot = first.pages.single().strokes.single()
+            drawingData.strokes += appended
+
+            val second = checkNotNull(
+                HistorySceneSnapshotFactory.capture(
+                    state = initialState.copy(
+                        contentRevision = drawingData.contentRevision,
+                        historyInvalidationScope = HistoryInvalidationScope.handoffStrokeAdded(appended),
+                    ),
+                    previous = first,
+                )
+            )
+
+            assertSame(originalSnapshot, second.pages.single().strokes.first())
+            assertEquals(listOf(21), second.appendDelta?.appendedStrokes?.map { it.stroke.stroke.id })
         } finally {
             backgroundRenderer.close()
         }

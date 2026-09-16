@@ -6,6 +6,7 @@ import com.lavacrafter.notes.ink.HistoryRenderRequestClass
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import kotlin.math.max
+import kotlin.math.floor
 
 internal const val HISTORY_BASE_RASTER_SCALE: Float = 0.75f
 internal const val HISTORY_HIGH_TILE_EDGE_PX: Int = 512
@@ -43,6 +44,23 @@ internal data class HistoryRect(
     }
 }
 
+/** Integer bitmap-space geometry. Tile crop bounds must not be reconstructed from floats. */
+internal data class HistoryPixelRect(
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+) {
+    init {
+        require(left >= 0 && top >= 0 && right > left && bottom > top) {
+            "History pixel rect must be non-empty and non-negative"
+        }
+    }
+
+    val width: Int get() = right - left
+    val height: Int get() = bottom - top
+}
+
 /** Viewport-independent identity for one immutable committed-ink appearance. */
 internal data class HistoryContentIdentity(
     val noteId: Long?,
@@ -70,13 +88,85 @@ internal data class HistoryStrokeSnapshot(
 internal data class HistoryPageSnapshot(
     val identity: HistoryPageIdentity,
     val strokes: List<HistoryStrokeSnapshot>,
+) {
+    private val spatialIndex by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        HistoryStrokeSpatialIndex(strokes)
+    }
+
+    fun strokesIntersecting(rect: HistoryRect): List<HistoryStrokeSnapshot> = spatialIndex.query(rect)
+}
+
+internal data class HistoryAppendedStroke(
+    val pageId: Long,
+    val stroke: HistoryStrokeSnapshot,
 )
+
+internal data class HistorySceneAppendDelta(
+    val sourceIdentity: HistoryContentIdentity,
+    val appendedStrokes: List<HistoryAppendedStroke>,
+)
+
+/** Immutable per-scene candidate index shared by every raster request for a page. */
+private class HistoryStrokeSpatialIndex(
+    private val strokes: List<HistoryStrokeSnapshot>,
+) {
+    private val cells = HashMap<Long, MutableList<Int>>()
+    private val unindexed = ArrayList<Int>()
+
+    init {
+        strokes.forEachIndexed { index, stroke ->
+            val bounds = stroke.documentBounds
+            val keys = bounds?.takeIf(HistoryRect::isValid)?.let { cellKeys(it, MAX_CELLS_PER_STROKE) }
+            if (keys == null || keys.isEmpty()) {
+                unindexed += index
+            } else {
+                keys.forEach { key -> cells.getOrPut(key, ::mutableListOf) += index }
+            }
+        }
+    }
+
+    fun query(rect: HistoryRect): List<HistoryStrokeSnapshot> {
+        if (!rect.isValid) return strokes
+        val keys = cellKeys(rect, MAX_QUERY_CELLS) ?: return strokes
+        val indices = HashSet<Int>(unindexed.size + keys.size * 2)
+        indices.addAll(unindexed)
+        keys.forEach { key -> cells[key]?.let(indices::addAll) }
+        if (indices.isEmpty()) return emptyList()
+        return indices.sorted().map(strokes::get)
+    }
+
+    private fun cellKeys(bounds: HistoryRect, maximumCells: Int): List<Long>? {
+        val left = floor(bounds.left / CELL_SIZE).toInt()
+        val top = floor(bounds.top / CELL_SIZE).toInt()
+        val right = floor((bounds.right - EDGE_EPSILON) / CELL_SIZE).toInt()
+        val bottom = floor((bounds.bottom - EDGE_EPSILON) / CELL_SIZE).toInt()
+        if (right < left || bottom < top) return emptyList()
+        val width = right.toLong() - left.toLong() + 1L
+        val height = bottom.toLong() - top.toLong() + 1L
+        if (width <= 0L || height <= 0L || width * height > maximumCells.toLong()) return null
+        return buildList((width * height).toInt()) {
+            for (cellX in left..right) {
+                for (cellY in top..bottom) {
+                    add((cellX.toLong() shl 32) xor (cellY.toLong() and 0xffffffffL))
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val CELL_SIZE = 256f
+        const val EDGE_EPSILON = 0.0001f
+        const val MAX_CELLS_PER_STROKE = 256
+        const val MAX_QUERY_CELLS = 4096
+    }
+}
 
 internal data class HistoryInkSceneSnapshot(
     val identity: HistoryContentIdentity,
     val sceneGeneration: Long,
     val invertYAxis: Boolean,
     val pages: List<HistoryPageSnapshot>,
+    val appendDelta: HistorySceneAppendDelta? = null,
 ) {
     val pagesById: Map<Long, HistoryPageSnapshot> = pages.associateBy { it.identity.pageId }
 }
@@ -137,6 +227,8 @@ internal data class HistoryRasterRequest(
     val coreDocumentRect: HistoryRect,
     val widthPx: Int,
     val heightPx: Int,
+    /** Exact core bounds in this raster bitmap's pixel grid. */
+    val coreBitmapRect: HistoryPixelRect,
     val renderScale: Float,
     val priority: HistoryRasterPriority,
     val completionStamp: HistoryCompletionStamp,
@@ -146,6 +238,9 @@ internal data class HistoryRasterRequest(
         require(key.pageIdentity == page.identity) { "History request page must match its key" }
         require(renderDocumentRect.isValid && coreDocumentRect.isValid) { "History raster rects must be valid" }
         require(widthPx > 0 && heightPx > 0) { "History raster dimensions must be positive" }
+        require(coreBitmapRect.right <= widthPx && coreBitmapRect.bottom <= heightPx) {
+            "History core bitmap rect must fit inside the raster"
+        }
         require(renderScale.isFinite() && renderScale > 0f) { "History raster scale must be positive" }
     }
 
@@ -205,6 +300,7 @@ internal data class HistoryBitmapSnapshot<K : HistoryRasterKey>(
     val bitmap: Bitmap?,
     val renderDocumentRect: HistoryRect,
     val coreDocumentRect: HistoryRect,
+    val coreBitmapRect: HistoryPixelRect,
     val renderScale: Float,
     val renderedStrokeIds: Set<Int>,
 ) {

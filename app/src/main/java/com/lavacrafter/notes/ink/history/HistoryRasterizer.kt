@@ -23,7 +23,7 @@ internal class AndroidHistoryRasterizer(
 
     override fun rasterize(request: HistoryRasterRequest, isCanceled: () -> Boolean): HistoryRasterResult {
         if (isCanceled()) return HistoryRasterResult.StaleOrCanceled
-        val renderable = request.page.strokes.filter { snapshot ->
+        val renderable = request.page.strokesIntersecting(request.renderDocumentRect).filter { snapshot ->
             snapshot.documentBounds?.intersects(request.renderDocumentRect) != false
         }
         if (renderable.isEmpty()) return HistoryRasterResult.Success(null, emptySet())
