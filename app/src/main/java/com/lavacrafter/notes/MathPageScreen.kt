@@ -1094,8 +1094,7 @@ internal fun MathPageScreen(
                                 selectionPoint
                             }
                             mathEditorRequest.copy(
-                                point = hoverPoint,
-                                precisePoint = com.lavacrafter.notes.math.MathPoint.from(hoverPoint),
+                                point = com.lavacrafter.notes.math.MathPoint.from(hoverPoint),
                                 pointConstraintWidgetId = if (target is MathWidgetPickTarget.PointOnLine) target.widgetId else null,
                                 pointConstraintLineIndex = if (target is MathWidgetPickTarget.PointOnLine) target.lineIndex else null
                             )
@@ -1104,9 +1103,7 @@ internal fun MathPageScreen(
                         supportsPointIntersectionHover && !stylusPointPreviewPinned -> {
                             mathEditorRequest.copy(
                                 point = null,
-                                guess = selectionPoint,
-                                precisePoint = null,
-                                preciseGuess = com.lavacrafter.notes.math.MathPoint.from(selectionPoint),
+                                guess = com.lavacrafter.notes.math.MathPoint.from(selectionPoint),
                                 pointConstraintWidgetId = null,
                                 pointConstraintLineIndex = null,
                                 selectedWidgetIds = emptyList()
@@ -1119,16 +1116,14 @@ internal fun MathPageScreen(
                                 .firstPointDocumentOrNull()
                             startPoint?.takeUnless { angleLinePreviewPinned }?.let { start ->
                                 val end = resolveAngleLengthLineEnd(
-                                    start = start,
-                                    candidate = selectionPoint,
+                                    start = com.lavacrafter.notes.math.MathPoint.from(start),
+                                    candidate = com.lavacrafter.notes.math.MathPoint.from(selectionPoint),
                                     lockedAngleDegrees = mathEditorRequest.lineAngleDegrees,
                                     lockedLength = mathEditorRequest.lineLength,
                                 )
                                 mathEditorRequest.copy(
-                                    lineStart = start,
+                                    lineStart = com.lavacrafter.notes.math.MathPoint.from(start),
                                     lineEnd = end,
-                                    preciseLineStart = com.lavacrafter.notes.math.MathPoint.from(start),
-                                    preciseLineEnd = com.lavacrafter.notes.math.MathPoint.from(end),
                                 )
                             }
                         }
@@ -1154,8 +1149,7 @@ internal fun MathPageScreen(
                                     }
                                 }
                                 com.lavacrafter.notes.math.MathSearchSelectionMode.GUESS -> mathEditorRequest.copy(
-                                    guess = selectionPoint,
-                                    preciseGuess = com.lavacrafter.notes.math.MathPoint.from(selectionPoint),
+                                    guess = com.lavacrafter.notes.math.MathPoint.from(selectionPoint),
                                 )
                             }
                             }
@@ -1167,10 +1161,10 @@ internal fun MathPageScreen(
                             !circleRadiusPreviewPinned &&
                             (mathEditorRequest.circleRadius == null || mathEditorRequest.circleRadiusPoint != null) -> {
                             val circleCenter = mathEditorRequest.circleCenter!!
+                            val radiusPoint = com.lavacrafter.notes.math.MathPoint.from(selectionPoint)
                             mathEditorRequest.copy(
-                                circleRadiusPoint = selectionPoint,
-                                circleRadius = distance(circleCenter, selectionPoint).toDouble(),
-                                preciseCircleRadiusPoint = com.lavacrafter.notes.math.MathPoint.from(selectionPoint),
+                                circleRadiusPoint = radiusPoint,
+                                circleRadius = circleCenter.distanceTo(radiusPoint),
                             )
                         }
 
@@ -1180,8 +1174,7 @@ internal fun MathPageScreen(
                             mathEditorRequest.circlePoint2 != null &&
                             !circleThirdPointPreviewPinned -> {
                             mathEditorRequest.copy(
-                                circlePoint3 = selectionPoint,
-                                preciseCirclePoint3 = com.lavacrafter.notes.math.MathPoint.from(selectionPoint),
+                                circlePoint3 = com.lavacrafter.notes.math.MathPoint.from(selectionPoint),
                             )
                         }
 
@@ -1980,7 +1973,7 @@ private fun DrawScope.drawSearchBoundaryPreview(
     }
 
     if (guessPoint != null) {
-        val screenGuess = viewportTransform.documentToScreen(guessPoint)
+        val screenGuess = viewportTransform.documentToScreen(guessPoint.toOffset())
         drawCircle(
             color = ComposeColor(0xFFFFA000),
             radius = 10f,
@@ -2001,11 +1994,11 @@ private fun DrawScope.drawAngleLengthLinePreview(
     decimalPlaces: Int,
 ) {
     val start = request.lineStart ?: request.selectedWidgetIds.firstOrNull()?.let { widgetId ->
-        widgets.firstOrNull { it.id == widgetId }.firstPointDocumentOrNull()
+        widgets.firstOrNull { it.id == widgetId }.firstPointDocumentOrNull()?.let(com.lavacrafter.notes.math.MathPoint::from)
     } ?: return
     val end = request.lineEnd ?: return
-    val screenStart = viewportTransform.documentToScreen(start)
-    val screenEnd = viewportTransform.documentToScreen(end)
+    val screenStart = viewportTransform.documentToScreen(start.toOffset())
+    val screenEnd = viewportTransform.documentToScreen(end.toOffset())
     val dx = screenEnd.x - screenStart.x
     val dy = screenEnd.y - screenStart.y
     val screenLength = hypot(dx, dy)
@@ -2019,7 +2012,7 @@ private fun DrawScope.drawAngleLengthLinePreview(
     val southDelta = shortestAngleDelta(90f, vectorAngle)
     val baseAngle = if (abs(northDelta) <= abs(southDelta)) -90f else 90f
     val sweep = shortestAngleDelta(baseAngle, vectorAngle)
-    val angle = northSouthAngleDegrees(start, end)
+    val angle = northSouthAngleDegrees(start.toOffset(), end.toOffset())
     val color = ComposeColor.Black
 
     drawArc(
@@ -2050,7 +2043,7 @@ private fun DrawScope.drawAngleLengthLinePreview(
 
 private fun MathWidget?.firstPointDocumentOrNull(): Offset? {
     val point = this?.geoObjects?.firstOrNull { it is GeoObject.Point } as? GeoObject.Point ?: return null
-    return contentToDocument(Offset(point.x, point.y))
+    return contentToDocument(com.lavacrafter.notes.math.MathPoint(point.x, point.y).toOffset())
 }
 
 private fun MathWidget?.isPointWidget(): Boolean {

@@ -38,8 +38,8 @@ data class MathPointSettingsDraft(
     companion object {
         fun fromWidget(widget: MathWidget, point: GeoObject.Point): MathPointSettingsDraft =
             MathPointSettingsDraft(
-                MathNumberFormatter.format(point.preciseX, MAX_MATH_DECIMAL_PLACES),
-                MathNumberFormatter.format(point.preciseY, MAX_MATH_DECIMAL_PLACES),
+                MathNumberFormatter.format(point.x, MAX_MATH_DECIMAL_PLACES),
+                MathNumberFormatter.format(point.y, MAX_MATH_DECIMAL_PLACES),
                 widget.measurementDisplayMode,
                 point.color,
             )
@@ -87,20 +87,18 @@ fun MathPointSettingsDialog(
         }
     }
 
-    val parsedX = evaluateMathConstant(xText)
-    val parsedY = evaluateMathConstant(yText)
+    val parsedX = parseMathCoordinate(xText)
+    val parsedY = parseMathCoordinate(yText)
     val updatedPoint = point.copy(
-        x = parsedX?.toFloat() ?: point.x,
-        y = parsedY?.toFloat() ?: point.y,
+        x = parsedX?.doubleValue ?: point.x,
+        y = parsedY?.doubleValue ?: point.y,
         color = colorArgb,
-        preciseX = parsedX ?: point.preciseX,
-        preciseY = parsedY ?: point.preciseY,
     )
     val updatedWidget = widget.withPoint(updatedPoint).copy(
         measurementDisplayMode = displayMode,
         dependency = widget.dependency?.copy(
-            pointX = updatedPoint.preciseX,
-            pointY = updatedPoint.preciseY,
+            pointX = updatedPoint.x,
+            pointY = updatedPoint.y,
             colorArgb = colorArgb,
             measurementDisplayMode = displayMode,
         ),
@@ -154,9 +152,9 @@ fun MathPointSettingsDialog(
                     onDraftStateChange(currentDraft())
                 },
                 label = { Text(stringResource(R.string.math_x)) },
-                supportingText = { MathNumericSupportingText(xText) },
+                supportingText = { MathNumericSupportingText(xText, coordinate = true) },
                 singleLine = true,
-                isError = parseMathFloat(xText) == null,
+                isError = parseMathCoordinate(xText) == null,
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
@@ -166,9 +164,9 @@ fun MathPointSettingsDialog(
                     onDraftStateChange(currentDraft())
                 },
                 label = { Text(stringResource(R.string.math_y)) },
-                supportingText = { MathNumericSupportingText(yText) },
+                supportingText = { MathNumericSupportingText(yText, coordinate = true) },
                 singleLine = true,
-                isError = parseMathFloat(yText) == null,
+                isError = parseMathCoordinate(yText) == null,
                 modifier = Modifier.fillMaxWidth()
             )
 

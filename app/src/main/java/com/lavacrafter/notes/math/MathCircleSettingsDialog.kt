@@ -37,7 +37,7 @@ data class MathCircleSettingsDraft(
     companion object {
         fun fromWidget(widget: MathWidget, circle: GeoObject.Circle): MathCircleSettingsDraft =
             MathCircleSettingsDraft(
-                MathNumberFormatter.format(circle.preciseRadius, MAX_MATH_DECIMAL_PLACES),
+                MathNumberFormatter.format(circle.radius, MAX_MATH_DECIMAL_PLACES),
                 widget.measurementDisplayMode,
                 circle.color,
             )
@@ -89,11 +89,10 @@ fun MathCircleSettingsDialog(
         }
     }
 
-    val preciseRadiusValue = evaluateMathConstant(radiusText)
-    val radiusValue = preciseRadiusValue?.toFloat()
-    val hasValidRadius = preciseRadiusValue != null && preciseRadiusValue > 0.0
+    val radiusValue = parseMathNumericValue(radiusText, 0.0..MAX_MATH_DOCUMENT_COORDINATE)
+    val hasValidRadius = radiusValue != null && radiusValue.doubleValue > 0.0
     val updatedCircle = if (isRadiusCircle && hasValidRadius) {
-        circle.copy(radius = radiusValue!!, color = colorArgb, preciseRadius = preciseRadiusValue)
+        circle.copy(radius = radiusValue.doubleValue, color = colorArgb)
     } else {
         circle.copy(color = colorArgb)
     }
@@ -102,7 +101,7 @@ fun MathCircleSettingsDialog(
         .copy(
             measurementDisplayMode = displayMode,
             dependency = widget.dependency?.copy(
-                circleRadius = if (isRadiusCircle && hasValidRadius) preciseRadiusValue else widget.dependency.circleRadius,
+                circleRadius = if (isRadiusCircle && hasValidRadius) radiusValue.doubleValue else widget.dependency.circleRadius,
                 colorArgb = colorArgb,
                 circleRadiusPointX = if (isRadiusCircle && hasValidRadius) null else widget.dependency.circleRadiusPointX,
                 circleRadiusPointY = if (isRadiusCircle && hasValidRadius) null else widget.dependency.circleRadiusPointY,

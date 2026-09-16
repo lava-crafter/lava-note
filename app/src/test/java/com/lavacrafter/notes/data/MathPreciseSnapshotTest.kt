@@ -1,11 +1,11 @@
 package com.lavacrafter.notes.data
 
 import android.graphics.RectF
-import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.math.GeoObject
 import com.lavacrafter.notes.math.MathEditorOperation
 import com.lavacrafter.notes.math.MathEditorRequest
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathPoint
 import com.lavacrafter.notes.math.toDependencySpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -21,7 +21,7 @@ class MathPreciseSnapshotTest {
     fun snapshotWritesLegacyAndPreciseRepresentations() {
         val dependency = MathEditorRequest(
             operation = MathEditorOperation.ROTATE,
-            center = Offset.Zero,
+            center = MathPoint(0.0, 0.0),
             angle = 0.33333334,
             colorArgb = 0xFF7B1FA2.toInt(),
         ).toDependencySpec(44L, emptyList()).copy(
@@ -34,10 +34,8 @@ class MathPreciseSnapshotTest {
             bounds = RectF(0f, 0f, 10f, 10f),
             geoObjects = listOf(
                 GeoObject.Point(
-                    x = 16_777_216f,
-                    y = -16_777_218f,
-                    preciseX = 16_777_217.125,
-                    preciseY = -16_777_217.875,
+                    x = 16_777_217.125,
+                    y = -16_777_217.875,
                 ),
             ),
             dependency = dependency,
@@ -49,8 +47,8 @@ class MathPreciseSnapshotTest {
         assertEquals(Math.PI / 7.0, snapshot.preciseDependency!!.angle, 0.0)
         assertEquals(dependency, snapshot.toMathWidget().dependency)
         val restoredPoint = snapshot.toMathWidget().geoObjects.single() as GeoObject.Point
-        assertEquals(16_777_217.125, restoredPoint.preciseX, 0.0)
-        assertEquals(-16_777_217.875, restoredPoint.preciseY, 0.0)
+        assertEquals(16_777_217.125, restoredPoint.x, 0.0)
+        assertEquals(-16_777_217.875, restoredPoint.y, 0.0)
     }
 
     @Test
@@ -63,7 +61,7 @@ class MathPreciseSnapshotTest {
             ),
         )
         val point = legacy.toMathWidget().geoObjects.single() as com.lavacrafter.notes.math.GeoObject.Point
-        assertEquals(1.25f, point.x, 0f)
-        assertEquals(-2.5f, point.y, 0f)
+        assertEquals(1.25, point.x, 0.0)
+        assertEquals(-2.5, point.y, 0.0)
     }
 }

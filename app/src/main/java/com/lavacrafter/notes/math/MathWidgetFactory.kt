@@ -101,32 +101,31 @@ fun createMathPointWidget(
         dependency = dependency
     )
     val point = GeoObject.Point(
-        x = 0f,
-        y = 0f,
+        x = 0.0,
+        y = 0.0,
         radius = radius,
         label = label,
         constraintLineWidgetId = constraintLineWidgetId,
         constraintLineIndex = constraintLineIndex,
-        constraintLineStartX = constraintLineStart?.x,
-        constraintLineStartY = constraintLineStart?.y,
-        constraintLineEndX = constraintLineEnd?.x,
-        constraintLineEndY = constraintLineEnd?.y
+        constraintLineStartX = constraintLineStart?.x?.toDouble(),
+        constraintLineStartY = constraintLineStart?.y?.toDouble(),
+        constraintLineEndX = constraintLineEnd?.x?.toDouble(),
+        constraintLineEndY = constraintLineEnd?.y?.toDouble()
     )
     return widget.appendObject(point).fitViewportToContent()
 }
 
 fun createMathPointWidgetAt(
-    point: Offset,
+    point: MathPoint,
     label: String? = null,
     radius: Float = 12f,
     pageIndex: Int = 0,
     constraintLineWidgetId: Long? = null,
     constraintLineIndex: Int? = null,
-    constraintLineStart: Offset? = null,
-    constraintLineEnd: Offset? = null,
+    constraintLineStart: MathPoint? = null,
+    constraintLineEnd: MathPoint? = null,
     interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
     dependency: MathWidgetDependencySpec? = null,
-    precisePoint: MathPoint = MathPoint.from(point),
 ): MathWidget {
     return createMathWidgetFromGeoObjects(
         geoObjects = listOf(
@@ -141,8 +140,6 @@ fun createMathPointWidgetAt(
                 constraintLineStartY = constraintLineStart?.y,
                 constraintLineEndX = constraintLineEnd?.x,
                 constraintLineEndY = constraintLineEnd?.y,
-                preciseX = precisePoint.x,
-                preciseY = precisePoint.y,
             )
         ),
         label = label,
@@ -170,10 +167,10 @@ fun createMathLineWidget(
         dependency = dependency
     )
     val line = GeoObject.LineSegment(
-        startX = -halfLength,
-        startY = 0f,
-        endX = halfLength,
-        endY = 0f,
+        startX = -halfLength.toDouble(),
+        startY = 0.0,
+        endX = halfLength.toDouble(),
+        endY = 0.0,
         strokeWidth = 4f,
         representation = LineRepresentation.SEGMENT,
         label = label
@@ -182,16 +179,14 @@ fun createMathLineWidget(
 }
 
 fun createMathLineWidgetBetween(
-    start: Offset,
-    end: Offset,
+    start: MathPoint,
+    end: MathPoint,
     label: String? = null,
     strokeWidth: Float = 4f,
     representation: LineRepresentation = LineRepresentation.SEGMENT,
     pageIndex: Int = 0,
     interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
     dependency: MathWidgetDependencySpec? = null,
-    preciseStart: MathPoint = MathPoint.from(start),
-    preciseEnd: MathPoint = MathPoint.from(end),
 ): MathWidget {
     return createMathWidgetFromGeoObjects(
         geoObjects = listOf(
@@ -203,10 +198,6 @@ fun createMathLineWidgetBetween(
                 strokeWidth = strokeWidth,
                 representation = representation,
                 label = label,
-                preciseStartX = preciseStart.x,
-                preciseStartY = preciseStart.y,
-                preciseEndX = preciseEnd.x,
-                preciseEndY = preciseEnd.y,
             )
         ),
         label = label,
@@ -234,9 +225,9 @@ fun createMathCircleWidget(
         dependency = dependency
     )
     val circle = GeoObject.Circle(
-        centerX = 0f,
-        centerY = 0f,
-        radius = radius,
+        centerX = 0.0,
+        centerY = 0.0,
+        radius = radius.toDouble(),
         strokeWidth = 4f,
         label = label
     )
@@ -244,8 +235,8 @@ fun createMathCircleWidget(
 }
 
 fun createMathCircleWidgetAt(
-    center: Offset,
-    radius: Float,
+    center: MathPoint,
+    radius: Double,
     label: String? = null,
     pageIndex: Int = 0,
     interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
@@ -332,7 +323,7 @@ fun createWidgetFromPoints(
         dependency = dependency
     )
     val geoObjects = points.map { point ->
-        GeoObject.Point(point.x, point.y)
+        GeoObject.Point(point.x.toDouble(), point.y.toDouble())
     }
     return widget.copy(geoObjects = geoObjects, contentViewport = calculateMathWidgetBounds(geoObjects)?.expanded(48f) ?: widget.contentViewport)
 }

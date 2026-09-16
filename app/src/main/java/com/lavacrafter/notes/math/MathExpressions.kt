@@ -26,6 +26,13 @@ data class ParsedGraphInput(
     val orientation: GraphOrientation
 )
 
+data class MathNumericValue(
+    val doubleValue: Double,
+    val renderFloat: Float,
+)
+
+const val MAX_MATH_DOCUMENT_COORDINATE = 100_000_000.0
+
 private val builtInFunctionNames = setOf(
     "sin",
     "cos",
@@ -202,8 +209,24 @@ fun evaluateMathInteger(rawInput: String, minimum: Int = Int.MIN_VALUE): Int? {
     return rounded.toInt()
 }
 
-internal fun parseMathFloat(rawInput: String): Float? =
-    evaluateMathConstant(rawInput)?.toFloat()?.takeIf { it.isFinite() }
+fun parseMathNumericValue(
+    rawInput: String,
+    allowedRange: ClosedFloatingPointRange<Double>? = null,
+): MathNumericValue? {
+    val doubleValue = evaluateMathConstant(rawInput)?.takeIf(Double::isFinite) ?: return null
+    if (allowedRange != null && doubleValue !in allowedRange) return null
+    val renderFloat = doubleValue.toFloat().takeIf(Float::isFinite) ?: return null
+    return MathNumericValue(doubleValue, renderFloat)
+}
+
+fun parseMathCoordinate(rawInput: String): MathNumericValue? =
+    parseMathNumericValue(rawInput, -MAX_MATH_DOCUMENT_COORDINATE..MAX_MATH_DOCUMENT_COORDINATE)
+
+fun parseMathPoint(xInput: String, yInput: String): MathPoint? {
+    val x = parseMathCoordinate(xInput) ?: return null
+    val y = parseMathCoordinate(yInput) ?: return null
+    return MathPoint(x.doubleValue, y.doubleValue)
+}
 
 private fun stripMathDelimiters(input: String): String {
     var result = input.trim()

@@ -363,24 +363,24 @@ private fun GeoObject.toLegacySnapshot(): MathGeoObjectData {
 private fun MathGeoObjectData.toGeoObject(): GeoObject {
     return when (this) {
         is MathGeoObjectData.Point -> GeoObject.Point(
-            x = x,
-            y = y,
+            x = x.toDouble(),
+            y = y.toDouble(),
             radius = radius,
             color = color,
             alpha = alpha,
             label = label,
             constraintLineWidgetId = constraintLineWidgetId,
             constraintLineIndex = constraintLineIndex,
-            constraintLineStartX = constraintLineStartX,
-            constraintLineStartY = constraintLineStartY,
-            constraintLineEndX = constraintLineEndX,
-            constraintLineEndY = constraintLineEndY
+            constraintLineStartX = constraintLineStartX?.toDouble(),
+            constraintLineStartY = constraintLineStartY?.toDouble(),
+            constraintLineEndX = constraintLineEndX?.toDouble(),
+            constraintLineEndY = constraintLineEndY?.toDouble()
         )
         is MathGeoObjectData.LineSegment -> GeoObject.LineSegment(
-            startX = startX,
-            startY = startY,
-            endX = endX,
-            endY = endY,
+            startX = startX.toDouble(),
+            startY = startY.toDouble(),
+            endX = endX.toDouble(),
+            endY = endY.toDouble(),
             strokeWidth = strokeWidth,
             color = color,
             alpha = alpha,
@@ -388,9 +388,9 @@ private fun MathGeoObjectData.toGeoObject(): GeoObject {
             label = label
         )
         is MathGeoObjectData.Circle -> GeoObject.Circle(
-            centerX = centerX,
-            centerY = centerY,
-            radius = radius,
+            centerX = centerX.toDouble(),
+            centerY = centerY.toDouble(),
+            radius = radius.toDouble(),
             strokeWidth = strokeWidth,
             color = color,
             alpha = alpha,
@@ -406,8 +406,8 @@ private fun MathGeoObjectData.toGeoObject(): GeoObject {
             alpha = alpha,
             sampleSpacingPx = sampleSpacingPx,
             orientation = orientation,
-            domainStart = domainStart,
-            domainEnd = domainEnd,
+            domainStart = domainStart?.toDouble(),
+            domainEnd = domainEnd?.toDouble(),
             label = label
         )
     }
@@ -415,46 +415,40 @@ private fun MathGeoObjectData.toGeoObject(): GeoObject {
 
 private fun GeoObject.toPreciseSnapshot(): PreciseMathGeoObjectData = when (this) {
     is GeoObject.Point -> PreciseMathGeoObjectData.Point(
-        preciseX, preciseY, radius, color, alpha, label, constraintLineWidgetId, constraintLineIndex,
-        preciseConstraintLineStartX, preciseConstraintLineStartY, preciseConstraintLineEndX, preciseConstraintLineEndY,
+        x, y, radius, color, alpha, label, constraintLineWidgetId, constraintLineIndex,
+        constraintLineStartX, constraintLineStartY, constraintLineEndX, constraintLineEndY,
     )
     is GeoObject.LineSegment -> PreciseMathGeoObjectData.LineSegment(
-        preciseStartX, preciseStartY, preciseEndX, preciseEndY, strokeWidth, color, alpha, representation, label,
+        startX, startY, endX, endY, strokeWidth, color, alpha, representation, label,
     )
     is GeoObject.Circle -> PreciseMathGeoObjectData.Circle(
-        preciseCenterX, preciseCenterY, preciseRadius, strokeWidth, color, alpha, fillColor, fillAlpha, label,
+        centerX, centerY, radius, strokeWidth, color, alpha, fillColor, fillAlpha, label,
     )
     is GeoObject.FunctionGraph -> PreciseMathGeoObjectData.FunctionGraph(
         expression, variableName, strokeWidth, color, alpha, sampleSpacingPx,
-        orientation, preciseDomainStart, preciseDomainEnd, label,
+        orientation, domainStart, domainEnd, label,
     )
 }
 
 private fun PreciseMathGeoObjectData.toGeoObject(): GeoObject = when (this) {
     is PreciseMathGeoObjectData.Point -> GeoObject.Point(
-        x = x.toFloat(), y = y.toFloat(), radius = radius, color = color, alpha = alpha, label = label,
+        x = x, y = y, radius = radius, color = color, alpha = alpha, label = label,
         constraintLineWidgetId = constraintLineWidgetId, constraintLineIndex = constraintLineIndex,
-        constraintLineStartX = constraintLineStartX?.toFloat(), constraintLineStartY = constraintLineStartY?.toFloat(),
-        constraintLineEndX = constraintLineEndX?.toFloat(), constraintLineEndY = constraintLineEndY?.toFloat(),
-        preciseX = x, preciseY = y,
-        preciseConstraintLineStartX = constraintLineStartX, preciseConstraintLineStartY = constraintLineStartY,
-        preciseConstraintLineEndX = constraintLineEndX, preciseConstraintLineEndY = constraintLineEndY,
+        constraintLineStartX = constraintLineStartX, constraintLineStartY = constraintLineStartY,
+        constraintLineEndX = constraintLineEndX, constraintLineEndY = constraintLineEndY,
     )
     is PreciseMathGeoObjectData.LineSegment -> GeoObject.LineSegment(
-        startX = startX.toFloat(), startY = startY.toFloat(), endX = endX.toFloat(), endY = endY.toFloat(),
+        startX = startX, startY = startY, endX = endX, endY = endY,
         strokeWidth = strokeWidth, color = color, alpha = alpha, representation = representation, label = label,
-        preciseStartX = startX, preciseStartY = startY, preciseEndX = endX, preciseEndY = endY,
     )
     is PreciseMathGeoObjectData.Circle -> GeoObject.Circle(
-        centerX = centerX.toFloat(), centerY = centerY.toFloat(), radius = radius.toFloat(),
+        centerX = centerX, centerY = centerY, radius = radius,
         strokeWidth = strokeWidth, color = color, alpha = alpha, fillColor = fillColor, fillAlpha = fillAlpha, label = label,
-        preciseCenterX = centerX, preciseCenterY = centerY, preciseRadius = radius,
     )
     is PreciseMathGeoObjectData.FunctionGraph -> GeoObject.FunctionGraph(
         expression = expression, variableName = variableName, strokeWidth = strokeWidth, color = color,
         alpha = alpha, sampleSpacingPx = sampleSpacingPx, orientation = orientation,
-        domainStart = domainStart?.toFloat(), domainEnd = domainEnd?.toFloat(), label = label,
-        preciseDomainStart = domainStart, preciseDomainEnd = domainEnd,
+        domainStart = domainStart, domainEnd = domainEnd, label = label,
     )
 }
 

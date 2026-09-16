@@ -54,7 +54,7 @@ class MathWorkspaceRepositoryTest {
             listOf(
                 MathWidget(
                     id = 100L,
-                    geoObjects = listOf(GeoObject.Point(1f, 2f)),
+                    geoObjects = listOf(GeoObject.Point(1.0, 2.0)),
                     storageRole = MathWidgetStorageRole.WORKSPACE,
                 ),
             ),
@@ -66,7 +66,7 @@ class MathWorkspaceRepositoryTest {
             listOf(
                 MathWidget(
                     id = 101L,
-                    geoObjects = listOf(GeoObject.Point(3f, 4f)),
+                    geoObjects = listOf(GeoObject.Point(3.0, 4.0)),
                     storageRole = MathWidgetStorageRole.WORKSPACE,
                 ),
             ),

@@ -272,7 +272,7 @@ class MathOverlayView @JvmOverloads constructor(
 
         widget.geoObjects.forEach { geoObject ->
             val point = geoObject as? GeoObject.Point ?: return@forEach
-            val documentPoint = widget.contentToDocument(Offset(point.x, point.y))
+            val documentPoint = widget.contentToDocument(MathPoint(point.x, point.y).toOffset())
             if (!documentPoint.x.isFinite() || !documentPoint.y.isFinite()) {
                 return@forEach
             }
@@ -303,8 +303,8 @@ class MathOverlayView @JvmOverloads constructor(
 
         widget.geoObjects.forEach { geoObject ->
             val line = geoObject as? GeoObject.LineSegment ?: return@forEach
-            val lineStart = widget.contentToDocument(Offset(line.startX, line.startY))
-            val lineEnd = widget.contentToDocument(Offset(line.endX, line.endY))
+            val lineStart = widget.contentToDocument(MathPoint(line.startX, line.startY).toOffset())
+            val lineEnd = widget.contentToDocument(MathPoint(line.endX, line.endY).toOffset())
             if (!lineStart.x.isFinite() || !lineStart.y.isFinite() || !lineEnd.x.isFinite() || !lineEnd.y.isFinite()) {
                 return@forEach
             }
@@ -336,8 +336,8 @@ class MathOverlayView @JvmOverloads constructor(
 
         widget.geoObjects.forEach { geoObject ->
             val circle = geoObject as? GeoObject.Circle ?: return@forEach
-            val center = widget.contentToDocument(Offset(circle.centerX, circle.centerY))
-            val radiusPoint = widget.contentToDocument(Offset(circle.centerX + circle.radius, circle.centerY))
+            val center = widget.contentToDocument(MathPoint(circle.centerX, circle.centerY).toOffset())
+            val radiusPoint = widget.contentToDocument(MathPoint(circle.centerX + circle.radius, circle.centerY).toOffset())
             if (!center.x.isFinite() || !center.y.isFinite() || !radiusPoint.x.isFinite() || !radiusPoint.y.isFinite()) {
                 return@forEach
             }
@@ -396,6 +396,10 @@ class MathOverlayView @JvmOverloads constructor(
 
     private fun formatCoordinate(value: Float): String {
         return MathNumberFormatter.format(value.toDouble(), decimalPlaces)
+    }
+
+    private fun formatCoordinate(value: Double): String {
+        return MathNumberFormatter.format(value, decimalPlaces)
     }
 
     private fun drawWidget(

@@ -24,14 +24,14 @@ import com.lavacrafter.notes.math.GeoObjectAnchor
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetAnchorHit
 import com.lavacrafter.notes.math.MathWidgetFrameHandle
+import com.lavacrafter.notes.math.MathPoint
 import com.lavacrafter.notes.math.constraintLineOrNull
 import com.lavacrafter.notes.math.calculateMathWidgetBounds
-import com.lavacrafter.notes.math.distance
-import com.lavacrafter.notes.math.midpoint
 import com.lavacrafter.notes.math.expanded
 import com.lavacrafter.notes.math.projectPointToLine
 import com.lavacrafter.notes.math.safeCenter
 import kotlin.math.atan2
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
@@ -212,7 +212,7 @@ fun moveMathWidgetAnchor(
     val updatedObjects = widget.geoObjects.toMutableList()
     val updatedObject = when (val geoObject = updatedObjects[anchorHit.objectIndex]) {
         is GeoObject.Point -> {
-            val movedPoint = Offset(geoObject.x + contentDelta.x, geoObject.y + contentDelta.y)
+            val movedPoint = MathPoint(geoObject.x + contentDelta.x, geoObject.y + contentDelta.y)
             val constrainedLine = geoObject.constraintLineOrNull()
             val snappedPoint = constrainedLine?.let { projectPointToLine(movedPoint, it) } ?: movedPoint
             geoObject.copy(x = snappedPoint.x, y = snappedPoint.y)
@@ -230,7 +230,7 @@ fun moveMathWidgetAnchor(
                 1 -> {
                     val anchorX = geoObject.centerX + geoObject.radius + contentDelta.x
                     val anchorY = geoObject.centerY + contentDelta.y
-                    val newRadius = distance(Offset(anchorX, anchorY), Offset(geoObject.centerX, geoObject.centerY)).coerceAtLeast(0.001f)
+                    val newRadius = hypot(anchorX - geoObject.centerX, anchorY - geoObject.centerY).coerceAtLeast(0.001)
                     geoObject.copy(radius = newRadius)
                 }
                 else -> geoObject

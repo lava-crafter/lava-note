@@ -44,7 +44,7 @@ class CanvasRouteLayerStateFactoryTest {
         val result = CanvasRouteLayerStateFactory.surface(
             sceneSnapshot = scene,
             mathState = CanvasMathState(
-                initialMathEditorRequest = MathEditorRequest(MathEditorOperation.FUNCTION, Offset.Zero),
+                initialMathEditorRequest = MathEditorRequest(MathEditorOperation.FUNCTION, com.lavacrafter.notes.math.MathPoint(0.0, 0.0)),
             ),
             loadVersion = 0,
             appliedLoadVersion = 0,

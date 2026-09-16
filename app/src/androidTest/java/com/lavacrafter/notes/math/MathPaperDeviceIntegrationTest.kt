@@ -47,16 +47,12 @@ class MathPaperDeviceIntegrationTest {
         assertEquals("0", MathNumberFormatter.format(-0.00001, 2))
 
         val first = MathLine(
-            start = Offset.Zero,
-            end = Offset(1f, 1f),
-            preciseStart = MathPoint(0.0, 0.0),
-            preciseEnd = MathPoint(1.0, 1.0),
+            start = MathPoint(0.0, 0.0),
+            end = MathPoint(1.0, 1.0),
         )
         val second = MathLine(
-            start = Offset(0f, 1e-8f),
-            end = Offset(1f, 1f),
-            preciseStart = MathPoint(0.0, 1e-8),
-            preciseEnd = MathPoint(1.0, 1.0 + 2e-8),
+            start = MathPoint(0.0, 1e-8),
+            end = MathPoint(1.0, 1.0 + 2e-8),
         )
         val intersection = lineIntersection(first, second)
         assertNotNull(intersection)
@@ -70,7 +66,7 @@ class MathPaperDeviceIntegrationTest {
             minSamples = 64,
             maxSamples = 256,
             residual = { x -> (x - 1.0 / 3.0) * (x - 1.0 / 3.0) },
-            pointAt = { x -> Offset(x.toFloat(), 0f) },
+            pointAt = { x -> MathPoint(x, 0.0) },
         )
         assertTrue(roots.any { kotlin.math.abs(it.x.toDouble() - 1.0 / 3.0) < 1e-6 })
     }
@@ -81,9 +77,8 @@ class MathPaperDeviceIntegrationTest {
         val exactY = -16_777_217.875
         val dependency = MathEditorRequest(
             operation = MathEditorOperation.POINT,
-            center = Offset.Zero,
-            point = Offset(exactX.toFloat(), exactY.toFloat()),
-            precisePoint = MathPoint(exactX, exactY),
+            center = MathPoint(0.0, 0.0),
+            point = MathPoint(exactX, exactY),
             colorArgb = 0xFF7B1FA2.toInt(),
         ).toDependencySpec(77L, emptyList())
         val widget = MathWidget(
@@ -91,11 +86,9 @@ class MathPaperDeviceIntegrationTest {
             bounds = RectF(0f, 0f, 100f, 100f),
             geoObjects = listOf(
                 GeoObject.Point(
-                    x = exactX.toFloat(),
-                    y = exactY.toFloat(),
+                    x = exactX,
+                    y = exactY,
                     color = 0xFF7B1FA2.toInt(),
-                    preciseX = exactX,
-                    preciseY = exactY,
                 ),
             ),
             dependency = dependency,
@@ -109,8 +102,8 @@ class MathPaperDeviceIntegrationTest {
 
         val restored = snapshot.widgets.single().toMathWidget()
         val restoredPoint = restored.geoObjects.single() as GeoObject.Point
-        assertEquals(exactX, restoredPoint.preciseX, 0.0)
-        assertEquals(exactY, restoredPoint.preciseY, 0.0)
+        assertEquals(exactX, restoredPoint.x, 0.0)
+        assertEquals(exactY, restoredPoint.y, 0.0)
         assertEquals(exactX, restored.dependency!!.pointX!!, 0.0)
         assertEquals(0xFF7B1FA2.toInt(), restored.dependency!!.colorArgb)
     }

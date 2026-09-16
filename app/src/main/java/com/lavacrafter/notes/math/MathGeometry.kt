@@ -32,66 +32,60 @@ import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-private const val LARGE_LINE_LENGTH = 10_000f
+private const val LARGE_LINE_LENGTH = 10_000.0
+private const val GEOMETRY_EPSILON = 1e-9
 private const val NUMERICAL_EPSILON = 1e-4f
 private const val FUNCTION_INTERSECTION_MIN_SAMPLES = 512
 private const val FUNCTION_INTERSECTION_MAX_SAMPLES = 4096
-private const val FUNCTION_ROOT_TOLERANCE = 1e-3f
+private const val FUNCTION_ROOT_TOLERANCE = 1e-6
 
-fun midpoint(first: Offset, second: Offset): Offset {
-    return Offset((first.x + second.x) * 0.5f, (first.y + second.y) * 0.5f)
+fun midpoint(first: MathPoint, second: MathPoint): MathPoint {
+    return MathPoint((first.x + second.x) * 0.5, (first.y + second.y) * 0.5)
 }
 
-fun nDivisionPoints(first: Offset, second: Offset, n: Int): List<Offset> {
+fun nDivisionPoints(first: MathPoint, second: MathPoint, n: Int): List<MathPoint> {
     if (n <= 1) {
         return emptyList()
     }
     return (1 until n).map { index ->
-        val fraction = index / n.toFloat()
-        Offset(
+        val fraction = index / n.toDouble()
+        MathPoint(
             x = first.x + (second.x - first.x) * fraction,
             y = first.y + (second.y - first.y) * fraction
         )
     }
 }
 
-fun circleThroughThreePoints(first: Offset, second: Offset, third: Offset): MathCircle? {
-    val ax = first.x.toDouble()
-    val ay = first.y.toDouble()
-    val bx = second.x.toDouble()
-    val by = second.y.toDouble()
-    val cx = third.x.toDouble()
-    val cy = third.y.toDouble()
-
-    val determinant = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+fun circleThroughThreePoints(first: MathPoint, second: MathPoint, third: MathPoint): MathCircle? {
+    val bx = second.x - first.x
+    val by = second.y - first.y
+    val cx = third.x - first.x
+    val cy = third.y - first.y
+    val determinant = 2.0 * (bx * cy - by * cx)
     if (abs(determinant) <= 1e-10) {
         return null
     }
 
-    val aSquared = ax * ax + ay * ay
     val bSquared = bx * bx + by * by
     val cSquared = cx * cx + cy * cy
-
-    val centerX = (aSquared * (by - cy) + bSquared * (cy - ay) + cSquared * (ay - by)) / determinant
-    val centerY = (aSquared * (cx - bx) + bSquared * (ax - cx) + cSquared * (bx - ax)) / determinant
-    val center = Offset(centerX.toFloat(), centerY.toFloat())
-    val radius = hypot(centerX - ax, centerY - ay)
-    if (!radius.isFinite() || radius <= NUMERICAL_EPSILON.toDouble()) {
+    val centerX = first.x + (bSquared * cy - cSquared * by) / determinant
+    val centerY = first.y + (bx * cSquared - cx * bSquared) / determinant
+    val center = MathPoint(centerX, centerY)
+    val radius = center.distanceTo(first)
+    if (!radius.isFinite() || radius <= GEOMETRY_EPSILON) {
         return null
     }
     return MathCircle(
         center = center,
-        radius = radius.toFloat(),
-        preciseCenter = MathPoint(centerX, centerY),
-        preciseRadius = radius,
+        radius = radius,
     )
 }
 
-fun parallelLineThrough(reference: GeoObject.LineSegment, through: Offset, length: Float = LARGE_LINE_LENGTH): GeoObject.LineSegment {
+fun parallelLineThrough(reference: GeoObject.LineSegment, through: MathPoint, length: Double = LARGE_LINE_LENGTH): GeoObject.LineSegment {
     val direction = normalizedDirection(reference.startX, reference.startY, reference.endX, reference.endY)
-    val halfLength = length * 0.5f
-    val start = Offset(through.x - direction.x * halfLength, through.y - direction.y * halfLength)
-    val end = Offset(through.x + direction.x * halfLength, through.y + direction.y * halfLength)
+    val halfLength = length * 0.5
+    val start = MathPoint(through.x - direction.x * halfLength, through.y - direction.y * halfLength)
+    val end = MathPoint(through.x + direction.x * halfLength, through.y + direction.y * halfLength)
     return GeoObject.LineSegment(
         startX = start.x,
         startY = start.y,
@@ -104,12 +98,12 @@ fun parallelLineThrough(reference: GeoObject.LineSegment, through: Offset, lengt
     )
 }
 
-fun perpendicularLineThrough(reference: GeoObject.LineSegment, through: Offset, length: Float = LARGE_LINE_LENGTH): GeoObject.LineSegment {
+fun perpendicularLineThrough(reference: GeoObject.LineSegment, through: MathPoint, length: Double = LARGE_LINE_LENGTH): GeoObject.LineSegment {
     val direction = normalizedDirection(reference.startX, reference.startY, reference.endX, reference.endY)
-    val perpendicular = Offset(-direction.y, direction.x)
-    val halfLength = length * 0.5f
-    val start = Offset(through.x - perpendicular.x * halfLength, through.y - perpendicular.y * halfLength)
-    val end = Offset(through.x + perpendicular.x * halfLength, through.y + perpendicular.y * halfLength)
+    val perpendicular = MathPoint(-direction.y, direction.x)
+    val halfLength = length * 0.5
+    val start = MathPoint(through.x - perpendicular.x * halfLength, through.y - perpendicular.y * halfLength)
+    val end = MathPoint(through.x + perpendicular.x * halfLength, through.y + perpendicular.y * halfLength)
     return GeoObject.LineSegment(
         startX = start.x,
         startY = start.y,
@@ -122,16 +116,16 @@ fun perpendicularLineThrough(reference: GeoObject.LineSegment, through: Offset, 
     )
 }
 
-fun perpendicularBisector(reference: GeoObject.LineSegment, length: Float = LARGE_LINE_LENGTH): GeoObject.LineSegment {
-    return perpendicularLineThrough(reference, midpoint(Offset(reference.startX, reference.startY), Offset(reference.endX, reference.endY)), length)
+fun perpendicularBisector(reference: GeoObject.LineSegment, length: Double = LARGE_LINE_LENGTH): GeoObject.LineSegment {
+    return perpendicularLineThrough(reference, midpoint(MathPoint(reference.startX, reference.startY), MathPoint(reference.endX, reference.endY)), length)
 }
 
-fun extendedLine(segment: GeoObject.LineSegment, length: Float = LARGE_LINE_LENGTH): GeoObject.LineSegment {
+fun extendedLine(segment: GeoObject.LineSegment, length: Double = LARGE_LINE_LENGTH): GeoObject.LineSegment {
     val direction = normalizedDirection(segment.startX, segment.startY, segment.endX, segment.endY)
-    val halfLength = length * 0.5f
-    val center = midpoint(Offset(segment.startX, segment.startY), Offset(segment.endX, segment.endY))
-    val start = Offset(center.x - direction.x * halfLength, center.y - direction.y * halfLength)
-    val end = Offset(center.x + direction.x * halfLength, center.y + direction.y * halfLength)
+    val halfLength = length * 0.5
+    val center = midpoint(MathPoint(segment.startX, segment.startY), MathPoint(segment.endX, segment.endY))
+    val start = MathPoint(center.x - direction.x * halfLength, center.y - direction.y * halfLength)
+    val end = MathPoint(center.x + direction.x * halfLength, center.y + direction.y * halfLength)
     return segment.copy(
         startX = start.x,
         startY = start.y,
@@ -141,19 +135,19 @@ fun extendedLine(segment: GeoObject.LineSegment, length: Float = LARGE_LINE_LENG
     )
 }
 
-fun tangentLine(circle: GeoObject.Circle, through: Offset, length: Float = LARGE_LINE_LENGTH): GeoObject.LineSegment {
-    val center = Offset(circle.centerX, circle.centerY)
+fun tangentLine(circle: GeoObject.Circle, through: MathPoint, length: Double = LARGE_LINE_LENGTH): GeoObject.LineSegment {
+    val center = MathPoint(circle.centerX, circle.centerY)
     val radial = normalizedDirection(center.x, center.y, through.x, through.y)
-    val tangentDirection = Offset(-radial.y, radial.x)
-    val anchor = if (distance(center, through) <= NUMERICAL_EPSILON) {
-        Offset(circle.centerX + circle.radius, circle.centerY)
+    val tangentDirection = MathPoint(-radial.y, radial.x)
+    val anchor = if (center.distanceTo(through) <= GEOMETRY_EPSILON) {
+        MathPoint(circle.centerX + circle.radius, circle.centerY)
     } else {
         val direction = normalizedDirection(center.x, center.y, through.x, through.y)
-        Offset(center.x + direction.x * circle.radius, center.y + direction.y * circle.radius)
+        MathPoint(center.x + direction.x * circle.radius, center.y + direction.y * circle.radius)
     }
-    val halfLength = length * 0.5f
-    val start = Offset(anchor.x - tangentDirection.x * halfLength, anchor.y - tangentDirection.y * halfLength)
-    val end = Offset(anchor.x + tangentDirection.x * halfLength, anchor.y + tangentDirection.y * halfLength)
+    val halfLength = length * 0.5
+    val start = MathPoint(anchor.x - tangentDirection.x * halfLength, anchor.y - tangentDirection.y * halfLength)
+    val end = MathPoint(anchor.x + tangentDirection.x * halfLength, anchor.y + tangentDirection.y * halfLength)
     return GeoObject.LineSegment(
         startX = start.x,
         startY = start.y,
@@ -166,17 +160,17 @@ fun tangentLine(circle: GeoObject.Circle, through: Offset, length: Float = LARGE
     )
 }
 
-fun angleBisector(first: Offset, vertex: Offset, second: Offset, length: Float = LARGE_LINE_LENGTH): GeoObject.LineSegment {
+fun angleBisector(first: MathPoint, vertex: MathPoint, second: MathPoint, length: Double = LARGE_LINE_LENGTH): GeoObject.LineSegment {
     val firstDirection = normalizedDirection(vertex.x, vertex.y, first.x, first.y)
     val secondDirection = normalizedDirection(vertex.x, vertex.y, second.x, second.y)
-    var bisector = Offset(firstDirection.x + secondDirection.x, firstDirection.y + secondDirection.y)
-    if (abs(bisector.x) <= NUMERICAL_EPSILON && abs(bisector.y) <= NUMERICAL_EPSILON) {
-        bisector = Offset(-firstDirection.y, firstDirection.x)
+    var bisector = MathPoint(firstDirection.x + secondDirection.x, firstDirection.y + secondDirection.y)
+    if (abs(bisector.x) <= GEOMETRY_EPSILON && abs(bisector.y) <= GEOMETRY_EPSILON) {
+        bisector = MathPoint(-firstDirection.y, firstDirection.x)
     }
     val direction = normalized(bisector)
-    val halfLength = length * 0.5f
-    val start = Offset(vertex.x - direction.x * halfLength, vertex.y - direction.y * halfLength)
-    val end = Offset(vertex.x + direction.x * halfLength, vertex.y + direction.y * halfLength)
+    val halfLength = length * 0.5
+    val start = MathPoint(vertex.x - direction.x * halfLength, vertex.y - direction.y * halfLength)
+    val end = MathPoint(vertex.x + direction.x * halfLength, vertex.y + direction.y * halfLength)
     return GeoObject.LineSegment(
         startX = start.x,
         startY = start.y,
@@ -189,27 +183,25 @@ fun angleBisector(first: Offset, vertex: Offset, second: Offset, length: Float =
     )
 }
 
-fun rotateObject(objectToRotate: GeoObject, pivot: Offset, degrees: Float): GeoObject {
-    val radians = Math.toRadians(degrees.toDouble())
+fun rotateObject(objectToRotate: GeoObject, pivot: MathPoint, degrees: Double): GeoObject {
+    val radians = Math.toRadians(degrees)
     return when (objectToRotate) {
-        is GeoObject.Point -> rotatePrecisePoint(MathPoint(objectToRotate.preciseX, objectToRotate.preciseY), pivot, radians).let { point ->
-            objectToRotate.copy(x = point.x.toFloat(), y = point.y.toFloat(), preciseX = point.x, preciseY = point.y)
+        is GeoObject.Point -> rotatePoint(MathPoint(objectToRotate.x, objectToRotate.y), pivot, radians).let { point ->
+            objectToRotate.copy(x = point.x, y = point.y)
         }
 
         is GeoObject.LineSegment -> {
-            val start = rotatePrecisePoint(MathPoint(objectToRotate.preciseStartX, objectToRotate.preciseStartY), pivot, radians)
-            val end = rotatePrecisePoint(MathPoint(objectToRotate.preciseEndX, objectToRotate.preciseEndY), pivot, radians)
+            val start = rotatePoint(MathPoint(objectToRotate.startX, objectToRotate.startY), pivot, radians)
+            val end = rotatePoint(MathPoint(objectToRotate.endX, objectToRotate.endY), pivot, radians)
             objectToRotate.copy(
-                startX = start.x.toFloat(), startY = start.y.toFloat(), endX = end.x.toFloat(), endY = end.y.toFloat(),
-                preciseStartX = start.x, preciseStartY = start.y, preciseEndX = end.x, preciseEndY = end.y,
+                startX = start.x, startY = start.y, endX = end.x, endY = end.y,
             )
         }
 
         is GeoObject.Circle -> {
-            val center = rotatePrecisePoint(MathPoint(objectToRotate.preciseCenterX, objectToRotate.preciseCenterY), pivot, radians)
+            val center = rotatePoint(MathPoint(objectToRotate.centerX, objectToRotate.centerY), pivot, radians)
             objectToRotate.copy(
-                centerX = center.x.toFloat(), centerY = center.y.toFloat(),
-                preciseCenterX = center.x, preciseCenterY = center.y,
+                centerX = center.x, centerY = center.y,
             )
         }
 
@@ -217,50 +209,48 @@ fun rotateObject(objectToRotate: GeoObject, pivot: Offset, degrees: Float): GeoO
     }
 }
 
-fun mirrorObjectAcrossPoint(objectToMirror: GeoObject, center: Offset): GeoObject {
-    return rotateObject(objectToMirror, center, 180f)
+fun mirrorObjectAcrossPoint(objectToMirror: GeoObject, center: MathPoint): GeoObject {
+    return rotateObject(objectToMirror, center, 180.0)
 }
 
-fun mirrorObjectAcrossLine(objectToMirror: GeoObject, axisStart: Offset, axisEnd: Offset): GeoObject {
+fun mirrorObjectAcrossLine(objectToMirror: GeoObject, axisStart: MathPoint, axisEnd: MathPoint): GeoObject {
     return when (objectToMirror) {
-        is GeoObject.Point -> mirrorPrecisePoint(MathPoint(objectToMirror.preciseX, objectToMirror.preciseY), axisStart, axisEnd).let { point ->
-            objectToMirror.copy(x = point.x.toFloat(), y = point.y.toFloat(), preciseX = point.x, preciseY = point.y)
+        is GeoObject.Point -> mirrorPoint(MathPoint(objectToMirror.x, objectToMirror.y), axisStart, axisEnd).let { point ->
+            objectToMirror.copy(x = point.x, y = point.y)
         }
         is GeoObject.LineSegment -> {
-            val start = mirrorPrecisePoint(MathPoint(objectToMirror.preciseStartX, objectToMirror.preciseStartY), axisStart, axisEnd)
-            val end = mirrorPrecisePoint(MathPoint(objectToMirror.preciseEndX, objectToMirror.preciseEndY), axisStart, axisEnd)
+            val start = mirrorPoint(MathPoint(objectToMirror.startX, objectToMirror.startY), axisStart, axisEnd)
+            val end = mirrorPoint(MathPoint(objectToMirror.endX, objectToMirror.endY), axisStart, axisEnd)
             objectToMirror.copy(
-                startX = start.x.toFloat(), startY = start.y.toFloat(), endX = end.x.toFloat(), endY = end.y.toFloat(),
-                preciseStartX = start.x, preciseStartY = start.y, preciseEndX = end.x, preciseEndY = end.y,
+                startX = start.x, startY = start.y, endX = end.x, endY = end.y,
             )
         }
         is GeoObject.Circle -> {
-            val center = mirrorPrecisePoint(MathPoint(objectToMirror.preciseCenterX, objectToMirror.preciseCenterY), axisStart, axisEnd)
+            val center = mirrorPoint(MathPoint(objectToMirror.centerX, objectToMirror.centerY), axisStart, axisEnd)
             objectToMirror.copy(
-                centerX = center.x.toFloat(), centerY = center.y.toFloat(),
-                preciseCenterX = center.x, preciseCenterY = center.y,
+                centerX = center.x, centerY = center.y,
             )
         }
         is GeoObject.FunctionGraph -> objectToMirror
     }
 }
 
-private fun rotatePrecisePoint(point: MathPoint, pivot: Offset, radians: Double): MathPoint {
-    val translatedX = point.x - pivot.x.toDouble()
-    val translatedY = point.y - pivot.y.toDouble()
+private fun rotatePoint(point: MathPoint, pivot: MathPoint, radians: Double): MathPoint {
+    val translatedX = point.x - pivot.x
+    val translatedY = point.y - pivot.y
     val cosine = cos(radians)
     val sine = sin(radians)
     return MathPoint(
-        x = pivot.x.toDouble() + translatedX * cosine - translatedY * sine,
-        y = pivot.y.toDouble() + translatedX * sine + translatedY * cosine,
+        x = pivot.x + translatedX * cosine - translatedY * sine,
+        y = pivot.y + translatedX * sine + translatedY * cosine,
     )
 }
 
-private fun mirrorPrecisePoint(point: MathPoint, axisStart: Offset, axisEnd: Offset): MathPoint {
-    val startX = axisStart.x.toDouble()
-    val startY = axisStart.y.toDouble()
-    val dx = axisEnd.x.toDouble() - startX
-    val dy = axisEnd.y.toDouble() - startY
+private fun mirrorPoint(point: MathPoint, axisStart: MathPoint, axisEnd: MathPoint): MathPoint {
+    val startX = axisStart.x
+    val startY = axisStart.y
+    val dx = axisEnd.x - startX
+    val dy = axisEnd.y - startY
     val lengthSquared = dx * dx + dy * dy
     if (lengthSquared <= 1e-18) return point
     val projection = ((point.x - startX) * dx + (point.y - startY) * dy) / lengthSquared
@@ -275,21 +265,21 @@ fun measureGeoObject(geoObject: GeoObject): List<MathMeasurement> {
 
 fun nearestIntersection(
     objects: List<GeoObject>,
-    guess: Offset,
-    searchRadiusPx: Float? = null,
-    searchStartValue: Float? = null,
-    searchEndValue: Float? = null,
+    guess: MathPoint,
+    searchRadiusPx: Double? = null,
+    searchStartValue: Double? = null,
+    searchEndValue: Double? = null,
     viewport: RectF? = null,
     searchOrientation: GraphOrientation = GraphOrientation.Y_OF_X
-): Offset? {
-    val candidates = mutableListOf<Offset>()
+): MathPoint? {
+    val candidates = mutableListOf<MathPoint>()
     for (firstIndex in 0 until objects.lastIndex) {
         for (secondIndex in firstIndex + 1 until objects.size) {
             candidates += intersectionsBetween(objects[firstIndex], objects[secondIndex], viewport)
         }
     }
     val limitedCandidates = searchRadiusPx?.let { radius ->
-        candidates.filter { candidate -> distance(candidate, guess) <= radius }
+        candidates.filter { candidate -> candidate.distanceTo(guess) <= radius }
     } ?: candidates
     val rangedCandidates = if (searchStartValue != null && searchEndValue != null) {
         val minValue = min(searchStartValue, searchEndValue)
@@ -303,7 +293,7 @@ fun nearestIntersection(
     } else {
         limitedCandidates
     }
-    return rangedCandidates.minByOrNull { distance(it, guess) }
+    return rangedCandidates.minByOrNull { it.distanceTo(guess) }
 }
 
 fun nearestZeroPoint(
@@ -415,11 +405,11 @@ fun nearestExtremumPointOnObject(
     }
 }
 
-private fun intersectionsBetween(first: GeoObject, second: GeoObject, viewport: RectF?): List<Offset> {
+private fun intersectionsBetween(first: GeoObject, second: GeoObject, viewport: RectF?): List<MathPoint> {
     return when {
         first is GeoObject.LineSegment && second is GeoObject.LineSegment -> {
             val intersection = lineIntersection(lineFrom(first), lineFrom(second))
-            intersection?.let { listOf(it) } ?: emptyList()
+            intersection?.let(::listOf) ?: emptyList()
         }
         first is GeoObject.Circle && second is GeoObject.LineSegment -> {
             circleLineIntersections(circleFrom(first), lineFrom(second))
@@ -434,24 +424,24 @@ private fun intersectionsBetween(first: GeoObject, second: GeoObject, viewport: 
         second is GeoObject.Point -> pointIntersections(second, first)
         first is GeoObject.FunctionGraph || second is GeoObject.FunctionGraph -> {
             functionIntersections(first, second, viewport).ifEmpty {
-                sampledCurveIntersections(first, second, viewport)
+                sampledCurveIntersections(first, second, viewport).map(MathPoint::from)
             }
         }
         else -> emptyList()
     }
 }
 
-private fun pointIntersections(point: GeoObject.Point, other: GeoObject): List<Offset> {
-    val pointOffset = Offset(point.x, point.y)
+private fun pointIntersections(point: GeoObject.Point, other: GeoObject): List<MathPoint> {
+    val mathPoint = MathPoint(point.x, point.y)
     return when (other) {
-        is GeoObject.Point -> if (distance(pointOffset, Offset(other.x, other.y)) <= NUMERICAL_EPSILON) listOf(pointOffset) else emptyList()
-        is GeoObject.LineSegment -> if (distanceToLine(pointOffset, lineFrom(other)) <= other.strokeWidth * 0.75f + NUMERICAL_EPSILON) listOf(pointOffset) else emptyList()
-        is GeoObject.Circle -> if (abs(distance(pointOffset, Offset(other.centerX, other.centerY)) - other.radius) <= other.strokeWidth * 0.75f + NUMERICAL_EPSILON) listOf(pointOffset) else emptyList()
+        is GeoObject.Point -> if (mathPoint.distanceTo(MathPoint(other.x, other.y)) <= NUMERICAL_EPSILON) listOf(mathPoint) else emptyList()
+        is GeoObject.LineSegment -> if (mathPoint.distanceTo(projectPointToLine(mathPoint, lineFrom(other))) <= other.strokeWidth * 0.75 + NUMERICAL_EPSILON) listOf(mathPoint) else emptyList()
+        is GeoObject.Circle -> if (abs(mathPoint.distanceTo(MathPoint(other.centerX, other.centerY)) - other.radius) <= other.strokeWidth * 0.75 + NUMERICAL_EPSILON) listOf(mathPoint) else emptyList()
         is GeoObject.FunctionGraph -> {
             val axisValue = if (other.orientation == GraphOrientation.Y_OF_X) point.x else point.y
             val sample = evaluateGraphAt(other, axisValue)
             if (sample != null && abs(sample - if (other.orientation == GraphOrientation.Y_OF_X) point.y else point.x) <= other.strokeWidth * 0.75f + NUMERICAL_EPSILON) {
-                listOf(pointOffset)
+                listOf(mathPoint)
             } else {
                 emptyList()
             }
@@ -465,8 +455,8 @@ private data class GraphEvaluator(
 )
 
 private data class AxisRange(
-    val start: Float,
-    val end: Float
+    val start: Double,
+    val end: Double
 )
 
 private data class ScalarSample(
@@ -474,7 +464,7 @@ private data class ScalarSample(
     val value: Float?
 )
 
-private fun functionIntersections(first: GeoObject, second: GeoObject, viewport: RectF?): List<Offset> {
+private fun functionIntersections(first: GeoObject, second: GeoObject, viewport: RectF?): List<MathPoint> {
     return when {
         first is GeoObject.FunctionGraph && second is GeoObject.FunctionGraph -> functionFunctionIntersections(first, second, viewport)
         first is GeoObject.FunctionGraph && second is GeoObject.LineSegment -> functionLineIntersections(first, second, viewport)
@@ -482,7 +472,7 @@ private fun functionIntersections(first: GeoObject, second: GeoObject, viewport:
         first is GeoObject.FunctionGraph && second is GeoObject.Circle -> functionCircleIntersections(first, second, viewport)
         first is GeoObject.Circle && second is GeoObject.FunctionGraph -> functionCircleIntersections(second, first, viewport)
         else -> emptyList()
-    }
+    }.map(MathPoint::from)
 }
 
 private fun functionFunctionIntersections(
@@ -506,7 +496,10 @@ private fun functionFunctionIntersections(
             },
             pointAt = { axis ->
                 val value = evaluateGraph(firstEvaluator, axis) ?: return@rootPointsInRange null
-                axisValueToPoint(axis.toFloat(), value.toFloat(), first.orientation)
+                MathPoint(
+                    x = if (first.orientation == GraphOrientation.Y_OF_X) axis else value,
+                    y = if (first.orientation == GraphOrientation.Y_OF_X) value else axis,
+                )
             }
         )
     } else {
@@ -518,7 +511,7 @@ private fun functionFunctionIntersections(
             valueTolerance = FUNCTION_ROOT_TOLERANCE,
             residual = { x ->
                 val y = evaluateGraph(yGraph, x) ?: return@rootPointsInRange null
-                if (!axisInGraphRange(xGraph.graph, y.toFloat(), viewport)) {
+                if (!axisInGraphRange(xGraph.graph, y, viewport)) {
                     return@rootPointsInRange null
                 }
                 val xFromY = evaluateGraph(xGraph, y) ?: return@rootPointsInRange null
@@ -526,7 +519,7 @@ private fun functionFunctionIntersections(
             },
             pointAt = { x ->
                 val y = evaluateGraph(yGraph, x) ?: return@rootPointsInRange null
-                Offset(x.toFloat(), y.toFloat())
+                MathPoint(x, y)
             }
         )
     }
@@ -541,19 +534,19 @@ private fun functionLineIntersections(
     val graphRange = graphAxisRange(graph, viewport) ?: return emptyList()
     val lineRange = representedLineAxisRange(line, graph.orientation, viewport) ?: return emptyList()
     val range = graphRange.intersect(lineRange) ?: return emptyList()
-    val lineStart = Offset(line.startX, line.startY)
-    val lineEnd = Offset(line.endX, line.endY)
+    val lineStart = MathPoint(line.startX, line.startY)
+    val lineEnd = MathPoint(line.endX, line.endY)
     val dx = lineEnd.x - lineStart.x
     val dy = lineEnd.y - lineStart.y
 
     val directPoint = when (graph.orientation) {
-        GraphOrientation.Y_OF_X -> if (abs(dx) <= NUMERICAL_EPSILON && lineStart.x in range.start - NUMERICAL_EPSILON..range.end + NUMERICAL_EPSILON) {
-            evaluateGraph(evaluator, lineStart.x)?.let { y -> Offset(lineStart.x, y) }
+        GraphOrientation.Y_OF_X -> if (abs(dx) <= GEOMETRY_EPSILON && lineStart.x in range.start - FUNCTION_ROOT_TOLERANCE..range.end + FUNCTION_ROOT_TOLERANCE) {
+            evaluateGraph(evaluator, lineStart.x)?.let { y -> MathPoint(lineStart.x, y).toOffset() }
         } else {
             null
         }
-        GraphOrientation.X_OF_Y -> if (abs(dy) <= NUMERICAL_EPSILON && lineStart.y in range.start - NUMERICAL_EPSILON..range.end + NUMERICAL_EPSILON) {
-            evaluateGraph(evaluator, lineStart.y)?.let { x -> Offset(x, lineStart.y) }
+        GraphOrientation.X_OF_Y -> if (abs(dy) <= GEOMETRY_EPSILON && lineStart.y in range.start - FUNCTION_ROOT_TOLERANCE..range.end + FUNCTION_ROOT_TOLERANCE) {
+            evaluateGraph(evaluator, lineStart.y)?.let { x -> MathPoint(x, lineStart.y).toOffset() }
         } else {
             null
         }
@@ -569,19 +562,19 @@ private fun functionLineIntersections(
             val graphValue = evaluateGraph(evaluator, axis) ?: return@rootPointsInRange null
             when (graph.orientation) {
                 GraphOrientation.Y_OF_X -> {
-                    if (abs(dx) <= NUMERICAL_EPSILON) null else graphValue - (lineStart.y + ((axis - lineStart.x) / dx) * dy)
+                    if (abs(dx) <= GEOMETRY_EPSILON) null else graphValue - (lineStart.y + ((axis - lineStart.x) / dx) * dy)
                 }
                 GraphOrientation.X_OF_Y -> {
-                    if (abs(dy) <= NUMERICAL_EPSILON) null else graphValue - (lineStart.x + ((axis - lineStart.y) / dy) * dx)
+                    if (abs(dy) <= GEOMETRY_EPSILON) null else graphValue - (lineStart.x + ((axis - lineStart.y) / dy) * dx)
                 }
             }
         },
         pointAt = { axis ->
             val graphValue = evaluateGraph(evaluator, axis) ?: return@rootPointsInRange null
             when (graph.orientation) {
-                GraphOrientation.Y_OF_X -> Offset(axis.toFloat(), graphValue.toFloat())
-                GraphOrientation.X_OF_Y -> Offset(graphValue.toFloat(), axis.toFloat())
-            }.takeIf { pointOnRepresentedLine(it, line) }
+                GraphOrientation.Y_OF_X -> MathPoint(axis, graphValue)
+                GraphOrientation.X_OF_Y -> MathPoint(graphValue, axis)
+            }.takeIf { pointOnRepresentedLine(it.toOffset(), line) }
         }
     )
 }
@@ -598,7 +591,7 @@ private fun functionCircleIntersections(
         GraphOrientation.X_OF_Y -> AxisRange(circle.centerY - circle.radius, circle.centerY + circle.radius)
     }
     val range = graphRange.intersect(circleRange) ?: return emptyList()
-    val residualTolerance = max(FUNCTION_ROOT_TOLERANCE, circle.radius.coerceAtLeast(1f) * 0.02f)
+    val residualTolerance = max(FUNCTION_ROOT_TOLERANCE, circle.radius.coerceAtLeast(1.0) * 0.02)
     return rootPointsInRange(
         range = range,
         valueTolerance = residualTolerance,
@@ -606,38 +599,38 @@ private fun functionCircleIntersections(
             val graphValue = evaluateGraph(evaluator, axis) ?: return@rootPointsInRange null
             val pointX = if (graph.orientation == GraphOrientation.Y_OF_X) axis else graphValue
             val pointY = if (graph.orientation == GraphOrientation.Y_OF_X) graphValue else axis
-            val dx = pointX - circle.preciseCenterX
-            val dy = pointY - circle.preciseCenterY
-            dx * dx + dy * dy - circle.preciseRadius * circle.preciseRadius
+            val dx = pointX - circle.centerX
+            val dy = pointY - circle.centerY
+            dx * dx + dy * dy - circle.radius * circle.radius
         },
         pointAt = { axis ->
             val graphValue = evaluateGraph(evaluator, axis) ?: return@rootPointsInRange null
             when (graph.orientation) {
-                GraphOrientation.Y_OF_X -> Offset(axis.toFloat(), graphValue.toFloat())
-                GraphOrientation.X_OF_Y -> Offset(graphValue.toFloat(), axis.toFloat())
+                GraphOrientation.Y_OF_X -> MathPoint(axis, graphValue)
+                GraphOrientation.X_OF_Y -> MathPoint(graphValue, axis)
             }
         }
     ).filter { point ->
-        abs(distance(point, Offset(circle.centerX, circle.centerY)) - circle.radius) <= max(0.05f, circle.radius * 0.001f)
+        abs(MathPoint.from(point).distanceTo(MathPoint(circle.centerX, circle.centerY)) - circle.radius) <= max(0.05, circle.radius * 0.001)
     }
 }
 
 private fun rootPointsInRange(
     range: AxisRange,
-    valueTolerance: Float,
+    valueTolerance: Double,
     residual: (Double) -> Double?,
-    pointAt: (Double) -> Offset?
+    pointAt: (Double) -> MathPoint?
 ): List<Offset> {
     return rootPointsInRangeDouble(
-        start = range.start.toDouble(),
-        end = range.end.toDouble(),
-        valueTolerance = valueTolerance.toDouble(),
-        rootTolerance = FUNCTION_ROOT_TOLERANCE.toDouble(),
+        start = range.start,
+        end = range.end,
+        valueTolerance = valueTolerance,
+        rootTolerance = FUNCTION_ROOT_TOLERANCE,
         minSamples = FUNCTION_INTERSECTION_MIN_SAMPLES,
         maxSamples = FUNCTION_INTERSECTION_MAX_SAMPLES,
         residual = residual,
         pointAt = pointAt,
-    )
+    ).map(MathPoint::toOffset)
 }
 
 private fun buildGraphEvaluator(graph: GeoObject.FunctionGraph): GraphEvaluator? {
@@ -662,14 +655,14 @@ private fun graphAxisRange(graph: GeoObject.FunctionGraph, viewport: RectF?): Ax
         GraphOrientation.Y_OF_X -> fallbackViewport.right
         GraphOrientation.X_OF_Y -> fallbackViewport.bottom
     }
-    val start = graph.domainStart ?: viewportStart
-    val end = graph.domainEnd ?: viewportEnd
+    val start = graph.domainStart ?: viewportStart.toDouble()
+    val end = graph.domainEnd ?: viewportEnd.toDouble()
     return orderedRange(start, end)
 }
 
-private fun axisInGraphRange(graph: GeoObject.FunctionGraph, axis: Float, viewport: RectF?): Boolean {
+private fun axisInGraphRange(graph: GeoObject.FunctionGraph, axis: Double, viewport: RectF?): Boolean {
     val range = graphAxisRange(graph, viewport) ?: return false
-    return axis in range.start - NUMERICAL_EPSILON..range.end + NUMERICAL_EPSILON
+    return axis in range.start - FUNCTION_ROOT_TOLERANCE..range.end + FUNCTION_ROOT_TOLERANCE
 }
 
 private fun representedLineAxisRange(
@@ -687,12 +680,12 @@ private fun representedLineAxisRange(
             GraphOrientation.X_OF_Y -> point.y
         }
     }
-    return orderedRange(values.minOrNull() ?: return null, values.maxOrNull() ?: return null)
+    return orderedRange(values.minOrNull()?.toDouble() ?: return null, values.maxOrNull()?.toDouble() ?: return null)
 }
 
 private fun pointOnRepresentedLine(point: Offset, line: GeoObject.LineSegment): Boolean {
-    val start = Offset(line.startX, line.startY)
-    val end = Offset(line.endX, line.endY)
+    val start = MathPoint(line.startX, line.startY).toOffset()
+    val end = MathPoint(line.endX, line.endY).toOffset()
     val vector = end - start
     val lengthSquared = vector.x * vector.x + vector.y * vector.y
     if (lengthSquared <= NUMERICAL_EPSILON) {
@@ -709,15 +702,15 @@ private fun pointOnRepresentedLine(point: Offset, line: GeoObject.LineSegment): 
     }
 }
 
-private fun boundaryPointOnLine(line: GeoObject.LineSegment, xValue: Float): Offset? {
-    val start = Offset(line.startX, line.startY)
-    val end = Offset(line.endX, line.endY)
+private fun boundaryPointOnLine(line: GeoObject.LineSegment, xValue: Double): Offset? {
+    val start = MathPoint(line.startX, line.startY)
+    val end = MathPoint(line.endX, line.endY)
     val dx = end.x - start.x
     if (abs(dx) <= NUMERICAL_EPSILON) {
         return if (abs(start.x - xValue) <= 0.001f) {
             when (line.representation) {
-                LineRepresentation.SEGMENT -> listOf(start, end).maxByOrNull { abs(it.y) }
-                LineRepresentation.RAY -> start
+                LineRepresentation.SEGMENT -> listOf(start, end).maxByOrNull { abs(it.y) }?.toOffset()
+                LineRepresentation.RAY -> start.toOffset()
                 LineRepresentation.LINE -> null
             }
         } else {
@@ -725,48 +718,55 @@ private fun boundaryPointOnLine(line: GeoObject.LineSegment, xValue: Float): Off
         }
     }
     val t = (xValue - start.x) / dx
-    val point = Offset(xValue, start.y + t * (end.y - start.y))
+    val point = MathPoint(xValue, start.y + t * (end.y - start.y)).toOffset()
     return if (pointOnRepresentedLine(point, line)) point else null
 }
 
 private fun projectGuessToLineRange(guess: Offset, line: GeoObject.LineSegment, xRange: AxisRange): Offset {
-    val projected = projectPointToLine(guess, lineFrom(line))
+    val projected = projectPointToLine(MathPoint.from(guess), lineFrom(line))
     val clampedX = projected.x.coerceIn(xRange.start, xRange.end)
-    return boundaryPointOnLine(line, clampedX) ?: projected
+    return boundaryPointOnLine(line, clampedX) ?: projected.toOffset()
 }
 
-private fun verticalCircleIntersections(circle: GeoObject.Circle, xValue: Float): List<Offset> {
+private fun verticalCircleIntersections(circle: GeoObject.Circle, xValue: Double): List<Offset> {
     val dx = xValue - circle.centerX
     val inside = circle.radius * circle.radius - dx * dx
     if (inside < -NUMERICAL_EPSILON) {
         return emptyList()
     }
-    val offsetY = kotlin.math.sqrt(inside.coerceAtLeast(0f))
-    val first = Offset(xValue, circle.centerY + offsetY)
+    val offsetY = kotlin.math.sqrt(inside.coerceAtLeast(0.0))
+    val first = MathPoint(xValue, circle.centerY + offsetY).toOffset()
     if (offsetY <= NUMERICAL_EPSILON) {
         return listOf(first)
     }
-    return listOf(first, Offset(xValue, circle.centerY - offsetY))
+    return listOf(first, MathPoint(xValue, circle.centerY - offsetY).toOffset())
 }
 
-private fun orderedRange(start: Float, end: Float): AxisRange? {
+private fun orderedRange(start: Double, end: Double): AxisRange? {
     if (!start.isFinite() || !end.isFinite()) {
         return null
     }
     val left = min(start, end)
     val right = max(start, end)
-    if (right - left <= NUMERICAL_EPSILON) {
+    if (right - left <= FUNCTION_ROOT_TOLERANCE) {
         return null
     }
     return AxisRange(left, right)
 }
+
+private fun orderedRange(start: Float, end: Float): AxisRange? =
+    orderedRange(start.toDouble(), end.toDouble())
 
 private fun AxisRange.intersect(other: AxisRange): AxisRange? {
     return orderedRange(max(start, other.start), min(end, other.end))
 }
 
 private fun AxisRange.containsX(value: Float): Boolean {
-    return value in start - NUMERICAL_EPSILON..end + NUMERICAL_EPSILON
+    return value.toDouble() in start - FUNCTION_ROOT_TOLERANCE..end + FUNCTION_ROOT_TOLERANCE
+}
+
+private fun AxisRange.containsX(value: Double): Boolean {
+    return value in start - FUNCTION_ROOT_TOLERANCE..end + FUNCTION_ROOT_TOLERANCE
 }
 
 private fun sampledCurveIntersections(first: GeoObject, second: GeoObject, viewport: RectF?): List<Offset> {
@@ -800,7 +800,7 @@ private fun sampledCurveIntersections(first: GeoObject, second: GeoObject, viewp
 
 fun sampleGeoObject(geoObject: GeoObject, viewport: RectF? = null, sampleCount: Int = 96): List<Offset> {
     return when (geoObject) {
-        is GeoObject.Point -> listOf(Offset(geoObject.x, geoObject.y))
+        is GeoObject.Point -> listOf(MathPoint(geoObject.x, geoObject.y).toOffset())
         is GeoObject.LineSegment -> sampleRepresentedLine(geoObject, viewport)
         is GeoObject.Circle -> sampleCircle(geoObject, sampleCount)
         is GeoObject.FunctionGraph -> {
@@ -811,8 +811,8 @@ fun sampleGeoObject(geoObject: GeoObject, viewport: RectF? = null, sampleCount: 
 }
 
 private fun sampleRepresentedLine(line: GeoObject.LineSegment, viewport: RectF?): List<Offset> {
-    val start = Offset(line.startX, line.startY)
-    val end = Offset(line.endX, line.endY)
+    val start = MathPoint(line.startX, line.startY).toOffset()
+    val end = MathPoint(line.endX, line.endY).toOffset()
     if (line.representation == LineRepresentation.SEGMENT) {
         return listOf(start, end)
     }
@@ -822,7 +822,7 @@ private fun sampleRepresentedLine(line: GeoObject.LineSegment, viewport: RectF?)
         val center = Offset(rect.centerX(), rect.centerY())
         val diagonal = hypot(rect.width(), rect.height()).coerceAtLeast(1f)
         max(distance(start, center), distance(end, center)) + diagonal * 1.5f
-    }?.coerceAtLeast(LARGE_LINE_LENGTH) ?: LARGE_LINE_LENGTH
+    }?.coerceAtLeast(LARGE_LINE_LENGTH.toFloat()) ?: LARGE_LINE_LENGTH.toFloat()
 
     return when (line.representation) {
         LineRepresentation.SEGMENT -> listOf(start, end)
@@ -842,8 +842,8 @@ private fun sampleCircle(circle: GeoObject.Circle, sampleCount: Int): List<Offse
     return List(count + 1) { index ->
         val angle = (index / count.toFloat()) * Math.PI * 2.0
         Offset(
-            x = circle.centerX + cos(angle).toFloat() * circle.radius,
-            y = circle.centerY + sin(angle).toFloat() * circle.radius
+            x = (circle.centerX + cos(angle) * circle.radius).toFloat(),
+            y = (circle.centerY + sin(angle) * circle.radius).toFloat()
         )
     }
 }
@@ -953,18 +953,20 @@ private fun zeroCandidatesOnLine(
     val xRange = searchStartValue?.let { start ->
         searchEndValue?.let { end -> orderedRange(start, end) }
     }
-    val representedStart = Offset(line.startX, line.startY)
-    val representedEnd = Offset(line.endX, line.endY)
+    val representedStart = MathPoint(line.startX, line.startY).toOffset()
+    val representedEnd = MathPoint(line.endX, line.endY).toOffset()
     if (abs(line.startY) <= NUMERICAL_EPSILON && abs(line.endY) <= NUMERICAL_EPSILON) {
         val candidateX = when {
             xRange != null -> xRange.start.coerceAtLeast(min(line.startX, line.endX))
             else -> representedStart.x
         }
-        val point = Offset(candidateX, 0f)
+        val point = Offset(candidateX.toFloat(), 0f)
         return listOf(point).filter { pointOnRepresentedLine(it, line) && xRange?.containsX(it.x) != false }
     }
-    val xAxis = GeoObject.LineSegment(-LARGE_LINE_LENGTH, 0f, LARGE_LINE_LENGTH, 0f, representation = LineRepresentation.LINE)
-    return intersectionsBetween(line, xAxis, null).filter { point -> xRange?.containsX(point.x) != false && pointOnRepresentedLine(point, line) }
+    val xAxis = GeoObject.LineSegment(-LARGE_LINE_LENGTH, 0.0, LARGE_LINE_LENGTH, 0.0, representation = LineRepresentation.LINE)
+    return intersectionsBetween(line, xAxis, null)
+        .filter { point -> xRange?.containsX(point.x) != false && pointOnRepresentedLine(point.toOffset(), line) }
+        .map(MathPoint::toOffset)
 }
 
 private fun zeroCandidatesOnCircle(
@@ -975,8 +977,10 @@ private fun zeroCandidatesOnCircle(
     val xRange = searchStartValue?.let { start ->
         searchEndValue?.let { end -> orderedRange(start, end) }
     }
-    val xAxis = GeoObject.LineSegment(-LARGE_LINE_LENGTH, 0f, LARGE_LINE_LENGTH, 0f, representation = LineRepresentation.LINE)
-    return intersectionsBetween(circle, xAxis, null).filter { point -> xRange?.containsX(point.x) != false }
+    val xAxis = GeoObject.LineSegment(-LARGE_LINE_LENGTH, 0.0, LARGE_LINE_LENGTH, 0.0, representation = LineRepresentation.LINE)
+    return intersectionsBetween(circle, xAxis, null)
+        .filter { point -> xRange?.containsX(point.x) != false }
+        .map(MathPoint::toOffset)
 }
 
 private fun extremumCandidatesOnLine(
@@ -996,7 +1000,7 @@ private fun extremumCandidatesOnLine(
         }
     }
     if (line.representation == LineRepresentation.SEGMENT || line.representation == LineRepresentation.RAY) {
-        val endpoints = listOf(Offset(line.startX, line.startY), Offset(line.endX, line.endY))
+        val endpoints = listOf(MathPoint(line.startX, line.startY).toOffset(), MathPoint(line.endX, line.endY).toOffset())
         endpoints.filter { point -> xRange.containsX(point.x) && pointOnRepresentedLine(point, line) }.forEach { point ->
             if (candidates.none { distance(it, point) <= 0.25f }) {
                 candidates += point
@@ -1018,7 +1022,7 @@ private fun extremumCandidatesOnCircle(
     val candidates = mutableListOf<Offset>()
     val centerX = circle.centerX
     if (xRange.containsX(centerX)) {
-        candidates += Offset(centerX, if (findMax) circle.centerY + circle.radius else circle.centerY - circle.radius)
+        candidates += MathPoint(centerX, if (findMax) circle.centerY + circle.radius else circle.centerY - circle.radius).toOffset()
     }
     verticalCircleIntersections(circle, xRange.start).forEach { point ->
         if (candidates.none { distance(it, point) <= 0.25f }) {
@@ -1091,10 +1095,10 @@ private fun bisectRoot(
     return (left + right) * 0.5f
 }
 
-private fun evaluateGraphAt(graph: GeoObject.FunctionGraph, axisValue: Float): Float? {
+private fun evaluateGraphAt(graph: GeoObject.FunctionGraph, axisValue: Double): Double? {
     val normalized = normalizeMathExpression(graph.expression, graph.variableName)
     val expression = buildExpression(normalized, graph.variableName) ?: return null
-    return evaluateExpression(expression, graph.variableName, axisValue.toDouble())?.toFloat()
+    return evaluateExpression(expression, graph.variableName, axisValue)
 }
 
 private fun axisValueToPoint(axisValue: Float, dependentValue: Float, orientation: GraphOrientation): Offset {
@@ -1109,52 +1113,50 @@ private fun normalizeVector(vector: Offset): Offset {
     return if (length <= NUMERICAL_EPSILON) Offset(1f, 0f) else Offset(vector.x / length, vector.y / length)
 }
 
-private fun normalizedDirection(startX: Float, startY: Float, endX: Float, endY: Float): Offset {
-    return normalizeVector(Offset(endX - startX, endY - startY))
+private fun normalizedDirection(startX: Double, startY: Double, endX: Double, endY: Double): MathPoint {
+    val dx = endX - startX
+    val dy = endY - startY
+    val length = hypot(dx, dy)
+    return if (length <= GEOMETRY_EPSILON) MathPoint(1.0, 0.0) else MathPoint(dx / length, dy / length)
 }
 
-private fun normalized(vector: Offset): Offset {
-    return normalizeVector(vector)
+private fun normalized(vector: MathPoint): MathPoint {
+    val length = hypot(vector.x, vector.y)
+    return if (length <= GEOMETRY_EPSILON) MathPoint(1.0, 0.0) else MathPoint(vector.x / length, vector.y / length)
 }
 
-fun projectPointToLine(point: Offset, line: MathLine): Offset {
-    val lineVector = Offset(line.end.x - line.start.x, line.end.y - line.start.y)
+fun projectPointToLine(point: MathPoint, line: MathLine): MathPoint {
+    val lineVector = MathPoint(line.end.x - line.start.x, line.end.y - line.start.y)
     val lengthSquared = lineVector.x * lineVector.x + lineVector.y * lineVector.y
-    if (lengthSquared <= NUMERICAL_EPSILON) {
+    if (lengthSquared <= GEOMETRY_EPSILON) {
         return line.start
     }
 
-    val pointVector = Offset(point.x - line.start.x, point.y - line.start.y)
+    val pointVector = MathPoint(point.x - line.start.x, point.y - line.start.y)
     val t = ((pointVector.x * lineVector.x) + (pointVector.y * lineVector.y)) / lengthSquared
-    return Offset(
+    return MathPoint(
         x = line.start.x + lineVector.x * t,
         y = line.start.y + lineVector.y * t
     )
 }
 
 private fun distanceToLine(point: Offset, line: MathLine): Float {
-    val lineVector = Offset(line.end.x - line.start.x, line.end.y - line.start.y)
-    val pointVector = Offset(point.x - line.start.x, point.y - line.start.y)
-    val area = abs(lineVector.x * pointVector.y - lineVector.y * pointVector.x)
-    val length = hypot(lineVector.x, lineVector.y)
-    return if (length <= NUMERICAL_EPSILON) distance(point, line.start) else area / length
+    val mathPoint = MathPoint.from(point)
+    val projected = projectPointToLine(mathPoint, line)
+    return mathPoint.distanceTo(projected).toFloat()
 }
 
 private fun lineFrom(segment: GeoObject.LineSegment): MathLine {
     return MathLine(
-        start = Offset(segment.startX, segment.startY),
-        end = Offset(segment.endX, segment.endY),
-        preciseStart = MathPoint(segment.preciseStartX, segment.preciseStartY),
-        preciseEnd = MathPoint(segment.preciseEndX, segment.preciseEndY),
+        start = MathPoint(segment.startX, segment.startY),
+        end = MathPoint(segment.endX, segment.endY),
     )
 }
 
 private fun circleFrom(circle: GeoObject.Circle): MathCircle {
     return MathCircle(
-        center = Offset(circle.centerX, circle.centerY),
+        center = MathPoint(circle.centerX, circle.centerY),
         radius = circle.radius,
-        preciseCenter = MathPoint(circle.preciseCenterX, circle.preciseCenterY),
-        preciseRadius = circle.preciseRadius,
     )
 }
 
@@ -1190,29 +1192,6 @@ private fun pointWithinBounds(x: Float, y: Float, start: Offset, end: Offset): B
         y in min(start.y, end.y) - NUMERICAL_EPSILON..max(start.y, end.y) + NUMERICAL_EPSILON
 }
 
-private fun pointAcrossLine(point: Offset, axisStart: Offset, axisEnd: Offset): Offset {
-    val axisVector = normalizeVector(Offset(axisEnd.x - axisStart.x, axisEnd.y - axisStart.y))
-    val pointVector = Offset(point.x - axisStart.x, point.y - axisStart.y)
-    val projectionLength = pointVector.x * axisVector.x + pointVector.y * axisVector.y
-    val projection = Offset(axisStart.x + axisVector.x * projectionLength, axisStart.y + axisVector.y * projectionLength)
-    return Offset(projection.x * 2f - point.x, projection.y * 2f - point.y)
-}
-
-private fun rotatePoint(point: Offset, pivot: Offset, radians: Double): Offset {
-    val translatedX = point.x - pivot.x
-    val translatedY = point.y - pivot.y
-    val rotatedX = translatedX * cos(radians) - translatedY * sin(radians)
-    val rotatedY = translatedX * sin(radians) + translatedY * cos(radians)
-    return Offset((rotatedX + pivot.x).toFloat(), (rotatedY + pivot.y).toFloat())
-}
-
-private fun rotateX(x: Float, y: Float, pivot: Offset, radians: Double): Float {
-    return rotatePoint(Offset(x, y), pivot, radians).x
-}
-
-private fun rotateY(x: Float, y: Float, pivot: Offset, radians: Double): Float {
-    return rotatePoint(Offset(x, y), pivot, radians).y
-}
 
 private fun Float.sign(): Float {
     return when {

@@ -44,16 +44,16 @@ class MathEmbedSupportTest {
 
     @Test
     fun syncEmbedWidgetsWithWorkspace_onlyReplacesEmbedGeometry() {
-        val workspacePoint = GeoObject.Point(3f, 4f)
+        val workspacePoint = GeoObject.Point(3.0, 4.0)
         val embed = MathWidget(
             id = 1L,
-            geoObjects = listOf(GeoObject.Point(0f, 0f)),
+            geoObjects = listOf(GeoObject.Point(0.0, 0.0)),
             storageRole = MathWidgetStorageRole.EMBED,
             interactionMode = MathWidgetInteractionMode.EMBED,
         )
         val noteWidget = MathWidget(
             id = 2L,
-            geoObjects = listOf(GeoObject.Point(7f, 8f)),
+            geoObjects = listOf(GeoObject.Point(7.0, 8.0)),
             storageRole = MathWidgetStorageRole.NOTE_PAGE,
         )
 
@@ -94,7 +94,7 @@ class MathEmbedSupportTest {
 
     @Test
     fun upsertMathEmbedWidget_addsNewEmbedFromLatestWorkspaceWidgets() {
-        val workspacePoint = GeoObject.Point(3f, 4f)
+        val workspacePoint = GeoObject.Point(3.0, 4.0)
         val workspaceWidget = MathWidget(
             id = 10L,
             geoObjects = listOf(workspacePoint),
@@ -102,7 +102,7 @@ class MathEmbedSupportTest {
         )
         val noteWidget = MathWidget(
             id = 11L,
-            geoObjects = listOf(GeoObject.Point(7f, 8f)),
+            geoObjects = listOf(GeoObject.Point(7.0, 8.0)),
             storageRole = MathWidgetStorageRole.NOTE_PAGE,
         )
         val payload = embedPayload(editingEmbedId = null)
@@ -126,7 +126,7 @@ class MathEmbedSupportTest {
 
     @Test
     fun upsertMathEmbedWidget_keepsAnExplicitlyEmptyWorkspacePageEmpty() {
-        val otherPagePoint = GeoObject.Point(3f, 4f)
+        val otherPagePoint = GeoObject.Point(3.0, 4.0)
         val otherPageWidget = MathWidget(
             id = 12L,
             geoObjects = listOf(otherPagePoint),
@@ -165,7 +165,7 @@ class MathEmbedSupportTest {
 
     @Test
     fun upsertMathEmbedWidget_updatesExistingEmbedInsteadOfAddingDuplicate() {
-        val workspacePoint = GeoObject.Point(9f, 10f)
+        val workspacePoint = GeoObject.Point(9.0, 10.0)
         val workspaceWidget = MathWidget(
             id = 20L,
             geoObjects = listOf(workspacePoint),
@@ -174,7 +174,7 @@ class MathEmbedSupportTest {
         val existingEmbedBounds = rect(10f, 20f, 210f, 220f)
         val existingEmbed = MathWidget(
             id = 21L,
-            geoObjects = listOf(GeoObject.Point(0f, 0f)),
+            geoObjects = listOf(GeoObject.Point(0.0, 0.0)),
             bounds = existingEmbedBounds,
             contentViewport = rect(-1f, -1f, 1f, 1f),
             storageRole = MathWidgetStorageRole.EMBED,
@@ -205,9 +205,9 @@ class MathEmbedSupportTest {
 
     @Test
     fun syncEmbedWidgetsWithWorkspaceWidgets_usesWorkspacePageScopeForEmbeds() {
-        val firstWorkspacePoint = GeoObject.Point(1f, 1f)
-        val secondWorkspacePoint = GeoObject.Point(2f, 2f)
-        val thirdWorkspacePoint = GeoObject.Point(3f, 3f)
+        val firstWorkspacePoint = GeoObject.Point(1.0, 1.0)
+        val secondWorkspacePoint = GeoObject.Point(2.0, 2.0)
+        val thirdWorkspacePoint = GeoObject.Point(3.0, 3.0)
         val firstWorkspace = MathWidget(
             id = 31L,
             geoObjects = listOf(firstWorkspacePoint),
@@ -228,7 +228,7 @@ class MathEmbedSupportTest {
         )
         val embed = MathWidget(
             id = 33L,
-            geoObjects = listOf(GeoObject.Point(0f, 0f)),
+            geoObjects = listOf(GeoObject.Point(0.0, 0.0)),
             storageRole = MathWidgetStorageRole.EMBED,
             interactionMode = MathWidgetInteractionMode.EMBED,
             embedSourceWorkspacePageIndex = 0,
@@ -251,7 +251,7 @@ class MathEmbedSupportTest {
     fun resolveMathEmbedWidgets_marksExplicitEmbedMissingWhenWorkspaceIsGone() {
         val embed = MathWidget(
             id = 41L,
-            geoObjects = listOf(GeoObject.Point(0f, 0f)),
+            geoObjects = listOf(GeoObject.Point(0.0, 0.0)),
             storageRole = MathWidgetStorageRole.EMBED,
             interactionMode = MathWidgetInteractionMode.EMBED,
             embedSourceWorkspacePageIndex = 0,
@@ -268,7 +268,7 @@ class MathEmbedSupportTest {
     fun upsertMathEmbedWidget_recordsSourceMetadataForNewEmbed() {
         val workspaceWidget = MathWidget(
             id = 51L,
-            geoObjects = listOf(GeoObject.Point(5f, 6f)),
+            geoObjects = listOf(GeoObject.Point(5.0, 6.0)),
             storageRole = MathWidgetStorageRole.WORKSPACE,
             pageIndex = 0,
         )

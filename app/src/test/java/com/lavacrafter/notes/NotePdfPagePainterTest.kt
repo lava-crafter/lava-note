@@ -66,7 +66,7 @@ class NotePdfPagePainterTest {
 
     @Test
     fun resolveRenderableMathWidgetsForPage_resolvesEmbedsAgainstWorkspaceAndFiltersByPage() {
-        val workspacePoint = GeoObject.Point(x = 50f, y = 50f, radius = 18f, color = Color.RED)
+        val workspacePoint = GeoObject.Point(x = 50.0, y = 50.0, radius = 18f, color = Color.RED)
         val workspaceWidget = MathWidget(
             id = 100L,
             geoObjects = listOf(workspacePoint),
@@ -75,7 +75,7 @@ class NotePdfPagePainterTest {
         )
         val embedOnPageZero = MathWidget(
             id = 101L,
-            geoObjects = listOf(GeoObject.Point(x = 50f, y = 50f, radius = 18f, color = Color.BLUE)),
+            geoObjects = listOf(GeoObject.Point(x = 50.0, y = 50.0, radius = 18f, color = Color.BLUE)),
             bounds = RectF(40f, 40f, 160f, 160f),
             contentViewport = RectF(0f, 0f, 100f, 100f),
             interactionMode = MathWidgetInteractionMode.EMBED,
@@ -104,7 +104,7 @@ class NotePdfPagePainterTest {
     fun resolveRenderableMathWidgetsForPage_filtersEmbedsByBoundsIntersection() {
         val workspaceWidget = MathWidget(
             id = 200L,
-            geoObjects = listOf(GeoObject.Point(x = 50f, y = 50f, radius = 18f, color = Color.RED)),
+            geoObjects = listOf(GeoObject.Point(x = 50.0, y = 50.0, radius = 18f, color = Color.RED)),
             storageRole = MathWidgetStorageRole.WORKSPACE,
             pageIndex = 0,
         )
