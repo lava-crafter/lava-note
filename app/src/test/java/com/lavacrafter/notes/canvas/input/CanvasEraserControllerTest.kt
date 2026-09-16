@@ -1,10 +1,13 @@
 package com.lavacrafter.notes.canvas.input
 
 import android.graphics.Color
-import android.view.MotionEvent
+import android.graphics.Matrix
+import android.graphics.RectF
+import androidx.compose.ui.geometry.Offset
 import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.history.ImmediateHistoryRedrawScheduler
+import com.lavacrafter.notes.canvas.geometry.PageGeometry
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.ToolType
@@ -24,9 +27,12 @@ class CanvasEraserControllerTest {
         var persistedIds: List<Int>? = null
         var discardedHandoffIds: Set<Int>? = null
         var requestedRadius = -1f
+        var requestedPoint: Offset? = null
+        val inputState = StrokeInputState(CanvasUiState(initialSavedCanvasPageHeight = null))
         val controller = CanvasEraserController(
-            state = StrokeInputState(CanvasUiState(initialSavedCanvasPageHeight = null)),
-            eraseStrokesAt = { _, _, radius, _ ->
+            state = inputState,
+            eraseStrokesAt = { x, y, radius, _ ->
+                requestedPoint = Offset(x, y)
                 requestedRadius = radius
                 listOf(removedStroke)
             },
@@ -37,22 +43,57 @@ class CanvasEraserControllerTest {
             discardErasedStrokeHandoffs = { discardedHandoffIds = it },
         )
 
-        val event = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_MOVE, 10f, 20f, 0)
-        try {
-            controller.handleMove(
-                pointerIndex = 0,
-                eraserPageIndex = 2,
-                currentScale = 1f,
-                documentEvent = event,
-            )
-        } finally {
-            event.recycle()
-        }
+        controller.handleMove(
+            eraserPageIndex = 2,
+            currentScale = 1f,
+            documentPoint = Offset(10f, 20f),
+        )
 
         assertEquals(1, redrawCount)
+        assertEquals(Offset(10f, 20f), requestedPoint)
         assertEquals(30f, requestedRadius, 0.0001f)
         assertEquals(listOf(7), persistedIds)
         assertEquals(setOf(7), discardedHandoffIds)
+        assertEquals(Offset(10f, 20f), inputState.cursorPosition)
+        assertEquals(true, inputState.isEraserActive)
+    }
+
+    @Test
+    fun handleDownOwnsOnePointerUntilTheEraserStreamIsCancelled() {
+        val inputState = StrokeInputState(CanvasUiState(initialSavedCanvasPageHeight = null))
+        val controller = CanvasEraserController(
+            state = inputState,
+            eraseStrokesAt = { _, _, _, _ -> emptyList() },
+            eraserSizeProvider = { 40f },
+            historyRedrawScheduler = ImmediateHistoryRedrawScheduler(onCommittedRedraw = { _, _ -> }),
+            currentBranchIdProvider = { "main" },
+            persistRemovedStrokeIds = { _, _ -> },
+        )
+
+        controller.handleDown(
+            pointerId = 7,
+            eventToDocumentMatrix = Matrix(),
+            currentScale = 2f,
+            pageGeometry = PageGeometry(
+                pageIndex = 3,
+                pageId = 4L,
+                visualPageRect = RectF(0f, 0f, 100f, 100f),
+                inputAcceptRect = RectF(-5f, -5f, 105f, 105f),
+            ),
+            documentPoint = Offset(12f, 24f),
+        )
+
+        assertEquals(7, inputState.activePointerId)
+        assertEquals(3, inputState.activeStrokePageIndex)
+        assertEquals(Offset(12f, 24f), inputState.cursorPosition)
+        assertEquals(true, inputState.isEraserActive)
+
+        controller.handleUpOrCancel()
+
+        assertEquals(-1, inputState.activePointerId)
+        assertEquals(null, inputState.activeStrokePageIndex)
+        assertEquals(null, inputState.cursorPosition)
+        assertEquals(false, inputState.isEraserActive)
     }
 
     @Test
@@ -70,18 +111,12 @@ class CanvasEraserControllerTest {
             persistRemovedStrokeIds = { _, _ -> },
         )
 
-        val event = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_MOVE, 10f, 20f, 0)
-        try {
-            listOf(0.5f, 1f, 2f, 4f).forEach { scale ->
-                controller.handleMove(
-                    pointerIndex = 0,
-                    eraserPageIndex = 2,
-                    currentScale = scale,
-                    documentEvent = event,
-                )
-            }
-        } finally {
-            event.recycle()
+        listOf(0.5f, 1f, 2f, 4f).forEach { scale ->
+            controller.handleMove(
+                eraserPageIndex = 2,
+                currentScale = scale,
+                documentPoint = Offset(10f, 20f),
+            )
         }
 
         assertEquals(listOf(40f, 20f, 10f, 5f), requestedRadii)

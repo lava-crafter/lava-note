@@ -113,6 +113,25 @@ class LowLatencyTouchDispatcherTransactionTest {
     }
 
     @Test
+    fun secondPointerInterruptsAnActiveDirectTouchPull() {
+        val fixture = fixture()
+        fixture.dispatch(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
+        fixture.dispatch(motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(40f)))
+
+        fixture.dispatch(
+            motionEvent(
+                eventTimeMs = 32L,
+                action = MotionEvent.ACTION_POINTER_DOWN,
+                xs = floatArrayOf(0f, 20f),
+                ys = floatArrayOf(40f, 40f),
+                actionIndex = 1,
+            ),
+        )
+
+        assertEquals(1, fixture.clearDirectTouchOverscrollCount)
+    }
+
+    @Test
     fun draggingCancelPreservesCommittedViewportWithoutFling() {
         val fixture = fixture()
 
@@ -339,6 +358,7 @@ class LowLatencyTouchDispatcherTransactionTest {
         var viewport: PreciseViewportPosition,
         var stylusPresent: Boolean = false,
     ) {
+        var clearDirectTouchOverscrollCount = 0
         lateinit var dispatcher: LowLatencyTouchDispatcher
         lateinit var dispatcherFactory: () -> LowLatencyTouchDispatcher
 
@@ -410,6 +430,7 @@ class LowLatencyTouchDispatcherTransactionTest {
                 onRealtimeInkInputActivity = {},
                 strokeInputController = noOpStrokeInputController(uiState),
                 eraserController = noOpEraserController(inputState),
+                clearDirectTouchOverscroll = { fixture.clearDirectTouchOverscrollCount += 1 },
             )
         }
         fixture.recreateDispatcher()

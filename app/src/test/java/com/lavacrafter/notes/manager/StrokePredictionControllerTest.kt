@@ -157,13 +157,161 @@ class StrokePredictionControllerTest {
         assertEquals(false, isSamsungSpenDeviceName(null))
     }
 
-    private fun motionEvent(action: Int, eventTimeMs: Long): MotionEvent {
+    @Test
+    fun qualityGateAcceptsAShortPredictionAlongAStableTrajectory() {
+        val gate = StrokePredictionQualityGate()
+        val events = listOf(
+            motionEvent(MotionEvent.ACTION_DOWN, 0L, 0f, 0f),
+            motionEvent(MotionEvent.ACTION_MOVE, 10L, 10f, 0f),
+            motionEvent(MotionEvent.ACTION_MOVE, 20L, 20f, 0f),
+        )
+        val prediction = motionEvent(MotionEvent.ACTION_MOVE, 28L, 28f, 0f)
+
+        try {
+            events.forEach(gate::record)
+            assertTrue(gate.isPredictionUsable(prediction, pointerId = 0))
+        } finally {
+            events.forEach(MotionEvent::recycle)
+            prediction.recycle()
+        }
+    }
+
+    @Test
+    fun qualityGateWaitsForTwoRealMovementSegments() {
+        val gate = StrokePredictionQualityGate()
+        val down = motionEvent(MotionEvent.ACTION_DOWN, 0L, 0f, 0f)
+        val move = motionEvent(MotionEvent.ACTION_MOVE, 10L, 10f, 0f)
+        val prediction = motionEvent(MotionEvent.ACTION_MOVE, 18L, 18f, 0f)
+
+        try {
+            gate.record(down)
+            gate.record(move)
+            assertFalse(gate.isPredictionUsable(prediction, pointerId = 0))
+        } finally {
+            down.recycle()
+            move.recycle()
+            prediction.recycle()
+        }
+    }
+
+    @Test
+    fun explicitStrokeStartDiscardsSamplesFromThePreviousStroke() {
+        val gate = StrokePredictionQualityGate()
+        val previousEvents = listOf(
+            motionEvent(MotionEvent.ACTION_DOWN, 0L, 0f, 0f),
+            motionEvent(MotionEvent.ACTION_MOVE, 10L, 10f, 0f),
+            motionEvent(MotionEvent.ACTION_MOVE, 20L, 20f, 0f),
+        )
+        val nextStart = motionEvent(MotionEvent.ACTION_MOVE, 100L, 100f, 0f)
+        val nextMove = motionEvent(MotionEvent.ACTION_MOVE, 110L, 110f, 0f)
+        val prediction = motionEvent(MotionEvent.ACTION_MOVE, 118L, 118f, 0f)
+
+        try {
+            previousEvents.forEach(gate::record)
+            gate.start(nextStart, pointerId = 0)
+            gate.record(nextMove)
+            assertFalse(gate.isPredictionUsable(prediction, pointerId = 0))
+        } finally {
+            previousEvents.forEach(MotionEvent::recycle)
+            nextStart.recycle()
+            nextMove.recycle()
+            prediction.recycle()
+        }
+    }
+
+    @Test
+    fun qualityGateRejectsPredictionOnASharpRealTurn() {
+        val gate = StrokePredictionQualityGate()
+        val events = listOf(
+            motionEvent(MotionEvent.ACTION_DOWN, 0L, 0f, 0f),
+            motionEvent(MotionEvent.ACTION_MOVE, 10L, 10f, 0f),
+            motionEvent(MotionEvent.ACTION_MOVE, 20L, 10f, 10f),
+        )
+        val prediction = motionEvent(MotionEvent.ACTION_MOVE, 28L, 10f, 18f)
+
+        try {
+            events.forEach(gate::record)
+            assertFalse(gate.isPredictionUsable(prediction, pointerId = 0))
+        } finally {
+            events.forEach(MotionEvent::recycle)
+            prediction.recycle()
+        }
+    }
+
+    @Test
+    fun qualityGateRejectsDivergingAndOverlongPredictions() {
+        val gate = StrokePredictionQualityGate()
+        val events = listOf(
+            motionEvent(MotionEvent.ACTION_DOWN, 0L, 0f, 0f),
+            motionEvent(MotionEvent.ACTION_MOVE, 10L, 10f, 0f),
+            motionEvent(MotionEvent.ACTION_MOVE, 20L, 20f, 0f),
+        )
+        val diverging = motionEvent(MotionEvent.ACTION_MOVE, 28L, 15f, 6f)
+        val overlong = motionEvent(MotionEvent.ACTION_MOVE, 28L, 80f, 0f)
+
+        try {
+            events.forEach(gate::record)
+            assertFalse(gate.isPredictionUsable(diverging, pointerId = 0))
+            assertFalse(gate.isPredictionUsable(overlong, pointerId = 0))
+        } finally {
+            events.forEach(MotionEvent::recycle)
+            diverging.recycle()
+            overlong.recycle()
+        }
+    }
+
+    @Test
+    fun qualityGateRejectsPredictionBeyondTheNextFrameWindow() {
+        val gate = StrokePredictionQualityGate()
+        val events = listOf(
+            motionEvent(MotionEvent.ACTION_DOWN, 0L, 0f, 0f),
+            motionEvent(MotionEvent.ACTION_MOVE, 10L, 10f, 0f),
+            motionEvent(MotionEvent.ACTION_MOVE, 20L, 20f, 0f),
+        )
+        val prediction = motionEvent(MotionEvent.ACTION_MOVE, 60L, 30f, 0f)
+
+        try {
+            events.forEach(gate::record)
+            assertFalse(gate.isPredictionUsable(prediction, pointerId = 0))
+        } finally {
+            events.forEach(MotionEvent::recycle)
+            prediction.recycle()
+        }
+    }
+
+    @Test
+    fun qualityGateRejectsABadIntermediatePredictionSample() {
+        val gate = StrokePredictionQualityGate()
+        val events = listOf(
+            motionEvent(MotionEvent.ACTION_DOWN, 0L, 0f, 0f),
+            motionEvent(MotionEvent.ACTION_MOVE, 10L, 10f, 0f),
+            motionEvent(MotionEvent.ACTION_MOVE, 20L, 20f, 0f),
+        )
+        val prediction = motionEvent(MotionEvent.ACTION_MOVE, 24L, 20f, 6f).apply {
+            addBatch(28L, 28f, 0f, 1f, 1f, 0)
+        }
+
+        try {
+            events.forEach(gate::record)
+            assertFalse(gate.isPredictionUsable(prediction, pointerId = 0))
+        } finally {
+            events.forEach(MotionEvent::recycle)
+            prediction.recycle()
+        }
+    }
+
+    private fun motionEvent(
+        action: Int,
+        eventTimeMs: Long,
+        x: Float = 10f,
+        y: Float = 20f,
+    ): MotionEvent {
         return MotionEvent.obtain(
             0L,
             eventTimeMs,
             action,
-            10f,
-            20f,
+            x,
+            y,
             0,
         )
     }

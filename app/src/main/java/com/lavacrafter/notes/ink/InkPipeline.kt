@@ -17,7 +17,6 @@ limitations under the License.
 
 
 import android.content.Context
-import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.RectF
 import android.view.MotionEvent
@@ -37,7 +36,6 @@ interface InkInputBackend {
     val name: String
     val displayName: String
 
-    fun prepareInProgressView(view: InProgressStrokesView)
     fun createInkBrush(brush: Brush): InkBrush
 
     fun allocateStrokeId(): Int
@@ -104,12 +102,15 @@ class AndroidxInkBackend(private val strokeManager: StrokeManager) : InkInputBac
     override val name: String = "androidx"
     override val displayName: String = "AndroidX Ink"
 
-    override fun prepareInProgressView(view: InProgressStrokesView) {
-        view.setBackgroundColor(Color.TRANSPARENT)
-    }
+    private var cachedBrushSpec: Brush? = null
+    private var cachedInkBrush: InkBrush? = null
 
     override fun createInkBrush(brush: Brush): InkBrush {
-        return strokeManager.createInkBrush(brush)
+        if (brush == cachedBrushSpec) cachedInkBrush?.let { return it }
+        return strokeManager.createInkBrush(brush).also { created ->
+            cachedBrushSpec = brush
+            cachedInkBrush = created
+        }
     }
 
     override fun allocateStrokeId(): Int {

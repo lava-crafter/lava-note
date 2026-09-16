@@ -40,32 +40,58 @@ internal class CanvasPageController(
         topAnchorY: Float,
         toolbarHeightPx: Float,
         canvasTopGapPx: Float,
+        animateScrollToNewPage: Boolean,
         setOffsets: (Float, Float) -> Unit,
         clearSelectionUi: () -> Unit,
-    ) {
-        persistChanges("addStandardPage noteId=$noteId") {
+    ): Job {
+        return persistChanges("addStandardPage noteId=$noteId") {
             val result = contentRepository.addStandardPage(noteId, currentBranchId()) ?: return@persistChanges
             documentState.pageContents.clear()
             documentState.pageContents.addAll(result.pageContents)
             documentState.bumpLayoutRevision()
-            refreshPreview("addStandardPage noteId=$noteId")
-
             val updatedLayout = viewportController.currentPageLayout() ?: return@persistChanges
-            viewportController.persistCanvasMetrics()
             clearSelectionUi()
 
             val newPageIndex = updatedLayout.pageIndexForId(result.affectedPageId) ?: return@persistChanges
-            val targetOffsetY = topAnchorY - updatedLayout.pageTop(newPageIndex) * currentScale
+            val updatedMinCanvasScale = updatedLayout
+                .minScaleToFit(viewportWidth, viewportHeight, topAnchorY)
+                .coerceAtLeast(0.1f)
+            val targetScale = if (animateScrollToNewPage) {
+                currentScale.coerceAtLeast(updatedMinCanvasScale)
+            } else {
+                currentScale
+            }
+            val targetOffsetY = topAnchorY - updatedLayout.pageTop(newPageIndex) * targetScale
             val normalizedOffsets = viewportController.normalizedViewportOffsets(
                 proposedOffsetX = currentOffsetX,
                 proposedOffsetY = targetOffsetY,
-                currentScale = currentScale,
+                currentScale = targetScale,
                 viewportWidth = viewportWidth,
                 viewportHeight = viewportHeight,
                 toolbarHeightPx = toolbarHeightPx,
                 canvasTopGapPx = canvasTopGapPx,
             )
-            setOffsets(normalizedOffsets.x, normalizedOffsets.y)
+            val scrollAnimationJob = if (animateScrollToNewPage) {
+                viewportController.acceptDocumentGeometryForAnimatedTransition(
+                    documentWidthPx = updatedLayout.documentWidthPx,
+                    documentHeightPx = updatedLayout.documentHeightPx,
+                    viewportWidth = viewportWidth,
+                    viewportHeight = viewportHeight,
+                    topAnchorY = topAnchorY,
+                    minCanvasScale = updatedMinCanvasScale,
+                )
+                viewportController.animateToViewportOffsets(
+                    targetOffsetX = normalizedOffsets.x,
+                    targetOffsetY = normalizedOffsets.y,
+                    targetScale = targetScale,
+                )
+            } else {
+                setOffsets(normalizedOffsets.x, normalizedOffsets.y)
+                null
+            }
+            viewportController.persistCanvasMetrics()
+            refreshPreview("addStandardPage noteId=$noteId")
+            scrollAnimationJob?.join()
         }
     }
 

@@ -138,6 +138,79 @@ class TouchNavigationControllerTest {
     }
 
     @Test
+    fun twoFingerOnlyModeSuppressesPalmBeforeItCanJoinCentroid() {
+        val fixture = fixture()
+        fixture.down(
+            motionEvent(
+                0L,
+                MotionEvent.ACTION_DOWN,
+                floatArrayOf(100f),
+                floatArrayOf(100f),
+                touchMajors = floatArrayOf(140f),
+            ),
+            twoFingerScrollOnly = true,
+        )
+        fixture.down(
+            motionEvent(
+                8L,
+                MotionEvent.ACTION_POINTER_DOWN,
+                floatArrayOf(100f, 200f),
+                floatArrayOf(100f, 100f),
+                touchMajors = floatArrayOf(140f, 10f),
+                actionIndex = 1,
+            ),
+            twoFingerScrollOnly = true,
+        )
+
+        val move = fixture.move(
+            motionEvent(
+                16L,
+                MotionEvent.ACTION_MOVE,
+                floatArrayOf(100f, 200f),
+                floatArrayOf(180f, 180f),
+                touchMajors = floatArrayOf(140f, 10f),
+            ),
+            twoFingerScrollOnly = true,
+        )
+
+        assertTrue(move.handled)
+        assertEquals(TouchNavigationState.Suppressed, fixture.controller.navigationState())
+        assertEquals(PreciseViewportPosition(1f, 0.0, 0.0), fixture.viewport)
+    }
+
+    @Test
+    fun twoFingerOnlyModeSuppressesThreeFingerStream() {
+        val fixture = fixture()
+        fixture.down(
+            motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)),
+            twoFingerScrollOnly = true,
+        )
+        fixture.down(
+            motionEvent(
+                8L,
+                MotionEvent.ACTION_POINTER_DOWN,
+                floatArrayOf(0f, 20f),
+                floatArrayOf(0f, 0f),
+                actionIndex = 1,
+            ),
+            twoFingerScrollOnly = true,
+        )
+        fixture.down(
+            motionEvent(
+                16L,
+                MotionEvent.ACTION_POINTER_DOWN,
+                floatArrayOf(0f, 20f, 40f),
+                floatArrayOf(0f, 0f, 0f),
+                actionIndex = 2,
+            ),
+            twoFingerScrollOnly = true,
+        )
+
+        assertEquals(TouchNavigationState.Suppressed, fixture.controller.navigationState())
+        assertFalse(fixture.strokeInputState.touchNavigationActive)
+    }
+
+    @Test
     fun rejectedScrollbarStreamCannotReviveWhenItsPrimaryPointerLifts() {
         val fixture = fixture(palmConfirmationTimeMs = 48L)
         // The scrollbar owned DOWN, so there is no existing navigation stream.

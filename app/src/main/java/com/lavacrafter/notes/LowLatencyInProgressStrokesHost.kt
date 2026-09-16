@@ -9,9 +9,14 @@ import androidx.ink.authoring.InProgressStrokesView
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.canvas.WorkspaceInputTrace
+import com.lavacrafter.notes.canvas.viewport.toInProgressStrokeMaskPath
 
 internal class LowLatencyInProgressStrokesHost(context: Context) : android.widget.FrameLayout(context) {
     private var lastClipRect: Rect? = null
+    private var lastMaskWidth = -1
+    private var lastMaskHeight = -1
+    private var lastMaskVisibleBounds: Rect? = null
+    private var lastMaskOcclusionBounds: List<Rect> = emptyList()
     private var lastLoggedSurfaceState: String? = null
     var lastClipStateInvalid: Boolean = false
 
@@ -33,14 +38,36 @@ internal class LowLatencyInProgressStrokesHost(context: Context) : android.widge
     fun setClipRect(value: Rect?) {
         if (lastClipRect != value) {
             lastClipRect = value?.let { Rect(it) }
-            inProgressView.postInvalidateOnAnimation()
-            postInvalidateOnAnimation()
+            inProgressView.clipBounds = value
         }
+    }
+
+    fun updateMaskPath(visibleBounds: Rect?, occlusionBounds: List<Rect>) {
+        if (lastMaskWidth == width &&
+            lastMaskHeight == height &&
+            lastMaskVisibleBounds == visibleBounds &&
+            lastMaskOcclusionBounds == occlusionBounds
+        ) {
+            return
+        }
+        lastMaskWidth = width
+        lastMaskHeight = height
+        lastMaskVisibleBounds = visibleBounds?.let(::Rect)
+        lastMaskOcclusionBounds = occlusionBounds.map(::Rect)
+        inProgressView.maskPath = visibleBounds.toInProgressStrokeMaskPath(
+            viewWidth = width,
+            viewHeight = height,
+            occlusionBounds = occlusionBounds,
+        )
+    }
+
+    override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
+        super.onSizeChanged(width, height, oldWidth, oldHeight)
+        updateMaskPath(lastMaskVisibleBounds, lastMaskOcclusionBounds)
     }
 
     fun render() {
         inProgressView.postInvalidateOnAnimation()
-        postInvalidateOnAnimation()
     }
 
     fun recordSurfaceState(noteId: Long, shouldRender: Boolean, clipRect: Rect?) {

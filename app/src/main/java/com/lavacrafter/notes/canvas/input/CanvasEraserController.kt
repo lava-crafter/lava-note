@@ -18,7 +18,6 @@ limitations under the License.
 
 import android.graphics.Matrix
 import android.graphics.RectF
-import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.canvas.geometry.PageGeometry
 import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
@@ -34,47 +33,23 @@ internal class CanvasEraserController(
     private val persistRemovedStrokeIds: (String, List<Int>) -> Unit,
     private val discardErasedStrokeHandoffs: (Set<Int>) -> Unit = {},
 ) {
-    fun updateCursorState(
-        event: MotionEvent,
-        rawEvent: MotionEvent,
-        activePointerId: Int,
-        documentEvent: MotionEvent,
-        isEraserActive: Boolean,
-    ) {
-        if (!isEraserActive) {
-            clearCursorState()
-            return
-        }
-
-        state.activePredictionSession = null
-        when (event.actionMasked) {
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
-                clearActiveEraserState()
-            }
-            else -> {
-                val rawIdx = if (activePointerId != -1) rawEvent.findPointerIndex(activePointerId).takeIf { it != -1 } ?: rawEvent.actionIndex else rawEvent.actionIndex
-                if (rawIdx != -1) state.cursorPosition = Offset(documentEvent.getX(rawIdx), documentEvent.getY(rawIdx))
-                state.isEraserActive = true
-            }
-        }
-    }
-
     fun handleDown(
-        actionIndex: Int,
         pointerId: Int,
         eventToDocumentMatrix: Matrix,
         currentScale: Float,
         pageGeometry: PageGeometry,
-        documentEvent: MotionEvent,
+        documentPoint: Offset,
     ): Boolean {
+        state.activePredictionSession = null
         state.activePointerId = pointerId
         state.activeStrokeEventToDocumentMatrix = Matrix().apply { set(eventToDocumentMatrix) }
         state.activeStrokePageIndex = pageGeometry.pageIndex
         state.activeStrokePageBounds = RectF(pageGeometry.visualPageRect)
         state.activeStrokeInputBounds = RectF(pageGeometry.inputAcceptRect)
+        updateCursor(documentPoint)
         val removedStrokes = eraseStrokesAt(
-            documentEvent.getX(actionIndex),
-            documentEvent.getY(actionIndex),
+            documentPoint.x,
+            documentPoint.y,
             EraserRadius.documentRadius(eraserSizeProvider(), currentScale),
             pageGeometry.pageIndex,
         )
@@ -83,14 +58,14 @@ internal class CanvasEraserController(
     }
 
     fun handleMove(
-        pointerIndex: Int,
         eraserPageIndex: Int,
         currentScale: Float,
-        documentEvent: MotionEvent,
+        documentPoint: Offset,
     ): Boolean {
+        updateCursor(documentPoint)
         val removedStrokes = eraseStrokesAt(
-            documentEvent.getX(pointerIndex),
-            documentEvent.getY(pointerIndex),
+            documentPoint.x,
+            documentPoint.y,
             EraserRadius.documentRadius(eraserSizeProvider(), currentScale),
             eraserPageIndex,
         )
@@ -105,6 +80,11 @@ internal class CanvasEraserController(
     private fun clearCursorState() {
         state.cursorPosition = null
         state.isEraserActive = false
+    }
+
+    private fun updateCursor(documentPoint: Offset) {
+        state.cursorPosition = documentPoint
+        state.isEraserActive = true
     }
 
     private fun clearActiveEraserState() {

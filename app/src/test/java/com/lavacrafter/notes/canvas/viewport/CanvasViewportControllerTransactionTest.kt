@@ -56,6 +56,25 @@ class CanvasViewportControllerTransactionTest {
     }
 
     @Test
+    fun rollbackBeforeAnExternalInputResetClearsTheOldCheckpointForTheNextStream() {
+        val state = preparedState()
+        val controller = controller(state)
+        val firstCheckpoint = PreciseViewportPosition(1f, 10.0, 20.0)
+        val secondCheckpoint = PreciseViewportPosition(1.5f, 30.0, 40.0)
+        state.updateViewport(firstCheckpoint)
+        controller.beginSpeculativeViewportTransaction()
+
+        // Tool/mode changes resolve pending admission before resetting input routing.
+        assertTrue(controller.rollbackSpeculativeViewportTransaction())
+        state.updateViewport(secondCheckpoint)
+        controller.beginSpeculativeViewportTransaction()
+        state.updateViewport(PreciseViewportPosition(2f, 50.0, 60.0))
+
+        assertTrue(controller.rollbackSpeculativeViewportTransaction())
+        assertEquals(secondCheckpoint, state.preciseViewportPosition())
+    }
+
+    @Test
     fun rollbackRestoresExactPositionCancelsFlingAndClearsDirectTouchOverscroll() {
         val state = preparedState()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
@@ -106,6 +125,87 @@ class CanvasViewportControllerTransactionTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun bottomPullReleaseStartsSpringBackAndExposesPullDistance() {
+        val state = preparedState()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = controller(
+            state = state,
+            scope = scope,
+            awaitFrameNanos = { suspendCancellableCoroutine<Long> { } },
+        )
+        val bottomBoundary = controller.normalizedViewportPosition(
+            proposedScreenOriginDocumentX = 0.0,
+            proposedScreenOriginDocumentY = 10_000.0,
+            currentScale = 1f,
+            viewportWidth = VIEWPORT_WIDTH,
+            viewportHeight = VIEWPORT_HEIGHT,
+            toolbarHeightPx = TOOLBAR_HEIGHT,
+            canvasTopGapPx = 0f,
+        )
+        state.updateViewport(bottomBoundary)
+        val overscrolled = controller.positionForDirectDrag(
+            proposedScreenOriginDocumentX = bottomBoundary.screenOriginDocumentX,
+            proposedScreenOriginDocumentY = bottomBoundary.screenOriginDocumentY + 200.0,
+            currentScale = 1f,
+            viewportWidth = VIEWPORT_WIDTH,
+            viewportHeight = VIEWPORT_HEIGHT,
+            toolbarHeightPx = TOOLBAR_HEIGHT,
+            canvasTopGapPx = 0f,
+            maximumOverscrollPx = 72f,
+        )
+        state.updateViewport(overscrolled)
+        var release: BottomEdgePullRelease? = null
+
+        try {
+            val springBackStarted = controller.springBackIfNeeded(
+                BottomEdgePullReleaseListener { release = it },
+            )
+
+            assertTrue(springBackStarted)
+            assertEquals(200f, requireNotNull(release).pullDistancePx, 0.001f)
+            assertTrue(controller.hasDirectTouchOverscroll())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun clearingDirectTouchOverscrollRestoresTheStrictPositionWithoutReleasingThePull() {
+        val state = preparedState()
+        val controller = controller(state)
+        val bottomBoundary = controller.normalizedViewportPosition(
+            proposedScreenOriginDocumentX = 0.0,
+            proposedScreenOriginDocumentY = 10_000.0,
+            currentScale = 1f,
+            viewportWidth = VIEWPORT_WIDTH,
+            viewportHeight = VIEWPORT_HEIGHT,
+            toolbarHeightPx = TOOLBAR_HEIGHT,
+            canvasTopGapPx = 0f,
+        )
+        state.updateViewport(bottomBoundary)
+        state.updateViewport(
+            controller.positionForDirectDrag(
+                proposedScreenOriginDocumentX = bottomBoundary.screenOriginDocumentX,
+                proposedScreenOriginDocumentY = bottomBoundary.screenOriginDocumentY + 200.0,
+                currentScale = 1f,
+                viewportWidth = VIEWPORT_WIDTH,
+                viewportHeight = VIEWPORT_HEIGHT,
+                toolbarHeightPx = TOOLBAR_HEIGHT,
+                canvasTopGapPx = 0f,
+                maximumOverscrollPx = 72f,
+            ),
+        )
+        var releaseCount = 0
+
+        controller.clearDirectTouchOverscroll()
+
+        assertFalse(controller.hasDirectTouchOverscroll())
+        assertEquals(bottomBoundary, state.preciseViewportPosition())
+        assertFalse(controller.springBackIfNeeded(BottomEdgePullReleaseListener { releaseCount += 1 }))
+        assertEquals(0, releaseCount)
     }
 
     private fun controller(

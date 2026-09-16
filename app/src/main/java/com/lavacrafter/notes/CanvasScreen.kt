@@ -126,6 +126,7 @@ import com.lavacrafter.notes.canvas.ui.canvasFastScrollTrack
 import com.lavacrafter.notes.canvas.ui.CanvasInputOwnership
 import com.lavacrafter.notes.canvas.ui.CanvasInputOwner
 import com.lavacrafter.notes.canvas.ui.CanvasPointerAction
+import com.lavacrafter.notes.canvas.ui.shouldDirectDispatchActiveStylusMove
 import com.lavacrafter.notes.canvas.ui.CanvasInputRouteState
 import com.lavacrafter.notes.canvas.ui.CanvasRouteMetrics
 import com.lavacrafter.notes.canvas.ui.CanvasRouteViewportState
@@ -136,6 +137,8 @@ import com.lavacrafter.notes.canvas.history.CanvasHistoryActions
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.canvas.viewport.rememberCanvasFastScrollState
 import com.lavacrafter.notes.canvas.viewport.CanvasViewportPersistenceCoordinator
+import com.lavacrafter.notes.canvas.viewport.BottomEdgePageCreationPolicy
+import com.lavacrafter.notes.canvas.viewport.BottomEdgePullReleaseListener
 import com.lavacrafter.notes.canvas.page.CanvasNextPageRequest
 import com.lavacrafter.notes.canvas.page.rememberCanvasRoutePageActions
 import com.lavacrafter.notes.data.*
@@ -1040,6 +1043,7 @@ internal fun CanvasScreen(
         setShapesModeEnabled = { shapesModeEnabled = it },
         resetLassoState = ::resetLassoState,
         resetLassoInputState = selectionOverlayController::resetInputState,
+        rollbackPendingViewportTransaction = { viewportController.rollbackSpeculativeViewportTransaction() },
     )
 
     fun setSidebarVisible(visible: Boolean) {
@@ -1251,6 +1255,17 @@ internal fun CanvasScreen(
         val minCanvasScale = routeMetrics.minCanvasScale
         val pageCount = routeMetrics.pageCount
         val currentPageIndex = routeMetrics.currentPageIndex
+        val requiredBottomEdgePullDistancePx = with(density) { 180.dp.toPx() }
+        val bottomEdgePageCreationProgress = if (
+            !readingMode && currentPageIndex == pageCount - 1
+        ) {
+            BottomEdgePageCreationPolicy.progress(
+                pullDistancePx = viewportController.currentBottomEdgePullDistancePx(),
+                requiredPullDistancePx = requiredBottomEdgePullDistancePx,
+            )
+        } else {
+            0f
+        }
 
         fun showReadingPage(index: Int, forceFit: Boolean = false) {
             val layout = pageLayout ?: return
@@ -1364,7 +1379,7 @@ internal fun CanvasScreen(
             mathOverlayBridge.onCurrentPageChanged()
         }
 
-        fun addNextPage() {
+        fun addNextPage(animateScrollToNewPage: Boolean = false) {
             pageActions.addNextPage(
                 CanvasNextPageRequest(
                     currentOffsetX = offsetX,
@@ -1374,9 +1389,11 @@ internal fun CanvasScreen(
                     topAnchorY = topAnchorY,
                     toolbarHeightPx = toolbarHeightPx,
                     canvasTopGapPx = canvasTopGapPx,
+                    animateScrollToNewPage = animateScrollToNewPage,
                     setOffsets = { newOffsetX, newOffsetY ->
                         offsetX = newOffsetX
                         offsetY = newOffsetY
+                        publishSettledViewportMotion("page_added")
                     },
                     clearSelectionUi = {
                         selectionMenuVisible = false
@@ -1585,9 +1602,27 @@ internal fun CanvasScreen(
             onTouchNavigationInteractionEnd = {
                 endViewportTouchInteraction()
             },
-            springBackViewportIfNeeded = viewportController::springBackIfNeeded,
+            springBackViewportIfNeeded = {
+                var shouldAddPage = false
+                val springBackStarted = viewportController.springBackIfNeeded(
+                    BottomEdgePullReleaseListener { release ->
+                        shouldAddPage = !readingMode &&
+                            currentPageIndex == pageCount - 1 &&
+                            !pageActions.inFlight &&
+                            BottomEdgePageCreationPolicy.shouldCreatePage(
+                                release = release,
+                                requiredPullDistancePx = requiredBottomEdgePullDistancePx,
+                            ) &&
+                            !notifyIfDocumentMutationBlocked()
+                        shouldAddPage
+                    },
+                )
+                if (shouldAddPage) addNextPage(animateScrollToNewPage = true)
+                springBackStarted
+            },
             onViewportSettled = ::publishSettledViewportMotion,
             onTouchNavigationRejected = ::cancelCanvasLongPress,
+            clearDirectTouchOverscroll = viewportController::clearDirectTouchOverscroll,
             canStartViewportFling = {
                 canvasDimensions != null && pageLayout != null && !viewportController.hasDirectTouchOverscroll()
             },
@@ -1645,7 +1680,8 @@ internal fun CanvasScreen(
         fun dispatchCanvasLongPressEvent(event: MotionEvent) {
             if (event.actionMasked == MotionEvent.ACTION_DOWN) pasteMenuState = null
             if (event.isCanceledTermination() || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN ||
-                twoFingerScrollOnlyEnabledState.value || stylusPresenceTracker.stylusPresent
+                twoFingerScrollOnlyEnabledState.value || stylusPresenceTracker.stylusPresent ||
+                event.pointerCount == 0 || event.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER
             ) {
                 cancelCanvasLongPress()
                 return
@@ -1731,7 +1767,10 @@ internal fun CanvasScreen(
                     },
                     onHistoryCanvasViewCreated = { historyCanvasViewRef.value = it },
                     onLowLatencyHostCreated = { lowLatencyHostRef.value = it },
-                    onInProgressViewCreated = { inProgressViewRef.value = it },
+                    onInProgressViewCreated = { inkView ->
+                        inProgressViewRef.value = inkView
+                        inkView?.let(strokeSession::prepareStrokePrediction)
+                    },
                     onLowLatencyHoverEvent = { event ->
                         stylusPresenceTracker.onMotionEvent(event)
                         val palmTrace = PalmInputDiagnostics.begin(
@@ -1757,6 +1796,14 @@ internal fun CanvasScreen(
                         }
                     },
                     onLowLatencyTouchEvent = lowLatencyTouch@ { inkView, rawEvent ->
+                        if (!documentMutationBlocked && shouldDirectDispatchActiveStylusMove(
+                                activeStylusStroke = inputRouteState.activeStylusStroke,
+                                isMove = rawEvent.actionMasked == MotionEvent.ACTION_MOVE,
+                                diagnosticsEnabled = LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED,
+                            )
+                        ) {
+                            return@lowLatencyTouch lowLatencyTouchDispatcher.onTouch(inkView, rawEvent)
+                        }
                         // Keep one stable full-screen input target for every tool. The ink host
                         // receives the stream first and dispatches it to lasso or ink below.
                         // Switching Android input targets here used to lose the first physical
@@ -1810,7 +1857,7 @@ internal fun CanvasScreen(
                                 rawEvent.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_ERASER ||
                                 rawEvent.isFromSource(android.view.InputDevice.SOURCE_STYLUS) ||
                                 isSamsungSpenLike(rawEvent)
-                            )
+                        )
                         val isTouchPointer = pointerIndex >= 0 &&
                             rawEvent.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_FINGER
                         val fastScrollAccepted = canvasInputOwnership.activeOwner() == CanvasInputOwner.FastScroll &&
@@ -2066,6 +2113,7 @@ internal fun CanvasScreen(
                 state = CanvasRouteLayerStateFactory.overlay(
                     pageLayout = pageLayout,
                     pageCount = pageCount,
+                    bottomEdgePageCreationProgress = bottomEdgePageCreationProgress,
                     viewportTransform = viewportTransform,
                     viewportScale = viewportScale,
                     offsetX = offsetX,
@@ -2474,7 +2522,7 @@ internal fun CanvasScreen(
                 onBeforeSelectedToolTypeChange = toolChangeActions.onToolChanged,
                 onUndo = historyActions::performUndo,
                 onRedo = historyActions::performRedo,
-                onAddPage = ::addNextPage,
+                onAddPage = { addNextPage() },
                 onEnterReading = {
                     readingPageIndex = currentPageIndex
                     pendingReadingFit = true
@@ -2590,6 +2638,7 @@ internal fun CanvasScreen(
                     if (enabled != twoFingerScrollOnlyEnabled) {
                         val hadNavigationStream = touchNavigationController.hasTouchNavigationStream()
                         val wasDragging = touchNavigationController.isDragging()
+                        viewportController.rollbackSpeculativeViewportTransaction()
                         touchNavigationController.cancelTouchNavigation(
                             suppressUntilAllPointersUp = hadNavigationStream,
                         )

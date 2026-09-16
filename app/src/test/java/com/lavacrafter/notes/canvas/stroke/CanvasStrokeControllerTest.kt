@@ -636,7 +636,6 @@ class CanvasStrokeControllerTest {
         val removeFinishedInkStrokeCalls = mutableListOf<InProgressStrokeId>()
         val removeFinishedInkStrokeAttemptViews = mutableListOf<InProgressStrokesView>()
 
-        override fun prepareInProgressView(view: InProgressStrokesView) = Unit
         override fun createInkBrush(brush: Brush): InkBrush = throw UnsupportedOperationException()
         override fun allocateStrokeId(): Int = 0
         override fun ensureNextIdAtLeast(nextValue: Int) = Unit
