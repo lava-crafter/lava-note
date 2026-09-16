@@ -23,6 +23,13 @@ fun rebuildMathWorkspaceDependentWidgets(
             } else {
                 rebuilt.copy(
                     id = previous.id,
+                    geoObjects = rebuilt.geoObjects.mapIndexed { index, geoObject ->
+                        geoObject.withPrimaryColor(
+                            previous.geoObjects.getOrNull(index)?.primaryColor()
+                                ?: previous.geoObjects.firstOrNull()?.primaryColor()
+                                ?: geoObject.primaryColor(),
+                        )
+                    },
                     measurementDisplayMode = previous.measurementDisplayMode,
                     pageIndex = previous.pageIndex,
                     workspaceId = previous.workspaceId,

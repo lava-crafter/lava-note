@@ -33,6 +33,7 @@ import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.math.MathEditorRequest
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathRenderConfig
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.ToolType
@@ -137,6 +138,7 @@ internal data class CanvasDialogsUiState(
     val imageObjects: List<ImageObjectData>,
     val mathWidgets: List<MathWidget>,
     val noteContentFileStore: NoteContentFileStore?,
+    val mathRenderConfig: MathRenderConfig,
     val pdfExportInFlight: Boolean,
     val pdfImportAnchorPageIndex: Int,
     val pdfImportAnchorPageCount: Int,
@@ -317,6 +319,7 @@ internal fun BoxScope.CanvasDialogsChrome(
         imageObjects = dialogsUiState.imageObjects,
         mathWidgets = dialogsUiState.mathWidgets,
         noteContentFileStore = dialogsUiState.noteContentFileStore,
+        mathRenderConfig = dialogsUiState.mathRenderConfig,
         pdfExportInFlight = dialogsUiState.pdfExportInFlight,
         onDismissPdfExportScreen = controller.dialogActions.onDismissPdfExportScreen,
         onConfirmPdfExport = controller.importExportActions.onConfirmPdfExport,

@@ -12,6 +12,7 @@ import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
 import java.io.File
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -22,7 +23,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class NotePreviewGeneratorDeviceIntegrationTest {
     @Test
-    fun realFirstPagePdfProducesDecodablePng() {
+    fun realFirstPagePdfProducesDecodablePng() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val root = File(context.cacheDir, "preview-generator-pdf-device-test").apply {
             deleteRecursively()
@@ -68,7 +69,7 @@ class NotePreviewGeneratorDeviceIntegrationTest {
     }
 
     @Test
-    fun realFirstPageHandwritingProducesDecodablePng() {
+    fun realFirstPageHandwritingProducesDecodablePng() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val root = File(context.cacheDir, "preview-generator-device-test").apply {
             deleteRecursively()
@@ -109,7 +110,7 @@ class NotePreviewGeneratorDeviceIntegrationTest {
     }
 
     @Test
-    fun secondPageOnlyHandwritingDoesNotGeneratePreview() {
+    fun secondPageOnlyHandwritingDoesNotGeneratePreview() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val root = File(context.cacheDir, "preview-generator-second-page-device-test").apply {
             deleteRecursively()

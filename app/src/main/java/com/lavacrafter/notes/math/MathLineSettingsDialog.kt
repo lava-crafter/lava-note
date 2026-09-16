@@ -27,14 +27,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
+import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
 
 data class MathLineSettingsDraft(
     val nameText: String,
     val displayMode: MathMeasurementDisplayMode,
+    val colorArgb: Int = android.graphics.Color.BLACK,
 ) {
     companion object {
         fun fromWidget(widget: MathWidget, line: GeoObject.LineSegment): MathLineSettingsDraft =
-            MathLineSettingsDraft(line.label ?: widget.label.orEmpty(), widget.measurementDisplayMode)
+            MathLineSettingsDraft(line.label ?: widget.label.orEmpty(), widget.measurementDisplayMode, line.color)
     }
 }
 
@@ -50,6 +52,7 @@ fun MathLineSettingsDialog(
     modifier: Modifier = Modifier,
     retainedDraft: MathLineSettingsDraft? = null,
     onDraftStateChange: (MathLineSettingsDraft?) -> Unit = {},
+    colorPresets: List<Int> = QuickColorSettingsSnapshot.DefaultPenColors,
 ) {
     if (!visible || widget == null) {
         LaunchedEffect(visible, widget) {
@@ -62,26 +65,29 @@ fun MathLineSettingsDialog(
     val initialDraft = retainedDraft ?: MathLineSettingsDraft.fromWidget(widget, line)
     var displayMode by remember(widget.id) { mutableStateOf(initialDraft.displayMode) }
     var nameText by remember(widget.id) { mutableStateOf(initialDraft.nameText) }
+    var colorArgb by remember(widget.id) { mutableStateOf(initialDraft.colorArgb) }
 
-    fun currentDraft() = MathLineSettingsDraft(nameText, displayMode)
+    fun currentDraft() = MathLineSettingsDraft(nameText, displayMode, colorArgb)
 
     LaunchedEffect(retainedDraft, widget.id) {
         retainedDraft?.let { draft ->
             if (draft != currentDraft()) {
                 displayMode = draft.displayMode
                 nameText = draft.nameText
+                colorArgb = draft.colorArgb
             }
         }
     }
 
     val cleanName = nameText.trim().ifBlank { null }
     val updatedWidget = widget
-        .withLineSegment(line.copy(label = cleanName))
+        .withLineSegment(line.copy(label = cleanName, color = colorArgb))
         .copy(
             label = cleanName,
             measurementDisplayMode = displayMode,
             dependency = widget.dependency?.copy(
                 label = cleanName,
+                colorArgb = colorArgb,
                 measurementDisplayMode = displayMode
             )
         )
@@ -115,6 +121,8 @@ fun MathLineSettingsDialog(
                 ),
                 style = MaterialTheme.typography.titleMedium,
             )
+
+            MathElementColorPicker(colorArgb, { colorArgb = it }, colorPresets)
 
             Text(stringResource(R.string.math_display_labels), style = MaterialTheme.typography.labelLarge)
             LineSettingsModeRow(

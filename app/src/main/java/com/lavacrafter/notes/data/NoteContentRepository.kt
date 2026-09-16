@@ -120,6 +120,7 @@ class NoteContentRepository(
         strokeManager = strokeManager,
         strokeBranchStore = strokeBranchStore,
         branchPageContentStore = branchPageContentStore,
+        branchMathEmbedStore = branchMathEmbedStore,
     )
 
     private fun mutexFor(noteId: Long): Mutex = synchronized(appendMutexByNote) {
@@ -432,7 +433,7 @@ class NoteContentRepository(
         }
     }
 
-    private fun generatePreviewSafely(
+    private suspend fun generatePreviewSafely(
         noteId: Long,
         branchId: String,
         operation: String,
@@ -527,6 +528,7 @@ class NoteContentRepository(
                 previewContent = NotePreviewContent(
                     strokes = strokeBranchStore.readMergedStrokes(noteId, branchId),
                     pageContents = branchPageContentStore.loadPageContents(noteId, branchId),
+                    mathWidgets = branchMathEmbedStore.readWidgets(noteId, branchId),
                 ),
             )
         }

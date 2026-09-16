@@ -23,6 +23,7 @@ internal class MathWorkspaceService(
         return NotePreviewContent(
             strokes = strokeBranchStore.readMergedStrokes(noteId, branchId),
             pageContents = pages,
+            mathWidgets = resolvedWidgets,
         )
     }
 
@@ -114,6 +115,7 @@ internal class MathWorkspaceService(
         return NotePreviewContent(
             strokes = strokeBranchStore.readMergedStrokes(noteId, branchId),
             pageContents = pages,
+            mathWidgets = resolveMathEmbedWidgets(mergedBranchWidgets),
         )
     }
 
@@ -122,6 +124,7 @@ internal class MathWorkspaceService(
         return NotePreviewContent(
             strokes = strokeBranchStore.readMergedStrokes(noteId, branchId),
             pageContents = pages,
+            mathWidgets = resolveMathEmbedWidgets(branchMathEmbedStore.readWidgets(noteId, branchId)),
         )
     }
 }

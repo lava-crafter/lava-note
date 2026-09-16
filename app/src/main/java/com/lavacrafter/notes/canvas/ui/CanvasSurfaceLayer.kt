@@ -48,6 +48,7 @@ import com.lavacrafter.notes.math.MathOverlayView
 import com.lavacrafter.notes.ink.RenderedStrokeConfirmation
 import com.lavacrafter.notes.ink.HistoryViewportInteraction
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathRenderConfig
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
@@ -100,11 +101,13 @@ internal data class CanvasSurfaceMathState(
     val mathSelectionPreviewWidgetIndex: Int?,
     val mathModeEnabled: Boolean,
     val showMathEditor: Boolean,
+    val renderConfig: MathRenderConfig,
 ) {
     companion object {
         fun from(
             mathState: CanvasMathState,
             currentMathPageWidgets: List<MathWidget>,
+            renderConfig: MathRenderConfig,
         ): CanvasSurfaceMathState {
             return CanvasSurfaceMathState(
                 currentMathPageWidgets = currentMathPageWidgets,
@@ -112,6 +115,7 @@ internal data class CanvasSurfaceMathState(
                 mathSelectionPreviewWidgetIndex = mathState.mathSelectionPreviewWidgetIndex,
                 mathModeEnabled = mathState.mathModeEnabled,
                 showMathEditor = mathState.showMathEditor,
+                renderConfig = renderConfig,
             )
         }
     }
@@ -240,6 +244,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
                     )
                 )
                 contentView.applyScene(renderState.sceneSnapshot)
+                contentView.setMathRenderConfig(mathState.renderConfig)
                 contentView.setVisibleDocumentRect(liveViewport.documentRect)
                 contentView.setImageDisplayScale(liveViewport.transform.safeScale)
                 historyView.setRenderingActive(renderState.runtimeActive)
@@ -286,6 +291,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
             callbacks.onPageBackgroundCanvasViewCreated(backgroundView)
 
             contentView.applyScene(renderState.sceneSnapshot)
+            contentView.setMathRenderConfig(mathState.renderConfig)
             contentView.setVisibleDocumentRect(liveViewport.documentRect)
             contentView.setImageDisplayScale(liveViewport.transform.safeScale)
             callbacks.onDocumentContentViewCreated(contentView)
@@ -356,6 +362,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 sceneGeneration = renderState.sceneSnapshot.generation.value
                 this.viewportRect = renderState.viewportRect
                 mathWidgets = mathState.currentMathPageWidgets
+                renderConfig = mathState.renderConfig
                 selectedWidgetIndex = mathState.selectedMathWidgetIndex
                 previewWidgetIndex = mathState.mathSelectionPreviewWidgetIndex
                 showAnchors = mathState.mathModeEnabled
@@ -376,6 +383,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
             view.sceneGeneration = renderState.sceneSnapshot.generation.value
             view.viewportRect = renderState.viewportRect
             view.mathWidgets = mathState.currentMathPageWidgets
+            view.renderConfig = mathState.renderConfig
             view.selectedWidgetIndex = mathState.selectedMathWidgetIndex
             view.previewWidgetIndex = mathState.mathSelectionPreviewWidgetIndex
             view.showAnchors = mathState.mathModeEnabled

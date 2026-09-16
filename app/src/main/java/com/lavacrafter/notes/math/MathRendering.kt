@@ -33,7 +33,9 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-class MathWidgetRenderer {
+class MathWidgetRenderer(
+    var renderConfig: MathRenderConfig = MathRenderConfig.Default,
+) {
     private companion object {
         const val MAX_GRAPH_SAMPLE_POINTS = 64_000
         const val GRAPH_SAMPLE_SPACING_SCREEN_PX = 2f
@@ -348,7 +350,7 @@ class MathWidgetRenderer {
     private fun drawPoint(canvas: Canvas, point: GeoObject.Point, zoom: Float) {
         val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
         configurePaint(pointPaint, point.color, point.alpha, Paint.Style.FILL, point.radius * strokeScale)
-        canvas.drawCircle(point.x, point.y, point.radius.coerceAtLeast(1f) * strokeScale, pointPaint)
+        canvas.drawCircle(point.x.toFloat(), point.y.toFloat(), point.radius.coerceAtLeast(1f) * strokeScale, pointPaint)
     }
 
     private fun drawLine(canvas: Canvas, line: GeoObject.LineSegment, zoom: Float, viewport: RectF) {
@@ -364,15 +366,15 @@ class MathWidgetRenderer {
         val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
         if (circle.fillColor != null && circle.fillAlpha > 0f) {
             configurePaint(fillPaint, circle.fillColor, circle.fillAlpha, Paint.Style.FILL, circle.strokeWidth * strokeScale)
-            canvas.drawCircle(circle.centerX, circle.centerY, circle.radius, fillPaint)
+            canvas.drawCircle(circle.centerX.toFloat(), circle.centerY.toFloat(), circle.radius.toFloat(), fillPaint)
         }
         configurePaint(linePaint, circle.color, circle.alpha, Paint.Style.STROKE, circle.strokeWidth * strokeScale)
-        canvas.drawCircle(circle.centerX, circle.centerY, circle.radius, linePaint)
+        canvas.drawCircle(circle.centerX.toFloat(), circle.centerY.toFloat(), circle.radius.toFloat(), linePaint)
     }
 
     private fun representedLineDrawEndpoints(line: GeoObject.LineSegment, viewport: RectF): Pair<Offset, Offset> {
-        val start = Offset(line.startX, line.startY)
-        val end = Offset(line.endX, line.endY)
+        val start = MathPoint(line.startX, line.startY).toOffset()
+        val end = MathPoint(line.endX, line.endY).toOffset()
         if (line.representation == LineRepresentation.SEGMENT) {
             return start to end
         }
@@ -442,8 +444,8 @@ class MathWidgetRenderer {
             GraphOrientation.Y_OF_X -> {
                 val defaultStart = samplingViewport.left
                 val defaultEnd = samplingViewport.right
-                val domainStart = if (ignoreDomain) defaultStart else graph.domainStart ?: defaultStart
-                val domainEnd = if (ignoreDomain) defaultEnd else graph.domainEnd ?: defaultEnd
+                val domainStart = if (ignoreDomain) defaultStart else graph.domainStart?.toFloat() ?: defaultStart
+                val domainEnd = if (ignoreDomain) defaultEnd else graph.domainEnd?.toFloat() ?: defaultEnd
                 val start = max(min(domainStart, domainEnd), defaultStart)
                 val end = min(max(domainStart, domainEnd), defaultEnd)
                 if (end <= start) {
@@ -460,7 +462,7 @@ class MathWidgetRenderer {
 
                 var x = start
                 while (x <= end + 0.001f) {
-                    val y = evaluateExpression(expression, graph.variableName, x)
+                    val y = evaluateExpression(expression, graph.variableName, x.toDouble())?.toFloat()
                     if (y != null && y.isFinite() && y >= dependentMin - dependentMargin && y <= dependentMax + dependentMargin) {
                         if (!hasPreviousPoint || abs(y - previousAxisValue) > jumpThreshold) {
                             reusablePath.moveTo(x, y)
@@ -478,8 +480,8 @@ class MathWidgetRenderer {
             GraphOrientation.X_OF_Y -> {
                 val defaultStart = samplingViewport.top
                 val defaultEnd = samplingViewport.bottom
-                val domainStart = if (ignoreDomain) defaultStart else graph.domainStart ?: defaultStart
-                val domainEnd = if (ignoreDomain) defaultEnd else graph.domainEnd ?: defaultEnd
+                val domainStart = if (ignoreDomain) defaultStart else graph.domainStart?.toFloat() ?: defaultStart
+                val domainEnd = if (ignoreDomain) defaultEnd else graph.domainEnd?.toFloat() ?: defaultEnd
                 val start = max(min(domainStart, domainEnd), defaultStart)
                 val end = min(max(domainStart, domainEnd), defaultEnd)
                 if (end <= start) {
@@ -496,7 +498,7 @@ class MathWidgetRenderer {
 
                 var y = start
                 while (y <= end + 0.001f) {
-                    val x = evaluateExpression(expression, graph.variableName, y)
+                    val x = evaluateExpression(expression, graph.variableName, y.toDouble())?.toFloat()
                     if (x != null && x.isFinite() && x >= dependentMin - dependentMargin && x <= dependentMax + dependentMargin) {
                         if (!hasPreviousPoint || abs(x - previousAxisValue) > jumpThreshold) {
                             reusablePath.moveTo(x, y)
@@ -566,7 +568,7 @@ class MathWidgetRenderer {
         }
         widget.geoObjects.forEach { geoObject ->
             geoObject.anchors().forEach { anchor ->
-                drawHandle(canvas, Offset(anchor.x, anchor.y), radius, strokeScale)
+                drawHandle(canvas, anchor.toOffset(), radius, strokeScale)
             }
         }
     }
@@ -611,7 +613,7 @@ class MathWidgetRenderer {
         val lineHeight = textSize * 1.35f
         val maxVisible = measurements.take(4)
         val widthEstimate = maxVisible.maxOf { measurement ->
-            measurementTextPaint.measureText("${measurement.label}: ${measurement.formattedValue()}")
+            measurementTextPaint.measureText("${measurement.label}: ${measurement.formattedValue(renderConfig.decimalPlaces)}")
         }.coerceAtLeast(120f / zoom.coerceAtLeast(0.001f))
         val heightEstimate = lineHeight * maxVisible.size + padding * 2f
         val background = RectF(
@@ -627,7 +629,7 @@ class MathWidgetRenderer {
 
         var textY = background.top + padding + lineHeight * 0.8f
         maxVisible.forEach { measurement ->
-            canvas.drawText("${measurement.label}: ${measurement.formattedValue()}", background.left + padding, textY, measurementTextPaint)
+            canvas.drawText("${measurement.label}: ${measurement.formattedValue(renderConfig.decimalPlaces)}", background.left + padding, textY, measurementTextPaint)
             textY += lineHeight
         }
         return background
@@ -666,7 +668,7 @@ class MathWidgetRenderer {
         measurementBounds?.let { occupiedRects += it.expanded(labelPadding) }
 
         return pointObjects.mapNotNull { (objectIndex, point) ->
-            val pointDocument = widget.contentToDocument(Offset(point.x, point.y))
+            val pointDocument = widget.contentToDocument(MathPoint(point.x, point.y).toOffset())
             val pointRadiusDocument = max(point.radius, 8f)
             val text = "(${formatCoordinate(point.x)}, ${formatCoordinate(point.y)})"
             val textWidth = pointCoordinateTextPaint.measureText(text)
@@ -802,8 +804,11 @@ class MathWidgetRenderer {
     }
 
     private fun formatCoordinate(value: Float): String {
-        val normalized = if (abs(value) < 0.0005f) 0f else value
-        return "%1$.2f".format(normalized).trimEnd('0').trimEnd('.')
+        return MathNumberFormatter.format(value.toDouble(), renderConfig.decimalPlaces)
+    }
+
+    private fun formatCoordinate(value: Double): String {
+        return MathNumberFormatter.format(value, renderConfig.decimalPlaces)
     }
 
     private data class PointCoordinateLabel(

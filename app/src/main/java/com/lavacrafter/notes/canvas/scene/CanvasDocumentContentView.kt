@@ -16,6 +16,7 @@ import com.lavacrafter.notes.ink.image.ImageCoordinatorSnapshot
 import com.lavacrafter.notes.ink.image.ImageRenderDebugDiagnostics
 import com.lavacrafter.notes.ink.image.ImageRenderDebugSnapshot
 import com.lavacrafter.notes.math.MathWidgetRenderer
+import com.lavacrafter.notes.math.MathRenderConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 
 /**
@@ -29,6 +30,12 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
     private val compositor = CanvasDocumentCompositor()
     private val mathRenderer = MathWidgetRenderer()
+
+    fun setMathRenderConfig(renderConfig: MathRenderConfig) {
+        if (mathRenderer.renderConfig == renderConfig) return
+        mathRenderer.renderConfig = renderConfig
+        postInvalidateOnAnimation()
+    }
     private var imageRenderer: ImageObjectRenderer? = null
     private var snapshot: CanvasSceneSnapshot? = null
     private var visibleDocumentRect: RectF? = null

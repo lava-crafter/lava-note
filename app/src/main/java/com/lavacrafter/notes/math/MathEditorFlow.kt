@@ -23,7 +23,8 @@ fun defaultMathEditorRequest(
     operation: MathEditorOperation,
     workspaceOrigin: Offset,
     selectedWidgetIndex: Int?,
-    widgets: List<MathWidget>
+    widgets: List<MathWidget>,
+    defaultColorArgb: Int = android.graphics.Color.BLACK,
 ): MathEditorRequest {
     val selectedWidget = selectedWidgetIndex?.let { widgets.getOrNull(it) }
     val selectedWidgetIds = when (operation) {
@@ -36,38 +37,39 @@ fun defaultMathEditorRequest(
     }
     return MathEditorRequest(
         operation = operation,
-        center = workspaceOrigin,
+        center = MathPoint.from(workspaceOrigin),
         dependencyGroupId = nextMathDependencyGroupId(),
-        point = workspaceOrigin,
+        point = MathPoint.from(workspaceOrigin),
         lineStart = when (operation) {
             MathEditorOperation.LINE -> null
-            else -> Offset(workspaceOrigin.x - 120f, workspaceOrigin.y)
+            else -> MathPoint((workspaceOrigin.x - 120f).toDouble(), workspaceOrigin.y.toDouble())
         },
         lineEnd = when (operation) {
             MathEditorOperation.LINE -> null
-            else -> Offset(workspaceOrigin.x + 120f, workspaceOrigin.y)
+            else -> MathPoint((workspaceOrigin.x + 120f).toDouble(), workspaceOrigin.y.toDouble())
         },
         // In radius mode, the first tap should define center. Do not prefill center.
         circleCenter = when (operation) {
             MathEditorOperation.CIRCLE -> null
-            else -> workspaceOrigin
+            else -> MathPoint.from(workspaceOrigin)
         },
         guess = when (operation) {
             MathEditorOperation.ROTATE,
             MathEditorOperation.MIRROR_CENTER,
             MathEditorOperation.MIRROR_AXIS -> null
-            else -> workspaceOrigin
+            else -> MathPoint.from(workspaceOrigin)
         },
         axisStart = when (operation) {
             MathEditorOperation.MIRROR_AXIS -> null
-            else -> Offset(workspaceOrigin.x - 120f, workspaceOrigin.y)
+            else -> MathPoint((workspaceOrigin.x - 120f).toDouble(), workspaceOrigin.y.toDouble())
         },
         axisEnd = when (operation) {
             MathEditorOperation.MIRROR_AXIS -> null
-            else -> Offset(workspaceOrigin.x + 120f, workspaceOrigin.y)
+            else -> MathPoint((workspaceOrigin.x + 120f).toDouble(), workspaceOrigin.y.toDouble())
         },
         selectedWidgetIndex = selectedWidgetIndex,
         selectedWidgetIds = selectedWidgetIds,
+        colorArgb = selectedWidget?.geoObjects?.firstOrNull()?.primaryColor() ?: defaultColorArgb,
         measurementDisplayMode = selectedWidget
             ?.takeUnless { operation == MathEditorOperation.LINE || operation == MathEditorOperation.CIRCLE || operation == MathEditorOperation.FUNCTION }
             ?.measurementDisplayMode ?: when (operation) {
@@ -199,7 +201,7 @@ fun MathEditorRequest.applyCanvasSelection(
     widgets: List<MathWidget>
 ): MathEditorRequest {
     val targetWidgetId = target?.widgetIdOrNull()
-    val targetPoint = target?.selectionPoint(widgets, documentPoint) ?: documentPoint
+    val targetMathPoint = target?.selectionMathPoint(widgets, MathPoint.from(documentPoint)) ?: MathPoint.from(documentPoint)
     val targetWidgetIndex = targetWidgetId?.let { widgetId -> widgets.indexOfFirst { it.id == widgetId }.takeIf { it >= 0 } }
     val updatedSelectedWidgetIndex = targetWidgetIndex ?: selectedWidgetIndex
     val selectedWidgets = selectedWidgetIds.mapNotNull { widgetId -> widgets.firstOrNull { it.id == widgetId } }
@@ -225,20 +227,20 @@ fun MathEditorRequest.applyCanvasSelection(
 
         MathEditorOperation.POINT -> when (pointMode) {
             MathPointDefinitionMode.COORDINATE -> copy(
-                point = targetPoint,
+                point = targetMathPoint,
                 pointConstraintWidgetId = if (target is MathWidgetPickTarget.PointOnLine) targetWidgetId else null,
                 pointConstraintLineIndex = if (target is MathWidgetPickTarget.PointOnLine) target.lineIndex else null,
                 selectedWidgetIndex = updatedSelectedWidgetIndex
             )
             MathPointDefinitionMode.INTEGER -> copy(
-                point = Offset(targetPoint.x.roundToInt().toFloat(), targetPoint.y.roundToInt().toFloat()),
+                point = MathPoint(targetMathPoint.x.roundToInt().toDouble(), targetMathPoint.y.roundToInt().toDouble()),
                 pointConstraintWidgetId = if (target is MathWidgetPickTarget.PointOnLine) targetWidgetId else null,
                 pointConstraintLineIndex = if (target is MathWidgetPickTarget.PointOnLine) target.lineIndex else null,
                 selectedWidgetIndex = updatedSelectedWidgetIndex
             )
             MathPointDefinitionMode.INTERSECTION -> copy(
-                guess = documentPoint,
-                point = documentPoint,
+                guess = MathPoint.from(documentPoint),
+                point = MathPoint.from(documentPoint),
                 pointConstraintWidgetId = null,
                 pointConstraintLineIndex = null,
                 selectedWidgetIds = emptyList(),
@@ -246,7 +248,7 @@ fun MathEditorRequest.applyCanvasSelection(
             )
             MathPointDefinitionMode.EXTREMUM_MIN,
             MathPointDefinitionMode.EXTREMUM_MAX -> copy(
-                guess = targetPoint,
+                guess = targetMathPoint,
                 pointConstraintWidgetId = null,
                 pointConstraintLineIndex = null,
                 selectedWidgetIds = if (targetWidgetId != null) withSelectedWidget(targetWidgetId, 1) else selectedWidgetIds,
@@ -256,25 +258,26 @@ fun MathEditorRequest.applyCanvasSelection(
 
         MathEditorOperation.LINE -> {
             if (lineMode == MathLineDefinitionMode.ANGLE && selectedWidgetIds.size >= 1) {
-                val start = selectedWidgets.firstOrNull()?.firstPointDocumentOrNull() ?: lineStart ?: return this
+                val start = selectedWidgets.firstOrNull()?.firstPointDocumentMathPointOrNull() ?: lineStart ?: return this
+                val end = resolveAngleLengthLineEnd(
+                    start = start,
+                    candidate = targetMathPoint,
+                    lockedAngleDegrees = lineAngleDegrees,
+                    lockedLength = lineLength,
+                )
                 return copy(
-                    lineEnd = resolveAngleLengthLineEnd(
-                        start = start,
-                        candidate = targetPoint,
-                        lockedAngleDegrees = lineAngleDegrees,
-                        lockedLength = lineLength
-                    ),
+                    lineEnd = end,
                     selectedWidgetIndex = updatedSelectedWidgetIndex
                 )
             }
             val pointWidgetId = targetWidgetId ?: return this
             val pointWidget = widgets.firstOrNull { it.id == pointWidgetId } ?: return this
-            if (pointWidget.firstPointDocumentOrNull() == null) {
+            if (pointWidget.firstPointDocumentMathPointOrNull() == null) {
                 return this
             }
             val updatedPointIds = withSelectedWidget(pointWidgetId, if (lineMode == MathLineDefinitionMode.ANGLE) 1 else 2)
             val selectedPoints = updatedPointIds.mapNotNull { selectedId ->
-                widgets.firstOrNull { it.id == selectedId }?.firstPointDocumentOrNull()
+                widgets.firstOrNull { it.id == selectedId }?.firstPointDocumentMathPointOrNull()
             }
             copy(
                 lineStart = selectedPoints.getOrNull(0),
@@ -289,7 +292,7 @@ fun MathEditorRequest.applyCanvasSelection(
                 circleCenter == null -> {
                     val pointWidgetId = targetWidgetId ?: return this
                     val pointWidget = widgets.firstOrNull { it.id == pointWidgetId } ?: return this
-                    val centerPoint = pointWidget.firstPointDocumentOrNull() ?: return this
+                    val centerPoint = pointWidget.firstPointDocumentMathPointOrNull() ?: return this
                     copy(
                         circleCenter = centerPoint,
                         circleRadiusPoint = null,
@@ -298,20 +301,20 @@ fun MathEditorRequest.applyCanvasSelection(
                     )
                 }
                 circleRadiusPoint == null -> copy(
-                    circleRadiusPoint = targetPoint,
-                    circleRadius = distance(circleCenter, targetPoint),
+                    circleRadiusPoint = targetMathPoint,
+                    circleRadius = circleCenter.distanceTo(targetMathPoint),
                     selectedWidgetIndex = updatedSelectedWidgetIndex
                 )
                 else -> copy(
-                    circleRadiusPoint = targetPoint,
-                    circleRadius = distance(circleCenter, targetPoint),
+                    circleRadiusPoint = targetMathPoint,
+                    circleRadius = circleCenter.distanceTo(targetMathPoint),
                     selectedWidgetIndex = updatedSelectedWidgetIndex
                 )
             }
             MathCircleDefinitionMode.THREE_POINT -> when {
-                circlePoint1 == null -> copy(circlePoint1 = targetPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
-                circlePoint2 == null -> copy(circlePoint2 = targetPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
-                else -> copy(circlePoint3 = targetPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
+                circlePoint1 == null -> copy(circlePoint1 = targetMathPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
+                circlePoint2 == null -> copy(circlePoint2 = targetMathPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
+                else -> copy(circlePoint3 = targetMathPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
             }
         }
 
@@ -334,7 +337,7 @@ fun MathEditorRequest.applyCanvasSelection(
                     guess = null
                 )
             }
-            val searchValue = searchAxisValue(targetPoint, widgets)
+            val searchValue = searchAxisValue(targetMathPoint, widgets)
             when (searchSelectionMode) {
                 MathSearchSelectionMode.START_BOUNDARY -> copy(
                     searchStartValue = searchValue,
@@ -355,7 +358,7 @@ fun MathEditorRequest.applyCanvasSelection(
                     )
                 }
                 MathSearchSelectionMode.GUESS -> copy(
-                    guess = targetPoint,
+                    guess = targetMathPoint,
                     selectedWidgetIds = selectedWidgetIds,
                     selectedWidgetIndex = updatedSelectedWidgetIndex
                 )
@@ -363,7 +366,7 @@ fun MathEditorRequest.applyCanvasSelection(
         }
 
         MathEditorOperation.MIDPOINT -> copy(
-            guess = targetPoint,
+            guess = targetMathPoint,
             selectedWidgetIds = if (targetWidgetId != null) withSelectedWidget(targetWidgetId, 2) else selectedWidgetIds,
             selectedWidgetIndex = updatedSelectedWidgetIndex
         )
@@ -380,7 +383,7 @@ fun MathEditorRequest.applyCanvasSelection(
             )
         } else {
             copy(
-                guess = targetPoint,
+                guess = targetMathPoint,
                 selectedWidgetIndex = updatedSelectedWidgetIndex
             )
         }
@@ -392,13 +395,13 @@ fun MathEditorRequest.applyCanvasSelection(
             )
         } else {
             copy(
-                guess = targetPoint,
+                guess = targetMathPoint,
                 selectedWidgetIndex = updatedSelectedWidgetIndex
             )
         }
 
         MathEditorOperation.ANGLE_BISECTOR -> copy(
-            guess = targetPoint,
+            guess = targetMathPoint,
             selectedWidgetIds = if (targetWidgetId != null) withSelectedWidget(targetWidgetId, 3) else selectedWidgetIds,
             selectedWidgetIndex = updatedSelectedWidgetIndex
         )
@@ -410,7 +413,7 @@ fun MathEditorRequest.applyCanvasSelection(
             )
         } else {
             copy(
-                guess = targetPoint,
+                guess = targetMathPoint,
                 selectedWidgetIndex = updatedSelectedWidgetIndex
             )
         }
@@ -422,7 +425,7 @@ fun MathEditorRequest.applyCanvasSelection(
             )
         } else {
             copy(
-                guess = targetPoint,
+                guess = targetMathPoint,
                 selectedWidgetIndex = updatedSelectedWidgetIndex
             )
         }
@@ -432,9 +435,9 @@ fun MathEditorRequest.applyCanvasSelection(
                 selectedWidgetIds = withSelectedWidget(targetWidgetId, 1),
                 selectedWidgetIndex = updatedSelectedWidgetIndex
             )
-            axisStart == null -> copy(axisStart = targetPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
-            axisEnd == null -> copy(axisEnd = targetPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
-            else -> copy(axisStart = targetPoint, axisEnd = null, selectedWidgetIndex = updatedSelectedWidgetIndex)
+            axisStart == null -> copy(axisStart = targetMathPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
+            axisEnd == null -> copy(axisEnd = targetMathPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
+            else -> copy(axisStart = targetMathPoint, axisEnd = null, selectedWidgetIndex = updatedSelectedWidgetIndex)
         }
     }
 }
@@ -447,13 +450,15 @@ private fun MathWidgetPickTarget.widgetIdOrNull(): Long? {
     }
 }
 
-private fun MathWidgetPickTarget.selectionPoint(widgets: List<MathWidget>, fallback: Offset): Offset {
+private fun MathWidgetPickTarget.selectionMathPoint(widgets: List<MathWidget>, fallback: MathPoint): MathPoint {
     return when (this) {
         is MathWidgetPickTarget.Widget -> {
-            widgets.firstOrNull { it.id == widgetId }?.firstPointDocumentOrNull() ?: fallback
+            widgets.firstOrNull { it.id == widgetId }?.firstPointDocumentMathPointOrNull() ?: fallback
         }
         is MathWidgetPickTarget.Anchor -> {
-            widgets.firstOrNull { it.id == anchorHit.widgetId }?.contentToDocument(Offset(anchorHit.anchor.x, anchorHit.anchor.y)) ?: Offset(anchorHit.anchor.x, anchorHit.anchor.y)
+            widgets.firstOrNull { it.id == anchorHit.widgetId }
+                ?.contentToDocument(anchorHit.anchor.toMathPoint())
+                ?: anchorHit.anchor.toMathPoint()
         }
         is MathWidgetPickTarget.PointOnLine -> projectedPoint
     }
@@ -491,7 +496,7 @@ fun MathWidgetPickTarget?.widgetIndexOrNull(widgets: List<MathWidget>): Int? {
     return widgets.indexOfFirst { it.id == widgetId }.takeIf { it >= 0 }
 }
 
-private fun MathEditorRequest.searchAxisValue(point: Offset, widgets: List<MathWidget>): Float {
+private fun MathEditorRequest.searchAxisValue(point: MathPoint, widgets: List<MathWidget>): Double {
     return when (primarySearchOrientation(widgets)) {
         GraphOrientation.Y_OF_X -> point.x
         GraphOrientation.X_OF_Y -> point.y
@@ -515,11 +520,6 @@ fun MathEditorRequest.primarySearchOrientation(widgets: List<MathWidget>): Graph
     }
 
     return widgets.mapNotNull { widget -> widget.functionGraphOrNull()?.orientation }.firstOrNull() ?: GraphOrientation.Y_OF_X
-}
-
-private fun MathWidget.firstPointDocumentOrNull(): Offset? {
-    val point = geoObjects.firstOrNull { it is GeoObject.Point } as? GeoObject.Point ?: return null
-    return contentToDocument(Offset(point.x, point.y))
 }
 
 private fun MathWidget.hasSearchTargetObject(): Boolean {

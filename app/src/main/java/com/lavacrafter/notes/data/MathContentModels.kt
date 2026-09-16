@@ -23,6 +23,10 @@ import com.lavacrafter.notes.math.GeoObject
 import com.lavacrafter.notes.math.GraphOrientation
 import com.lavacrafter.notes.math.LineRepresentation
 import com.lavacrafter.notes.math.MathMeasurementDisplayMode
+import com.lavacrafter.notes.math.MathCircleDefinitionMode
+import com.lavacrafter.notes.math.MathEditorOperation
+import com.lavacrafter.notes.math.MathLineDefinitionMode
+import com.lavacrafter.notes.math.MathPointDefinitionMode
 import com.lavacrafter.notes.math.MathWidgetDependencySpec
 import com.lavacrafter.notes.math.MathWidgetInteractionMode
 import com.lavacrafter.notes.math.MathWidgetStorageRole
@@ -87,7 +91,7 @@ data class MathWidgetData(
     val showMeasurements: Boolean = true,
     val measurementDisplayMode: MathMeasurementDisplayMode = MathMeasurementDisplayMode.HOVER_TAP_ONLY,
     val interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
-    val dependency: MathWidgetDependencySpec? = null,
+    val dependency: LegacyMathWidgetDependencySpec? = null,
     val pageIndex: Int = 0,
     val notePageId: Long? = null,
     val storageRole: MathWidgetStorageRole = MathWidgetStorageRole.LEGACY,
@@ -95,6 +99,26 @@ data class MathWidgetData(
     val embedSourceWidgetIds: List<Long> = emptyList(),
     val workspaceId: Long? = null,
     val workspacePageId: Long? = null,
+    val preciseGeoObjects: List<PreciseMathGeoObjectData> = emptyList(),
+    val preciseDependency: MathWidgetDependencySpec? = null,
+)
+
+/** Version-7 wire shape. Do not reorder or change these Float fields. */
+@Serializable
+data class LegacyMathWidgetDependencySpec(
+    val groupId: Long, val operation: MathEditorOperation, val centerX: Float, val centerY: Float,
+    val pointMode: MathPointDefinitionMode = MathPointDefinitionMode.COORDINATE,
+    val lineMode: MathLineDefinitionMode = MathLineDefinitionMode.SEGMENT,
+    val circleMode: MathCircleDefinitionMode = MathCircleDefinitionMode.RADIUS,
+    val pointX: Float? = null, val pointY: Float? = null, val pointConstraintWidgetId: Long? = null, val pointConstraintLineIndex: Int? = null,
+    val lineStartX: Float? = null, val lineStartY: Float? = null, val lineEndX: Float? = null, val lineEndY: Float? = null, val lineAngleDegrees: Float? = null, val lineLength: Float? = null,
+    val circleCenterX: Float? = null, val circleCenterY: Float? = null, val circleRadius: Float? = null, val circleRadiusPointX: Float? = null, val circleRadiusPointY: Float? = null,
+    val circlePoint1X: Float? = null, val circlePoint1Y: Float? = null, val circlePoint2X: Float? = null, val circlePoint2Y: Float? = null, val circlePoint3X: Float? = null, val circlePoint3Y: Float? = null,
+    val expression: String = "sin(x)", val variableName: String = "x", val label: String? = null, val frameWidthPx: Float = 640f, val frameHeightPx: Float = 420f,
+    val guessX: Float? = null, val guessY: Float? = null, val searchStartValue: Float? = null, val searchEndValue: Float? = null, val searchRadius: Float = 250f,
+    val n: Int = 2, val angle: Float = 0f, val useRadians: Boolean = false, val axisStartX: Float? = null, val axisStartY: Float? = null, val axisEndX: Float? = null, val axisEndY: Float? = null,
+    val selectedWidgetId: Long? = null, val selectedWidgetIds: List<Long> = emptyList(), val measurementDisplayMode: MathMeasurementDisplayMode = MathMeasurementDisplayMode.HOVER_TAP_ONLY,
+    val sourceWidgetIds: List<Long> = emptyList(),
 )
 
 @Serializable
@@ -181,13 +205,47 @@ sealed class MathGeoObjectData {
     ) : MathGeoObjectData()
 }
 
+@Serializable
+sealed class PreciseMathGeoObjectData {
+    @Serializable
+    data class Point(
+        val x: Double, val y: Double, val radius: Float, val color: Int, val alpha: Float,
+        val label: String? = null, val constraintLineWidgetId: Long? = null, val constraintLineIndex: Int? = null,
+        val constraintLineStartX: Double? = null, val constraintLineStartY: Double? = null,
+        val constraintLineEndX: Double? = null, val constraintLineEndY: Double? = null,
+    ) : PreciseMathGeoObjectData()
+
+    @Serializable
+    data class LineSegment(
+        val startX: Double, val startY: Double, val endX: Double, val endY: Double,
+        val strokeWidth: Float, val color: Int, val alpha: Float,
+        val representation: LineRepresentation = LineRepresentation.SEGMENT, val label: String? = null,
+    ) : PreciseMathGeoObjectData()
+
+    @Serializable
+    data class Circle(
+        val centerX: Double, val centerY: Double, val radius: Double,
+        val strokeWidth: Float, val color: Int, val alpha: Float,
+        val fillColor: Int? = null, val fillAlpha: Float = 0f, val label: String? = null,
+    ) : PreciseMathGeoObjectData()
+
+    @Serializable
+    data class FunctionGraph(
+        val expression: String, val variableName: String, val strokeWidth: Float, val color: Int,
+        val alpha: Float, val sampleSpacingPx: Float,
+        val orientation: GraphOrientation = GraphOrientation.Y_OF_X,
+        val domainStart: Double? = null, val domainEnd: Double? = null, val label: String? = null,
+    ) : PreciseMathGeoObjectData()
+}
+
 fun MathWidget.toSnapshot(): MathWidgetData {
     return MathWidgetData(
         id = id,
         bounds = bounds.toSnapshot(),
         contentViewport = contentViewport?.toSnapshot(),
         transform = transform.toSnapshot(),
-        geoObjects = geoObjects.map { it.toSnapshot() },
+        geoObjects = geoObjects.map { it.toLegacySnapshot() },
+        preciseGeoObjects = geoObjects.map { it.toPreciseSnapshot() },
         gridVisible = gridVisible,
         axisVisible = axisVisible,
         gridSpacingPx = gridSpacingPx,
@@ -200,7 +258,8 @@ fun MathWidget.toSnapshot(): MathWidgetData {
         showMeasurements = measurementDisplayMode != MathMeasurementDisplayMode.OFF,
         measurementDisplayMode = measurementDisplayMode,
         interactionMode = interactionMode,
-        dependency = dependency,
+        dependency = dependency?.toLegacySnapshot(),
+        preciseDependency = dependency,
         pageIndex = pageIndex,
         notePageId = notePageId,
         storageRole = storageRole,
@@ -219,7 +278,9 @@ fun MathWidgetData.toMathWidget(): MathWidget {
     }
     return MathWidget(
         id = id,
-        geoObjects = geoObjects.map { it.toGeoObject() },
+        geoObjects = preciseGeoObjects.takeIf { it.isNotEmpty() }
+            ?.map { it.toGeoObject() }
+            ?: geoObjects.map { it.toGeoObject() },
         bounds = bounds.toRectF(),
         contentViewport = contentViewport?.toRectF(),
         transform = transform.toMatrix(),
@@ -235,7 +296,7 @@ fun MathWidgetData.toMathWidget(): MathWidget {
         measurementDisplayMode = resolvedMeasurementDisplayMode,
         showMeasurements = showMeasurements,
         interactionMode = interactionMode,
-        dependency = dependency,
+        dependency = preciseDependency ?: dependency?.toRuntime(),
         pageIndex = pageIndex.coerceAtLeast(0),
         notePageId = notePageId?.takeIf { it > 0L },
         storageRole = storageRole,
@@ -246,27 +307,27 @@ fun MathWidgetData.toMathWidget(): MathWidget {
     )
 }
 
-private fun GeoObject.toSnapshot(): MathGeoObjectData {
+private fun GeoObject.toLegacySnapshot(): MathGeoObjectData {
     return when (this) {
         is GeoObject.Point -> MathGeoObjectData.Point(
-            x = x,
-            y = y,
+            x = x.toFloat(),
+            y = y.toFloat(),
             radius = radius,
             color = color,
             alpha = alpha,
             label = label,
             constraintLineWidgetId = constraintLineWidgetId,
             constraintLineIndex = constraintLineIndex,
-            constraintLineStartX = constraintLineStartX,
-            constraintLineStartY = constraintLineStartY,
-            constraintLineEndX = constraintLineEndX,
-            constraintLineEndY = constraintLineEndY
+            constraintLineStartX = constraintLineStartX?.toFloat(),
+            constraintLineStartY = constraintLineStartY?.toFloat(),
+            constraintLineEndX = constraintLineEndX?.toFloat(),
+            constraintLineEndY = constraintLineEndY?.toFloat()
         )
         is GeoObject.LineSegment -> MathGeoObjectData.LineSegment(
-            startX = startX,
-            startY = startY,
-            endX = endX,
-            endY = endY,
+            startX = startX.toFloat(),
+            startY = startY.toFloat(),
+            endX = endX.toFloat(),
+            endY = endY.toFloat(),
             strokeWidth = strokeWidth,
             color = color,
             alpha = alpha,
@@ -274,9 +335,9 @@ private fun GeoObject.toSnapshot(): MathGeoObjectData {
             label = label
         )
         is GeoObject.Circle -> MathGeoObjectData.Circle(
-            centerX = centerX,
-            centerY = centerY,
-            radius = radius,
+            centerX = centerX.toFloat(),
+            centerY = centerY.toFloat(),
+            radius = radius.toFloat(),
             strokeWidth = strokeWidth,
             color = color,
             alpha = alpha,
@@ -292,8 +353,8 @@ private fun GeoObject.toSnapshot(): MathGeoObjectData {
             alpha = alpha,
             sampleSpacingPx = sampleSpacingPx,
             orientation = orientation,
-            domainStart = domainStart,
-            domainEnd = domainEnd,
+            domainStart = domainStart?.toFloat(),
+            domainEnd = domainEnd?.toFloat(),
             label = label
         )
     }
@@ -302,24 +363,24 @@ private fun GeoObject.toSnapshot(): MathGeoObjectData {
 private fun MathGeoObjectData.toGeoObject(): GeoObject {
     return when (this) {
         is MathGeoObjectData.Point -> GeoObject.Point(
-            x = x,
-            y = y,
+            x = x.toDouble(),
+            y = y.toDouble(),
             radius = radius,
             color = color,
             alpha = alpha,
             label = label,
             constraintLineWidgetId = constraintLineWidgetId,
             constraintLineIndex = constraintLineIndex,
-            constraintLineStartX = constraintLineStartX,
-            constraintLineStartY = constraintLineStartY,
-            constraintLineEndX = constraintLineEndX,
-            constraintLineEndY = constraintLineEndY
+            constraintLineStartX = constraintLineStartX?.toDouble(),
+            constraintLineStartY = constraintLineStartY?.toDouble(),
+            constraintLineEndX = constraintLineEndX?.toDouble(),
+            constraintLineEndY = constraintLineEndY?.toDouble()
         )
         is MathGeoObjectData.LineSegment -> GeoObject.LineSegment(
-            startX = startX,
-            startY = startY,
-            endX = endX,
-            endY = endY,
+            startX = startX.toDouble(),
+            startY = startY.toDouble(),
+            endX = endX.toDouble(),
+            endY = endY.toDouble(),
             strokeWidth = strokeWidth,
             color = color,
             alpha = alpha,
@@ -327,9 +388,9 @@ private fun MathGeoObjectData.toGeoObject(): GeoObject {
             label = label
         )
         is MathGeoObjectData.Circle -> GeoObject.Circle(
-            centerX = centerX,
-            centerY = centerY,
-            radius = radius,
+            centerX = centerX.toDouble(),
+            centerY = centerY.toDouble(),
+            radius = radius.toDouble(),
             strokeWidth = strokeWidth,
             color = color,
             alpha = alpha,
@@ -345,12 +406,81 @@ private fun MathGeoObjectData.toGeoObject(): GeoObject {
             alpha = alpha,
             sampleSpacingPx = sampleSpacingPx,
             orientation = orientation,
-            domainStart = domainStart,
-            domainEnd = domainEnd,
+            domainStart = domainStart?.toDouble(),
+            domainEnd = domainEnd?.toDouble(),
             label = label
         )
     }
 }
+
+private fun GeoObject.toPreciseSnapshot(): PreciseMathGeoObjectData = when (this) {
+    is GeoObject.Point -> PreciseMathGeoObjectData.Point(
+        x, y, radius, color, alpha, label, constraintLineWidgetId, constraintLineIndex,
+        constraintLineStartX, constraintLineStartY, constraintLineEndX, constraintLineEndY,
+    )
+    is GeoObject.LineSegment -> PreciseMathGeoObjectData.LineSegment(
+        startX, startY, endX, endY, strokeWidth, color, alpha, representation, label,
+    )
+    is GeoObject.Circle -> PreciseMathGeoObjectData.Circle(
+        centerX, centerY, radius, strokeWidth, color, alpha, fillColor, fillAlpha, label,
+    )
+    is GeoObject.FunctionGraph -> PreciseMathGeoObjectData.FunctionGraph(
+        expression, variableName, strokeWidth, color, alpha, sampleSpacingPx,
+        orientation, domainStart, domainEnd, label,
+    )
+}
+
+private fun PreciseMathGeoObjectData.toGeoObject(): GeoObject = when (this) {
+    is PreciseMathGeoObjectData.Point -> GeoObject.Point(
+        x = x, y = y, radius = radius, color = color, alpha = alpha, label = label,
+        constraintLineWidgetId = constraintLineWidgetId, constraintLineIndex = constraintLineIndex,
+        constraintLineStartX = constraintLineStartX, constraintLineStartY = constraintLineStartY,
+        constraintLineEndX = constraintLineEndX, constraintLineEndY = constraintLineEndY,
+    )
+    is PreciseMathGeoObjectData.LineSegment -> GeoObject.LineSegment(
+        startX = startX, startY = startY, endX = endX, endY = endY,
+        strokeWidth = strokeWidth, color = color, alpha = alpha, representation = representation, label = label,
+    )
+    is PreciseMathGeoObjectData.Circle -> GeoObject.Circle(
+        centerX = centerX, centerY = centerY, radius = radius,
+        strokeWidth = strokeWidth, color = color, alpha = alpha, fillColor = fillColor, fillAlpha = fillAlpha, label = label,
+    )
+    is PreciseMathGeoObjectData.FunctionGraph -> GeoObject.FunctionGraph(
+        expression = expression, variableName = variableName, strokeWidth = strokeWidth, color = color,
+        alpha = alpha, sampleSpacingPx = sampleSpacingPx, orientation = orientation,
+        domainStart = domainStart, domainEnd = domainEnd, label = label,
+    )
+}
+
+private fun MathWidgetDependencySpec.toLegacySnapshot() = LegacyMathWidgetDependencySpec(
+    groupId, operation, centerX.toFloat(), centerY.toFloat(), pointMode, lineMode, circleMode,
+    pointX?.toFloat(), pointY?.toFloat(), pointConstraintWidgetId, pointConstraintLineIndex,
+    lineStartX?.toFloat(), lineStartY?.toFloat(), lineEndX?.toFloat(), lineEndY?.toFloat(),
+    lineAngleDegrees?.toFloat(), lineLength?.toFloat(),
+    circleCenterX?.toFloat(), circleCenterY?.toFloat(), circleRadius?.toFloat(),
+    circleRadiusPointX?.toFloat(), circleRadiusPointY?.toFloat(),
+    circlePoint1X?.toFloat(), circlePoint1Y?.toFloat(), circlePoint2X?.toFloat(), circlePoint2Y?.toFloat(),
+    circlePoint3X?.toFloat(), circlePoint3Y?.toFloat(), expression, variableName, label,
+    frameWidthPx.toFloat(), frameHeightPx.toFloat(), guessX?.toFloat(), guessY?.toFloat(), searchStartValue?.toFloat(),
+    searchEndValue?.toFloat(), searchRadius.toFloat(), n, angle.toFloat(), useRadians,
+    axisStartX?.toFloat(), axisStartY?.toFloat(), axisEndX?.toFloat(), axisEndY?.toFloat(),
+    selectedWidgetId, selectedWidgetIds, measurementDisplayMode, sourceWidgetIds,
+)
+
+private fun LegacyMathWidgetDependencySpec.toRuntime() = MathWidgetDependencySpec(
+    groupId, operation, centerX.toDouble(), centerY.toDouble(), pointMode, lineMode, circleMode,
+    pointX?.toDouble(), pointY?.toDouble(), pointConstraintWidgetId, pointConstraintLineIndex,
+    lineStartX?.toDouble(), lineStartY?.toDouble(), lineEndX?.toDouble(), lineEndY?.toDouble(),
+    lineAngleDegrees?.toDouble(), lineLength?.toDouble(),
+    circleCenterX?.toDouble(), circleCenterY?.toDouble(), circleRadius?.toDouble(),
+    circleRadiusPointX?.toDouble(), circleRadiusPointY?.toDouble(),
+    circlePoint1X?.toDouble(), circlePoint1Y?.toDouble(), circlePoint2X?.toDouble(), circlePoint2Y?.toDouble(),
+    circlePoint3X?.toDouble(), circlePoint3Y?.toDouble(), expression, variableName, label,
+    frameWidthPx.toDouble(), frameHeightPx.toDouble(), guessX?.toDouble(), guessY?.toDouble(), searchStartValue?.toDouble(),
+    searchEndValue?.toDouble(), searchRadius.toDouble(), n, angle.toDouble(), useRadians,
+    axisStartX?.toDouble(), axisStartY?.toDouble(), axisEndX?.toDouble(), axisEndY?.toDouble(),
+    selectedWidgetId, selectedWidgetIds, measurementDisplayMode, sourceWidgetIds,
+)
 
 private fun RectF.toSnapshot(): RectSnapshot {
     return RectSnapshot(left = left, top = top, right = right, bottom = bottom)

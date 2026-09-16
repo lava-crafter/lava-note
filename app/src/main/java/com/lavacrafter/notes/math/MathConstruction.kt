@@ -83,44 +83,45 @@ enum class MathSearchSelectionMode {
 
 data class MathEditorRequest(
     val operation: MathEditorOperation,
-    val center: Offset,
+    val center: MathPoint,
     val dependencyGroupId: Long? = null,
     val pointMode: MathPointDefinitionMode = MathPointDefinitionMode.COORDINATE,
     val lineMode: MathLineDefinitionMode = MathLineDefinitionMode.SEGMENT,
     val circleMode: MathCircleDefinitionMode = MathCircleDefinitionMode.RADIUS,
-    val point: Offset? = null,
+    val point: MathPoint? = null,
     val pointConstraintWidgetId: Long? = null,
     val pointConstraintLineIndex: Int? = null,
-    val lineStart: Offset? = null,
-    val lineEnd: Offset? = null,
-    val lineAngleDegrees: Float? = null,
-    val lineLength: Float? = null,
-    val circleCenter: Offset? = null,
-    val circleRadius: Float? = null,
-    val circleRadiusPoint: Offset? = null,
-    val circlePoint1: Offset? = null,
-    val circlePoint2: Offset? = null,
-    val circlePoint3: Offset? = null,
+    val lineStart: MathPoint? = null,
+    val lineEnd: MathPoint? = null,
+    val lineAngleDegrees: Double? = null,
+    val lineLength: Double? = null,
+    val circleCenter: MathPoint? = null,
+    val circleRadius: Double? = null,
+    val circleRadiusPoint: MathPoint? = null,
+    val circlePoint1: MathPoint? = null,
+    val circlePoint2: MathPoint? = null,
+    val circlePoint3: MathPoint? = null,
     val expression: String = "sin(x)",
     val variableName: String = "x",
     val label: String? = null,
-    val frameWidthPx: Float = 640f,
-    val frameHeightPx: Float = 420f,
-    val guess: Offset? = null,
-    val searchStartValue: Float? = null,
-    val searchEndValue: Float? = null,
+    val frameWidthPx: Double = 640.0,
+    val frameHeightPx: Double = 420.0,
+    val guess: MathPoint? = null,
+    val searchStartValue: Double? = null,
+    val searchEndValue: Double? = null,
     val searchSelectionMode: MathSearchSelectionMode = MathSearchSelectionMode.START_BOUNDARY,
-    val searchRadius: Float = 250f,
+    val searchRadius: Double = 250.0,
     val n: Int = 2,
-    val angle: Float = 0f,
+    val angle: Double = 0.0,
     val useRadians: Boolean = false,
-    val axisStart: Offset? = null,
-    val axisEnd: Offset? = null,
+    val axisStart: MathPoint? = null,
+    val axisEnd: MathPoint? = null,
     val selectedWidgetIndex: Int? = null,
     val selectedWidgetIds: List<Long> = emptyList(),
     val measurementDisplayMode: MathMeasurementDisplayMode = MathMeasurementDisplayMode.OFF,
     val gridVisible: Boolean = true,
-    val axisVisible: Boolean = true
+    val axisVisible: Boolean = true,
+    val colorArgb: Int = Color.BLACK,
 )
 
 fun MathEditorRequest.toDependencySpec(
@@ -175,50 +176,52 @@ fun MathEditorRequest.toDependencySpec(
         axisEndY = axisEnd?.y,
         selectedWidgetId = selectedWidgetIndex?.let { selectedId -> sourceWidgetIds.getOrNull(selectedId) } ?: selectedWidgetIds.firstOrNull(),
         selectedWidgetIds = selectedWidgetIds,
-        sourceWidgetIds = if (selectedWidgetIds.isNotEmpty()) selectedWidgetIds else sourceWidgetIds
+        sourceWidgetIds = if (selectedWidgetIds.isNotEmpty()) selectedWidgetIds else sourceWidgetIds,
+        colorArgb = colorArgb,
     )
 }
 
 fun MathWidgetDependencySpec.toRequest(selectedWidgetIndex: Int?): MathEditorRequest {
     return MathEditorRequest(
         operation = operation,
-        center = Offset(centerX, centerY),
+        center = MathPoint(centerX, centerY),
         dependencyGroupId = groupId,
         pointMode = pointMode,
         lineMode = lineMode,
         circleMode = circleMode,
-        point = pointX?.let { x -> pointY?.let { y -> Offset(x, y) } },
+        point = pointX?.let { x -> pointY?.let { y -> MathPoint(x, y) } },
         pointConstraintWidgetId = pointConstraintWidgetId,
         pointConstraintLineIndex = pointConstraintLineIndex,
-        lineStart = lineStartX?.let { x -> lineStartY?.let { y -> Offset(x, y) } },
-        lineEnd = lineEndX?.let { x -> lineEndY?.let { y -> Offset(x, y) } },
+        lineStart = lineStartX?.let { x -> lineStartY?.let { y -> MathPoint(x, y) } },
+        lineEnd = lineEndX?.let { x -> lineEndY?.let { y -> MathPoint(x, y) } },
         lineAngleDegrees = lineAngleDegrees,
         lineLength = lineLength,
-        circleCenter = circleCenterX?.let { x -> circleCenterY?.let { y -> Offset(x, y) } },
+        circleCenter = circleCenterX?.let { x -> circleCenterY?.let { y -> MathPoint(x, y) } },
         circleRadius = circleRadius,
-        circleRadiusPoint = circleRadiusPointX?.let { x -> circleRadiusPointY?.let { y -> Offset(x, y) } },
-        circlePoint1 = circlePoint1X?.let { x -> circlePoint1Y?.let { y -> Offset(x, y) } },
-        circlePoint2 = circlePoint2X?.let { x -> circlePoint2Y?.let { y -> Offset(x, y) } },
-        circlePoint3 = circlePoint3X?.let { x -> circlePoint3Y?.let { y -> Offset(x, y) } },
+        circleRadiusPoint = circleRadiusPointX?.let { x -> circleRadiusPointY?.let { y -> MathPoint(x, y) } },
+        circlePoint1 = circlePoint1X?.let { x -> circlePoint1Y?.let { y -> MathPoint(x, y) } },
+        circlePoint2 = circlePoint2X?.let { x -> circlePoint2Y?.let { y -> MathPoint(x, y) } },
+        circlePoint3 = circlePoint3X?.let { x -> circlePoint3Y?.let { y -> MathPoint(x, y) } },
         expression = expression,
         variableName = variableName,
         label = label,
         frameWidthPx = frameWidthPx,
         frameHeightPx = frameHeightPx,
-        guess = guessX?.let { x -> guessY?.let { y -> Offset(x, y) } },
+        guess = guessX?.let { x -> guessY?.let { y -> MathPoint(x, y) } },
         searchStartValue = searchStartValue,
         searchEndValue = searchEndValue,
         searchRadius = searchRadius,
         n = n,
         angle = angle,
         useRadians = useRadians,
-        axisStart = axisStartX?.let { x -> axisStartY?.let { y -> Offset(x, y) } },
-        axisEnd = axisEndX?.let { x -> axisEndY?.let { y -> Offset(x, y) } },
+        axisStart = axisStartX?.let { x -> axisStartY?.let { y -> MathPoint(x, y) } },
+        axisEnd = axisEndX?.let { x -> axisEndY?.let { y -> MathPoint(x, y) } },
         selectedWidgetIndex = selectedWidgetIndex,
         selectedWidgetIds = selectedWidgetIds,
         measurementDisplayMode = measurementDisplayMode,
         gridVisible = true,
-        axisVisible = true
+        axisVisible = true,
+        colorArgb = colorArgb,
     )
 }
 
@@ -287,9 +290,9 @@ fun buildMathWidgetsFromRequest(
         MathEditorOperation.NEW_PAGE -> {
             listOf(
                 createMathPageWidget(
-                    center = request.center,
-                    frameWidthPx = request.frameWidthPx,
-                    frameHeightPx = request.frameHeightPx,
+                    center = request.center.toOffset(),
+                    frameWidthPx = request.frameWidthPx.toFloat(),
+                    frameHeightPx = request.frameHeightPx.toFloat(),
                     pageIndex = pageIndex,
                     label = request.label,
                     gridVisible = request.gridVisible,
@@ -318,7 +321,7 @@ fun buildMathWidgetsFromRequest(
             }
             val point = when (request.pointMode) {
                 MathPointDefinitionMode.COORDINATE -> rawPoint
-                MathPointDefinitionMode.INTEGER -> Offset(rawPoint.x.roundToInt().toFloat(), rawPoint.y.roundToInt().toFloat())
+                MathPointDefinitionMode.INTEGER -> MathPoint(rawPoint.x.roundToInt().toDouble(), rawPoint.y.roundToInt().toDouble())
                 MathPointDefinitionMode.INTERSECTION -> {
                     val intersectionObjects = allObjects.filter { it is GeoObject.LineSegment || it is GeoObject.Circle || it is GeoObject.FunctionGraph }
                     nearestIntersection(intersectionObjects, rawPoint, viewport = combinedViewport(widgets)) ?: return emptyList()
@@ -327,17 +330,17 @@ fun buildMathWidgetsFromRequest(
                     val extremumCandidates = selectedGraphWidgets.mapNotNull { (widget, graph) ->
                         nearestExtremumPoint(graph, rawPoint, searchRadiusPx = request.searchRadius, viewport = widget.contentViewportOrDefault(), findMax = false)
                     }
-                    extremumCandidates.minByOrNull { distance(it, rawPoint) } ?: return emptyList()
+                    extremumCandidates.minByOrNull { it.distanceTo(rawPoint) } ?: return emptyList()
                 }
                 MathPointDefinitionMode.EXTREMUM_MAX -> {
                     val extremumCandidates = selectedGraphWidgets.mapNotNull { (widget, graph) ->
                         nearestExtremumPoint(graph, rawPoint, searchRadiusPx = request.searchRadius, viewport = widget.contentViewportOrDefault(), findMax = true)
                     }
-                    extremumCandidates.minByOrNull { distance(it, rawPoint) } ?: return emptyList()
+                    extremumCandidates.minByOrNull { it.distanceTo(rawPoint) } ?: return emptyList()
                 }
             }
             val constrainedPoint = constraintLine?.let { line ->
-                projectPointToLine(point, MathLine(Offset(line.startX, line.startY), Offset(line.endX, line.endY)))
+                projectPointToLine(point, MathLine(MathPoint(line.startX, line.startY), MathPoint(line.endX, line.endY)))
             } ?: point
             val mode = when (request.pointMode) {
                 MathPointDefinitionMode.COORDINATE, MathPointDefinitionMode.INTEGER -> MathWidgetInteractionMode.DIRECT
@@ -352,14 +355,14 @@ fun buildMathWidgetsFromRequest(
                     dependency = dependencySpec,
                     constraintLineWidgetId = request.pointConstraintWidgetId,
                     constraintLineIndex = request.pointConstraintLineIndex,
-                    constraintLineStart = constraintLine?.let { Offset(it.startX, it.startY) },
-                    constraintLineEnd = constraintLine?.let { Offset(it.endX, it.endY) }
+                    constraintLineStart = constraintLine?.let { MathPoint(it.startX, it.startY) },
+                    constraintLineEnd = constraintLine?.let { MathPoint(it.endX, it.endY) },
                 )
             )
         }
 
         MathEditorOperation.LINE -> {
-            val selectedPoints = selectedWidgets.mapNotNull { it.firstPointDocumentOrNull() }
+            val selectedPoints = selectedWidgets.mapNotNull { it.firstPointDocumentMathPointOrNull() }
             val requiredSelectedPointCount = if (request.lineMode == MathLineDefinitionMode.ANGLE) 1 else request.selectedWidgetIds.size
             if (request.selectedWidgetIds.isNotEmpty() && selectedPoints.size < requiredSelectedPointCount) {
                 return emptyList()
@@ -384,7 +387,7 @@ fun buildMathWidgetsFromRequest(
                 representation = request.lineMode.toLineRepresentation(),
                 pageIndex = pageIndex,
                 interactionMode = MathWidgetInteractionMode.DIRECT,
-                dependency = dependencySpec
+                dependency = dependencySpec,
             )
             if (request.lineMode == MathLineDefinitionMode.ANGLE) {
                 listOf(
@@ -407,19 +410,21 @@ fun buildMathWidgetsFromRequest(
             val circle = when (request.circleMode) {
                 MathCircleDefinitionMode.RADIUS -> {
                     val selectedCenter = request.selectedWidgetIds.firstOrNull()?.let { selectedId ->
-                        widgets.firstOrNull { it.id == selectedId }?.firstPointDocumentOrNull()
+                        widgets.firstOrNull { it.id == selectedId }?.firstPointDocumentMathPointOrNull()
                     }
                     if (request.selectedWidgetIds.isNotEmpty() && selectedCenter == null) {
                         return emptyList()
                     }
                     val circleCenter = selectedCenter ?: request.circleCenter ?: return emptyList()
-                    val radius = request.circleRadius ?: request.circleRadiusPoint?.let { radiusPoint -> distance(circleCenter, radiusPoint) } ?: return emptyList()
+                    val radius = request.circleRadius
+                        ?: request.circleRadiusPoint?.let(circleCenter::distanceTo)
+                        ?: return emptyList()
                     GeoObject.Circle(
                         centerX = circleCenter.x,
                         centerY = circleCenter.y,
                         radius = radius,
                         strokeWidth = 4f,
-                        label = request.label
+                        label = request.label,
                     )
                 }
                 MathCircleDefinitionMode.THREE_POINT -> {
@@ -432,7 +437,7 @@ fun buildMathWidgetsFromRequest(
                         centerY = circle.center.y,
                         radius = circle.radius,
                         strokeWidth = 4f,
-                        label = request.label
+                        label = request.label,
                     )
                 }
             }
@@ -534,8 +539,8 @@ fun buildMathWidgetsFromRequest(
         }
 
         MathEditorOperation.MIDPOINT -> {
-            val pair = selectedLine?.let { Offset(it.startX, it.startY) to Offset(it.endX, it.endY) }
-                ?: nearestPointPair(sourceObjects, guess)
+            val pair = selectedLine?.let { MathPoint(it.startX, it.startY) to MathPoint(it.endX, it.endY) }
+                ?: nearestPointPair(sourceObjects, guess.toOffset())?.let { MathPoint.from(it.first) to MathPoint.from(it.second) }
                 ?: return emptyList()
             listOf(createMathPointWidgetAt(midpoint(pair.first, pair.second), label = request.label ?: "中点", interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec))
         }
@@ -545,34 +550,34 @@ fun buildMathWidgetsFromRequest(
         }
 
         MathEditorOperation.PARALLEL -> {
-            val line = selectedLine ?: nearestPointPair(sourceObjects, guess)?.let { pair ->
-                GeoObject.LineSegment(pair.first.x, pair.first.y, pair.second.x, pair.second.y, representation = LineRepresentation.LINE)
+            val line = selectedLine ?: nearestPointPair(sourceObjects, guess.toOffset())?.let { pair ->
+                GeoObject.LineSegment(pair.first.x.toDouble(), pair.first.y.toDouble(), pair.second.x.toDouble(), pair.second.y.toDouble(), representation = LineRepresentation.LINE)
             } ?: return emptyList()
-            val through = request.guess?.let { selectedWidget?.documentToContent(it) } ?: selectedWidget?.contentViewportOrDefault()?.safeCenter() ?: guess
-            val parallel = parallelLineThrough(line, through)
+            val through = request.guess?.toOffset()?.let { selectedWidget?.documentToContent(it) } ?: selectedWidget?.contentViewportOrDefault()?.safeCenter() ?: guess.toOffset()
+            val parallel = parallelLineThrough(line, MathPoint.from(through))
             listOf(widgetFromDocumentObject(parallel, request.label ?: "平行线", selectedWidget, dependencySpec))
         }
 
         MathEditorOperation.PERPENDICULAR -> {
-            val line = selectedLine ?: nearestPointPair(sourceObjects, guess)?.let { pair ->
-                GeoObject.LineSegment(pair.first.x, pair.first.y, pair.second.x, pair.second.y, representation = LineRepresentation.LINE)
+            val line = selectedLine ?: nearestPointPair(sourceObjects, guess.toOffset())?.let { pair ->
+                GeoObject.LineSegment(pair.first.x.toDouble(), pair.first.y.toDouble(), pair.second.x.toDouble(), pair.second.y.toDouble(), representation = LineRepresentation.LINE)
             } ?: return emptyList()
-            val through = request.guess?.let { selectedWidget?.documentToContent(it) } ?: selectedWidget?.contentViewportOrDefault()?.safeCenter() ?: guess
-            val perpendicular = perpendicularLineThrough(line, through)
+            val through = request.guess?.toOffset()?.let { selectedWidget?.documentToContent(it) } ?: selectedWidget?.contentViewportOrDefault()?.safeCenter() ?: guess.toOffset()
+            val perpendicular = perpendicularLineThrough(line, MathPoint.from(through))
             listOf(widgetFromDocumentObject(perpendicular, request.label ?: "垂线", selectedWidget, dependencySpec))
         }
 
         MathEditorOperation.PERPENDICULAR_BISECTOR -> {
-            val line = selectedLine ?: nearestPointPair(sourceObjects, guess)?.let { pair ->
-                GeoObject.LineSegment(pair.first.x, pair.first.y, pair.second.x, pair.second.y, representation = LineRepresentation.LINE)
+            val line = selectedLine ?: nearestPointPair(sourceObjects, guess.toOffset())?.let { pair ->
+                GeoObject.LineSegment(pair.first.x.toDouble(), pair.first.y.toDouble(), pair.second.x.toDouble(), pair.second.y.toDouble(), representation = LineRepresentation.LINE)
             } ?: return emptyList()
             val bisector = perpendicularBisector(line)
             listOf(widgetFromDocumentObject(bisector, request.label ?: "中垂线", selectedWidget, dependencySpec))
         }
 
         MathEditorOperation.EXTEND_LINE -> {
-            val line = selectedLine ?: nearestPointPair(sourceObjects, guess)?.let { pair ->
-                GeoObject.LineSegment(pair.first.x, pair.first.y, pair.second.x, pair.second.y, representation = LineRepresentation.LINE)
+            val line = selectedLine ?: nearestPointPair(sourceObjects, guess.toOffset())?.let { pair ->
+                GeoObject.LineSegment(pair.first.x.toDouble(), pair.first.y.toDouble(), pair.second.x.toDouble(), pair.second.y.toDouble(), representation = LineRepresentation.LINE)
             } ?: return emptyList()
             val extended = extendedLine(line)
             listOf(widgetFromDocumentObject(extended, request.label ?: "延长线", selectedWidget, dependencySpec))
@@ -580,8 +585,8 @@ fun buildMathWidgetsFromRequest(
 
         MathEditorOperation.TANGENT -> {
             val circle = selectedCircle ?: return emptyList()
-            val through = request.guess?.let { selectedWidget?.documentToContent(it) } ?: selectedWidget?.contentViewportOrDefault()?.safeCenter() ?: guess
-            val tangent = tangentLine(circle, through)
+            val through = request.guess?.toOffset()?.let { selectedWidget?.documentToContent(it) } ?: selectedWidget?.contentViewportOrDefault()?.safeCenter() ?: guess.toOffset()
+            val tangent = tangentLine(circle, MathPoint.from(through))
             listOf(widgetFromDocumentObject(tangent, request.label ?: "切线", selectedWidget, dependencySpec))
         }
 
@@ -590,38 +595,55 @@ fun buildMathWidgetsFromRequest(
             if (anchors.size < 3) {
                 return emptyList()
             }
-            val triple = nearestAnchorTriple(anchors, guess)
-            val bisector = angleBisector(triple.first, triple.second, triple.third)
+            val triple = nearestAnchorTriple(anchors, guess.toOffset())
+            val bisector = angleBisector(MathPoint.from(triple.first), MathPoint.from(triple.second), MathPoint.from(triple.third))
             listOf(widgetFromDocumentObject(bisector, request.label ?: "角平分线", selectedWidget, dependencySpec))
         }
 
         MathEditorOperation.ROTATE -> {
             val sourceWidget = selectedWidgets.firstOrNull() ?: return emptyList()
-            val localPivot = request.guess?.let { sourceWidget.documentToContent(it) } ?: sourceWidget.contentViewportOrDefault().safeCenter()
-            val degrees = if (request.useRadians) Math.toDegrees(request.angle.toDouble()).toFloat() else request.angle
-            val rotatedObjects = sourceWidget.geoObjects.map { rotateObject(it, localPivot, degrees) }
+            val localPivot = request.guess?.toOffset()?.let { sourceWidget.documentToContent(it) } ?: sourceWidget.contentViewportOrDefault().safeCenter()
+            val degrees = if (request.useRadians) Math.toDegrees(request.angle) else request.angle
+            val rotatedObjects = sourceWidget.geoObjects.map { rotateObject(it, MathPoint.from(localPivot), degrees) }
             listOf(widgetFromLocalObjects(rotatedObjects, request.label ?: sourceWidget.label ?: "旋转", sourceWidget, dependencySpec))
         }
 
         MathEditorOperation.MIRROR_CENTER -> {
             val sourceWidget = selectedWidgets.firstOrNull() ?: return emptyList()
-            val localCenter = request.guess?.let { sourceWidget.documentToContent(it) } ?: sourceWidget.contentViewportOrDefault().safeCenter()
-            val mirroredObjects = sourceWidget.geoObjects.map { mirrorObjectAcrossPoint(it, localCenter) }
+            val localCenter = request.guess?.toOffset()?.let { sourceWidget.documentToContent(it) } ?: sourceWidget.contentViewportOrDefault().safeCenter()
+            val mirroredObjects = sourceWidget.geoObjects.map { mirrorObjectAcrossPoint(it, MathPoint.from(localCenter)) }
             listOf(widgetFromLocalObjects(mirroredObjects, request.label ?: sourceWidget.label ?: "中心对称", sourceWidget, dependencySpec))
         }
 
         MathEditorOperation.MIRROR_AXIS -> {
             val sourceWidget = selectedWidgets.firstOrNull() ?: return emptyList()
-            val axisStart = request.axisStart?.let { sourceWidget.documentToContent(it) } ?: sourceWidget.contentViewportOrDefault().topLeft()
-            val axisEnd = request.axisEnd?.let { sourceWidget.documentToContent(it) } ?: Offset(sourceWidget.contentViewportOrDefault().right, sourceWidget.contentViewportOrDefault().top)
-            val mirroredObjects = sourceWidget.geoObjects.map { mirrorObjectAcrossLine(it, axisStart, axisEnd) }
+            val axisStart = request.axisStart?.toOffset()?.let { sourceWidget.documentToContent(it) } ?: sourceWidget.contentViewportOrDefault().topLeft()
+            val axisEnd = request.axisEnd?.toOffset()?.let { sourceWidget.documentToContent(it) } ?: Offset(sourceWidget.contentViewportOrDefault().right, sourceWidget.contentViewportOrDefault().top)
+            val mirroredObjects = sourceWidget.geoObjects.map { mirrorObjectAcrossLine(it, MathPoint.from(axisStart), MathPoint.from(axisEnd)) }
             listOf(widgetFromLocalObjects(mirroredObjects, request.label ?: sourceWidget.label ?: "轴对称", sourceWidget, dependencySpec))
         }
     }
 
     return createdWidgets.map { widget ->
-        widget.copy(measurementDisplayMode = request.measurementDisplayMode)
+        widget.copy(
+            geoObjects = widget.geoObjects.map { it.withPrimaryColor(request.colorArgb) },
+            measurementDisplayMode = request.measurementDisplayMode,
+        )
     }
+}
+
+internal fun GeoObject.primaryColor(): Int = when (this) {
+    is GeoObject.Point -> color
+    is GeoObject.LineSegment -> color
+    is GeoObject.Circle -> color
+    is GeoObject.FunctionGraph -> color
+}
+
+internal fun GeoObject.withPrimaryColor(colorArgb: Int): GeoObject = when (this) {
+    is GeoObject.Point -> copy(color = colorArgb)
+    is GeoObject.LineSegment -> copy(color = colorArgb)
+    is GeoObject.Circle -> copy(color = colorArgb)
+    is GeoObject.FunctionGraph -> copy(color = colorArgb)
 }
 
 private fun widgetFromDocumentObject(
@@ -688,17 +710,25 @@ fun MathWidget.toMathEditorRequest(
     widgets: List<MathWidget>
 ): MathEditorRequest {
     dependency?.let { dependency ->
-        return dependency.toRequest(selectedWidgetIndex)
+        return dependency.toRequest(selectedWidgetIndex).copy(
+            colorArgb = geoObjects.firstOrNull()?.primaryColor() ?: dependency.colorArgb,
+        )
     }
 
     val operation = inferredMathEditorOperation()
     val origin = bounds.safeCenter()
-    val baseRequest = defaultMathEditorRequest(operation, origin, selectedWidgetIndex, widgets)
+    val baseRequest = defaultMathEditorRequest(
+        operation,
+        origin,
+        selectedWidgetIndex,
+        widgets,
+        geoObjects.firstOrNull()?.primaryColor() ?: android.graphics.Color.BLACK,
+    )
 
     return when (operation) {
         MathEditorOperation.POINT -> {
             val point = geoObjects.firstOrNull { it is GeoObject.Point } as? GeoObject.Point
-            val documentPoint = point?.let { contentToDocument(Offset(it.x, it.y)) } ?: origin
+            val documentPoint = point?.let { contentToDocument(MathPoint(it.x, it.y)) } ?: MathPoint.from(origin)
             baseRequest.copy(
                 pointMode = MathPointDefinitionMode.COORDINATE,
                 point = documentPoint,
@@ -715,8 +745,8 @@ fun MathWidget.toMathEditorRequest(
             val line = geoObjects.firstOrNull { it is GeoObject.LineSegment } as? GeoObject.LineSegment
             baseRequest.copy(
                 lineMode = line?.representation?.toLineDefinitionMode() ?: MathLineDefinitionMode.SEGMENT,
-                lineStart = line?.let { contentToDocument(Offset(it.startX, it.startY)) },
-                lineEnd = line?.let { contentToDocument(Offset(it.endX, it.endY)) },
+                lineStart = line?.let { contentToDocument(MathPoint(it.startX, it.startY)) },
+                lineEnd = line?.let { contentToDocument(MathPoint(it.endX, it.endY)) },
                 label = line?.label ?: label,
                 measurementDisplayMode = measurementDisplayMode,
                 gridVisible = gridVisible,
@@ -726,13 +756,13 @@ fun MathWidget.toMathEditorRequest(
 
         MathEditorOperation.CIRCLE -> {
             val circle = geoObjects.firstOrNull { it is GeoObject.Circle } as? GeoObject.Circle
-            val centerPoint = circle?.let { contentToDocument(Offset(it.centerX, it.centerY)) } ?: origin
-            val radiusPoint = circle?.let { contentToDocument(Offset(it.centerX + it.radius, it.centerY)) }
+            val centerPoint = circle?.let { contentToDocument(MathPoint(it.centerX, it.centerY)) } ?: MathPoint.from(origin)
+            val radiusPoint = circle?.let { contentToDocument(MathPoint(it.centerX + it.radius, it.centerY)) }
             baseRequest.copy(
                 circleMode = MathCircleDefinitionMode.RADIUS,
                 circleCenter = centerPoint,
                 circleRadiusPoint = radiusPoint,
-                circleRadius = if (circle != null && radiusPoint != null) distance(centerPoint, radiusPoint) else baseRequest.circleRadius,
+                circleRadius = if (circle != null && radiusPoint != null) circle.radius else baseRequest.circleRadius,
                 label = circle?.label ?: label,
                 measurementDisplayMode = measurementDisplayMode,
                 gridVisible = gridVisible,
@@ -805,38 +835,38 @@ private fun MathLineDefinitionMode.toLineRepresentation(): LineRepresentation {
 }
 
 fun resolveAngleLengthLineEnd(
-    start: Offset,
-    candidate: Offset,
-    lockedAngleDegrees: Float?,
-    lockedLength: Float?
-): Offset {
+    start: MathPoint,
+    candidate: MathPoint,
+    lockedAngleDegrees: Double?,
+    lockedLength: Double?
+): MathPoint {
     val dx = candidate.x - start.x
     val dy = candidate.y - start.y
     val candidateLength = hypot(dx, dy)
-    val length = lockedLength?.takeIf { it > 0f } ?: candidateLength.takeIf { it > 1e-4f } ?: 120f
+    val length = lockedLength?.takeIf { it > 0.0 } ?: candidateLength.takeIf { it > 1e-4 } ?: 120.0
     if (lockedAngleDegrees == null) {
-        return if (lockedLength != null && candidateLength > 1e-4f) {
+        return if (lockedLength != null && candidateLength > 1e-4) {
             val directionX = dx / candidateLength
             val directionY = dy / candidateLength
-            Offset(start.x + directionX * length, start.y + directionY * length)
+            MathPoint(start.x + directionX * length, start.y + directionY * length)
         } else {
             candidate
         }
     }
 
-    val candidateAngle = if (candidateLength > 1e-4f) {
-        Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+    val candidateAngle = if (candidateLength > 1e-4) {
+        Math.toDegrees(atan2(dy, dx)).toFloat()
     } else {
         -90f
     }
     val northDelta = shortestAngleDelta(-90f, candidateAngle)
     val southDelta = shortestAngleDelta(90f, candidateAngle)
     val baseAngle = if (abs(northDelta) <= abs(southDelta)) -90f else 90f
-    val signedAngle = lockedAngleDegrees.coerceIn(0f, 90f) * if (shortestAngleDelta(baseAngle, candidateAngle) < 0f) -1f else 1f
-    val finalAngleRadians = Math.toRadians((baseAngle + signedAngle).toDouble())
-    return Offset(
-        x = start.x + cos(finalAngleRadians).toFloat() * length,
-        y = start.y + sin(finalAngleRadians).toFloat() * length
+    val signedAngle = lockedAngleDegrees.coerceIn(0.0, 90.0) * if (shortestAngleDelta(baseAngle, candidateAngle) < 0f) -1.0 else 1.0
+    val finalAngleRadians = Math.toRadians(baseAngle.toDouble() + signedAngle)
+    return MathPoint(
+        x = start.x + cos(finalAngleRadians) * length,
+        y = start.y + sin(finalAngleRadians) * length,
     )
 }
 
@@ -864,11 +894,6 @@ fun shortestAngleDelta(fromDegrees: Float, toDegrees: Float): Float {
 
 fun MathWidget.firstLineSegmentOrNull(): GeoObject.LineSegment? {
     return geoObjects.firstOrNull { it is GeoObject.LineSegment } as? GeoObject.LineSegment
-}
-
-private fun MathWidget.firstPointDocumentOrNull(): Offset? {
-    val point = geoObjects.firstOrNull { it is GeoObject.Point } as? GeoObject.Point ?: return null
-    return contentToDocument(Offset(point.x, point.y))
 }
 
 private fun MathWidget.firstCircleOrNull(): GeoObject.Circle? {
@@ -913,7 +938,7 @@ private fun nearestPointPair(objects: List<GeoObject>, guess: Offset): Pair<Offs
         for (secondIndex in firstIndex + 1 until points.size) {
             val first = points[firstIndex]
             val second = points[secondIndex]
-            val score = distance(midpoint(first, second), guess)
+            val score = distance(midpoint(MathPoint.from(first), MathPoint.from(second)).toOffset(), guess)
             if (score < bestScore) {
                 bestScore = score
                 bestPair = first to second
@@ -925,10 +950,10 @@ private fun nearestPointPair(objects: List<GeoObject>, guess: Offset): Pair<Offs
 
 private fun lineFromPoints(first: Offset, second: Offset): GeoObject.LineSegment {
     return GeoObject.LineSegment(
-        startX = first.x,
-        startY = first.y,
-        endX = second.x,
-        endY = second.y,
+        startX = first.x.toDouble(),
+        startY = first.y.toDouble(),
+        endX = second.x.toDouble(),
+        endY = second.y.toDouble(),
         representation = LineRepresentation.LINE
     )
 }
@@ -937,14 +962,14 @@ private fun collectAnchorPoints(objects: List<GeoObject>): List<Offset> {
     val points = mutableListOf<Offset>()
     objects.forEach { objectItem ->
         when (objectItem) {
-            is GeoObject.Point -> points += Offset(objectItem.x, objectItem.y)
+            is GeoObject.Point -> points += MathPoint(objectItem.x, objectItem.y).toOffset()
             is GeoObject.LineSegment -> {
-                points += Offset(objectItem.startX, objectItem.startY)
-                points += Offset(objectItem.endX, objectItem.endY)
+                points += MathPoint(objectItem.startX, objectItem.startY).toOffset()
+                points += MathPoint(objectItem.endX, objectItem.endY).toOffset()
             }
             is GeoObject.Circle -> {
-                points += Offset(objectItem.centerX, objectItem.centerY)
-                points += Offset(objectItem.centerX + objectItem.radius, objectItem.centerY)
+                points += MathPoint(objectItem.centerX, objectItem.centerY).toOffset()
+                points += MathPoint(objectItem.centerX + objectItem.radius, objectItem.centerY).toOffset()
             }
             is GeoObject.FunctionGraph -> Unit
         }

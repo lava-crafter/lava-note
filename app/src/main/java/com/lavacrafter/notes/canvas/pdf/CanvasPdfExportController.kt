@@ -25,6 +25,7 @@ import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathRenderConfig
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.PageLayout
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +42,7 @@ internal data class CanvasPdfExportSnapshot(
     val pageContents: List<PageContentData>,
     val imageObjects: List<ImageObjectData>,
     val noteContentFileStore: NoteContentFileStore?,
+    val mathRenderConfig: MathRenderConfig = MathRenderConfig.Default,
 )
 
 internal class CanvasPdfExportController(
@@ -114,6 +116,7 @@ internal class CanvasPdfExportController(
                         imageObjects = snapshot.imageObjects,
                         noteContentFileStore = snapshot.noteContentFileStore,
                         options = exportOptions,
+                        mathRenderConfig = snapshot.mathRenderConfig,
                     )
                 }
                 onSuccess()

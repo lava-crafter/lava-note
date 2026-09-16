@@ -53,4 +53,8 @@ internal class MathInputHandler(
     fun onTouchEvent(event: MotionEvent): Boolean {
         return mathTouchRouter.onTouchEvent(event)
     }
+
+    fun cancelInteraction() {
+        mathTouchRouter.cancelInteraction()
+    }
 }

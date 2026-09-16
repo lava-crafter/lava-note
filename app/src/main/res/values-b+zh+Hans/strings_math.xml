@@ -188,4 +188,8 @@
     <string name="math_operation_mirror_axis">轴对称</string>
     <string name="math_not_selected">未选择</string>
     <string name="math_point_selection_summary">%1$s (%2$s, %3$s)</string>
+    <string name="math_element_color">元素颜色</string>
+    <string name="math_custom_color_hex">自定义颜色（#RRGGBB）</string>
+    <string name="math_value_result">计算值：%1$s</string>
+    <string name="math_invalid_numeric_expression">请输入有效的常量或 LaTeX 表达式</string>
 </resources>

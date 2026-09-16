@@ -49,11 +49,26 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
+import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
+
+@Composable
+internal fun MathNumericSupportingText(text: String, positive: Boolean = false, coordinate: Boolean = false) {
+    if (text.isBlank()) return
+    val value = when {
+        coordinate -> parseMathCoordinate(text)
+        positive -> parseMathNumericValue(text, 0.0..MAX_MATH_DOCUMENT_COORDINATE)
+        else -> parseMathNumericValue(text)
+    }
+    if (value == null || (positive && value.doubleValue <= 0.0)) {
+        Text(stringResource(R.string.math_invalid_numeric_expression))
+    } else {
+        Text(stringResource(R.string.math_value_result, MathNumberFormatter.format(value.doubleValue, MAX_MATH_DECIMAL_PLACES)))
+    }
+}
 
 /** Raw math-editor fields retained separately from the parsed request. */
 data class MathEditorDraft(
@@ -105,6 +120,7 @@ data class MathEditorDraft(
     val measurementDisplayMode: MathMeasurementDisplayMode,
     val gridVisible: Boolean,
     val axisVisible: Boolean,
+    val colorArgb: Int = android.graphics.Color.BLACK,
 ) {
     companion object {
         fun fromRequest(source: MathEditorRequest): MathEditorDraft {
@@ -122,45 +138,105 @@ data class MathEditorDraft(
                 circleMode = request.circleMode,
                 pointConstraintWidgetId = request.pointConstraintWidgetId,
                 pointConstraintLineIndex = request.pointConstraintLineIndex,
-                pointX = request.point?.x?.toString().orEmpty(),
-                pointY = request.point?.y?.toString().orEmpty(),
-                lineStartX = request.lineStart?.x?.toString().orEmpty(),
-                lineStartY = request.lineStart?.y?.toString().orEmpty(),
-                lineEndX = request.lineEnd?.x?.toString().orEmpty(),
-                lineEndY = request.lineEnd?.y?.toString().orEmpty(),
-                lineAngleDegrees = request.lineAngleDegrees?.toString().orEmpty(),
-                lineLengthInput = request.lineLength?.toString().orEmpty(),
-                circleCenterX = request.circleCenter?.x?.toString().orEmpty(),
-                circleCenterY = request.circleCenter?.y?.toString().orEmpty(),
-                circleRadius = request.circleRadius?.toString().orEmpty(),
-                circleRadiusPointX = request.circleRadiusPoint?.x?.toString().orEmpty(),
-                circleRadiusPointY = request.circleRadiusPoint?.y?.toString().orEmpty(),
-                circlePoint1X = request.circlePoint1?.x?.toString().orEmpty(),
-                circlePoint1Y = request.circlePoint1?.y?.toString().orEmpty(),
-                circlePoint2X = request.circlePoint2?.x?.toString().orEmpty(),
-                circlePoint2Y = request.circlePoint2?.y?.toString().orEmpty(),
-                circlePoint3X = request.circlePoint3?.x?.toString().orEmpty(),
-                circlePoint3Y = request.circlePoint3?.y?.toString().orEmpty(),
-                guessX = request.guess?.x?.toString().orEmpty(),
-                guessY = request.guess?.y?.toString().orEmpty(),
-                searchStartValue = request.searchStartValue?.toString().orEmpty(),
-                searchEndValue = request.searchEndValue?.toString().orEmpty(),
+                pointX = request.point?.x?.let(::editableMathDouble).orEmpty(),
+                pointY = request.point?.y?.let(::editableMathDouble).orEmpty(),
+                lineStartX = request.lineStart?.x?.let(::editableMathDouble).orEmpty(),
+                lineStartY = request.lineStart?.y?.let(::editableMathDouble).orEmpty(),
+                lineEndX = request.lineEnd?.x?.let(::editableMathDouble).orEmpty(),
+                lineEndY = request.lineEnd?.y?.let(::editableMathDouble).orEmpty(),
+                lineAngleDegrees = request.lineAngleDegrees?.let(::editableMathDouble).orEmpty(),
+                lineLengthInput = request.lineLength?.let(::editableMathDouble).orEmpty(),
+                circleCenterX = request.circleCenter?.x?.let(::editableMathDouble).orEmpty(),
+                circleCenterY = request.circleCenter?.y?.let(::editableMathDouble).orEmpty(),
+                circleRadius = request.circleRadius?.let(::editableMathDouble).orEmpty(),
+                circleRadiusPointX = request.circleRadiusPoint?.x?.let(::editableMathDouble).orEmpty(),
+                circleRadiusPointY = request.circleRadiusPoint?.y?.let(::editableMathDouble).orEmpty(),
+                circlePoint1X = request.circlePoint1?.x?.let(::editableMathDouble).orEmpty(),
+                circlePoint1Y = request.circlePoint1?.y?.let(::editableMathDouble).orEmpty(),
+                circlePoint2X = request.circlePoint2?.x?.let(::editableMathDouble).orEmpty(),
+                circlePoint2Y = request.circlePoint2?.y?.let(::editableMathDouble).orEmpty(),
+                circlePoint3X = request.circlePoint3?.x?.let(::editableMathDouble).orEmpty(),
+                circlePoint3Y = request.circlePoint3?.y?.let(::editableMathDouble).orEmpty(),
+                guessX = request.guess?.x?.let(::editableMathDouble).orEmpty(),
+                guessY = request.guess?.y?.let(::editableMathDouble).orEmpty(),
+                searchStartValue = request.searchStartValue?.let(::editableMathDouble).orEmpty(),
+                searchEndValue = request.searchEndValue?.let(::editableMathDouble).orEmpty(),
                 searchSelectionMode = request.searchSelectionMode,
-                searchRadius = request.searchRadius.toString(),
-                frameWidth = request.frameWidthPx.toString(),
-                frameHeight = request.frameHeightPx.toString(),
+                searchRadius = editableMathDouble(request.searchRadius),
+                frameWidth = editableMathDouble(request.frameWidthPx),
+                frameHeight = editableMathDouble(request.frameHeightPx),
                 nDivision = request.n.toString(),
-                angleValue = request.angle.toString(),
+                angleValue = editableMathDouble(request.angle),
                 useRadians = request.useRadians,
-                axisStartX = request.axisStart?.x?.toString().orEmpty(),
-                axisStartY = request.axisStart?.y?.toString().orEmpty(),
-                axisEndX = request.axisEnd?.x?.toString().orEmpty(),
-                axisEndY = request.axisEnd?.y?.toString().orEmpty(),
+                axisStartX = request.axisStart?.x?.let(::editableMathDouble).orEmpty(),
+                axisStartY = request.axisStart?.y?.let(::editableMathDouble).orEmpty(),
+                axisEndX = request.axisEnd?.x?.let(::editableMathDouble).orEmpty(),
+                axisEndY = request.axisEnd?.y?.let(::editableMathDouble).orEmpty(),
                 measurementDisplayMode = request.measurementDisplayMode,
                 gridVisible = request.gridVisible,
                 axisVisible = request.axisVisible,
+                colorArgb = request.colorArgb,
             )
         }
+    }
+}
+
+internal fun MathEditorDraft.hasValidNumericInputs(): Boolean {
+    fun optionalCoordinate(value: String) = value.isBlank() || parseMathCoordinate(value) != null
+    fun optionalScalar(value: String) = value.isBlank() || parseMathNumericValue(value) != null
+    fun optionalPositive(value: String) = value.isBlank() ||
+        (parseMathNumericValue(value, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) > 0.0
+    fun requiredPositive(value: String) = value.isNotBlank() && optionalPositive(value)
+    fun optionalPoint(x: String, y: String) = if (x.isBlank() && y.isBlank()) {
+        true
+    } else {
+        x.isNotBlank() && y.isNotBlank() && parseMathCoordinate(x) != null && parseMathCoordinate(y) != null
+    }
+    fun requiredPoint(x: String, y: String) =
+        x.isNotBlank() && y.isNotBlank() && parseMathCoordinate(x) != null && parseMathCoordinate(y) != null
+    fun optionalRange(start: String, end: String) = if (start.isBlank() && end.isBlank()) {
+        true
+    } else {
+        start.isNotBlank() && end.isNotBlank() && parseMathCoordinate(start) != null && parseMathCoordinate(end) != null
+    }
+    fun searchInputs() = optionalPoint(guessX, guessY) && optionalRange(searchStartValue, searchEndValue)
+
+    return when (operation) {
+        MathEditorOperation.NEW_PAGE -> requiredPositive(frameWidth) && requiredPositive(frameHeight)
+        MathEditorOperation.POINT -> when (pointMode) {
+            MathPointDefinitionMode.COORDINATE,
+            MathPointDefinitionMode.INTEGER -> requiredPoint(pointX, pointY)
+            MathPointDefinitionMode.INTERSECTION,
+            MathPointDefinitionMode.EXTREMUM_MIN,
+            MathPointDefinitionMode.EXTREMUM_MAX -> searchInputs()
+        }
+        MathEditorOperation.LINE -> optionalPoint(lineStartX, lineStartY) &&
+            optionalPoint(lineEndX, lineEndY) &&
+            (lineMode != MathLineDefinitionMode.ANGLE ||
+                (optionalScalar(lineAngleDegrees) && optionalPositive(lineLengthInput)))
+        MathEditorOperation.CIRCLE -> when (circleMode) {
+            MathCircleDefinitionMode.RADIUS -> optionalPoint(circleCenterX, circleCenterY) &&
+                optionalPoint(circleRadiusPointX, circleRadiusPointY) && optionalPositive(circleRadius)
+            MathCircleDefinitionMode.THREE_POINT -> optionalPoint(circlePoint1X, circlePoint1Y) &&
+                optionalPoint(circlePoint2X, circlePoint2Y) && optionalPoint(circlePoint3X, circlePoint3Y)
+        }
+        MathEditorOperation.INTERSECTION,
+        MathEditorOperation.ZERO,
+        MathEditorOperation.EXTREMUM_MIN,
+        MathEditorOperation.EXTREMUM_MAX,
+        MathEditorOperation.PARALLEL,
+        MathEditorOperation.PERPENDICULAR,
+        MathEditorOperation.PERPENDICULAR_BISECTOR,
+        MathEditorOperation.EXTEND_LINE,
+        MathEditorOperation.TANGENT,
+        MathEditorOperation.ANGLE_BISECTOR,
+        MathEditorOperation.MIRROR_CENTER -> searchInputs()
+        MathEditorOperation.N_DIVISION -> evaluateMathInteger(nDivision, minimum = 2) != null
+        MathEditorOperation.ROTATE -> searchInputs() && optionalScalar(angleValue)
+        MathEditorOperation.MIRROR_AXIS -> searchInputs() && optionalPoint(axisStartX, axisStartY) &&
+            optionalPoint(axisEndX, axisEndY)
+        MathEditorOperation.FUNCTION,
+        MathEditorOperation.MIDPOINT -> true
     }
 }
 
@@ -177,6 +253,8 @@ fun MathEditorDialog(
     modifier: Modifier = Modifier,
     retainedDraft: MathEditorDraft? = null,
     onDraftChange: (MathEditorDraft?) -> Unit = {},
+    colorPresets: List<Int> = QuickColorSettingsSnapshot.DefaultPenColors,
+    onColorSelected: (Int) -> Unit = {},
 ) {
     if (!visible) {
         return
@@ -233,6 +311,7 @@ fun MathEditorDialog(
     var measurementDisplayMode by remember { mutableStateOf(initialDraft.measurementDisplayMode) }
     var gridVisible by remember { mutableStateOf(initialDraft.gridVisible) }
     var axisVisible by remember { mutableStateOf(initialDraft.axisVisible) }
+    var colorArgb by remember { mutableStateOf(initialDraft.colorArgb) }
 
     fun buildRequest(): MathEditorRequest {
         val effectivePointMode = if (
@@ -254,39 +333,40 @@ fun MathEditorDialog(
             pointMode = effectivePointMode,
             lineMode = lineMode,
             circleMode = circleMode,
-            point = pointX.toFloatOrNull()?.let { x -> pointY.toFloatOrNull()?.let { y -> Offset(x, y) } },
+            point = parseMathPoint(pointX, pointY),
             pointConstraintWidgetId = pointConstraintWidgetId,
             pointConstraintLineIndex = pointConstraintLineIndex,
-            lineStart = lineStartX.toFloatOrNull()?.let { x -> lineStartY.toFloatOrNull()?.let { y -> Offset(x, y) } },
-            lineEnd = lineEndX.toFloatOrNull()?.let { x -> lineEndY.toFloatOrNull()?.let { y -> Offset(x, y) } },
-            lineAngleDegrees = lineAngleDegrees.toFloatOrNull(),
-            lineLength = lineLengthInput.toFloatOrNull()?.takeIf { it > 0f },
-            circleCenter = circleCenterX.toFloatOrNull()?.let { x -> circleCenterY.toFloatOrNull()?.let { y -> Offset(x, y) } },
-            circleRadius = circleRadius.toFloatOrNull(),
-            circleRadiusPoint = circleRadiusPointX.toFloatOrNull()?.let { x -> circleRadiusPointY.toFloatOrNull()?.let { y -> Offset(x, y) } },
-            circlePoint1 = circlePoint1X.toFloatOrNull()?.let { x -> circlePoint1Y.toFloatOrNull()?.let { y -> Offset(x, y) } },
-            circlePoint2 = circlePoint2X.toFloatOrNull()?.let { x -> circlePoint2Y.toFloatOrNull()?.let { y -> Offset(x, y) } },
-            circlePoint3 = circlePoint3X.toFloatOrNull()?.let { x -> circlePoint3Y.toFloatOrNull()?.let { y -> Offset(x, y) } },
+            lineStart = parseMathPoint(lineStartX, lineStartY),
+            lineEnd = parseMathPoint(lineEndX, lineEndY),
+            lineAngleDegrees = parseMathNumericValue(lineAngleDegrees)?.doubleValue,
+            lineLength = parseMathNumericValue(lineLengthInput, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue?.takeIf { it > 0.0 },
+            circleCenter = parseMathPoint(circleCenterX, circleCenterY),
+            circleRadius = parseMathNumericValue(circleRadius, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue?.takeIf { it > 0.0 },
+            circleRadiusPoint = parseMathPoint(circleRadiusPointX, circleRadiusPointY),
+            circlePoint1 = parseMathPoint(circlePoint1X, circlePoint1Y),
+            circlePoint2 = parseMathPoint(circlePoint2X, circlePoint2Y),
+            circlePoint3 = parseMathPoint(circlePoint3X, circlePoint3Y),
             expression = expression,
             variableName = variableName.ifBlank { "x" },
             label = creationLabel.trim().ifBlank { null },
-            frameWidthPx = frameWidth.toFloatOrNull() ?: 640f,
-            frameHeightPx = frameHeight.toFloatOrNull() ?: 420f,
-            guess = guessX.toFloatOrNull()?.let { x -> guessY.toFloatOrNull()?.let { y -> Offset(x, y) } },
-            searchStartValue = searchStartValue.toFloatOrNull(),
-            searchEndValue = searchEndValue.toFloatOrNull(),
+            frameWidthPx = parseMathNumericValue(frameWidth, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue?.takeIf { it > 0.0 } ?: 640.0,
+            frameHeightPx = parseMathNumericValue(frameHeight, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue?.takeIf { it > 0.0 } ?: 420.0,
+            guess = parseMathPoint(guessX, guessY),
+            searchStartValue = parseMathCoordinate(searchStartValue)?.doubleValue,
+            searchEndValue = parseMathCoordinate(searchEndValue)?.doubleValue,
             searchSelectionMode = searchSelectionMode,
-            searchRadius = searchRadius.toFloatOrNull() ?: 250f,
-            n = nDivision.toIntOrNull()?.coerceAtLeast(2) ?: 2,
-            angle = angleValue.toFloatOrNull() ?: 0f,
+            searchRadius = parseMathNumericValue(searchRadius, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue?.takeIf { it > 0.0 } ?: 250.0,
+            n = evaluateMathInteger(nDivision, minimum = 2) ?: 2,
+            angle = parseMathNumericValue(angleValue)?.doubleValue ?: 0.0,
             useRadians = useRadians,
-            axisStart = axisStartX.toFloatOrNull()?.let { x -> axisStartY.toFloatOrNull()?.let { y -> Offset(x, y) } },
-            axisEnd = axisEndX.toFloatOrNull()?.let { x -> axisEndY.toFloatOrNull()?.let { y -> Offset(x, y) } },
+            axisStart = parseMathPoint(axisStartX, axisStartY),
+            axisEnd = parseMathPoint(axisEndX, axisEndY),
             selectedWidgetIndex = request.selectedWidgetIndex,
             selectedWidgetIds = request.selectedWidgetIds,
             measurementDisplayMode = measurementDisplayMode,
             gridVisible = gridVisible,
-            axisVisible = axisVisible
+            axisVisible = axisVisible,
+            colorArgb = colorArgb,
         )
     }
 
@@ -340,6 +420,7 @@ fun MathEditorDialog(
             measurementDisplayMode = measurementDisplayMode,
             gridVisible = gridVisible,
             axisVisible = axisVisible,
+            colorArgb = colorArgb,
         )
     }
 
@@ -391,6 +472,7 @@ fun MathEditorDialog(
         measurementDisplayMode = draft.measurementDisplayMode
         gridVisible = draft.gridVisible
         axisVisible = draft.axisVisible
+        colorArgb = draft.colorArgb
     }
 
     fun emitRequest() {
@@ -400,10 +482,11 @@ fun MathEditorDialog(
     }
 
     val currentRequest = buildRequest()
+    val allNumericExpressionsValid = buildDraft(currentRequest).hasValidNumericInputs()
     val selectionHint = selectionHintFor(currentRequest, widgets)
     val previewWidgets = remember(currentRequest, widgets, pageIndex) { buildMathWidgetsFromRequest(currentRequest, widgets, pageIndex = pageIndex) }
     val canPreview = previewWidgets.isNotEmpty()
-    val canCreate = canPreview && !(
+    val canCreate = canPreview && allNumericExpressionsValid && !(
         currentRequest.operation == MathEditorOperation.POINT &&
             currentRequest.pointMode == MathPointDefinitionMode.INTERSECTION &&
             currentRequest.point == null
@@ -442,12 +525,12 @@ fun MathEditorDialog(
     val selectedLinePointWidgets = currentRequest.selectedWidgetIds.take(2).map { widgetId ->
         widgets.firstOrNull { it.id == widgetId }
     }
-    val selectedLinePoints = selectedLinePointWidgets.mapNotNull { it.firstPointDocumentOrNull() }
+    val selectedLinePoints = selectedLinePointWidgets.mapNotNull { it?.firstPointDocumentMathPointOrNull() }
     val selectedLineLength = if (currentRequest.lineMode == MathLineDefinitionMode.ANGLE) {
-        currentRequest.lineStart?.let { start -> currentRequest.lineEnd?.let { end -> distance(start, end) } }
+        currentRequest.lineStart?.let { start -> currentRequest.lineEnd?.let(start::distanceTo) }
     } else {
         selectedLinePoints.takeIf { it.size == 2 }?.let { points ->
-            distance(points[0], points[1])
+            points[0].distanceTo(points[1])
         }
     }
 
@@ -503,6 +586,19 @@ fun MathEditorDialog(
             }
 
             HorizontalDivider()
+
+            if (operation != MathEditorOperation.NEW_PAGE) {
+                MathElementColorPicker(
+                    colorArgb = colorArgb,
+                    onColorChange = {
+                        colorArgb = it
+                        onColorSelected(it)
+                        emitRequest()
+                    },
+                    presets = colorPresets,
+                )
+                HorizontalDivider()
+            }
 
             if (operation != MathEditorOperation.LINE && operation != MathEditorOperation.CIRCLE && operation != MathEditorOperation.FUNCTION) {
                 Text(stringResource(R.string.math_tools), style = MaterialTheme.typography.labelLarge)
@@ -579,6 +675,8 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_x)) },
+                    supportingText = { MathNumericSupportingText(pointX, coordinate = true) },
+                    isError = pointX.isNotBlank() && parseMathCoordinate(pointX) == null,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -589,6 +687,8 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_y)) },
+                    supportingText = { MathNumericSupportingText(pointY, coordinate = true) },
+                    isError = pointY.isNotBlank() && parseMathCoordinate(pointY) == null,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -651,6 +751,8 @@ fun MathEditorDialog(
                             emitRequest()
                         },
                         label = { Text(stringResource(R.string.math_angle)) },
+                        supportingText = { MathNumericSupportingText(lineAngleDegrees) },
+                        isError = lineAngleDegrees.isNotBlank() && parseMathNumericValue(lineAngleDegrees) == null,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -661,6 +763,9 @@ fun MathEditorDialog(
                             emitRequest()
                         },
                         label = { Text(stringResource(R.string.math_length)) },
+                        supportingText = { MathNumericSupportingText(lineLengthInput, positive = true) },
+                        isError = lineLengthInput.isNotBlank() &&
+                            (parseMathNumericValue(lineLengthInput, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) <= 0.0,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -705,6 +810,9 @@ fun MathEditorDialog(
                             emitRequest()
                         },
                         label = { Text(stringResource(R.string.math_radius_value)) },
+                        supportingText = { MathNumericSupportingText(circleRadius, positive = true) },
+                        isError = circleRadius.isNotBlank() &&
+                            (parseMathNumericValue(circleRadius, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) <= 0.0,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -719,6 +827,8 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_width)) },
+                    supportingText = { MathNumericSupportingText(frameWidth, positive = true) },
+                    isError = (parseMathNumericValue(frameWidth, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) <= 0.0,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -729,6 +839,8 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_height)) },
+                    supportingText = { MathNumericSupportingText(frameHeight, positive = true) },
+                    isError = (parseMathNumericValue(frameHeight, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) <= 0.0,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -823,20 +935,24 @@ fun MathEditorDialog(
                 OutlinedTextField(
                     value = searchStartValue,
                     onValueChange = {
-                        searchStartValue = it.filter { ch -> ch.isDigit() || ch == '.' || ch == '-' }
+                        searchStartValue = it
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_search_start_value)) },
+                    supportingText = { MathNumericSupportingText(searchStartValue, coordinate = true) },
+                    isError = searchStartValue.isNotBlank() && parseMathCoordinate(searchStartValue) == null,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = searchEndValue,
                     onValueChange = {
-                        searchEndValue = it.filter { ch -> ch.isDigit() || ch == '.' || ch == '-' }
+                        searchEndValue = it
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_search_end_value)) },
+                    supportingText = { MathNumericSupportingText(searchEndValue, coordinate = true) },
+                    isError = searchEndValue.isNotBlank() && parseMathCoordinate(searchEndValue) == null,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -847,6 +963,8 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_guess_x)) },
+                    supportingText = { MathNumericSupportingText(guessX, coordinate = true) },
+                    isError = guessX.isNotBlank() && parseMathCoordinate(guessX) == null,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -857,6 +975,8 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_guess_y)) },
+                    supportingText = { MathNumericSupportingText(guessY, coordinate = true) },
+                    isError = guessY.isNotBlank() && parseMathCoordinate(guessY) == null,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -870,6 +990,8 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_angle)) },
+                    supportingText = { MathNumericSupportingText(angleValue) },
+                    isError = angleValue.isNotBlank() && parseMathNumericValue(angleValue) == null,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -964,6 +1086,7 @@ data class MathFunctionSettingsDraft(
     val expressionText: String,
     val variableText: String,
     val displayMode: MathMeasurementDisplayMode,
+    val colorArgb: Int = android.graphics.Color.BLACK,
 ) {
     companion object {
         fun fromWidget(widget: MathWidget, graph: GeoObject.FunctionGraph): MathFunctionSettingsDraft =
@@ -971,6 +1094,7 @@ data class MathFunctionSettingsDraft(
                 widget.dependency?.expression ?: graph.expression,
                 (widget.dependency?.variableName ?: graph.variableName).ifBlank { "x" },
                 widget.measurementDisplayMode,
+                graph.color,
             )
     }
 }
@@ -987,6 +1111,7 @@ fun MathFunctionSettingsDialog(
     modifier: Modifier = Modifier,
     retainedDraft: MathFunctionSettingsDraft? = null,
     onDraftStateChange: (MathFunctionSettingsDraft?) -> Unit = {},
+    colorPresets: List<Int> = QuickColorSettingsSnapshot.DefaultPenColors,
 ) {
     if (!visible || widget == null) {
         LaunchedEffect(visible, widget) {
@@ -1000,8 +1125,9 @@ fun MathFunctionSettingsDialog(
     var displayMode by remember(widget.id) { mutableStateOf(initialDraft.displayMode) }
     var expressionText by remember(widget.id) { mutableStateOf(initialDraft.expressionText) }
     var variableText by remember(widget.id) { mutableStateOf(initialDraft.variableText) }
+    var colorArgb by remember(widget.id) { mutableStateOf(initialDraft.colorArgb) }
 
-    fun currentDraft() = MathFunctionSettingsDraft(expressionText, variableText, displayMode)
+    fun currentDraft() = MathFunctionSettingsDraft(expressionText, variableText, displayMode, colorArgb)
 
     LaunchedEffect(retainedDraft, widget.id) {
         retainedDraft?.let { draft ->
@@ -1009,6 +1135,7 @@ fun MathFunctionSettingsDialog(
                 displayMode = draft.displayMode
                 expressionText = draft.expressionText
                 variableText = draft.variableText
+                colorArgb = draft.colorArgb
             }
         }
     }
@@ -1019,7 +1146,8 @@ fun MathFunctionSettingsDialog(
     val updatedGraph = graph.copy(
         expression = parsedGraph.expression,
         variableName = parsedGraph.variableName,
-        orientation = parsedGraph.orientation
+        orientation = parsedGraph.orientation,
+        color = colorArgb,
     )
     val updatedWidget = widget
         .withFunctionGraph(updatedGraph)
@@ -1028,7 +1156,8 @@ fun MathFunctionSettingsDialog(
             dependency = widget.dependency?.copy(
                 expression = expressionText,
                 variableName = variableText.ifBlank { "x" },
-                measurementDisplayMode = displayMode
+                measurementDisplayMode = displayMode,
+                colorArgb = colorArgb,
             )
         )
     val isDirty = hasValidFunction && updatedWidget != widget
@@ -1055,6 +1184,7 @@ fun MathFunctionSettingsDialog(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(stringResource(R.string.math_function_settings), style = MaterialTheme.typography.titleMedium)
+            MathElementColorPicker(colorArgb, { colorArgb = it }, colorPresets)
 
             Text(stringResource(R.string.math_display_labels), style = MaterialTheme.typography.labelLarge)
             ModeRow(
@@ -1422,8 +1552,8 @@ private fun operationLabel(operation: MathEditorOperation): String {
 @Composable
 private fun pointSelectionSummary(widget: MathWidget?): String {
     val pointObject = widget?.geoObjects?.firstOrNull { it is GeoObject.Point } as? GeoObject.Point
-    val point = widget.firstPointDocumentOrNull() ?: return stringResource(R.string.math_not_selected)
-    val label = widget?.label?.takeIf { it.isNotBlank() }
+    val point = widget?.firstPointDocumentMathPointOrNull() ?: return stringResource(R.string.math_not_selected)
+    val label = widget.label?.takeIf { it.isNotBlank() }
         ?: pointObject?.label?.takeIf { it.isNotBlank() }
         ?: stringResource(R.string.math_operation_point)
     return stringResource(
@@ -1432,11 +1562,6 @@ private fun pointSelectionSummary(widget: MathWidget?): String {
         formatLength(point.x),
         formatLength(point.y)
     )
-}
-
-private fun MathWidget?.firstPointDocumentOrNull(): Offset? {
-    val point = this?.geoObjects?.firstOrNull { it is GeoObject.Point } as? GeoObject.Point ?: return null
-    return contentToDocument(Offset(point.x, point.y))
 }
 
 private fun MathWidget.firstFunctionGraphOrNull(): GeoObject.FunctionGraph? {
@@ -1454,6 +1579,9 @@ private fun MathWidget.withFunctionGraph(graph: GeoObject.FunctionGraph): MathWi
 }
 
 private fun formatLength(value: Float): String {
-    val normalized = if (kotlin.math.abs(value) < 0.0005f) 0f else value
-    return "%1$.2f".format(normalized).trimEnd('0').trimEnd('.')
+    return MathNumberFormatter.format(value.toDouble(), MAX_MATH_DECIMAL_PLACES)
+}
+
+private fun formatLength(value: Double): String {
+    return MathNumberFormatter.format(value, MAX_MATH_DECIMAL_PLACES)
 }

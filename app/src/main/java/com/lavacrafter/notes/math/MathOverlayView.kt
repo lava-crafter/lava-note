@@ -37,6 +37,13 @@ class MathOverlayView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
     private val transformMatrix = Matrix()
     private val renderer = MathWidgetRenderer()
+    var renderConfig: MathRenderConfig = MathRenderConfig.Default
+        set(value) {
+            if (field == value) return
+            field = value
+            renderer.renderConfig = value
+            postInvalidate()
+        }
     private val pointCoordinateTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.BLACK
         style = Paint.Style.FILL
@@ -266,7 +273,7 @@ class MathOverlayView @JvmOverloads constructor(
 
         widget.geoObjects.forEach { geoObject ->
             val point = geoObject as? GeoObject.Point ?: return@forEach
-            val documentPoint = widget.contentToDocument(Offset(point.x, point.y))
+            val documentPoint = widget.contentToDocument(MathPoint(point.x, point.y).toOffset())
             if (!documentPoint.x.isFinite() || !documentPoint.y.isFinite()) {
                 return@forEach
             }
@@ -297,8 +304,8 @@ class MathOverlayView @JvmOverloads constructor(
 
         widget.geoObjects.forEach { geoObject ->
             val line = geoObject as? GeoObject.LineSegment ?: return@forEach
-            val lineStart = widget.contentToDocument(Offset(line.startX, line.startY))
-            val lineEnd = widget.contentToDocument(Offset(line.endX, line.endY))
+            val lineStart = widget.contentToDocument(MathPoint(line.startX, line.startY).toOffset())
+            val lineEnd = widget.contentToDocument(MathPoint(line.endX, line.endY).toOffset())
             if (!lineStart.x.isFinite() || !lineStart.y.isFinite() || !lineEnd.x.isFinite() || !lineEnd.y.isFinite()) {
                 return@forEach
             }
@@ -330,8 +337,8 @@ class MathOverlayView @JvmOverloads constructor(
 
         widget.geoObjects.forEach { geoObject ->
             val circle = geoObject as? GeoObject.Circle ?: return@forEach
-            val center = widget.contentToDocument(Offset(circle.centerX, circle.centerY))
-            val radiusPoint = widget.contentToDocument(Offset(circle.centerX + circle.radius, circle.centerY))
+            val center = widget.contentToDocument(MathPoint(circle.centerX, circle.centerY).toOffset())
+            val radiusPoint = widget.contentToDocument(MathPoint(circle.centerX + circle.radius, circle.centerY).toOffset())
             if (!center.x.isFinite() || !center.y.isFinite() || !radiusPoint.x.isFinite() || !radiusPoint.y.isFinite()) {
                 return@forEach
             }
@@ -389,8 +396,11 @@ class MathOverlayView @JvmOverloads constructor(
     }
 
     private fun formatCoordinate(value: Float): String {
-        val normalized = if (abs(value) < 0.0005f) 0f else value
-        return "%1$.2f".format(normalized).trimEnd('0').trimEnd('.')
+        return MathNumberFormatter.format(value.toDouble(), renderConfig.decimalPlaces)
+    }
+
+    private fun formatCoordinate(value: Double): String {
+        return MathNumberFormatter.format(value, renderConfig.decimalPlaces)
     }
 
     private fun drawWidget(
@@ -475,7 +485,7 @@ class MathOverlayView @JvmOverloads constructor(
                 dependentMin = visibleContentRect.top,
                 dependentMax = visibleContentRect.bottom
             ) { axisValue ->
-                evaluateExpression(expression, graph.variableName, axisValue)
+                evaluateExpression(expression, graph.variableName, axisValue.toDouble())?.toFloat()
             }?.let { (x, y) -> Offset(x, y) }
             GraphOrientation.X_OF_Y -> findVisibleFunctionPoint(
                 start = visibleContentRect.top,
@@ -483,7 +493,7 @@ class MathOverlayView @JvmOverloads constructor(
                 dependentMin = visibleContentRect.left,
                 dependentMax = visibleContentRect.right
             ) { axisValue ->
-                evaluateExpression(expression, graph.variableName, axisValue)
+                evaluateExpression(expression, graph.variableName, axisValue.toDouble())?.toFloat()
             }?.let { (y, x) -> Offset(x, y) }
         } ?: return null
         return contentToDocument(contentPoint)

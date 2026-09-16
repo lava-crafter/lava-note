@@ -9,13 +9,19 @@ import com.lavacrafter.notes.NotePdfPagePainter
 import com.lavacrafter.notes.NotePreviewPagePainter
 import com.lavacrafter.notes.PdfBackgroundRenderStatus
 import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.math.MathRenderConfig
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.isRenderableOnMainNote
+import com.lavacrafter.notes.math.matchesCanvasNotePage
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.PageLayout
 import java.io.IOException
+import kotlinx.coroutines.flow.first
 
 internal data class NotePreviewContent(
     val strokes: List<Stroke>,
     val pageContents: List<PageContentData>,
+    val mathWidgets: List<MathWidget> = emptyList(),
 )
 
 sealed interface NotePreviewGenerationResult {
@@ -29,8 +35,11 @@ internal class NotePreviewGenerator(
     context: Context,
     private val fileStore: NoteContentFileStore,
     private val pagePainter: NotePreviewPagePainter = NotePdfPagePainter(context.applicationContext),
+    private val renderConfigProvider: suspend () -> MathRenderConfig = {
+        MathRenderConfig.fromDecimalPlaces(AppPreferences(context.applicationContext).mathDecimalPlaces.first())
+    },
 ) {
-    fun generate(noteId: Long, content: NotePreviewContent): NotePreviewGenerationResult {
+    suspend fun generate(noteId: Long, content: NotePreviewContent): NotePreviewGenerationResult {
         val pageLayout = PageLayout.build(
             pageContents = content.pageContents,
             defaultPageWidthPx = DEFAULT_PAGE_WIDTH_PX,
@@ -38,7 +47,7 @@ internal class NotePreviewGenerator(
             pageGapPx = 0f,
         )
         val firstPage = pageLayout.pageSpec(0) ?: return emptyPreview(noteId)
-        if (!hasEligibleFirstPageContent(content.strokes, firstPage)) {
+        if (!hasEligibleFirstPageContent(content, firstPage)) {
             return emptyPreview(noteId)
         }
 
@@ -68,6 +77,8 @@ internal class NotePreviewGenerator(
                         pageContents = content.pageContents,
                         noteContentFileStore = fileStore,
                         handlesByPath = handlesByPath,
+                        mathWidgets = content.mathWidgets,
+                        mathRenderConfig = renderConfigProvider(),
                         outputScale = frame.scale,
                     )
                 } finally {
@@ -101,14 +112,16 @@ internal class NotePreviewGenerator(
     }
 
     private fun hasEligibleFirstPageContent(
-        strokes: List<Stroke>,
+        content: NotePreviewContent,
         firstPage: com.lavacrafter.notes.model.PageSpec,
     ): Boolean {
         if (firstPage.content.type == PageContentType.PDF) {
             return true
         }
-        return strokes.any { stroke ->
+        return content.strokes.any { stroke ->
             if (stroke.pageId > 0L) stroke.pageId == firstPage.pageId else stroke.pageIndex == firstPage.index
+        } || content.mathWidgets.any { widget ->
+            widget.isRenderableOnMainNote() && widget.matchesCanvasNotePage(firstPage.pageId, firstPage.index)
         }
     }
 

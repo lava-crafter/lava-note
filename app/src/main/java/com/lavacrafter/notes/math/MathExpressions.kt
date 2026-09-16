@@ -18,6 +18,7 @@ limitations under the License.
 
 import net.objecthunter.exp4j.Expression
 import net.objecthunter.exp4j.ExpressionBuilder
+import java.math.BigDecimal
 import net.objecthunter.exp4j.function.Function
 
 data class ParsedGraphInput(
@@ -25,6 +26,21 @@ data class ParsedGraphInput(
     val variableName: String,
     val orientation: GraphOrientation
 )
+
+data class MathNumericValue(
+    val doubleValue: Double,
+    val renderFloat: Float,
+)
+
+fun editableMathDouble(value: Double): String {
+    return if (value.isFinite()) {
+        BigDecimal.valueOf(value).stripTrailingZeros().toPlainString()
+    } else {
+        value.toString()
+    }
+}
+
+const val MAX_MATH_DOCUMENT_COORDINATE = 100_000_000.0
 
 private val builtInFunctionNames = setOf(
     "sin",
@@ -168,13 +184,57 @@ fun buildExpression(expression: String, variableName: String): Expression? {
     }
 }
 
-fun evaluateExpression(expression: Expression, variableName: String, value: Float): Float? {
+fun evaluateExpression(expression: Expression, variableName: String, value: Double): Double? {
     return try {
-        expression.setVariable(variableName, value.toDouble())
-        expression.evaluate().toFloat()
+        expression.setVariable(variableName, value)
+        expression.evaluate().takeIf { it.isFinite() }
     } catch (_: Throwable) {
         null
     }
+}
+
+fun evaluateMathConstant(rawInput: String): Double? {
+    val stripped = stripMathDelimiters(rawInput.trim())
+    if (stripped.isBlank() || '=' in stripped) return null
+    val normalized = normalizeMathExpression(stripped, "__constant__")
+    if (Regex("[A-Za-z_]").containsMatchIn(normalized.replace(Regex("(?i)(sin|cos|tan|asin|acos|atan|sinh|cosh|tanh|abs|sqrt|log|ln|exp|floor|ceil|round|min|max|sec|csc|cot)"), ""))) {
+        return null
+    }
+    return try {
+        ExpressionBuilder(normalized)
+            .functions(customFunctions)
+            .build()
+            .evaluate()
+            .takeIf { it.isFinite() }
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+fun evaluateMathInteger(rawInput: String, minimum: Int = Int.MIN_VALUE): Int? {
+    val value = evaluateMathConstant(rawInput) ?: return null
+    val rounded = kotlin.math.round(value)
+    if (kotlin.math.abs(value - rounded) > 1e-10 || rounded < minimum || rounded > Int.MAX_VALUE) return null
+    return rounded.toInt()
+}
+
+fun parseMathNumericValue(
+    rawInput: String,
+    allowedRange: ClosedFloatingPointRange<Double>? = null,
+): MathNumericValue? {
+    val doubleValue = evaluateMathConstant(rawInput)?.takeIf(Double::isFinite) ?: return null
+    if (allowedRange != null && doubleValue !in allowedRange) return null
+    val renderFloat = doubleValue.toFloat().takeIf(Float::isFinite) ?: return null
+    return MathNumericValue(doubleValue, renderFloat)
+}
+
+fun parseMathCoordinate(rawInput: String): MathNumericValue? =
+    parseMathNumericValue(rawInput, -MAX_MATH_DOCUMENT_COORDINATE..MAX_MATH_DOCUMENT_COORDINATE)
+
+fun parseMathPoint(xInput: String, yInput: String): MathPoint? {
+    val x = parseMathCoordinate(xInput) ?: return null
+    val y = parseMathCoordinate(yInput) ?: return null
+    return MathPoint(x.doubleValue, y.doubleValue)
 }
 
 private fun stripMathDelimiters(input: String): String {
@@ -208,9 +268,17 @@ private fun insertImplicitMultiplication(input: String, variableName: String): S
         if (index > 0 && needsImplicitMultiplication(tokens[index - 1], token, variableName)) {
             builder.append('*')
         }
-        builder.append(token)
+        builder.append(normalizeNumericToken(token, variableName))
     }
     return builder.toString()
+}
+
+private fun normalizeNumericToken(token: String, variableName: String): String {
+    if (classifyToken(token, variableName) != TokenType.NUMBER || (!token.contains('e') && !token.contains('E'))) {
+        return token
+    }
+    val value = token.toDoubleOrNull()?.takeIf(Double::isFinite) ?: return "__invalid_numeric_literal__"
+    return editableMathDouble(value)
 }
 
 private fun needsImplicitMultiplication(previousToken: String, nextToken: String, variableName: String): Boolean {
@@ -243,7 +311,7 @@ private fun classifyToken(token: String, variableName: String): TokenType {
         token == ")" -> TokenType.CLOSE_PAREN
         token == "," -> TokenType.COMMA
         token in listOf("+", "-", "*", "/", "^") -> TokenType.OPERATOR
-        token.matches(Regex("^[0-9.]+$")) -> TokenType.NUMBER
+        token.matches(Regex("^(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?$")) -> TokenType.NUMBER
         token.matches(Regex("^[A-Za-z_][A-Za-z0-9_]*$")) && token.lowercase() in knownFunctions -> TokenType.FUNCTION
         token.matches(Regex("^[A-Za-z_][A-Za-z0-9_]*$")) || token == variableName -> TokenType.IDENTIFIER
         else -> TokenType.OTHER
@@ -266,6 +334,19 @@ private fun tokenizeExpression(input: String): List<String> {
                         index += 1
                     } else {
                         break
+                    }
+                }
+                if (index < input.length && (input[index] == 'e' || input[index] == 'E')) {
+                    var exponentEnd = index + 1
+                    if (exponentEnd < input.length && (input[exponentEnd] == '+' || input[exponentEnd] == '-')) {
+                        exponentEnd += 1
+                    }
+                    val exponentDigitsStart = exponentEnd
+                    while (exponentEnd < input.length && input[exponentEnd].isDigit()) {
+                        exponentEnd += 1
+                    }
+                    if (exponentEnd > exponentDigitsStart) {
+                        index = exponentEnd
                     }
                 }
                 tokens += input.substring(start, index)

@@ -27,15 +27,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
+import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
 
 data class MathPointSettingsDraft(
     val xText: String,
     val yText: String,
     val displayMode: MathMeasurementDisplayMode,
+    val colorArgb: Int = android.graphics.Color.BLACK,
 ) {
     companion object {
         fun fromWidget(widget: MathWidget, point: GeoObject.Point): MathPointSettingsDraft =
-            MathPointSettingsDraft(point.x.toString(), point.y.toString(), widget.measurementDisplayMode)
+            MathPointSettingsDraft(
+                editableMathDouble(point.x),
+                editableMathDouble(point.y),
+                widget.measurementDisplayMode,
+                point.color,
+            )
     }
 }
 
@@ -51,6 +58,7 @@ fun MathPointSettingsDialog(
     modifier: Modifier = Modifier,
     retainedDraft: MathPointSettingsDraft? = null,
     onDraftStateChange: (MathPointSettingsDraft?) -> Unit = {},
+    colorPresets: List<Int> = QuickColorSettingsSnapshot.DefaultPenColors,
 ) {
     if (!visible || widget == null) {
         LaunchedEffect(visible, widget) {
@@ -64,8 +72,9 @@ fun MathPointSettingsDialog(
     var xText by remember(widget.id) { mutableStateOf(initialDraft.xText) }
     var yText by remember(widget.id) { mutableStateOf(initialDraft.yText) }
     var displayMode by remember(widget.id) { mutableStateOf(initialDraft.displayMode) }
+    var colorArgb by remember(widget.id) { mutableStateOf(initialDraft.colorArgb) }
 
-    fun currentDraft() = MathPointSettingsDraft(xText, yText, displayMode)
+    fun currentDraft() = MathPointSettingsDraft(xText, yText, displayMode, colorArgb)
 
     LaunchedEffect(retainedDraft, widget.id) {
         retainedDraft?.let { draft ->
@@ -73,16 +82,15 @@ fun MathPointSettingsDialog(
                 xText = draft.xText
                 yText = draft.yText
                 displayMode = draft.displayMode
+                colorArgb = draft.colorArgb
             }
         }
     }
 
-    val updatedPoint = point.copy(
-        x = xText.toFloatOrNull() ?: point.x,
-        y = yText.toFloatOrNull() ?: point.y
-    )
-    val updatedWidget = widget.withPoint(updatedPoint).copy(measurementDisplayMode = displayMode)
-    val hasValidCoordinates = xText.toFloatOrNull() != null && yText.toFloatOrNull() != null
+    val parsedX = parseMathCoordinate(xText)
+    val parsedY = parseMathCoordinate(yText)
+    val updatedWidget = widget.applyPointSettingsDraft(currentDraft()) ?: widget
+    val hasValidCoordinates = parsedX != null && parsedY != null
     val isDirty = hasValidCoordinates && updatedWidget != widget
 
     LaunchedEffect(updatedWidget, isDirty) {
@@ -108,6 +116,8 @@ fun MathPointSettingsDialog(
         ) {
             Text(stringResource(R.string.math_point_settings_title), style = MaterialTheme.typography.titleMedium)
 
+            MathElementColorPicker(colorArgb, { colorArgb = it }, colorPresets)
+
             Text(stringResource(R.string.math_point_coordinate_display), style = MaterialTheme.typography.labelLarge)
             PointSettingsModeRow(
                 current = displayMode,
@@ -129,8 +139,9 @@ fun MathPointSettingsDialog(
                     onDraftStateChange(currentDraft())
                 },
                 label = { Text(stringResource(R.string.math_x)) },
+                supportingText = { MathNumericSupportingText(xText, coordinate = true) },
                 singleLine = true,
-                isError = xText.toFloatOrNull() == null,
+                isError = parseMathCoordinate(xText) == null,
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
@@ -140,8 +151,9 @@ fun MathPointSettingsDialog(
                     onDraftStateChange(currentDraft())
                 },
                 label = { Text(stringResource(R.string.math_y)) },
+                supportingText = { MathNumericSupportingText(yText, coordinate = true) },
                 singleLine = true,
-                isError = yText.toFloatOrNull() == null,
+                isError = parseMathCoordinate(yText) == null,
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -222,5 +234,21 @@ private fun MathWidget.withPoint(point: GeoObject.Point): MathWidget {
         geoObjects = updatedObjects,
         contentViewport = calculateMathWidgetBounds(updatedObjects)?.expanded(48f) ?: contentViewport,
         bounds = calculateMathWidgetBounds(updatedObjects)?.expanded(48f) ?: bounds
+    )
+}
+
+internal fun MathWidget.applyPointSettingsDraft(draft: MathPointSettingsDraft): MathWidget? {
+    val point = firstPointOrNull() ?: return null
+    val x = parseMathCoordinate(draft.xText)?.doubleValue ?: return null
+    val y = parseMathCoordinate(draft.yText)?.doubleValue ?: return null
+    val updatedPoint = point.copy(x = x, y = y, color = draft.colorArgb)
+    return withPoint(updatedPoint).copy(
+        measurementDisplayMode = draft.displayMode,
+        dependency = dependency?.copy(
+            pointX = x,
+            pointY = y,
+            colorArgb = draft.colorArgb,
+            measurementDisplayMode = draft.displayMode,
+        ),
     )
 }

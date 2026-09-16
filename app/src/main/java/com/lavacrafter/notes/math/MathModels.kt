@@ -50,6 +50,21 @@ enum class GraphOrientation {
 
 private const val EXTENDED_LINE_BOUND_LENGTH = 100_000f
 
+data class MathPoint(
+    val x: Double,
+    val y: Double,
+) {
+    fun toOffset(): Offset = Offset(x.toFloat(), y.toFloat())
+
+    fun isFinite(): Boolean = x.isFinite() && y.isFinite()
+
+    fun distanceTo(other: MathPoint): Double = hypot(x - other.x, y - other.y)
+
+    companion object {
+        fun from(offset: Offset): MathPoint = MathPoint(offset.x.toDouble(), offset.y.toDouble())
+    }
+}
+
 enum class MathWidgetFrameHandle {
     NONE,
     MOVE,
@@ -65,10 +80,13 @@ enum class MathWidgetFrameHandle {
 }
 
 data class GeoObjectAnchor(
-    val x: Float,
-    val y: Float,
+    val x: Double,
+    val y: Double,
     val kind: GeoObjectAnchorKind = GeoObjectAnchorKind.GENERIC
-)
+) {
+    fun toMathPoint(): MathPoint = MathPoint(x, y)
+    fun toOffset(): Offset = Offset(x.toFloat(), y.toFloat())
+}
 
 data class MathWidgetAnchorHit(
     val widgetId: Long,
@@ -83,7 +101,7 @@ sealed class MathWidgetPickTarget {
     data class PointOnLine(
         val widgetId: Long,
         val lineIndex: Int,
-        val projectedPoint: Offset
+        val projectedPoint: MathPoint
     ) : MathWidgetPickTarget()
 }
 
@@ -114,17 +132,12 @@ fun chooseAdaptiveGridSpacing(
 
 data class MathMeasurement(
     val label: String,
-    val value: Float,
+    val value: Double,
     val unit: String = "",
-    val precision: Int = 2
 ) {
-    fun formattedValue(): String {
-        val digits = precision.coerceIn(0, 6)
-        return if (unit.isBlank()) {
-            "%1$.${digits}f".format(value)
-        } else {
-            "%1$.${digits}f %2\$s".format(value, unit)
-        }
+    fun formattedValue(decimalPlaces: Int = DEFAULT_MATH_DECIMAL_PLACES): String {
+        val formatted = MathNumberFormatter.format(value, decimalPlaces)
+        return if (unit.isBlank()) formatted else "$formatted $unit"
     }
 }
 
@@ -140,32 +153,37 @@ sealed class GeoObject {
     open fun transformedBy(matrix: Matrix): GeoObject = this
 
     data class Point(
-        val x: Float,
-        val y: Float,
+        val x: Double,
+        val y: Double,
         val radius: Float = 10f,
         val color: Int = Color.BLACK,
         val alpha: Float = 1f,
         val label: String? = null,
         val constraintLineWidgetId: Long? = null,
         val constraintLineIndex: Int? = null,
-        val constraintLineStartX: Float? = null,
-        val constraintLineStartY: Float? = null,
-        val constraintLineEndX: Float? = null,
-        val constraintLineEndY: Float? = null
+        val constraintLineStartX: Double? = null,
+        val constraintLineStartY: Double? = null,
+        val constraintLineEndX: Double? = null,
+        val constraintLineEndY: Double? = null,
     ) : GeoObject() {
         override fun anchors(): List<GeoObjectAnchor> {
             return listOf(GeoObjectAnchor(x = x, y = y, kind = GeoObjectAnchorKind.CENTER))
         }
 
         override fun boundsOrNull(): RectF {
-            return RectF(x - radius, y - radius, x + radius, y + radius)
+            return RectF(
+                x.toFloat() - radius,
+                y.toFloat() - radius,
+                x.toFloat() + radius,
+                y.toFloat() + radius,
+            )
         }
 
         override fun measurements(): List<MathMeasurement> {
             val name = label?.takeIf { it.isNotBlank() } ?: "Point"
             return listOf(
-                MathMeasurement("$name.x", x, precision = 3),
-                MathMeasurement("$name.y", y, precision = 3)
+                MathMeasurement("$name.x", x),
+                MathMeasurement("$name.y", y)
             )
         }
 
@@ -176,46 +194,46 @@ sealed class GeoObject {
                 constraintLineStartX = constraintLineStartX?.plus(dx),
                 constraintLineStartY = constraintLineStartY?.plus(dy),
                 constraintLineEndX = constraintLineEndX?.plus(dx),
-                constraintLineEndY = constraintLineEndY?.plus(dy)
+                constraintLineEndY = constraintLineEndY?.plus(dy),
             )
         }
 
         override fun transformedBy(matrix: Matrix): GeoObject {
-            val mappedCenter = mapPoint(matrix, x, y)
-            val mappedRadius = mapPoint(matrix, x + radius, y)
+            val mappedCenter = mapPoint(matrix, x.toFloat(), y.toFloat())
+            val mappedRadius = mapPoint(matrix, x.toFloat() + radius, y.toFloat())
             val newRadius = hypot(mappedRadius.x - mappedCenter.x, mappedRadius.y - mappedCenter.y).coerceAtLeast(0.001f)
             val mappedConstraintStart = if (constraintLineStartX != null && constraintLineStartY != null) {
-                mapPoint(matrix, constraintLineStartX, constraintLineStartY)
+                mapPoint(matrix, constraintLineStartX.toFloat(), constraintLineStartY.toFloat())
             } else {
                 null
             }
             val mappedConstraintEnd = if (constraintLineEndX != null && constraintLineEndY != null) {
-                mapPoint(matrix, constraintLineEndX, constraintLineEndY)
+                mapPoint(matrix, constraintLineEndX.toFloat(), constraintLineEndY.toFloat())
             } else {
                 null
             }
             return copy(
-                x = mappedCenter.x,
-                y = mappedCenter.y,
+                x = mappedCenter.x.toDouble(),
+                y = mappedCenter.y.toDouble(),
                 radius = newRadius,
-                constraintLineStartX = mappedConstraintStart?.x,
-                constraintLineStartY = mappedConstraintStart?.y,
-                constraintLineEndX = mappedConstraintEnd?.x,
-                constraintLineEndY = mappedConstraintEnd?.y
+                constraintLineStartX = mappedConstraintStart?.x?.toDouble(),
+                constraintLineStartY = mappedConstraintStart?.y?.toDouble(),
+                constraintLineEndX = mappedConstraintEnd?.x?.toDouble(),
+                constraintLineEndY = mappedConstraintEnd?.y?.toDouble(),
             )
         }
     }
 
     data class LineSegment(
-        val startX: Float,
-        val startY: Float,
-        val endX: Float,
-        val endY: Float,
+        val startX: Double,
+        val startY: Double,
+        val endX: Double,
+        val endY: Double,
         val strokeWidth: Float = 4f,
         val color: Int = Color.BLACK,
         val alpha: Float = 1f,
         val representation: LineRepresentation = LineRepresentation.SEGMENT,
-        val label: String? = null
+        val label: String? = null,
     ) : GeoObject() {
         override fun anchors(): List<GeoObjectAnchor> {
             return listOf(
@@ -227,8 +245,8 @@ sealed class GeoObject {
         override fun boundsOrNull(): RectF {
             val halfStroke = strokeWidth * 0.5f
             val endpoints = representedLineEndpoints(
-                start = Offset(startX, startY),
-                end = Offset(endX, endY),
+                start = Offset(startX.toFloat(), startY.toFloat()),
+                end = Offset(endX.toFloat(), endY.toFloat()),
                 representation = representation,
                 extension = EXTENDED_LINE_BOUND_LENGTH
             )
@@ -244,15 +262,15 @@ sealed class GeoObject {
             val deltaX = endX - startX
             val deltaY = endY - startY
             val length = hypot(deltaX, deltaY)
-            val angle = Math.toDegrees(atan2(deltaY.toDouble(), deltaX.toDouble())).toFloat()
+            val angle = Math.toDegrees(atan2(deltaY, deltaX))
             val name = label?.takeIf { it.isNotBlank() } ?: when (representation) {
                 LineRepresentation.SEGMENT -> "Segment"
                 LineRepresentation.LINE -> "Line"
                 LineRepresentation.RAY -> "Ray"
             }
             return listOf(
-                MathMeasurement("$name.length", length, precision = 2),
-                MathMeasurement("$name.angle", angle, unit = "°", precision = 2)
+                MathMeasurement("$name.length", length),
+                MathMeasurement("$name.angle", angle, unit = "°")
             )
         }
 
@@ -261,27 +279,32 @@ sealed class GeoObject {
                 startX = startX + dx,
                 startY = startY + dy,
                 endX = endX + dx,
-                endY = endY + dy
+                endY = endY + dy,
             )
         }
 
         override fun transformedBy(matrix: Matrix): GeoObject {
-            val start = mapPoint(matrix, startX, startY)
-            val end = mapPoint(matrix, endX, endY)
-            return copy(startX = start.x, startY = start.y, endX = end.x, endY = end.y)
+            val start = mapPoint(matrix, startX.toFloat(), startY.toFloat())
+            val end = mapPoint(matrix, endX.toFloat(), endY.toFloat())
+            return copy(
+                startX = start.x.toDouble(),
+                startY = start.y.toDouble(),
+                endX = end.x.toDouble(),
+                endY = end.y.toDouble(),
+            )
         }
     }
 
     data class Circle(
-        val centerX: Float,
-        val centerY: Float,
-        val radius: Float,
+        val centerX: Double,
+        val centerY: Double,
+        val radius: Double,
         val strokeWidth: Float = 4f,
         val color: Int = Color.BLACK,
         val alpha: Float = 1f,
         val fillColor: Int? = null,
         val fillAlpha: Float = 0f,
-        val label: String? = null
+        val label: String? = null,
     ) : GeoObject() {
         override fun anchors(): List<GeoObjectAnchor> {
             return listOf(
@@ -293,34 +316,41 @@ sealed class GeoObject {
         override fun boundsOrNull(): RectF {
             val halfStroke = strokeWidth * 0.5f
             return RectF(
-                centerX - radius - halfStroke,
-                centerY - radius - halfStroke,
-                centerX + radius + halfStroke,
-                centerY + radius + halfStroke
+                (centerX - radius).toFloat() - halfStroke,
+                (centerY - radius).toFloat() - halfStroke,
+                (centerX + radius).toFloat() + halfStroke,
+                (centerY + radius).toFloat() + halfStroke,
             )
         }
 
         override fun measurements(): List<MathMeasurement> {
-            val circumference = (2.0 * Math.PI * radius).toFloat()
-            val area = (Math.PI * radius * radius).toFloat()
+            val circumference = 2.0 * Math.PI * radius
+            val area = Math.PI * radius * radius
             val name = label?.takeIf { it.isNotBlank() } ?: "Circle"
             return listOf(
-                MathMeasurement("$name.radius", radius, precision = 2),
-                MathMeasurement("$name.diameter", radius * 2f, precision = 2),
-                MathMeasurement("$name.circumference", circumference, precision = 2),
-                MathMeasurement("$name.area", area, precision = 2)
+                MathMeasurement("$name.radius", radius),
+                MathMeasurement("$name.diameter", radius * 2.0),
+                MathMeasurement("$name.circumference", circumference),
+                MathMeasurement("$name.area", area)
             )
         }
 
         override fun translatedBy(dx: Float, dy: Float): GeoObject {
-            return copy(centerX = centerX + dx, centerY = centerY + dy)
+            return copy(
+                centerX = centerX + dx,
+                centerY = centerY + dy,
+            )
         }
 
         override fun transformedBy(matrix: Matrix): GeoObject {
-            val center = mapPoint(matrix, centerX, centerY)
-            val radiusPoint = mapPoint(matrix, centerX + radius, centerY)
+            val center = mapPoint(matrix, centerX.toFloat(), centerY.toFloat())
+            val radiusPoint = mapPoint(matrix, (centerX + radius).toFloat(), centerY.toFloat())
             val mappedRadius = hypot(radiusPoint.x - center.x, radiusPoint.y - center.y).coerceAtLeast(0.001f)
-            return copy(centerX = center.x, centerY = center.y, radius = mappedRadius)
+            return copy(
+                centerX = center.x.toDouble(),
+                centerY = center.y.toDouble(),
+                radius = mappedRadius.toDouble(),
+            )
         }
     }
 
@@ -332,19 +362,17 @@ sealed class GeoObject {
         val alpha: Float = 1f,
         val sampleSpacingPx: Float = 6f,
         val orientation: GraphOrientation = GraphOrientation.Y_OF_X,
-        val domainStart: Float? = null,
-        val domainEnd: Float? = null,
-        val label: String? = null
+        val domainStart: Double? = null,
+        val domainEnd: Double? = null,
+        val label: String? = null,
     ) : GeoObject() {
         override fun measurements(): List<MathMeasurement> {
-            val domainStartValue = domainStart
-            val domainEndValue = domainEnd
-            if (domainStartValue == null || domainEndValue == null) {
+            if (domainStart == null || domainEnd == null) {
                 return emptyList()
             }
             val name = label?.takeIf { it.isNotBlank() } ?: "Graph"
             return listOf(
-                MathMeasurement("$name.domain", (domainEndValue - domainStartValue).absoluteValue(), precision = 2)
+                MathMeasurement("$name.domain", kotlin.math.abs(domainEnd - domainStart))
             )
         }
 
@@ -509,6 +537,23 @@ data class MathWidget(
         return Offset(values[0], values[1])
     }
 
+    fun contentToDocument(point: MathPoint): MathPoint {
+        val values = FloatArray(9)
+        contentToDocumentMatrix().getValues(values)
+        val denominator = values[Matrix.MPERSP_0].toDouble() * point.x +
+            values[Matrix.MPERSP_1].toDouble() * point.y +
+            values[Matrix.MPERSP_2].toDouble()
+        if (!denominator.isFinite() || denominator == 0.0) return point
+        return MathPoint(
+            x = (values[Matrix.MSCALE_X].toDouble() * point.x +
+                values[Matrix.MSKEW_X].toDouble() * point.y +
+                values[Matrix.MTRANS_X].toDouble()) / denominator,
+            y = (values[Matrix.MSKEW_Y].toDouble() * point.x +
+                values[Matrix.MSCALE_Y].toDouble() * point.y +
+                values[Matrix.MTRANS_Y].toDouble()) / denominator,
+        )
+    }
+
     fun documentToContent(point: Offset): Offset? {
         val matrix = documentToContentMatrix()
         val values = floatArrayOf(point.x, point.y)
@@ -576,7 +621,7 @@ data class MathWidget(
                 return@forEachIndexed
             }
             geoObject.anchors().forEachIndexed { anchorIndex, anchor ->
-                val documentAnchor = contentToDocument(Offset(anchor.x, anchor.y))
+                val documentAnchor = contentToDocument(anchor.toMathPoint()).toOffset()
                 if (distance(point, documentAnchor) <= hitRadiusPx) {
                     return MathWidgetAnchorHit(widgetId = id, objectIndex = objectIndex, anchorIndex = anchorIndex, anchor = anchor)
                 }
@@ -591,7 +636,7 @@ data class MathWidget(
         }
         geoObjects.forEach { geoObject ->
             if (geoObject is GeoObject.Point) {
-                val documentPoint = contentToDocument(Offset(geoObject.x, geoObject.y))
+                val documentPoint = contentToDocument(MathPoint(geoObject.x, geoObject.y).toOffset())
                 if (distance(point, documentPoint) <= hitRadiusPx) {
                     return true
                 }
@@ -615,29 +660,37 @@ data class MathWidget(
         geoObjects.indices.reversed().forEach { objectIndex ->
             when (val geoObject = geoObjects[objectIndex]) {
                 is GeoObject.Point -> {
-                    val documentPoint = contentToDocument(Offset(geoObject.x, geoObject.y))
+                    val documentPoint = contentToDocument(MathPoint(geoObject.x, geoObject.y).toOffset())
                     if (distance(point, documentPoint) <= hitRadiusPx) {
                         return MathWidgetPickTarget.Widget(widgetId = id)
                     }
                 }
 
                 is GeoObject.LineSegment -> {
-                    val lineStart = contentToDocument(Offset(geoObject.startX, geoObject.startY))
-                    val lineEnd = contentToDocument(Offset(geoObject.endX, geoObject.endY))
-                    val projected = projectPointToRepresentedLine(point, lineStart, lineEnd, geoObject.representation)
-                    val lineLength = distance(lineStart, lineEnd)
+                    val lineStart = contentToDocument(MathPoint(geoObject.startX, geoObject.startY))
+                    val lineEnd = contentToDocument(MathPoint(geoObject.endX, geoObject.endY))
+                    val projectedPoint = projectPointToRepresentedLine(
+                        MathPoint.from(point),
+                        lineStart,
+                        lineEnd,
+                        geoObject.representation,
+                    )
+                    val lineStartOffset = lineStart.toOffset()
+                    val lineEndOffset = lineEnd.toOffset()
+                    val projected = projectedPoint.toOffset()
+                    val lineLength = distance(lineStartOffset, lineEndOffset)
                     val endpointGap = min(hitRadiusPx * 1.35f, lineLength * 0.4f)
                     val awayFromEndpoints =
                         lineLength <= 1e-4f ||
-                            (distance(projected, lineStart) > endpointGap && distance(projected, lineEnd) > endpointGap)
+                            (distance(projected, lineStartOffset) > endpointGap && distance(projected, lineEndOffset) > endpointGap)
                     if (awayFromEndpoints && distance(point, projected) <= hitRadiusPx) {
-                        return MathWidgetPickTarget.PointOnLine(widgetId = id, lineIndex = objectIndex, projectedPoint = projected)
+                        return MathWidgetPickTarget.PointOnLine(widgetId = id, lineIndex = objectIndex, projectedPoint = projectedPoint)
                     }
                 }
 
                 is GeoObject.Circle -> {
-                    val center = contentToDocument(Offset(geoObject.centerX, geoObject.centerY))
-                    val radiusPoint = contentToDocument(Offset(geoObject.centerX + geoObject.radius, geoObject.centerY))
+                    val center = contentToDocument(MathPoint(geoObject.centerX, geoObject.centerY).toOffset())
+                    val radiusPoint = contentToDocument(MathPoint(geoObject.centerX + geoObject.radius, geoObject.centerY).toOffset())
                     val radius = distance(center, radiusPoint)
                     val distanceToCenter = distance(point, center)
                     val filled = geoObject.fillColor != null && geoObject.fillAlpha > 0f
@@ -715,10 +768,10 @@ data class MathWidget(
         val items = mutableListOf<MathMeasurement>()
         if (geoObjects.isEmpty() && bounds.width() > 0f && bounds.height() > 0f) {
             val frameName = label?.takeIf { it.isNotBlank() } ?: "Widget"
-            items += MathMeasurement("$frameName.width", bounds.width(), precision = 2)
-            items += MathMeasurement("$frameName.height", bounds.height(), precision = 2)
-            items += MathMeasurement("$frameName.perimeter", 2f * (bounds.width() + bounds.height()), precision = 2)
-            items += MathMeasurement("$frameName.area", bounds.width() * bounds.height(), precision = 2)
+            items += MathMeasurement("$frameName.width", bounds.width().toDouble())
+            items += MathMeasurement("$frameName.height", bounds.height().toDouble())
+            items += MathMeasurement("$frameName.perimeter", 2.0 * (bounds.width() + bounds.height()))
+            items += MathMeasurement("$frameName.area", bounds.width().toDouble() * bounds.height())
         }
         geoObjects.forEachIndexed { index, geoObject ->
             val prefix = geoObjectLabel(index, geoObject)
@@ -787,7 +840,12 @@ fun GeoObject.Point.constraintLineOrNull(): MathLine? {
     val startY = constraintLineStartY ?: return null
     val endX = constraintLineEndX ?: return null
     val endY = constraintLineEndY ?: return null
-    return MathLine(Offset(startX, startY), Offset(endX, endY))
+    return MathLine(MathPoint(startX, startY), MathPoint(endX, endY))
+}
+
+fun MathWidget.firstPointDocumentMathPointOrNull(): MathPoint? {
+    val point = geoObjects.firstOrNull { it is GeoObject.Point } as? GeoObject.Point ?: return null
+    return contentToDocument(MathPoint(point.x, point.y))
 }
 
 fun GeoObject.asPreview(alphaScale: Float = 0.55f): GeoObject {
@@ -970,6 +1028,29 @@ private fun projectPointToRepresentedLine(
     return Offset(
         x = start.x + lineVector.x * clampedT,
         y = start.y + lineVector.y * clampedT
+    )
+}
+
+private fun projectPointToRepresentedLine(
+    point: MathPoint,
+    start: MathPoint,
+    end: MathPoint,
+    representation: LineRepresentation,
+): MathPoint {
+    val lineVector = MathPoint(end.x - start.x, end.y - start.y)
+    val lengthSquared = lineVector.x * lineVector.x + lineVector.y * lineVector.y
+    if (lengthSquared <= 1e-8) return start
+
+    val pointVector = MathPoint(point.x - start.x, point.y - start.y)
+    val t = (pointVector.x * lineVector.x + pointVector.y * lineVector.y) / lengthSquared
+    val clampedT = when (representation) {
+        LineRepresentation.SEGMENT -> t.coerceIn(0.0, 1.0)
+        LineRepresentation.RAY -> t.coerceAtLeast(0.0)
+        LineRepresentation.LINE -> t
+    }
+    return MathPoint(
+        x = start.x + lineVector.x * clampedT,
+        y = start.y + lineVector.y * clampedT,
     )
 }
 

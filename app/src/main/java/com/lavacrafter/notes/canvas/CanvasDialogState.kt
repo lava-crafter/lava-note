@@ -33,6 +33,7 @@ import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathRenderConfig
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.PageLayout
 
@@ -99,6 +100,7 @@ internal class CanvasDialogState(
         imageObjects: List<ImageObjectData>,
         mathWidgets: List<MathWidget>,
         noteContentFileStore: NoteContentFileStore?,
+        mathRenderConfig: MathRenderConfig,
         mathState: CanvasMathState,
         currentMathPageWidgets: List<MathWidget>,
     ): CanvasDialogsUiState {
@@ -112,6 +114,7 @@ internal class CanvasDialogState(
             imageObjects = imageObjects,
             mathWidgets = mathWidgets,
             noteContentFileStore = noteContentFileStore,
+            mathRenderConfig = mathRenderConfig,
             pdfExportInFlight = pdfExport.inFlight,
             pdfImportAnchorPageIndex = pdfImport.anchorPageIndex,
             pdfImportAnchorPageCount = pdfImport.anchorPageCount,

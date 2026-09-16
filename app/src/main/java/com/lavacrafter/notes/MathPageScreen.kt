@@ -58,6 +58,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -86,6 +87,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.DocumentSource
+import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import com.lavacrafter.notes.math.GeoObject
 import com.lavacrafter.notes.math.MathCircleDefinitionMode
@@ -141,6 +143,7 @@ import com.lavacrafter.notes.math.initialMathWorkspaceScale
 import com.lavacrafter.notes.math.mathAxisScaleOptions
 import com.lavacrafter.notes.math.normalizeMathWorkspaceWidget
 import com.lavacrafter.notes.math.primarySearchOrientation
+import com.lavacrafter.notes.math.primaryColor
 import com.lavacrafter.notes.math.rebuildMathWorkspaceDependentWidgets
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.ui.system.WindowExperienceController
@@ -162,6 +165,7 @@ internal fun MathPageScreen(
     workspaceId: Long,
     workspacePageId: Long,
     contentRepository: DocumentSource,
+    appPreferences: AppPreferences,
     returnTarget: MathEmbedReturnTarget?,
     onConfirmEmbedSelection: (MathEmbedInsertPayload) -> Unit,
     onNavigateBack: () -> Unit,
@@ -179,6 +183,12 @@ internal fun MathPageScreen(
     val activity = context as? ComponentActivity
     val persistenceScope = (context as? ComponentActivity)?.lifecycleScope ?: scope
     val density = LocalDensity.current
+    val mathDecimalPlaces by appPreferences.mathDecimalPlaces.collectAsState(initial = com.lavacrafter.notes.math.DEFAULT_MATH_DECIMAL_PLACES)
+    val mathRenderConfig = remember(mathDecimalPlaces) {
+        com.lavacrafter.notes.math.MathRenderConfig.fromDecimalPlaces(mathDecimalPlaces)
+    }
+    val quickColorSettings by appPreferences.quickColorSettings.collectAsState(initial = com.lavacrafter.notes.data.QuickColorSettingsSnapshot())
+    val lastMathElementColor by appPreferences.lastMathElementColor.collectAsState(initial = quickColorSettings.penColors.first())
     val mathHitRadiusPx = with(density) { 40.dp.toPx() }
     // The editor has one routed source page. pageIndex remains a local renderer convenience only.
     val mathPageIndex = 0
@@ -187,7 +197,7 @@ internal fun MathPageScreen(
     val mathDraftState = retainedMathDraftState ?: remember { MathPaneDraftState() }
     val mathOverlayViewRef = remember { mutableStateOf<MathOverlayView?>(null) }
     var selectedWidgetIndex by mathDraftState::selectedWidgetIndex
-    var mathSelectionPreviewWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
+    var mathSelectionPreviewWidgetIndex by remember(noteId, workspaceId, workspacePageId) { mutableStateOf<Int?>(null) }
     val rememberedViewportState = remember(noteId, workspaceId, workspacePageId) {
         com.lavacrafter.notes.math.MathPaneViewportState()
     }
@@ -207,7 +217,7 @@ internal fun MathPageScreen(
     }
     val initialMathEditorDraft = mathDraftState.editorDraft ?: MathEditorDraft.fromRequest(
         mathDraftState.editorRequest
-            ?: defaultMathEditorRequest(MathEditorOperation.FUNCTION, Offset.Zero, null, emptyList())
+            ?: defaultMathEditorRequest(MathEditorOperation.FUNCTION, Offset.Zero, null, emptyList(), lastMathElementColor)
     )
     val initialMathEditorRequest = initialMathEditorDraft.request
     var mathEditorOperation by remember(mathDraftState, noteId, workspaceId, workspacePageId) {
@@ -234,7 +244,7 @@ internal fun MathPageScreen(
     var functionSettingsVisible by mathDraftState::functionSettingsVisible
     var functionSettingsDraft by mathDraftState::functionSettingsDraft
     var functionSettingsPreviewWidget by mathDraftState::functionSettingsPreviewWidget
-    var axisMenuExpanded by remember(noteId) { mutableStateOf(false) }
+    var axisMenuExpanded by remember(noteId, workspaceId, workspacePageId) { mutableStateOf(false) }
     var stylusPointPreviewPinned by mathDraftState::stylusPointPreviewPinned
     var circleRadiusPreviewPinned by mathDraftState::circleRadiusPreviewPinned
     var circleThirdPointPreviewPinned by mathDraftState::circleThirdPointPreviewPinned
@@ -245,11 +255,11 @@ internal fun MathPageScreen(
     var mathEditorRequest by remember(mathDraftState, noteId, workspaceId, workspacePageId) {
         mutableStateOf(initialMathEditorRequest)
     }
-    var gestureMode by remember(noteId) { mutableStateOf(MathGestureMode.NONE) }
-    var activePanPointerId by remember(noteId) { mutableStateOf(MotionEvent.INVALID_POINTER_ID) }
-    var lastPanPoint by remember(noteId) { mutableStateOf(Offset.Zero) }
-    var lastTransformCentroid by remember(noteId) { mutableStateOf(Offset.Zero) }
-    var lastTransformSpan by remember(noteId) { mutableStateOf(0f) }
+    var gestureMode by remember(noteId, workspaceId, workspacePageId) { mutableStateOf(MathGestureMode.NONE) }
+    var activePanPointerId by remember(noteId, workspaceId, workspacePageId) { mutableStateOf(MotionEvent.INVALID_POINTER_ID) }
+    var lastPanPoint by remember(noteId, workspaceId, workspacePageId) { mutableStateOf(Offset.Zero) }
+    var lastTransformCentroid by remember(noteId, workspaceId, workspacePageId) { mutableStateOf(Offset.Zero) }
+    var lastTransformSpan by remember(noteId, workspaceId, workspacePageId) { mutableStateOf(0f) }
     var mathWidgetsLoaded by remember(noteId, workspaceId, workspacePageId) { mutableStateOf(false) }
     var mathWidgetsLoadFailed by remember(noteId, workspaceId, workspacePageId) { mutableStateOf(false) }
 
@@ -592,7 +602,7 @@ internal fun MathPageScreen(
         } else {
             clearPinnedPreviews()
             MathEditorDraft.fromRequest(
-                defaultMathEditorRequest(operation, Offset.Zero, selectedWidgetIndex, mathWidgets.toList())
+                defaultMathEditorRequest(operation, Offset.Zero, selectedWidgetIndex, mathWidgets.toList(), lastMathElementColor)
             )
         }
         mathDraftState.editorDraftKey = draftKey
@@ -740,7 +750,7 @@ internal fun MathPageScreen(
         showMathEditor = true
     }
 
-    val mathInputHandler = remember(noteId, mathHitRadiusPx) {
+    val mathInputHandler = remember(noteId, workspaceId, workspacePageId, mathHitRadiusPx) {
         MathInputHandler(
             MathTouchRouter(
                 widgetsProvider = { mathWidgets.filter { it.pageIndex == mathPageIndex } },
@@ -759,6 +769,7 @@ internal fun MathPageScreen(
                 screenToDocument = { x, y -> viewportTransformState.value.screenToDocument(Offset(x, y)) },
                 hitRadiusPx = mathHitRadiusPx,
                 displayScaleProvider = { viewportTransformState.value.safeScale },
+                interactionReadyProvider = { mathWidgetsLoaded },
                 onWidgetsChanged = { changedWidgetIds ->
                     val didRebuild = rebuildMathWorkspaceDependentWidgets(mathWidgets, changedWidgetIds)
                     changedWidgetIds.firstOrNull()?.let { changedWidgetId ->
@@ -773,8 +784,12 @@ internal fun MathPageScreen(
                     refreshOverlay()
                     persistMathWidgets()
                 },
-                onFocusedWidgetChanged = { focusedIndex -> selectedWidgetIndex = focusedIndex },
-                onWidgetTapped = { widgetIndex, toolType ->
+                onFocusedWidgetChanged = { focusedWidgetId ->
+                    selectedWidgetIndex = focusedWidgetId?.let { id -> mathWidgets.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
+                },
+                onWidgetTapped = { widgetId, toolType ->
+                    val widgetIndex = mathWidgets.indexOfFirst { it.id == widgetId }
+                    if (widgetIndex < 0) return@MathTouchRouter
                     val tappedWidget = mathWidgets.getOrNull(widgetIndex)
                     if (tappedWidget.isPointWidget()) {
                         openPointSettings(widgetIndex)
@@ -793,6 +808,10 @@ internal fun MathPageScreen(
             it.allowStylusDirectInteraction = true
             it.allowRotationHandleInteraction = false
         }
+    }
+
+    DisposableEffect(mathInputHandler) {
+        onDispose { mathInputHandler.cancelInteraction() }
     }
 
     LaunchedEffect(showMathEditor) {
@@ -834,6 +853,11 @@ internal fun MathPageScreen(
     }
 
     LaunchedEffect(noteId, workspaceId, workspacePageId) {
+        mathWidgetsLoaded = false
+        mathWidgetsLoadFailed = false
+        mathInputHandler.cancelInteraction()
+        mathSelectionPreviewWidgetIndex = null
+        selectedWidgetIndex = null
         val result = try {
             if (workspaceId == DEFAULT_MATH_WORKSPACE_ID && workspacePageId == DEFAULT_MATH_WORKSPACE_PAGE_ID) {
                 contentRepository.ensureDefaultMathWorkspacePage(noteId)
@@ -948,6 +972,9 @@ internal fun MathPageScreen(
         fun handleMathTouch(event: MotionEvent): Boolean {
             if (mathDraftState.returnInFlight) {
                 return true
+            }
+            if (!mathWidgetsLoaded) {
+                return false
             }
             val pointerCount = event.pointerCount
             if (pointerCount == 0) {
@@ -1066,9 +1093,12 @@ internal fun MathPageScreen(
                             val hoverPoint = if (target is MathWidgetPickTarget.PointOnLine) {
                                 target.projectedPoint
                             } else if (isIntegerPoint) {
-                                Offset(selectionPoint.x.roundToInt().toFloat(), selectionPoint.y.roundToInt().toFloat())
+                                com.lavacrafter.notes.math.MathPoint(
+                                    selectionPoint.x.roundToInt().toDouble(),
+                                    selectionPoint.y.roundToInt().toDouble(),
+                                )
                             } else {
-                                selectionPoint
+                                com.lavacrafter.notes.math.MathPoint.from(selectionPoint)
                             }
                             mathEditorRequest.copy(
                                 point = hoverPoint,
@@ -1080,7 +1110,7 @@ internal fun MathPageScreen(
                         supportsPointIntersectionHover && !stylusPointPreviewPinned -> {
                             mathEditorRequest.copy(
                                 point = null,
-                                guess = selectionPoint,
+                                guess = com.lavacrafter.notes.math.MathPoint.from(selectionPoint),
                                 pointConstraintWidgetId = null,
                                 pointConstraintLineIndex = null,
                                 selectedWidgetIds = emptyList()
@@ -1092,14 +1122,15 @@ internal fun MathPageScreen(
                                 .firstOrNull { it.id == mathEditorRequest.selectedWidgetIds.firstOrNull() }
                                 .firstPointDocumentOrNull()
                             startPoint?.takeUnless { angleLinePreviewPinned }?.let { start ->
+                                val end = resolveAngleLengthLineEnd(
+                                    start = com.lavacrafter.notes.math.MathPoint.from(start),
+                                    candidate = com.lavacrafter.notes.math.MathPoint.from(selectionPoint),
+                                    lockedAngleDegrees = mathEditorRequest.lineAngleDegrees,
+                                    lockedLength = mathEditorRequest.lineLength,
+                                )
                                 mathEditorRequest.copy(
-                                    lineStart = start,
-                                    lineEnd = resolveAngleLengthLineEnd(
-                                        start = start,
-                                        candidate = selectionPoint,
-                                        lockedAngleDegrees = mathEditorRequest.lineAngleDegrees,
-                                        lockedLength = mathEditorRequest.lineLength
-                                    )
+                                    lineStart = com.lavacrafter.notes.math.MathPoint.from(start),
+                                    lineEnd = end,
                                 )
                             }
                         }
@@ -1115,16 +1146,18 @@ internal fun MathPageScreen(
                                 GraphOrientation.X_OF_Y -> selectionPoint.y
                             }
                             when (mathEditorRequest.searchSelectionMode) {
-                                com.lavacrafter.notes.math.MathSearchSelectionMode.START_BOUNDARY -> mathEditorRequest.copy(searchStartValue = hoverAxisValue)
+                                com.lavacrafter.notes.math.MathSearchSelectionMode.START_BOUNDARY -> mathEditorRequest.copy(searchStartValue = hoverAxisValue.toDouble())
                                 com.lavacrafter.notes.math.MathSearchSelectionMode.END_BOUNDARY -> {
                                     val startValue = mathEditorRequest.searchStartValue
                                     if (startValue != null && hoverAxisValue > startValue) {
-                                        mathEditorRequest.copy(searchEndValue = hoverAxisValue)
+                                        mathEditorRequest.copy(searchEndValue = hoverAxisValue.toDouble())
                                     } else {
                                         null
                                     }
                                 }
-                                com.lavacrafter.notes.math.MathSearchSelectionMode.GUESS -> mathEditorRequest.copy(guess = selectionPoint)
+                                com.lavacrafter.notes.math.MathSearchSelectionMode.GUESS -> mathEditorRequest.copy(
+                                    guess = com.lavacrafter.notes.math.MathPoint.from(selectionPoint),
+                                )
                             }
                             }
                         }
@@ -1135,9 +1168,10 @@ internal fun MathPageScreen(
                             !circleRadiusPreviewPinned &&
                             (mathEditorRequest.circleRadius == null || mathEditorRequest.circleRadiusPoint != null) -> {
                             val circleCenter = mathEditorRequest.circleCenter!!
+                            val radiusPoint = com.lavacrafter.notes.math.MathPoint.from(selectionPoint)
                             mathEditorRequest.copy(
-                                circleRadiusPoint = selectionPoint,
-                                circleRadius = distance(circleCenter, selectionPoint)
+                                circleRadiusPoint = radiusPoint,
+                                circleRadius = circleCenter.distanceTo(radiusPoint),
                             )
                         }
 
@@ -1146,7 +1180,9 @@ internal fun MathPageScreen(
                             mathEditorRequest.circlePoint1 != null &&
                             mathEditorRequest.circlePoint2 != null &&
                             !circleThirdPointPreviewPinned -> {
-                            mathEditorRequest.copy(circlePoint3 = selectionPoint)
+                            mathEditorRequest.copy(
+                                circlePoint3 = com.lavacrafter.notes.math.MathPoint.from(selectionPoint),
+                            )
                         }
 
                         else -> null
@@ -1446,6 +1482,7 @@ internal fun MathPageScreen(
                         view.pivotX = 0f
                         view.pivotY = 0f
                         view.viewportTransform = viewportTransformState.value
+                        view.renderConfig = mathRenderConfig
                         view.viewportRect = viewportRect
                         view.mathWidgets = mathWidgets.toList()
                         view.previewWidgets = buildList {
@@ -1506,7 +1543,8 @@ internal fun MathPageScreen(
                         drawAngleLengthLinePreview(
                             viewportTransform = viewportTransformState.value,
                             request = mathEditorRequest,
-                            widgets = mathWidgets.toList()
+                            widgets = mathWidgets.toList(),
+                            renderConfig = mathRenderConfig,
                         )
                     }
                 }
@@ -1589,6 +1627,8 @@ internal fun MathPageScreen(
                 widgets = mathWidgets.toList(),
                 pageIndex = mathPageIndex,
                 retainedDraft = mathDraftState.editorDraft,
+                colorPresets = quickColorSettings.penColors,
+                onColorSelected = { color -> scope.launch { appPreferences.setLastMathElementColor(color) } },
                 onDismiss = ::clearEditorDraft,
                 onDraftChange = { draft ->
                     if (draft == null) clearEditorDraft() else setMathEditorDraft(draft)
@@ -1664,6 +1704,7 @@ internal fun MathPageScreen(
             visible = pointSettingsVisible,
             widget = pointSettingsWidgetIndex?.let { mathWidgets.getOrNull(it) },
             retainedDraft = pointSettingsDraft,
+            colorPresets = quickColorSettings.penColors,
             onPreviewChange = { preview ->
                 if (pointSettingsVisible) {
                     pointSettingsPreviewWidget = preview
@@ -1689,6 +1730,7 @@ internal fun MathPageScreen(
                 val index = pointSettingsWidgetIndex ?: return@MathPointSettingsDialog
                 if (index in mathWidgets.indices) {
                     mathWidgets[index] = updatedWidget
+                    scope.launch { appPreferences.setLastMathElementColor(updatedWidget.geoObjects.first().primaryColor()) }
                     selectedWidgetIndex = index
                     clearPointSettingsDraft()
                     rebuildMathWorkspaceDependentWidgets(mathWidgets, setOf(updatedWidget.id))
@@ -1703,6 +1745,7 @@ internal fun MathPageScreen(
             visible = lineSettingsVisible,
             widget = lineSettingsWidgetIndex?.let { mathWidgets.getOrNull(it) },
             retainedDraft = lineSettingsDraft,
+            colorPresets = quickColorSettings.penColors,
             onPreviewChange = { preview ->
                 if (lineSettingsVisible) {
                     lineSettingsPreviewWidget = preview
@@ -1728,8 +1771,10 @@ internal fun MathPageScreen(
                 val index = lineSettingsWidgetIndex ?: return@MathLineSettingsDialog
                 if (index in mathWidgets.indices) {
                     mathWidgets[index] = updatedWidget
+                    scope.launch { appPreferences.setLastMathElementColor(updatedWidget.geoObjects.first().primaryColor()) }
                     selectedWidgetIndex = index
                     clearLineSettingsDraft()
+                    rebuildMathWorkspaceDependentWidgets(mathWidgets, setOf(updatedWidget.id))
                     refreshOverlay()
                     persistMathWidgets()
                 }
@@ -1741,6 +1786,7 @@ internal fun MathPageScreen(
             visible = circleSettingsVisible,
             widget = circleSettingsWidgetIndex?.let { mathWidgets.getOrNull(it) },
             retainedDraft = circleSettingsDraft,
+            colorPresets = quickColorSettings.penColors,
             onPreviewChange = { preview ->
                 if (circleSettingsVisible) {
                     circleSettingsPreviewWidget = preview
@@ -1766,8 +1812,10 @@ internal fun MathPageScreen(
                 val index = circleSettingsWidgetIndex ?: return@MathCircleSettingsDialog
                 if (index in mathWidgets.indices) {
                     mathWidgets[index] = updatedWidget
+                    scope.launch { appPreferences.setLastMathElementColor(updatedWidget.geoObjects.first().primaryColor()) }
                     selectedWidgetIndex = index
                     clearCircleSettingsDraft()
+                    rebuildMathWorkspaceDependentWidgets(mathWidgets, setOf(updatedWidget.id))
                     refreshOverlay()
                     persistMathWidgets()
                 }
@@ -1779,6 +1827,7 @@ internal fun MathPageScreen(
             visible = functionSettingsVisible,
             widget = functionSettingsWidgetIndex?.let { mathWidgets.getOrNull(it) },
             retainedDraft = functionSettingsDraft,
+            colorPresets = quickColorSettings.penColors,
             onPreviewChange = { preview ->
                 if (functionSettingsVisible) {
                     functionSettingsPreviewWidget = preview
@@ -1804,6 +1853,7 @@ internal fun MathPageScreen(
                 val index = functionSettingsWidgetIndex ?: return@MathFunctionSettingsDialog
                 if (index in mathWidgets.indices) {
                     mathWidgets[index] = updatedWidget
+                    scope.launch { appPreferences.setLastMathElementColor(updatedWidget.geoObjects.first().primaryColor()) }
                     selectedWidgetIndex = index
                     clearFunctionSettingsDraft()
                     rebuildMathWorkspaceDependentWidgets(mathWidgets, setOf(updatedWidget.id))
@@ -1867,8 +1917,8 @@ private fun DrawScope.drawSearchBoundaryPreview(
 
     when (orientation) {
         GraphOrientation.Y_OF_X -> {
-            val startX = startValue?.let { viewportTransform.documentToScreen(Offset(it, 0f)).x }
-            val endX = endValue?.let { viewportTransform.documentToScreen(Offset(it, 0f)).x }
+            val startX = startValue?.let { viewportTransform.documentToScreen(Offset(it.toFloat(), 0f)).x }
+            val endX = endValue?.let { viewportTransform.documentToScreen(Offset(it.toFloat(), 0f)).x }
             if (startX != null) {
                 drawRect(
                     color = ComposeColor(0xFF1E88E5).copy(alpha = previewAlpha),
@@ -1898,8 +1948,8 @@ private fun DrawScope.drawSearchBoundaryPreview(
         }
 
         GraphOrientation.X_OF_Y -> {
-            val startY = startValue?.let { viewportTransform.documentToScreen(Offset(0f, it)).y }
-            val endY = endValue?.let { viewportTransform.documentToScreen(Offset(0f, it)).y }
+            val startY = startValue?.let { viewportTransform.documentToScreen(Offset(0f, it.toFloat())).y }
+            val endY = endValue?.let { viewportTransform.documentToScreen(Offset(0f, it.toFloat())).y }
             if (startY != null) {
                 drawRect(
                     color = ComposeColor(0xFF1E88E5).copy(alpha = previewAlpha),
@@ -1930,7 +1980,7 @@ private fun DrawScope.drawSearchBoundaryPreview(
     }
 
     if (guessPoint != null) {
-        val screenGuess = viewportTransform.documentToScreen(guessPoint)
+        val screenGuess = viewportTransform.documentToScreen(guessPoint.toOffset())
         drawCircle(
             color = ComposeColor(0xFFFFA000),
             radius = 10f,
@@ -1947,14 +1997,15 @@ private fun DrawScope.drawSearchBoundaryPreview(
 private fun DrawScope.drawAngleLengthLinePreview(
     viewportTransform: CanvasViewportTransform,
     request: MathEditorRequest,
-    widgets: List<MathWidget>
+    widgets: List<MathWidget>,
+    renderConfig: com.lavacrafter.notes.math.MathRenderConfig,
 ) {
     val start = request.lineStart ?: request.selectedWidgetIds.firstOrNull()?.let { widgetId ->
-        widgets.firstOrNull { it.id == widgetId }.firstPointDocumentOrNull()
+        widgets.firstOrNull { it.id == widgetId }.firstPointDocumentOrNull()?.let(com.lavacrafter.notes.math.MathPoint::from)
     } ?: return
     val end = request.lineEnd ?: return
-    val screenStart = viewportTransform.documentToScreen(start)
-    val screenEnd = viewportTransform.documentToScreen(end)
+    val screenStart = viewportTransform.documentToScreen(start.toOffset())
+    val screenEnd = viewportTransform.documentToScreen(end.toOffset())
     val dx = screenEnd.x - screenStart.x
     val dy = screenEnd.y - screenStart.y
     val screenLength = hypot(dx, dy)
@@ -1968,7 +2019,7 @@ private fun DrawScope.drawAngleLengthLinePreview(
     val southDelta = shortestAngleDelta(90f, vectorAngle)
     val baseAngle = if (abs(northDelta) <= abs(southDelta)) -90f else 90f
     val sweep = shortestAngleDelta(baseAngle, vectorAngle)
-    val angle = northSouthAngleDegrees(start, end)
+    val angle = northSouthAngleDegrees(start.toOffset(), end.toOffset())
     val color = ComposeColor.Black
 
     drawArc(
@@ -1986,7 +2037,7 @@ private fun DrawScope.drawAngleLengthLinePreview(
         x = screenStart.x + kotlin.math.cos(midAngle).toFloat() * (arcRadius + 18f),
         y = screenStart.y + kotlin.math.sin(midAngle).toFloat() * (arcRadius + 18f)
     )
-    val label = "${"%.1f".format(angle)}°"
+    val label = "${com.lavacrafter.notes.math.MathNumberFormatter.format(angle.toDouble(), renderConfig.decimalPlaces)}°"
     drawIntoCanvas { canvas ->
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.color = android.graphics.Color.BLACK
@@ -1999,7 +2050,7 @@ private fun DrawScope.drawAngleLengthLinePreview(
 
 private fun MathWidget?.firstPointDocumentOrNull(): Offset? {
     val point = this?.geoObjects?.firstOrNull { it is GeoObject.Point } as? GeoObject.Point ?: return null
-    return contentToDocument(Offset(point.x, point.y))
+    return contentToDocument(com.lavacrafter.notes.math.MathPoint(point.x, point.y).toOffset())
 }
 
 private fun MathWidget?.isPointWidget(): Boolean {

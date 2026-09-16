@@ -188,4 +188,8 @@
     <string name="math_operation_mirror_axis">Axial symmetry</string>
     <string name="math_not_selected">Not selected</string>
     <string name="math_point_selection_summary">%1$s (%2$s, %3$s)</string>
+    <string name="math_element_color">Element color</string>
+    <string name="math_custom_color_hex">Custom color (#RRGGBB)</string>
+    <string name="math_value_result">Value: %1$s</string>
+    <string name="math_invalid_numeric_expression">Enter a valid constant or LaTeX expression</string>
 </resources>

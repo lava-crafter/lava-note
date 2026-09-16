@@ -9,6 +9,7 @@ import com.lavacrafter.notes.math.MathEditorOperation
 import com.lavacrafter.notes.math.MathEditorRequest
 import com.lavacrafter.notes.math.MathMeasurementDisplayMode
 import com.lavacrafter.notes.math.MathPointSettingsDraft
+import com.lavacrafter.notes.math.MathPoint
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
@@ -22,7 +23,7 @@ class WorkspaceRetainedCanvasStateTest {
         val state = MathPaneDraftState()
         val request = MathEditorRequest(
             operation = MathEditorOperation.FUNCTION,
-            center = Offset.Zero,
+            center = MathPoint(0.0, 0.0),
             dependencyGroupId = 1L,
             expression = "x^2 + 1",
         )

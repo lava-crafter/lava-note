@@ -8,6 +8,9 @@ import com.lavacrafter.notes.PdfBackgroundRenderStatus
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokePoint
+import com.lavacrafter.notes.math.MathRenderConfig
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathWidgetStorageRole
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.PageLayout
@@ -16,6 +19,7 @@ import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.runBlocking
 import androidx.ink.strokes.Stroke as InkStroke
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -41,7 +45,9 @@ class NotePreviewGeneratorTest {
         notesRoot = Files.createTempDirectory("note-preview-generator").toFile()
         fileStore = NoteContentFileStore(RuntimeEnvironment.getApplication(), notesRoot)
         painter = RecordingPainter()
-        generator = NotePreviewGenerator(RuntimeEnvironment.getApplication(), fileStore, painter)
+        generator = NotePreviewGenerator(RuntimeEnvironment.getApplication(), fileStore, painter) {
+            MathRenderConfig.fromDecimalPlaces(10)
+        }
     }
 
     @After
@@ -53,7 +59,7 @@ class NotePreviewGeneratorTest {
     fun emptyStandardFirstPageDoesNotCreatePreview() {
         val noteId = 101L
 
-        val result = generator.generate(noteId, NotePreviewContent(emptyList(), listOf(standardPage())))
+        val result = generate(noteId, NotePreviewContent(emptyList(), listOf(standardPage())))
 
         assertEquals(NotePreviewGenerationResult.Empty, result)
         assertFalse(fileStore.previewFile(noteId).exists())
@@ -61,15 +67,39 @@ class NotePreviewGeneratorTest {
     }
 
     @Test
-    fun mathOnlyContentDoesNotCreatePreview() {
-        val result = generator.generate(102L, NotePreviewContent(emptyList(), listOf(standardPage())))
+    fun emptyContentDoesNotCreatePreview() {
+        val result = generate(102L, NotePreviewContent(emptyList(), listOf(standardPage())))
 
         assertEquals(NotePreviewGenerationResult.Empty, result)
     }
 
     @Test
+    fun mathOnlyFirstPageCreatesPreviewWithSharedRenderConfig() {
+        val widget = MathWidget(
+            id = 12L,
+            bounds = RectF(10f, 10f, 80f, 80f),
+            pageIndex = 1,
+            notePageId = 1L,
+            storageRole = MathWidgetStorageRole.NOTE_PAGE,
+        )
+
+        val result = generate(
+            108L,
+            NotePreviewContent(
+                strokes = emptyList(),
+                pageContents = listOf(standardPage()),
+                mathWidgets = listOf(widget),
+            ),
+        )
+
+        assertTrue(result is NotePreviewGenerationResult.Generated)
+        assertEquals(listOf(widget), painter.lastMathWidgets)
+        assertEquals(MathRenderConfig.fromDecimalPlaces(10), painter.lastRenderConfig)
+    }
+
+    @Test
     fun firstPageStrokeCreatesPreviewUsingPageFrame() {
-        val result = generator.generate(
+        val result = generate(
             103L,
             NotePreviewContent(
                 strokes = listOf(testStroke(pageIndex = 0, pageId = 1L)),
@@ -87,7 +117,7 @@ class NotePreviewGeneratorTest {
 
     @Test
     fun secondPageStrokeDoesNotAffectPreview() {
-        val result = generator.generate(
+        val result = generate(
             104L,
             NotePreviewContent(
                 strokes = listOf(testStroke(pageIndex = 1, pageId = 2L)),
@@ -101,7 +131,7 @@ class NotePreviewGeneratorTest {
 
     @Test
     fun laterPageWidthIsRetainedWhenRenderingFirstPage() {
-        val result = generator.generate(
+        val result = generate(
             105L,
             NotePreviewContent(
                 strokes = listOf(testStroke(pageIndex = 0, pageId = 1L)),
@@ -120,13 +150,13 @@ class NotePreviewGeneratorTest {
     fun emptyRegenerationRemovesOldPreviewFile() {
         val noteId = 106L
         assertTrue(
-            generator.generate(
+            generate(
                 noteId,
                 NotePreviewContent(listOf(testStroke(pageIndex = 0, pageId = 1L)), listOf(standardPage())),
             ) is NotePreviewGenerationResult.Generated,
         )
 
-        val result = generator.generate(noteId, NotePreviewContent(emptyList(), listOf(standardPage())))
+        val result = generate(noteId, NotePreviewContent(emptyList(), listOf(standardPage())))
 
         assertEquals(NotePreviewGenerationResult.Empty, result)
         assertFalse(fileStore.previewFile(noteId).exists())
@@ -140,7 +170,7 @@ class NotePreviewGeneratorTest {
         preview.writeBytes(byteArrayOf(1, 2, 3))
         painter.status = PdfBackgroundRenderStatus.Failed
 
-        val result = generator.generate(
+        val result = generate(
             noteId,
             NotePreviewContent(emptyList(), listOf(pdfPage())),
         )
@@ -155,6 +185,10 @@ class NotePreviewGeneratorTest {
         width: Float = 100f,
         height: Float = 100f,
     ) = PageContentData(pageId = pageId, pageIndex = pageIndex, pageSize = PageSizeData(width, height))
+
+    private fun generate(noteId: Long, content: NotePreviewContent): NotePreviewGenerationResult = runBlocking {
+        generator.generate(noteId, content)
+    }
 
     private fun pdfPage() = PageContentData(
         pageIndex = 0,
@@ -199,12 +233,19 @@ class NotePreviewGeneratorTest {
             pageContents: List<PageContentData>,
             noteContentFileStore: NoteContentFileStore?,
             handlesByPath: MutableMap<String, PdfiumDocumentHandle>,
+            mathWidgets: List<MathWidget>,
+            mathRenderConfig: MathRenderConfig,
             outputScale: Float,
         ): PdfBackgroundRenderStatus {
             callCount += 1
             lastPageSpec = pageSpec
             lastPageRect = pageLayout.pageRect(pageSpec)
+            lastMathWidgets = mathWidgets
+            lastRenderConfig = mathRenderConfig
             return status
         }
+
+        var lastMathWidgets: List<MathWidget> = emptyList()
+        var lastRenderConfig: MathRenderConfig? = null
     }
 }

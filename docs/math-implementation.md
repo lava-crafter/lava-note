@@ -55,6 +55,8 @@ limitations under the License.
 
 数学层使用独立的 `math/math_snapshot.bin` 快照保存，不再和笔迹操作日志混在一起。
 
+快照版本仍为 7。旧 Float 图元和依赖字段保持原有 wire 顺序，新版本同时追加 `preciseGeoObjects` 与 `preciseDependency`；读取时优先使用精确字段并回退旧字段，写入时双写两种表示。
+
 ## 3. 表达式解析
 
 `MathExpressions.kt` 负责：
@@ -64,6 +66,8 @@ limitations under the License.
 - 支持常见函数和常量。
 - 编译表达式并缓存编译结果。
 - 按变量求值。
+
+常量数值字段使用同一套规范化器和 `evaluateMathConstant(...)`，拒绝变量、方程和非有限结果。exp4j 求值保持为 Double，只有进入 Android/Compose 坐标与 Canvas 绘制边界时才转换为 Float。
 
 ## 4. 几何构造
 
@@ -117,6 +121,8 @@ limitations under the License.
 
 `MathTouchRouter.kt` 现在还提供了 `pickTargetAt(...)` 一类的非破坏性命中查询，页面可以在不启动拖拽的情况下把选点结果写回编辑器。
 
+路由器向页面返回稳定 widget ID，并提供 `cancelInteraction()`。`MathPageScreen` 以 note、workspace 和 workspace-page 三元身份管理处理器及临时状态，换页时先取消旧手势并在新列表加载完成前关闭命中测试，避免处理器继续捕获旧页面集合。
+
 `MathEditorDialog.kt` 负责：
 
 - 收集输入参数。
@@ -147,6 +153,7 @@ limitations under the License.
 - 左上角气泡保持打开时，手指可以继续做平移/缩放，触控笔可以逐步点选定义所需的图元。
 - 工具栏里的“坐标轴”菜单可以直接切换工作区视角缩放，便于查看函数图像的单位变化。
 - 触控笔选点会在整数坐标附近自动吸附，悬浮只预览，按下才提交。
+- 数值标签统一通过 `MathNumberFormatter` 格式化，精度来自 `AppPreferences.mathDecimalPlaces`。
 
 数学层显示顺序是：
 

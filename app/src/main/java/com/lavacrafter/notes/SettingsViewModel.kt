@@ -46,6 +46,7 @@ data class SettingsUiState(
     val uiShapeProfile: UiShapeProfile = UiShapeProfile.EXPRESSIVE,
     val toolbarDockPolicy: ToolbarDockPolicy = ToolbarDockPolicy.DISABLED,
     val homeLanding: HomeLanding = HomeLanding.HOME_FOLDER,
+    val mathDecimalPlaces: Int = com.lavacrafter.notes.math.DEFAULT_MATH_DECIMAL_PLACES,
 )
 
 class SettingsViewModel(
@@ -63,6 +64,7 @@ class SettingsViewModel(
         appPreferences.uiShapeProfile,
         appPreferences.toolbarDockPolicy,
         appPreferences.homeLanding,
+        appPreferences.mathDecimalPlaces,
     ) { args ->
         SettingsUiState(
             isStylusOnly = args[0] as Boolean,
@@ -76,6 +78,7 @@ class SettingsViewModel(
             uiShapeProfile = args[8] as UiShapeProfile,
             toolbarDockPolicy = args[9] as ToolbarDockPolicy,
             homeLanding = args[10] as HomeLanding,
+            mathDecimalPlaces = args[11] as Int,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -178,6 +181,12 @@ class SettingsViewModel(
     fun setStrokePredictionEnabled(enabled: Boolean) {
         viewModelScope.launch {
             appPreferences.setStrokePredictionEnabled(enabled)
+        }
+    }
+
+    fun setMathDecimalPlaces(decimalPlaces: Int) {
+        viewModelScope.launch {
+            appPreferences.setMathDecimalPlaces(decimalPlaces)
         }
     }
 
