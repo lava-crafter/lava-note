@@ -18,7 +18,6 @@ limitations under the License.
 
 import android.content.Context
 import android.graphics.Color
-import android.graphics.Rect as AndroidRect
 import android.util.Log
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -34,7 +33,6 @@ import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.viewinterop.AndroidView
-import com.lavacrafter.notes.FinishedStrokeHandoffOverlayView
 import com.lavacrafter.notes.HistoryCanvasView
 import com.lavacrafter.notes.HistoryCanvasRenderInputs
 import com.lavacrafter.notes.LowLatencyInProgressStrokesHost
@@ -61,7 +59,6 @@ import com.lavacrafter.notes.canvas.math.CanvasMathState
 import com.lavacrafter.notes.canvas.scene.CanvasSceneDiagnostics
 import com.lavacrafter.notes.canvas.scene.CanvasSceneSnapshot
 import com.lavacrafter.notes.canvas.scene.CanvasDocumentContentView
-import com.lavacrafter.notes.canvas.viewport.toInProgressStrokeMaskPath
 
 internal data class CanvasSurfaceContentState(
     val sceneSnapshot: CanvasSceneSnapshot,
@@ -179,12 +176,10 @@ internal data class CanvasSurfaceCallbacks(
     val onPageBackgroundCanvasViewCreated: (HistoryCanvasView?) -> Unit,
     val onPersistentLayerHostCreated: (CanvasPersistentLayerHost?) -> Unit,
     val onHistoryStrokeIdsRendered: (RenderedStrokeConfirmation) -> Unit,
-    val onHandoffOverlayStrokeIdsRendered: (Set<Int>) -> Unit,
     val onMathOverlayViewCreated: (MathOverlayView?) -> Unit,
     val onDocumentContentViewCreated: (CanvasDocumentContentView?) -> Unit,
     val onMathOverlayTouchEvent: (MotionEvent) -> Boolean,
     val onHistoryCanvasViewCreated: (HistoryCanvasView?) -> Unit,
-    val onFinishedStrokeHandoffOverlayCreated: (FinishedStrokeHandoffOverlayView?) -> Unit,
     val onLowLatencyHostCreated: (LowLatencyInProgressStrokesHost?) -> Unit,
     val onInProgressViewCreated: (InProgressStrokesView?) -> Unit,
     val onLowLatencyHoverEvent: (MotionEvent) -> Unit,
@@ -413,42 +408,6 @@ internal fun BoxScope.CanvasSurfaceLayer(
         }
     )
 
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            FinishedStrokeHandoffOverlayView(ctx).apply {
-                setBackgroundColor(Color.TRANSPARENT)
-                isClickable = false
-                isFocusable = false
-                isFocusableInTouchMode = false
-                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                viewportTransform = renderState.viewportTransform
-                sceneGeneration = renderState.sceneSnapshot.generation.value
-                viewportRect = renderState.viewportRect
-                pageLayout = contentState.pageLayout
-                onRenderedStrokeIds = callbacks.onHandoffOverlayStrokeIdsRendered
-                callbacks.onFinishedStrokeHandoffOverlayCreated(this)
-            }
-        },
-        update = { view ->
-            view.onRenderedStrokeIds = callbacks.onHandoffOverlayStrokeIdsRendered
-            view.sceneGeneration = renderState.sceneSnapshot.generation.value
-            if (sharedPresentationTransform != null) {
-                view.setViewportTransformPresentation(sharedPresentationTransform)
-                CanvasSceneDiagnostics.record("finished-stroke", renderState.sceneSnapshot)
-                callbacks.onFinishedStrokeHandoffOverlayCreated(view)
-                return@AndroidView
-            }
-
-            view.setViewportTransformPresentation(null)
-            view.viewportTransform = renderState.viewportTransform
-            view.viewportRect = renderState.viewportRect
-            view.pageLayout = contentState.pageLayout
-            CanvasSceneDiagnostics.record("finished-stroke", renderState.sceneSnapshot)
-            callbacks.onFinishedStrokeHandoffOverlayCreated(view)
-        }
-    )
-
     // Keep the selection view visual-only and compose it before the stable input host.
     // Normal sibling order then places the ink host above it without a z-index that could
     // escape the surface layer and cover Compose menus.
@@ -529,7 +488,6 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 val inkView = host.inProgressView
                 val requestedClipRect = renderState.inProgressStrokeClipBounds
                 val shouldRender = renderState.inProgressOverlayVisible && !renderState.isTransforming
-                val previousClipRect = inkView.clipBounds?.let(::AndroidRect)
                 val outsideHost = requestedClipRect != null && (
                     requestedClipRect.right <= 0 ||
                         requestedClipRect.bottom <= 0 ||
@@ -545,15 +503,8 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 }
                 host.lastClipStateInvalid = invalidClip
                 val appliedClipRect = if (shouldRender && !invalidClip) requestedClipRect else null
-                if (!sameRect(previousClipRect, appliedClipRect)) {
-                    host.setClipRect(appliedClipRect)
-                }
-                inkView.clipBounds = appliedClipRect
-                inkView.maskPath = appliedClipRect.toInProgressStrokeMaskPath(
-                    viewWidth = host.width,
-                    viewHeight = host.height,
-                    occlusionBounds = renderState.inProgressStrokeMaskOcclusionBounds,
-                )
+                host.setClipRect(appliedClipRect)
+                host.updateMaskPath(appliedClipRect, renderState.inProgressStrokeMaskOcclusionBounds)
                 host.visibility = android.view.View.VISIBLE
                 host.alpha = if (shouldRender) 1f else 0f
                 inkView.visibility = android.view.View.VISIBLE
@@ -566,16 +517,6 @@ internal fun BoxScope.CanvasSurfaceLayer(
         )
     }
 
-}
-
-private fun sameRect(left: AndroidRect?, right: AndroidRect?): Boolean {
-    if (left == null || right == null) {
-        return left == null && right == null
-    }
-    return left.left == right.left &&
-        left.top == right.top &&
-        left.right == right.right &&
-        left.bottom == right.bottom
 }
 
 private fun historyCanvasRenderInputs(

@@ -29,12 +29,12 @@ internal class CanvasHistoryActions(
     private val persistMathWidgets: () -> Unit,
     private val setSelectionMenuVisible: (Boolean) -> Unit,
     private val rebuildSelectionFromCurrentStrokes: () -> Unit,
-    private val clearFinishedStrokeHandoffOverlay: () -> Unit,
+    private val clearFinishedStrokeHandoff: () -> Unit,
 ) {
     fun performUndo() {
         flushPendingShapeStrokes("undo")
         val result = historyController.performUndo() ?: return
-        clearFinishedStrokeHandoffOverlay()
+        clearFinishedStrokeHandoff()
         historyRedrawScheduler.flushNow(
             reason = "undo",
             invalidationScope = invalidationScopeForHistoryMutation(result),
@@ -56,7 +56,7 @@ internal class CanvasHistoryActions(
     fun performRedo() {
         flushPendingShapeStrokes("redo")
         val result = historyController.performRedo() ?: return
-        clearFinishedStrokeHandoffOverlay()
+        clearFinishedStrokeHandoff()
         historyRedrawScheduler.flushNow(
             reason = "redo",
             invalidationScope = invalidationScopeForHistoryMutation(result),

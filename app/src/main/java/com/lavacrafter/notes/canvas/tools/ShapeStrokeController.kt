@@ -210,7 +210,7 @@ internal class ShapeStrokeController(
         synchronized(drawingData.lock) { drawingData.strokes.add(stroke) }
         historyRedrawScheduler.requestRedraw(
             reason = "shape-queued-stroke",
-            invalidationScope = HistoryInvalidationScope.strokeAdded(stroke),
+            invalidationScope = HistoryInvalidationScope.handoffStrokeAdded(stroke),
         )
 
         val immediate = when (currentMode) {

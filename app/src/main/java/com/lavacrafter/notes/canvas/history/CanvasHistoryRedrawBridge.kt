@@ -8,20 +8,24 @@ import com.lavacrafter.notes.ink.HistoryInvalidationScope
 
 internal class CanvasHistoryRedrawBridge(
     private val historyCanvasViewProvider: () -> HistoryCanvasView?,
+    private val onContentInvalidated: () -> Unit = {},
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val redrawRunnable = Runnable { runPendingRedraw() }
 
     @Volatile
     private var redrawScheduled = false
+    @Volatile
+    private var closed = false
 
     @Volatile
     private var pendingReason: String? = null
     private var pendingInvalidationScope: HistoryInvalidationScope? = null
 
     fun recordInvalidation(invalidationScope: HistoryInvalidationScope) {
+        if (closed) return
         val record: () -> Unit = {
-            historyCanvasViewProvider()?.recordHistoryInvalidation(invalidationScope)
+            if (!closed) historyCanvasViewProvider()?.recordHistoryInvalidation(invalidationScope)
             Unit
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -36,6 +40,7 @@ internal class CanvasHistoryRedrawBridge(
         immediate: Boolean = false,
         invalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.Full,
     ) {
+        if (closed) return
         if (immediate) {
             val scopeToRun = synchronized(this) {
                 val pendingScope = pendingInvalidationScope ?: HistoryInvalidationScope.None
@@ -83,6 +88,7 @@ internal class CanvasHistoryRedrawBridge(
     }
 
     private fun runPendingRedraw() {
+        if (closed) return
         val pending = synchronized(this) {
             redrawScheduled = false
             val reason = pendingReason ?: "unspecified"
@@ -95,9 +101,20 @@ internal class CanvasHistoryRedrawBridge(
     }
 
     private fun runRedraw(reason: String, invalidationScope: HistoryInvalidationScope) {
-        val historyCanvasView = historyCanvasViewProvider() ?: return
-        logCanvasDebug("CanvasHistoryRedrawBridge") { "rebuildHistory reason=$reason" }
-        historyCanvasView.rebuildHistory(invalidationScope)
+        if (closed) return
+        historyCanvasViewProvider()?.recordHistoryInvalidation(invalidationScope)
+        logCanvasDebug("CanvasHistoryRedrawBridge") { "publishContentInvalidation reason=$reason" }
+        onContentInvalidated()
+    }
+
+    fun close() {
+        closed = true
+        synchronized(this) {
+            pendingReason = null
+            pendingInvalidationScope = null
+            redrawScheduled = false
+        }
+        mainHandler.removeCallbacks(redrawRunnable)
     }
 
     private fun mergeScope(

@@ -16,24 +16,19 @@ limitations under the License.
 */
 
 
-import android.app.ActivityManager
 import android.content.Context
-import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.RectF
-import android.os.Build
-import android.util.Log
 import android.view.MotionEvent
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.brush.Brush as InkBrush
 import androidx.ink.strokes.Stroke as InkStroke
-import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
-import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.manager.StrokePoint
+import com.lavacrafter.notes.ink.history.BaseHighInkHistoryRenderer
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 
@@ -41,7 +36,6 @@ interface InkInputBackend {
     val name: String
     val displayName: String
 
-    fun prepareInProgressView(view: InProgressStrokesView)
     fun createInkBrush(brush: Brush): InkBrush
 
     fun allocateStrokeId(): Int
@@ -108,12 +102,15 @@ class AndroidxInkBackend(private val strokeManager: StrokeManager) : InkInputBac
     override val name: String = "androidx"
     override val displayName: String = "AndroidX Ink"
 
-    override fun prepareInProgressView(view: InProgressStrokesView) {
-        view.setBackgroundColor(Color.TRANSPARENT)
-    }
+    private var cachedBrushSpec: Brush? = null
+    private var cachedInkBrush: InkBrush? = null
 
     override fun createInkBrush(brush: Brush): InkBrush {
-        return strokeManager.createInkBrush(brush)
+        if (brush == cachedBrushSpec) cachedInkBrush?.let { return it }
+        return strokeManager.createInkBrush(brush).also { created ->
+            cachedBrushSpec = brush
+            cachedInkBrush = created
+        }
     }
 
     override fun allocateStrokeId(): Int {
@@ -216,93 +213,12 @@ class AndroidxInkBackend(private val strokeManager: StrokeManager) : InkInputBac
 }
 
 object InkBackendFactory {
-    private const val HISTORY_TILE_SIZE_PX = 512
-    private const val HISTORY_CACHE_MIN_KB = 32 * 1024 // Stay within the unified render budget on lower-memory devices.
-    private const val HISTORY_CACHE_MAX_KB = 320 * 1024 // Allow high-memory tablets to retain visible high plus same-page fallback ladders.
-    // Temporarily disable the Samsung-specific history-tile presentation workaround.
-    private const val SAMSUNG_HISTORY_TILE_PRESENTATION_QUIRK_ENABLED = false
-
-    private data class SamsungHistoryTilePresentationQuirk(
-        val publicDeviceName: String,
-        val modelPrefixes: Set<String>,
-    )
-
-    // Android does not expose a stable, user-facing public device name for this
-    // decision. Keep the quirk list organized by public device families, but
-    // match on Build.MODEL prefixes for the corresponding Wi-Fi / cellular
-    // variants observed around the EdgeTiles presentation issue.
-    private val SAMSUNG_HISTORY_TILE_PRESENTATION_QUIRKS = listOf(
-        SamsungHistoryTilePresentationQuirk(
-            publicDeviceName = "Galaxy Tab S11",
-            modelPrefixes = setOf("SM-X730", "SM-X736"),
-        ),
-        SamsungHistoryTilePresentationQuirk(
-            publicDeviceName = "Galaxy Tab S11 Ultra",
-            modelPrefixes = setOf("SM-X930", "SM-X936"),
-        ),
-        SamsungHistoryTilePresentationQuirk(
-            publicDeviceName = "Galaxy Tab S10+",
-            modelPrefixes = setOf("SM-X820", "SM-X826"),
-        ),
-        SamsungHistoryTilePresentationQuirk(
-            publicDeviceName = "Galaxy Tab S10 Ultra",
-            modelPrefixes = setOf("SM-X920", "SM-X926"),
-        ),
-        SamsungHistoryTilePresentationQuirk(
-            publicDeviceName = "Galaxy Tab S10 FE+",
-            modelPrefixes = setOf("SM-X620", "SM-X626"),
-        ),
-    )
-
     fun createInputBackend(strokeManager: StrokeManager): InkInputBackend {
         return AndroidxInkBackend(strokeManager)
     }
 
-    internal fun resolveHistoryTilePresentationMode(
-        manufacturer: String?,
-        model: String?,
-    ): TiledInkHistoryRenderer.PresentationMode {
-        val normalizedManufacturer = manufacturer?.trim()?.uppercase()
-        val normalizedModel = model?.trim()?.uppercase()
-        val hasSamsungHistoryTilePresentationQuirk = SAMSUNG_HISTORY_TILE_PRESENTATION_QUIRK_ENABLED &&
-            normalizedManufacturer == "SAMSUNG" &&
-            normalizedModel != null &&
-            SAMSUNG_HISTORY_TILE_PRESENTATION_QUIRKS.any { quirk ->
-                quirk.modelPrefixes.any { prefix -> normalizedModel.startsWith(prefix) }
-            }
-        return if (hasSamsungHistoryTilePresentationQuirk) {
-            TiledInkHistoryRenderer.PresentationMode.SAMSUNG_SAFE
-        } else {
-            TiledInkHistoryRenderer.PresentationMode.LEGACY
-        }
-    }
-
     fun createHistoryRenderer(context: Context): InkHistoryRenderer {
-        val activityManager = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        val memoryClassMb = activityManager?.memoryClass ?: 256
-        val memoryClassKb = memoryClassMb * 1024
-        val renderBudget = RenderMemoryCoordinator.resolveBudget(memoryClassMb)
-        val rawCacheSizeKb = renderBudget.historyCacheBytes / 1024
-        val cacheSizeKb = rawCacheSizeKb.coerceIn(HISTORY_CACHE_MIN_KB, HISTORY_CACHE_MAX_KB)
-        val presentationMode = resolveHistoryTilePresentationMode(
-            manufacturer = Build.MANUFACTURER,
-            model = Build.MODEL,
-        )
-        if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
-            Log.d(
-                LONG_NOTE_INK_EXPERIMENT_TAG,
-                "historyTileCacheConfig: memoryClassMb=$memoryClassMb memoryClassKb=$memoryClassKb unifiedRenderBudgetBytes=${renderBudget.totalBytes} pdfBudgetBytes=${renderBudget.pdfCacheBytes} historyBudgetBytes=${renderBudget.historyCacheBytes} scratchBudgetBytes=${renderBudget.historyScratchBytes} rawCacheSizeKb=$rawCacheSizeKb cacheSizeKb=$cacheSizeKb minCacheKb=$HISTORY_CACHE_MIN_KB maxCacheKb=$HISTORY_CACHE_MAX_KB tileSizePx=$HISTORY_TILE_SIZE_PX presentationMode=${presentationMode.logName} manufacturer=${Build.MANUFACTURER} model=${Build.MODEL} sdk=${Build.VERSION.SDK_INT}",
-            )
-        }
-        return RenderMemoryCoordinator.registerHistoryRenderer(
-            TiledInkHistoryRenderer(
-                delegate = AndroidxInkHistoryRenderer(),
-                tileSizePx = HISTORY_TILE_SIZE_PX,
-                maxCacheSizeKb = cacheSizeKb,
-                scratchPoolMaxSizeBytes = renderBudget.historyScratchBytes,
-                presentationMode = presentationMode,
-            )
-        )
+        return RenderMemoryCoordinator.registerHistoryRenderer(BaseHighInkHistoryRenderer.create(context))
     }
 
     fun createBackgroundOnlyHistoryRenderer(): InkHistoryRenderer = BackgroundOnlyHistoryRenderer()

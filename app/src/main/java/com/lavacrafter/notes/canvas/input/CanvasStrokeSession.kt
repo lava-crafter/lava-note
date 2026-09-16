@@ -61,9 +61,6 @@ internal class CanvasStrokeSession(
     strokePredictionEnabledProvider: () -> Boolean,
     viewportProvider: () -> com.lavacrafter.notes.model.CanvasViewportTransform,
     onLowLatencyHostRender: () -> Unit,
-    onHandoffStrokeAdded: (Stroke) -> Boolean,
-    onHandoffStrokeRemoveRequested: (Set<Int>) -> Unit,
-    scheduleAfterNextFrame: (() -> Unit) -> Unit,
     inkBackend: InkInputBackend,
     private val completionTracker: AndroidxInkCompletionTracker,
 ) {
@@ -74,8 +71,6 @@ internal class CanvasStrokeSession(
         drawingData = drawingData,
         historyController = historyController,
         historyRedrawScheduler = historyRedrawScheduler,
-        currentBrushProvider = currentBrushProvider,
-        currentStrokeUnitLengthCmProvider = currentStrokeUnitLengthCmProvider,
         currentBranchIdProvider = currentBranchIdProvider,
         noteId = noteId,
         currentSceneGenerationProvider = currentSceneGenerationProvider,
@@ -89,9 +84,6 @@ internal class CanvasStrokeSession(
         onCommitFinishedStroke = { stroke, metadata -> commitOrQueueFinishedStroke(stroke, metadata) },
         onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,
         onLowLatencyHostRender = onLowLatencyHostRender,
-        onHandoffStrokeAdded = onHandoffStrokeAdded,
-        onHandoffStrokeRemoveRequested = onHandoffStrokeRemoveRequested,
-        scheduleAfterNextFrame = scheduleAfterNextFrame,
         inkBackend = inkBackend,
         completionTracker = completionTracker,
     )
@@ -164,6 +156,7 @@ internal class CanvasStrokeSession(
         historyRedrawScheduler = historyRedrawScheduler,
         currentBranchIdProvider = currentBranchIdProvider,
         persistRemovedStrokeIds = persistRemovedStrokeIds,
+        discardErasedStrokeHandoffs = strokeController::discardErasedStrokes,
     )
 
     init {
@@ -229,36 +222,20 @@ internal class CanvasStrokeSession(
         strokeController.onHistoryStrokeIdsRendered(inkView, confirmation)
     }
 
-    fun onHandoffOverlayStrokeIdsRendered(
-        inkView: InProgressStrokesView?,
-        renderedStrokeIds: Set<Int>,
-    ) {
-        strokeController.onHandoffOverlayStrokeIdsRendered(inkView, renderedStrokeIds)
-    }
-
-    fun clearHandoffState() {
-        strokeController.clearHandoffState()
-    }
-
     fun resetInputRoutingState() {
         touchNavigationController.cancelTouchNavigation()
-        strokeInputState.activePredictionSession = null
-        strokeInputState.inProgressInkId = null
-        strokeInputState.inProgressStrokeId = null
-        strokeInputState.activeStrokePageIndex = null
-        strokeInputState.activeStrokePageBounds = null
-        strokeInputState.activeStrokeCoordinateSpace = null
-        strokeInputState.activeStrokeInputBounds = null
-        strokeInputState.inProgressStrokeClipBounds = null
-        strokeInputState.activeStrokeEventToDocumentMatrix = null
-        strokeInputState.activePointerId = -1
-        strokeInputState.inProgressOverlayVisible = false
+        strokeInputController.cancelActiveStroke(reason = "input-routing-reset")
+        eraserController.handleUpOrCancel()
     }
 
     fun discardPendingAndroidxInkCompletion(inkView: InProgressStrokesView?) {
         strokeInputController.discardPendingAndroidxInkCompletion(inkView)
         strokeController.discardPendingAndroidxInkCompletion(inkView)
         completionTracker.clearAll()
+    }
+
+    fun prepareStrokePrediction(inkView: InProgressStrokesView) {
+        strokeInputController.prepareStrokePrediction(inkView)
     }
 
     fun finishActiveStrokeForCompaction(): Stroke? {

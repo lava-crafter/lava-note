@@ -18,11 +18,10 @@ limitations under the License.
 
 import android.widget.OverScroller
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.Offset
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import com.lavacrafter.notes.NotePdfExporter
 import com.lavacrafter.notes.SelectionController
 import com.lavacrafter.notes.StrokeSelectionState
@@ -57,6 +56,7 @@ import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.data.NoteBranchMeta
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
+import com.lavacrafter.notes.canvas.scene.CanvasSceneCoordinator
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.math.MathEditorOperation
@@ -92,9 +92,11 @@ internal fun rememberCanvasSession(
     onBranchMetadataChanged: (List<NoteBranchMeta>) -> Unit = {},
     onViewportSettled: () -> Unit = {},
     onViewportMotionStopped: (String) -> Unit = {},
+    onHistoryContentInvalidated: () -> Unit = {},
 ): CanvasSession {
     val rememberedDocumentState = rememberCanvasDocumentState(noteId)
     val documentState = retainedDocumentState ?: rememberedDocumentState
+    val sceneCoordinator = remember(noteId, documentState) { CanvasSceneCoordinator() }
     val brushState = rememberCanvasBrushState(noteId)
     val selectionController = remember(noteId) { SelectionController() }
     val strokeSelectionState = remember(noteId) { StrokeSelectionState() }
@@ -124,11 +126,20 @@ internal fun rememberCanvasSession(
             sourceRuntimeId = historyRuntimeId,
         )
     }
-    val historyRedrawBridge = remember(noteId, historyCanvasViewProvider) {
-        CanvasHistoryRedrawBridge(historyCanvasViewProvider)
+    val historyRedrawBridge = remember(noteId, historyCanvasViewProvider, sceneCoordinator) {
+        CanvasHistoryRedrawBridge(
+            historyCanvasViewProvider = historyCanvasViewProvider,
+            onContentInvalidated = {
+                sceneCoordinator.invalidateContent()
+                onHistoryContentInvalidated()
+            },
+        )
     }
     val historyRedrawScheduler = remember(noteId, historyRedrawBridge) {
         CoalescingHistoryRedrawScheduler(historyRedrawBridge)
+    }
+    DisposableEffect(historyRedrawBridge) {
+        onDispose { historyRedrawBridge.close() }
     }
     val brushController = remember(noteId, appPreferences, brushState) {
         CanvasBrushController(state = brushState, appPreferences = appPreferences)
@@ -227,16 +238,6 @@ internal fun rememberCanvasSession(
                     reason = "viewport-fling-finished",
                     invalidationScope = HistoryInvalidationScope.None,
                 )
-                scope.launch {
-                    delay(180L)
-                    val historyView = historyCanvasViewProvider() ?: return@launch
-                    val snapshot = historyView.snapshotRenderState() ?: return@launch
-                    if (!snapshot.isInteracting && !snapshot.isFastScrolling &&
-                        !snapshot.pdfZoomingOutActive && !snapshot.viewportScaleUnsettled
-                    ) {
-                        historyView.prefetchHistoryCache(listOf(snapshot.viewportTransform.safeScale))
-                    }
-                }
                 onViewportSettled()
             },
             onViewportSpringBackFinished = onViewportSettled,
@@ -327,6 +328,7 @@ internal fun rememberCanvasSession(
 
     return CanvasSession(
         documentState = documentState,
+        sceneCoordinator = sceneCoordinator,
         brushState = brushState,
         mathState = mathState,
         selectionController = selectionController,
