@@ -347,10 +347,11 @@ class MathOverlayView @JvmOverloads constructor(
         selected: Boolean,
         outLabels: MutableList<ScreenPointCoordinateLabel>,
     ) {
-        if (widget.measurementDisplayMode.shouldShowPointCoordinates(selected)) {
+        val allowTransientLabels = selected && !widget.isEmbedWidget()
+        if (widget.measurementDisplayMode.shouldShowPointCoordinates(allowTransientLabels)) {
             collectScreenPointCoordinateLabels(widget, visibleDocumentRect, outLabels)
         }
-        if (widget.measurementDisplayMode.shouldShowMeasurements(selected)) {
+        if (widget.measurementDisplayMode.shouldShowMeasurements(allowTransientLabels)) {
             collectScreenLineLengthLabels(widget, visibleDocumentRect, outLabels)
             collectScreenCircleRadiusLabels(widget, visibleDocumentRect, outLabels)
             collectScreenFunctionEquationLabels(widget, visibleDocumentRect, outLabels)

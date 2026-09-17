@@ -278,7 +278,11 @@ class MathPaperDeviceIntegrationTest {
             ),
         )
 
-        fun renderedPixelCount(widget: MathWidget, includePixel: (Int, Int) -> Boolean = { _, _ -> true }): Int {
+        fun renderedPixelCount(
+            widget: MathWidget,
+            selected: Boolean = false,
+            includePixel: (Int, Int) -> Boolean = { _, _ -> true },
+        ): Int {
             val bitmap = Bitmap.createBitmap(800, 800, Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(Color.WHITE)
             InstrumentationRegistry.getInstrumentation().runOnMainSync {
@@ -288,6 +292,7 @@ class MathPaperDeviceIntegrationTest {
                     renderWidgetBody = false
                     showWidgetChrome = false
                     mathWidgets = listOf(widget)
+                    selectedWidgetIndex = 0.takeIf { selected }
                     draw(Canvas(bitmap))
                 }
             }
@@ -314,6 +319,12 @@ class MathPaperDeviceIntegrationTest {
                 ),
             ),
         )
+        val hoverOnlyEmbed = embed.copy(
+            embedDisplaySources = embed.embedDisplaySources.map {
+                it.copy(measurementDisplayMode = MathMeasurementDisplayMode.HOVER_TAP_ONLY)
+            },
+        )
+        assertEquals(0, renderedPixelCount(hoverOnlyEmbed, selected = true))
 
         val croppedObjects = listOf(
             GeoObject.Point(8.0, 0.0),
@@ -358,6 +369,12 @@ class MathPaperDeviceIntegrationTest {
             interactionMode = MathWidgetInteractionMode.FUNCTION,
         )
         assertTrue(renderedPixelCount(outsideBoundsFunction) { x, _ -> x > 250 } > 0)
+        assertTrue(
+            renderedPixelCount(
+                outsideBoundsFunction.copy(measurementDisplayMode = MathMeasurementDisplayMode.HOVER_TAP_ONLY),
+                selected = true,
+            ) { x, _ -> x > 250 } > 0,
+        )
 
         val unitLine = GeoObject.LineSegment(0.0, 0.0, 1.0, 0.0)
         val unitCircle = GeoObject.Circle(0.0, 0.0, 1.0)
