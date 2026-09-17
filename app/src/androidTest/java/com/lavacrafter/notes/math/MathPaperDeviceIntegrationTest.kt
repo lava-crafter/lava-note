@@ -257,6 +257,73 @@ class MathPaperDeviceIntegrationTest {
     }
 
     @Test
+    fun embedMeasurementPanelUsesDocumentTransformAndPermanentOnlyPolicy() {
+        val graph = GeoObject.FunctionGraph("x", domainStart = -1.0, domainEnd = 1.0)
+        val source = MathEmbedDisplaySource(
+            widgetId = 351L,
+            geoObjects = listOf(graph),
+            measurementDisplayMode = MathMeasurementDisplayMode.ALWAYS_ON,
+            showMeasurements = true,
+        )
+        val embed = MathWidget(
+            id = 352L,
+            bounds = RectF(200f, 200f, 500f, 500f),
+            contentViewport = RectF(-4f, -4f, 4f, 4f),
+            geoObjects = listOf(graph),
+            measurementDisplayMode = MathMeasurementDisplayMode.OFF,
+            interactionMode = MathWidgetInteractionMode.EMBED,
+            storageRole = MathWidgetStorageRole.EMBED,
+            embedDisplaySources = listOf(source),
+        )
+
+        fun renderedPixels(widget: MathWidget, selected: Boolean): Pair<Int, Int> {
+            val bitmap = Bitmap.createBitmap(700, 700, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(Color.WHITE)
+            MathWidgetRenderer().drawChrome(
+                canvas = Canvas(bitmap),
+                widget = widget,
+                viewport = RectF(0f, 0f, 700f, 700f),
+                zoom = 1f,
+                selected = selected,
+                showWidgetChrome = false,
+            )
+            val pixels = IntArray(bitmap.width * bitmap.height)
+            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            val insideEmbed = pixels.indices.count { index ->
+                val x = index % bitmap.width
+                val y = index / bitmap.width
+                x in 190..510 && y in 190..510 && pixels[index] != Color.WHITE
+            }
+            val nearDocumentOrigin = pixels.indices.count { index ->
+                val x = index % bitmap.width
+                val y = index / bitmap.width
+                x < 150 && y < 150 && pixels[index] != Color.WHITE
+            }
+            bitmap.recycle()
+            return insideEmbed to nearDocumentOrigin
+        }
+
+        val alwaysOnPixels = renderedPixels(embed, selected = false)
+        assertTrue(alwaysOnPixels.first > 0)
+        assertEquals(0, alwaysOnPixels.second)
+
+        val hoverEmbed = embed.copy(
+            embedDisplaySources = listOf(
+                source.copy(measurementDisplayMode = MathMeasurementDisplayMode.HOVER_TAP_ONLY),
+            ),
+        )
+        assertEquals(0 to 0, renderedPixels(hoverEmbed, selected = true))
+
+        val directHoverWidget = embed.copy(
+            storageRole = MathWidgetStorageRole.NOTE_PAGE,
+            interactionMode = MathWidgetInteractionMode.FUNCTION,
+            measurementDisplayMode = MathMeasurementDisplayMode.HOVER_TAP_ONLY,
+            embedDisplaySources = emptyList(),
+        )
+        assertTrue(renderedPixels(directHoverWidget, selected = true).first > 0)
+    }
+
+    @Test
     fun embedUsesPerSourceAlwaysOnFunctionLabelsAndClipsThemOffscreen() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val function = GeoObject.FunctionGraph("x", "x")

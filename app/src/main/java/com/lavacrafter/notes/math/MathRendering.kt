@@ -233,8 +233,17 @@ class MathWidgetRenderer(
             drawAnchors(canvas, widget, zoom)
         }
         widget.measurementDisplayWidgets().forEach { displayWidget ->
-            val measurementBounds = if (displayWidget.measurementDisplayMode.shouldShowMeasurements(selected)) {
-                drawMeasurements(canvas, displayWidget, zoom, showPointCoordinates, selected)
+            val allowTransientMeasurements = selected && !displayWidget.isEmbedWidget()
+            val measurementBounds = if (
+                displayWidget.measurementDisplayMode.shouldShowMeasurements(allowTransientMeasurements)
+            ) {
+                drawMeasurements(
+                    canvas,
+                    displayWidget,
+                    zoom,
+                    showPointCoordinates,
+                    allowTransientMeasurements,
+                )
             } else {
                 null
             }
@@ -608,36 +617,50 @@ class MathWidgetRenderer(
         }
 
         val viewport = widget.contentViewportOrDefault()
-        val textSize = (12f / zoom.coerceAtLeast(0.001f)).coerceAtLeast(8f)
+        val contentZoom = (zoom * widget.contentToDocumentScale()).coerceAtLeast(0.001f)
+        val textSize = 12f / contentZoom
         measurementTextPaint.textSize = textSize
         measurementTextPaint.color = android.graphics.Color.BLACK
         measurementTextPaint.alpha = 220
         measurementTextPaint.style = Paint.Style.FILL
 
-        val padding = 8f / zoom.coerceAtLeast(0.001f)
+        val padding = 8f / contentZoom
         val lineHeight = textSize * 1.35f
         val maxVisible = measurements.take(4)
         val widthEstimate = maxVisible.maxOf { measurement ->
             measurementTextPaint.measureText("${measurement.label}: ${measurement.formattedValue(renderConfig.decimalPlaces)}")
-        }.coerceAtLeast(120f / zoom.coerceAtLeast(0.001f))
+        }.coerceAtLeast(120f / contentZoom)
         val heightEstimate = lineHeight * maxVisible.size + padding * 2f
         val background = RectF(
-            viewport.left + 6f,
-            viewport.top + 6f,
-            viewport.left + 6f + widthEstimate + padding * 2f,
-            viewport.top + 6f + heightEstimate
+            viewport.left + 6f / contentZoom,
+            viewport.top + 6f / contentZoom,
+            viewport.left + 6f / contentZoom + widthEstimate + padding * 2f,
+            viewport.top + 6f / contentZoom + heightEstimate
         )
 
         measurementFillPaint.color = android.graphics.Color.argb(210, 255, 255, 255)
         measurementFillPaint.style = Paint.Style.FILL
-        canvas.drawRoundRect(background, 8f, 8f, measurementFillPaint)
+        val contentToDocument = widget.contentToDocumentMatrix()
+        val saveCount = canvas.save()
+        try {
+            canvas.concat(contentToDocument)
+            val cornerRadius = 8f / contentZoom
+            canvas.drawRoundRect(background, cornerRadius, cornerRadius, measurementFillPaint)
 
-        var textY = background.top + padding + lineHeight * 0.8f
-        maxVisible.forEach { measurement ->
-            canvas.drawText("${measurement.label}: ${measurement.formattedValue(renderConfig.decimalPlaces)}", background.left + padding, textY, measurementTextPaint)
-            textY += lineHeight
+            var textY = background.top + padding + lineHeight * 0.8f
+            maxVisible.forEach { measurement ->
+                canvas.drawText(
+                    "${measurement.label}: ${measurement.formattedValue(renderConfig.decimalPlaces)}",
+                    background.left + padding,
+                    textY,
+                    measurementTextPaint,
+                )
+                textY += lineHeight
+            }
+        } finally {
+            canvas.restoreToCount(saveCount)
         }
-        return background
+        return transformRect(contentToDocument, background)
     }
 
     private fun collectPointCoordinateLabels(
