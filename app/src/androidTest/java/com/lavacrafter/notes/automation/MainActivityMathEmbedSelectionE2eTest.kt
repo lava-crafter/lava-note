@@ -237,6 +237,11 @@ class MainActivityMathEmbedSelectionE2eTest {
             noteId,
             listOf(Offset(280f, 440f), Offset(360f, 580f), Offset(510f, 490f)),
         )
+        val selectionCenter = Offset(embed.bounds.centerX(), embed.bounds.centerY())
+        val initialImageCenter = Offset(
+            image.xOnPage + image.width * 0.5f,
+            image.yOnPage + image.height * 0.5f,
+        )
 
         openNote(noteId)
         val selectionArea = mathWidgetScreenBounds(embed.id)
@@ -273,7 +278,18 @@ class MainActivityMathEmbedSelectionE2eTest {
         val rotatedImage = fixture.imageObjects(noteId).single { it.id == image.id }
         val rotatedMath = fixture.mathWidgets(noteId).single()
         val rotatedStroke = fixture.strokeData(noteId).single { it.id == stroke.id }
+        val rotatedImageCenter = Offset(
+            rotatedImage.xOnPage + rotatedImage.width * 0.5f,
+            rotatedImage.yOnPage + rotatedImage.height * 0.5f,
+        )
+        val expectedRotatedImageCenter = rotateAround(
+            point = initialImageCenter,
+            center = selectionCenter,
+            degrees = rotatedImage.rotationDegrees,
+        )
         assertTrue(rotatedStroke.points != initialStroke.points)
+        assertOffsetNear(expectedRotatedImageCenter, rotatedImageCenter, 6f)
+        assertTrue(distance(rotatedImageCenter, selectionCenter) > 10f)
         assertSelectionFrameIsRotated()
         assertSelectionEdgeHandlesHidden()
 
@@ -298,7 +314,17 @@ class MainActivityMathEmbedSelectionE2eTest {
         val scaledImage = fixture.imageObjects(noteId).single { it.id == image.id }
         val scaledMath = fixture.mathWidgets(noteId).single()
         val scaledStroke = fixture.strokeData(noteId).single { it.id == stroke.id }
+        val scaledImageCenter = Offset(
+            scaledImage.xOnPage + scaledImage.width * 0.5f,
+            scaledImage.yOnPage + scaledImage.height * 0.5f,
+        )
+        val scale = scaledImage.width / rotatedImage.width
+        val expectedScaledImageCenter = Offset(
+            selectionCenter.x + (rotatedImageCenter.x - selectionCenter.x) * scale,
+            selectionCenter.y + (rotatedImageCenter.y - selectionCenter.y) * scale,
+        )
         assertTrue(scaledImage.height > rotatedImage.height * 1.15f)
+        assertOffsetNear(expectedScaledImageCenter, scaledImageCenter, 8f)
         assertTrue(scaledMath.bounds.width() > rotatedMath.bounds.width() * 1.15f)
         assertTrue(scaledMath.bounds.height() > rotatedMath.bounds.height() * 1.15f)
         assertTrue(strokeLength(scaledStroke.points) > strokeLength(rotatedStroke.points) * 1.15f)
@@ -318,6 +344,26 @@ class MainActivityMathEmbedSelectionE2eTest {
         assertTrue(kotlin.math.abs(twiceRotatedMath.rotationDegrees - scaledMath.rotationDegrees) > 20f)
         assertTrue(kotlin.math.abs(twiceRotatedImage.rotationDegrees - twiceRotatedMath.rotationDegrees) < 1f)
         assertSelectionFrameIsRotated()
+    }
+
+    private fun rotateAround(point: Offset, center: Offset, degrees: Float): Offset {
+        val radians = Math.toRadians(degrees.toDouble())
+        val cosine = kotlin.math.cos(radians).toFloat()
+        val sine = kotlin.math.sin(radians).toFloat()
+        val dx = point.x - center.x
+        val dy = point.y - center.y
+        return Offset(
+            center.x + cosine * dx - sine * dy,
+            center.y + sine * dx + cosine * dy,
+        )
+    }
+
+    private fun distance(first: Offset, second: Offset): Float {
+        return kotlin.math.hypot(first.x - second.x, first.y - second.y)
+    }
+
+    private fun assertOffsetNear(expected: Offset, actual: Offset, tolerance: Float) {
+        assertTrue("expected=$expected actual=$actual", distance(expected, actual) <= tolerance)
     }
 
     private fun openNote(noteId: Long) {

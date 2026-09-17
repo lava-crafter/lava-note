@@ -113,7 +113,11 @@ fun syncEmbedWidgetsWithWorkspace(
 ): List<MathWidget> {
     return widgets.map { widget ->
         if (widget.storageRole == MathWidgetStorageRole.EMBED || widget.interactionMode == MathWidgetInteractionMode.EMBED) {
-            widget.copy(geoObjects = workspaceGeoObjects, embedSourceMissing = false).normalizedEmbedDisplay()
+            widget.copy(
+                geoObjects = workspaceGeoObjects,
+                embedSourceMissing = false,
+                embedDisplaySources = emptyList(),
+            ).normalizedEmbedDisplay()
         } else {
             widget
         }
@@ -138,7 +142,11 @@ fun resolveMathEmbedWidgets(widgets: List<MathWidget>): List<MathWidget> {
     if (workspaceWidgets.isEmpty()) {
         return widgets.map { widget ->
             if (widget.isEmbedWidget() && widget.hasExplicitEmbedSource()) {
-                widget.copy(geoObjects = emptyList(), embedSourceMissing = true).normalizedEmbedDisplay()
+                widget.copy(
+                    geoObjects = emptyList(),
+                    embedSourceMissing = true,
+                    embedDisplaySources = emptyList(),
+                ).normalizedEmbedDisplay()
             } else {
                 widget
             }
@@ -155,7 +163,11 @@ private fun MathWidget.withResolvedEmbedSource(workspaceWidgets: List<MathWidget
     val explicitSource = hasExplicitEmbedSource()
     val sourceWidgets = workspaceWidgetsForEmbed(workspaceWidgets, this)
     if (explicitSource && sourceWidgets.isEmpty()) {
-        return copy(geoObjects = emptyList(), embedSourceMissing = true).normalizedEmbedDisplay()
+        return copy(
+            geoObjects = emptyList(),
+            embedSourceMissing = true,
+            embedDisplaySources = emptyList(),
+        ).normalizedEmbedDisplay()
     }
     if (!explicitSource && sourceWidgets.isEmpty()) {
         return copy(embedSourceMissing = false).normalizedEmbedDisplay()
@@ -167,7 +179,21 @@ private fun MathWidget.withResolvedEmbedSource(workspaceWidgets: List<MathWidget
         embedSourceWorkspacePageIndex = embedSourceWorkspacePageIndex ?: sourceWidgets.firstOrNull()?.pageIndex,
         embedSourceWidgetIds = embedSourceWidgetIds.ifEmpty { sourceWidgets.map { it.id }.filter { it > 0L } },
         embedSourceMissing = false,
+        embedDisplaySources = sourceWidgets.toEmbedDisplaySources(),
     ).normalizedEmbedDisplay()
+}
+
+private fun List<MathWidget>.toEmbedDisplaySources(): List<MathEmbedDisplaySource> {
+    return map { source ->
+        MathEmbedDisplaySource(
+            widgetId = source.id,
+            geoObjects = source.geoObjects,
+            measurementDisplayMode = source.measurementDisplayMode,
+            showMeasurements = source.showMeasurements,
+            label = source.label,
+            dependency = source.dependency,
+        )
+    }
 }
 
 private fun workspaceWidgetsForEmbed(
@@ -380,7 +406,8 @@ fun buildMathEmbedWidget(
         workspaceId = workspaceId,
         workspacePageId = workspacePageId,
         embedSourceWorkspacePageIndex = workspaceWidgets.firstOrNull()?.pageIndex ?: DEFAULT_MATH_WORKSPACE_PAGE_INDEX,
-        embedSourceWidgetIds = emptyList(),
+        embedSourceWidgetIds = workspaceWidgets.map { it.id }.filter { it > 0L },
         embedSourceMissing = workspaceWidgets.isEmpty(),
+        embedDisplaySources = workspaceWidgets.toEmbedDisplaySources(),
     )
 }

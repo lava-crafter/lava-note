@@ -397,6 +397,15 @@ data class MathWidgetFramePositions(
     val center: Offset
 )
 
+data class MathEmbedDisplaySource(
+    val widgetId: Long,
+    val geoObjects: List<GeoObject>,
+    val measurementDisplayMode: MathMeasurementDisplayMode,
+    val showMeasurements: Boolean,
+    val label: String? = null,
+    val dependency: MathWidgetDependencySpec? = null,
+)
+
 data class MathWidget(
     val id: Long = 0L,
     val geoObjects: List<GeoObject> = emptyList(),
@@ -427,6 +436,7 @@ data class MathWidget(
     val embedSourceWidgetIds: List<Long> = emptyList(),
     val embedSourceMissing: Boolean = false,
     val rotationDegrees: Float = 0f,
+    val embedDisplaySources: List<MathEmbedDisplaySource> = emptyList(),
 ) {
     fun isEmbedWidget(): Boolean {
         return storageRole == MathWidgetStorageRole.EMBED || interactionMode == MathWidgetInteractionMode.EMBED
@@ -821,6 +831,22 @@ data class MathWidget(
             is GeoObject.Circle -> "Circle${index + 1}"
             is GeoObject.FunctionGraph -> "Graph${index + 1}"
         }
+    }
+}
+
+fun MathWidget.measurementDisplayWidgets(): List<MathWidget> {
+    if (!isEmbedWidget() || embedDisplaySources.isEmpty()) {
+        return listOf(this)
+    }
+    return embedDisplaySources.map { source ->
+        copy(
+            geoObjects = source.geoObjects,
+            measurementDisplayMode = source.measurementDisplayMode,
+            showMeasurements = source.showMeasurements,
+            label = source.label,
+            dependency = source.dependency,
+            embedDisplaySources = emptyList(),
+        )
     }
 }
 

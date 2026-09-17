@@ -469,6 +469,32 @@ class SelectionGeometryTest {
     }
 
     @Test
+    fun imageInMixedSelectionRotatesItsOwnCenterAroundSelectionCenter() {
+        val image = ImageObjectData(
+            id = 1L,
+            pageIndex = 0,
+            sourcePath = "images/a.webp",
+            xOnPage = 240f,
+            yOnPage = 180f,
+            width = 40f,
+            height = 20f,
+        )
+        val selection = SelectionBounds(100f, 100f, 300f, 300f)
+
+        val transformed = transformImageObject(
+            imageObject = image,
+            startBounds = selection,
+            transform = SelectionTransform(rotationDegrees = 90f),
+            pageLayout = null,
+        )
+        val transformedBounds = requireNotNull(imageObjectFrameBounds(transformed, null))
+
+        assertEquals(210f, transformedBounds.centerX, 0.001f)
+        assertEquals(260f, transformedBounds.centerY, 0.001f)
+        assertEquals(90f, transformed.rotationDegrees, 0.001f)
+    }
+
+    @Test
     fun lassoIntersectsRotatedImagePolygon() {
         val image = ImageObjectData(
             id = 1L,

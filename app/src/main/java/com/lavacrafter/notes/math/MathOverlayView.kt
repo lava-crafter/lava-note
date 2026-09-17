@@ -30,6 +30,24 @@ import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import kotlin.math.abs
 
+internal fun MathWidget.functionLabelSearchDocumentRect(visibleDocumentRect: RectF): RectF? {
+    val widgetBounds = if (rotationDegrees == 0f) bounds else documentBounds()
+    val left = maxOf(widgetBounds.left, visibleDocumentRect.left)
+    val top = maxOf(widgetBounds.top, visibleDocumentRect.top)
+    val right = minOf(widgetBounds.right, visibleDocumentRect.right)
+    val bottom = minOf(widgetBounds.bottom, visibleDocumentRect.bottom)
+    return if (right > left && bottom > top) {
+        RectF().apply {
+            this.left = left
+            this.top = top
+            this.right = right
+            this.bottom = bottom
+        }
+    } else {
+        null
+    }
+}
+
 class MathOverlayView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
@@ -230,29 +248,15 @@ class MathOverlayView @JvmOverloads constructor(
                 }
                 val isSelected = index == selectedWidgetIndex
                 val isPreview = index == previewWidgetIndex
-                val showMeasurements = widget.measurementDisplayMode.shouldShowMeasurements(isSelected || isPreview)
-                val showPointCoordinates = widget.measurementDisplayMode.shouldShowPointCoordinates(isSelected || isPreview)
                 drawWidget(canvas, widget, visibleRect, viewportTransform.safeScale, isSelected || isPreview, showAnchors || isSelected || isPreview, showWidgetChrome, false)
-                if (showPointCoordinates) {
-                    collectScreenPointCoordinateLabels(widget, visibleRect, screenPointLabels)
-                }
-                if (showMeasurements) {
-                    collectScreenLineLengthLabels(widget, visibleRect, screenPointLabels)
-                    collectScreenCircleRadiusLabels(widget, visibleRect, screenPointLabels)
-                    collectScreenFunctionEquationLabels(widget, visibleRect, screenPointLabels)
+                widget.measurementDisplayWidgets().forEach { displayWidget ->
+                    collectScreenLabels(displayWidget, visibleRect, isSelected || isPreview, screenPointLabels)
                 }
             }
             preview.forEach { widget ->
-                val showMeasurements = widget.measurementDisplayMode.shouldShowMeasurements(true)
-                val showPointCoordinates = widget.measurementDisplayMode.shouldShowPointCoordinates(true)
                 drawWidget(canvas, widget, visibleRect, viewportTransform.safeScale, true, false, showWidgetChrome, false)
-                if (showPointCoordinates) {
-                    collectScreenPointCoordinateLabels(widget, visibleRect, screenPointLabels)
-                }
-                if (showMeasurements) {
-                    collectScreenLineLengthLabels(widget, visibleRect, screenPointLabels)
-                    collectScreenCircleRadiusLabels(widget, visibleRect, screenPointLabels)
-                    collectScreenFunctionEquationLabels(widget, visibleRect, screenPointLabels)
+                widget.measurementDisplayWidgets().forEach { displayWidget ->
+                    collectScreenLabels(displayWidget, visibleRect, true, screenPointLabels)
                 }
             }
         } finally {
@@ -260,6 +264,22 @@ class MathOverlayView @JvmOverloads constructor(
         }
 
         drawScreenPointCoordinateLabels(canvas, screenPointLabels)
+    }
+
+    private fun collectScreenLabels(
+        widget: MathWidget,
+        visibleDocumentRect: RectF,
+        selected: Boolean,
+        outLabels: MutableList<ScreenPointCoordinateLabel>,
+    ) {
+        if (widget.measurementDisplayMode.shouldShowPointCoordinates(selected)) {
+            collectScreenPointCoordinateLabels(widget, visibleDocumentRect, outLabels)
+        }
+        if (widget.measurementDisplayMode.shouldShowMeasurements(selected)) {
+            collectScreenLineLengthLabels(widget, visibleDocumentRect, outLabels)
+            collectScreenCircleRadiusLabels(widget, visibleDocumentRect, outLabels)
+            collectScreenFunctionEquationLabels(widget, visibleDocumentRect, outLabels)
+        }
     }
 
     private fun collectScreenPointCoordinateLabels(
@@ -360,10 +380,14 @@ class MathOverlayView @JvmOverloads constructor(
         visibleDocumentRect: RectF,
         outLabels: MutableList<ScreenPointCoordinateLabel>
     ) {
-        val visibleContentRect = widget.visibleContentRect(visibleDocumentRect) ?: return
+        val labelDocumentRect = widget.functionLabelSearchDocumentRect(visibleDocumentRect) ?: return
+        val visibleContentRect = widget.visibleContentRect(labelDocumentRect) ?: return
         widget.geoObjects.forEach { geoObject ->
             val graph = geoObject as? GeoObject.FunctionGraph ?: return@forEach
             val documentPoint = widget.functionLabelDocumentPoint(graph, visibleContentRect) ?: return@forEach
+            if (!labelDocumentRect.contains(documentPoint.x, documentPoint.y)) {
+                return@forEach
+            }
             val screenPoint = viewportTransform.documentToScreen(documentPoint)
             if (!screenPoint.x.isFinite() || !screenPoint.y.isFinite()) {
                 return@forEach

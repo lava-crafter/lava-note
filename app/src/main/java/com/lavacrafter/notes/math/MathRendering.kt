@@ -232,15 +232,17 @@ class MathWidgetRenderer(
         if (showAnchors || selected) {
             drawAnchors(canvas, widget, zoom)
         }
-        val measurementBounds = if (widget.measurementDisplayMode.shouldShowMeasurements(selected)) {
-            drawMeasurements(canvas, widget, zoom, showPointCoordinates, selected)
-        } else {
-            null
-        }
-        if (showPointCoordinates) {
-            val pointCoordinateLabels = collectPointCoordinateLabels(widget, viewport, measurementBounds)
-            if (pointCoordinateLabels.isNotEmpty()) {
-                drawPointCoordinateLabels(canvas, pointCoordinateLabels)
+        widget.measurementDisplayWidgets().forEach { displayWidget ->
+            val measurementBounds = if (displayWidget.measurementDisplayMode.shouldShowMeasurements(selected)) {
+                drawMeasurements(canvas, displayWidget, zoom, showPointCoordinates, selected)
+            } else {
+                null
+            }
+            if (showPointCoordinates) {
+                val pointCoordinateLabels = collectPointCoordinateLabels(displayWidget, viewport, measurementBounds)
+                if (pointCoordinateLabels.isNotEmpty()) {
+                    drawPointCoordinateLabels(canvas, pointCoordinateLabels)
+                }
             }
         }
     }

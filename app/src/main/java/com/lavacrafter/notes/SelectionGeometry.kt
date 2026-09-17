@@ -297,14 +297,15 @@ fun transformImageObject(
     pageLayout: PageLayout?
 ): ImageObjectData {
     val matrix = buildSelectionMatrix(startBounds, transform)
-    val centerPoint = floatArrayOf(startBounds.centerX, startBounds.centerY)
+    val imageBounds = imageObjectFrameBounds(imageObject, pageLayout) ?: return imageObject
+    val centerPoint = floatArrayOf(imageBounds.centerX, imageBounds.centerY)
     matrix.mapPoints(centerPoint)
     val width = (imageObject.width * kotlin.math.abs(transform.scaleX)).coerceAtLeast(16f)
     val height = (imageObject.height * kotlin.math.abs(transform.scaleY)).coerceAtLeast(16f)
     val center = Offset(centerPoint[0], centerPoint[1])
     val left = center.x - width * 0.5f
     val top = center.y - height * 0.5f
-    val targetPage = pageLayout?.pageSpecForCanvasY(center.y)
+    val targetPage = pageLayout?.pageSpecForCanvasPoint(center.x, center.y)
     val targetPageIndex = targetPage?.index ?: imageObject.pageIndex
     val pageTop = targetPage?.topPx ?: pageLayout?.pageTop(targetPageIndex) ?: 0f
     val layout = pageLayout

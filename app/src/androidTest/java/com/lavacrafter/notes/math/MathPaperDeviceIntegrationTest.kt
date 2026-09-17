@@ -18,7 +18,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.MediumTest
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lavacrafter.notes.SettingsUiState
+import com.lavacrafter.notes.SelectionBounds
+import com.lavacrafter.notes.SelectionTransform
+import com.lavacrafter.notes.imageObjectFrameBounds
+import com.lavacrafter.notes.transformImageObject
 import com.lavacrafter.notes.app.LavaNoteTheme
+import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.MathSnapshot
 import com.lavacrafter.notes.data.toMathWidget
@@ -249,6 +254,86 @@ class MathPaperDeviceIntegrationTest {
         bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
         assertTrue(pixels.count { it != Color.WHITE } > 100)
         bitmap.recycle()
+    }
+
+    @Test
+    fun embedUsesPerSourceAlwaysOnFunctionLabelsAndClipsThemOffscreen() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val function = GeoObject.FunctionGraph("x", "x")
+        val embed = MathWidget(
+            id = 401L,
+            bounds = RectF(100f, 100f, 400f, 400f),
+            contentViewport = RectF(-4f, -4f, 4f, 4f),
+            geoObjects = listOf(function),
+            measurementDisplayMode = MathMeasurementDisplayMode.OFF,
+            interactionMode = MathWidgetInteractionMode.EMBED,
+            storageRole = MathWidgetStorageRole.EMBED,
+            embedDisplaySources = listOf(
+                MathEmbedDisplaySource(
+                    widgetId = 402L,
+                    geoObjects = listOf(function),
+                    measurementDisplayMode = MathMeasurementDisplayMode.ALWAYS_ON,
+                    showMeasurements = true,
+                ),
+            ),
+        )
+
+        fun renderedPixelCount(widget: MathWidget): Int {
+            val bitmap = Bitmap.createBitmap(500, 500, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(Color.WHITE)
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                MathOverlayView(context).apply {
+                    layout(0, 0, 500, 500)
+                    viewportRect = RectF(0f, 0f, 500f, 500f)
+                    renderWidgetBody = false
+                    showWidgetChrome = false
+                    mathWidgets = listOf(widget)
+                    draw(Canvas(bitmap))
+                }
+            }
+            val pixels = IntArray(bitmap.width * bitmap.height)
+            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            bitmap.recycle()
+            return pixels.count { it != Color.WHITE }
+        }
+
+        assertTrue(renderedPixelCount(embed) > 0)
+        assertEquals(0, renderedPixelCount(embed.copy(bounds = RectF(600f, 600f, 900f, 900f))))
+        assertEquals(
+            0,
+            renderedPixelCount(
+                embed.copy(
+                    embedDisplaySources = embed.embedDisplaySources.map {
+                        it.copy(measurementDisplayMode = MathMeasurementDisplayMode.OFF)
+                    },
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun mixedSelectionImageCenterRotatesAroundGroupCenterOnDevice() {
+        val image = ImageObjectData(
+            id = 501L,
+            pageIndex = 0,
+            sourcePath = "images/device-test.webp",
+            xOnPage = 240f,
+            yOnPage = 180f,
+            width = 40f,
+            height = 20f,
+        )
+
+        val rotated = transformImageObject(
+            imageObject = image,
+            startBounds = SelectionBounds(100f, 100f, 300f, 300f),
+            transform = SelectionTransform(rotationDegrees = 90f),
+            pageLayout = null,
+        )
+        val rotatedBounds = requireNotNull(imageObjectFrameBounds(rotated, null))
+
+        assertEquals(210f, rotatedBounds.centerX, 0.001f)
+        assertEquals(260f, rotatedBounds.centerY, 0.001f)
+        assertEquals(90f, rotated.rotationDegrees, 0.001f)
     }
 
     private fun fingerEvent(action: Int, x: Float, y: Float): MotionEvent {
