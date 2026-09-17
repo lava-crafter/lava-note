@@ -50,13 +50,24 @@ data class PdfRenderDebugSnapshot(
     val terminalVisibleFailureCount: Int? = null,
 )
 
+/** One admitted visible HIGH raster; separate from a later cache-hit draw snapshot. */
+data class PdfVisibleHighCompletionEvidence(
+    val noteId: Long,
+    val sourcePath: String,
+    val pageIndex: Int,
+    val demandRevision: Long,
+    val observedUptimeMs: Long,
+)
+
 /** Debug-only state export. It does not participate in renderer decisions. */
 object PdfRenderDebugDiagnostics {
     private const val MAX_SNAPSHOTS = 64
     private const val MAX_SNAPSHOT_HISTORY = 512
+    private const val MAX_VISIBLE_HIGH_COMPLETIONS = 512
 
     private val snapshots = LinkedHashMap<String, PdfRenderDebugSnapshot>()
     private val snapshotHistory = ArrayDeque<PdfRenderDebugSnapshot>()
+    private val visibleHighCompletions = ArrayDeque<PdfVisibleHighCompletionEvidence>()
 
     @Synchronized
     fun publish(snapshot: PdfRenderDebugSnapshot) {
@@ -69,6 +80,14 @@ object PdfRenderDebugDiagnostics {
         }
         while (snapshots.size > MAX_SNAPSHOTS) {
             snapshots.remove(snapshots.keys.first())
+        }
+    }
+
+    @Synchronized
+    fun publishVisibleHighCompletion(evidence: PdfVisibleHighCompletionEvidence) {
+        visibleHighCompletions.addLast(evidence)
+        while (visibleHighCompletions.size > MAX_VISIBLE_HIGH_COMPLETIONS) {
+            visibleHighCompletions.removeFirst()
         }
     }
 
@@ -91,8 +110,13 @@ object PdfRenderDebugDiagnostics {
         snapshotHistory.filter { it.noteId == noteId }
 
     @Synchronized
+    fun visibleHighCompletionHistoryForNote(noteId: Long): List<PdfVisibleHighCompletionEvidence> =
+        visibleHighCompletions.filter { it.noteId == noteId }
+
+    @Synchronized
     fun clear() {
         snapshots.clear()
         snapshotHistory.clear()
+        visibleHighCompletions.clear()
     }
 }

@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.lavacrafter.notes.ink.pdf.PdfRenderDebugDiagnostics
 import com.lavacrafter.notes.ink.pdf.PdfRenderDebugSnapshot
+import com.lavacrafter.notes.ink.pdf.PdfVisibleHighCompletionEvidence
 import com.lavacrafter.notes.ink.image.ImageRenderDebugDiagnostics
 import com.lavacrafter.notes.ink.image.ImageRenderDebugSnapshot
 import com.lavacrafter.notes.ink.history.HistoryRenderDebugDiagnostics
@@ -86,6 +87,9 @@ object DebugTestDiagnostics {
 
     fun pdfRenderSnapshotHistory(noteId: Long): List<PdfRenderDebugSnapshot> =
         PdfRenderDebugDiagnostics.snapshotHistoryForNote(noteId)
+
+    fun pdfVisibleHighCompletionHistory(noteId: Long): List<PdfVisibleHighCompletionEvidence> =
+        PdfRenderDebugDiagnostics.visibleHighCompletionHistoryForNote(noteId)
 
     fun latestImageRenderSnapshot(noteId: Long): ImageRenderDebugSnapshot? =
         ImageRenderDebugDiagnostics.latestForNote(noteId)

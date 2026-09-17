@@ -68,6 +68,18 @@ class PageBackgroundRenderer(context: Context) {
         val visibleHighWorkingSetBytes: Long,
     )
 
+    /** Identical viewport notifications are redraws, not a new PDF demand revision. */
+    private data class PdfDemandSignature(
+        val viewportId: Long,
+        val viewportGeneration: Long,
+        val motionState: PdfViewportMotionState,
+        val selectedBucket: PdfScaleBucketId,
+        val visibleBase: List<PdfRasterRequest>,
+        val visibleHigh: List<PdfRasterRequest>,
+        val guardHigh: List<PdfRasterRequest>,
+        val nearPageBase: List<PdfRasterRequest>,
+    )
+
     private val applicationContext: Context = context.applicationContext
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val paperFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -124,6 +136,7 @@ class PageBackgroundRenderer(context: Context) {
     private var pdfLastPressureReplanRevision = Long.MIN_VALUE
     private var lastPdfStateSignature: String? = null
     private var lastPdfDemandDrawMismatchSignature: String? = null
+    private var lastPdfDemandSignature: PdfDemandSignature? = null
     private val lastPdfDemandPlanSignatureByPage = LinkedHashMap<String, String>()
 
     /** Existing canvas host bridge used to invalidate after PDF Tile cache admission. */
@@ -149,11 +162,17 @@ class PageBackgroundRenderer(context: Context) {
         pdfLastPressureReplanRevision = Long.MIN_VALUE
         lastPdfStateSignature = null
         lastPdfDemandDrawMismatchSignature = null
-        pdfCoordinator?.clearDemand()
+        lastPdfDemandSignature = null
+        clearPdfDemand()
     }
 
     fun trimMemory(level: Int) {
         pdfCoordinator?.trimMemory(level)
+    }
+
+    private fun clearPdfDemand() {
+        lastPdfDemandSignature = null
+        pdfCoordinator?.clearDemand()
     }
 
     fun close() {
@@ -207,7 +226,7 @@ class PageBackgroundRenderer(context: Context) {
         val layout = state.pageLayout ?: return
         val viewport = state.viewportRect ?: return
         if (state.deferCacheMisses) {
-            coordinator.clearDemand()
+            clearPdfDemand()
             return
         }
 
@@ -215,7 +234,7 @@ class PageBackgroundRenderer(context: Context) {
                 resolvePageRequestData(state, spec.index) != null
             }
         ) {
-            coordinator.clearDemand()
+            clearPdfDemand()
             return
         }
 
@@ -326,9 +345,21 @@ class PageBackgroundRenderer(context: Context) {
                 }
         }
 
+        val demandRevision = nextPdfDemandRevision(
+            PdfDemandSignature(
+                viewportId = state.pdfViewportId,
+                viewportGeneration = state.viewportGeneration,
+                motionState = state.pdfMotion.state,
+                selectedBucket = selectedBucket,
+                visibleBase = visibleBase,
+                visibleHigh = visibleHigh,
+                guardHigh = guardHigh,
+                nearPageBase = nearPageBase,
+            ),
+        )
         coordinator.publishDemand(
             PdfTileDemand(
-                revision = nextPdfDemandRevision(),
+                revision = demandRevision,
                 visibleBase = visibleBase,
                 visibleHigh = visibleHigh,
                 guardHigh = guardHigh,
@@ -359,7 +390,9 @@ class PageBackgroundRenderer(context: Context) {
         onPdfDemandPublished?.invoke()
     }
 
-    private fun nextPdfDemandRevision(): Long {
+    private fun nextPdfDemandRevision(signature: PdfDemandSignature): Long {
+        if (signature == lastPdfDemandSignature) return pdfDemandRevision
+        lastPdfDemandSignature = signature
         pdfDemandRevision += 1L
         return pdfDemandRevision
     }
@@ -372,6 +405,18 @@ class PageBackgroundRenderer(context: Context) {
 
     private fun onPdfResourceReady(event: PdfResourceReady) {
         pdfCacheRevision += 1L
+        if (BuildConfig.DEBUG && event.key is PdfHighTileKey) {
+            val identity = event.key.identity
+            PdfRenderDebugDiagnostics.publishVisibleHighCompletion(
+                com.lavacrafter.notes.ink.pdf.PdfVisibleHighCompletionEvidence(
+                    noteId = identity.noteId,
+                    sourcePath = identity.sourcePath,
+                    pageIndex = identity.pageIndex,
+                    demandRevision = event.demandRevision,
+                    observedUptimeMs = SystemClock.elapsedRealtime(),
+                ),
+            )
+        }
         // Guard completions warm cache only; they must not republish the same viewport demand.
         if (event.demandRevision == pdfDemandRevision) {
             // This callback is dispatched after cache admission, never from Canvas.onDraw(). The

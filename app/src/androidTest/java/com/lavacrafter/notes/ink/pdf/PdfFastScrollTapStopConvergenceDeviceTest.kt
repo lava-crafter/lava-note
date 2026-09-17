@@ -96,7 +96,7 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
                 "finalMissing" to complete.sumOf(PdfRenderDebugSnapshot::missingVisibleTileCount),
             ),
         )
-        assertExactHighConvergence(complete, requireRasterCompletion = true)
+        assertExactHighConvergence(complete)
         fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-fast-tap-stop-convergence")
     }
 
@@ -218,7 +218,7 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         )
         val finalMissingVisible = complete.sumOf { it.missingVisibleTileCount }
         val finalMissingCoordinator = complete.sumOf { it.coordinatorMissingVisibleCount ?: 0 }
-        assertExactHighConvergence(complete, requireRasterCompletion = true)
+        assertExactHighConvergence(complete)
         record(
             fixture,
             testId,
@@ -276,7 +276,7 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
                 "finalMissing" to complete.sumOf(PdfRenderDebugSnapshot::missingVisibleTileCount),
             ),
         )
-        assertExactHighConvergence(complete, requireRasterCompletion = true)
+        assertExactHighConvergence(complete)
         fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-fast-natural-stop-convergence")
     }
 
@@ -315,8 +315,12 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         surface.performTouchInput {
             down(center)
             moveBy(Offset(0f, -120f), delayMillis = 16L)
-            moveBy(Offset(0f, -520f), delayMillis = 16L)
-            moveBy(Offset(0f, -520f), delayMillis = 16L)
+            // Reach pages outside the opening viewport's warm HIGH working set. A short fling
+            // can finish on an already-rastered page before the stop gesture is observed, which
+            // cannot prove that this FAST→STOP revision produced visible HIGH work.
+            repeat(FAST_FLING_SEGMENT_COUNT) {
+                moveBy(Offset(0f, -520f), delayMillis = 16L)
+            }
             up()
         }
     }
@@ -424,16 +428,32 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         // A real fling can remain active for more than two seconds on the acceptance tablet;
         // this bound covers its natural stop as well as the post-stop PDF demand publication.
         composeRule.waitUntil(timeoutMillis) {
-            result = DebugTestDiagnostics.pdfRenderSnapshotHistory(noteId)
+            val candidates = DebugTestDiagnostics.pdfRenderSnapshotHistory(noteId)
                 .filter { it.observedUptimeMs >= notBeforeUptimeMs }
                 .filter { noLaterThanUptimeMs == null || it.observedUptimeMs <= noLaterThanUptimeMs }
                 .filter { it.motionState == PdfViewportMotionState.SETTLED.name }
                 .filter { (it.demandRevision ?: Long.MIN_VALUE) > fastRevision }
-            val settledGeneration = result.mapNotNull { it.viewportGeneration }.maxOrNull()
-            result = result.filter { settledGeneration == null || it.viewportGeneration == settledGeneration }
-                .groupBy { it.pageIndex }
+            val settledGeneration = candidates.mapNotNull(PdfRenderDebugSnapshot::viewportGeneration).maxOrNull()
+            val currentGeneration = candidates.filter { it.viewportGeneration == settledGeneration }
+            // Completion redraws can publish several revisions for the same stopped viewport.
+            // The first SETTLED revision is the stop demand; selecting the latest one would turn
+            // a genuine completion into a later warm-cache revision with zero new raster events.
+            result = currentGeneration
+                .groupBy { requireNotNull(it.demandRevision) }
+                .toSortedMap()
                 .values
-                .mapNotNull { snapshots -> snapshots.maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs) }
+                .map { revisionSnapshots ->
+                    revisionSnapshots
+                        .groupBy(PdfRenderDebugSnapshot::pageIndex)
+                        .values
+                        .mapNotNull { pageSnapshots ->
+                            pageSnapshots.maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs)
+                        }
+                }
+                .firstOrNull { snapshots ->
+                    snapshots.isNotEmpty() && snapshots.all { (it.coordinatorVisibleRequiredCount ?: 0) > 0 }
+                }
+                .orEmpty()
             result.isNotEmpty() && result.all { (it.coordinatorVisibleRequiredCount ?: 0) > 0 }
         }
         assertTrue("Expected FAST -> SETTLED transition; snapshots=$result", result.isNotEmpty())
@@ -450,23 +470,47 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
     ): List<PdfRenderDebugSnapshot> {
         var result = emptyList<PdfRenderDebugSnapshot>()
         require(settled.isNotEmpty()) { "A non-empty stop snapshot is required for HIGH convergence" }
-        val stopRevision = requireNotNull(settled.mapNotNull(PdfRenderDebugSnapshot::demandRevision).maxOrNull())
-        val stopGeneration = requireNotNull(settled.mapNotNull(PdfRenderDebugSnapshot::viewportGeneration).maxOrNull())
-        val expectedPages = settled.filter { it.viewportGeneration == stopGeneration }
-            .mapNotNull(PdfRenderDebugSnapshot::pageIndex)
+        val stopRevision = requireNotNull(settled.mapNotNull(PdfRenderDebugSnapshot::demandRevision).minOrNull())
+        val expectedPages = settled.mapNotNull(PdfRenderDebugSnapshot::pageIndex)
             .toSet()
         require(expectedPages.isNotEmpty()) { "Stop snapshot must describe at least one visible PDF page" }
         composeRule.waitUntil(timeoutMillis) {
+            val visibleHighCompletions = DebugTestDiagnostics.pdfVisibleHighCompletionHistory(noteId)
+                .filter { it.observedUptimeMs >= notBeforeUptimeMs }
+                .filter { noLaterThanUptimeMs == null || it.observedUptimeMs <= noLaterThanUptimeMs }
             result = DebugTestDiagnostics.pdfRenderSnapshotHistory(noteId)
                 .filter { it.observedUptimeMs >= notBeforeUptimeMs }
                 .filter { noLaterThanUptimeMs == null || it.observedUptimeMs <= noLaterThanUptimeMs }
                 .filter { it.motionState == PdfViewportMotionState.SETTLED.name }
-                .filter { it.demandRevision == stopRevision && it.viewportGeneration == stopGeneration }
-                .groupBy { it.pageIndex }
+                .filter { (it.demandRevision ?: Long.MIN_VALUE) >= stopRevision }
+                // Viewport snapshots can be republished while the stopped canvas settles its
+                // transform. Completion must be from the current post-stop generation, not the
+                // generation that happened to publish the first SETTLED demand.
+                .let { snapshots ->
+                    val currentGeneration = snapshots.maxOfOrNull { it.viewportGeneration ?: Long.MIN_VALUE }
+                    snapshots.filter { it.viewportGeneration == currentGeneration }
+                }
+                .groupBy { requireNotNull(it.demandRevision) }
+                .toSortedMap()
                 .values
-                .mapNotNull { snapshots -> snapshots.maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs) }
-            result.mapNotNull(PdfRenderDebugSnapshot::pageIndex).toSet() == expectedPages &&
-                result.all(::isExactHighConverged)
+                .map { revisionSnapshots ->
+                    revisionSnapshots
+                        .groupBy(PdfRenderDebugSnapshot::pageIndex)
+                        .values
+                        .mapNotNull { pageSnapshots ->
+                            pageSnapshots.maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs)
+                        }
+                }
+                .firstOrNull { snapshots ->
+                    val revision = requireNotNull(snapshots.firstOrNull()?.demandRevision)
+                    snapshots.mapNotNull(PdfRenderDebugSnapshot::pageIndex).toSet() == expectedPages &&
+                        snapshots.all(::isExactHighConverged) &&
+                        visibleHighCompletions.any { completion ->
+                            completion.demandRevision == revision && completion.pageIndex in expectedPages
+                        }
+                }
+                .orEmpty()
+            result.isNotEmpty()
         }
         return result
     }
@@ -483,18 +527,9 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
             (snapshot.terminalVisibleFailureCount ?: 0) == 0 &&
             snapshot.pressureReplanAwaitingRepublish == false
 
-    private fun assertExactHighConvergence(
-        snapshots: List<PdfRenderDebugSnapshot>,
-        requireRasterCompletion: Boolean,
-    ) {
+    private fun assertExactHighConvergence(snapshots: List<PdfRenderDebugSnapshot>) {
         assertTrue("Final PDF snapshots must not be empty", snapshots.isNotEmpty())
         assertTrue("Final PDF snapshots must be exact HIGH: $snapshots", snapshots.all(::isExactHighConverged))
-        if (requireRasterCompletion) {
-            assertTrue(
-                "Stop demand must observe a visible HIGH raster completion: $snapshots",
-                snapshots.all { (it.coordinatorCompletedVisibleHighCount ?: 0) > 0 },
-            )
-        }
     }
 
     private fun recordSettled(
@@ -584,10 +619,13 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         const val STOP_CONVERGENCE_TIMEOUT_MS = 10_000L
         const val THUMB_RELEASE_STOP_CONVERGENCE_TIMEOUT_MS = 2_000L
         const val HIGH_COMPLETION_TIMEOUT_MS = 10_000L
-        const val THUMB_RELEASE_TARGET_PROGRESS = 0.75f
+        // Target a page beyond the preceding fling's warmed working set so this release proves
+        // visible HIGH raster completion rather than a warm-cache draw.
+        const val THUMB_RELEASE_TARGET_PROGRESS = 0.90f
         const val FAST_SCROLL_THUMB_TAG = "fast-scroll-thumb"
         // Keep enough document beyond the initial viewport for the device's inertial fling to
         // settle on a PDF page rather than in the trailing canvas space.
-        const val PAGE_COUNT = 16
+        const val PAGE_COUNT = 32
+        const val FAST_FLING_SEGMENT_COUNT = 8
     }
 }
