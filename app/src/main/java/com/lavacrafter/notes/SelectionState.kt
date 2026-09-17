@@ -83,9 +83,11 @@ data class SelectionGestureStart(
 data class SelectionOverlayState(
     val bounds: SelectionBounds? = null,
     val transform: SelectionTransform = SelectionTransform(),
+    val previewBaseTransform: SelectionTransform? = null,
     val lassoPoints: List<Offset> = emptyList(),
     val previewVisible: Boolean = false,
-    val displayScale: Float = 1f
+    val displayScale: Float = 1f,
+    val edgeResizeEnabled: Boolean = true,
 )
 
 class SelectionController {
@@ -96,6 +98,8 @@ class SelectionController {
     var mode: SelectionMode = SelectionMode.NONE
     var activeHandle: SelectionHandle = SelectionHandle.NONE
     var gestureStart: SelectionGestureStart? = null
+    var edgeResizeEnabled: Boolean = true
+        private set
 
     fun hasSelection(): Boolean {
         return selectionBounds != null
@@ -107,6 +111,7 @@ class SelectionController {
         transform = SelectionTransform()
         activeHandle = SelectionHandle.NONE
         gestureStart = null
+        edgeResizeEnabled = true
     }
 
     fun finishLasso() {
@@ -118,18 +123,20 @@ class SelectionController {
     fun setSelection(
         bounds: SelectionBounds?,
         selectionTransform: SelectionTransform = SelectionTransform(),
+        edgeResizeEnabled: Boolean = true,
     ) {
         selectionBounds = bounds
         lassoPoints.clear()
         transform = if (bounds == null) SelectionTransform() else selectionTransform
         activeHandle = SelectionHandle.NONE
         gestureStart = null
+        this.edgeResizeEnabled = bounds != null && edgeResizeEnabled
         mode = if (bounds == null) SelectionMode.NONE else SelectionMode.SELECTED
     }
 
     fun beginTransform(handle: SelectionHandle, pointerCanvas: Offset) {
         val bounds = selectionBounds ?: return
-        if (handle == SelectionHandle.NONE || !hasSelection()) {
+        if (handle == SelectionHandle.NONE || !hasSelection() || (!edgeResizeEnabled && handle.isEdgeResizeHandle())) {
             return
         }
         gestureStart = SelectionGestureStart(
@@ -164,17 +171,28 @@ class SelectionController {
         mode = SelectionMode.NONE
         activeHandle = SelectionHandle.NONE
         gestureStart = null
+        edgeResizeEnabled = true
     }
 
     fun overlayState(previewVisible: Boolean, displayScale: Float): SelectionOverlayState {
         return SelectionOverlayState(
             bounds = selectionBounds,
             transform = transform,
+            previewBaseTransform = gestureStart?.transform?.takeIf { previewVisible },
             lassoPoints = lassoPoints.toList(),
             previewVisible = previewVisible,
-            displayScale = displayScale
+            displayScale = displayScale,
+            edgeResizeEnabled = edgeResizeEnabled,
         )
     }
+}
+
+fun SelectionHandle.isEdgeResizeHandle(): Boolean = when (this) {
+    SelectionHandle.TOP_CENTER,
+    SelectionHandle.RIGHT_CENTER,
+    SelectionHandle.BOTTOM_CENTER,
+    SelectionHandle.LEFT_CENTER -> true
+    else -> false
 }
 
 data class CanvasElementSelection(

@@ -10,6 +10,8 @@ import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.ImageBranchStore
 import com.lavacrafter.notes.data.ImageObjectData
+import com.lavacrafter.notes.data.PointData
+import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.data.StrokeBranchStore
 import com.lavacrafter.notes.data.BranchMathEmbedStore
 import com.lavacrafter.notes.manager.StrokeManager
@@ -18,11 +20,13 @@ import com.lavacrafter.notes.data.NotePageKind
 import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.WorkspaceEntity
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.GeoObject
 import com.lavacrafter.notes.math.MathWidgetInteractionMode
 import com.lavacrafter.notes.math.MathWidgetStorageRole
 import android.graphics.RectF
 import android.graphics.Bitmap
 import android.graphics.Color
+import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.workspace.PaneDocumentViewState
 import com.lavacrafter.notes.workspace.ReadingPageViewportState
 import com.lavacrafter.notes.workspace.ROOT_PANE_ID
@@ -131,6 +135,10 @@ class DeviceTestFixture(
         pageIndices: List<Int>,
         imageSizePx: Int = 2_048,
         checkerSizePx: Int = 4,
+        xOnPage: Float = 97f,
+        yOnPage: Float = 210f,
+        width: Float = 600f,
+        height: Float = 600f,
     ): List<ImageObjectData> = runBlocking {
         require(imageSizePx > 0 && checkerSizePx > 0)
         val pages = branchPageContentStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
@@ -158,10 +166,10 @@ class DeviceTestFixture(
                 pageIndex = pageIndex,
                 pageId = pages[pageIndex].pageId,
                 sourcePath = "images/$name",
-                xOnPage = 97f,
-                yOnPage = 210f,
-                width = 600f,
-                height = 600f,
+                xOnPage = xOnPage,
+                yOnPage = yOnPage,
+                width = width,
+                height = height,
                 intrinsicWidth = imageSizePx,
                 intrinsicHeight = imageSizePx,
             )
@@ -176,8 +184,44 @@ class DeviceTestFixture(
         StrokeBranchStore(fileStore, StrokeManager(), ProtoBuf)
             .readMergedStrokeData(noteId, DEFAULT_NOTE_BRANCH_ID).size
 
+    fun strokeData(noteId: Long): List<StrokeData> =
+        StrokeBranchStore(fileStore, StrokeManager(), ProtoBuf)
+            .readMergedStrokeData(noteId, DEFAULT_NOTE_BRANCH_ID).values.toList()
+
+    fun seedStroke(noteId: Long, points: List<Offset>, id: Int = 7_001): StrokeData = runBlocking {
+        require(points.size >= 2)
+        val page = branchPageContentStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).first()
+        val stroke = StrokeData(
+            id = id,
+            points = points.mapIndexed { index, point ->
+                PointData(point.x, point.y, 0.7f, index * 12L)
+            },
+            color = Color.BLACK,
+            width = 8f,
+            toolType = android.view.MotionEvent.TOOL_TYPE_STYLUS,
+            pageIndex = 0,
+            pageId = page.pageId,
+        )
+        val store = StrokeBranchStore(fileStore, StrokeManager(), ProtoBuf)
+        store.writeSnapshot(noteId, DEFAULT_NOTE_BRANCH_ID, store.readMergedStrokeData(noteId).values + stroke)
+        stroke
+    }
+
     fun seedMathEmbed(noteId: Long, bounds: RectF, id: Long = 9_001L): MathWidget = runBlocking {
         val page = branchPageContentStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).first()
+        val workspaceWidget = MathWidget(
+            id = id - 1L,
+            pageIndex = 0,
+            storageRole = MathWidgetStorageRole.WORKSPACE,
+            workspaceId = 1L,
+            workspacePageId = 1L,
+            contentViewport = RectF(-4f, -4f, 4f, 4f),
+            geoObjects = listOf(
+                GeoObject.FunctionGraph("x * x - 2", domainStart = -3.0, domainEnd = 3.0),
+                GeoObject.LineSegment(-3.0, 0.0, 3.0, 0.0),
+                GeoObject.Point(kotlin.math.sqrt(2.0), 0.0),
+            ),
+        )
         val widget = MathWidget(
             id = id,
             bounds = RectF(bounds),
@@ -185,13 +229,23 @@ class DeviceTestFixture(
             notePageId = page.pageId,
             storageRole = MathWidgetStorageRole.EMBED,
             interactionMode = MathWidgetInteractionMode.EMBED,
+            contentViewport = RectF(-4f, -4f, 4f, 4f),
+            workspaceId = 1L,
+            workspacePageId = 1L,
+            embedSourceWorkspacePageIndex = workspaceWidget.pageIndex,
+            embedSourceWidgetIds = listOf(workspaceWidget.id),
         )
-        BranchMathEmbedStore(fileStore, ProtoBuf).writeWidgets(noteId, DEFAULT_NOTE_BRANCH_ID, listOf(widget))
+        BranchMathEmbedStore(fileStore, ProtoBuf).writeWidgets(
+            noteId,
+            DEFAULT_NOTE_BRANCH_ID,
+            listOf(workspaceWidget, widget),
+        )
         widget
     }
 
     fun mathWidgets(noteId: Long): List<MathWidget> =
         BranchMathEmbedStore(fileStore, ProtoBuf).readWidgets(noteId, DEFAULT_NOTE_BRANCH_ID)
+            .filter(MathWidget::isEmbedWidget)
 
     fun seedWorkspace(
         runId: String,

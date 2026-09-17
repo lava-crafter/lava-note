@@ -1,6 +1,9 @@
 package com.lavacrafter.notes.math
 
 import android.graphics.RectF
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.activity.ComponentActivity
@@ -15,7 +18,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.MediumTest
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lavacrafter.notes.SettingsUiState
+import com.lavacrafter.notes.SelectionBounds
+import com.lavacrafter.notes.SelectionTransform
+import com.lavacrafter.notes.imageObjectFrameBounds
+import com.lavacrafter.notes.transformImageObject
 import com.lavacrafter.notes.app.LavaNoteTheme
+import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.MathSnapshot
 import com.lavacrafter.notes.data.toMathWidget
@@ -117,6 +125,7 @@ class MathPaperDeviceIntegrationTest {
                 ),
             ),
             dependency = dependency,
+            rotationDegrees = 37.5f,
         )
         val snapshot = MathSnapshot(widgets = listOf(widget.toSnapshot()))
         assertEquals(7, snapshot.version)
@@ -131,6 +140,7 @@ class MathPaperDeviceIntegrationTest {
         assertEquals(exactY, restoredPoint.y, 0.0)
         assertEquals(exactX, restored.dependency!!.pointX!!, 0.0)
         assertEquals(0xFF7B1FA2.toInt(), restored.dependency!!.colorArgb)
+        assertEquals(37.5f, restored.rotationDegrees, 0f)
     }
 
     @Test
@@ -212,6 +222,256 @@ class MathPaperDeviceIntegrationTest {
             }
         }
         assertEquals(202L, focusedWidgetId)
+    }
+
+    @Test
+    fun rotatedMathEmbedRendersItsExistingMathContentOnDevice() {
+        val bitmap = Bitmap.createBitmap(500, 500, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.WHITE)
+        val widget = MathWidget(
+            id = 301L,
+            bounds = RectF(100f, 150f, 400f, 350f),
+            contentViewport = RectF(-4f, -4f, 4f, 4f),
+            geoObjects = listOf(
+                GeoObject.FunctionGraph("x * x - 2", domainStart = -3.0, domainEnd = 3.0),
+                GeoObject.LineSegment(-3.0, 0.0, 3.0, 0.0),
+                GeoObject.Point(kotlin.math.sqrt(2.0), 0.0),
+            ),
+            interactionMode = MathWidgetInteractionMode.EMBED,
+            storageRole = MathWidgetStorageRole.EMBED,
+            rotationDegrees = 135f,
+        )
+
+        MathWidgetRenderer().draw(
+            canvas = Canvas(bitmap),
+            widget = widget,
+            viewport = RectF(75f, 230f, 95f, 270f),
+            zoom = 1f,
+            showWidgetChrome = false,
+        )
+
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        assertTrue(pixels.count { it != Color.WHITE } > 100)
+        bitmap.recycle()
+    }
+
+    @Test
+    fun embedMeasurementPanelUsesDocumentTransformAndPermanentOnlyPolicy() {
+        val graph = GeoObject.FunctionGraph("x", domainStart = -1.0, domainEnd = 1.0)
+        val source = MathEmbedDisplaySource(
+            widgetId = 351L,
+            geoObjects = listOf(graph),
+            measurementDisplayMode = MathMeasurementDisplayMode.ALWAYS_ON,
+            showMeasurements = true,
+        )
+        val embed = MathWidget(
+            id = 352L,
+            bounds = RectF(200f, 200f, 500f, 500f),
+            contentViewport = RectF(-4f, -4f, 4f, 4f),
+            geoObjects = listOf(graph),
+            measurementDisplayMode = MathMeasurementDisplayMode.OFF,
+            interactionMode = MathWidgetInteractionMode.EMBED,
+            storageRole = MathWidgetStorageRole.EMBED,
+            embedDisplaySources = listOf(source),
+        )
+
+        fun renderedPixels(widget: MathWidget, selected: Boolean): Pair<Int, Int> {
+            val bitmap = Bitmap.createBitmap(700, 700, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(Color.WHITE)
+            MathWidgetRenderer().drawChrome(
+                canvas = Canvas(bitmap),
+                widget = widget,
+                viewport = RectF(0f, 0f, 700f, 700f),
+                zoom = 1f,
+                selected = selected,
+                showWidgetChrome = false,
+            )
+            val pixels = IntArray(bitmap.width * bitmap.height)
+            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            val insideEmbed = pixels.indices.count { index ->
+                val x = index % bitmap.width
+                val y = index / bitmap.width
+                x in 190..510 && y in 190..510 && pixels[index] != Color.WHITE
+            }
+            val nearDocumentOrigin = pixels.indices.count { index ->
+                val x = index % bitmap.width
+                val y = index / bitmap.width
+                x < 150 && y < 150 && pixels[index] != Color.WHITE
+            }
+            bitmap.recycle()
+            return insideEmbed to nearDocumentOrigin
+        }
+
+        val alwaysOnPixels = renderedPixels(embed, selected = false)
+        assertTrue(alwaysOnPixels.first > 0)
+        assertEquals(0, alwaysOnPixels.second)
+
+        val hoverEmbed = embed.copy(
+            embedDisplaySources = listOf(
+                source.copy(measurementDisplayMode = MathMeasurementDisplayMode.HOVER_TAP_ONLY),
+            ),
+        )
+        assertEquals(0 to 0, renderedPixels(hoverEmbed, selected = true))
+
+        val directHoverWidget = embed.copy(
+            storageRole = MathWidgetStorageRole.NOTE_PAGE,
+            interactionMode = MathWidgetInteractionMode.FUNCTION,
+            measurementDisplayMode = MathMeasurementDisplayMode.HOVER_TAP_ONLY,
+            embedDisplaySources = emptyList(),
+        )
+        assertTrue(renderedPixels(directHoverWidget, selected = true).first > 0)
+    }
+
+    @Test
+    fun embedUsesPerSourceAlwaysOnFunctionLabelsAndClipsThemOffscreen() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val function = GeoObject.FunctionGraph("x", "x")
+        val embed = MathWidget(
+            id = 401L,
+            bounds = RectF(100f, 100f, 400f, 400f),
+            contentViewport = RectF(-4f, -4f, 4f, 4f),
+            geoObjects = listOf(function),
+            measurementDisplayMode = MathMeasurementDisplayMode.OFF,
+            interactionMode = MathWidgetInteractionMode.EMBED,
+            storageRole = MathWidgetStorageRole.EMBED,
+            embedDisplaySources = listOf(
+                MathEmbedDisplaySource(
+                    widgetId = 402L,
+                    geoObjects = listOf(function),
+                    measurementDisplayMode = MathMeasurementDisplayMode.ALWAYS_ON,
+                    showMeasurements = true,
+                ),
+            ),
+        )
+
+        fun renderedPixelCount(
+            widget: MathWidget,
+            selected: Boolean = false,
+            includePixel: (Int, Int) -> Boolean = { _, _ -> true },
+        ): Int {
+            val bitmap = Bitmap.createBitmap(800, 800, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(Color.WHITE)
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                MathOverlayView(context).apply {
+                    layout(0, 0, 800, 800)
+                    viewportRect = RectF(0f, 0f, 800f, 800f)
+                    renderWidgetBody = false
+                    showWidgetChrome = false
+                    mathWidgets = listOf(widget)
+                    selectedWidgetIndex = 0.takeIf { selected }
+                    draw(Canvas(bitmap))
+                }
+            }
+            val pixels = IntArray(bitmap.width * bitmap.height)
+            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            val bitmapWidth = bitmap.width
+            bitmap.recycle()
+            return pixels.indices.count { index ->
+                val x = index % bitmapWidth
+                val y = index / bitmapWidth
+                includePixel(x, y) && pixels[index] != Color.WHITE
+            }
+        }
+
+        assertTrue(renderedPixelCount(embed) > 0)
+        assertEquals(0, renderedPixelCount(embed.copy(bounds = RectF(900f, 900f, 1200f, 1200f))))
+        assertEquals(
+            0,
+            renderedPixelCount(
+                embed.copy(
+                    embedDisplaySources = embed.embedDisplaySources.map {
+                        it.copy(measurementDisplayMode = MathMeasurementDisplayMode.OFF)
+                    },
+                ),
+            ),
+        )
+        val hoverOnlyEmbed = embed.copy(
+            embedDisplaySources = embed.embedDisplaySources.map {
+                it.copy(measurementDisplayMode = MathMeasurementDisplayMode.HOVER_TAP_ONLY)
+            },
+        )
+        assertEquals(0, renderedPixelCount(hoverOnlyEmbed, selected = true))
+
+        val croppedObjects = listOf(
+            GeoObject.Point(8.0, 0.0),
+            GeoObject.LineSegment(7.0, -1.0, 9.0, 1.0),
+            GeoObject.Circle(8.0, 0.0, 1.0),
+            GeoObject.FunctionGraph("5", "x"),
+        )
+        val croppedSource = MathEmbedDisplaySource(
+            widgetId = 403L,
+            geoObjects = croppedObjects,
+            measurementDisplayMode = MathMeasurementDisplayMode.ALWAYS_ON,
+            showMeasurements = true,
+        )
+        val croppedEmbed = embed.copy(
+            geoObjects = croppedObjects,
+            embedDisplaySources = listOf(croppedSource),
+        )
+        assertEquals(0, renderedPixelCount(croppedEmbed))
+        assertEquals(0, renderedPixelCount(croppedEmbed.copy(rotationDegrees = 37f)))
+
+        val disjointDomainGraph = GeoObject.FunctionGraph(
+            expression = "0",
+            domainStart = 10.0,
+            domainEnd = 20.0,
+        )
+        val disjointDomainSource = croppedSource.copy(geoObjects = listOf(disjointDomainGraph))
+        val boundedDisjointDomainEmbed = embed.copy(
+            geoObjects = listOf(disjointDomainGraph),
+            embedDisplaySources = listOf(disjointDomainSource),
+        )
+        assertEquals(0, renderedPixelCount(boundedDisjointDomainEmbed))
+
+        val outsideBoundsFunction = MathWidget(
+            id = 404L,
+            bounds = RectF(100f, 100f, 200f, 200f),
+            contentViewport = RectF(-1f, -1f, 1f, 1f),
+            geoObjects = listOf(disjointDomainGraph),
+            backgroundColor = Color.TRANSPARENT,
+            gridVisible = false,
+            axisVisible = false,
+            measurementDisplayMode = MathMeasurementDisplayMode.ALWAYS_ON,
+            interactionMode = MathWidgetInteractionMode.FUNCTION,
+        )
+        assertTrue(renderedPixelCount(outsideBoundsFunction) { x, _ -> x > 250 } > 0)
+        assertTrue(
+            renderedPixelCount(
+                outsideBoundsFunction.copy(measurementDisplayMode = MathMeasurementDisplayMode.HOVER_TAP_ONLY),
+                selected = true,
+            ) { x, _ -> x > 250 } > 0,
+        )
+
+        val unitLine = GeoObject.LineSegment(0.0, 0.0, 1.0, 0.0)
+        val unitCircle = GeoObject.Circle(0.0, 0.0, 1.0)
+        assertEquals(1.0, unitLine.labelLength(), 0.0)
+        assertEquals(1.0, unitCircle.labelRadius(), 0.0)
+    }
+
+    @Test
+    fun mixedSelectionImageCenterRotatesAroundGroupCenterOnDevice() {
+        val image = ImageObjectData(
+            id = 501L,
+            pageIndex = 0,
+            sourcePath = "images/device-test.webp",
+            xOnPage = 240f,
+            yOnPage = 180f,
+            width = 40f,
+            height = 20f,
+        )
+
+        val rotated = transformImageObject(
+            imageObject = image,
+            startBounds = SelectionBounds(100f, 100f, 300f, 300f),
+            transform = SelectionTransform(rotationDegrees = 90f),
+            pageLayout = null,
+        )
+        val rotatedBounds = requireNotNull(imageObjectFrameBounds(rotated, null))
+
+        assertEquals(210f, rotatedBounds.centerX, 0.001f)
+        assertEquals(260f, rotatedBounds.centerY, 0.001f)
+        assertEquals(90f, rotated.rotationDegrees, 0.001f)
     }
 
     private fun fingerEvent(action: Int, x: Float, y: Float): MotionEvent {

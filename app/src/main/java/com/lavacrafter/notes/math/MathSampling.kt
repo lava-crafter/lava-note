@@ -3,6 +3,32 @@ package com.lavacrafter.notes.math
 import android.graphics.RectF
 import androidx.compose.ui.geometry.Offset
 
+internal data class VisibleGraphAxisRange(val start: Float, val end: Float)
+
+internal fun resolveVisibleGraphAxisRange(
+    graph: GeoObject.FunctionGraph,
+    visibleStart: Float,
+    visibleEnd: Float,
+    ignoreDomain: Boolean = false,
+): VisibleGraphAxisRange? {
+    if (!visibleStart.isFinite() || !visibleEnd.isFinite()) {
+        return null
+    }
+    val viewportStart = minOf(visibleStart, visibleEnd).toDouble()
+    val viewportEnd = maxOf(visibleStart, visibleEnd).toDouble()
+    val domainStart = if (ignoreDomain) viewportStart else graph.domainStart ?: viewportStart
+    val domainEnd = if (ignoreDomain) viewportEnd else graph.domainEnd ?: viewportEnd
+    if (domainStart.isNaN() || domainEnd.isNaN()) {
+        return null
+    }
+    val start = maxOf(viewportStart, minOf(domainStart, domainEnd))
+    val end = minOf(viewportEnd, maxOf(domainStart, domainEnd))
+    if (end <= start) {
+        return null
+    }
+    return VisibleGraphAxisRange(start.toFloat(), end.toFloat())
+}
+
 /** Samples graph coordinates without coupling callers to rendering. */
 fun sampleFunctionGraph(graph: GeoObject.FunctionGraph, viewport: RectF, zoom: Float = 1f): List<Offset> {
     val expression = buildExpression(normalizeMathExpression(graph.expression, graph.variableName), graph.variableName) ?: return emptyList()

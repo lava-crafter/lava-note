@@ -88,7 +88,7 @@ class MathWidgetRenderer(
         showWidgetChrome: Boolean = true,
         showPointCoordinates: Boolean = false
     ) {
-        if (!widget.rendersFunctionOutsideBounds() && !RectF.intersects(widget.bounds, viewport)) {
+        if (!widget.rendersFunctionOutsideBounds() && !RectF.intersects(widget.documentBounds(), viewport)) {
             return
         }
 
@@ -120,12 +120,17 @@ class MathWidgetRenderer(
         try {
             val renderZoom = (zoom * widget.contentToDocumentScale()).coerceAtLeast(0.001f)
             val renderOutsideBounds = widget.rendersFunctionOutsideBounds()
-            val documentClip = if (renderOutsideBounds && visibleDocumentRect != null) {
-                visibleDocumentRect
+            if (renderOutsideBounds && visibleDocumentRect != null) {
+                canvas.clipRect(visibleDocumentRect)
+            } else if (widget.rotationDegrees == 0f) {
+                canvas.clipRect(widget.bounds)
             } else {
-                widget.bounds
+                val clipPath = Path().apply { addRect(widget.bounds, Path.Direction.CW) }
+                clipPath.transform(Matrix().apply {
+                    postRotate(widget.rotationDegrees, widget.bounds.centerX(), widget.bounds.centerY())
+                })
+                canvas.clipPath(clipPath)
             }
-            canvas.clipRect(documentClip)
             canvas.concat(widget.contentToDocumentMatrix())
             val renderViewport = resolveRenderViewport(
                 widget = widget,
@@ -227,15 +232,26 @@ class MathWidgetRenderer(
         if (showAnchors || selected) {
             drawAnchors(canvas, widget, zoom)
         }
-        val measurementBounds = if (widget.measurementDisplayMode.shouldShowMeasurements(selected)) {
-            drawMeasurements(canvas, widget, zoom, showPointCoordinates, selected)
-        } else {
-            null
-        }
-        if (showPointCoordinates) {
-            val pointCoordinateLabels = collectPointCoordinateLabels(widget, viewport, measurementBounds)
-            if (pointCoordinateLabels.isNotEmpty()) {
-                drawPointCoordinateLabels(canvas, pointCoordinateLabels)
+        widget.measurementDisplayWidgets().forEach { displayWidget ->
+            val allowTransientMeasurements = selected && !displayWidget.isEmbedWidget()
+            val measurementBounds = if (
+                displayWidget.measurementDisplayMode.shouldShowMeasurements(allowTransientMeasurements)
+            ) {
+                drawMeasurements(
+                    canvas,
+                    displayWidget,
+                    zoom,
+                    showPointCoordinates,
+                    allowTransientMeasurements,
+                )
+            } else {
+                null
+            }
+            if (showPointCoordinates) {
+                val pointCoordinateLabels = collectPointCoordinateLabels(displayWidget, viewport, measurementBounds)
+                if (pointCoordinateLabels.isNotEmpty()) {
+                    drawPointCoordinateLabels(canvas, pointCoordinateLabels)
+                }
             }
         }
     }
@@ -276,6 +292,8 @@ class MathWidgetRenderer(
         }
         val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
 
+        val saveCount = canvas.save()
+        canvas.rotate(widget.rotationDegrees, bounds.centerX(), bounds.centerY())
         framePaint.style = Paint.Style.STROKE
         framePaint.strokeWidth = if (selected) 2.5f * strokeScale else 1.5f * strokeScale
         framePaint.color = if (selected) widget.axisColor else widget.frameColor
@@ -284,16 +302,19 @@ class MathWidgetRenderer(
         if (selected && widget.supportsFrameEditing()) {
             val positions = widget.frameHandlePositions(rotationHandleOffset = 32f * strokeScale)
             val handleRadius = 7f * strokeScale
-            listOf(
-                positions.topLeft,
-                positions.topCenter,
-                positions.topRight,
-                positions.rightCenter,
-                positions.bottomRight,
-                positions.bottomCenter,
-                positions.bottomLeft,
-                positions.leftCenter,
-            ).forEach { position ->
+            val frameHandles = buildList {
+                add(positions.topLeft)
+                add(positions.topRight)
+                add(positions.bottomRight)
+                add(positions.bottomLeft)
+                if (!widget.isEmbedWidget()) {
+                    add(positions.topCenter)
+                    add(positions.rightCenter)
+                    add(positions.bottomCenter)
+                    add(positions.leftCenter)
+                }
+            }
+            frameHandles.forEach { position ->
                 drawHandle(canvas, position, handleRadius, strokeScale)
             }
             if (widget.supportsFrameRotation()) {
@@ -301,6 +322,7 @@ class MathWidgetRenderer(
                 drawHandle(canvas, positions.rotation, handleRadius * 0.95f, strokeScale)
             }
         }
+        canvas.restoreToCount(saveCount)
     }
 
     private fun drawGrid(canvas: Canvas, widget: MathWidget, zoom: Float, viewport: RectF) {
@@ -444,13 +466,9 @@ class MathWidgetRenderer(
             GraphOrientation.Y_OF_X -> {
                 val defaultStart = samplingViewport.left
                 val defaultEnd = samplingViewport.right
-                val domainStart = if (ignoreDomain) defaultStart else graph.domainStart?.toFloat() ?: defaultStart
-                val domainEnd = if (ignoreDomain) defaultEnd else graph.domainEnd?.toFloat() ?: defaultEnd
-                val start = max(min(domainStart, domainEnd), defaultStart)
-                val end = min(max(domainStart, domainEnd), defaultEnd)
-                if (end <= start) {
-                    return
-                }
+                val axisRange = resolveVisibleGraphAxisRange(graph, defaultStart, defaultEnd, ignoreDomain) ?: return
+                val start = axisRange.start
+                val end = axisRange.end
 
                 val axisSpan = (end - start).coerceAtLeast(1f)
                 val spacing = max(baseSpacing, axisSpan / MAX_GRAPH_SAMPLE_POINTS)
@@ -480,13 +498,9 @@ class MathWidgetRenderer(
             GraphOrientation.X_OF_Y -> {
                 val defaultStart = samplingViewport.top
                 val defaultEnd = samplingViewport.bottom
-                val domainStart = if (ignoreDomain) defaultStart else graph.domainStart?.toFloat() ?: defaultStart
-                val domainEnd = if (ignoreDomain) defaultEnd else graph.domainEnd?.toFloat() ?: defaultEnd
-                val start = max(min(domainStart, domainEnd), defaultStart)
-                val end = min(max(domainStart, domainEnd), defaultEnd)
-                if (end <= start) {
-                    return
-                }
+                val axisRange = resolveVisibleGraphAxisRange(graph, defaultStart, defaultEnd, ignoreDomain) ?: return
+                val start = axisRange.start
+                val end = axisRange.end
 
                 val axisSpan = (end - start).coerceAtLeast(1f)
                 val spacing = max(baseSpacing, axisSpan / MAX_GRAPH_SAMPLE_POINTS)
@@ -603,36 +617,50 @@ class MathWidgetRenderer(
         }
 
         val viewport = widget.contentViewportOrDefault()
-        val textSize = (12f / zoom.coerceAtLeast(0.001f)).coerceAtLeast(8f)
+        val contentZoom = (zoom * widget.contentToDocumentScale()).coerceAtLeast(0.001f)
+        val textSize = 12f / contentZoom
         measurementTextPaint.textSize = textSize
         measurementTextPaint.color = android.graphics.Color.BLACK
         measurementTextPaint.alpha = 220
         measurementTextPaint.style = Paint.Style.FILL
 
-        val padding = 8f / zoom.coerceAtLeast(0.001f)
+        val padding = 8f / contentZoom
         val lineHeight = textSize * 1.35f
         val maxVisible = measurements.take(4)
         val widthEstimate = maxVisible.maxOf { measurement ->
             measurementTextPaint.measureText("${measurement.label}: ${measurement.formattedValue(renderConfig.decimalPlaces)}")
-        }.coerceAtLeast(120f / zoom.coerceAtLeast(0.001f))
+        }.coerceAtLeast(120f / contentZoom)
         val heightEstimate = lineHeight * maxVisible.size + padding * 2f
         val background = RectF(
-            viewport.left + 6f,
-            viewport.top + 6f,
-            viewport.left + 6f + widthEstimate + padding * 2f,
-            viewport.top + 6f + heightEstimate
+            viewport.left + 6f / contentZoom,
+            viewport.top + 6f / contentZoom,
+            viewport.left + 6f / contentZoom + widthEstimate + padding * 2f,
+            viewport.top + 6f / contentZoom + heightEstimate
         )
 
         measurementFillPaint.color = android.graphics.Color.argb(210, 255, 255, 255)
         measurementFillPaint.style = Paint.Style.FILL
-        canvas.drawRoundRect(background, 8f, 8f, measurementFillPaint)
+        val contentToDocument = widget.contentToDocumentMatrix()
+        val saveCount = canvas.save()
+        try {
+            canvas.concat(contentToDocument)
+            val cornerRadius = 8f / contentZoom
+            canvas.drawRoundRect(background, cornerRadius, cornerRadius, measurementFillPaint)
 
-        var textY = background.top + padding + lineHeight * 0.8f
-        maxVisible.forEach { measurement ->
-            canvas.drawText("${measurement.label}: ${measurement.formattedValue(renderConfig.decimalPlaces)}", background.left + padding, textY, measurementTextPaint)
-            textY += lineHeight
+            var textY = background.top + padding + lineHeight * 0.8f
+            maxVisible.forEach { measurement ->
+                canvas.drawText(
+                    "${measurement.label}: ${measurement.formattedValue(renderConfig.decimalPlaces)}",
+                    background.left + padding,
+                    textY,
+                    measurementTextPaint,
+                )
+                textY += lineHeight
+            }
+        } finally {
+            canvas.restoreToCount(saveCount)
         }
-        return background
+        return transformRect(contentToDocument, background)
     }
 
     private fun collectPointCoordinateLabels(
@@ -663,7 +691,7 @@ class MathWidgetRenderer(
         val labelPadding = 4f
         val matrix = widget.contentToDocumentMatrix()
         val occupiedRects = mutableListOf<RectF>()
-        val allowedBounds = intersectRect(viewport, widget.bounds) ?: RectF(viewport)
+        val allowedBounds = intersectRect(viewport, widget.documentBounds()) ?: RectF(viewport)
 
         measurementBounds?.let { occupiedRects += it.expanded(labelPadding) }
 
@@ -846,17 +874,6 @@ class MathWidgetRenderer(
         paint.strokeWidth = strokeWidth.coerceAtLeast(0.001f)
         paint.isAntiAlias = true
     }
-}
-
-private fun MathWidget.rendersFunctionOutsideBounds(): Boolean {
-    val rendersBeyondStoredBounds = geoObjects.any { geoObject ->
-        geoObject is GeoObject.FunctionGraph ||
-            (geoObject is GeoObject.LineSegment && geoObject.representation != LineRepresentation.SEGMENT)
-    }
-    return rendersBeyondStoredBounds &&
-        backgroundColor == android.graphics.Color.TRANSPARENT &&
-        !gridVisible &&
-        !axisVisible
 }
 
 fun Canvas.drawMathWidget(
