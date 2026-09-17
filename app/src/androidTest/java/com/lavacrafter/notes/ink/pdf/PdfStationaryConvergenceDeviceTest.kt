@@ -88,11 +88,8 @@ class PdfStationaryConvergenceDeviceTest {
         awaitComplete(noteId, afterPan)
 
         val final = requireNotNull(DebugTestDiagnostics.latestPdfRenderSnapshot(noteId))
-        assertEquals(0, final.missingVisibleTileCount)
+        assertExactHighConvergence(final)
         assertEquals(0L, final.protectedEvictionAttemptCount)
-        assertTrue(final.coordinatorVisibleRequiredCount ?: 0 > 0)
-        assertEquals(0, final.coordinatorMissingVisibleCount)
-        assertEquals(false, final.pressureReplanAwaitingRepublish)
         DebugTestDiagnostics.record(
             fixture.context,
             TestRun.runId,
@@ -121,11 +118,9 @@ class PdfStationaryConvergenceDeviceTest {
             last = snapshot
             if (snapshot != null &&
                 snapshot.motionState == PdfViewportMotionState.SETTLED.name &&
-                snapshot.visibleTileCount > 0 &&
                 snapshot.viewportGeneration != null &&
                 snapshot.effectiveScale != null &&
-                snapshot.missingVisibleTileCount == 0 &&
-                snapshot.coordinatorMissingVisibleCount == 0
+                isExactHighConverged(snapshot)
             ) {
                 result = snapshot
                 break
@@ -146,12 +141,25 @@ class PdfStationaryConvergenceDeviceTest {
                 ?.let { snapshot ->
                     snapshot.observedUptimeMs >= settled.observedUptimeMs &&
                         snapshot.motionState == PdfViewportMotionState.SETTLED.name &&
-                        snapshot.visibleTileCount > 0 &&
-                        (snapshot.coordinatorVisibleRequiredCount ?: 0) > 0 &&
-                        snapshot.missingVisibleTileCount == 0 &&
-                        snapshot.coordinatorMissingVisibleCount == 0
+                        isExactHighConverged(snapshot)
                 } == true
         }
+    }
+
+    private fun isExactHighConverged(snapshot: PdfRenderDebugSnapshot): Boolean =
+        snapshot.visibleTileCount > 0 &&
+            snapshot.cachedVisibleTileCount == snapshot.visibleTileCount &&
+            snapshot.missingVisibleTileCount == 0 &&
+            (snapshot.coordinatorVisibleRequiredCount ?: 0) > 0 &&
+            snapshot.coordinatorMissingVisibleCount == 0 &&
+            (snapshot.highCacheEntries ?: 0) > 0 &&
+            snapshot.drawnExactHighTileCount == snapshot.visibleTileCount &&
+            snapshot.drawnHighBucketPermille == snapshot.targetHighBucketPermille &&
+            (snapshot.terminalVisibleFailureCount ?: 0) == 0 &&
+            snapshot.pressureReplanAwaitingRepublish == false
+
+    private fun assertExactHighConvergence(snapshot: PdfRenderDebugSnapshot) {
+        assertTrue("Stationary PDF must present exact HIGH: $snapshot", isExactHighConverged(snapshot))
     }
 
     private fun importFixture(fixture: DeviceTestFixture, noteId: Long, source: File) {

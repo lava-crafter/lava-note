@@ -51,6 +51,8 @@ internal class HistoryRenderCoordinator(
     private var presentationGeneration = 0L
     private var staleCompletionCount = 0L
     private var admissionFailureCount = 0L
+    private var completedHighDemandRevision = Long.MIN_VALUE
+    private var completedHighCount = 0
     private var closed = false
 
     fun publishDemand(requestedDemand: HistoryTileDemand): HistoryTileDemand {
@@ -63,6 +65,10 @@ internal class HistoryRenderCoordinator(
             val previouslyPresentedHigh = (committedHighKeys + fallbackHighKeys)
                 .filterTo(linkedSetOf(), highCache::contains)
             currentDemand = demand
+            if (completedHighDemandRevision != demand.revision) {
+                completedHighDemandRevision = demand.revision
+                completedHighCount = 0
+            }
             if (previousIdentity != null && previousIdentity != demand.contentIdentity) {
                 if (demand.mutationKind.isBoundedTransition) {
                     committedHighKeys = emptySet()
@@ -176,6 +182,7 @@ internal class HistoryRenderCoordinator(
             admissionFailureCount = admissionFailureCount,
             continuityBaseCount = continuityBaseKeys.size,
             budgetBlockedVisibleHighCount = demand?.budgetBlockedVisibleHighCount ?: 0,
+            completedHighCount = completedHighCount,
             fallbackHighCount = fallbackHighKeys.size,
             mutationDirtyPendingCount = mutationDirtyTargetKeys.count { !highCache.contains(it) },
             mutationTransitionKind = mutationTransitionKind,
@@ -329,6 +336,7 @@ internal class HistoryRenderCoordinator(
                     )
                     val admission = admitLocked(snapshot)
                     if (admission.admission == HistoryCacheAdmission.ADMITTED) {
+                        if (job.key is HistoryHighKey) completedHighCount += 1
                         if (job.key is HistoryBaseKey && job.key in demand.visibleBaseKeys &&
                             !mutationTransitionKind.isBoundedTransition
                         ) {

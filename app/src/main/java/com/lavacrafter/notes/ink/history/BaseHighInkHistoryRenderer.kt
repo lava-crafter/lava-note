@@ -10,6 +10,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Region
 import android.os.Build
+import com.lavacrafter.notes.BuildConfig
 import androidx.ink.brush.ExperimentalInkCustomBrushApi
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
@@ -405,8 +406,7 @@ internal class BaseHighInkHistoryRenderer(
         val visibleEmptyTileCount = visibleHighKeys.count { key ->
             key in committedKeys && coordinator.getHigh(key)?.bitmap == null
         }
-        state.onHistoryTileFrameDiagnostics?.invoke(
-            HistoryTileFrameDiagnostics(
+        val frameDiagnostics = HistoryTileFrameDiagnostics(
                 frameId = state.historyFrameId,
                 visibleTileCount = visibleHighKeys.size + coordinatorSnapshot.budgetBlockedVisibleHighCount,
                 visibleTileRange = visibleHighKeys.boundsLabel(),
@@ -455,8 +455,11 @@ internal class BaseHighInkHistoryRenderer(
                     .coerceAtLeast(0L) / 1024L).toInt(),
                 cacheTrimBlockedByProtection = coordinatorSnapshot.budgetBlockedVisibleHighCount > 0,
                 nonVisiblePrefetchSuppressedByOverflow = coordinatorSnapshot.budgetBlockedVisibleHighCount > 0,
-            ),
         )
+        if (BuildConfig.DEBUG) {
+            HistoryRenderDebugDiagnostics.publish(state, frameDiagnostics, coordinatorSnapshot)
+        }
+        state.onHistoryTileFrameDiagnostics?.invoke(frameDiagnostics)
     }
 
     override fun prefetch(state: InkHistoryRenderState) = Unit
@@ -668,8 +671,7 @@ internal class BaseHighInkHistoryRenderer(
             canvas.restoreToCount(save)
         }
         state.confirmRenderedStrokes(renderedStrokeIds)
-        state.onHistoryTileFrameDiagnostics?.invoke(
-            HistoryTileFrameDiagnostics(
+        val frameDiagnostics = HistoryTileFrameDiagnostics(
                 frameId = state.historyFrameId,
                 visibleTileCount = 0,
                 visibleTileRange = "vector",
@@ -690,8 +692,11 @@ internal class BaseHighInkHistoryRenderer(
                 presentationMode = "VectorFallback",
                 currentCoverageComplete = false,
                 minimumReachableViewportScale = state.minimumReachableViewportScale,
-            ),
         )
+        if (BuildConfig.DEBUG) {
+            HistoryRenderDebugDiagnostics.publish(state, frameDiagnostics, coordinator.snapshot())
+        }
+        state.onHistoryTileFrameDiagnostics?.invoke(frameDiagnostics)
     }
 
     private fun onResourceReady(event: HistoryResourceReady) {

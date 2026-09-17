@@ -133,6 +133,37 @@ class PdfRenderCoordinatorTest {
     }
 
     @Test
+    fun snapshotRecordsCurrentRevisionHighCompletionAndQueueState() {
+        val rasterizer = FakeRasterizer(blockFirst = true)
+        val coordinator = coordinator(rasterizer)
+        val first = highRequest(0)
+        val second = highRequest(1)
+        try {
+            coordinator.publishDemand(PdfTileDemand(7L, visibleHigh = listOf(first, second)))
+            assertTrue(rasterizer.firstStarted.await(2, TimeUnit.SECONDS))
+            val rendering = coordinator.snapshot()
+            assertEquals(2, rendering.visibleHighRequiredCount)
+            assertEquals(1, rendering.renderingHighCount)
+            assertEquals(1, rendering.queuedHighCount)
+            assertEquals(0, rendering.completedHighCount)
+            assertEquals(0, rendering.completedVisibleHighCount)
+
+            rasterizer.releaseFirst.countDown()
+
+            assertTrue(eventually { coordinator.snapshot().completedHighCount == 2 })
+            val complete = coordinator.snapshot()
+            assertEquals(7L, complete.demandRevision)
+            assertEquals(2, complete.completedVisibleHighCount)
+            assertEquals(0, complete.queuedHighCount)
+            assertEquals(0, complete.renderingHighCount)
+            assertEquals(0L, complete.staleHighCompletionCount)
+        } finally {
+            rasterizer.releaseFirst.countDown()
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun oldRevisionCompletionIsRetiredAndNeverAdmitted() {
         val rasterizer = FakeRasterizer(blockFirst = true, honorCancellation = false)
         val coordinator = coordinator(rasterizer)
@@ -375,6 +406,8 @@ class PdfRenderCoordinatorTest {
             assertEquals(second.key, events.single().failedKey)
             assertEquals(PdfScaleBucketId(1_952), events.single().suggestedScaleBucket)
             assertEquals(1, coordinator.snapshot().pressureReplanCount)
+            assertEquals(1L, coordinator.snapshot().admissionFailureCount)
+            assertEquals("PROTECTED_NO_SPACE", coordinator.snapshot().lastAdmissionFailureReason)
         } finally {
             coordinator.close()
         }

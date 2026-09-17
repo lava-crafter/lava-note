@@ -7,6 +7,8 @@ import com.lavacrafter.notes.ink.pdf.PdfRenderDebugDiagnostics
 import com.lavacrafter.notes.ink.pdf.PdfRenderDebugSnapshot
 import com.lavacrafter.notes.ink.image.ImageRenderDebugDiagnostics
 import com.lavacrafter.notes.ink.image.ImageRenderDebugSnapshot
+import com.lavacrafter.notes.ink.history.HistoryRenderDebugDiagnostics
+import com.lavacrafter.notes.ink.history.HistoryRenderDebugSnapshot
 import org.json.JSONObject
 import java.io.File
 
@@ -72,6 +74,7 @@ object DebugTestDiagnostics {
     fun reset() {
         PdfRenderDebugDiagnostics.clear()
         ImageRenderDebugDiagnostics.clear()
+        HistoryRenderDebugDiagnostics.clear()
     }
 
     /** Returns the latest renderer-owned snapshot for the benchmark note. */
@@ -89,4 +92,13 @@ object DebugTestDiagnostics {
 
     fun imageRenderSnapshots(noteId: Long): List<ImageRenderDebugSnapshot> =
         ImageRenderDebugDiagnostics.snapshotsForNote(noteId)
+
+    fun latestHistoryRenderSnapshot(noteId: Long): HistoryRenderDebugSnapshot? =
+        HistoryRenderDebugDiagnostics.latestForNote(noteId)
+
+    fun historyRenderSnapshots(noteId: Long): List<HistoryRenderDebugSnapshot> =
+        HistoryRenderDebugDiagnostics.snapshotsForNote(noteId)
+
+    fun historyRenderSnapshotHistory(noteId: Long): List<HistoryRenderDebugSnapshot> =
+        HistoryRenderDebugDiagnostics.snapshotHistoryForNote(noteId)
 }

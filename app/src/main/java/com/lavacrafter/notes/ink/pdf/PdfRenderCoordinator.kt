@@ -87,6 +87,12 @@ internal class PdfRenderCoordinator(
     private var retryWakeupToken: Long = 0L
     private var renderGeneration: Long = 0L
     private var pressureReplanCount = 0
+    private var completedHighDemandRevision = Long.MIN_VALUE
+    private var completedHighCount = 0
+    private var completedVisibleHighCount = 0
+    private var staleHighCompletionCount = 0L
+    private var admissionFailureCount = 0L
+    private var lastAdmissionFailureReason: String? = null
     private var closed = false
 
     fun publishDemand(demand: PdfTileDemand) {
@@ -99,6 +105,11 @@ internal class PdfRenderCoordinator(
                 if (previous != null && previous != key.sourceRevision) obsoleteRevisions += previous
             }
             currentDemand = demand
+            if (completedHighDemandRevision != demand.revision) {
+                completedHighDemandRevision = demand.revision
+                completedHighCount = 0
+                completedVisibleHighCount = 0
+            }
             if (demand.revision !in pressureReplannedRevisions) pressureReplannedRevisions.clear()
             failures.keys.removeIf { it !in demand.requiredKeys }
             queue.removeIf { it.key !in demand.requiredKeys || it.key.sourceRevision in obsoleteRevisions }
@@ -153,10 +164,18 @@ internal class PdfRenderCoordinator(
         PdfCoordinatorSnapshot(
             demandRevision = currentDemand.revision,
             visibleRequiredCount = visibleKeys.size,
+            visibleHighRequiredCount = currentDemand.visibleHigh.size,
             guardRequiredCount = currentDemand.guardKeys.size,
             missingVisibleCount = visibleKeys.count { !isCachedLocked(it) && !hasTerminalFailureLocked(it) },
             queuedCount = queue.size(),
+            queuedHighCount = queue.keys().count { it is PdfHighTileKey },
             renderingKey = renderingKey,
+            renderingHighCount = if (renderingKey is PdfHighTileKey) 1 else 0,
+            completedHighCount = completedHighCount,
+            completedVisibleHighCount = completedVisibleHighCount,
+            staleHighCompletionCount = staleHighCompletionCount,
+            admissionFailureCount = admissionFailureCount,
+            lastAdmissionFailureReason = lastAdmissionFailureReason,
             baseCacheEntries = baseCache.entryCount(),
             baseCacheBytes = baseCache.residentBytes(),
             baseCacheHitCount = baseCache.cacheHitCount(),
@@ -164,6 +183,7 @@ internal class PdfRenderCoordinator(
             baseCacheEvictionCount = baseCache.evictionCount(),
             highCacheEntries = highCache.entryCount(),
             highCacheBytes = highCache.residentBytes(),
+            highCacheBudgetBytes = highCache.budgetBytes,
             highCacheHitCount = highCache.cacheHitCount(),
             highCacheMissCount = highCache.cacheMissCount(),
             highCacheEvictionCount = highCache.evictionCount(),
@@ -357,6 +377,7 @@ internal class PdfRenderCoordinator(
         var deferRetry = false
         synchronized(lock) {
             if (renderingKey != job.key || renderingGeneration != generation) {
+                if (job.key is PdfHighTileKey) staleHighCompletionCount += 1L
                 (result as? PdfBackendRenderResult.Success)?.bitmap?.let(recycleGuard::retire)
                 return
             }
@@ -371,17 +392,26 @@ internal class PdfRenderCoordinator(
             when (result) {
                 is PdfBackendRenderResult.Success -> {
                     if (!stillCurrent) {
+                        if (job.key is PdfHighTileKey) staleHighCompletionCount += 1L
                         recycleGuard.retire(result.bitmap)
                     } else {
                         val admission = admitLocked(job.request, result.bitmap)
                         if (admission == PdfCacheAdmission.ADMITTED) {
                             failures.remove(job.key)
+                            if (job.key is PdfHighTileKey) {
+                                completedHighCount += 1
+                                if (currentDemand.visibleHigh.any { it.key == job.key }) {
+                                    completedVisibleHighCount += 1
+                                }
+                            }
                             if (job.key in currentDemand.visibleKeys) {
                                 readyEvent = PdfResourceReady(job.key, currentDemand.revision)
                                 listeners = readyListeners.toList()
                             }
                         } else {
                             recycleGuard.retire(result.bitmap)
+                            admissionFailureCount += 1L
+                            lastAdmissionFailureReason = admission.name
                             failures[job.key] = PdfRasterFailure(
                                 PdfRasterFailureReason.CACHE_ADMISSION,
                                 uptimeMillis(),

@@ -113,7 +113,16 @@ extensions.configure<ApplicationExtension> {
             buildConfigField("boolean", "ENABLE_PDF_BACKEND", "true")
             buildConfigField("boolean", "ENABLE_HISTORY_TILE_APPEND_CACHE", "true")
         }
+
+        create("profile") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".profile"
+            isDebuggable = false
+            // Profileable builds must be locally installable even when release signing is absent.
+            signingConfig = signingConfigs.getByName("debug")
+        }
     }
+
 }
 
 kotlin {

@@ -178,10 +178,20 @@ internal data class PdfResourceReady(
 internal data class PdfCoordinatorSnapshot(
     val demandRevision: Long,
     val visibleRequiredCount: Int,
+    val visibleHighRequiredCount: Int,
     val guardRequiredCount: Int,
     val missingVisibleCount: Int,
     val queuedCount: Int,
+    val queuedHighCount: Int,
     val renderingKey: PdfRasterKey?,
+    val renderingHighCount: Int,
+    /** HIGH rasters admitted for the current demand revision, not cache hits from an older plan. */
+    val completedHighCount: Int,
+    /** Subset of [completedHighCount] that was visible exact demand when admitted. */
+    val completedVisibleHighCount: Int,
+    val staleHighCompletionCount: Long,
+    val admissionFailureCount: Long,
+    val lastAdmissionFailureReason: String?,
     val baseCacheEntries: Int,
     val baseCacheBytes: Long,
     val baseCacheHitCount: Long,
@@ -189,6 +199,7 @@ internal data class PdfCoordinatorSnapshot(
     val baseCacheEvictionCount: Long,
     val highCacheEntries: Int,
     val highCacheBytes: Long,
+    val highCacheBudgetBytes: Long,
     val highCacheHitCount: Long,
     val highCacheMissCount: Long,
     val highCacheEvictionCount: Long,

@@ -62,8 +62,10 @@ class PageBackgroundRenderer(context: Context) {
     private data class ScheduledPdfPage(
         val sourcePath: String,
         val sourcePageIndex: Int,
+        val targetScaleBucket: PdfScaleBucketId,
         val scaleBucket: PdfScaleBucketId,
         val visibleHighKeys: List<PdfHighTileKey>,
+        val visibleHighWorkingSetBytes: Long,
     )
 
     private val applicationContext: Context = context.applicationContext
@@ -296,8 +298,10 @@ class PageBackgroundRenderer(context: Context) {
             scheduledPages += ScheduledPdfPage(
                 sourcePath = data.sourcePath,
                 sourcePageIndex = data.sourcePageIndex,
+                targetScaleBucket = normalBucket,
                 scaleBucket = selectedBucket,
                 visibleHighKeys = planned.visibleTileKeys,
+                visibleHighWorkingSetBytes = plannedVisibleHigh.sumOf(PdfRasterRequest::estimatedBytes),
             )
         }
 
@@ -342,10 +346,13 @@ class PageBackgroundRenderer(context: Context) {
                     viewportId = state.pdfViewportId,
                     viewportGeneration = state.viewportGeneration,
                     motionState = state.pdfMotion.state,
+                    targetScaleBucket = page.targetScaleBucket,
                     scaleBucket = page.scaleBucket,
                     targetScale = requiredScale,
                     visibleTileCount = page.visibleHighKeys.size,
                     cachedVisibleTileCount = page.visibleHighKeys.count { coordinator.getHigh(it) != null },
+                    drawnExactHighTileCount = 0,
+                    visibleExactWorkingSetBytes = page.visibleHighWorkingSetBytes,
                 )
             }
         }
@@ -494,18 +501,27 @@ class PageBackgroundRenderer(context: Context) {
                     }
                 }
             }
-            publishPdfDrawDiagnostics(
-                noteId = noteId,
-                sourcePath = sourcePath,
-                sourcePageIndex = pageContent.sourcePageIndex,
-                viewportId = state.pdfViewportId,
-                viewportGeneration = state.viewportGeneration,
-                motionState = state.pdfMotion.state,
-                scaleBucket = selectedBucket,
-                targetScale = PdfRenderScalePolicy.targetScale(state.stableRenderScale),
-                visibleTileCount = targetKeys.size,
-                cachedVisibleTileCount = highDrawCount,
-            )
+            if (BuildConfig.DEBUG) {
+                publishPdfDrawDiagnostics(
+                    noteId = noteId,
+                    sourcePath = sourcePath,
+                    sourcePageIndex = pageContent.sourcePageIndex,
+                    viewportId = state.pdfViewportId,
+                    viewportGeneration = state.viewportGeneration,
+                    motionState = state.pdfMotion.state,
+                    targetScaleBucket = PdfScaleBucketPolicy.select(
+                        PdfRenderScalePolicy.targetScale(state.stableRenderScale),
+                    ),
+                    scaleBucket = selectedBucket,
+                    targetScale = PdfRenderScalePolicy.targetScale(state.stableRenderScale),
+                    visibleTileCount = targetKeys.size,
+                    cachedVisibleTileCount = highDrawCount,
+                    drawnExactHighTileCount = highDrawCount,
+                    visibleExactWorkingSetBytes = targetKeys.sumOf { key ->
+                        PdfRasterRequest.highTile(key, sourceFile, pageLocal).estimatedBytes
+                    },
+                )
+            }
         } finally {
             drawPass?.close()
             if (BuildConfig.DEBUG && pageContent?.type == PageContentType.PDF && Log.isLoggable(TAG, Log.DEBUG)) {
@@ -603,35 +619,52 @@ class PageBackgroundRenderer(context: Context) {
         viewportId: Long,
         viewportGeneration: Long,
         motionState: PdfViewportMotionState,
+        targetScaleBucket: PdfScaleBucketId,
         scaleBucket: PdfScaleBucketId,
         targetScale: Float,
         visibleTileCount: Int,
         cachedVisibleTileCount: Int,
+        drawnExactHighTileCount: Int,
+        visibleExactWorkingSetBytes: Long,
     ) {
         if (!BuildConfig.DEBUG) return
         val coordinatorSnapshot = pdfCoordinator?.snapshot() ?: return
         PdfRenderDebugDiagnostics.publish(
             PdfRenderDebugSnapshot(
                 noteId = noteId,
+                sourcePath = sourcePath,
                 pageIndex = sourcePageIndex,
                 viewportId = viewportId,
                 viewportGeneration = viewportGeneration,
                 motionState = motionState.name,
                 demandRevision = pdfDemandRevision,
+                targetHighBucketPermille = targetScaleBucket.scalePermille,
+                effectiveHighBucketPermille = scaleBucket.scalePermille,
+                drawnHighBucketPermille = scaleBucket.scalePermille.takeIf { drawnExactHighTileCount > 0 },
                 effectiveScale = scaleBucket.rasterScale,
                 visibleTileCount = visibleTileCount,
                 cachedVisibleTileCount = cachedVisibleTileCount,
                 missingVisibleTileCount = (visibleTileCount - cachedVisibleTileCount).coerceAtLeast(0),
+                drawnExactHighTileCount = drawnExactHighTileCount,
+                visibleExactWorkingSetBytes = visibleExactWorkingSetBytes,
                 observedUptimeMs = SystemClock.elapsedRealtime(),
                 coordinatorVisibleRequiredCount = coordinatorSnapshot.visibleRequiredCount,
                 coordinatorMissingVisibleCount = coordinatorSnapshot.missingVisibleCount,
                 coordinatorGuardRequiredCount = coordinatorSnapshot.guardRequiredCount,
                 coordinatorQueuedCount = coordinatorSnapshot.queuedCount,
+                coordinatorQueuedHighCount = coordinatorSnapshot.queuedHighCount,
                 coordinatorRenderingKeyPresent = coordinatorSnapshot.renderingKey != null,
+                coordinatorRenderingHighCount = coordinatorSnapshot.renderingHighCount,
+                coordinatorCompletedHighCount = coordinatorSnapshot.completedHighCount,
+                coordinatorCompletedVisibleHighCount = coordinatorSnapshot.completedVisibleHighCount,
+                coordinatorStaleHighCompletionCount = coordinatorSnapshot.staleHighCompletionCount,
+                coordinatorAdmissionFailureCount = coordinatorSnapshot.admissionFailureCount,
+                coordinatorLastAdmissionFailureReason = coordinatorSnapshot.lastAdmissionFailureReason,
                 baseCacheEntries = coordinatorSnapshot.baseCacheEntries,
                 baseCacheBytes = coordinatorSnapshot.baseCacheBytes,
                 highCacheEntries = coordinatorSnapshot.highCacheEntries,
                 highCacheBytes = coordinatorSnapshot.highCacheBytes,
+                highCacheBudgetBytes = coordinatorSnapshot.highCacheBudgetBytes,
                 pressureReplanCount = coordinatorSnapshot.pressureReplanCount,
                 protectedEvictionAttemptCount = coordinatorSnapshot.protectedEvictionAttemptCount,
                 pressureReplanAwaitingRepublish = coordinatorSnapshot.pressureReplanAwaitingRepublish,

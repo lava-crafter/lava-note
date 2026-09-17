@@ -264,6 +264,8 @@ internal data class HistoryCoordinatorSnapshot(
     val admissionFailureCount: Long,
     val continuityBaseCount: Int,
     val budgetBlockedVisibleHighCount: Int,
+    /** HIGH rasters admitted for [demandRevision], excluding cache hits from prior revisions. */
+    val completedHighCount: Int = 0,
     val fallbackHighCount: Int = 0,
     val mutationDirtyPendingCount: Int = 0,
     val mutationTransitionKind: HistoryMutationKind = HistoryMutationKind.NONE,

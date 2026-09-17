@@ -77,6 +77,65 @@ class BaseHighInkHistoryRendererTest {
     }
 
     @Test
+    fun debugHistoryBridgeRecordsSettledFastStopExactHighLifecycle() {
+        HistoryRenderDebugDiagnostics.clear()
+        val rasterizer = ColorRasterizer(blockCall = 3)
+        val renderer = renderer(rasterizer)
+        val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val settled = state(DrawingData(), backgroundRenderer).copy(
+            viewportGeneration = 10L,
+            historyFrameId = 100L,
+        )
+        try {
+            renderer.prepare(settled)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            render(renderer, settled)
+
+            val fast = settled.copy(
+                viewportGeneration = 11L,
+                historyFrameId = 101L,
+                isInteracting = true,
+                isFastScrolling = true,
+                viewportInteraction = HistoryViewportInteraction.FastPanOrFling,
+                viewportTransform = CanvasViewportTransform(1.25f, 0f, 0f),
+                stableRenderScale = 1.25f,
+                historyRenderScaleBucket = 1.25f,
+            )
+            renderer.prepare(fast)
+            render(renderer, fast)
+
+            val stopped = fast.copy(
+                viewportGeneration = 12L,
+                historyFrameId = 102L,
+                isInteracting = false,
+                isFastScrolling = false,
+                viewportInteraction = HistoryViewportInteraction.Settled,
+            )
+            renderer.prepare(stopped)
+            assertTrue(rasterizer.blockedCallStarted.await(2, TimeUnit.SECONDS))
+            render(renderer, stopped)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            render(renderer, stopped.copy(historyFrameId = 103L))
+
+            val final = requireNotNull(HistoryRenderDebugDiagnostics.latestForNote(1L))
+            assertEquals(12L, final.viewportGeneration)
+            assertTrue(final.visibleHighDemandCount > 0)
+            assertEquals(0, final.missingVisibleHighCount)
+            assertEquals(final.visibleHighDemandCount, final.committedVisibleHighCount)
+            assertTrue(final.completedHighCount > 0)
+            assertEquals(0, final.budgetBlockedVisibleHighCount)
+            assertEquals("BASE+HIGH", final.presentationMode)
+            assertEquals(false, final.presentationBarrierActive)
+            assertTrue(final.pendingExactComplete)
+        } finally {
+            rasterizer.releaseBlockedCall.countDown()
+            renderer.close()
+            backgroundRenderer.close()
+            HistoryRenderDebugDiagnostics.clear()
+        }
+    }
+
+    @Test
     fun zoomReprojectsCommittedHighWithoutCreatingAnotherRaster() {
         val rasterizer = ColorRasterizer(blockCall = null)
         val renderer = renderer(rasterizer)
@@ -465,6 +524,15 @@ class BaseHighInkHistoryRendererTest {
         highCacheBytes = 1024L * 1024L,
         rasterizer = rasterizer,
     )
+
+    private fun render(renderer: BaseHighInkHistoryRenderer, state: InkHistoryRenderState) {
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        try {
+            renderer.render(Canvas(bitmap), state)
+        } finally {
+            bitmap.recycle()
+        }
+    }
 
     private fun state(drawingData: DrawingData, backgroundRenderer: PageBackgroundRenderer) = InkHistoryRenderState(
         drawingData = drawingData,

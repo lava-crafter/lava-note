@@ -87,16 +87,16 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
 
         val settled = awaitSettledDemand(opened.noteId, tapStopAt, fastRevision)
         recordSettled(fixture, testId, settled, fastRevision, tapStopAt)
-        val complete = awaitHighComplete(opened.noteId, fastRevision)
+        val complete = awaitHighComplete(opened.noteId, settled)
         record(
             fixture,
             testId,
             "high-complete",
             mapOf(
-                "finalMissing" to finalMissing(opened.noteId, complete),
+                "finalMissing" to complete.sumOf(PdfRenderDebugSnapshot::missingVisibleTileCount),
             ),
         )
-        assertEquals(0, finalMissing(opened.noteId, complete))
+        assertExactHighConvergence(complete, requireRasterCompletion = true)
         fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-fast-tap-stop-convergence")
     }
 
@@ -205,7 +205,7 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         val completionDeadline = thumbReleasedAt + HIGH_COMPLETION_TIMEOUT_MS
         val complete = awaitHighComplete(
             noteId = opened.noteId,
-            fastRevision = fastRevision,
+            settled = settled,
             notBeforeUptimeMs = thumbReleasedAt,
             timeoutMillis = (completionDeadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L),
             noLaterThanUptimeMs = completionDeadline,
@@ -218,8 +218,7 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         )
         val finalMissingVisible = complete.sumOf { it.missingVisibleTileCount }
         val finalMissingCoordinator = complete.sumOf { it.coordinatorMissingVisibleCount ?: 0 }
-        assertEquals(0, finalMissingVisible)
-        assertEquals(0, finalMissingCoordinator)
+        assertExactHighConvergence(complete, requireRasterCompletion = true)
         record(
             fixture,
             testId,
@@ -268,16 +267,16 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
             settledPublishedAt - flingReleasedAt in 0L..STOP_CONVERGENCE_TIMEOUT_MS,
         )
         recordSettled(fixture, testId, settled, fastRevision, flingReleasedAt)
-        val complete = awaitHighComplete(opened.noteId, fastRevision)
+        val complete = awaitHighComplete(opened.noteId, settled)
         record(
             fixture,
             testId,
             "high-complete",
             mapOf(
-                "finalMissing" to finalMissing(opened.noteId, complete),
+                "finalMissing" to complete.sumOf(PdfRenderDebugSnapshot::missingVisibleTileCount),
             ),
         )
-        assertEquals(0, finalMissing(opened.noteId, complete))
+        assertExactHighConvergence(complete, requireRasterCompletion = true)
         fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-fast-natural-stop-convergence")
     }
 
@@ -444,39 +443,58 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
 
     private fun awaitHighComplete(
         noteId: Long,
-        fastRevision: Long,
+        settled: List<PdfRenderDebugSnapshot>,
         notBeforeUptimeMs: Long = Long.MIN_VALUE,
         timeoutMillis: Long = HIGH_COMPLETION_TIMEOUT_MS,
         noLaterThanUptimeMs: Long? = null,
     ): List<PdfRenderDebugSnapshot> {
         var result = emptyList<PdfRenderDebugSnapshot>()
+        require(settled.isNotEmpty()) { "A non-empty stop snapshot is required for HIGH convergence" }
+        val stopRevision = requireNotNull(settled.mapNotNull(PdfRenderDebugSnapshot::demandRevision).maxOrNull())
+        val stopGeneration = requireNotNull(settled.mapNotNull(PdfRenderDebugSnapshot::viewportGeneration).maxOrNull())
+        val expectedPages = settled.filter { it.viewportGeneration == stopGeneration }
+            .mapNotNull(PdfRenderDebugSnapshot::pageIndex)
+            .toSet()
+        require(expectedPages.isNotEmpty()) { "Stop snapshot must describe at least one visible PDF page" }
         composeRule.waitUntil(timeoutMillis) {
             result = DebugTestDiagnostics.pdfRenderSnapshotHistory(noteId)
                 .filter { it.observedUptimeMs >= notBeforeUptimeMs }
                 .filter { noLaterThanUptimeMs == null || it.observedUptimeMs <= noLaterThanUptimeMs }
                 .filter { it.motionState == PdfViewportMotionState.SETTLED.name }
-                .filter { (it.demandRevision ?: Long.MIN_VALUE) > fastRevision }
+                .filter { it.demandRevision == stopRevision && it.viewportGeneration == stopGeneration }
                 .groupBy { it.pageIndex }
                 .values
                 .mapNotNull { snapshots -> snapshots.maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs) }
-            result.isNotEmpty() && result.all { snapshot ->
-                snapshot.visibleTileCount > 0 &&
-                snapshot.missingVisibleTileCount == 0 &&
-                snapshot.coordinatorMissingVisibleCount == 0 &&
-                (snapshot.coordinatorVisibleRequiredCount ?: 0) > 0
-            }
+            result.mapNotNull(PdfRenderDebugSnapshot::pageIndex).toSet() == expectedPages &&
+                result.all(::isExactHighConverged)
         }
         return result
     }
 
-    private fun finalMissing(noteId: Long, settled: List<PdfRenderDebugSnapshot>): Int {
-        val generation = settled.mapNotNull { it.viewportGeneration }.maxOrNull()
-        return DebugTestDiagnostics.pdfRenderSnapshotHistory(noteId)
-            .filter { generation == null || it.viewportGeneration == generation }
-            .groupBy { it.pageIndex }
-            .values
-            .mapNotNull { snapshots -> snapshots.maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs) }
-            .sumOf { it.missingVisibleTileCount }
+    private fun isExactHighConverged(snapshot: PdfRenderDebugSnapshot): Boolean =
+        snapshot.visibleTileCount > 0 &&
+            snapshot.cachedVisibleTileCount == snapshot.visibleTileCount &&
+            snapshot.missingVisibleTileCount == 0 &&
+            (snapshot.coordinatorVisibleRequiredCount ?: 0) > 0 &&
+            snapshot.coordinatorMissingVisibleCount == 0 &&
+            (snapshot.highCacheEntries ?: 0) > 0 &&
+            snapshot.drawnExactHighTileCount == snapshot.visibleTileCount &&
+            snapshot.drawnHighBucketPermille == snapshot.targetHighBucketPermille &&
+            (snapshot.terminalVisibleFailureCount ?: 0) == 0 &&
+            snapshot.pressureReplanAwaitingRepublish == false
+
+    private fun assertExactHighConvergence(
+        snapshots: List<PdfRenderDebugSnapshot>,
+        requireRasterCompletion: Boolean,
+    ) {
+        assertTrue("Final PDF snapshots must not be empty", snapshots.isNotEmpty())
+        assertTrue("Final PDF snapshots must be exact HIGH: $snapshots", snapshots.all(::isExactHighConverged))
+        if (requireRasterCompletion) {
+            assertTrue(
+                "Stop demand must observe a visible HIGH raster completion: $snapshots",
+                snapshots.all { (it.coordinatorCompletedVisibleHighCount ?: 0) > 0 },
+            )
+        }
     }
 
     private fun recordSettled(
