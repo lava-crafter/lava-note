@@ -257,20 +257,6 @@ class CanvasRenderCoordinatorTest {
         assertEquals(listOf(10), pdf.trimLevels)
     }
 
-    @Test
-    fun inactiveTransitionNotifiesParticipantsAndDropsPendingPlan() {
-        val fixture = fixture()
-        val participant = RecordingParticipant(CanvasRenderResourceKind.Image)
-        fixture.coordinator.register(participant)
-        fixture.coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
-
-        fixture.coordinator.setRenderingActive(false)
-        fixture.runUi()
-
-        assertEquals(listOf(false), participant.renderingActiveChanges)
-        assertEquals(0, participant.cycles)
-    }
-
     private class Fixture(withPdf: Boolean = false, withImage: Boolean = false) {
         val ui = ArrayDeque<Runnable>()
         val frames = ArrayDeque<Runnable>()
@@ -357,7 +343,6 @@ class CanvasRenderCoordinatorTest {
         var cycles = 0
         val events = mutableListOf<List<CanvasRenderEvent>>()
         val trimLevels = mutableListOf<Int>()
-        val renderingActiveChanges = mutableListOf<Boolean>()
         var lastMotion: CanvasViewportMotionSnapshot? = null
         override fun onRenderEvent(context: CanvasRenderContext, event: CanvasRenderEvent): CanvasRenderUiUpdate {
             cycles++
@@ -366,7 +351,6 @@ class CanvasRenderCoordinatorTest {
             return CanvasRenderUiUpdate(invalidateResources = invalidates)
         }
         override fun onDetached() = Unit
-        override fun onRenderingActiveChanged(active: Boolean) { renderingActiveChanges += active }
         override fun trimMemory(level: Int) { trimLevels += level }
     }
 }

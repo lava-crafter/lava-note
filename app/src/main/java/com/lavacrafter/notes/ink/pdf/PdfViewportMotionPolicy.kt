@@ -48,8 +48,7 @@ internal data class PdfMotionPlan(
  * Cached HIGH is a draw-path concern and is therefore never required by this demand plan.
  */
 internal object PdfMotionPolicy {
-    fun planFor(state: PdfViewportMotionState, speculativeWorkAllowed: Boolean = true): PdfMotionPlan {
-        val plan = when (state) {
+    fun planFor(state: PdfViewportMotionState): PdfMotionPlan = when (state) {
         PdfViewportMotionState.SETTLED -> PdfMotionPlan(
             enqueueNewVisibleHigh = true,
             retainPendingVisibleHigh = false,
@@ -92,15 +91,6 @@ internal object PdfMotionPolicy {
             holdStableScaleBucket = false,
             prefetchAdjacentBase = false,
         )
-        }
-        return if (speculativeWorkAllowed) {
-            plan
-        } else {
-            plan.copy(
-                guardPolicy = PdfTileGuardPolicy.NONE,
-                prefetchAdjacentBase = false,
-            )
-        }
     }
 
     /** Preserves only already queued/rendering visible work; cache hits remain draw-path only. */

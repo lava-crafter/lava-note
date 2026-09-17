@@ -44,7 +44,4 @@ data class HistoryPrefetchEnvironment(
     val runtimeActive: Boolean = true,
     val powerSaveMode: Boolean = false,
     val thermalLevel: HistoryPrefetchThermalLevel = HistoryPrefetchThermalLevel.Normal,
-) {
-    val allowsSpeculativeWork: Boolean
-        get() = runtimeActive && !powerSaveMode && thermalLevel == HistoryPrefetchThermalLevel.Normal
-}
+)

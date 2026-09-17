@@ -20,7 +20,6 @@ import kotlin.math.hypot
  */
 internal class ImageRenderPlanner(
     private val cacheBudgetBytes: Long = Long.MAX_VALUE,
-    private val speculativeWorkAllowed: () -> Boolean = { true },
 ) {
     init {
         require(cacheBudgetBytes > 0L) { "Image cache budget must be positive" }
@@ -47,10 +46,6 @@ internal class ImageRenderPlanner(
             requests,
             perVisibleSourceBudget,
         )
-
-        if (!speculativeWorkAllowed()) {
-            return ImageDemand(context.planEpoch, requests.values.toList())
-        }
 
         when (context.motion.state) {
             CanvasViewportMotionState.RealtimeInk,

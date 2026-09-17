@@ -129,38 +129,14 @@ internal class CanvasSceneCoordinator {
         // This observable read makes non-Compose DrawingData mutations request a new publication.
         invalidationTick
         val current = published
-        if (current != null && sameLightweightContent(current, input)) {
-            if (input.isInteracting) {
+        if (input.isInteracting && current != null && sameDocument(current, input)) {
+            val candidate = buildSnapshot(input, CanvasSceneGeneration(nextGeneration))
+            if (sameDocumentContent(current, candidate)) {
                 return current.copy(
                     viewport = current.viewport.copy(presentationTransform = input.viewportTransform),
                     isInteracting = true,
                 )
             }
-
-            val settledViewport = CanvasSceneViewport(
-                transform = input.viewportTransform,
-                documentRect = RectF(input.viewportRect),
-                viewportSize = input.canvasDimensions,
-                presentationTransform = null,
-            )
-            if (!current.isInteracting &&
-                current.viewport.transform == settledViewport.transform &&
-                sameRect(current.viewport.documentRect, settledViewport.documentRect) &&
-                current.viewport.viewportSize == settledViewport.viewportSize
-            ) {
-                return current
-            }
-            val updated = current.copy(
-                generation = CanvasSceneGeneration(nextGeneration++),
-                viewport = settledViewport,
-                isInteracting = false,
-            )
-            published = updated
-            return updated
-        }
-
-        val candidate = buildSnapshot(input, CanvasSceneGeneration(nextGeneration))
-        if (input.isInteracting && current != null && sameDocument(current, input)) {
             val updated = candidate.copy(
                 viewport = current.viewport.copy(presentationTransform = input.viewportTransform),
                 isInteracting = true,
@@ -169,34 +145,14 @@ internal class CanvasSceneCoordinator {
             published = updated
             return updated
         }
+
+        val candidate = buildSnapshot(input, CanvasSceneGeneration(nextGeneration))
         if (current != null && samePublication(current, candidate) && !current.isInteracting) {
             return current
         }
         nextGeneration += 1L
         published = candidate
         return candidate
-    }
-
-    /**
-     * Checks viewport-independent inputs without copying page content or rebuilding descriptors.
-     * Page/background mutations are required to advance layoutRevision; image and math collections
-     * are hashed because those lists can also be edited independently of page layout.
-     */
-    private fun sameLightweightContent(snapshot: CanvasSceneSnapshot, input: CanvasSceneInput): Boolean {
-        if (!sameDocument(snapshot, input) ||
-            snapshot.contentRevision.drawing != input.drawingData.contentRevision ||
-            snapshot.canvasConfig != input.canvasConfig ||
-            snapshot.canvasDimensions != input.canvasDimensions ||
-            snapshot.pageGapPx != input.pageGapPx
-        ) return false
-
-        val layoutRevision = combineRevision(
-            input.layoutRevision,
-            input.pageLayout?.renderSignature?.toLong() ?: 0L,
-        )
-        return snapshot.contentRevision.layout == layoutRevision &&
-            snapshot.contentRevision.images == stableListRevision(input.imageObjects) &&
-            snapshot.contentRevision.math == stableMathListRevision(input.mathWidgets)
     }
 
     private fun buildSnapshot(input: CanvasSceneInput, generation: CanvasSceneGeneration): CanvasSceneSnapshot {

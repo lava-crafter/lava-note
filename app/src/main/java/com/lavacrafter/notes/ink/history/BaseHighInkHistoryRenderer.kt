@@ -762,7 +762,7 @@ internal class BaseHighInkHistoryRenderer(
             return HistoryMutationKind.DESTRUCTIVE
         }
         if (mutation.appendSafeBaseAllowed && mutation.removedStrokes.isEmpty() && mutation.addedStrokes.isNotEmpty()) {
-            val appended = appendedStrokes(previous, current) ?: return HistoryMutationKind.DESTRUCTIVE
+            val appended = strictAppendedStrokes(previous, current) ?: return HistoryMutationKind.DESTRUCTIVE
             val actualIds = appended.mapTo(hashSetOf()) { it.stroke.stroke.id }
             val declaredIds = mutation.addedStrokes.mapTo(hashSetOf()) { it.id }
             return if (actualIds == declaredIds) HistoryMutationKind.APPEND else HistoryMutationKind.DESTRUCTIVE
@@ -781,7 +781,7 @@ internal class BaseHighInkHistoryRenderer(
         current: HistoryInkSceneSnapshot,
     ): MutationAnalysis? {
         if (source.identity.copy(contentRevision = current.identity.contentRevision) != current.identity) return null
-        val appended = appendedStrokes(source, current) ?: return null
+        val appended = strictAppendedStrokes(source, current) ?: return null
         val dirtyBounds = linkedMapOf<Long, MutableList<HistoryRect>>()
         appended.forEach { appendedStroke ->
             val page = appendedStroke.page
@@ -795,21 +795,6 @@ internal class BaseHighInkHistoryRenderer(
             dirtyBoundsByPageId = dirtyBounds.mapValues { it.value.toList() },
             appendStrokeIds = appended.mapTo(linkedSetOf()) { it.stroke.stroke.id },
         )
-    }
-
-    private fun appendedStrokes(
-        source: HistoryInkSceneSnapshot,
-        current: HistoryInkSceneSnapshot,
-    ): List<AppendedStroke>? {
-        val delta = current.appendDelta
-        if (delta != null && delta.sourceIdentity == source.identity) {
-            val pagesById = current.pagesById
-            return delta.appendedStrokes.mapNotNull { appended ->
-                val page = pagesById[appended.pageId] ?: return null
-                AppendedStroke(page, appended.stroke)
-            }.takeIf { it.size == delta.appendedStrokes.size && it.isNotEmpty() }
-        }
-        return strictAppendedStrokes(source, current)
     }
 
     private fun analyzeRemoval(
@@ -937,4 +922,6 @@ internal class BaseHighInkHistoryRenderer(
     private val HistoryMutationKind.isBoundedTransition: Boolean
         get() = this == HistoryMutationKind.APPEND || this == HistoryMutationKind.REMOVE
 
+    private val HistoryPrefetchEnvironment.allowsSpeculativeWork: Boolean
+        get() = runtimeActive && !powerSaveMode && thermalLevel == HistoryPrefetchThermalLevel.Normal
 }

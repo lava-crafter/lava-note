@@ -25,7 +25,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.math.floor
 
 class PageIndexedStrokeList(
-    private val onChanged: (appendedStrokes: List<Stroke>?) -> Unit,
+    private val onChanged: () -> Unit,
     private val cellSizePx: Float = 256f
 ) : AbstractMutableList<Stroke>() {
     private data class StrokeSpatialIndexEntry(
@@ -37,14 +37,12 @@ class PageIndexedStrokeList(
     private val backing = mutableListOf<Stroke>()
     // Stable page IDs are primary. pageIndex remains only for legacy strokes without an ID.
     private val strokesByPageId = mutableMapOf<Long, MutableList<Stroke>>()
-    private val pageIndicesByPageId = mutableMapOf<Long, MutableMap<Int, Int>>()
     private val strokesByPage = mutableMapOf<Int, MutableList<Stroke>>()
     private val spatialIndexByPage = mutableMapOf<Int, MutableMap<StrokeCoordinateSpace, MutableMap<Long, MutableList<Stroke>>>>()
     private val strokeSpatialIndexEntryById = mutableMapOf<Int, StrokeSpatialIndexEntry>()
     private val strokesWithoutSpatialIndexByPage = mutableMapOf<Int, MutableMap<StrokeCoordinateSpace, MutableList<Stroke>>>()
     private val strokeCountByPageAndSpace = mutableMapOf<Int, MutableMap<StrokeCoordinateSpace, Int>>()
     private val strokeOrderById = mutableMapOf<Int, Long>()
-    private val strokeById = mutableMapOf<Int, Stroke>()
     private var nextStrokeOrder = 0L
 
     override val size: Int
@@ -55,12 +53,11 @@ class PageIndexedStrokeList(
     }
 
     override fun add(index: Int, element: Stroke) {
-        val appended = index == backing.size
         backing.add(index, element)
         recordStrokeOrder(element)
         addToPageBucket(element)
         addToSpatialIndex(element)
-        onChanged(if (appended) listOf(element) else null)
+        onChanged()
     }
 
     override fun removeAt(index: Int): Stroke {
@@ -68,8 +65,7 @@ class PageIndexedStrokeList(
         removeFromPageBucket(removed)
         removeFromSpatialIndex(removed)
         strokeOrderById.remove(removed.id)
-        strokeById.remove(removed.id)
-        onChanged(null)
+        onChanged()
         return removed
     }
 
@@ -81,12 +77,11 @@ class PageIndexedStrokeList(
         removeFromPageBucket(previous)
         removeFromSpatialIndex(previous)
         strokeOrderById.remove(previous.id)
-        strokeById.remove(previous.id)
         recordStrokeOrder(element)
         addToPageBucket(element)
         addToSpatialIndex(element)
         if (previous.id != element.id || previous.pageIndex != element.pageIndex || previous !== element) {
-            onChanged(null)
+            onChanged()
         }
         return previous
     }
@@ -97,19 +92,18 @@ class PageIndexedStrokeList(
         }
         backing.clear()
         clearIndexes()
-        onChanged(null)
+        onChanged()
     }
 
     override fun addAll(index: Int, elements: Collection<Stroke>): Boolean {
         if (elements.isEmpty()) {
             return false
         }
-        val appended = index == backing.size
         backing.addAll(index, elements)
         elements.forEach { recordStrokeOrder(it) }
         elements.forEach { addToPageBucket(it) }
         elements.forEach { addToSpatialIndex(it) }
-        onChanged(if (appended) elements.toList() else null)
+        onChanged()
         return true
     }
 
@@ -123,33 +117,7 @@ class PageIndexedStrokeList(
         elements.forEach { recordStrokeOrder(it) }
         elements.forEach { addToPageBucket(it) }
         elements.forEach { addToSpatialIndex(it) }
-        onChanged(null)
-    }
-
-    fun containsStrokeId(id: Int): Boolean = strokeById.containsKey(id)
-
-    fun strokesByIds(ids: Collection<Int>): List<Stroke> = ids.mapNotNull(strokeById::get)
-
-    fun removeById(id: Int): Boolean {
-        if (!strokeById.containsKey(id)) return false
-        val index = backing.indexOfFirst { it.id == id }
-        if (index < 0) return false
-        removeAt(index)
-        return true
-    }
-
-    fun removeByIds(ids: Set<Int>): Boolean {
-        if (ids.isEmpty() || ids.none(strokeById::containsKey)) return false
-        val removed = backing.filter { it.id in ids }
-        backing.removeAll { it.id in ids }
-        removed.forEach { stroke ->
-            removeFromPageBucket(stroke)
-            removeFromSpatialIndex(stroke)
-            strokeOrderById.remove(stroke.id)
-            strokeById.remove(stroke.id)
-        }
-        onChanged(null)
-        return true
+        onChanged()
     }
 
     fun strokesInPage(pageIndex: Int, viewportRect: RectF? = null, pageRect: RectF? = null): List<Stroke> {
@@ -160,23 +128,23 @@ class PageIndexedStrokeList(
         }
 
         val candidateStrokes = LinkedHashSet<Stroke>()
-        if (!collectSpatialCandidates(
+        collectSpatialCandidates(
             pageIndex = pageIndex,
             coordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
             queryRect = queryRect,
             candidates = candidateStrokes,
-        )) return pageStrokes
+        )
 
         if (hasStrokesInSpace(pageIndex, StrokeCoordinateSpace.PageLocal)) {
             val resolvedPageRect = pageRect ?: return pageStrokes
             val pageLocalQueryRect = RectF(queryRect)
             if (pageLocalQueryRect.intersect(resolvedPageRect)) {
-                if (!collectSpatialCandidates(
+                collectSpatialCandidates(
                     pageIndex = pageIndex,
                     coordinateSpace = StrokeCoordinateSpace.PageLocal,
                     queryRect = documentRectToPageLocal(pageLocalQueryRect, resolvedPageRect),
                     candidates = candidateStrokes,
-                )) return pageStrokes
+                )
             }
         }
 
@@ -191,30 +159,13 @@ class PageIndexedStrokeList(
         val pageStrokes = strokesByPageId[pageId]
             ?: return strokesInPage(pageIndexFallback, viewportRect, pageRect)
         if (viewportRect == null || pageRect == null) return pageStrokes
-        val candidateStrokes = LinkedHashSet<Stroke>()
-        pageIndicesByPageId[pageId]?.keys.orEmpty().forEach { pageIndex ->
-            if (!collectSpatialCandidates(
-                pageIndex = pageIndex,
-                coordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
-                queryRect = viewportRect,
-                candidates = candidateStrokes,
-            )) return pageStrokes
-            if (hasStrokesInSpace(pageIndex, StrokeCoordinateSpace.PageLocal)) {
-                val pageLocalQueryRect = RectF(viewportRect)
-                if (pageLocalQueryRect.intersect(pageRect)) {
-                    if (!collectSpatialCandidates(
-                        pageIndex = pageIndex,
-                        coordinateSpace = StrokeCoordinateSpace.PageLocal,
-                        queryRect = documentRectToPageLocal(pageLocalQueryRect, pageRect),
-                        candidates = candidateStrokes,
-                    )) return pageStrokes
-                }
-            }
+        return pageStrokes.filter { stroke ->
+            val bounds = strokeBounds(stroke) ?: return@filter true
+            val documentBounds = if (stroke.coordinateSpace == StrokeCoordinateSpace.PageLocal) {
+                RectF(bounds).apply { offset(pageRect.left, pageRect.top) }
+            } else bounds
+            RectF.intersects(documentBounds, viewportRect)
         }
-        return candidateStrokes.asSequence()
-            .filter { it.pageId == pageId }
-            .sortedBy { strokeOrderById[it.id] ?: Long.MAX_VALUE }
-            .toList()
     }
 
     fun maxPageIndex(): Int {
@@ -224,27 +175,20 @@ class PageIndexedStrokeList(
     private fun clearIndexes() {
         strokesByPage.clear()
         strokesByPageId.clear()
-        pageIndicesByPageId.clear()
         spatialIndexByPage.clear()
         strokeSpatialIndexEntryById.clear()
         strokesWithoutSpatialIndexByPage.clear()
         strokeCountByPageAndSpace.clear()
         strokeOrderById.clear()
-        strokeById.clear()
         nextStrokeOrder = 0L
     }
 
     private fun recordStrokeOrder(stroke: Stroke) {
         strokeOrderById[stroke.id] = nextStrokeOrder++
-        strokeById[stroke.id] = stroke
     }
 
     private fun addToPageBucket(stroke: Stroke) {
-        if (stroke.pageId > 0L) {
-            strokesByPageId.getOrPut(stroke.pageId) { mutableListOf() }.add(stroke)
-            val counts = pageIndicesByPageId.getOrPut(stroke.pageId) { mutableMapOf() }
-            counts[stroke.pageIndex] = (counts[stroke.pageIndex] ?: 0) + 1
-        }
+        if (stroke.pageId > 0L) strokesByPageId.getOrPut(stroke.pageId) { mutableListOf() }.add(stroke)
         strokesByPage.getOrPut(stroke.pageIndex) { mutableListOf() }.add(stroke)
         val countsBySpace = strokeCountByPageAndSpace.getOrPut(stroke.pageIndex) { mutableMapOf() }
         countsBySpace[stroke.coordinateSpace] = (countsBySpace[stroke.coordinateSpace] ?: 0) + 1
@@ -254,14 +198,6 @@ class PageIndexedStrokeList(
         if (stroke.pageId > 0L) {
             strokesByPageId[stroke.pageId]?.removeAll { it.id == stroke.id }
             if (strokesByPageId[stroke.pageId].isNullOrEmpty()) strokesByPageId.remove(stroke.pageId)
-            val pageIndexCounts = pageIndicesByPageId[stroke.pageId]
-            val remainingAtIndex = (pageIndexCounts?.get(stroke.pageIndex) ?: 0) - 1
-            if (remainingAtIndex > 0) {
-                pageIndexCounts?.set(stroke.pageIndex, remainingAtIndex)
-            } else {
-                pageIndexCounts?.remove(stroke.pageIndex)
-            }
-            if (pageIndexCounts.isNullOrEmpty()) pageIndicesByPageId.remove(stroke.pageId)
         }
         val bucket = strokesByPage[stroke.pageIndex] ?: return
         bucket.removeAll { it.id == stroke.id }
@@ -288,7 +224,7 @@ class PageIndexedStrokeList(
             return
         }
         val cellKeys = cellKeysForBounds(bounds)
-        if (cellKeys.isNullOrEmpty()) {
+        if (cellKeys.isEmpty()) {
             unindexedBucketFor(stroke.pageIndex, stroke.coordinateSpace).add(stroke)
             return
         }
@@ -370,14 +306,12 @@ class PageIndexedStrokeList(
         coordinateSpace: StrokeCoordinateSpace,
         queryRect: RectF,
         candidates: LinkedHashSet<Stroke>,
-    ): Boolean {
+    ) {
         val pageSpatialIndex = spatialIndexByPage[pageIndex]?.get(coordinateSpace)
-        val cellKeys = cellKeysForBounds(queryRect) ?: return false
-        cellKeys.forEach { cellKey ->
+        cellKeysForBounds(queryRect).forEach { cellKey ->
             pageSpatialIndex?.get(cellKey)?.let { candidates.addAll(it) }
         }
         strokesWithoutSpatialIndexByPage[pageIndex]?.get(coordinateSpace)?.let { candidates.addAll(it) }
-        return true
     }
 
     private fun strokeBounds(stroke: Stroke): RectF? {
@@ -408,7 +342,7 @@ class PageIndexedStrokeList(
         )
     }
 
-    private fun cellKeysForBounds(bounds: RectF): List<Long>? {
+    private fun cellKeysForBounds(bounds: RectF): List<Long> {
         val leftCell = floor(bounds.left / cellSizePx).toInt()
         val topCell = floor(bounds.top / cellSizePx).toInt()
         val rightEdge = bounds.right - 0.0001f
@@ -419,13 +353,7 @@ class PageIndexedStrokeList(
             return emptyList()
         }
 
-        val width = rightCell.toLong() - leftCell.toLong() + 1L
-        val height = bottomCell.toLong() - topCell.toLong() + 1L
-        if (width <= 0L || height <= 0L || width > MAX_SPATIAL_CELLS ||
-            height > MAX_SPATIAL_CELLS || width * height > MAX_SPATIAL_CELLS
-        ) return null
-
-        val keys = ArrayList<Long>((width * height).toInt())
+        val keys = ArrayList<Long>((rightCell - leftCell + 1) * (bottomCell - topCell + 1))
         for (cellX in leftCell..rightCell) {
             for (cellY in topCell..bottomCell) {
                 keys += packCellKey(cellX, cellY)
@@ -437,11 +365,6 @@ class PageIndexedStrokeList(
     private fun packCellKey(cellX: Int, cellY: Int): Long {
         return (cellX.toLong() shl 32) xor (cellY.toLong() and 0xffffffffL)
     }
-
-    private companion object {
-        const val MAX_SPATIAL_CELLS = 4096L
-    }
-
 }
 
 sealed class HistoryAction {
@@ -464,36 +387,12 @@ sealed class HistoryAction {
 class DrawingData {
     val lock = ReentrantReadWriteLock()
     private val revisionCounter = AtomicLong(0L)
-    private data class StrokeMutationRecord(val revision: Long, val appendedStrokes: List<Stroke>?)
-    private val mutationRecords = ArrayDeque<StrokeMutationRecord>()
     val contentRevision: Long
         get() = revisionCounter.get()
-    val strokes = PageIndexedStrokeList(onChanged = { appendedStrokes ->
-        val revision = revisionCounter.incrementAndGet()
-        synchronized(mutationRecords) {
-            mutationRecords.addLast(StrokeMutationRecord(revision, appendedStrokes))
-            while (mutationRecords.size > MAX_MUTATION_RECORDS) mutationRecords.removeFirst()
-        }
+    val strokes = PageIndexedStrokeList(onChanged = {
+        revisionCounter.incrementAndGet()
+        Unit
     })
-
-    /** Returns a proven append-only delta, or null when intervening mutations were destructive. */
-    internal fun appendedStrokesSince(contentRevision: Long): List<Stroke>? {
-        val currentRevision = revisionCounter.get()
-        if (contentRevision >= currentRevision) return null
-        return synchronized(mutationRecords) {
-            val records = mutationRecords.filter { it.revision > contentRevision }
-            if (records.isEmpty() || records.first().revision != contentRevision + 1L ||
-                records.last().revision != currentRevision ||
-                records.zipWithNext().any { (left, right) -> right.revision != left.revision + 1L }
-            ) return@synchronized null
-            val appended = ArrayList<Stroke>()
-            records.forEach { record ->
-                val delta = record.appendedStrokes ?: return@synchronized null
-                appended.addAll(delta)
-            }
-            appended.takeIf { it.isNotEmpty() }
-        }
-    }
     fun strokesInPage(pageIndex: Int, viewportRect: RectF? = null, pageRect: RectF? = null): List<Stroke> {
         return strokes.strokesInPage(pageIndex, viewportRect, pageRect)
     }
@@ -510,9 +409,5 @@ class DrawingData {
         } finally {
             readLock.unlock()
         }
-    }
-
-    private companion object {
-        const val MAX_MUTATION_RECORDS = 512
     }
 }

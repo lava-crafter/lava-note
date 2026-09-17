@@ -61,14 +61,14 @@ class CanvasPersistenceControllerTest {
         )
 
         controller.onRealtimeInputStarted()
-        controller.setPendingOperationCount(200)
+        controller.setPendingOperationCount(50)
         dispatcher.advanceBy(1_000L)
         runBlocking { controller.flush().join() }
 
         assertEquals(0, repository.compactCalls.size)
 
         controller.onRealtimeInputEnded()
-        dispatcher.advanceBy(999L)
+        dispatcher.advanceBy(191L)
         runBlocking { controller.flush().join() }
         assertEquals(0, repository.compactCalls.size)
 

@@ -44,9 +44,7 @@ import com.lavacrafter.notes.manager.Stroke
 internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_BRANCH_ID) {
     val drawingData = DrawingData()
     val mathWidgets = mutableStateListOf<MathWidget>()
-    private val mutablePageContents = mutableStateListOf<PageContentData>()
-    val pageContents: List<PageContentData>
-        get() = mutablePageContents
+    val pageContents = mutableStateListOf<PageContentData>()
     val imageObjects = mutableStateListOf<ImageObjectData>()
     val noteBranches = mutableStateListOf<NoteBranchMeta>()
     var activeNoteBranchId by mutableStateOf(initialActiveBranchId)
@@ -57,18 +55,12 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         layoutRevision += 1
     }
 
-    fun replacePageContents(newPageContents: List<PageContentData>) {
-        mutablePageContents.clear()
-        mutablePageContents.addAll(newPageContents)
-        bumpLayoutRevision()
-    }
-
     fun clearForReload() {
         synchronized(drawingData.lock) {
             drawingData.strokes.clear()
         }
         mathWidgets.clear()
-        mutablePageContents.clear()
+        pageContents.clear()
         imageObjects.clear()
         noteBranches.clear()
         activeNoteBranchId = DEFAULT_NOTE_BRANCH_ID
@@ -81,8 +73,8 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         }
         mathWidgets.clear()
         mathWidgets.addAll(result.mathWidgets)
-        mutablePageContents.clear()
-        mutablePageContents.addAll(result.pageContents)
+        pageContents.clear()
+        pageContents.addAll(result.pageContents)
         imageObjects.clear()
         imageObjects.addAll(result.imageObjects)
         noteBranches.clear()
@@ -100,8 +92,8 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         }
         mathWidgets.clear()
         mathWidgets.addAll(content.mathWidgets)
-        mutablePageContents.clear()
-        mutablePageContents.addAll(content.pageContents)
+        pageContents.clear()
+        pageContents.addAll(content.pageContents)
         imageObjects.clear()
         imageObjects.addAll(content.imageObjects)
         noteBranches.clear()

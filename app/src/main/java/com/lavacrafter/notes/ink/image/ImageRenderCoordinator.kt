@@ -186,9 +186,6 @@ internal class ImageRenderCoordinator(
             failures.clear()
             rejectedPrefetchKeys.clear()
             queue.clear()
-            // Invalidate an in-flight decode so an inactive/detached viewport cannot admit its
-            // stale bitmap after demand has been withdrawn.
-            generation += 1L
         }
     }
 

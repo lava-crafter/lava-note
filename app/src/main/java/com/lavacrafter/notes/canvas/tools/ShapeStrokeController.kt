@@ -40,8 +40,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlin.math.hypot
 import kotlin.math.max
@@ -75,7 +73,6 @@ internal class ShapeStrokeController(
 
     private var nextRecognitionId = 1L
     private val activeRecognitions = mutableMapOf<Long, ActiveRecognition>()
-    private val recognitionGate = Semaphore(permits = 1)
 
     fun flush(reason: String = "manual") {
         debug("flush_requested", "reason=$reason pending=${pendingShapeStrokes.size} active=${activeRecognitions.size}")
@@ -115,12 +112,10 @@ internal class ShapeStrokeController(
                 "recognitionId=$recognitionId reason=$reason mode=${options.mode} regular=${options.regularShapeEnabled} " +
                     "strokes=${strokesToRecognize.size} points=${strokesToRecognize.sumOf { it.points.size }}",
             )
-            val pipelineResult = recognitionGate.withPermit {
-                ShapeRecognitionPipeline.recognize(
-                    strokes = strokesToRecognize.map { it.points },
-                    options = options,
-                )
-            }
+            val pipelineResult = ShapeRecognitionPipeline.recognize(
+                strokes = strokesToRecognize.map { it.points },
+                options = options,
+            )
             val durationMs = (SystemClock.elapsedRealtimeNanos() - startedNanos) / 1_000_000f
             val acceptedResult = pipelineResult.outcome as? ShapeRecognitionOutcome.Accepted
             val rejectedResult = pipelineResult.outcome as? ShapeRecognitionOutcome.Rejected

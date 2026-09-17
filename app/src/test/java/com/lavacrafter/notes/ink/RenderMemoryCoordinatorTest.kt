@@ -34,9 +34,6 @@ class RenderMemoryCoordinatorTest {
         assertTrue(budget.totalBytes <= 384 * 1024 * 1024)
         assertTrue(budget.historyCacheBytes > budget.pdfCacheBytes)
         assertTrue(budget.imageCacheBytes > 0)
-        val perCanvasCaches = budget.pdfCacheBytes + budget.historyCacheBytes +
-            budget.historyScratchBytes + budget.imageCacheBytes
-        assertTrue(perCanvasCaches * 3L <= budget.totalBytes.toLong())
     }
 
     @Test

@@ -8,7 +8,6 @@ import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -33,8 +32,6 @@ class CanvasSceneCoordinatorTest {
         assertTrue(settled.generation.value > initial.generation.value)
         assertEquals(movedTransform, settled.viewport.transform)
         assertNull(settled.viewport.presentationTransform)
-        assertSame(initial.layers, settled.layers)
-        assertSame(initial.pageContents, settled.pageContents)
     }
 
     @Test

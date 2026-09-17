@@ -168,7 +168,9 @@ internal fun WorkspaceRoute(
             onDispose { }
         } else {
             val immersiveSession = WindowExperienceController.enterImmersive(activity)
+            val refreshSession = WindowExperienceController.enterHighestRefreshRate(activity)
             onDispose {
+                refreshSession.restore()
                 immersiveSession.restore()
             }
         }

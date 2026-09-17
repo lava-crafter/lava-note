@@ -49,18 +49,6 @@ class PdfMotionPolicyTest {
     }
 
     @Test
-    fun powerConstrainedPolicyDropsOnlySpeculativeWork() {
-        val plan = PdfMotionPolicy.planFor(
-            state = PdfViewportMotionState.SETTLED,
-            speculativeWorkAllowed = false,
-        )
-
-        assertTrue(plan.enqueueNewVisibleHigh)
-        assertEquals(PdfTileGuardPolicy.NONE, plan.guardPolicy)
-        assertFalse(plan.prefetchAdjacentBase)
-    }
-
-    @Test
     fun fastMoveRetainsOnlyAlreadyQueuedOrRenderingVisibleHigh() {
         val identity = PdfPageIdentity(1L, "/tmp/simple.pdf", 0)
         val revision = PdfSourceRevision("/tmp/simple.pdf", 1L, 1L)

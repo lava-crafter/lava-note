@@ -15,8 +15,7 @@ object ShapeDebugRecorder {
     private val fileLock = Any()
 
     @Suppress("UNUSED_PARAMETER")
-    fun isEnabled(fileStore: NoteContentFileStore): Boolean =
-        BuildConfig.DEBUG && BuildConfig.ENABLE_SHAPE_DEBUG_RECORDING
+    fun isEnabled(fileStore: NoteContentFileStore): Boolean = BuildConfig.DEBUG
 
     fun log(event: String, details: String = "") {
         if (BuildConfig.DEBUG) {
@@ -35,7 +34,7 @@ object ShapeDebugRecorder {
         outputStroke: Stroke?,
         recognitionDurationMs: Float,
     ) {
-        if (!isEnabled(fileStore)) return
+        if (!BuildConfig.DEBUG) return
 
         val accepted = outcome as? ShapeRecognitionOutcome.Accepted
         val rejected = outcome as? ShapeRecognitionOutcome.Rejected

@@ -158,14 +158,12 @@ class MathOverlayView @JvmOverloads constructor(
 
     var mathWidgets: List<MathWidget> = emptyList()
         set(value) {
-            if (field == value) return
             field = value.toList()
             postInvalidate()
         }
 
     var previewWidgets: List<MathWidget> = emptyList()
         set(value) {
-            if (field == value) return
             field = value.toList()
             postInvalidate()
         }
