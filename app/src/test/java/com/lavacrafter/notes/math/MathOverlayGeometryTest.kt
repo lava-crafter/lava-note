@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.math
 
 import android.graphics.RectF
+import androidx.compose.ui.geometry.Offset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -26,6 +27,35 @@ class MathOverlayGeometryTest {
         assertEquals(50f, searchRect.top, 0.001f)
         assertEquals(150f, searchRect.right, 0.001f)
         assertEquals(120f, searchRect.bottom, 0.001f)
+    }
+
+    @Test
+    fun lineAndCircleLabelValuesStayInContentCoordinates() {
+        val line = GeoObject.LineSegment(0.0, 0.0, 3.0, 4.0)
+        val circle = GeoObject.Circle(0.0, 0.0, 2.5)
+
+        assertEquals(5.0, line.labelLength(), 0.0)
+        assertEquals(2.5, circle.labelRadius(), 0.0)
+    }
+
+    @Test
+    fun lineLabelAnchorUsesOnlyVisibleCroppedSegment() {
+        val viewport = rect(-4f, -4f, 4f, 4f)
+        val crossingLine = GeoObject.LineSegment(-8.0, 2.0, 8.0, 2.0)
+        val outsideLine = GeoObject.LineSegment(7.0, -2.0, 9.0, 2.0)
+
+        assertEquals(Offset(0f, 2f), visibleLineLabelAnchor(crossingLine, viewport))
+        assertNull(visibleLineLabelAnchor(outsideLine, viewport))
+    }
+
+    @Test
+    fun circleLabelAnchorMustBelongToVisibleCrop() {
+        val viewport = rect(-4f, -4f, 4f, 4f)
+        val partiallyVisible = GeoObject.Circle(5.0, 0.0, 2.0)
+        val outside = GeoObject.Circle(8.0, 0.0, 1.0)
+
+        assertEquals(Offset(4f, 0f), visibleCircleLabelAnchor(partiallyVisible, viewport))
+        assertNull(visibleCircleLabelAnchor(outside, viewport))
     }
 
     private fun rect(left: Float, top: Float, right: Float, bottom: Float): RectF {

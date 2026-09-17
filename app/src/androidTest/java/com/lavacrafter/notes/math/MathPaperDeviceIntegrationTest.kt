@@ -279,12 +279,12 @@ class MathPaperDeviceIntegrationTest {
         )
 
         fun renderedPixelCount(widget: MathWidget): Int {
-            val bitmap = Bitmap.createBitmap(500, 500, Bitmap.Config.ARGB_8888)
+            val bitmap = Bitmap.createBitmap(800, 800, Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(Color.WHITE)
             InstrumentationRegistry.getInstrumentation().runOnMainSync {
                 MathOverlayView(context).apply {
-                    layout(0, 0, 500, 500)
-                    viewportRect = RectF(0f, 0f, 500f, 500f)
+                    layout(0, 0, 800, 800)
+                    viewportRect = RectF(0f, 0f, 800f, 800f)
                     renderWidgetBody = false
                     showWidgetChrome = false
                     mathWidgets = listOf(widget)
@@ -298,7 +298,7 @@ class MathPaperDeviceIntegrationTest {
         }
 
         assertTrue(renderedPixelCount(embed) > 0)
-        assertEquals(0, renderedPixelCount(embed.copy(bounds = RectF(600f, 600f, 900f, 900f))))
+        assertEquals(0, renderedPixelCount(embed.copy(bounds = RectF(900f, 900f, 1200f, 1200f))))
         assertEquals(
             0,
             renderedPixelCount(
@@ -309,6 +309,30 @@ class MathPaperDeviceIntegrationTest {
                 ),
             ),
         )
+
+        val croppedObjects = listOf(
+            GeoObject.Point(8.0, 0.0),
+            GeoObject.LineSegment(7.0, -1.0, 9.0, 1.0),
+            GeoObject.Circle(8.0, 0.0, 1.0),
+            GeoObject.FunctionGraph("5", "x"),
+        )
+        val croppedSource = MathEmbedDisplaySource(
+            widgetId = 403L,
+            geoObjects = croppedObjects,
+            measurementDisplayMode = MathMeasurementDisplayMode.ALWAYS_ON,
+            showMeasurements = true,
+        )
+        val croppedEmbed = embed.copy(
+            geoObjects = croppedObjects,
+            embedDisplaySources = listOf(croppedSource),
+        )
+        assertEquals(0, renderedPixelCount(croppedEmbed))
+        assertEquals(0, renderedPixelCount(croppedEmbed.copy(rotationDegrees = 37f)))
+
+        val unitLine = GeoObject.LineSegment(0.0, 0.0, 1.0, 0.0)
+        val unitCircle = GeoObject.Circle(0.0, 0.0, 1.0)
+        assertEquals(1.0, unitLine.labelLength(), 0.0)
+        assertEquals(1.0, unitCircle.labelRadius(), 0.0)
     }
 
     @Test
