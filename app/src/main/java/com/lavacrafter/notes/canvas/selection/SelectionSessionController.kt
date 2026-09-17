@@ -294,7 +294,7 @@ internal class SelectionSessionController(
     }
 
     fun commitStrokeTransform(
-        transformStroke: (Stroke, SelectionTransform) -> Stroke?,
+        transformStroke: (Stroke) -> Stroke?,
         selectionBoundsFromStrokes: (List<Stroke>) -> SelectionBounds?,
         recordHistory: Boolean = true,
     ): StrokeTransformCommitResult? {
@@ -311,8 +311,7 @@ internal class SelectionSessionController(
             return null
         }
 
-        val selectionTransform = selectionController.transform
-        val transformedStrokes = sourceStrokes.mapNotNull { stroke -> transformStroke(stroke, selectionTransform) }
+        val transformedStrokes = sourceStrokes.mapNotNull(transformStroke)
         if (transformedStrokes.isEmpty()) {
             return null
         }

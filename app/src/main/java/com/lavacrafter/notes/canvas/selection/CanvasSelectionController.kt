@@ -38,6 +38,7 @@ import com.lavacrafter.notes.mathWidgetFrameBounds
 import com.lavacrafter.notes.mathWidgetSelectionBounds
 import com.lavacrafter.notes.normalizeRotationDegrees
 import com.lavacrafter.notes.selectionContentTransform
+import com.lavacrafter.notes.selectionFrameAfterTransform
 import com.lavacrafter.notes.selectionMenuAnchorForBounds
 import com.lavacrafter.notes.data.HistoryAction
 import com.lavacrafter.notes.data.ImageObjectData
@@ -55,6 +56,7 @@ import com.lavacrafter.notes.math.matchesCanvasNotePage
 import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import com.lavacrafter.notes.transformStroke
 import com.lavacrafter.notes.buildSelectionMatrix
+import com.lavacrafter.notes.buildSelectionDeltaMatrix
 import com.lavacrafter.notes.transformImageObject
 
 internal class CanvasSelectionController(
@@ -528,10 +530,13 @@ internal class CanvasSelectionController(
         imageTransformStartObjectSetter: (ImageObjectData?) -> Unit,
     ) {
         val committedTransform = selectionController.transform
-        val contentTransform = selectionContentTransform(
+        val gestureStartTransform = selectionController.gestureStart?.transform ?: SelectionTransform()
+        val contentTransform = selectionContentTransform(committedTransform, gestureStartTransform)
+        val strokeContentMatrix = buildSelectionDeltaMatrix(
+            currentBounds,
+            gestureStartTransform,
             committedTransform,
-            selectionController.gestureStart?.transform ?: SelectionTransform(),
-        )
+        ) ?: Matrix()
         val beforeImages = transformStartImages
         val afterImages = imageObjectsProvider().filter { image -> beforeImages.any { it.id == image.id } }
         val beforeMath = transformStartMathWidgets
@@ -547,13 +552,7 @@ internal class CanvasSelectionController(
         }
         val afterMath = mathWidgetsProvider().filter { widget -> beforeMath.any { it.id == widget.id } }
         val transformResult = selectionSessionController.commitStrokeTransform(
-            transformStroke = { stroke, transform ->
-                val matrix = Matrix().apply {
-                    val selectionMatrix = com.lavacrafter.notes.buildSelectionMatrix(currentBounds, transform)
-                    set(selectionMatrix)
-                }
-                transformStroke(stroke, matrix)
-            },
+            transformStroke = { stroke -> transformStroke(stroke, strokeContentMatrix) },
             selectionBoundsFromStrokes = selectionBoundsFromStrokesProvider,
             recordHistory = false,
         )
@@ -601,11 +600,10 @@ internal class CanvasSelectionController(
                 edgeResizeEnabled = false,
             )
         } else {
-            val transformedBounds = RectF(currentBounds.left, currentBounds.top, currentBounds.right, currentBounds.bottom).also {
-                buildSelectionMatrix(currentBounds, committedTransform).mapRect(it)
-            }
+            val (transformedBounds, transformedFrame) = selectionFrameAfterTransform(currentBounds, committedTransform)
             selectionController.setSelection(
-                SelectionBounds(transformedBounds.left, transformedBounds.top, transformedBounds.right, transformedBounds.bottom),
+                transformedBounds,
+                transformedFrame,
                 edgeResizeEnabled = afterMath.isEmpty(),
             )
         }

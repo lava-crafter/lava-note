@@ -302,6 +302,27 @@ class SelectionGeometryTest {
     }
 
     @Test
+    fun committedMixedSelectionKeepsOrientedFrameInsteadOfAxisAlignedBounds() {
+        val bounds = SelectionBounds(left = 100f, top = 200f, right = 300f, bottom = 320f)
+        val (frame, transform) = selectionFrameAfterTransform(
+            bounds,
+            SelectionTransform(
+                translationX = 40f,
+                translationY = -20f,
+                scaleX = 1.5f,
+                scaleY = 0.75f,
+                rotationDegrees = 135f,
+            ),
+        )
+
+        assertEquals(300f, frame.width, 0.001f)
+        assertEquals(90f, frame.height, 0.001f)
+        assertEquals(bounds.centerX + 40f, frame.centerX, 0.001f)
+        assertEquals(bounds.centerY - 20f, frame.centerY, 0.001f)
+        assertEquals(135f, transform.rotationDegrees, 0.001f)
+    }
+
+    @Test
     fun visibleRotatedEdgeHandleWinsOverOverlappingCornerTouchTargets() {
         val bounds = SelectionBounds(left = 100f, top = 200f, right = 180f, bottom = 250f)
         val transform = SelectionTransform(rotationDegrees = 90f)

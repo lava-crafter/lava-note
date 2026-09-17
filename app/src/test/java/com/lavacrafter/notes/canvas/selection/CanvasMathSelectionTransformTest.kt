@@ -88,9 +88,9 @@ class CanvasMathSelectionTransformTest {
         )
 
         assertEquals(50f, scaled.bounds.left, 0.001f)
-        assertEquals(137.5f, scaled.bounds.top, 0.001f)
+        assertEquals(62.5f, scaled.bounds.top, 0.001f)
         assertEquals(350f, scaled.bounds.right, 0.001f)
-        assertEquals(212.5f, scaled.bounds.bottom, 0.001f)
+        assertEquals(287.5f, scaled.bounds.bottom, 0.001f)
     }
 
     @Test
@@ -119,7 +119,7 @@ class CanvasMathSelectionTransformTest {
         val viewport = rotated.contentViewportOrDefault()
         val topCenter = floatArrayOf(viewport.centerX(), viewport.bottom)
         rotated.contentToDocumentMatrix().mapPoints(topCenter)
-        assertEquals(rotated.bounds.right, topCenter[0], 0.001f)
+        assertEquals(rotated.documentBounds().right, topCenter[0], 0.001f)
         assertEquals(rotated.bounds.centerY(), topCenter[1], 0.001f)
     }
 
@@ -148,6 +148,6 @@ class CanvasMathSelectionTransformTest {
         assertEquals(225f, scaled.bounds.height(), 0.001f)
         assertEquals(widget.bounds.width() / widget.bounds.height(), scaled.bounds.width() / scaled.bounds.height(), 0.001f)
         assertEquals(90f, scaled.rotationDegrees, 0.001f)
-        assertEquals(250f, scaled.bounds.centerY(), 0.001f)
+        assertEquals(225f, scaled.bounds.centerY(), 0.001f)
     }
 }

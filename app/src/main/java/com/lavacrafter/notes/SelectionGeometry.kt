@@ -358,6 +358,22 @@ fun buildSelectionDeltaMatrix(
     return Matrix().apply { setConcat(buildSelectionMatrix(bounds, to), inverseFrom) }
 }
 
+fun selectionFrameAfterTransform(
+    bounds: SelectionBounds,
+    transform: SelectionTransform,
+): Pair<SelectionBounds, SelectionTransform> {
+    val center = floatArrayOf(bounds.centerX, bounds.centerY)
+    buildSelectionMatrix(bounds, transform).mapPoints(center)
+    val width = (bounds.width * kotlin.math.abs(transform.scaleX)).coerceAtLeast(1f)
+    val height = (bounds.height * kotlin.math.abs(transform.scaleY)).coerceAtLeast(1f)
+    return SelectionBounds(
+        left = center[0] - width * 0.5f,
+        top = center[1] - height * 0.5f,
+        right = center[0] + width * 0.5f,
+        bottom = center[1] + height * 0.5f,
+    ) to SelectionTransform(rotationDegrees = normalizeRotationDegrees(transform.rotationDegrees))
+}
+
 fun selectionHandlePositions(
     bounds: SelectionBounds,
     transform: SelectionTransform,
