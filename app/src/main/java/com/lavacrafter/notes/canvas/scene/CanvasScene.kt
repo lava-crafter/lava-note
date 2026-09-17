@@ -341,6 +341,7 @@ internal class CanvasSceneCoordinator {
         revision = combineRevision(revision, widget.bounds.top.toBits().toLong())
         revision = combineRevision(revision, widget.bounds.right.toBits().toLong())
         revision = combineRevision(revision, widget.bounds.bottom.toBits().toLong())
+        revision = combineRevision(revision, widget.rotationDegrees.toBits().toLong())
         revision = combineRevision(revision, widget.geoObjects.size.toLong())
         revision = combineRevision(revision, widget.pageIndex.toLong())
         revision = combineRevision(revision, widget.notePageId ?: 0L)

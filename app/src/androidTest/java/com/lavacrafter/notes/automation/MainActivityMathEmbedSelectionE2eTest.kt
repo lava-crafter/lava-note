@@ -37,12 +37,12 @@ class MainActivityMathEmbedSelectionE2eTest {
     val composeRule = createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun lassoedEmbedMovesScalesAndRemainsVisibleAfterCopyPaste() {
+    fun lassoedEmbedMovesRotatesScalesAndRemainsVisibleAfterCopyPaste() {
         val fixture = DeviceTestFixture()
         val testId = "MATH-EMBED-SELECTION-01"
         fixture.reset(TestRun.runId, testId)
         val noteId = fixture.seedNote(TestRun.runId, testId, "Math embed selection note")
-        val original = fixture.seedMathEmbed(noteId, RectF(247f, 411.5f, 547f, 711.5f))
+        val original = fixture.seedMathEmbed(noteId, RectF(247f, 411.5f, 547f, 611.5f))
 
         openNote(noteId)
         val initialScreenBounds = mathWidgetScreenBounds(original.id)
@@ -108,17 +108,61 @@ class MainActivityMathEmbedSelectionE2eTest {
                 .getOrDefault(false)
         }
         val moved = fixture.mathWidgets(noteId).single()
-        val topLeft = selectionHandleScreenPoint(SelectionHandle.TOP_LEFT)
+        val rotationHandle = selectionHandleScreenPoint(SelectionHandle.ROTATE)
+        val selectionCenter = selectionHandleScreenPoint(SelectionHandle.MOVE)
+        val rotationRadius = kotlin.math.hypot(
+            rotationHandle.x - selectionCenter.x,
+            rotationHandle.y - selectionCenter.y,
+        )
+        val diagonal = rotationRadius / kotlin.math.sqrt(2f)
 
         injectPath(
             toolType = MotionEvent.TOOL_TYPE_STYLUS,
             source = InputDevice.SOURCE_STYLUS,
-            points = listOf(topLeft, Offset(topLeft.x - 100f, topLeft.y - 100f)),
+            points = listOf(
+                rotationHandle,
+                Offset(selectionCenter.x + diagonal, selectionCenter.y + diagonal),
+            ),
         )
         composeRule.waitUntil(15_000L) {
-            runCatching { fixture.mathWidgets(noteId).single().bounds.width() > moved.bounds.width() * 1.1f }
+            runCatching { kotlin.math.abs(fixture.mathWidgets(noteId).single().rotationDegrees) > 110f }
                 .getOrDefault(false)
         }
+        val rotated = fixture.mathWidgets(noteId).single()
+        assertTrue(kotlin.math.abs(rotated.bounds.centerX() - moved.bounds.centerX()) < 0.01f)
+        assertTrue(kotlin.math.abs(rotated.bounds.centerY() - moved.bounds.centerY()) < 0.01f)
+        assertTrue(kotlin.math.abs(rotated.bounds.width() - moved.bounds.width()) < 0.01f)
+        assertTrue(kotlin.math.abs(rotated.bounds.height() - moved.bounds.height()) < 0.01f)
+        assertTrue(mathWidgetScreenBounds(rotated.id).width() > 0f)
+        assertSelectionFrameIsRotated()
+        assertSelectionEdgeHandlesHidden()
+
+        val resizeCenter = selectionHandleScreenPoint(SelectionHandle.MOVE)
+        val cornerHandle = selectionHandleScreenPoint(SelectionHandle.BOTTOM_RIGHT)
+        injectPath(
+            toolType = MotionEvent.TOOL_TYPE_STYLUS,
+            source = InputDevice.SOURCE_STYLUS,
+            points = listOf(
+                cornerHandle,
+                Offset(
+                    resizeCenter.x + (cornerHandle.x - resizeCenter.x) * 1.6f,
+                    resizeCenter.y + (cornerHandle.y - resizeCenter.y) * 1.6f,
+                ),
+            ),
+        )
+        composeRule.waitUntil(15_000L) {
+            runCatching { fixture.mathWidgets(noteId).single().bounds.width() > rotated.bounds.width() * 1.1f }
+                .getOrDefault(false)
+        }
+        val resized = fixture.mathWidgets(noteId).single()
+        assertTrue(kotlin.math.abs(resized.rotationDegrees - rotated.rotationDegrees) < 0.5f)
+        assertTrue(
+            kotlin.math.abs(
+                resized.bounds.width() / resized.bounds.height() -
+                    rotated.bounds.width() / rotated.bounds.height(),
+            ) < 0.01f,
+        )
+        assertTrue(mathWidgetScreenBounds(resized.id).width() > 0f)
 
         composeRule.onNodeWithText(text(R.string.canvas_copy))
             .assertIsDisplayed()
@@ -145,6 +189,7 @@ class MainActivityMathEmbedSelectionE2eTest {
         }
         val pastedWidgets = fixture.mathWidgets(noteId)
         assertTrue(pastedWidgets.all { it.bounds.width() > 0f && it.bounds.height() > 0f })
+        assertTrue(pastedWidgets.all { kotlin.math.abs(it.rotationDegrees - resized.rotationDegrees) < 0.5f })
         assertTrue(pastedWidgets.all { it.matchesCanvasNotePage(original.notePageId!!, 0) })
         composeRule.onNodeWithText(text(R.string.canvas_open_source_workspace)).fetchSemanticsNode()
 
@@ -267,6 +312,24 @@ class MainActivityMathEmbedSelectionE2eTest {
             result = Offset(location[0] + localPoint.x, location[1] + localPoint.y)
         }
         return requireNotNull(result)
+    }
+
+    private fun assertSelectionFrameIsRotated() {
+        val center = selectionHandleScreenPoint(SelectionHandle.MOVE)
+        val topLeft = selectionHandleScreenPoint(SelectionHandle.TOP_LEFT)
+        assertTrue(kotlin.math.abs(topLeft.x - center.x) > 10f)
+        assertTrue(kotlin.math.abs(topLeft.y - center.y) > 10f)
+    }
+
+    private fun assertSelectionEdgeHandlesHidden() {
+        composeRule.runOnUiThread {
+            val view = findSelectionOverlayView(composeRule.activity.window.decorView)
+                ?: error("SelectionOverlayView is absent")
+            assertTrue(view.selectionHandleScreenPoint(SelectionHandle.TOP_CENTER) == null)
+            assertTrue(view.selectionHandleScreenPoint(SelectionHandle.RIGHT_CENTER) == null)
+            assertTrue(view.selectionHandleScreenPoint(SelectionHandle.BOTTOM_CENTER) == null)
+            assertTrue(view.selectionHandleScreenPoint(SelectionHandle.LEFT_CENTER) == null)
+        }
     }
 
     private fun screenPoint(pointInRoot: Offset): Offset {

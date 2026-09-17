@@ -68,9 +68,11 @@ class SelectionOverlayView @JvmOverloads constructor(
 
     private var selectionBounds: SelectionBounds? = null
     private var selectionTransform: SelectionTransform = SelectionTransform()
+    private var previewBaseTransform: SelectionTransform? = null
     private var lassoPoints: List<Offset> = emptyList()
     private var previewVisible: Boolean = false
     private var displayScale: Float = 1f
+    private var edgeResizeEnabled: Boolean = true
     private val transformMatrix = Matrix()
     private var previewRenderer: ((Canvas) -> Unit)? = null
     private var viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f)
@@ -124,9 +126,11 @@ class SelectionOverlayView @JvmOverloads constructor(
     fun updateSelection(state: SelectionOverlayState, previewRenderer: ((Canvas) -> Unit)? = null) {
         this.selectionBounds = state.bounds
         this.selectionTransform = state.transform
+        this.previewBaseTransform = state.previewBaseTransform
         this.lassoPoints = state.lassoPoints
         this.previewVisible = state.previewVisible
         this.displayScale = state.displayScale.coerceAtLeast(0.001f)
+        this.edgeResizeEnabled = state.edgeResizeEnabled
         this.previewRenderer = previewRenderer
         invalidate()
     }
@@ -134,13 +138,16 @@ class SelectionOverlayView @JvmOverloads constructor(
     fun clearSelection() {
         selectionBounds = null
         selectionTransform = SelectionTransform()
+        previewBaseTransform = null
         lassoPoints = emptyList()
         previewVisible = false
         previewRenderer = null
+        edgeResizeEnabled = true
         invalidate()
     }
 
     internal fun selectionHandleScreenPoint(handle: SelectionHandle): Offset? {
+        if (!edgeResizeEnabled && handle.isEdgeResizeHandle()) return null
         val bounds = selectionBounds ?: return null
         val positions = selectionHandlePositions(
             bounds,
@@ -188,7 +195,13 @@ class SelectionOverlayView @JvmOverloads constructor(
         if (previewVisible) {
             canvas.save()
             selectionBounds?.let { bounds ->
-                canvas.concat(buildSelectionMatrix(bounds, selectionTransform))
+                val currentMatrix = buildSelectionMatrix(bounds, selectionTransform)
+                val baseTransform = previewBaseTransform
+                if (baseTransform == null) {
+                    canvas.concat(currentMatrix)
+                } else {
+                    buildSelectionDeltaMatrix(bounds, baseTransform, selectionTransform)?.let(canvas::concat)
+                }
             }
             previewRenderer?.invoke(canvas)
             canvas.restore()
@@ -223,13 +236,15 @@ class SelectionOverlayView @JvmOverloads constructor(
 
         canvas.drawLine(positions.topCenter.x, positions.topCenter.y, positions.rotation.x, positions.rotation.y, connectorPaint)
         drawHandle(canvas, positions.topLeft, handleRadius)
-        drawHandle(canvas, positions.topCenter, handleRadius)
         drawHandle(canvas, positions.topRight, handleRadius)
-        drawHandle(canvas, positions.rightCenter, handleRadius)
         drawHandle(canvas, positions.bottomRight, handleRadius)
-        drawHandle(canvas, positions.bottomCenter, handleRadius)
         drawHandle(canvas, positions.bottomLeft, handleRadius)
-        drawHandle(canvas, positions.leftCenter, handleRadius)
+        if (edgeResizeEnabled) {
+            drawHandle(canvas, positions.topCenter, handleRadius)
+            drawHandle(canvas, positions.rightCenter, handleRadius)
+            drawHandle(canvas, positions.bottomCenter, handleRadius)
+            drawHandle(canvas, positions.leftCenter, handleRadius)
+        }
         drawHandle(canvas, positions.rotation, handleRadius * 0.95f)
     }
 

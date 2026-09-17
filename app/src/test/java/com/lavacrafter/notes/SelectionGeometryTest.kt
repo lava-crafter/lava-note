@@ -283,6 +283,25 @@ class SelectionGeometryTest {
     }
 
     @Test
+    fun previewDeltaMapsAnAlreadyRotatedFrameToItsLocallyScaledFrame() {
+        val bounds = SelectionBounds(left = 100f, top = 200f, right = 220f, bottom = 280f)
+        val base = SelectionTransform(rotationDegrees = 90f)
+        val target = SelectionTransform(
+            translationY = 30f,
+            scaleX = 1.5f,
+            rotationDegrees = 90f,
+        )
+        val baseRight = selectionHandlePositions(bounds, base, SELECTION_ROTATION_HANDLE_OFFSET_PX).rightCenter
+        val expectedRight = selectionHandlePositions(bounds, target, SELECTION_ROTATION_HANDLE_OFFSET_PX).rightCenter
+        val point = floatArrayOf(baseRight.x, baseRight.y)
+
+        requireNotNull(buildSelectionDeltaMatrix(bounds, base, target)).mapPoints(point)
+
+        assertEquals(expectedRight.x, point[0], 0.001f)
+        assertEquals(expectedRight.y, point[1], 0.001f)
+    }
+
+    @Test
     fun visibleRotatedEdgeHandleWinsOverOverlappingCornerTouchTargets() {
         val bounds = SelectionBounds(left = 100f, top = 200f, right = 180f, bottom = 250f)
         val transform = SelectionTransform(rotationDegrees = 90f)
@@ -309,6 +328,45 @@ class SelectionGeometryTest {
 
         assertEquals(SelectionHandle.RIGHT_CENTER, edgeHit)
         assertEquals(SelectionHandle.MOVE, centerHit)
+    }
+
+    @Test
+    fun mathEmbedSelectionRejectsEdgeResizeButKeepsCornerResize() {
+        val bounds = SelectionBounds(left = 100f, top = 200f, right = 300f, bottom = 320f)
+        val positions = selectionHandlePositions(bounds, SelectionTransform(), 40f)
+
+        val edgeHit = hitTestSelectionTouchHandle(
+            point = Offset(positions.rightCenter.x + 10f, positions.rightCenter.y),
+            bounds = bounds,
+            transform = SelectionTransform(),
+            cornerRadius = 5f,
+            edgeRadius = 20f,
+            rotationRadius = 5f,
+            rotationHandleOffset = 40f,
+            edgeResizeEnabled = false,
+        )
+        val cornerHit = hitTestSelectionTouchHandle(
+            point = positions.bottomRight,
+            bounds = bounds,
+            transform = SelectionTransform(),
+            cornerRadius = 20f,
+            edgeRadius = 20f,
+            rotationRadius = 5f,
+            rotationHandleOffset = 40f,
+            edgeResizeEnabled = false,
+        )
+
+        assertEquals(SelectionHandle.NONE, edgeHit)
+        assertEquals(SelectionHandle.BOTTOM_RIGHT, cornerHit)
+
+        val controller = SelectionController()
+        controller.setSelection(bounds, edgeResizeEnabled = false)
+        controller.beginTransform(SelectionHandle.RIGHT_CENTER, positions.rightCenter)
+        assertEquals(SelectionMode.SELECTED, controller.mode)
+        controller.beginTransform(SelectionHandle.BOTTOM_RIGHT, positions.bottomRight)
+        assertEquals(SelectionMode.TRANSFORMING, controller.mode)
+        controller.cancelTransform()
+        assertEquals(false, controller.edgeResizeEnabled)
     }
 
     @Test

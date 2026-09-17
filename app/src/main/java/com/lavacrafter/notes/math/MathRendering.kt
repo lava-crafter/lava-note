@@ -88,7 +88,7 @@ class MathWidgetRenderer(
         showWidgetChrome: Boolean = true,
         showPointCoordinates: Boolean = false
     ) {
-        if (!widget.rendersFunctionOutsideBounds() && !RectF.intersects(widget.bounds, viewport)) {
+        if (!widget.rendersFunctionOutsideBounds() && !RectF.intersects(widget.documentBounds(), viewport)) {
             return
         }
 
@@ -120,12 +120,17 @@ class MathWidgetRenderer(
         try {
             val renderZoom = (zoom * widget.contentToDocumentScale()).coerceAtLeast(0.001f)
             val renderOutsideBounds = widget.rendersFunctionOutsideBounds()
-            val documentClip = if (renderOutsideBounds && visibleDocumentRect != null) {
-                visibleDocumentRect
+            if (renderOutsideBounds && visibleDocumentRect != null) {
+                canvas.clipRect(visibleDocumentRect)
+            } else if (widget.rotationDegrees == 0f) {
+                canvas.clipRect(widget.bounds)
             } else {
-                widget.bounds
+                val clipPath = Path().apply { addRect(widget.bounds, Path.Direction.CW) }
+                clipPath.transform(Matrix().apply {
+                    postRotate(widget.rotationDegrees, widget.bounds.centerX(), widget.bounds.centerY())
+                })
+                canvas.clipPath(clipPath)
             }
-            canvas.clipRect(documentClip)
             canvas.concat(widget.contentToDocumentMatrix())
             val renderViewport = resolveRenderViewport(
                 widget = widget,
@@ -276,6 +281,8 @@ class MathWidgetRenderer(
         }
         val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
 
+        val saveCount = canvas.save()
+        canvas.rotate(widget.rotationDegrees, bounds.centerX(), bounds.centerY())
         framePaint.style = Paint.Style.STROKE
         framePaint.strokeWidth = if (selected) 2.5f * strokeScale else 1.5f * strokeScale
         framePaint.color = if (selected) widget.axisColor else widget.frameColor
@@ -284,16 +291,19 @@ class MathWidgetRenderer(
         if (selected && widget.supportsFrameEditing()) {
             val positions = widget.frameHandlePositions(rotationHandleOffset = 32f * strokeScale)
             val handleRadius = 7f * strokeScale
-            listOf(
-                positions.topLeft,
-                positions.topCenter,
-                positions.topRight,
-                positions.rightCenter,
-                positions.bottomRight,
-                positions.bottomCenter,
-                positions.bottomLeft,
-                positions.leftCenter,
-            ).forEach { position ->
+            val frameHandles = buildList {
+                add(positions.topLeft)
+                add(positions.topRight)
+                add(positions.bottomRight)
+                add(positions.bottomLeft)
+                if (!widget.isEmbedWidget()) {
+                    add(positions.topCenter)
+                    add(positions.rightCenter)
+                    add(positions.bottomCenter)
+                    add(positions.leftCenter)
+                }
+            }
+            frameHandles.forEach { position ->
                 drawHandle(canvas, position, handleRadius, strokeScale)
             }
             if (widget.supportsFrameRotation()) {
@@ -301,6 +311,7 @@ class MathWidgetRenderer(
                 drawHandle(canvas, positions.rotation, handleRadius * 0.95f, strokeScale)
             }
         }
+        canvas.restoreToCount(saveCount)
     }
 
     private fun drawGrid(canvas: Canvas, widget: MathWidget, zoom: Float, viewport: RectF) {
@@ -663,7 +674,7 @@ class MathWidgetRenderer(
         val labelPadding = 4f
         val matrix = widget.contentToDocumentMatrix()
         val occupiedRects = mutableListOf<RectF>()
-        val allowedBounds = intersectRect(viewport, widget.bounds) ?: RectF(viewport)
+        val allowedBounds = intersectRect(viewport, widget.documentBounds()) ?: RectF(viewport)
 
         measurementBounds?.let { occupiedRects += it.expanded(labelPadding) }
 

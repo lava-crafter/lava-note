@@ -116,7 +116,7 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
     internal fun mathWidgetScreenBounds(widgetId: Long): RectF? {
         val scene = snapshot ?: return null
         val widget = scene.mathWidgets.firstOrNull { it.id == widgetId } ?: return null
-        return RectF(widget.bounds).also { bounds ->
+        return widget.documentBounds().also { bounds ->
             (presentedViewportTransform ?: scene.viewport.transform).documentToScreenMatrix().mapRect(bounds)
         }
     }

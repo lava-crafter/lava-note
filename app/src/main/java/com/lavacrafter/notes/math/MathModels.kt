@@ -426,6 +426,7 @@ data class MathWidget(
     val embedSourceWorkspacePageIndex: Int? = null,
     val embedSourceWidgetIds: List<Long> = emptyList(),
     val embedSourceMissing: Boolean = false,
+    val rotationDegrees: Float = 0f,
 ) {
     fun isEmbedWidget(): Boolean {
         return storageRole == MathWidgetStorageRole.EMBED || interactionMode == MathWidgetInteractionMode.EMBED
@@ -505,7 +506,20 @@ data class MathWidget(
         if (!transform.isIdentity) {
             matrix.postConcat(Matrix(transform))
         }
+        if (rotationDegrees != 0f) {
+            matrix.postRotate(rotationDegrees, currentBounds.centerX(), currentBounds.centerY())
+        }
         return matrix
+    }
+
+    fun documentBounds(): RectF {
+        val result = RectF(bounds)
+        if (rotationDegrees != 0f) {
+            Matrix().apply {
+                postRotate(rotationDegrees, bounds.centerX(), bounds.centerY())
+            }.mapRect(result)
+        }
+        return result
     }
 
     fun contentToDocumentScale(): Float {
@@ -568,7 +582,8 @@ data class MathWidget(
         if (geoObjects.isNotEmpty()) {
             return false
         }
-        return bounds.contains(point.x, point.y)
+        val framePoint = documentToFrame(point)
+        return bounds.contains(framePoint.x, framePoint.y)
     }
 
     fun frameHandlePositions(rotationHandleOffset: Float): MathWidgetFramePositions {
@@ -597,17 +612,18 @@ data class MathWidget(
             return MathWidgetFrameHandle.NONE
         }
         val positions = frameHandlePositions(rotationHandleOffset)
+        val framePoint = documentToFrame(point)
         val embedWidget = isEmbedWidget()
         return when {
-            supportsFrameRotation() && distance(point, positions.rotation) <= handleRadiusPx -> MathWidgetFrameHandle.ROTATE
-            distance(point, positions.topLeft) <= handleRadiusPx -> MathWidgetFrameHandle.TOP_LEFT
-            !embedWidget && distance(point, positions.topCenter) <= handleRadiusPx -> MathWidgetFrameHandle.TOP_CENTER
-            distance(point, positions.topRight) <= handleRadiusPx -> MathWidgetFrameHandle.TOP_RIGHT
-            !embedWidget && distance(point, positions.rightCenter) <= handleRadiusPx -> MathWidgetFrameHandle.RIGHT_CENTER
-            distance(point, positions.bottomRight) <= handleRadiusPx -> MathWidgetFrameHandle.BOTTOM_RIGHT
-            !embedWidget && distance(point, positions.bottomCenter) <= handleRadiusPx -> MathWidgetFrameHandle.BOTTOM_CENTER
-            distance(point, positions.bottomLeft) <= handleRadiusPx -> MathWidgetFrameHandle.BOTTOM_LEFT
-            !embedWidget && distance(point, positions.leftCenter) <= handleRadiusPx -> MathWidgetFrameHandle.LEFT_CENTER
+            supportsFrameRotation() && distance(framePoint, positions.rotation) <= handleRadiusPx -> MathWidgetFrameHandle.ROTATE
+            distance(framePoint, positions.topLeft) <= handleRadiusPx -> MathWidgetFrameHandle.TOP_LEFT
+            !embedWidget && distance(framePoint, positions.topCenter) <= handleRadiusPx -> MathWidgetFrameHandle.TOP_CENTER
+            distance(framePoint, positions.topRight) <= handleRadiusPx -> MathWidgetFrameHandle.TOP_RIGHT
+            !embedWidget && distance(framePoint, positions.rightCenter) <= handleRadiusPx -> MathWidgetFrameHandle.RIGHT_CENTER
+            distance(framePoint, positions.bottomRight) <= handleRadiusPx -> MathWidgetFrameHandle.BOTTOM_RIGHT
+            !embedWidget && distance(framePoint, positions.bottomCenter) <= handleRadiusPx -> MathWidgetFrameHandle.BOTTOM_CENTER
+            distance(framePoint, positions.bottomLeft) <= handleRadiusPx -> MathWidgetFrameHandle.BOTTOM_LEFT
+            !embedWidget && distance(framePoint, positions.leftCenter) <= handleRadiusPx -> MathWidgetFrameHandle.LEFT_CENTER
             else -> MathWidgetFrameHandle.NONE
         }
     }
@@ -646,7 +662,8 @@ data class MathWidget(
     }
 
     fun hitTestGeometry(point: Offset, hitRadiusPx: Float): MathWidgetPickTarget? {
-        if (isEmbedWidget() && bounds.contains(point.x, point.y)) {
+        val framePoint = documentToFrame(point)
+        if (isEmbedWidget() && bounds.contains(framePoint.x, framePoint.y)) {
             return MathWidgetPickTarget.Widget(widgetId = id)
         }
         if (geoObjects.isEmpty()) {
@@ -718,6 +735,15 @@ data class MathWidget(
         }
 
         return null
+    }
+
+    private fun documentToFrame(point: Offset): Offset {
+        if (rotationDegrees == 0f) return point
+        val values = floatArrayOf(point.x, point.y)
+        Matrix().apply {
+            postRotate(-rotationDegrees, bounds.centerX(), bounds.centerY())
+        }.mapPoints(values)
+        return Offset(values[0], values[1])
     }
 
     fun moveBy(dx: Float, dy: Float): MathWidget {

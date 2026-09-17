@@ -267,7 +267,7 @@ class MathOverlayView @JvmOverloads constructor(
         visibleDocumentRect: RectF,
         outLabels: MutableList<ScreenPointCoordinateLabel>
     ) {
-        if (!RectF.intersects(widget.bounds, visibleDocumentRect)) {
+        if (!RectF.intersects(widget.documentBounds(), visibleDocumentRect)) {
             return
         }
 
@@ -298,7 +298,7 @@ class MathOverlayView @JvmOverloads constructor(
         visibleDocumentRect: RectF,
         outLabels: MutableList<ScreenPointCoordinateLabel>
     ) {
-        if (!RectF.intersects(widget.bounds, visibleDocumentRect)) {
+        if (!RectF.intersects(widget.documentBounds(), visibleDocumentRect)) {
             return
         }
 
@@ -331,7 +331,7 @@ class MathOverlayView @JvmOverloads constructor(
         visibleDocumentRect: RectF,
         outLabels: MutableList<ScreenPointCoordinateLabel>
     ) {
-        if (!RectF.intersects(widget.bounds, visibleDocumentRect)) {
+        if (!RectF.intersects(widget.documentBounds(), visibleDocumentRect)) {
             return
         }
 
@@ -413,7 +413,7 @@ class MathOverlayView @JvmOverloads constructor(
         showWidgetChrome: Boolean,
         showPointCoordinates: Boolean
     ) {
-        if (!widget.rendersFunctionOutsideBounds() && !RectF.intersects(widget.bounds, viewport)) {
+        if (!widget.rendersFunctionOutsideBounds() && !RectF.intersects(widget.documentBounds(), viewport)) {
             return
         }
 

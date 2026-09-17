@@ -28,6 +28,7 @@ import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.manager.StrokePoint
+import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
@@ -174,6 +175,36 @@ fun imageObjectFrameBounds(imageObject: ImageObjectData, pageLayout: PageLayout?
     return SelectionBounds(bounds.left, bounds.top, bounds.right, bounds.bottom)
 }
 
+fun mathWidgetFrameBounds(widget: MathWidget): SelectionBounds? {
+    val bounds = widget.bounds
+    if (bounds.width() <= 0f || bounds.height() <= 0f) return null
+    return SelectionBounds(bounds.left, bounds.top, bounds.right, bounds.bottom)
+}
+
+fun mathWidgetSelectionBounds(widget: MathWidget): SelectionBounds? {
+    val bounds = mathWidgetFrameBounds(widget) ?: return null
+    if (widget.rotationDegrees == 0f) return bounds
+    val rotated = bounds.toRectF()
+    Matrix().apply {
+        postRotate(widget.rotationDegrees, bounds.centerX, bounds.centerY)
+    }.mapRect(rotated)
+    return SelectionBounds(rotated.left, rotated.top, rotated.right, rotated.bottom)
+}
+
+fun mathWidgetDocumentPolygon(widget: MathWidget): List<Offset> {
+    val bounds = widget.bounds
+    val points = floatArrayOf(
+        bounds.left, bounds.top,
+        bounds.right, bounds.top,
+        bounds.right, bounds.bottom,
+        bounds.left, bounds.bottom,
+    )
+    Matrix().apply {
+        postRotate(widget.rotationDegrees, bounds.centerX(), bounds.centerY())
+    }.mapPoints(points)
+    return points.toList().chunked(2).map { Offset(it[0], it[1]) }
+}
+
 fun hitTestImageObject(
     imageObjects: List<ImageObjectData>,
     pageLayout: PageLayout?,
@@ -293,7 +324,7 @@ fun transformImageObject(
     )
 }
 
-private fun normalizeRotationDegrees(value: Float): Float {
+internal fun normalizeRotationDegrees(value: Float): Float {
     var normalized = value % 360f
     if (normalized > 180f) normalized -= 360f
     if (normalized <= -180f) normalized += 360f
@@ -315,6 +346,16 @@ fun buildSelectionMatrix(bounds: SelectionBounds, transform: SelectionTransform)
     matrix.postRotate(transform.rotationDegrees)
     matrix.postTranslate(centerX + transform.translationX, centerY + transform.translationY)
     return matrix
+}
+
+fun buildSelectionDeltaMatrix(
+    bounds: SelectionBounds,
+    from: SelectionTransform,
+    to: SelectionTransform,
+): Matrix? {
+    val inverseFrom = Matrix()
+    if (!buildSelectionMatrix(bounds, from).invert(inverseFrom)) return null
+    return Matrix().apply { setConcat(buildSelectionMatrix(bounds, to), inverseFrom) }
 }
 
 fun selectionHandlePositions(
@@ -342,19 +383,20 @@ fun hitTestSelectionHandle(
     bounds: SelectionBounds,
     transform: SelectionTransform,
     handleRadius: Float,
-    rotationHandleOffset: Float
+    rotationHandleOffset: Float,
+    edgeResizeEnabled: Boolean = true,
 ): SelectionHandle {
     val positions = selectionHandlePositions(bounds, transform, rotationHandleOffset)
     return when {
         distance(point, positions.rotation) <= handleRadius -> SelectionHandle.ROTATE
         distance(point, positions.topLeft) <= handleRadius -> SelectionHandle.TOP_LEFT
-        distance(point, positions.topCenter) <= handleRadius -> SelectionHandle.TOP_CENTER
+        edgeResizeEnabled && distance(point, positions.topCenter) <= handleRadius -> SelectionHandle.TOP_CENTER
         distance(point, positions.topRight) <= handleRadius -> SelectionHandle.TOP_RIGHT
-        distance(point, positions.rightCenter) <= handleRadius -> SelectionHandle.RIGHT_CENTER
+        edgeResizeEnabled && distance(point, positions.rightCenter) <= handleRadius -> SelectionHandle.RIGHT_CENTER
         distance(point, positions.bottomRight) <= handleRadius -> SelectionHandle.BOTTOM_RIGHT
-        distance(point, positions.bottomCenter) <= handleRadius -> SelectionHandle.BOTTOM_CENTER
+        edgeResizeEnabled && distance(point, positions.bottomCenter) <= handleRadius -> SelectionHandle.BOTTOM_CENTER
         distance(point, positions.bottomLeft) <= handleRadius -> SelectionHandle.BOTTOM_LEFT
-        distance(point, positions.leftCenter) <= handleRadius -> SelectionHandle.LEFT_CENTER
+        edgeResizeEnabled && distance(point, positions.leftCenter) <= handleRadius -> SelectionHandle.LEFT_CENTER
         else -> SelectionHandle.NONE
     }
 }
@@ -366,7 +408,8 @@ fun hitTestSelectionTouchHandle(
     cornerRadius: Float,
     edgeRadius: Float,
     rotationRadius: Float,
-    rotationHandleOffset: Float
+    rotationHandleOffset: Float,
+    edgeResizeEnabled: Boolean = true,
 ): SelectionHandle {
     val positions = selectionHandlePositions(bounds, transform, rotationHandleOffset)
     val bodyHit = hitTestSelectionBody(point, bounds, transform)
@@ -375,17 +418,19 @@ fun hitTestSelectionTouchHandle(
     // pointer is close to a visible handle, choose the nearest visible handle before
     // applying the broader corner/body fallbacks.
     val preciseHandleRadius = rotationHandleOffset * 0.25f
-    val preciseHandle = listOf(
-        SelectionHandle.ROTATE to positions.rotation,
-        SelectionHandle.TOP_LEFT to positions.topLeft,
-        SelectionHandle.TOP_CENTER to positions.topCenter,
-        SelectionHandle.TOP_RIGHT to positions.topRight,
-        SelectionHandle.RIGHT_CENTER to positions.rightCenter,
-        SelectionHandle.BOTTOM_RIGHT to positions.bottomRight,
-        SelectionHandle.BOTTOM_CENTER to positions.bottomCenter,
-        SelectionHandle.BOTTOM_LEFT to positions.bottomLeft,
-        SelectionHandle.LEFT_CENTER to positions.leftCenter,
-    ).map { (handle, handlePoint) -> handle to distance(point, handlePoint) }
+    val preciseHandle = buildList {
+        add(SelectionHandle.ROTATE to positions.rotation)
+        add(SelectionHandle.TOP_LEFT to positions.topLeft)
+        add(SelectionHandle.TOP_RIGHT to positions.topRight)
+        add(SelectionHandle.BOTTOM_RIGHT to positions.bottomRight)
+        add(SelectionHandle.BOTTOM_LEFT to positions.bottomLeft)
+        if (edgeResizeEnabled) {
+            add(SelectionHandle.TOP_CENTER to positions.topCenter)
+            add(SelectionHandle.RIGHT_CENTER to positions.rightCenter)
+            add(SelectionHandle.BOTTOM_CENTER to positions.bottomCenter)
+            add(SelectionHandle.LEFT_CENTER to positions.leftCenter)
+        }
+    }.map { (handle, handlePoint) -> handle to distance(point, handlePoint) }
         .filter { (_, handleDistance) -> handleDistance <= preciseHandleRadius }
         .minByOrNull { (_, handleDistance) -> handleDistance }
         ?.first
@@ -423,16 +468,16 @@ fun hitTestSelectionTouchHandle(
         addHandleCandidate(point, SelectionHandle.TOP_RIGHT, positions.topRight, cornerRadius)
         addHandleCandidate(point, SelectionHandle.BOTTOM_RIGHT, positions.bottomRight, cornerRadius)
         addHandleCandidate(point, SelectionHandle.BOTTOM_LEFT, positions.bottomLeft, cornerRadius)
-        if (isPointOutwardFromCenter(point, positions.topCenter, positions.center)) {
+        if (edgeResizeEnabled && isPointOutwardFromCenter(point, positions.topCenter, positions.center)) {
             addHandleCandidate(point, SelectionHandle.TOP_CENTER, positions.topCenter, edgeRadius)
         }
-        if (isPointOutwardFromCenter(point, positions.rightCenter, positions.center)) {
+        if (edgeResizeEnabled && isPointOutwardFromCenter(point, positions.rightCenter, positions.center)) {
             addHandleCandidate(point, SelectionHandle.RIGHT_CENTER, positions.rightCenter, edgeRadius)
         }
-        if (isPointOutwardFromCenter(point, positions.bottomCenter, positions.center)) {
+        if (edgeResizeEnabled && isPointOutwardFromCenter(point, positions.bottomCenter, positions.center)) {
             addHandleCandidate(point, SelectionHandle.BOTTOM_CENTER, positions.bottomCenter, edgeRadius)
         }
-        if (isPointOutwardFromCenter(point, positions.leftCenter, positions.center)) {
+        if (edgeResizeEnabled && isPointOutwardFromCenter(point, positions.leftCenter, positions.center)) {
             addHandleCandidate(point, SelectionHandle.LEFT_CENTER, positions.leftCenter, edgeRadius)
         }
     }

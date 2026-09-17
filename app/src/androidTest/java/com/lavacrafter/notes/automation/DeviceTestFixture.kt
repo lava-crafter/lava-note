@@ -18,6 +18,7 @@ import com.lavacrafter.notes.data.NotePageKind
 import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.WorkspaceEntity
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.GeoObject
 import com.lavacrafter.notes.math.MathWidgetInteractionMode
 import com.lavacrafter.notes.math.MathWidgetStorageRole
 import android.graphics.RectF
@@ -178,6 +179,19 @@ class DeviceTestFixture(
 
     fun seedMathEmbed(noteId: Long, bounds: RectF, id: Long = 9_001L): MathWidget = runBlocking {
         val page = branchPageContentStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).first()
+        val workspaceWidget = MathWidget(
+            id = id - 1L,
+            pageIndex = 0,
+            storageRole = MathWidgetStorageRole.WORKSPACE,
+            workspaceId = 1L,
+            workspacePageId = 1L,
+            contentViewport = RectF(-4f, -4f, 4f, 4f),
+            geoObjects = listOf(
+                GeoObject.FunctionGraph("x * x - 2", domainStart = -3.0, domainEnd = 3.0),
+                GeoObject.LineSegment(-3.0, 0.0, 3.0, 0.0),
+                GeoObject.Point(kotlin.math.sqrt(2.0), 0.0),
+            ),
+        )
         val widget = MathWidget(
             id = id,
             bounds = RectF(bounds),
@@ -185,13 +199,23 @@ class DeviceTestFixture(
             notePageId = page.pageId,
             storageRole = MathWidgetStorageRole.EMBED,
             interactionMode = MathWidgetInteractionMode.EMBED,
+            contentViewport = RectF(-4f, -4f, 4f, 4f),
+            workspaceId = 1L,
+            workspacePageId = 1L,
+            embedSourceWorkspacePageIndex = workspaceWidget.pageIndex,
+            embedSourceWidgetIds = listOf(workspaceWidget.id),
         )
-        BranchMathEmbedStore(fileStore, ProtoBuf).writeWidgets(noteId, DEFAULT_NOTE_BRANCH_ID, listOf(widget))
+        BranchMathEmbedStore(fileStore, ProtoBuf).writeWidgets(
+            noteId,
+            DEFAULT_NOTE_BRANCH_ID,
+            listOf(workspaceWidget, widget),
+        )
         widget
     }
 
     fun mathWidgets(noteId: Long): List<MathWidget> =
         BranchMathEmbedStore(fileStore, ProtoBuf).readWidgets(noteId, DEFAULT_NOTE_BRANCH_ID)
+            .filter(MathWidget::isEmbedWidget)
 
     fun seedWorkspace(
         runId: String,

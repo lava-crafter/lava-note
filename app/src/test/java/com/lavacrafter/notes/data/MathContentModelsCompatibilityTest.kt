@@ -27,6 +27,7 @@ class MathContentModelsCompatibilityTest {
         val decodedData = ProtoBuf.decodeFromByteArray(MathSnapshot.serializer(), legacyBytes).widgets.single()
         assertTrue(decodedData.preciseGeoObjects.isEmpty())
         assertNull(decodedData.preciseDependency)
+        assertEquals(0f, decodedData.rotationDegrees, 0f)
         val runtime = decodedData.toMathWidget()
 
         val point = runtime.geoObjects[0] as com.lavacrafter.notes.math.GeoObject.Point

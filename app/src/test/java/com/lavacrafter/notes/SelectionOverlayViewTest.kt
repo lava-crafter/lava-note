@@ -2,6 +2,8 @@ package com.lavacrafter.notes
 
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -11,6 +13,20 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class SelectionOverlayViewTest {
+    @Test
+    fun proportionalOnlySelectionExposesCornersButNotEdgeHandles() {
+        val view = SelectionOverlayView(RuntimeEnvironment.getApplication())
+        view.updateSelection(
+            SelectionOverlayState(
+                bounds = SelectionBounds(100f, 200f, 300f, 320f),
+                edgeResizeEnabled = false,
+            ),
+        )
+
+        assertNull(view.selectionHandleScreenPoint(SelectionHandle.RIGHT_CENTER))
+        assertNotNull(view.selectionHandleScreenPoint(SelectionHandle.BOTTOM_RIGHT))
+    }
+
     @Test
     fun presentationTransformMatchesRetainedDocumentLayerMotion() {
         val view = SelectionOverlayView(RuntimeEnvironment.getApplication())

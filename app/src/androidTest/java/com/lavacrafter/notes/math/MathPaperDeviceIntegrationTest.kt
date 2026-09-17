@@ -1,6 +1,9 @@
 package com.lavacrafter.notes.math
 
 import android.graphics.RectF
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.activity.ComponentActivity
@@ -117,6 +120,7 @@ class MathPaperDeviceIntegrationTest {
                 ),
             ),
             dependency = dependency,
+            rotationDegrees = 37.5f,
         )
         val snapshot = MathSnapshot(widgets = listOf(widget.toSnapshot()))
         assertEquals(7, snapshot.version)
@@ -131,6 +135,7 @@ class MathPaperDeviceIntegrationTest {
         assertEquals(exactY, restoredPoint.y, 0.0)
         assertEquals(exactX, restored.dependency!!.pointX!!, 0.0)
         assertEquals(0xFF7B1FA2.toInt(), restored.dependency!!.colorArgb)
+        assertEquals(37.5f, restored.rotationDegrees, 0f)
     }
 
     @Test
@@ -212,6 +217,38 @@ class MathPaperDeviceIntegrationTest {
             }
         }
         assertEquals(202L, focusedWidgetId)
+    }
+
+    @Test
+    fun rotatedMathEmbedRendersItsExistingMathContentOnDevice() {
+        val bitmap = Bitmap.createBitmap(500, 500, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.WHITE)
+        val widget = MathWidget(
+            id = 301L,
+            bounds = RectF(100f, 150f, 400f, 350f),
+            contentViewport = RectF(-4f, -4f, 4f, 4f),
+            geoObjects = listOf(
+                GeoObject.FunctionGraph("x * x - 2", domainStart = -3.0, domainEnd = 3.0),
+                GeoObject.LineSegment(-3.0, 0.0, 3.0, 0.0),
+                GeoObject.Point(kotlin.math.sqrt(2.0), 0.0),
+            ),
+            interactionMode = MathWidgetInteractionMode.EMBED,
+            storageRole = MathWidgetStorageRole.EMBED,
+            rotationDegrees = 135f,
+        )
+
+        MathWidgetRenderer().draw(
+            canvas = Canvas(bitmap),
+            widget = widget,
+            viewport = RectF(75f, 230f, 95f, 270f),
+            zoom = 1f,
+            showWidgetChrome = false,
+        )
+
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        assertTrue(pixels.count { it != Color.WHITE } > 100)
+        bitmap.recycle()
     }
 
     private fun fingerEvent(action: Int, x: Float, y: Float): MotionEvent {
