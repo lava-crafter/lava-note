@@ -457,13 +457,9 @@ class MathWidgetRenderer(
             GraphOrientation.Y_OF_X -> {
                 val defaultStart = samplingViewport.left
                 val defaultEnd = samplingViewport.right
-                val domainStart = if (ignoreDomain) defaultStart else graph.domainStart?.toFloat() ?: defaultStart
-                val domainEnd = if (ignoreDomain) defaultEnd else graph.domainEnd?.toFloat() ?: defaultEnd
-                val start = max(min(domainStart, domainEnd), defaultStart)
-                val end = min(max(domainStart, domainEnd), defaultEnd)
-                if (end <= start) {
-                    return
-                }
+                val axisRange = resolveVisibleGraphAxisRange(graph, defaultStart, defaultEnd, ignoreDomain) ?: return
+                val start = axisRange.start
+                val end = axisRange.end
 
                 val axisSpan = (end - start).coerceAtLeast(1f)
                 val spacing = max(baseSpacing, axisSpan / MAX_GRAPH_SAMPLE_POINTS)
@@ -493,13 +489,9 @@ class MathWidgetRenderer(
             GraphOrientation.X_OF_Y -> {
                 val defaultStart = samplingViewport.top
                 val defaultEnd = samplingViewport.bottom
-                val domainStart = if (ignoreDomain) defaultStart else graph.domainStart?.toFloat() ?: defaultStart
-                val domainEnd = if (ignoreDomain) defaultEnd else graph.domainEnd?.toFloat() ?: defaultEnd
-                val start = max(min(domainStart, domainEnd), defaultStart)
-                val end = min(max(domainStart, domainEnd), defaultEnd)
-                if (end <= start) {
-                    return
-                }
+                val axisRange = resolveVisibleGraphAxisRange(graph, defaultStart, defaultEnd, ignoreDomain) ?: return
+                val start = axisRange.start
+                val end = axisRange.end
 
                 val axisSpan = (end - start).coerceAtLeast(1f)
                 val spacing = max(baseSpacing, axisSpan / MAX_GRAPH_SAMPLE_POINTS)
@@ -859,17 +851,6 @@ class MathWidgetRenderer(
         paint.strokeWidth = strokeWidth.coerceAtLeast(0.001f)
         paint.isAntiAlias = true
     }
-}
-
-private fun MathWidget.rendersFunctionOutsideBounds(): Boolean {
-    val rendersBeyondStoredBounds = geoObjects.any { geoObject ->
-        geoObject is GeoObject.FunctionGraph ||
-            (geoObject is GeoObject.LineSegment && geoObject.representation != LineRepresentation.SEGMENT)
-    }
-    return rendersBeyondStoredBounds &&
-        backgroundColor == android.graphics.Color.TRANSPARENT &&
-        !gridVisible &&
-        !axisVisible
 }
 
 fun Canvas.drawMathWidget(

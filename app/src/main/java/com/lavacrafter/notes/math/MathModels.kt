@@ -850,6 +850,17 @@ fun MathWidget.measurementDisplayWidgets(): List<MathWidget> {
     }
 }
 
+internal fun MathWidget.rendersFunctionOutsideBounds(): Boolean {
+    val rendersBeyondStoredBounds = geoObjects.any { geoObject ->
+        geoObject is GeoObject.FunctionGraph ||
+            (geoObject is GeoObject.LineSegment && geoObject.representation != LineRepresentation.SEGMENT)
+    }
+    return rendersBeyondStoredBounds &&
+        backgroundColor == Color.TRANSPARENT &&
+        !gridVisible &&
+        !axisVisible
+}
+
 fun calculateMathWidgetBounds(objects: List<GeoObject>): RectF? {
     var mergedBounds: RectF? = null
     objects.forEach { geoObject ->

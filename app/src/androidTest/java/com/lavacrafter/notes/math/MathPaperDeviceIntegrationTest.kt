@@ -278,7 +278,7 @@ class MathPaperDeviceIntegrationTest {
             ),
         )
 
-        fun renderedPixelCount(widget: MathWidget): Int {
+        fun renderedPixelCount(widget: MathWidget, includePixel: (Int, Int) -> Boolean = { _, _ -> true }): Int {
             val bitmap = Bitmap.createBitmap(800, 800, Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(Color.WHITE)
             InstrumentationRegistry.getInstrumentation().runOnMainSync {
@@ -293,8 +293,13 @@ class MathPaperDeviceIntegrationTest {
             }
             val pixels = IntArray(bitmap.width * bitmap.height)
             bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            val bitmapWidth = bitmap.width
             bitmap.recycle()
-            return pixels.count { it != Color.WHITE }
+            return pixels.indices.count { index ->
+                val x = index % bitmapWidth
+                val y = index / bitmapWidth
+                includePixel(x, y) && pixels[index] != Color.WHITE
+            }
         }
 
         assertTrue(renderedPixelCount(embed) > 0)
@@ -328,6 +333,31 @@ class MathPaperDeviceIntegrationTest {
         )
         assertEquals(0, renderedPixelCount(croppedEmbed))
         assertEquals(0, renderedPixelCount(croppedEmbed.copy(rotationDegrees = 37f)))
+
+        val disjointDomainGraph = GeoObject.FunctionGraph(
+            expression = "0",
+            domainStart = 10.0,
+            domainEnd = 20.0,
+        )
+        val disjointDomainSource = croppedSource.copy(geoObjects = listOf(disjointDomainGraph))
+        val boundedDisjointDomainEmbed = embed.copy(
+            geoObjects = listOf(disjointDomainGraph),
+            embedDisplaySources = listOf(disjointDomainSource),
+        )
+        assertEquals(0, renderedPixelCount(boundedDisjointDomainEmbed))
+
+        val outsideBoundsFunction = MathWidget(
+            id = 404L,
+            bounds = RectF(100f, 100f, 200f, 200f),
+            contentViewport = RectF(-1f, -1f, 1f, 1f),
+            geoObjects = listOf(disjointDomainGraph),
+            backgroundColor = Color.TRANSPARENT,
+            gridVisible = false,
+            axisVisible = false,
+            measurementDisplayMode = MathMeasurementDisplayMode.ALWAYS_ON,
+            interactionMode = MathWidgetInteractionMode.FUNCTION,
+        )
+        assertTrue(renderedPixelCount(outsideBoundsFunction) { x, _ -> x > 250 } > 0)
 
         val unitLine = GeoObject.LineSegment(0.0, 0.0, 1.0, 0.0)
         val unitCircle = GeoObject.Circle(0.0, 0.0, 1.0)

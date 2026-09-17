@@ -47,7 +47,6 @@ internal fun MathWidget.functionLabelSearchDocumentRect(visibleDocumentRect: Rec
         null
     }
 }
-
 internal fun GeoObject.LineSegment.labelLength(): Double {
     return kotlin.math.hypot(endX - startX, endY - startY)
 }
@@ -457,7 +456,11 @@ class MathOverlayView @JvmOverloads constructor(
         visibleDocumentRect: RectF,
         outLabels: MutableList<ScreenPointCoordinateLabel>
     ) {
-        val labelDocumentRect = widget.functionLabelSearchDocumentRect(visibleDocumentRect) ?: return
+        val labelDocumentRect = if (widget.rendersFunctionOutsideBounds()) {
+            visibleDocumentRect
+        } else {
+            widget.functionLabelSearchDocumentRect(visibleDocumentRect) ?: return
+        }
         val visibleContentRect = widget.visibleLabelContentRect(visibleDocumentRect) ?: return
         widget.geoObjects.forEach { geoObject ->
             val graph = geoObject as? GeoObject.FunctionGraph ?: return@forEach
@@ -553,7 +556,12 @@ class MathOverlayView @JvmOverloads constructor(
     }
 
     private fun MathWidget.visibleLabelContentRect(visibleDocumentRect: RectF): RectF? {
-        val labelDocumentRect = functionLabelSearchDocumentRect(visibleDocumentRect) ?: return null
+        val renderOutsideBounds = rendersFunctionOutsideBounds()
+        val labelDocumentRect = if (renderOutsideBounds) {
+            visibleDocumentRect
+        } else {
+            functionLabelSearchDocumentRect(visibleDocumentRect) ?: return null
+        }
         val mappedPoints = listOf(
             Offset(labelDocumentRect.left, labelDocumentRect.top),
             Offset(labelDocumentRect.right, labelDocumentRect.top),
@@ -568,6 +576,9 @@ class MathOverlayView @JvmOverloads constructor(
             top = mappedPoints.minOf { it.y }
             right = mappedPoints.maxOf { it.x }
             bottom = mappedPoints.maxOf { it.y }
+        }
+        if (renderOutsideBounds) {
+            return mappedRect
         }
         val contentViewport = contentViewportOrDefault()
         val left = maxOf(mappedRect.left, contentViewport.left)
@@ -594,22 +605,37 @@ class MathOverlayView @JvmOverloads constructor(
         }
         val normalized = normalizeMathExpression(graph.expression, graph.variableName)
         val expression = buildExpression(normalized, graph.variableName) ?: return null
+        val ignoreDomain = rendersFunctionOutsideBounds()
         val contentPoint = when (graph.orientation) {
-            GraphOrientation.Y_OF_X -> findVisibleFunctionPoint(
-                start = visibleContentRect.left,
-                end = visibleContentRect.right,
-                dependentMin = visibleContentRect.top,
-                dependentMax = visibleContentRect.bottom
-            ) { axisValue ->
-                evaluateExpression(expression, graph.variableName, axisValue.toDouble())?.toFloat()
+            GraphOrientation.Y_OF_X -> resolveVisibleGraphAxisRange(
+                graph = graph,
+                visibleStart = visibleContentRect.left,
+                visibleEnd = visibleContentRect.right,
+                ignoreDomain = ignoreDomain,
+            )?.let { axisRange ->
+                findVisibleFunctionPoint(
+                    start = axisRange.start,
+                    end = axisRange.end,
+                    dependentMin = visibleContentRect.top,
+                    dependentMax = visibleContentRect.bottom,
+                ) { axisValue ->
+                    evaluateExpression(expression, graph.variableName, axisValue.toDouble())?.toFloat()
+                }
             }?.let { (x, y) -> Offset(x, y) }
-            GraphOrientation.X_OF_Y -> findVisibleFunctionPoint(
-                start = visibleContentRect.top,
-                end = visibleContentRect.bottom,
-                dependentMin = visibleContentRect.left,
-                dependentMax = visibleContentRect.right
-            ) { axisValue ->
-                evaluateExpression(expression, graph.variableName, axisValue.toDouble())?.toFloat()
+            GraphOrientation.X_OF_Y -> resolveVisibleGraphAxisRange(
+                graph = graph,
+                visibleStart = visibleContentRect.top,
+                visibleEnd = visibleContentRect.bottom,
+                ignoreDomain = ignoreDomain,
+            )?.let { axisRange ->
+                findVisibleFunctionPoint(
+                    start = axisRange.start,
+                    end = axisRange.end,
+                    dependentMin = visibleContentRect.left,
+                    dependentMax = visibleContentRect.right,
+                ) { axisValue ->
+                    evaluateExpression(expression, graph.variableName, axisValue.toDouble())?.toFloat()
+                }
             }?.let { (y, x) -> Offset(x, y) }
         } ?: return null
         return contentToDocument(contentPoint)
@@ -645,15 +671,4 @@ class MathOverlayView @JvmOverloads constructor(
         return bestPoint
     }
 
-}
-
-private fun MathWidget.rendersFunctionOutsideBounds(): Boolean {
-    val rendersBeyondStoredBounds = geoObjects.any { geoObject ->
-        geoObject is GeoObject.FunctionGraph ||
-            (geoObject is GeoObject.LineSegment && geoObject.representation != LineRepresentation.SEGMENT)
-    }
-    return rendersBeyondStoredBounds &&
-        backgroundColor == Color.TRANSPARENT &&
-        !gridVisible &&
-        !axisVisible
 }
