@@ -4,11 +4,11 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
-import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -107,16 +107,12 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         fixture.reset(TestRun.runId, testId)
         val opened = openFixture(fixture, testId, "PDF fast thumb-release convergence", "pdf-fast-thumb-release.pdf")
 
-        val surfaceBounds = opened.surface.fetchSemanticsNode().boundsInRoot
-        val idleThumbBounds = composeRule.onNodeWithTag(FAST_SCROLL_THUMB_TAG)
-            .fetchSemanticsNode()
-            .boundsInRoot
-        val gesture = performRawFastSwipeAndThumbDrag(
-            opened = opened,
-            surfaceBounds = surfaceBounds,
-            idleThumbBounds = idleThumbBounds,
-        )
-        val fast = gesture.fastSnapshot
+        val fastFlingStartedAt = SystemClock.elapsedRealtime()
+        performFastFling(opened.surface)
+        val fast = awaitSnapshot(opened.noteId, fastFlingStartedAt) { snapshot ->
+            snapshot.motionState == PdfViewportMotionState.FAR_OR_FAST_MOVE.name &&
+                snapshot.missingVisibleTileCount > 0
+        }
         val fastRevision = requireNotNull(fast.demandRevision)
         record(
             fixture,
@@ -130,26 +126,46 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
             ),
         )
 
-        val thumbDragStartedAt = gesture.thumbDragStartedAt
-        val thumbReleasedAt = gesture.thumbReleasedAt
+        // Do not use a Compose semantics query here: it waits for the viewport animation to idle,
+        // which can consume the indicator's interactive grace period. The fixture has uniform
+        // pages, so the FAST snapshot's page gives the current thumb location closely enough for
+        // the track's deliberately generous 8dp vertical hit target.
+        val firstVisibleFastPage = DebugTestDiagnostics.pdfRenderSnapshotHistory(opened.noteId)
+            .asSequence()
+            .filter { it.viewportId == fast.viewportId }
+            .filter { it.viewportGeneration == fast.viewportGeneration }
+            .filter { it.demandRevision == fast.demandRevision }
+            .mapNotNull(PdfRenderDebugSnapshot::pageIndex)
+            .minOrNull() ?: requireNotNull(fast.pageIndex)
+        val estimatedProgress = (
+            firstVisibleFastPage.toFloat() / (PAGE_COUNT - 1) +
+                ESTIMATED_THUMB_HALF_HEIGHT_PROGRESS
+            ).coerceIn(THUMB_START_MIN_PROGRESS, THUMB_START_MAX_PROGRESS)
+        val density = composeRule.activity.resources.displayMetrics.density
+        val downScreenX = opened.screenRight - FAST_SCROLL_THUMB_CENTER_END_INSET_DP * density
+        val downScreenY = opened.screenTop +
+            (opened.screenBottom - opened.screenTop) * estimatedProgress
+        val targetScreenX = downScreenX
+        val targetScreenY = opened.screenTop +
+            (opened.screenBottom - opened.screenTop) * THUMB_RELEASE_TARGET_PROGRESS
+        assertTrue("Estimated thumb DOWN must be inside canvas surface", downScreenY in opened.screenTop..opened.screenBottom)
+        assertTrue("Thumb release target must be inside canvas surface", targetScreenY in opened.screenTop..opened.screenBottom)
+        val thumbDragStartedAt = SystemClock.elapsedRealtime()
+        injectTouchGesture(downScreenX, downScreenY, targetScreenX, targetScreenY, 168L)
+        val thumbReleasedAt = SystemClock.elapsedRealtime()
         record(
             fixture,
             testId,
             "thumb-release",
             mapOf(
                 "fastDemandRevision" to fastRevision,
-                "thumbBoundsRootLeft" to gesture.thumbBoundsRoot.left,
-                "thumbBoundsRootTop" to gesture.thumbBoundsRoot.top,
-                "thumbBoundsRootRight" to gesture.thumbBoundsRoot.right,
-                "thumbBoundsRootBottom" to gesture.thumbBoundsRoot.bottom,
-                "surfaceBoundsRootLeft" to surfaceBounds.left,
-                "surfaceBoundsRootTop" to surfaceBounds.top,
-                "surfaceBoundsRootRight" to surfaceBounds.right,
-                "surfaceBoundsRootBottom" to surfaceBounds.bottom,
-                "downScreenX" to gesture.thumbDownScreenX,
-                "downScreenY" to gesture.thumbDownScreenY,
-                "targetScreenX" to gesture.thumbTargetScreenX,
-                "targetScreenY" to gesture.thumbTargetScreenY,
+                "fastPageIndex" to fast.pageIndex,
+                "firstVisibleFastPage" to firstVisibleFastPage,
+                "estimatedThumbProgress" to estimatedProgress,
+                "downScreenX" to downScreenX,
+                "downScreenY" to downScreenY,
+                "targetScreenX" to targetScreenX,
+                "targetScreenY" to targetScreenY,
                 "targetProgress" to THUMB_RELEASE_TARGET_PROGRESS,
                 "thumbDragStartedAt" to thumbDragStartedAt,
                 "thumbReleasedAt" to thumbReleasedAt,
@@ -180,7 +196,7 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
             },
         )
         assertTrue(
-            "Thumb drag did not reach the target region; pages=${settled.mapNotNull { it.pageIndex }}",
+            "Thumb drag did not reach the target document region; pages=${settled.mapNotNull { it.pageIndex }}",
             settled.all { (it.pageIndex ?: -1) >= THUMB_RELEASE_MIN_PAGE_INDEX },
         )
         recordSettled(fixture, testId, settled, fastRevision, thumbReleasedAt)
@@ -569,79 +585,68 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         return SystemClock.elapsedRealtime()
     }
 
-    /**
-     * Keeps the indicator in its interactive grace period. Compose touch helpers wait for the
-     * viewport fling to become idle, by which time the still-visible indicator is already passive.
-     */
-    private fun performRawFastSwipeAndThumbDrag(
-        opened: OpenFixture,
-        surfaceBounds: androidx.compose.ui.geometry.Rect,
-        idleThumbBounds: androidx.compose.ui.geometry.Rect,
-    ): RawThumbGesture {
-        val fastSwipeStartedAt = SystemClock.elapsedRealtime()
-        val swipeX = (opened.screenLeft + opened.screenRight) / 2f
-        val swipeStartY = opened.screenTop +
-            (opened.screenBottom - opened.screenTop) * RAW_FAST_SWIPE_START_PROGRESS
-        val swipeEndY = swipeStartY - RAW_FAST_SWIPE_DISTANCE_PX
-        // This bounded direct swipe changes progress by only a few percent; the probe remains
-        // inside the thumb plus vertical hit slop. Run both input commands in one shell so the
-        // thumb DOWN cannot lose the indicator's 500ms interactive grace period to process setup.
-        val density = composeRule.activity.resources.displayMetrics.density
-        val thumbDownScreenX = opened.screenLeft + idleThumbBounds.center.x - surfaceBounds.left
-        val thumbDownScreenY = opened.screenTop + idleThumbBounds.center.y - surfaceBounds.top +
-            RAW_FAST_SWIPE_THUMB_SHIFT_DP * density
-        val thumbTargetScreenX = thumbDownScreenX
-        val thumbTargetScreenY = opened.screenTop +
-            (opened.screenBottom - opened.screenTop) * THUMB_RELEASE_TARGET_PROGRESS
-        assertTrue(
-            "Thumb probe must be inside canvas surface",
-            thumbDownScreenY in opened.screenTop..opened.screenBottom,
-        )
-
-        val thumbDragStartedAt = fastSwipeStartedAt
-        executeInputSwipeSequence(
-            first = InputSwipe(swipeX, swipeStartY, swipeX, swipeEndY, RAW_FAST_SWIPE_DURATION_MS),
-            second = InputSwipe(
-                thumbDownScreenX,
-                thumbDownScreenY,
-                thumbTargetScreenX,
-                thumbTargetScreenY,
-                THUMB_DRAG_DURATION_MS,
-            ),
-        )
-        val thumbReleasedAt = SystemClock.elapsedRealtime()
-        SystemClock.sleep(16L)
-        val observedFastSnapshot = DebugTestDiagnostics.pdfRenderSnapshotHistory(opened.noteId)
-            .asSequence()
-            .filter { it.observedUptimeMs >= fastSwipeStartedAt }
-            .filter { it.motionState == PdfViewportMotionState.FAR_OR_FAST_MOVE.name }
-            .filter { it.missingVisibleTileCount > 0 }
-            .maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs)
-        requireNotNull(observedFastSnapshot) {
-            "Expected a FAST PDF snapshot from the direct-swipe/thumb-drag sequence"
+    private fun injectTouchGesture(
+        downX: Float,
+        downY: Float,
+        upX: Float,
+        upY: Float,
+        moveDurationMs: Long,
+    ) {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val downTime = SystemClock.uptimeMillis()
+        fun inject(action: Int, eventTime: Long, x: Float, y: Float) {
+            val properties = MotionEvent.PointerProperties().apply {
+                id = 0
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            }
+            val coordinates = MotionEvent.PointerCoords().apply {
+                this.x = x
+                this.y = y
+                pressure = 1f
+                size = 1f
+            }
+            val event = MotionEvent.obtain(
+                downTime,
+                eventTime,
+                action,
+                1,
+                arrayOf(properties),
+                arrayOf(coordinates),
+                0,
+                0,
+                1f,
+                1f,
+                0,
+                0,
+                InputDevice.SOURCE_TOUCHSCREEN,
+                0,
+            )
+            try {
+                assertTrue("Failed to inject touch action=$action", automation.injectInputEvent(event, true))
+            } finally {
+                event.recycle()
+            }
         }
-        return RawThumbGesture(
-            fastSnapshot = observedFastSnapshot,
-            thumbDragStartedAt = thumbDragStartedAt,
-            thumbReleasedAt = thumbReleasedAt,
-            thumbBoundsRoot = idleThumbBounds,
-            thumbDownScreenX = thumbDownScreenX,
-            thumbDownScreenY = thumbDownScreenY,
-            thumbTargetScreenX = thumbTargetScreenX,
-            thumbTargetScreenY = thumbTargetScreenY,
-        )
-    }
-
-    private fun executeInputSwipeSequence(first: InputSwipe, second: InputSwipe) {
-        fun InputSwipe.command(): String =
-            "input touchscreen swipe ${startX.toInt()} ${startY.toInt()} " +
-                "${endX.toInt()} ${endY.toInt()} $durationMs"
-        val command = "sh -c '${first.command()}; ${second.command()}'"
-        ParcelFileDescriptor.AutoCloseInputStream(
-            InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command),
-        ).use { stream ->
-            stream.readBytes()
-        }
+        inject(MotionEvent.ACTION_DOWN, downTime, downX, downY)
+        // Palm confirmation and the fast-scroll interaction each need an observed MOVE after
+        // their confirmation windows. Keep those confirmation MOVEs near the thumb; the third
+        // MOVE applies the target after both accept without treating the confirmation distance as
+        // the drag's anchor.
+        val moveIntervalMs = (moveDurationMs / 3L).coerceAtLeast(80L)
+        val touchSlop = ViewConfiguration.get(composeRule.activity).scaledTouchSlop.toFloat()
+        val firstConfirmationY = (downY + touchSlop * 2f)
+            .coerceAtMost(upY)
+        // Distinct coordinates prevent the input dispatcher from coalescing the two confirming
+        // MOVEs before CanvasFastScrollInteraction observes them.
+        val secondConfirmationY = (downY + touchSlop * 4f)
+            .coerceAtMost(upY)
+        SystemClock.sleep(moveIntervalMs)
+        inject(MotionEvent.ACTION_MOVE, SystemClock.uptimeMillis(), downX, firstConfirmationY)
+        SystemClock.sleep(moveIntervalMs)
+        inject(MotionEvent.ACTION_MOVE, SystemClock.uptimeMillis(), downX, secondConfirmationY)
+        SystemClock.sleep(moveIntervalMs)
+        inject(MotionEvent.ACTION_MOVE, SystemClock.uptimeMillis(), upX, upY)
+        inject(MotionEvent.ACTION_UP, SystemClock.uptimeMillis(), upX, upY)
     }
 
     private fun recordSettled(
@@ -730,25 +735,6 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         val screenBottom: Float,
     )
 
-    private data class RawThumbGesture(
-        val fastSnapshot: PdfRenderDebugSnapshot,
-        val thumbDragStartedAt: Long,
-        val thumbReleasedAt: Long,
-        val thumbBoundsRoot: androidx.compose.ui.geometry.Rect,
-        val thumbDownScreenX: Float,
-        val thumbDownScreenY: Float,
-        val thumbTargetScreenX: Float,
-        val thumbTargetScreenY: Float,
-    )
-
-    private data class InputSwipe(
-        val startX: Float,
-        val startY: Float,
-        val endX: Float,
-        val endY: Float,
-        val durationMs: Int,
-    )
-
     private enum class HighCompletionPolicy {
         SAME_REVISION,
         SAME_GENERATION_REVISION_RANGE;
@@ -772,12 +758,12 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         // visible HIGH raster completion rather than a warm-cache draw.
         const val THUMB_RELEASE_TARGET_PROGRESS = 0.90f
         const val THUMB_RELEASE_MIN_PAGE_INDEX = 24
-        const val FAST_SCROLL_THUMB_TAG = "fast-scroll-thumb"
-        const val RAW_FAST_SWIPE_START_PROGRESS = 0.72f
-        const val RAW_FAST_SWIPE_DISTANCE_PX = 600f
-        const val RAW_FAST_SWIPE_DURATION_MS = 300
-        const val RAW_FAST_SWIPE_THUMB_SHIFT_DP = 16f
-        const val THUMB_DRAG_DURATION_MS = 168
+        const val THUMB_START_MIN_PROGRESS = 0.05f
+        const val THUMB_START_MAX_PROGRESS = 0.95f
+        // The uniform 32-page fixture produces a thumb about 6% of the track height.
+        const val ESTIMATED_THUMB_HALF_HEIGHT_PROGRESS = 0.03f
+        // Track right inset (10dp) plus half the 5dp visual thumb width.
+        const val FAST_SCROLL_THUMB_CENTER_END_INSET_DP = 12.5f
         // Keep enough document beyond the initial viewport for the device's inertial fling to
         // settle on a PDF page rather than in the trailing canvas space.
         const val PAGE_COUNT = 32

@@ -114,6 +114,9 @@ class BaseHighInkHistoryRendererTest {
             renderer.prepare(stopped)
             assertTrue(rasterizer.blockedCallStarted.await(2, TimeUnit.SECONDS))
             render(renderer, stopped)
+            // Keep the pending STOP publication above, then release the synthetic raster block
+            // before waiting for completion; otherwise this wait races its two-second timeout.
+            rasterizer.releaseBlockedCall.countDown()
             assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
             render(renderer, stopped.copy(historyFrameId = 103L))
 
