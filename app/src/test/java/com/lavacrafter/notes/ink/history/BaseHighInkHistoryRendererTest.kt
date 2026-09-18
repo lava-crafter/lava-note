@@ -117,6 +117,34 @@ class BaseHighInkHistoryRendererTest {
             assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
             render(renderer, stopped.copy(historyFrameId = 103L))
 
+            val history = HistoryRenderDebugDiagnostics.snapshotHistoryForNote(1L)
+            assertTrue("History diagnostics must not be empty", history.isNotEmpty())
+            val initialSettled = history.last { snapshot ->
+                snapshot.viewportGeneration == 10L &&
+                    snapshot.viewportInteraction == HistoryViewportInteraction.Settled.name
+            }
+            val fastSnapshot = history.last { snapshot ->
+                snapshot.viewportGeneration == 11L &&
+                    snapshot.viewportInteraction == HistoryViewportInteraction.FastPanOrFling.name &&
+                    snapshot.interacting
+            }
+            val stopSnapshots = history.filter { snapshot ->
+                snapshot.viewportGeneration == 12L &&
+                    snapshot.viewportInteraction == HistoryViewportInteraction.Settled.name &&
+                    !snapshot.interacting
+            }
+            assertTrue("STOP must publish a new settled demand", stopSnapshots.isNotEmpty())
+            assertTrue(fastSnapshot.demandRevision > initialSettled.demandRevision)
+            assertTrue(stopSnapshots.all { it.demandRevision > fastSnapshot.demandRevision })
+            assertTrue(
+                "STOP must expose non-empty pending exact HIGH before completion: $stopSnapshots",
+                stopSnapshots.any {
+                    it.visibleHighDemandCount > 0 &&
+                        it.missingVisibleHighCount > 0 &&
+                        it.presentationBarrierActive
+                },
+            )
+
             val final = requireNotNull(HistoryRenderDebugDiagnostics.latestForNote(1L))
             assertEquals(12L, final.viewportGeneration)
             assertTrue(final.visibleHighDemandCount > 0)
@@ -126,7 +154,9 @@ class BaseHighInkHistoryRendererTest {
             assertEquals(0, final.budgetBlockedVisibleHighCount)
             assertEquals("BASE+HIGH", final.presentationMode)
             assertEquals(false, final.presentationBarrierActive)
+            assertTrue(final.currentCoverageComplete)
             assertTrue(final.pendingExactComplete)
+            assertEquals(0L, final.staleCompletionCount)
         } finally {
             rasterizer.releaseBlockedCall.countDown()
             renderer.close()

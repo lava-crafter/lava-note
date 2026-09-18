@@ -71,7 +71,10 @@ internal class CanvasFastScrollState(
     ) {
         val elapsedMs = (nowUptimeMs - lastScrollSampleUptimeMs).coerceAtLeast(1L)
         val velocity = (offsetY - lastScrollSampleOffsetY) * 1_000f / elapsedMs
-        val directDragActive = isTransforming && !flingActive
+        // The viewport fling job can remain non-null while a direct touch stream is still
+        // transforming the viewport. Interaction state is the authoritative signal here;
+        // otherwise a fast finger drag is mislabeled passive and its thumb cannot be acquired.
+        val directDragActive = isTransforming
         if (kotlin.math.abs(velocity) >= minimumFlingVelocityPxPerSecond && (directDragActive || flingActive)) {
             lastFastActivityUptimeMs = nowUptimeMs
         }

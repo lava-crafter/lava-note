@@ -231,11 +231,22 @@ tasks.register<Exec>("deviceAcceptance") {
 tasks.register<Exec>("verifyReleaseIsolation") {
     group = "verification"
     description = "Verifies that debug automation code and semantic markers are absent from release."
-    dependsOn("assembleRelease")
+    dependsOn("assembleRelease", "verifyProfileIsolation")
     commandLine(
         "python3",
         rootProject.file("tools/device-test/verify_release_isolation.py").absolutePath,
         layout.buildDirectory.file("outputs/apk/release/app-release.apk").get().asFile.absolutePath,
+    )
+}
+
+tasks.register<Exec>("verifyProfileIsolation") {
+    group = "verification"
+    description = "Verifies that the profileable release-like APK excludes debug automation code."
+    dependsOn("assembleProfile")
+    commandLine(
+        "python3",
+        rootProject.file("tools/device-test/verify_release_isolation.py").absolutePath,
+        layout.buildDirectory.file("outputs/apk/profile/app-profile.apk").get().asFile.absolutePath,
     )
 }
 

@@ -105,4 +105,5 @@ object DebugTestDiagnostics {
 
     fun historyRenderSnapshotHistory(noteId: Long): List<HistoryRenderDebugSnapshot> =
         HistoryRenderDebugDiagnostics.snapshotHistoryForNote(noteId)
+
 }

@@ -134,10 +134,13 @@ class PageBackgroundRenderer(context: Context) {
     private var pdfPresentationFallbackBucket: PdfScaleBucketId? = null
     private val pdfStableScaleBucket = PdfStableScaleBucket()
     private var pdfLastPressureReplanRevision = Long.MIN_VALUE
+    @Volatile
+    private var pdfPressureReason: String? = null
     private var lastPdfStateSignature: String? = null
     private var lastPdfDemandDrawMismatchSignature: String? = null
     private var lastPdfDemandSignature: PdfDemandSignature? = null
-    private val lastPdfDemandPlanSignatureByPage = LinkedHashMap<String, String>()
+    private val lastPdfDemandPlanSignatureByPage =
+        if (BuildConfig.DEBUG) LinkedHashMap<String, String>() else null
 
     /** Existing canvas host bridge used to invalidate after PDF Tile cache admission. */
     internal var onPdfResourceReady: (() -> Unit)? = null
@@ -160,6 +163,7 @@ class PageBackgroundRenderer(context: Context) {
         pdfPresentationFallbackBucket = null
         pdfStableScaleBucket.reset()
         pdfLastPressureReplanRevision = Long.MIN_VALUE
+        pdfPressureReason = null
         lastPdfStateSignature = null
         lastPdfDemandDrawMismatchSignature = null
         lastPdfDemandSignature = null
@@ -262,6 +266,7 @@ class PageBackgroundRenderer(context: Context) {
         if (pdfPressureBucket != null && retainedPressureBucket == null) {
             pdfPressureBucket = null
             pdfPressureOriginBucket = null
+            pdfPressureReason = null
         }
         val selectedBucket = retainedPressureBucket ?: normalBucket
         pdfPresentationFallbackBucket = pdfPresentationFallbackForTargetTransition(
@@ -407,15 +412,20 @@ class PageBackgroundRenderer(context: Context) {
         pdfCacheRevision += 1L
         if (BuildConfig.DEBUG && event.key is PdfHighTileKey) {
             val identity = event.key.identity
-            PdfRenderDebugDiagnostics.publishVisibleHighCompletion(
-                com.lavacrafter.notes.ink.pdf.PdfVisibleHighCompletionEvidence(
-                    noteId = identity.noteId,
-                    sourcePath = identity.sourcePath,
-                    pageIndex = identity.pageIndex,
-                    demandRevision = event.demandRevision,
-                    observedUptimeMs = SystemClock.elapsedRealtime(),
-                ),
-            )
+            val signature = lastPdfDemandSignature
+            if (signature != null && event.demandRevision == pdfDemandRevision) {
+                PdfRenderDebugDiagnostics.publishVisibleHighCompletion(
+                    com.lavacrafter.notes.ink.pdf.PdfVisibleHighCompletionEvidence(
+                        noteId = identity.noteId,
+                        sourcePath = identity.sourcePath,
+                        pageIndex = identity.pageIndex,
+                        demandRevision = event.demandRevision,
+                        viewportId = signature.viewportId,
+                        viewportGeneration = signature.viewportGeneration,
+                        observedUptimeMs = SystemClock.elapsedRealtime(),
+                    ),
+                )
+            }
         }
         // Guard completions warm cache only; they must not republish the same viewport demand.
         if (event.demandRevision == pdfDemandRevision) {
@@ -443,6 +453,7 @@ class PageBackgroundRenderer(context: Context) {
             failedBucket = failedBucket,
         )
         pdfPressureBucket = replan.suggestedScaleBucket
+        pdfPressureReason = replan.reason.name
         Log.w(TAG, "pdfPressureReplan demandRevision=${replan.demandRevision} bucket=${replan.suggestedScaleBucket}")
         // The coordinator intentionally pauses HIGH work until new demand arrives. Route that
         // one republish through the UI control plane rather than scheduling from this callback.
@@ -467,7 +478,8 @@ class PageBackgroundRenderer(context: Context) {
         viewportRect: RectF?,
         state: InkHistoryRenderState,
     ) {
-        val drawStartedNanos = SystemClock.elapsedRealtimeNanos()
+        val recordDrawTiming = BuildConfig.DEBUG && Log.isLoggable(TAG, Log.DEBUG)
+        val drawStartedNanos = if (recordDrawTiming) SystemClock.elapsedRealtimeNanos() else 0L
         val pageContent = state.pageLayout?.pageSpec(pageIndex)?.content
             ?: state.pageContentsByPageIndex[pageIndex]
         val coordinator = pdfCoordinator
@@ -515,16 +527,18 @@ class PageBackgroundRenderer(context: Context) {
                 sourceRevision = sourceRevision,
                 scaleBucketId = selectedBucket,
             ).visibleTileKeys
-            logPdfDemandDrawMismatchIfNeeded(
-                coordinator = coordinator,
-                identity = identity,
-                drawKeys = targetKeys,
-                selectedBucket = selectedBucket,
-                pageIndex = pageIndex,
-                viewportRect = viewportRect,
-                visibleLocal = visibleLocal,
-                motionState = state.pdfMotion.state,
-            )
+            if (BuildConfig.DEBUG) {
+                logPdfDemandDrawMismatchIfNeeded(
+                    coordinator = coordinator,
+                    identity = identity,
+                    drawKeys = targetKeys,
+                    selectedBucket = selectedBucket,
+                    pageIndex = pageIndex,
+                    viewportRect = viewportRect,
+                    visibleLocal = visibleLocal,
+                    motionState = state.pdfMotion.state,
+                )
+            }
             pdfPresentationDrawBuckets(selectedBucket, pdfPresentationFallbackBucket).forEach { bucket ->
                 val keys = if (bucket == selectedBucket) {
                     targetKeys
@@ -569,7 +583,7 @@ class PageBackgroundRenderer(context: Context) {
             }
         } finally {
             drawPass?.close()
-            if (BuildConfig.DEBUG && pageContent?.type == PageContentType.PDF && Log.isLoggable(TAG, Log.DEBUG)) {
+            if (recordDrawTiming && pageContent?.type == PageContentType.PDF) {
                 val drawDurationMs = (SystemClock.elapsedRealtimeNanos() - drawStartedNanos) / 1_000_000.0
                 Log.d(
                     TAG,
@@ -674,6 +688,8 @@ class PageBackgroundRenderer(context: Context) {
     ) {
         if (!BuildConfig.DEBUG) return
         val coordinatorSnapshot = pdfCoordinator?.snapshot() ?: return
+        val demandSignature = lastPdfDemandSignature
+        val qualityDegraded = scaleBucket != targetScaleBucket
         PdfRenderDebugDiagnostics.publish(
             PdfRenderDebugSnapshot(
                 noteId = noteId,
@@ -681,8 +697,11 @@ class PageBackgroundRenderer(context: Context) {
                 pageIndex = sourcePageIndex,
                 viewportId = viewportId,
                 viewportGeneration = viewportGeneration,
+                demandViewportGeneration = demandSignature?.viewportGeneration,
                 motionState = motionState.name,
-                demandRevision = pdfDemandRevision,
+                demandMotionState = demandSignature?.motionState?.name,
+                demandRevision = coordinatorSnapshot.demandRevision,
+                coordinatorDemandRevision = coordinatorSnapshot.demandRevision,
                 targetHighBucketPermille = targetScaleBucket.scalePermille,
                 effectiveHighBucketPermille = scaleBucket.scalePermille,
                 drawnHighBucketPermille = scaleBucket.scalePermille.takeIf { drawnExactHighTileCount > 0 },
@@ -713,6 +732,20 @@ class PageBackgroundRenderer(context: Context) {
                 pressureReplanCount = coordinatorSnapshot.pressureReplanCount,
                 protectedEvictionAttemptCount = coordinatorSnapshot.protectedEvictionAttemptCount,
                 pressureReplanAwaitingRepublish = coordinatorSnapshot.pressureReplanAwaitingRepublish,
+                qualityDegraded = qualityDegraded,
+                degradedReason = when {
+                    coordinatorSnapshot.pressureReplanAwaitingRepublish ->
+                        coordinatorSnapshot.pressureReplanReason?.name
+                    qualityDegraded -> pdfPressureReason ?: "PRESSURE_BUCKET"
+                    else -> null
+                },
+                recoveryCondition = when {
+                    coordinatorSnapshot.pressureReplanAwaitingRepublish -> "REPUBLISH_SUGGESTED_BUCKET"
+                    qualityDegraded -> "NORMAL_BUCKET_AT_OR_BELOW_PRESSURE_BUCKET"
+                    else -> null
+                },
+                pressureFailedBucketPermille = coordinatorSnapshot.pressureFailedBucket?.scalePermille,
+                pressureSuggestedBucketPermille = coordinatorSnapshot.pressureSuggestedBucket?.scalePermille,
                 terminalVisibleFailureCount = coordinatorSnapshot.terminalVisibleFailureCount,
             ),
         )
@@ -762,8 +795,8 @@ class PageBackgroundRenderer(context: Context) {
             "coordinatorVisibleRequiredCount=${coordinatorSnapshot?.visibleRequiredCount} " +
             "coordinatorMissingVisibleCount=${coordinatorSnapshot?.missingVisibleCount}"
         val observedUptimeMs = SystemClock.elapsedRealtime()
-        if (lastPdfDemandPlanSignatureByPage[demandKey] != planSignature) {
-            lastPdfDemandPlanSignatureByPage[demandKey] = planSignature
+        if (lastPdfDemandPlanSignatureByPage?.get(demandKey) != planSignature) {
+            lastPdfDemandPlanSignatureByPage?.set(demandKey, planSignature)
             Log.d(
                 TAG,
                 "pdfDemand phase=plan noteId=$noteId pageIndex=$sourcePageIndex viewportId=$viewportId " +

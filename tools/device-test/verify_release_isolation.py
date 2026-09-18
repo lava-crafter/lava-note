@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fails when debug automation markers leak into the release APK."""
+"""Fails when debug automation markers leak into a release-like APK."""
 
 from pathlib import Path
 import sys
@@ -18,7 +18,7 @@ FORBIDDEN = (
 )
 
 if not APK.is_file():
-    raise SystemExit(f"Release APK not found: {APK}")
+    raise SystemExit(f"Release-like APK not found: {APK}")
 
 with zipfile.ZipFile(APK) as archive:
     dex_payload = b"".join(
@@ -29,6 +29,6 @@ with zipfile.ZipFile(APK) as archive:
 
 leaks = [marker.decode("ascii") for marker in FORBIDDEN if marker in dex_payload]
 if leaks:
-    raise SystemExit(f"Debug automation markers leaked into release APK: {leaks}")
+    raise SystemExit(f"Debug automation markers leaked into release-like APK: {leaks}")
 
-print(f"Release isolation verified: {APK}")
+print(f"Release-like isolation verified: {APK}")

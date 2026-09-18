@@ -1,5 +1,7 @@
 package com.lavacrafter.notes.ink.pdf
 
+import com.lavacrafter.notes.BuildConfig
+
 /**
  * Read-only PDF renderer state exported for debug/instrumentation correctness checks.
  *
@@ -12,8 +14,13 @@ data class PdfRenderDebugSnapshot(
     val pageIndex: Int?,
     val viewportId: Long?,
     val viewportGeneration: Long?,
+    /** Viewport generation that produced [demandRevision], for rejecting pre-plan draw snapshots. */
+    val demandViewportGeneration: Long? = null,
     val motionState: String?,
+    /** Motion state captured by the demand, which can differ from an intervening draw state. */
+    val demandMotionState: String? = null,
     val demandRevision: Long?,
+    val coordinatorDemandRevision: Long? = null,
     /** Target HIGH bucket selected by quality policy, before any draw fallback. */
     val targetHighBucketPermille: Int? = null,
     /** Bucket actually used for this demand after effective pressure policy. */
@@ -47,6 +54,11 @@ data class PdfRenderDebugSnapshot(
     val pressureReplanCount: Int,
     val protectedEvictionAttemptCount: Long? = null,
     val pressureReplanAwaitingRepublish: Boolean,
+    val qualityDegraded: Boolean = false,
+    val degradedReason: String? = null,
+    val recoveryCondition: String? = null,
+    val pressureFailedBucketPermille: Int? = null,
+    val pressureSuggestedBucketPermille: Int? = null,
     val terminalVisibleFailureCount: Int? = null,
 )
 
@@ -56,6 +68,8 @@ data class PdfVisibleHighCompletionEvidence(
     val sourcePath: String,
     val pageIndex: Int,
     val demandRevision: Long,
+    val viewportId: Long,
+    val viewportGeneration: Long,
     val observedUptimeMs: Long,
 )
 
@@ -71,6 +85,7 @@ object PdfRenderDebugDiagnostics {
 
     @Synchronized
     fun publish(snapshot: PdfRenderDebugSnapshot) {
+        if (!BuildConfig.DEBUG) return
         val key = "${snapshot.noteId}|${snapshot.viewportId}|${snapshot.pageIndex}"
         snapshots.remove(key)
         snapshots[key] = snapshot
@@ -85,6 +100,7 @@ object PdfRenderDebugDiagnostics {
 
     @Synchronized
     fun publishVisibleHighCompletion(evidence: PdfVisibleHighCompletionEvidence) {
+        if (!BuildConfig.DEBUG) return
         visibleHighCompletions.addLast(evidence)
         while (visibleHighCompletions.size > MAX_VISIBLE_HIGH_COMPLETIONS) {
             visibleHighCompletions.removeFirst()
@@ -93,6 +109,7 @@ object PdfRenderDebugDiagnostics {
 
     @Synchronized
     fun latestForNote(noteId: Long): PdfRenderDebugSnapshot? {
+        if (!BuildConfig.DEBUG) return null
         return snapshots.values
             .asSequence()
             .filter { it.noteId == noteId }
@@ -102,19 +119,20 @@ object PdfRenderDebugDiagnostics {
     /** Read-only page snapshots for a note; useful when multiple canvas layers draw it. */
     @Synchronized
     fun snapshotsForNote(noteId: Long): List<PdfRenderDebugSnapshot> =
-        snapshots.values.filter { it.noteId == noteId }
+        if (BuildConfig.DEBUG) snapshots.values.filter { it.noteId == noteId } else emptyList()
 
     /** Bounded publication history for debug tests that must observe transient motion states. */
     @Synchronized
     fun snapshotHistoryForNote(noteId: Long): List<PdfRenderDebugSnapshot> =
-        snapshotHistory.filter { it.noteId == noteId }
+        if (BuildConfig.DEBUG) snapshotHistory.filter { it.noteId == noteId } else emptyList()
 
     @Synchronized
     fun visibleHighCompletionHistoryForNote(noteId: Long): List<PdfVisibleHighCompletionEvidence> =
-        visibleHighCompletions.filter { it.noteId == noteId }
+        if (BuildConfig.DEBUG) visibleHighCompletions.filter { it.noteId == noteId } else emptyList()
 
     @Synchronized
     fun clear() {
+        if (!BuildConfig.DEBUG) return
         snapshots.clear()
         snapshotHistory.clear()
         visibleHighCompletions.clear()

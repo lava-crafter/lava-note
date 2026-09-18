@@ -84,7 +84,12 @@ class PdfStationaryConvergenceDeviceTest {
             advanceEventTime(120L)
             up()
         }
-        val afterPan = awaitSettledSnapshot(noteId)
+        val panReleasedAt = SystemClock.elapsedRealtime()
+        val afterPan = awaitSettledSnapshot(
+            noteId = noteId,
+            notBeforeUptimeMs = panReleasedAt,
+            newerThanViewportGeneration = initial.viewportGeneration,
+        )
         awaitComplete(noteId, afterPan)
 
         val final = requireNotNull(DebugTestDiagnostics.latestPdfRenderSnapshot(noteId))
@@ -108,7 +113,11 @@ class PdfStationaryConvergenceDeviceTest {
         fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-stationary-convergence")
     }
 
-    private fun awaitSettledSnapshot(noteId: Long): PdfRenderDebugSnapshot {
+    private fun awaitSettledSnapshot(
+        noteId: Long,
+        notBeforeUptimeMs: Long = Long.MIN_VALUE,
+        newerThanViewportGeneration: Long? = null,
+    ): PdfRenderDebugSnapshot {
         var result: PdfRenderDebugSnapshot? = null
         var last: PdfRenderDebugSnapshot? = null
         val deadline = SystemClock.elapsedRealtime() + 10_000L
@@ -117,9 +126,13 @@ class PdfStationaryConvergenceDeviceTest {
                 .maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs)
             last = snapshot
             if (snapshot != null &&
+                snapshot.observedUptimeMs >= notBeforeUptimeMs &&
                 snapshot.motionState == PdfViewportMotionState.SETTLED.name &&
                 snapshot.viewportGeneration != null &&
+                (newerThanViewportGeneration == null ||
+                    snapshot.viewportGeneration > newerThanViewportGeneration) &&
                 snapshot.effectiveScale != null &&
+                isCurrentDemandSnapshot(snapshot) &&
                 isExactHighConverged(snapshot)
             ) {
                 result = snapshot
@@ -139,8 +152,9 @@ class PdfStationaryConvergenceDeviceTest {
             DebugTestDiagnostics.pdfRenderSnapshots(noteId)
                 .maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs)
                 ?.let { snapshot ->
-                    snapshot.observedUptimeMs >= settled.observedUptimeMs &&
+                        snapshot.observedUptimeMs >= settled.observedUptimeMs &&
                         snapshot.motionState == PdfViewportMotionState.SETTLED.name &&
+                        isCurrentDemandSnapshot(snapshot) &&
                         isExactHighConverged(snapshot)
                 } == true
         }
@@ -158,7 +172,13 @@ class PdfStationaryConvergenceDeviceTest {
             (snapshot.terminalVisibleFailureCount ?: 0) == 0 &&
             snapshot.pressureReplanAwaitingRepublish == false
 
+    private fun isCurrentDemandSnapshot(snapshot: PdfRenderDebugSnapshot): Boolean =
+        snapshot.demandRevision != null &&
+            snapshot.coordinatorDemandRevision == snapshot.demandRevision &&
+            snapshot.demandViewportGeneration == snapshot.viewportGeneration
+
     private fun assertExactHighConvergence(snapshot: PdfRenderDebugSnapshot) {
+        assertTrue("Stationary PDF must describe the current demand: $snapshot", isCurrentDemandSnapshot(snapshot))
         assertTrue("Stationary PDF must present exact HIGH: $snapshot", isExactHighConverged(snapshot))
     }
 

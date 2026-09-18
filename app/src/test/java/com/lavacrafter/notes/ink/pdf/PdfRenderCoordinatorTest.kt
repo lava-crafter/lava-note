@@ -337,7 +337,9 @@ class PdfRenderCoordinatorTest {
             assertEquals(1, rasterizer.callCount.get())
             assertEquals(1, events.size)
             assertEquals(PdfScaleBucketId(1_952), events.single().suggestedScaleBucket)
+            assertEquals(PdfPressureReplanReason.OUT_OF_MEMORY, events.single().reason)
             assertEquals(1, coordinator.snapshot().pressureReplanCount)
+            assertEquals(PdfPressureReplanReason.OUT_OF_MEMORY, coordinator.snapshot().pressureReplanReason)
         } finally {
             coordinator.close()
         }
@@ -405,9 +407,13 @@ class PdfRenderCoordinatorTest {
             assertTrue(eventually { events.size == 1 })
             assertEquals(second.key, events.single().failedKey)
             assertEquals(PdfScaleBucketId(1_952), events.single().suggestedScaleBucket)
+            assertEquals(PdfPressureReplanReason.PROTECTED_NO_SPACE, events.single().reason)
             assertEquals(1, coordinator.snapshot().pressureReplanCount)
             assertEquals(1L, coordinator.snapshot().admissionFailureCount)
             assertEquals("PROTECTED_NO_SPACE", coordinator.snapshot().lastAdmissionFailureReason)
+            assertEquals(PdfPressureReplanReason.PROTECTED_NO_SPACE, coordinator.snapshot().pressureReplanReason)
+            assertEquals(PdfScaleBucketId(2_440), coordinator.snapshot().pressureFailedBucket)
+            assertEquals(PdfScaleBucketId(1_952), coordinator.snapshot().pressureSuggestedBucket)
         } finally {
             coordinator.close()
         }

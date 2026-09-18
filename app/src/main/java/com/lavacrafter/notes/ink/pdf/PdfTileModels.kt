@@ -206,5 +206,8 @@ internal data class PdfCoordinatorSnapshot(
     val pressureReplanCount: Int,
     val protectedEvictionAttemptCount: Long,
     val pressureReplanAwaitingRepublish: Boolean,
+    val pressureReplanReason: PdfPressureReplanReason?,
+    val pressureFailedBucket: PdfScaleBucketId?,
+    val pressureSuggestedBucket: PdfScaleBucketId?,
     val terminalVisibleFailureCount: Int,
 )

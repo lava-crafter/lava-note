@@ -21,7 +21,14 @@ internal data class PdfPressureReplan(
     val demandRevision: Long,
     val failedKey: PdfRasterKey,
     val suggestedScaleBucket: PdfScaleBucketId?,
+    val reason: PdfPressureReplanReason,
 )
+
+internal enum class PdfPressureReplanReason {
+    OUT_OF_MEMORY,
+    CACHE_ENTRY_TOO_LARGE,
+    PROTECTED_NO_SPACE,
+}
 
 private data class PdfTerminalPage(
     val identity: PdfPageIdentity,
@@ -76,7 +83,7 @@ internal class PdfRenderCoordinator(
     private val terminalSources = LinkedHashSet<PdfSourceRevision>()
     private val terminalPages = LinkedHashSet<PdfTerminalPage>()
     private val latestRevisionByPath = LinkedHashMap<String, PdfSourceRevision>()
-    private val pressureReplannedRevisions = LinkedHashSet<Long>()
+    private val pressureReplansByRevision = LinkedHashMap<Long, PdfPressureReplan>()
     private val readyListeners = LinkedHashSet<(PdfResourceReady) -> Unit>()
     private var currentDemand = PdfTileDemand.empty(0L)
     private var renderingKey: PdfRasterKey? = null
@@ -110,7 +117,7 @@ internal class PdfRenderCoordinator(
                 completedHighCount = 0
                 completedVisibleHighCount = 0
             }
-            if (demand.revision !in pressureReplannedRevisions) pressureReplannedRevisions.clear()
+            if (demand.revision !in pressureReplansByRevision) pressureReplansByRevision.clear()
             failures.keys.removeIf { it !in demand.requiredKeys }
             queue.removeIf { it.key !in demand.requiredKeys || it.key.sourceRevision in obsoleteRevisions }
             obsoleteRevisions.forEach { obsolete ->
@@ -190,7 +197,11 @@ internal class PdfRenderCoordinator(
             pressureReplanCount = pressureReplanCount,
             protectedEvictionAttemptCount =
                 baseCache.protectedEvictionAttemptCount() + highCache.protectedEvictionAttemptCount(),
-            pressureReplanAwaitingRepublish = currentDemand.revision in pressureReplannedRevisions,
+            pressureReplanAwaitingRepublish = currentDemand.revision in pressureReplansByRevision,
+            pressureReplanReason = pressureReplansByRevision[currentDemand.revision]?.reason,
+            pressureFailedBucket = (pressureReplansByRevision[currentDemand.revision]?.failedKey as? PdfHighTileKey)
+                ?.scaleBucketId,
+            pressureSuggestedBucket = pressureReplansByRevision[currentDemand.revision]?.suggestedScaleBucket,
             terminalVisibleFailureCount = visibleKeys.count(::hasTerminalFailureLocked),
         )
     }
@@ -218,7 +229,7 @@ internal class PdfRenderCoordinator(
                     failures.clear()
                     terminalSources.clear()
                     terminalPages.clear()
-                    pressureReplannedRevisions.clear()
+                    pressureReplansByRevision.clear()
                     latestRevisionByPath.clear()
                     renderGeneration += 1L
                     cancelRetryWakeupLocked()
@@ -248,7 +259,7 @@ internal class PdfRenderCoordinator(
             currentDemand = PdfTileDemand.empty(currentDemand.revision + 1L)
             queue.clear()
             failures.clear()
-            pressureReplannedRevisions.clear()
+            pressureReplansByRevision.clear()
             renderGeneration += 1L
             cancelRetryWakeupLocked()
         }
@@ -262,7 +273,7 @@ internal class PdfRenderCoordinator(
             terminalSources.clear()
             terminalPages.clear()
             latestRevisionByPath.clear()
-            pressureReplannedRevisions.clear()
+            pressureReplansByRevision.clear()
             renderGeneration += 1L
             cancelRetryWakeupLocked()
         }
@@ -300,7 +311,7 @@ internal class PdfRenderCoordinator(
         val now = uptimeMillis()
         missing.forEach { key ->
             if (key == blockedKey) return@forEach
-            if (key is PdfHighTileKey && currentDemand.revision in pressureReplannedRevisions) return@forEach
+            if (key is PdfHighTileKey && currentDemand.revision in pressureReplansByRevision) return@forEach
             val failure = failures[key]
             if (key.sourceRevision in terminalSources || isTerminalPageLocked(key) || failure?.terminal == true) {
                 return@forEach
@@ -342,16 +353,17 @@ internal class PdfRenderCoordinator(
     }
 
     private fun render(job: PdfRasterQueueJob, generation: Long) {
-        val startedNanos = SystemClock.elapsedRealtimeNanos()
+        val recordTiming = BuildConfig.DEBUG && Log.isLoggable(TAG, Log.DEBUG)
+        val startedNanos = if (recordTiming) SystemClock.elapsedRealtimeNanos() else 0L
         val result = rasterizer.rasterize(job.request) {
             synchronized(lock) {
                 closed || generation != renderGeneration || renderingKey != job.key || job.key !in currentDemand.requiredKeys ||
                 latestRevisionByPath[job.key.sourceRevision.canonicalPath] != job.key.sourceRevision
             }
         }
-        val bytes = (result as? PdfBackendRenderResult.Success)?.bitmap?.allocationByteCount ?: 0
         complete(job, result, generation)
-        if (BuildConfig.DEBUG && Log.isLoggable(TAG, Log.DEBUG)) {
+        if (recordTiming) {
+            val bytes = (result as? PdfBackendRenderResult.Success)?.bitmap?.allocationByteCount ?: 0
             val outcome = when (result) {
                 is PdfBackendRenderResult.Success -> "completed"
                 PdfBackendRenderResult.OutOfMemory -> "out_of_memory"
@@ -418,7 +430,14 @@ internal class PdfRenderCoordinator(
                                 currentDemand.revision,
                                 terminal = false,
                             )
-                            pressureEvent = pressureReplanForVisibleHighLocked(job.key)
+                            pressureEvent = pressureReplanForVisibleHighLocked(
+                                failedKey = job.key,
+                                reason = when (admission) {
+                                    PdfCacheAdmission.TOO_LARGE -> PdfPressureReplanReason.CACHE_ENTRY_TOO_LARGE
+                                    PdfCacheAdmission.PROTECTED_NO_SPACE -> PdfPressureReplanReason.PROTECTED_NO_SPACE
+                                    PdfCacheAdmission.ADMITTED -> error("admitted result cannot trigger pressure replan")
+                                },
+                            )
                             deferRetry = true
                         }
                     }
@@ -432,7 +451,10 @@ internal class PdfRenderCoordinator(
                             currentDemand.revision,
                             terminal = false,
                         )
-                        pressureEvent = pressureReplanForVisibleHighLocked(job.key)
+                        pressureEvent = pressureReplanForVisibleHighLocked(
+                            failedKey = job.key,
+                            reason = PdfPressureReplanReason.OUT_OF_MEMORY,
+                        )
                         deferRetry = true
                     }
                 }
@@ -500,7 +522,10 @@ internal class PdfRenderCoordinator(
         )
     }
 
-    private fun pressureReplanLocked(failedKey: PdfRasterKey): PdfPressureReplan? {
+    private fun pressureReplanLocked(
+        failedKey: PdfRasterKey,
+        reason: PdfPressureReplanReason,
+    ): PdfPressureReplan? {
         highCache.evictGuard(currentDemand.guardKeys, currentVisibleHighLocked())
         highCache.evictUnprotected(currentVisibleHighLocked())
         baseCache.evictUnprotected(currentVisibleBaseLocked())
@@ -509,15 +534,20 @@ internal class PdfRenderCoordinator(
         val lowerBucket = PdfScaleBucketPolicy.DEFAULT_BUCKETS.lastOrNull { bucket ->
             bucket < currentBucket
         } ?: return null
-        if (!pressureReplannedRevisions.add(currentDemand.revision)) return null
+        if (currentDemand.revision in pressureReplansByRevision) return null
         queue.removeIf { it.key is PdfHighTileKey }
         pressureReplanCount += 1
-        return PdfPressureReplan(currentDemand.revision, failedKey, lowerBucket)
+        return PdfPressureReplan(currentDemand.revision, failedKey, lowerBucket, reason).also { replan ->
+            pressureReplansByRevision[currentDemand.revision] = replan
+        }
     }
 
-    private fun pressureReplanForVisibleHighLocked(failedKey: PdfRasterKey): PdfPressureReplan? {
+    private fun pressureReplanForVisibleHighLocked(
+        failedKey: PdfRasterKey,
+        reason: PdfPressureReplanReason,
+    ): PdfPressureReplan? {
         if (currentDemand.priorityByKey[failedKey] != PdfRasterPriority.VISIBLE_HIGH) return null
-        return pressureReplanLocked(failedKey)
+        return pressureReplanLocked(failedKey, reason)
     }
 
     private fun reevaluateRetryWakeupLocked() {
