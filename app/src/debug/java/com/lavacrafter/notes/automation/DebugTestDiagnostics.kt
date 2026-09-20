@@ -3,6 +3,8 @@ package com.lavacrafter.notes.automation
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import com.lavacrafter.notes.canvas.ui.CanvasFastScrollDebugDiagnostics
+import com.lavacrafter.notes.canvas.ui.CanvasFastScrollDebugSnapshot
 import com.lavacrafter.notes.ink.pdf.PdfRenderDebugDiagnostics
 import com.lavacrafter.notes.ink.pdf.PdfRenderDebugSnapshot
 import com.lavacrafter.notes.ink.pdf.PdfVisibleHighCompletionEvidence
@@ -74,6 +76,7 @@ object DebugTestDiagnostics {
 
     fun reset() {
         PdfRenderDebugDiagnostics.clear()
+        CanvasFastScrollDebugDiagnostics.clear()
         ImageRenderDebugDiagnostics.clear()
         HistoryRenderDebugDiagnostics.clear()
     }
@@ -90,6 +93,9 @@ object DebugTestDiagnostics {
 
     fun pdfVisibleHighCompletionHistory(noteId: Long): List<PdfVisibleHighCompletionEvidence> =
         PdfRenderDebugDiagnostics.visibleHighCompletionHistoryForNote(noteId)
+
+    fun latestCanvasFastScrollSnapshot(noteId: Long): CanvasFastScrollDebugSnapshot? =
+        CanvasFastScrollDebugDiagnostics.latestForNote(noteId)
 
     fun latestImageRenderSnapshot(noteId: Long): ImageRenderDebugSnapshot? =
         ImageRenderDebugDiagnostics.latestForNote(noteId)

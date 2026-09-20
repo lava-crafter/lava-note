@@ -2,5 +2,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
         <profileable android:shell="true" />
+        <!-- This activity exists only in the signed, non-debuggable profile variant. The host
+             runner starts it explicitly to collect a release-like baseline without installing
+             the debug app or its instrumentation APK. -->
+        <activity
+            android:name="com.lavacrafter.notes.automation.ProfileBaselineActivity"
+            android:exported="true" />
     </application>
 </manifest>

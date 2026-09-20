@@ -88,7 +88,7 @@ class PdfStationaryConvergenceDeviceTest {
         val afterPan = awaitSettledSnapshot(
             noteId = noteId,
             notBeforeUptimeMs = panReleasedAt,
-            newerThanViewportGeneration = initial.viewportGeneration,
+            newerThanDemandRevision = initial.demandRevision,
         )
         awaitComplete(noteId, afterPan)
 
@@ -116,12 +116,11 @@ class PdfStationaryConvergenceDeviceTest {
     private fun awaitSettledSnapshot(
         noteId: Long,
         notBeforeUptimeMs: Long = Long.MIN_VALUE,
-        newerThanViewportGeneration: Long? = null,
+        newerThanDemandRevision: Long? = null,
     ): PdfRenderDebugSnapshot {
         var result: PdfRenderDebugSnapshot? = null
         var last: PdfRenderDebugSnapshot? = null
-        val deadline = SystemClock.elapsedRealtime() + 10_000L
-        while (SystemClock.elapsedRealtime() < deadline) {
+        composeRule.waitUntil(10_000L) {
             val snapshot = DebugTestDiagnostics.pdfRenderSnapshots(noteId)
                 .maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs)
             last = snapshot
@@ -129,16 +128,17 @@ class PdfStationaryConvergenceDeviceTest {
                 snapshot.observedUptimeMs >= notBeforeUptimeMs &&
                 snapshot.motionState == PdfViewportMotionState.SETTLED.name &&
                 snapshot.viewportGeneration != null &&
-                (newerThanViewportGeneration == null ||
-                    snapshot.viewportGeneration > newerThanViewportGeneration) &&
+                (newerThanDemandRevision == null ||
+                    (snapshot.demandRevision ?: Long.MIN_VALUE) > newerThanDemandRevision) &&
                 snapshot.effectiveScale != null &&
                 isCurrentDemandSnapshot(snapshot) &&
                 isExactHighConverged(snapshot)
             ) {
                 result = snapshot
-                break
+                true
+            } else {
+                false
             }
-            Thread.sleep(50L)
         }
         assertTrue(
             "No settled PDF snapshot; last=$last",

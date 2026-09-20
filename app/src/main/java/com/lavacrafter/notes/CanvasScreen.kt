@@ -121,6 +121,8 @@ import com.lavacrafter.notes.canvas.ui.CanvasOverlayLayer
 import com.lavacrafter.notes.canvas.ui.ReadingModeControls
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceLayer
 import com.lavacrafter.notes.canvas.ui.CanvasFastScrollInteraction
+import com.lavacrafter.notes.canvas.ui.CanvasFastScrollDebugDiagnostics
+import com.lavacrafter.notes.canvas.ui.CanvasFastScrollDebugSnapshot
 import com.lavacrafter.notes.canvas.ui.FastScrollAdmission
 import com.lavacrafter.notes.canvas.ui.canvasFastScrollTrack
 import com.lavacrafter.notes.canvas.ui.CanvasInputOwnership
@@ -1361,6 +1363,20 @@ internal fun CanvasScreen(
             viewportHeight = maxHeight,
             topAnchorY = fastScrollTopAnchorPx,
         )
+        if (BuildConfig.DEBUG) {
+            val thumbBounds = fastScrollTrack.thumbBounds(scrollProgress)
+            CanvasFastScrollDebugDiagnostics.publish(
+                CanvasFastScrollDebugSnapshot(
+                    noteId = noteId,
+                    trackTop = fastScrollTrack.top,
+                    trackBottom = fastScrollTrack.bottom,
+                    thumbCenterX = thumbBounds.center.x,
+                    thumbCenterY = thumbBounds.center.y,
+                    thumbHeight = thumbBounds.height,
+                    observedUptimeMs = SystemClock.elapsedRealtime(),
+                ),
+            )
+        }
 
         LaunchedEffect(offsetY, isTransforming, viewportFlingJob != null, twoFingerScrollOnlyEnabled) {
             fun updateFastScrollVisibility() {

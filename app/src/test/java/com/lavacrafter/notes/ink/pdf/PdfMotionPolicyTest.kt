@@ -21,7 +21,7 @@ class PdfMotionPolicyTest {
         assertTrue(medium.enqueueNewVisibleHigh)
         assertEquals(PdfTileGuardPolicy.NONE, medium.guardPolicy)
         assertFalse(fast.enqueueNewVisibleHigh)
-        assertTrue(fast.retainPendingVisibleHigh)
+        assertFalse(fast.retainPendingVisibleHigh)
         assertEquals(PdfTileGuardPolicy.NONE, fast.guardPolicy)
         assertFalse(realtimeInk.enqueueNewVisibleHigh)
         assertEquals(PdfTileGuardPolicy.NONE, realtimeInk.guardPolicy)

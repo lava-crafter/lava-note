@@ -153,7 +153,7 @@ internal class CanvasPersistentLayerHost(
         }
         lastDispatchedScene = snapshot
         val historyState = historyView.snapshotRenderState()
-        val motionInput = CanvasViewportMotionInput(
+        val liveMotionInput = CanvasViewportMotionInput(
             viewportRect = liveViewport.documentRect,
             stableScale = snapshot.viewport.transform.safeScale,
             liveScale = liveViewport.transform.safeScale,
@@ -165,7 +165,21 @@ internal class CanvasPersistentLayerHost(
             documentVelocityX = historyState?.viewportMotion?.velocityX ?: 0f,
             documentVelocityY = historyState?.viewportMotion?.velocityY ?: 0f,
         )
-        if (motionInput.isMoving || motionInput.isFastScrolling || motionInput.zoomUnsettled || motionInput.realtimeInk) {
+        // A fling's final callback publishes the viewport actually on screen. History's sampled
+        // interaction flags may lag that callback for one or more frames; accepting those stale
+        // flags would immediately replace the stopped demand, cancel its visible HIGH work, and
+        // leave the stopped viewport with only a cache-hit draw. A real new gesture still sets
+        // [isTransforming], which releases this short terminal-motion latch.
+        val stoppedMotion = lastMotionInput?.takeIf {
+            lastStoppedMotionSignature != null &&
+                !isTransforming &&
+                !zoomUnsettled &&
+                !it.realtimeInk
+        }
+        val motionInput = stoppedMotion ?: liveMotionInput
+        if (stoppedMotion == null &&
+            (motionInput.isMoving || motionInput.isFastScrolling || motionInput.zoomUnsettled || motionInput.realtimeInk)
+        ) {
             lastStoppedMotionSignature = null
         }
         lastMotionInput = motionInput
@@ -278,7 +292,15 @@ internal class CanvasPersistentLayerHost(
         // update can lead the history-only view by a frame, so use it as the authoritative
         // motion sample for this PDF plan.
         val renderState = backgroundView.snapshotRenderState() ?: historyView.snapshotRenderState()
-        val motionInput = previousMotionInput.copy(
+        // This callback can be emitted by an invalidate after a HIGH admission. Do not let the
+        // renderer's one-frame-late interaction flags turn an already-published stop demand into
+        // a new moving revision; that would make its admitted HIGH work stale before it draws.
+        val motionInput = previousMotionInput.takeIf {
+            lastStoppedMotionSignature != null &&
+                !it.realtimeInk &&
+                renderState?.pdfZoomingOutActive != true &&
+                renderState?.viewportScaleUnsettled != true
+        } ?: previousMotionInput.copy(
             viewportRect = renderState?.viewportRect?.let(::RectF) ?: previousMotionInput.viewportRect,
             stableScale = renderState?.stableRenderScale ?: previousMotionInput.stableScale,
             liveScale = renderState?.viewportTransform?.safeScale ?: previousMotionInput.liveScale,

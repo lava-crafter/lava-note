@@ -4,6 +4,39 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.BuildConfig
+
+/** Debug-only input-space geometry for device tests that must acquire a moving thumb. */
+data class CanvasFastScrollDebugSnapshot(
+    val noteId: Long,
+    val trackTop: Float,
+    val trackBottom: Float,
+    val thumbCenterX: Float,
+    val thumbCenterY: Float,
+    val thumbHeight: Float,
+    val observedUptimeMs: Long,
+)
+
+/** Read-only, bounded-free latest state; never consulted by the input or render paths. */
+object CanvasFastScrollDebugDiagnostics {
+    private val latestByNoteId = mutableMapOf<Long, CanvasFastScrollDebugSnapshot>()
+
+    @Synchronized
+    fun publish(snapshot: CanvasFastScrollDebugSnapshot) {
+        if (!BuildConfig.DEBUG) return
+        latestByNoteId[snapshot.noteId] = snapshot
+    }
+
+    @Synchronized
+    fun latestForNote(noteId: Long): CanvasFastScrollDebugSnapshot? =
+        if (BuildConfig.DEBUG) latestByNoteId[noteId] else null
+
+    @Synchronized
+    fun clear() {
+        if (!BuildConfig.DEBUG) return
+        latestByNoteId.clear()
+    }
+}
 
 internal val FastScrollGutterWidth = 48.dp
 internal val FastScrollTrackEndInset = 10.dp

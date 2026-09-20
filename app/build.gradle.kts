@@ -228,6 +228,23 @@ tasks.register<Exec>("deviceAcceptance") {
     commandLine(arguments)
 }
 
+tasks.register<Exec>("profileBaseline") {
+    group = "verification"
+    description = "Runs the profileable release-like PDF raster baseline with device artifacts."
+    dependsOn("assembleProfile")
+    val serial = providers.gradleProperty("serial")
+    val orientation = providers.gradleProperty("orientation")
+    val arguments = mutableListOf(
+        "python3",
+        rootProject.file("tools/device-test/run.py").absolutePath,
+        "--suite",
+        "profile-baseline",
+    )
+    serial.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--serial", it) }
+    orientation.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--orientation", it) }
+    commandLine(arguments)
+}
+
 tasks.register<Exec>("verifyReleaseIsolation") {
     group = "verification"
     description = "Verifies that debug automation code and semantic markers are absent from release."

@@ -72,7 +72,7 @@ internal object PdfMotionPolicy {
         )
         PdfViewportMotionState.FAR_OR_FAST_MOVE -> PdfMotionPlan(
             enqueueNewVisibleHigh = false,
-            retainPendingVisibleHigh = true,
+            retainPendingVisibleHigh = false,
             guardPolicy = PdfTileGuardPolicy.NONE,
             holdStableScaleBucket = false,
             prefetchAdjacentBase = false,
