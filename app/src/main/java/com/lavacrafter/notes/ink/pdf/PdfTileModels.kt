@@ -28,6 +28,22 @@ internal enum class PdfRasterFailureReason {
     CACHE_ADMISSION,
 }
 
+internal enum class PdfDegradedReason {
+    GLOBAL_BUDGET,
+    WORKING_SET_EXCEEDS_PROCESS_CAP,
+    OUT_OF_MEMORY,
+    CACHE_ENTRY_TOO_LARGE,
+    PROTECTED_NO_SPACE,
+}
+
+internal data class PdfDegradedState(
+    val demandRevision: Long,
+    val desiredBucket: PdfScaleBucketId?,
+    val reason: PdfDegradedReason,
+    val recoveryTrigger: String,
+    val allocatorGeneration: Long,
+)
+
 internal data class PdfRasterFailure(
     val reason: PdfRasterFailureReason,
     val failedAtUptimeMs: Long,
@@ -212,6 +228,10 @@ internal data class PdfCoordinatorSnapshot(
     val terminalVisibleFailureCount: Int,
     val recommendedHighTileEdgePx: Int = PdfTilePlanner.DEFAULT_HIGH_TILE_EDGE_PX,
     val completedHighLifetimeCount: Long = 0L,
+    val allocatorPlanGeneration: Long = 0L,
+    val allocatorGrantedBytes: Long = 0L,
+    val allocatorCapBytes: Long = 0L,
+    val degradedState: PdfDegradedState? = null,
 )
 
 /** Rolling stale-work policy. It changes only raster unit size, never visible quality or demand. */

@@ -506,6 +506,7 @@ class PdfPerformanceParserTest(unittest.TestCase):
     def test_instrumentation_suite_mapping_and_log_tag_restore(self):
         performance_args = run.instrumentation_args("run", "pdf-performance")
         regression_args = run.instrumentation_args("run", "pdf-regression")
+        render_memory_args = run.instrumentation_args("run", "render-memory")
         self.assertIn("pdfPerformance", performance_args)
         self.assertTrue(any("PdfTileRasterBenchmarkDeviceTest" in value for value in performance_args))
         self.assertIn("PdfiumBackendDeviceIntegrationTest", regression_args[-1])
@@ -513,6 +514,7 @@ class PdfPerformanceParserTest(unittest.TestCase):
         self.assertIn("PdfStationaryConvergenceDeviceTest", regression_args[-1])
         self.assertIn("PdfFastScrollTapStopConvergenceDeviceTest", regression_args[-1])
         self.assertIn("Pdfium203CompatibilityDeviceTest", regression_args[-1])
+        self.assertIn("RenderMemoryAllocatorMultiPaneDeviceTest", render_memory_args[-1])
 
         class Result:
             returncode = 0

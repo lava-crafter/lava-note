@@ -715,7 +715,7 @@ class PageBackgroundRenderer(context: Context) {
         if (!pdfDiagnosticsEnabled) return
         val coordinatorSnapshot = pdfCoordinator?.snapshot() ?: return
         val demandSignature = lastPdfDemandSignature
-        val qualityDegraded = scaleBucket != targetScaleBucket
+        val qualityDegraded = scaleBucket != targetScaleBucket || coordinatorSnapshot.degradedState != null
         PdfRenderDebugDiagnostics.publish(
             PdfRenderDebugSnapshot(
                 noteId = noteId,
@@ -760,12 +760,14 @@ class PageBackgroundRenderer(context: Context) {
                 pressureReplanAwaitingRepublish = coordinatorSnapshot.pressureReplanAwaitingRepublish,
                 qualityDegraded = qualityDegraded,
                 degradedReason = when {
+                    coordinatorSnapshot.degradedState != null -> coordinatorSnapshot.degradedState.reason.name
                     coordinatorSnapshot.pressureReplanAwaitingRepublish ->
                         coordinatorSnapshot.pressureReplanReason?.name
                     qualityDegraded -> pdfPressureReason ?: "PRESSURE_BUCKET"
                     else -> null
                 },
                 recoveryCondition = when {
+                    coordinatorSnapshot.degradedState != null -> coordinatorSnapshot.degradedState.recoveryTrigger
                     coordinatorSnapshot.pressureReplanAwaitingRepublish -> "REPUBLISH_SUGGESTED_BUCKET"
                     qualityDegraded -> "NORMAL_BUCKET_AT_OR_BELOW_PRESSURE_BUCKET"
                     else -> null
@@ -773,6 +775,9 @@ class PageBackgroundRenderer(context: Context) {
                 pressureFailedBucketPermille = coordinatorSnapshot.pressureFailedBucket?.scalePermille,
                 pressureSuggestedBucketPermille = coordinatorSnapshot.pressureSuggestedBucket?.scalePermille,
                 terminalVisibleFailureCount = coordinatorSnapshot.terminalVisibleFailureCount,
+                allocatorPlanGeneration = coordinatorSnapshot.allocatorPlanGeneration,
+                allocatorGrantedBytes = coordinatorSnapshot.allocatorGrantedBytes,
+                allocatorCapBytes = coordinatorSnapshot.allocatorCapBytes,
             ),
         )
         logPdfDemandIfNeeded(

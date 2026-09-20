@@ -5,12 +5,14 @@ import android.util.Log
 import com.lavacrafter.notes.ink.image.ImageRenderCoordinator
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicReference
 
 object RenderMemoryCoordinator {
     private const val TAG = "RenderMemory"
     private val historyRenderers = Collections.newSetFromMap(WeakHashMap<InkHistoryRenderer, Boolean>())
     private val pdfRenderers = Collections.newSetFromMap(WeakHashMap<PageBackgroundRenderer, Boolean>())
     private val imageRenderCoordinators = Collections.newSetFromMap(WeakHashMap<ImageRenderCoordinator, Boolean>())
+    private val processAllocator = AtomicReference<RenderMemoryAllocator?>()
 
     data class Budget(
         val totalBytes: Int,
@@ -37,11 +39,36 @@ object RenderMemoryCoordinator {
         return resolveBudget(activityManager?.memoryClass ?: 256)
     }
 
+    /** One broker is shared by every rendering surface in this process. */
+    internal fun allocator(context: Context): RenderMemoryAllocator {
+        processAllocator.get()?.let { return it }
+        val budget = resolveBudget(context)
+        val created = RenderMemoryAllocator(
+            capBytes = budget.totalBytes.toLong(),
+            transitionHeadroomBytes = budget.reserveBytes.toLong(),
+        )
+        return if (processAllocator.compareAndSet(null, created)) created else checkNotNull(processAllocator.get())
+    }
+
+    internal fun allocatorSnapshot(context: Context): RenderMemoryAllocator.Snapshot = allocator(context).snapshot()
+
+    internal fun registerConsumer(
+        context: Context,
+        ownerId: String,
+        callbacks: RenderMemoryAllocator.ConsumerCallbacks = RenderMemoryAllocator.ConsumerCallbacks(),
+    ): RenderMemoryAllocator.ConsumerHandle = allocator(context).registerConsumer(ownerId, callbacks)
+
     fun registerHistoryRenderer(renderer: InkHistoryRenderer): InkHistoryRenderer {
         synchronized(historyRenderers) {
             historyRenderers.add(renderer)
         }
         return renderer
+    }
+
+    internal fun unregisterHistoryRenderer(renderer: InkHistoryRenderer) {
+        synchronized(historyRenderers) {
+            historyRenderers.remove(renderer)
+        }
     }
 
     internal fun registerPdfRenderer(renderer: PageBackgroundRenderer) {
@@ -88,7 +115,8 @@ object RenderMemoryCoordinator {
         Log.i(
             TAG,
             "trimMemory level=$level historyRenderers=${renderers.size} pdfRenderers=${pdfs.size} " +
-                "imageCoordinators=${images.size} historyBytes=${currentHistoryResidentBytes()}",
+                "imageCoordinators=${images.size} historyBytes=${currentHistoryResidentBytes()} " +
+                "allocatorBytes=${processAllocator.get()?.snapshot()?.grantedBytes ?: 0L}",
         )
     }
 }

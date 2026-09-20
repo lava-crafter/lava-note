@@ -54,7 +54,7 @@ internal class CanvasPersistentLayerHost(
         configurePassiveLayer()
     }
 
-    private val imageCacheBytes = RenderMemoryCoordinator.resolveBudget(context).imageCacheBytes.toLong()
+    private val imageCacheBytes = RenderMemoryCoordinator.resolveBudget(context).totalBytes.toLong()
     private val imageRenderCoordinator = ImageRenderCoordinator.create(
         context = context,
         onResourceReady = ::enqueueImageResourceReady,

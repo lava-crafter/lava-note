@@ -2,6 +2,7 @@ package com.lavacrafter.notes.ink.pdf
 
 import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
+import com.lavacrafter.notes.ink.RenderMemoryAllocator
 import java.io.File
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
@@ -70,6 +71,39 @@ class PdfRenderCoordinatorTest {
 
             assertTrue(eventually { coordinator.state(high.key) == PdfRasterState.CACHED })
             assertEquals(1, rasterizer.callCount.get())
+        } finally {
+            rasterizer.releaseFirst.countDown()
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun staleDemandDoesNotReplaceAllocatorWorkingSet() {
+        val allocator = RenderMemoryAllocator(capBytes = 1L * 1024L * 1024L)
+        val rasterizer = FakeRasterizer(blockFirst = true)
+        val coordinator = PdfRenderCoordinator(
+            rasterizer = rasterizer,
+            baseCacheBytes = allocator.capBytes,
+            highCacheBytes = allocator.capBytes,
+            memoryAllocator = allocator,
+            memoryOwnerId = "pdf-working-set-test",
+        )
+        val first = highRequest(0)
+        val second = highRequest(1)
+        try {
+            coordinator.publishDemand(PdfTileDemand(2L, visibleHigh = listOf(first, second)))
+            assertTrue(rasterizer.firstStarted.await(2, TimeUnit.SECONDS))
+            val beforeStale = allocator.snapshot()
+
+            coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(first)))
+
+            val afterStale = allocator.snapshot()
+            assertEquals(beforeStale.generation, afterStale.generation)
+            assertEquals(
+                first.estimatedBytes + second.estimatedBytes,
+                afterStale.totalVisibleExactWorkingSetBytes,
+            )
+            assertEquals(2L, coordinator.snapshot().demandRevision)
         } finally {
             rasterizer.releaseFirst.countDown()
             coordinator.close()
@@ -509,6 +543,54 @@ class PdfRenderCoordinatorTest {
             rasterizer.releaseFirst.countDown()
             coordinator.close()
         }
+    }
+
+    @Test
+    fun globalBudgetDenialKeepsDesiredHighAndRecoversAfterLeaseRelease() {
+        val allocator = RenderMemoryAllocator(capBytes = 1_024L)
+        val blocker = allocator.registerConsumer("blocker")
+        val held = (blocker.reserve(
+            RenderMemoryAllocator.Request(
+                ownerId = "blocker",
+                paneId = "blocker",
+                documentId = "other",
+                resourceKind = RenderMemoryAllocator.ResourceKind.HIGH,
+                priority = RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH,
+                bucket = "1000",
+                demandRevision = 1L,
+                bytes = 1_024L,
+                residency = RenderMemoryAllocator.Residency.RESIDENT,
+                tag = "held",
+            ),
+        ) as RenderMemoryAllocator.Reservation.Granted).lease
+        val rasterizer = FakeRasterizer()
+        val coordinator = PdfRenderCoordinator(
+            rasterizer = rasterizer,
+            baseCacheBytes = 8L * 1_024L,
+            highCacheBytes = 8L * 1_024L,
+            memoryAllocator = allocator,
+            memoryOwnerId = "pdf-under-test",
+        )
+        val high = highRequest(0)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(high)))
+
+            assertTrue(eventually {
+                coordinator.snapshot().degradedState?.reason == PdfDegradedReason.GLOBAL_BUDGET
+            })
+            assertEquals(0, rasterizer.callCount.get())
+            assertEquals(1, coordinator.snapshot().visibleHighRequiredCount)
+
+            blocker.release(held)
+
+            assertTrue(eventually { coordinator.state(high.key) == PdfRasterState.CACHED })
+            assertEquals(null, coordinator.snapshot().degradedState)
+            assertTrue(allocator.snapshot().grantedBytes <= allocator.capBytes)
+        } finally {
+            coordinator.close()
+            blocker.close()
+        }
+        assertEquals(0L, allocator.snapshot().grantedBytes)
     }
 
     private fun coordinator(

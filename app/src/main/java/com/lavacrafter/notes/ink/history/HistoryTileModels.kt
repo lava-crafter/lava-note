@@ -247,6 +247,23 @@ internal data class HistoryResourceReady(
     val requestClass: HistoryRenderRequestClass = HistoryRenderRequestClass.VisibleExact
 }
 
+internal enum class HistoryDegradedReason {
+    GLOBAL_BUDGET,
+    WORKING_SET_EXCEEDS_PROCESS_CAP,
+    LOCAL_CACHE_LIMIT,
+    CACHE_ADMISSION,
+    RASTER_FAILURE,
+}
+
+internal data class HistoryDegradedState(
+    val demandRevision: Long,
+    val desiredHighBucket: HistoryScaleBucketId,
+    val desiredVisibleHighCount: Int,
+    val reason: HistoryDegradedReason,
+    val recoveryTrigger: String,
+    val allocatorGeneration: Long,
+)
+
 internal data class HistoryCoordinatorSnapshot(
     val demandRevision: Long,
     val queuedCount: Int,
@@ -269,6 +286,10 @@ internal data class HistoryCoordinatorSnapshot(
     val fallbackHighCount: Int = 0,
     val mutationDirtyPendingCount: Int = 0,
     val mutationTransitionKind: HistoryMutationKind = HistoryMutationKind.NONE,
+    val allocatorPlanGeneration: Long = 0L,
+    val allocatorGrantedBytes: Long = 0L,
+    val allocatorCapBytes: Long = 0L,
+    val degradedState: HistoryDegradedState? = null,
 )
 
 internal data class HistoryHighPresentation(

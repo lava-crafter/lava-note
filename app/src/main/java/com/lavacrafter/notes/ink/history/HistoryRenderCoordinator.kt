@@ -1,7 +1,9 @@
 package com.lavacrafter.notes.ink.history
 
 import android.content.ComponentCallbacks2
+import com.lavacrafter.notes.ink.RenderMemoryAllocator
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.Job
@@ -18,7 +20,13 @@ internal class HistoryRenderCoordinator(
     private val transitionHeadroomBytes: Long = highCacheBytes,
     scope: CoroutineScope? = null,
     private val onResourceReady: (HistoryResourceReady) -> Unit = {},
+    private val memoryAllocator: RenderMemoryAllocator? = null,
+    private val memoryOwnerId: String = "history-test-${OWNER_SEQUENCE.incrementAndGet()}",
 ) : AutoCloseable {
+    private companion object {
+        val OWNER_SEQUENCE = AtomicLong(0L)
+    }
+
     private data class AdmissionResult(
         val admission: HistoryCacheAdmission,
         val presentationChanged: Boolean = false,
@@ -34,11 +42,33 @@ internal class HistoryRenderCoordinator(
     private val scope = scope ?: CoroutineScope(SupervisorJob() + checkNotNull(ownedDispatcher))
     private val lock = Any()
     private val recycleGuard = HistoryBitmapRecycleGuard()
-    private val baseCache = HistoryBitmapCache<HistoryBaseKey>(baseCacheBytes, recycleGuard, preferGuardVictims = false)
-    private val highCache = HistoryBitmapCache<HistoryHighKey>(highCacheBytes, recycleGuard, preferGuardVictims = true)
+    private val transientLeases = LinkedHashMap<HistoryRasterKey, RenderMemoryAllocator.Lease>()
+    private val residentLeases = LinkedHashMap<HistoryRasterKey, RenderMemoryAllocator.Lease>()
+    private val allocatorBlockedKeys = linkedSetOf<HistoryRasterKey>()
+    private val baseCache = HistoryBitmapCache<HistoryBaseKey>(
+        baseCacheBytes,
+        recycleGuard,
+        preferGuardVictims = false,
+        onEntryRemoved = ::onBaseCacheEntryRemoved,
+    )
+    private val highCache = HistoryBitmapCache<HistoryHighKey>(
+        highCacheBytes,
+        recycleGuard,
+        preferGuardVictims = true,
+        onEntryRemoved = ::onHighCacheEntryRemoved,
+    )
+    private val memoryConsumer = memoryAllocator?.registerConsumer(
+        ownerId = memoryOwnerId,
+        callbacks = RenderMemoryAllocator.ConsumerCallbacks(
+            onReclaim = ::onAllocatorReclaim,
+            onBudgetAvailable = ::onAllocatorBudgetAvailable,
+            currentResidentBytes = ::currentCacheResidentBytesForAllocator,
+        ),
+    )
     private val queue = HistoryRasterQueue()
     private val failures = LinkedHashMap<HistoryRasterKey, Long>()
     private var currentDemand: HistoryTileDemand? = null
+    private var minimumDemandRevision = Long.MIN_VALUE
     private var renderingKey: HistoryRasterKey? = null
     private var renderingGeneration: Long? = null
     private var workerJob: Job? = null
@@ -53,18 +83,45 @@ internal class HistoryRenderCoordinator(
     private var admissionFailureCount = 0L
     private var completedHighDemandRevision = Long.MIN_VALUE
     private var completedHighCount = 0
+    private var allocatorPlanGeneration = 0L
+    private var degradedState: HistoryDegradedState? = null
     private var closed = false
 
     fun publishDemand(requestedDemand: HistoryTileDemand): HistoryTileDemand {
         val demand = fitDemandToBudget(requestedDemand)
         synchronized(lock) {
-            if (closed || demand.revision < (currentDemand?.revision ?: Long.MIN_VALUE)) return demand
+            if (closed || demand.revision < minimumDemandRevision) return demand
+            val admissionPlan = publishWorkingSet(demand)
             val previousDemand = currentDemand
             val previousIdentity = currentDemand?.contentIdentity
             val previousTransitionKind = mutationTransitionKind
             val previouslyPresentedHigh = (committedHighKeys + fallbackHighKeys)
                 .filterTo(linkedSetOf(), highCache::contains)
             currentDemand = demand
+            minimumDemandRevision = demand.revision
+            allocatorPlanGeneration = admissionPlan?.generation ?: allocatorPlanGeneration
+            if (previousDemand?.revision != demand.revision) allocatorBlockedKeys.clear()
+            allocatorBlockedKeys.removeIf { it !in demand.requestsByKey }
+            degradedState = when {
+                demand.budgetBlockedVisibleHighCount > 0 -> HistoryDegradedState(
+                    demandRevision = demand.revision,
+                    desiredHighBucket = demand.targetHighBucket,
+                    desiredVisibleHighCount = demand.visibleHigh.size,
+                    reason = HistoryDegradedReason.LOCAL_CACHE_LIMIT,
+                    recoveryTrigger = "VIEWPORT_SHRINK_OR_LOWER_FEASIBLE_BUCKET",
+                    allocatorGeneration = admissionPlan?.generation ?: allocatorPlanGeneration,
+                )
+                admissionPlan?.fitsProcessCap == false && demand.visibleHigh.isNotEmpty() -> HistoryDegradedState(
+                    demandRevision = demand.revision,
+                    desiredHighBucket = demand.targetHighBucket,
+                    desiredVisibleHighCount = demand.visibleHigh.size,
+                    reason = HistoryDegradedReason.WORKING_SET_EXCEEDS_PROCESS_CAP,
+                    recoveryTrigger = "VIEWPORT_SHRINK_OR_PROCESS_CAP_INCREASE",
+                    allocatorGeneration = admissionPlan.generation,
+                )
+                degradedState?.demandRevision != demand.revision -> null
+                else -> degradedState
+            }
             if (completedHighDemandRevision != demand.revision) {
                 completedHighDemandRevision = demand.revision
                 completedHighCount = 0
@@ -110,6 +167,7 @@ internal class HistoryRenderCoordinator(
             demand.requiredRequests.forEach { request ->
                 if (queue.contains(request.key)) queue.offer(request, demand.revision)
             }
+            retagResidentLeasesLocked()
             tryCommitHighLocked()
             enqueueMissingLocked()
             pumpLocked()
@@ -151,6 +209,7 @@ internal class HistoryRenderCoordinator(
     fun clearDemand() {
         synchronized(lock) {
             if (closed) return
+            invalidateDemandRevisionLocked()
             currentDemand = null
             queue.clear()
             failures.clear()
@@ -159,11 +218,17 @@ internal class HistoryRenderCoordinator(
             mutationDirtyTargetKeys = emptySet()
             mutationTransitionKind = HistoryMutationKind.NONE
             continuityBaseKeys = emptySet()
+            allocatorBlockedKeys.clear()
+            degradedState = null
             renderGeneration += 1L
+            retagResidentLeasesLocked()
+            memoryConsumer?.clearWorkingSet()
         }
     }
 
-    fun snapshot(): HistoryCoordinatorSnapshot = synchronized(lock) {
+    fun snapshot(): HistoryCoordinatorSnapshot {
+        val allocatorSnapshot = memoryAllocator?.snapshot(includeShadowAccounting = false)
+        return synchronized(lock) {
         val demand = currentDemand
         HistoryCoordinatorSnapshot(
             demandRevision = demand?.revision ?: 0L,
@@ -186,7 +251,12 @@ internal class HistoryRenderCoordinator(
             fallbackHighCount = fallbackHighKeys.size,
             mutationDirtyPendingCount = mutationDirtyTargetKeys.count { !highCache.contains(it) },
             mutationTransitionKind = mutationTransitionKind,
+            allocatorPlanGeneration = allocatorPlanGeneration,
+            allocatorGrantedBytes = allocatorSnapshot?.grantedBytes ?: 0L,
+            allocatorCapBytes = allocatorSnapshot?.capBytes ?: 0L,
+            degradedState = degradedState,
         )
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -201,15 +271,19 @@ internal class HistoryRenderCoordinator(
                 -> {
                     queue.clear()
                     failures.clear()
+                    invalidateDemandRevisionLocked()
                     currentDemand = null
                     committedHighKeys = emptySet()
                     fallbackHighKeys = emptySet()
                     mutationDirtyTargetKeys = emptySet()
                     mutationTransitionKind = HistoryMutationKind.NONE
                     continuityBaseKeys = emptySet()
+                    allocatorBlockedKeys.clear()
+                    degradedState = null
                     renderGeneration += 1L
                     baseCache.clear()
                     highCache.clear()
+                    memoryConsumer?.clearWorkingSet()
                 }
 
                 ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
@@ -235,16 +309,20 @@ internal class HistoryRenderCoordinator(
             if (closed) return
             queue.clear()
             failures.clear()
+            invalidateDemandRevisionLocked()
             currentDemand = null
             committedHighKeys = emptySet()
             fallbackHighKeys = emptySet()
             mutationDirtyTargetKeys = emptySet()
             mutationTransitionKind = HistoryMutationKind.NONE
             continuityBaseKeys = emptySet()
+            allocatorBlockedKeys.clear()
+            degradedState = null
             presentationGeneration += 1L
             renderGeneration += 1L
             baseCache.clear()
             highCache.clear()
+            memoryConsumer?.clearWorkingSet()
         }
     }
 
@@ -254,24 +332,33 @@ internal class HistoryRenderCoordinator(
             closed = true
             queue.clear()
             failures.clear()
+            invalidateDemandRevisionLocked()
             currentDemand = null
             committedHighKeys = emptySet()
             fallbackHighKeys = emptySet()
             mutationDirtyTargetKeys = emptySet()
             mutationTransitionKind = HistoryMutationKind.NONE
             continuityBaseKeys = emptySet()
+            allocatorBlockedKeys.clear()
+            degradedState = null
             renderGeneration += 1L
             workerJob?.cancel()
+            memoryConsumer?.clearWorkingSet()
         }
         scope.cancel()
         ownedDispatcher?.close()
         baseCache.clear()
         highCache.clear()
+        memoryConsumer?.unregisterConsumer()
     }
 
     private fun enqueueMissingLocked() {
         val demand = currentDemand ?: return
         demand.requiredRequests.forEach { request ->
+            if (request.key is HistoryHighKey && request.priority == HistoryRasterPriority.VISIBLE_HIGH &&
+                demand.budgetBlockedVisibleHighCount > 0
+            ) return@forEach
+            if (request.key in allocatorBlockedKeys) return@forEach
             if (isCached(request.key) || queue.contains(request.key) || renderingKey == request.key ||
                 failures[request.key] == demand.revision
             ) return@forEach
@@ -285,9 +372,32 @@ internal class HistoryRenderCoordinator(
             val job = queue.poll() ?: return
             val demand = currentDemand ?: return
             if (job.key !in demand.requestsByKey || isCached(job.key) || failures[job.key] == demand.revision) continue
+            if (job.key in allocatorBlockedKeys) {
+                queue.offer(job.request, demand.revision)
+                return
+            }
+            val lease = when (val reservation = reserveForRasterLocked(job.request, demand.revision)) {
+                null -> null
+                is RenderMemoryAllocator.Reservation.Granted -> reservation.lease
+                is RenderMemoryAllocator.Reservation.Denied -> {
+                    allocatorBlockedKeys += job.key
+                    if (job.request.priority == HistoryRasterPriority.VISIBLE_HIGH) {
+                        degradedState = HistoryDegradedState(
+                            demandRevision = demand.revision,
+                            desiredHighBucket = demand.targetHighBucket,
+                            desiredVisibleHighCount = demand.visibleHigh.size,
+                            reason = HistoryDegradedReason.GLOBAL_BUDGET,
+                            recoveryTrigger = "ALLOCATOR_BUDGET_RELEASE_GENERATION",
+                            allocatorGeneration = reservation.generation,
+                        )
+                    }
+                    return
+                }
+            }
             val generation = renderGeneration
             renderingKey = job.key
             renderingGeneration = generation
+            if (lease != null) transientLeases[job.key] = lease
             workerJob = scope.launch { render(job, generation) }
             return
         }
@@ -314,6 +424,7 @@ internal class HistoryRenderCoordinator(
             if (renderingKey != job.key || renderingGeneration != generation) {
                 staleCompletionCount += 1L
                 recycleResult(result)
+                releaseTransientLeaseLocked(job.key)
                 return
             }
             renderingKey = null
@@ -334,8 +445,28 @@ internal class HistoryRenderCoordinator(
                         renderScale = job.request.renderScale,
                         renderedStrokeIds = result.renderedStrokeIds,
                     )
-                    val admission = admitLocked(snapshot)
+                    val leaseReady = prepareResidentLeaseLocked(job.key, snapshot.allocationBytes)
+                    val admission = if (leaseReady) {
+                        admitLocked(snapshot)
+                    } else {
+                        AdmissionResult(HistoryCacheAdmission.PROTECTED_NO_SPACE)
+                    }
                     if (admission.admission == HistoryCacheAdmission.ADMITTED) {
+                        transientLeases.remove(job.key)?.let { lease ->
+                            val bytes = lease.snapshot()?.bytes ?: 0L
+                            memoryConsumer?.retag(
+                                lease,
+                                memoryRequest(
+                                    job.request,
+                                    allocatorPriority(job.request.priority),
+                                    resourceKindFor(job.key),
+                                    RenderMemoryAllocator.Residency.RESIDENT,
+                                    demand.revision,
+                                ).copy(bytes = bytes),
+                            )
+                            residentLeases[job.key] = lease
+                        }
+                        allocatorBlockedKeys.remove(job.key)
                         if (job.key is HistoryHighKey) completedHighCount += 1
                         if (job.key is HistoryBaseKey && job.key in demand.visibleBaseKeys &&
                             !mutationTransitionKind.isBoundedTransition
@@ -359,7 +490,27 @@ internal class HistoryRenderCoordinator(
                     } else {
                         admissionFailureCount += 1L
                         result.bitmap?.let(recycleGuard::retire)
-                        if (currentRequest != null) failures[job.key] = demand.revision
+                        releaseTransientLeaseLocked(job.key)
+                        if (currentRequest != null && leaseReady) failures[job.key] = demand.revision
+                        if (!leaseReady) allocatorBlockedKeys += job.key
+                        if (job.key is HistoryHighKey && job.key in demand.visibleHighKeys) {
+                            degradedState = HistoryDegradedState(
+                                demandRevision = demand.revision,
+                                desiredHighBucket = demand.targetHighBucket,
+                                desiredVisibleHighCount = demand.visibleHigh.size,
+                                reason = if (leaseReady) {
+                                    HistoryDegradedReason.CACHE_ADMISSION
+                                } else {
+                                    HistoryDegradedReason.GLOBAL_BUDGET
+                                },
+                                recoveryTrigger = if (leaseReady) {
+                                    "VIEWPORT_OR_PRESENTATION_CHANGE"
+                                } else {
+                                    "ALLOCATOR_BUDGET_RELEASE_GENERATION"
+                                },
+                                allocatorGeneration = allocatorPlanGeneration,
+                            )
+                        }
                         if (admission.presentationChanged && currentRequest != null) {
                             ready = HistoryResourceReady(
                                 key = job.key,
@@ -372,13 +523,31 @@ internal class HistoryRenderCoordinator(
                 } else {
                     staleCompletionCount += 1L
                     recycleResult(result)
+                    releaseTransientLeaseLocked(job.key)
                 }
 
-                HistoryRasterResult.Failure -> if (contentStillCurrent && currentRequest != null) {
-                    failures[job.key] = demand.revision
+                HistoryRasterResult.Failure -> {
+                    releaseTransientLeaseLocked(job.key)
+                    if (contentStillCurrent && currentRequest != null) {
+                        failures[job.key] = demand.revision
+                        if (job.key is HistoryHighKey && job.key in demand.visibleHighKeys) {
+                            degradedState = HistoryDegradedState(
+                                demandRevision = demand.revision,
+                                desiredHighBucket = demand.targetHighBucket,
+                                desiredVisibleHighCount = demand.visibleHigh.size,
+                                reason = HistoryDegradedReason.RASTER_FAILURE,
+                                recoveryTrigger = "NEW_DEMAND_REVISION",
+                                allocatorGeneration = allocatorPlanGeneration,
+                            )
+                        }
+                    }
                 }
-                HistoryRasterResult.StaleOrCanceled -> staleCompletionCount += 1L
+                HistoryRasterResult.StaleOrCanceled -> {
+                    releaseTransientLeaseLocked(job.key)
+                    staleCompletionCount += 1L
+                }
             }
+            clearRecoveredDegradedStateLocked()
             if (!closed) {
                 enqueueMissingLocked()
                 pumpLocked()
@@ -473,7 +642,9 @@ internal class HistoryRenderCoordinator(
 
     private fun tryCommitHighLocked(): Boolean {
         val demand = currentDemand ?: return false
-        if (demand.visibleHighKeys.isEmpty()) return tryFinishRemovalWithoutHighLocked(demand)
+        if (demand.visibleHighKeys.isEmpty() || demand.budgetBlockedVisibleHighCount > 0) {
+            return tryFinishRemovalWithoutHighLocked(demand)
+        }
         val previousCurrent = committedHighKeys
         val previousFallback = fallbackHighKeys
         if (mutationTransitionKind.isBoundedTransition) {
@@ -550,6 +721,10 @@ internal class HistoryRenderCoordinator(
             val source = sourceKeys.firstOrNull { it.isSameLogicalTile(target) } ?: return@forEach
             if (target in dirtyTargets) return@forEach
             if (highCache.rekey(source, target) { snapshot -> snapshot.copy(key = target) }) {
+                residentLeases.remove(source)?.let { lease ->
+                    residentLeases[target] = lease
+                    retagLeaseLocked(target, lease, RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH)
+                }
                 retainedFallback -= source
                 current += target
             }
@@ -596,7 +771,6 @@ internal class HistoryRenderCoordinator(
         val visibleBytes = demand.visibleHigh.sumOf(HistoryRasterRequest::estimatedBytes)
         if (visibleBytes > highCache.budgetBytes) {
             return demand.copy(
-                visibleHigh = emptyList(),
                 guardHigh = emptyList(),
                 budgetBlockedVisibleHighCount = demand.visibleHigh.size,
             )
@@ -631,6 +805,11 @@ internal class HistoryRenderCoordinator(
         (demand.visibleBase + demand.nearPageBase).mapTo(linkedSetOf()) { it.key as HistoryBaseKey }
     }.orEmpty()
 
+    private fun invalidateDemandRevisionLocked() {
+        if (currentDemand == null || minimumDemandRevision == Long.MAX_VALUE) return
+        minimumDemandRevision += 1L
+    }
+
     private fun HistoryBaseKey.isReusableFor(content: HistoryContentIdentity): Boolean =
         pageIdentity.content.copy(contentRevision = content.contentRevision) == content
 
@@ -646,4 +825,198 @@ internal class HistoryRenderCoordinator(
 
     private val HistoryMutationKind.isBoundedTransition: Boolean
         get() = this == HistoryMutationKind.APPEND || this == HistoryMutationKind.REMOVE
+
+    private fun publishWorkingSet(demand: HistoryTileDemand): RenderMemoryAllocator.AdmissionPlan? {
+        val consumer = memoryConsumer ?: return null
+        val requests = buildList {
+            demand.visibleHigh.forEach { request ->
+                add(memoryRequest(request, RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH,
+                    RenderMemoryAllocator.ResourceKind.WORKING_SET, RenderMemoryAllocator.Residency.RESIDENT,
+                    demand.revision))
+            }
+            demand.visibleBase.forEach { request ->
+                add(memoryRequest(request, RenderMemoryAllocator.Priority.VISIBLE_FALLBACK_BASE,
+                    RenderMemoryAllocator.ResourceKind.WORKING_SET, RenderMemoryAllocator.Residency.RESIDENT,
+                    demand.revision))
+            }
+        }
+        return consumer.publishWorkingSet(requests)
+    }
+
+    private fun reserveForRasterLocked(
+        request: HistoryRasterRequest,
+        demandRevision: Long,
+    ): RenderMemoryAllocator.Reservation? = memoryConsumer?.reserve(
+        memoryRequest(
+            request = request,
+            priority = allocatorPriority(request.priority),
+            resourceKind = RenderMemoryAllocator.ResourceKind.SCRATCH,
+            residency = RenderMemoryAllocator.Residency.TRANSIENT,
+            demandRevision = demandRevision,
+        ),
+    )
+
+    private fun prepareResidentLeaseLocked(key: HistoryRasterKey, actualBytes: Long): Boolean {
+        val consumer = memoryConsumer ?: return true
+        val lease = transientLeases[key] ?: return false
+        if (!consumer.resize(lease, actualBytes.coerceAtLeast(0L))) return false
+        return consumer.transfer(lease, RenderMemoryAllocator.Residency.RESIDENT)
+    }
+
+    private fun releaseTransientLeaseLocked(key: HistoryRasterKey) {
+        transientLeases.remove(key)?.let { memoryConsumer?.release(it) }
+    }
+
+    private fun onBaseCacheEntryRemoved(snapshot: HistoryBitmapSnapshot<HistoryBaseKey>) =
+        releaseResidentLease(snapshot.key)
+
+    private fun onHighCacheEntryRemoved(snapshot: HistoryBitmapSnapshot<HistoryHighKey>) =
+        releaseResidentLease(snapshot.key)
+
+    private fun releaseResidentLease(key: HistoryRasterKey) {
+        val lease = synchronized(lock) { residentLeases.remove(key) } ?: return
+        memoryConsumer?.release(lease)
+    }
+
+    private fun retagResidentLeasesLocked() {
+        residentLeases.forEach { (key, lease) ->
+            val priority = when {
+                key in currentDemand?.visibleHighKeys.orEmpty() -> RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH
+                key in currentDemand?.visibleBaseKeys.orEmpty() -> RenderMemoryAllocator.Priority.VISIBLE_FALLBACK_BASE
+                key in fallbackHighKeys || key in continuityBaseKeys -> RenderMemoryAllocator.Priority.TRANSITION_HEADROOM
+                key in currentDemand?.guardHighKeys.orEmpty() -> RenderMemoryAllocator.Priority.GUARD
+                key in currentDemand?.nearPageBase.orEmpty().mapTo(linkedSetOf()) { it.key } ->
+                    RenderMemoryAllocator.Priority.ADJACENT_BASE
+                else -> RenderMemoryAllocator.Priority.OLD_BUCKET
+            }
+            retagLeaseLocked(key, lease, priority)
+        }
+    }
+
+    private fun retagLeaseLocked(
+        key: HistoryRasterKey,
+        lease: RenderMemoryAllocator.Lease,
+        priority: RenderMemoryAllocator.Priority,
+    ) {
+        val consumer = memoryConsumer ?: return
+        val bytes = lease.snapshot()?.bytes ?: return
+        val sourceRequest = currentDemand?.requestsByKey?.get(key)
+        val request = if (sourceRequest != null) {
+            memoryRequest(
+                sourceRequest,
+                priority,
+                resourceKindFor(key),
+                RenderMemoryAllocator.Residency.RESIDENT,
+                currentDemand?.revision ?: 0L,
+            ).copy(bytes = bytes)
+        } else {
+            RenderMemoryAllocator.Request(
+                ownerId = memoryOwnerId,
+                paneId = memoryOwnerId,
+                documentId = historyDocumentId(key),
+                resourceKind = resourceKindFor(key),
+                priority = priority,
+                bucket = historyBucket(key),
+                demandRevision = currentDemand?.revision ?: 0L,
+                bytes = bytes,
+                residency = RenderMemoryAllocator.Residency.RESIDENT,
+                tag = key.toString(),
+            )
+        }
+        consumer.retag(lease, request)
+    }
+
+    private fun onAllocatorReclaim(request: RenderMemoryAllocator.ReclaimRequest) {
+        scope.launch {
+            val keys = synchronized(lock) {
+                residentLeases.filterValues { it.id in request.leaseIds }.keys.toSet()
+            }
+            if (keys.isEmpty()) return@launch
+            baseCache.invalidate { it in keys }
+            highCache.invalidate { it in keys }
+            synchronized(lock) {
+                val previousCurrent = committedHighKeys
+                val previousFallback = fallbackHighKeys
+                committedHighKeys = committedHighKeys - keys.filterIsInstance<HistoryHighKey>().toSet()
+                fallbackHighKeys = fallbackHighKeys - keys.filterIsInstance<HistoryHighKey>().toSet()
+                continuityBaseKeys = continuityBaseKeys - keys.filterIsInstance<HistoryBaseKey>().toSet()
+                if (previousCurrent != committedHighKeys || previousFallback != fallbackHighKeys) {
+                    presentationGeneration += 1L
+                }
+                enqueueMissingLocked()
+                pumpLocked()
+            }
+        }
+    }
+
+    private fun onAllocatorBudgetAvailable(generation: Long) {
+        scope.launch {
+            synchronized(lock) {
+                if (closed) return@synchronized
+                allocatorBlockedKeys.clear()
+                if (degradedState?.reason == HistoryDegradedReason.GLOBAL_BUDGET &&
+                    generation > (degradedState?.allocatorGeneration ?: Long.MAX_VALUE)
+                ) {
+                    degradedState = null
+                }
+                enqueueMissingLocked()
+                pumpLocked()
+            }
+        }
+    }
+
+    private fun clearRecoveredDegradedStateLocked() {
+        val demand = currentDemand ?: return
+        if (degradedState == null || demand.visibleHighKeys.isEmpty()) return
+        if (demand.budgetBlockedVisibleHighCount == 0 &&
+            demand.visibleHighKeys.all(highCache::contains) &&
+            committedHighKeys.containsAll(demand.visibleHighKeys)
+        ) {
+            degradedState = null
+            allocatorBlockedKeys.clear()
+        }
+    }
+
+    private fun memoryRequest(
+        request: HistoryRasterRequest,
+        priority: RenderMemoryAllocator.Priority,
+        resourceKind: RenderMemoryAllocator.ResourceKind,
+        residency: RenderMemoryAllocator.Residency,
+        demandRevision: Long,
+    ): RenderMemoryAllocator.Request = RenderMemoryAllocator.Request(
+        ownerId = memoryOwnerId,
+        paneId = memoryOwnerId,
+        documentId = historyDocumentId(request.key),
+        resourceKind = resourceKind,
+        priority = priority,
+        bucket = historyBucket(request.key),
+        demandRevision = demandRevision,
+        bytes = request.estimatedBytes,
+        residency = residency,
+        tag = request.key.toString(),
+        reclaimable = residency == RenderMemoryAllocator.Residency.RESIDENT,
+    )
+
+    private fun allocatorPriority(priority: HistoryRasterPriority): RenderMemoryAllocator.Priority = when (priority) {
+        HistoryRasterPriority.VISIBLE_HIGH -> RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH
+        HistoryRasterPriority.VISIBLE_BASE -> RenderMemoryAllocator.Priority.VISIBLE_FALLBACK_BASE
+        HistoryRasterPriority.GUARD_HIGH -> RenderMemoryAllocator.Priority.GUARD
+        HistoryRasterPriority.NEAR_PAGE_BASE -> RenderMemoryAllocator.Priority.ADJACENT_BASE
+    }
+
+    private fun resourceKindFor(key: HistoryRasterKey): RenderMemoryAllocator.ResourceKind = when (key) {
+        is HistoryBaseKey -> RenderMemoryAllocator.ResourceKind.BASE
+        is HistoryHighKey -> RenderMemoryAllocator.ResourceKind.HIGH
+    }
+
+    private fun historyDocumentId(key: HistoryRasterKey): String =
+        "${key.pageIdentity.content.noteId}:${key.pageIdentity.content.branchId}"
+
+    private fun historyBucket(key: HistoryRasterKey): String = when (key) {
+        is HistoryBaseKey -> key.rasterScale.permille.toString()
+        is HistoryHighKey -> key.scaleBucket.permille.toString()
+    }
+
+    private fun currentCacheResidentBytesForAllocator(): Long =
+        baseCache.residentBytes() + highCache.residentBytes()
 }

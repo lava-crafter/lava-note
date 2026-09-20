@@ -2,6 +2,7 @@ package com.lavacrafter.notes.ink.image
 
 import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
+import com.lavacrafter.notes.ink.RenderMemoryAllocator
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -31,6 +32,65 @@ class ImageRenderCoordinatorTest {
 
             assertEquals(1, decoder.calls.get())
         } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun staleDemandDoesNotReplaceAllocatorWorkingSet() {
+        val allocator = RenderMemoryAllocator(capBytes = 1L * 1024L * 1024L)
+        val decoder = FakeDecoder(blockFirst = true)
+        val coordinator = ImageRenderCoordinator(
+            decoder = decoder,
+            cacheBytes = allocator.capBytes,
+            memoryAllocator = allocator,
+            memoryOwnerId = "image-working-set-test",
+        )
+        val first = request("images/first.png", 128)
+        val second = request("images/second.png", 128)
+        try {
+            coordinator.publishDemand(ImageDemand(2L, listOf(first, second)))
+            assertTrue(decoder.firstStarted.await(2, TimeUnit.SECONDS))
+            val beforeStale = allocator.snapshot()
+
+            coordinator.publishDemand(ImageDemand(1L, listOf(first)))
+
+            val afterStale = allocator.snapshot()
+            assertEquals(beforeStale.generation, afterStale.generation)
+            assertEquals(2L, coordinator.snapshot().demandRevision)
+        } finally {
+            decoder.releaseFirst.countDown()
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun clearedDemandCannotBeRepublishedAtItsOldRevision() {
+        val allocator = RenderMemoryAllocator(capBytes = 1L * 1024L * 1024L)
+        val decoder = FakeDecoder(blockFirst = true)
+        val coordinator = ImageRenderCoordinator(
+            decoder = decoder,
+            cacheBytes = allocator.capBytes,
+            memoryAllocator = allocator,
+            memoryOwnerId = "image-clear-working-set-test",
+        )
+        val request = request("images/cleared.png", 128)
+        try {
+            coordinator.publishDemand(ImageDemand(1L, listOf(request)))
+            assertTrue(decoder.firstStarted.await(2, TimeUnit.SECONDS))
+            coordinator.clearDemand()
+            val afterClear = allocator.snapshot()
+
+            coordinator.publishDemand(ImageDemand(1L, listOf(request)))
+
+            val afterStale = allocator.snapshot()
+            assertEquals(afterClear.generation, afterStale.generation)
+            assertEquals(2L, coordinator.snapshot().demandRevision)
+
+            coordinator.publishDemand(ImageDemand(2L, listOf(request)))
+            assertTrue(allocator.snapshot().generation > afterStale.generation)
+        } finally {
+            decoder.releaseFirst.countDown()
             coordinator.close()
         }
     }
@@ -317,6 +377,65 @@ class ImageRenderCoordinatorTest {
         } finally {
             coordinator.close()
         }
+    }
+
+    @Test
+    fun removedInflightDemandReleasesAllocatorReservation() {
+        val allocator = RenderMemoryAllocator(capBytes = 1L * 1024L * 1024L)
+        val decoder = FakeDecoder(blockFirst = true)
+        val coordinator = ImageRenderCoordinator(
+            decoder = decoder,
+            cacheBytes = allocator.capBytes,
+            memoryAllocator = allocator,
+            memoryOwnerId = "image-stale-test",
+        )
+        val inflight = request("images/stale.png", 128)
+        try {
+            coordinator.publishDemand(ImageDemand(1L, listOf(inflight)))
+            assertTrue(decoder.firstStarted.await(2, TimeUnit.SECONDS))
+            assertEquals(inflight.estimatedMaximumBytes, allocator.snapshot().transientBytes)
+
+            coordinator.publishDemand(ImageDemand.empty(2L))
+            decoder.releaseFirst.countDown()
+
+            assertTrue(eventually { allocator.snapshot().grantedBytes == 0L })
+            assertTrue(decoder.decodedBitmaps.single().isRecycled)
+            assertEquals(0, coordinator.snapshot().cacheEntryCount)
+        } finally {
+            decoder.releaseFirst.countDown()
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun sameKeyReplacementReleasesOldBitmapLeaseByIdentity() {
+        val allocator = RenderMemoryAllocator(capBytes = 1L * 1024L * 1024L)
+        val decoder = FakeDecoder()
+        val coordinator = ImageRenderCoordinator(
+            decoder = decoder,
+            cacheBytes = allocator.capBytes,
+            memoryAllocator = allocator,
+            memoryOwnerId = "image-replacement-test",
+        )
+        val request = request("images/replaced.png", 128)
+        try {
+            coordinator.publishDemand(ImageDemand(1L, listOf(request)))
+            assertTrue(eventually { coordinator.snapshot().cacheEntryCount == 1 })
+            val first = decoder.decodedBitmaps.single()
+            first.recycle()
+
+            coordinator.publishDemand(ImageDemand(2L, listOf(request)))
+
+            assertTrue(eventually { decoder.calls.get() == 2 && coordinator.snapshot().cacheEntryCount == 1 })
+            assertTrue(eventually {
+                val snapshot = allocator.snapshot()
+                snapshot.residentBytes == coordinator.snapshot().cacheBytes &&
+                    snapshot.shadowResidentDeltaBytes == 0L
+            })
+        } finally {
+            coordinator.close()
+        }
+        assertEquals(0L, allocator.snapshot().grantedBytes)
     }
 
     private fun coordinator(

@@ -572,7 +572,10 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
             snapshot.drawnExactHighTileCount == snapshot.visibleTileCount &&
             snapshot.drawnHighBucketPermille == snapshot.targetHighBucketPermille &&
             (snapshot.terminalVisibleFailureCount ?: 0) == 0 &&
-            snapshot.pressureReplanAwaitingRepublish == false
+            snapshot.pressureReplanAwaitingRepublish == false &&
+            snapshot.qualityDegraded == false &&
+            (snapshot.allocatorCapBytes ?: 0L) > 0L &&
+            (snapshot.allocatorGrantedBytes ?: Long.MAX_VALUE) <= (snapshot.allocatorCapBytes ?: -1L)
 
     private fun assertExactHighConvergence(snapshots: List<PdfRenderDebugSnapshot>) {
         assertTrue("Final PDF snapshots must not be empty", snapshots.isNotEmpty())

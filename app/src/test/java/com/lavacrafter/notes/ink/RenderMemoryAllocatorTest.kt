@@ -1,0 +1,338 @@
+package com.lavacrafter.notes.ink
+
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RenderMemoryAllocatorTest {
+    @Test
+    fun acquireResizeTransferReleaseConservesBytesWithoutDoubleCounting() {
+        val allocator = RenderMemoryAllocator(capBytes = 100L)
+        val consumer = allocator.registerConsumer("pdf")
+
+        val lease = consumer.reserve(request("pdf", 60L))
+            .let { it as RenderMemoryAllocator.Reservation.Granted }
+            .lease
+        assertEquals(60L, allocator.snapshot().transientBytes)
+
+        assertTrue(consumer.resize(lease, 40L))
+        assertTrue(consumer.transfer(lease, RenderMemoryAllocator.Residency.RESIDENT))
+
+        val resident = allocator.snapshot()
+        assertEquals(40L, resident.grantedBytes)
+        assertEquals(0L, resident.transientBytes)
+        assertEquals(40L, resident.residentBytes)
+
+        consumer.release(lease)
+        assertEquals(0L, allocator.snapshot().grantedBytes)
+        consumer.close()
+    }
+
+    @Test
+    fun deniedResizeGrowthRecoversWhenOnlyGrowthBytesBecomeAvailable() {
+        val allocator = RenderMemoryAllocator(capBytes = 100L)
+        lateinit var grower: RenderMemoryAllocator.ConsumerHandle
+        lateinit var growingLease: RenderMemoryAllocator.Lease
+        val recovered = AtomicBoolean(false)
+        grower = allocator.registerConsumer(
+            "grower",
+            RenderMemoryAllocator.ConsumerCallbacks(
+                onBudgetAvailable = {
+                    recovered.set(grower.resize(growingLease, 100L))
+                },
+            ),
+        )
+        growingLease = (grower.reserve(request("grower", 60L)) as RenderMemoryAllocator.Reservation.Granted).lease
+        val blocker = allocator.registerConsumer("blocker")
+        val blockingLease = (blocker.reserve(request("blocker", 40L)) as
+            RenderMemoryAllocator.Reservation.Granted).lease
+
+        assertFalse(grower.resize(growingLease, 100L))
+        blocker.release(blockingLease)
+
+        assertTrue(recovered.get())
+        assertEquals(100L, allocator.snapshot().grantedBytes)
+    }
+
+    @Test
+    fun reservationOnClosedHandleIsCountedAsDenied() {
+        val allocator = RenderMemoryAllocator(capBytes = 100L)
+        val consumer = allocator.registerConsumer("closed")
+        consumer.close()
+
+        val result = consumer.reserve(request("closed", 10L))
+
+        assertTrue(result is RenderMemoryAllocator.Reservation.Denied)
+        assertEquals(1L, allocator.snapshot().deniedCount)
+    }
+
+    @Test
+    fun unregisterReleasesTransientResidentAndWorkingSetState() {
+        val allocator = RenderMemoryAllocator(capBytes = 100L)
+        val consumer = allocator.registerConsumer("history")
+        val transient = (consumer.reserve(request("history", 30L)) as RenderMemoryAllocator.Reservation.Granted).lease
+        val resident = (consumer.reserve(request("history", 40L)) as RenderMemoryAllocator.Reservation.Granted).lease
+        consumer.transfer(resident, RenderMemoryAllocator.Residency.RESIDENT)
+        consumer.publishWorkingSet(listOf(workingSet("history", 80L)))
+
+        consumer.unregisterConsumer()
+
+        val snapshot = allocator.snapshot()
+        assertEquals(0L, snapshot.grantedBytes)
+        assertEquals(0, snapshot.leaseCount)
+        assertEquals(0, snapshot.consumerCount)
+        assertEquals(0L, snapshot.totalVisibleExactWorkingSetBytes)
+        // A stale lease is harmless after lifecycle teardown.
+        consumer.release(transient)
+    }
+
+    @Test
+    fun visibleExactSynchronouslyReclaimsSpeculativeAndCallbackCanReenter() {
+        val allocator = RenderMemoryAllocator(capBytes = 100L)
+        lateinit var speculative: RenderMemoryAllocator.ConsumerHandle
+        lateinit var speculativeLease: RenderMemoryAllocator.Lease
+        val callbackReentered = AtomicBoolean(false)
+        speculative = allocator.registerConsumer(
+            "image",
+            RenderMemoryAllocator.ConsumerCallbacks(
+                onReclaim = { reclaim ->
+                    assertTrue(reclaim.leaseIds.contains(speculativeLease.id))
+                    // Both calls reenter allocator state and must not deadlock.
+                    allocator.snapshot()
+                    speculative.release(speculativeLease)
+                    callbackReentered.set(true)
+                },
+            ),
+        )
+        speculativeLease = (speculative.reserve(
+            request(
+                owner = "image",
+                bytes = 80L,
+                priority = RenderMemoryAllocator.Priority.SPECULATIVE,
+                residency = RenderMemoryAllocator.Residency.RESIDENT,
+            ),
+        ) as RenderMemoryAllocator.Reservation.Granted).lease
+        val visible = allocator.registerConsumer("pdf")
+
+        val result = visible.reserve(
+            request("pdf", 70L, RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH),
+        )
+
+        assertTrue(callbackReentered.get())
+        assertTrue(result is RenderMemoryAllocator.Reservation.Granted)
+        assertEquals(70L, allocator.snapshot().grantedBytes)
+    }
+
+    @Test
+    fun visibleExactCanReclaimSameConsumersSpeculativeLease() {
+        val allocator = RenderMemoryAllocator(capBytes = 100L)
+        lateinit var consumer: RenderMemoryAllocator.ConsumerHandle
+        lateinit var speculative: RenderMemoryAllocator.Lease
+        consumer = allocator.registerConsumer(
+            "mixed",
+            RenderMemoryAllocator.ConsumerCallbacks(onReclaim = { reclaim ->
+                if (speculative.id in reclaim.leaseIds) consumer.release(speculative)
+            }),
+        )
+        speculative = (consumer.reserve(request(
+            "mixed",
+            80L,
+            RenderMemoryAllocator.Priority.SPECULATIVE,
+            RenderMemoryAllocator.Residency.RESIDENT,
+        )) as RenderMemoryAllocator.Reservation.Granted).lease
+
+        val visible = consumer.reserve(request(
+            "mixed",
+            70L,
+            RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH,
+        ))
+
+        assertTrue(visible is RenderMemoryAllocator.Reservation.Granted)
+        assertEquals(70L, allocator.snapshot().grantedBytes)
+    }
+
+    @Test
+    fun lowerPriorityCannotConsumeReservedTransitionHeadroom() {
+        val allocator = RenderMemoryAllocator(capBytes = 100L, transitionHeadroomBytes = 20L)
+        val speculative = allocator.registerConsumer("spec")
+        assertTrue(speculative.reserve(request(
+            "spec",
+            80L,
+            RenderMemoryAllocator.Priority.SPECULATIVE,
+        )) is RenderMemoryAllocator.Reservation.Granted)
+        assertTrue(speculative.reserve(request(
+            "spec",
+            1L,
+            RenderMemoryAllocator.Priority.SPECULATIVE,
+        )) is RenderMemoryAllocator.Reservation.Denied)
+
+        val transition = allocator.registerConsumer("transition")
+        assertTrue(transition.reserve(request(
+            "transition",
+            20L,
+            RenderMemoryAllocator.Priority.TRANSITION_HEADROOM,
+        )) is RenderMemoryAllocator.Reservation.Granted)
+        assertEquals(100L, allocator.snapshot().grantedBytes)
+    }
+
+    @Test
+    fun pdfHistoryAndScratchShareOneCapAndTransferIsSingleAccounting() {
+        val allocator = RenderMemoryAllocator(capBytes = 100L)
+        val pdf = allocator.registerConsumer("pdf")
+        val history = allocator.registerConsumer("history")
+        val pdfLease = (pdf.reserve(request("pdf", 35L)) as RenderMemoryAllocator.Reservation.Granted).lease
+        val historyLease = (history.reserve(request("history", 45L)) as RenderMemoryAllocator.Reservation.Granted).lease
+        pdf.transfer(pdfLease, RenderMemoryAllocator.Residency.RESIDENT)
+        history.transfer(historyLease, RenderMemoryAllocator.Residency.RESIDENT)
+
+        val scratch = pdf.reserve(request("pdf", 20L, resource = RenderMemoryAllocator.ResourceKind.SCRATCH))
+        assertTrue(scratch is RenderMemoryAllocator.Reservation.Granted)
+        assertEquals(100L, allocator.snapshot().grantedBytes)
+        pdf.transfer((scratch as RenderMemoryAllocator.Reservation.Granted).lease,
+            RenderMemoryAllocator.Residency.RESIDENT)
+        assertEquals(100L, allocator.snapshot().grantedBytes)
+    }
+
+    @Test
+    fun releaseNotifiesDeniedConsumerAndAllowsAutomaticRetry() {
+        val allocator = RenderMemoryAllocator(capBytes = 100L)
+        val holder = allocator.registerConsumer("holder")
+        val held = (holder.reserve(request(
+            "holder",
+            100L,
+            RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH,
+            RenderMemoryAllocator.Residency.RESIDENT,
+        )) as RenderMemoryAllocator.Reservation.Granted).lease
+        lateinit var waiter: RenderMemoryAllocator.ConsumerHandle
+        val recovered = AtomicBoolean(false)
+        waiter = allocator.registerConsumer(
+            "waiter",
+            RenderMemoryAllocator.ConsumerCallbacks(
+                onBudgetAvailable = {
+                    recovered.set(waiter.reserve(request(
+                        "waiter",
+                        100L,
+                        RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH,
+                    )) is RenderMemoryAllocator.Reservation.Granted)
+                },
+            ),
+        )
+        assertTrue(waiter.reserve(request(
+            "waiter",
+            100L,
+            RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH,
+        )) is RenderMemoryAllocator.Reservation.Denied)
+
+        holder.release(held)
+
+        assertTrue(recovered.get())
+        assertEquals(100L, allocator.snapshot().grantedBytes)
+    }
+
+    @Test
+    fun workingSetPlanAggregatesAllPanesWithGeneration() {
+        val allocator = RenderMemoryAllocator(capBytes = 100L)
+        val first = allocator.registerConsumer("pane-1")
+        val second = allocator.registerConsumer("pane-2")
+        val firstPlan = first.publishWorkingSet(listOf(workingSet("pane-1", 60L)))
+        val secondPlan = second.publishWorkingSet(listOf(workingSet("pane-2", 50L)))
+
+        assertTrue(secondPlan.generation > firstPlan.generation)
+        assertEquals(110L, secondPlan.totalVisibleExactBytes)
+        assertEquals(50L, secondPlan.ownerVisibleExactBytes)
+        assertFalse(secondPlan.fitsProcessCap)
+    }
+
+    @Test
+    fun workingSetAccountingSaturatesInsteadOfOverflowing() {
+        val allocator = RenderMemoryAllocator(capBytes = Long.MAX_VALUE)
+        val first = allocator.registerConsumer("pane-1")
+        val second = allocator.registerConsumer("pane-2")
+        first.publishWorkingSet(listOf(workingSet("pane-1", Long.MAX_VALUE)))
+
+        val plan = second.publishWorkingSet(listOf(workingSet("pane-2", Long.MAX_VALUE)))
+
+        assertEquals(Long.MAX_VALUE, plan.totalVisibleExactBytes)
+        assertFalse(plan.fitsProcessCap)
+    }
+
+    @Test
+    fun concurrentReservationsNeverExceedCap() {
+        val allocator = RenderMemoryAllocator(capBytes = 100L)
+        val consumers = (0 until 8).map { allocator.registerConsumer("owner-$it") }
+        val start = CountDownLatch(1)
+        val done = CountDownLatch(consumers.size)
+        val maximum = AtomicLong(0L)
+        val executor = Executors.newFixedThreadPool(consumers.size)
+        consumers.forEachIndexed { index, consumer ->
+            executor.execute {
+                start.await()
+                repeat(100) { iteration ->
+                    val result = consumer.reserve(request("owner-$index", 10L, tag = "$index-$iteration"))
+                    if (result is RenderMemoryAllocator.Reservation.Granted) {
+                        maximum.accumulateAndGet(allocator.snapshot().grantedBytes, ::maxOf)
+                        consumer.release(result.lease)
+                    }
+                }
+                done.countDown()
+            }
+        }
+        start.countDown()
+
+        assertTrue(done.await(5L, TimeUnit.SECONDS))
+        executor.shutdownNow()
+        assertTrue(maximum.get() <= 100L)
+        assertTrue(allocator.snapshot().grantedBytes <= 100L)
+    }
+
+    @Test
+    fun shadowAccountingReportsResidentDelta() {
+        val reported = AtomicLong(45L)
+        val allocator = RenderMemoryAllocator(capBytes = 100L)
+        val consumer = allocator.registerConsumer(
+            "pdf",
+            RenderMemoryAllocator.ConsumerCallbacks(currentResidentBytes = reported::get),
+        )
+        val lease = (consumer.reserve(request("pdf", 40L)) as RenderMemoryAllocator.Reservation.Granted).lease
+        consumer.transfer(lease, RenderMemoryAllocator.Residency.RESIDENT)
+
+        val snapshot = allocator.snapshot()
+        assertEquals(45L, snapshot.shadowReportedResidentBytes)
+        assertEquals(5L, snapshot.shadowResidentDeltaBytes)
+    }
+
+    private fun workingSet(owner: String, bytes: Long) = request(
+        owner = owner,
+        bytes = bytes,
+        priority = RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH,
+        resource = RenderMemoryAllocator.ResourceKind.WORKING_SET,
+        residency = RenderMemoryAllocator.Residency.RESIDENT,
+    )
+
+    private fun request(
+        owner: String,
+        bytes: Long,
+        priority: RenderMemoryAllocator.Priority = RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH,
+        residency: RenderMemoryAllocator.Residency = RenderMemoryAllocator.Residency.TRANSIENT,
+        resource: RenderMemoryAllocator.ResourceKind = RenderMemoryAllocator.ResourceKind.HIGH,
+        tag: String = "$owner-$bytes-$priority",
+    ) = RenderMemoryAllocator.Request(
+        ownerId = owner,
+        paneId = owner,
+        documentId = "document",
+        resourceKind = resource,
+        priority = priority,
+        bucket = "1000",
+        demandRevision = 1L,
+        bytes = bytes,
+        residency = residency,
+        tag = tag,
+        reclaimable = residency == RenderMemoryAllocator.Residency.RESIDENT,
+    )
+}

@@ -24,6 +24,7 @@ import com.lavacrafter.notes.ink.HistoryPrefetchThermalLevel
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.InkHistoryRenderer
 import com.lavacrafter.notes.ink.RenderMemoryCoordinator
+import com.lavacrafter.notes.ink.RenderMemoryAllocator
 import com.lavacrafter.notes.ink.confirmRenderedStrokes
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import java.util.concurrent.atomic.AtomicLong
@@ -35,6 +36,8 @@ internal class BaseHighInkHistoryRenderer(
     highCacheBytes: Long,
     transitionHeadroomBytes: Long = highCacheBytes,
     rasterizer: HistoryRasterizer = AndroidHistoryRasterizer(),
+    memoryAllocator: RenderMemoryAllocator? = null,
+    memoryOwnerId: String = "history-test-${OWNER_SEQUENCE.incrementAndGet()}",
 ) : InkHistoryRenderer {
     private data class MutationAnalysis(
         val dirtyBoundsByPageId: Map<Long, List<HistoryRect>>,
@@ -53,15 +56,18 @@ internal class BaseHighInkHistoryRenderer(
 
     companion object {
         private const val BASE_CACHE_RATIO = 0.45f
+        private val OWNER_SEQUENCE = AtomicLong(0L)
 
         fun create(context: Context): BaseHighInkHistoryRenderer {
             val memoryBudget = RenderMemoryCoordinator.resolveBudget(context)
-            val budget = memoryBudget.historyCacheBytes.toLong()
-            val baseBytes = (budget * BASE_CACHE_RATIO).toLong().coerceAtLeast(1L)
+            val sharedCap = memoryBudget.totalBytes.toLong()
             return BaseHighInkHistoryRenderer(
-                baseCacheBytes = baseBytes,
-                highCacheBytes = (budget - baseBytes).coerceAtLeast(1L),
+                // BASE/HIGH ratios remain planning hints only; the shared broker owns admission.
+                baseCacheBytes = sharedCap,
+                highCacheBytes = sharedCap,
                 transitionHeadroomBytes = memoryBudget.historyScratchBytes.toLong(),
+                memoryAllocator = RenderMemoryCoordinator.allocator(context),
+                memoryOwnerId = "history-${OWNER_SEQUENCE.incrementAndGet()}",
             )
         }
     }
@@ -76,6 +82,8 @@ internal class BaseHighInkHistoryRenderer(
         highCacheBytes = highCacheBytes,
         transitionHeadroomBytes = transitionHeadroomBytes,
         onResourceReady = ::onResourceReady,
+        memoryAllocator = memoryAllocator,
+        memoryOwnerId = memoryOwnerId,
     )
 
     private var scene: HistoryInkSceneSnapshot? = null
@@ -396,8 +404,7 @@ internal class BaseHighInkHistoryRenderer(
         val visibleHighKeys = currentDemand.visibleHighKeys
         val committedCurrentCount = visibleHighKeys.count { it in committedKeys && coordinator.getHigh(it) != null }
         val coordinatorSnapshot = coordinator.snapshot()
-        val exactMissCount = (visibleHighKeys.size - committedCurrentCount).coerceAtLeast(0) +
-            coordinatorSnapshot.budgetBlockedVisibleHighCount
+        val exactMissCount = (visibleHighKeys.size - committedCurrentCount).coerceAtLeast(0)
         val visibleInkTileCount = currentDemand.visibleHigh.count { request ->
             request.page.strokes.any { stroke ->
                 stroke.documentBounds?.intersects(request.renderDocumentRect) != false
@@ -408,7 +415,7 @@ internal class BaseHighInkHistoryRenderer(
         }
         val frameDiagnostics = HistoryTileFrameDiagnostics(
                 frameId = state.historyFrameId,
-                visibleTileCount = visibleHighKeys.size + coordinatorSnapshot.budgetBlockedVisibleHighCount,
+                visibleTileCount = visibleHighKeys.size,
                 visibleTileRange = visibleHighKeys.boundsLabel(),
                 // Draw-only BASE/HIGH never performs a synchronous current-frame raster.
                 renderedCurrentCount = 0,
@@ -440,7 +447,7 @@ internal class BaseHighInkHistoryRenderer(
                     key != null && (coordinator.getBase(key) != null || coordinator.getContinuityBase(page.identity) != null)
                 },
                 pendingExactComplete = exactMissCount == 0,
-                targetRequiredTileCount = visibleHighKeys.size + coordinatorSnapshot.budgetBlockedVisibleHighCount,
+                targetRequiredTileCount = visibleHighKeys.size,
                 targetExactCandidateCount = committedCurrentCount,
                 replacementCommitted = visibleHighKeys.isNotEmpty() && exactMissCount == 0,
                 minimumReachableViewportScale = state.minimumReachableViewportScale,
@@ -496,6 +503,7 @@ internal class BaseHighInkHistoryRenderer(
     override fun close() {
         readyCallback = null
         coordinator.close()
+        RenderMemoryCoordinator.unregisterHistoryRenderer(this)
     }
 
     private fun drawBase(

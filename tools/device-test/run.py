@@ -54,6 +54,9 @@ PDF_REGRESSION_TEST_CLASSES = (
 PDF_MOTION_REGRESSION_TEST_CLASSES = (
     "com.lavacrafter.notes.ink.pdf.PdfFastScrollTapStopConvergenceDeviceTest",
 )
+RENDER_MEMORY_TEST_CLASSES = (
+    "com.lavacrafter.notes.ink.RenderMemoryAllocatorMultiPaneDeviceTest",
+)
 PDF_PERFORMANCE_LOG_TAGS = (
     "PageBackgroundRenderer",
     "PdfRenderCoordinator",
@@ -1662,6 +1665,8 @@ def instrumentation_args(run_id: str, suite: str, extra_args: dict[str, str] | N
         args += ["-e", "class", ",".join(PDF_REGRESSION_TEST_CLASSES)]
     elif suite == "pdf-motion-regression":
         args += ["-e", "class", ",".join(PDF_MOTION_REGRESSION_TEST_CLASSES)]
+    elif suite == "render-memory":
+        args += ["-e", "class", ",".join(RENDER_MEMORY_TEST_CLASSES)]
     elif suite == "landscape":
         args += ["-e", "class", ",".join(LANDSCAPE_TEST_CLASSES)]
     elif suite in suite_packages:

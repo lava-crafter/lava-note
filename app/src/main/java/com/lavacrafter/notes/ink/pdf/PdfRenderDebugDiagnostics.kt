@@ -60,6 +60,9 @@ data class PdfRenderDebugSnapshot(
     val pressureFailedBucketPermille: Int? = null,
     val pressureSuggestedBucketPermille: Int? = null,
     val terminalVisibleFailureCount: Int? = null,
+    val allocatorPlanGeneration: Long? = null,
+    val allocatorGrantedBytes: Long? = null,
+    val allocatorCapBytes: Long? = null,
 )
 
 /** One admitted visible HIGH raster; separate from a later cache-hit draw snapshot. */

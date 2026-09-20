@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.ink.history
 
 import android.graphics.Bitmap
+import com.lavacrafter.notes.ink.RenderMemoryAllocator
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -30,6 +31,71 @@ class HistoryRenderCoordinatorTest {
             assertEquals(1, rasterizer.callCount.get())
             assertEquals(setOf(request.key), coordinator.committedHighKeys())
         } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun staleDemandDoesNotReplaceAllocatorWorkingSet() {
+        val allocator = RenderMemoryAllocator(capBytes = 1L * 1024L * 1024L)
+        val rasterizer = FakeRasterizer(blockCall = 1)
+        val coordinator = HistoryRenderCoordinator(
+            rasterizer = rasterizer,
+            baseCacheBytes = allocator.capBytes,
+            highCacheBytes = allocator.capBytes,
+            memoryAllocator = allocator,
+            memoryOwnerId = "history-working-set-test",
+        )
+        val first = highRequest(content, 0)
+        val second = highRequest(content, 1)
+        try {
+            coordinator.publishDemand(demand(2L, listOf(first, second)))
+            assertTrue(rasterizer.blockedCallStarted.await(2, TimeUnit.SECONDS))
+            val beforeStale = allocator.snapshot()
+
+            coordinator.publishDemand(demand(1L, listOf(first)))
+
+            val afterStale = allocator.snapshot()
+            assertEquals(beforeStale.generation, afterStale.generation)
+            assertEquals(
+                first.estimatedBytes + second.estimatedBytes,
+                afterStale.totalVisibleExactWorkingSetBytes,
+            )
+            assertEquals(2L, coordinator.snapshot().demandRevision)
+        } finally {
+            rasterizer.releaseBlockedCall.countDown()
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun clearedDemandCannotBeRepublishedAtItsOldRevision() {
+        val allocator = RenderMemoryAllocator(capBytes = 1L * 1024L * 1024L)
+        val rasterizer = FakeRasterizer(blockCall = 1)
+        val coordinator = HistoryRenderCoordinator(
+            rasterizer = rasterizer,
+            baseCacheBytes = allocator.capBytes,
+            highCacheBytes = allocator.capBytes,
+            memoryAllocator = allocator,
+            memoryOwnerId = "history-clear-working-set-test",
+        )
+        val request = highRequest(content, 0)
+        try {
+            coordinator.publishDemand(demand(1L, listOf(request)))
+            assertTrue(rasterizer.blockedCallStarted.await(2, TimeUnit.SECONDS))
+            coordinator.clearDemand()
+            val afterClear = allocator.snapshot()
+
+            coordinator.publishDemand(demand(1L, listOf(request)))
+
+            val afterStale = allocator.snapshot()
+            assertEquals(afterClear.generation, afterStale.generation)
+            assertEquals(0L, afterStale.totalVisibleExactWorkingSetBytes)
+
+            coordinator.publishDemand(demand(2L, listOf(request)))
+            assertEquals(request.estimatedBytes, allocator.snapshot().totalVisibleExactWorkingSetBytes)
+        } finally {
+            rasterizer.releaseBlockedCall.countDown()
             coordinator.close()
         }
     }
@@ -201,7 +267,7 @@ class HistoryRenderCoordinatorTest {
     }
 
     @Test
-    fun visibleHighSetLargerThanBudgetIsSuppressedWithoutPermanentPendingWork() {
+    fun visibleHighSetLargerThanBudgetPreservesDesiredDemandInExplicitDegradedState() {
         val rasterizer = FakeRasterizer()
         val coordinator = HistoryRenderCoordinator(
             rasterizer = rasterizer,
@@ -213,11 +279,15 @@ class HistoryRenderCoordinatorTest {
         try {
             val accepted = coordinator.publishDemand(demand(1L, listOf(first, second)))
 
-            assertTrue(accepted.visibleHigh.isEmpty())
+            assertEquals(listOf(first, second), accepted.visibleHigh)
             assertEquals(2, accepted.budgetBlockedVisibleHighCount)
             assertTrue(eventually { !coordinator.hasPendingWork() })
             assertEquals(0, rasterizer.callCount.get())
             assertEquals(2, coordinator.snapshot().budgetBlockedVisibleHighCount)
+            assertEquals(
+                HistoryDegradedReason.LOCAL_CACHE_LIMIT,
+                coordinator.snapshot().degradedState?.reason,
+            )
         } finally {
             coordinator.close()
         }
@@ -389,7 +459,8 @@ class HistoryRenderCoordinatorTest {
                 ),
             )
 
-            assertTrue(accepted.visibleHigh.isEmpty())
+            assertEquals(listOf(first, second), accepted.visibleHigh)
+            assertEquals(2, accepted.budgetBlockedVisibleHighCount)
             assertTrue(eventually { coordinator.mutationTransitionKind() == HistoryMutationKind.NONE })
             assertNotNull(coordinator.getBase(currentBase.key as HistoryBaseKey))
             assertEquals(null, coordinator.getContinuityBase(currentBase.key.pageIdentity))
@@ -462,6 +533,54 @@ class HistoryRenderCoordinatorTest {
         } finally {
             coordinator.close()
         }
+    }
+
+    @Test
+    fun globalBudgetDenialPreservesHistoryHighAndRecoversAfterRelease() {
+        val allocator = RenderMemoryAllocator(capBytes = 64L)
+        val blocker = allocator.registerConsumer("blocker")
+        val held = (blocker.reserve(
+            RenderMemoryAllocator.Request(
+                ownerId = "blocker",
+                paneId = "blocker",
+                documentId = "other",
+                resourceKind = RenderMemoryAllocator.ResourceKind.HIGH,
+                priority = RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH,
+                bucket = "1000",
+                demandRevision = 1L,
+                bytes = 64L,
+                residency = RenderMemoryAllocator.Residency.RESIDENT,
+                tag = "held",
+            ),
+        ) as RenderMemoryAllocator.Reservation.Granted).lease
+        val rasterizer = FakeRasterizer()
+        val coordinator = HistoryRenderCoordinator(
+            rasterizer = rasterizer,
+            baseCacheBytes = 1_024L,
+            highCacheBytes = 1_024L,
+            memoryAllocator = allocator,
+            memoryOwnerId = "history-under-test",
+        )
+        val request = highRequest(content, 0)
+        try {
+            val accepted = coordinator.publishDemand(demand(1L, listOf(request)))
+
+            assertEquals(listOf(request), accepted.visibleHigh)
+            assertTrue(eventually {
+                coordinator.snapshot().degradedState?.reason == HistoryDegradedReason.GLOBAL_BUDGET
+            })
+            assertEquals(0, rasterizer.callCount.get())
+
+            blocker.release(held)
+
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(request.key) })
+            assertEquals(null, coordinator.snapshot().degradedState)
+            assertTrue(allocator.snapshot().grantedBytes <= allocator.capBytes)
+        } finally {
+            coordinator.close()
+            blocker.close()
+        }
+        assertEquals(0L, allocator.snapshot().grantedBytes)
     }
 
     private fun coordinator(rasterizer: HistoryRasterizer) = HistoryRenderCoordinator(
