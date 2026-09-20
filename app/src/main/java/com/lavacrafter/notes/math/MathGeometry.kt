@@ -35,8 +35,9 @@ private const val LARGE_LINE_LENGTH = 10_000.0
 private const val GEOMETRY_EPSILON = 1e-9
 private const val NUMERICAL_EPSILON = 1e-4f
 private const val FUNCTION_INTERSECTION_MIN_SAMPLES = 512
-private const val FUNCTION_INTERSECTION_MAX_SAMPLES = 4096
+private const val FUNCTION_INTERSECTION_MAX_SAMPLES = MAX_FUNCTION_SAMPLE_POINTS
 private const val FUNCTION_ROOT_TOLERANCE = 1e-6
+private const val FUNCTION_VIEWPORT_EXPANSION_FRACTION = 0.05f
 
 fun midpoint(first: MathPoint, second: MathPoint): MathPoint {
     return MathPoint((first.x + second.x) * 0.5, (first.y + second.y) * 0.5)
@@ -272,8 +273,14 @@ fun nearestIntersection(
     searchOrientation: GraphOrientation = GraphOrientation.Y_OF_X
 ): MathPoint? {
     val candidates = mutableListOf<MathPoint>()
+    val searchBounds = objects.map { intersectionSearchBounds(it, viewport) }
     for (firstIndex in 0 until objects.lastIndex) {
         for (secondIndex in firstIndex + 1 until objects.size) {
+            val firstBounds = searchBounds[firstIndex]
+            val secondBounds = searchBounds[secondIndex]
+            if (firstBounds != null && secondBounds != null && !RectF.intersects(firstBounds, secondBounds)) {
+                continue
+            }
             candidates += intersectionsBetween(objects[firstIndex], objects[secondIndex], viewport)
         }
     }
@@ -293,6 +300,52 @@ fun nearestIntersection(
         limitedCandidates
     }
     return rangedCandidates.minByOrNull { it.distanceTo(guess) }
+}
+
+/** Conservative broad-phase bounds; null means the pair must proceed to exact intersection. */
+private fun intersectionSearchBounds(geoObject: GeoObject, viewport: RectF?): RectF? = when (geoObject) {
+    is GeoObject.Point -> RectF(
+        geoObject.x.toFloat() - NUMERICAL_EPSILON,
+        geoObject.y.toFloat() - NUMERICAL_EPSILON,
+        geoObject.x.toFloat() + NUMERICAL_EPSILON,
+        geoObject.y.toFloat() + NUMERICAL_EPSILON,
+    )
+    is GeoObject.Circle -> RectF(
+        (geoObject.centerX - geoObject.radius).toFloat() - NUMERICAL_EPSILON,
+        (geoObject.centerY - geoObject.radius).toFloat() - NUMERICAL_EPSILON,
+        (geoObject.centerX + geoObject.radius).toFloat() + NUMERICAL_EPSILON,
+        (geoObject.centerY + geoObject.radius).toFloat() + NUMERICAL_EPSILON,
+    )
+    is GeoObject.LineSegment -> {
+        if (geoObject.representation != LineRepresentation.SEGMENT && viewport == null) {
+            null
+        } else {
+            val points = sampleRepresentedLine(geoObject, viewport)
+            RectF(
+                points.minOf(Offset::x) - NUMERICAL_EPSILON,
+                points.minOf(Offset::y) - NUMERICAL_EPSILON,
+                points.maxOf(Offset::x) + NUMERICAL_EPSILON,
+                points.maxOf(Offset::y) + NUMERICAL_EPSILON,
+            )
+        }
+    }
+    is GeoObject.FunctionGraph -> viewport?.let { source ->
+        val expanded = RectF(source).apply {
+            inset(
+                -width() * FUNCTION_VIEWPORT_EXPANSION_FRACTION,
+                -height() * FUNCTION_VIEWPORT_EXPANSION_FRACTION,
+            )
+        }
+        val axisRange = graphAxisRange(geoObject, expanded) ?: return@let null
+        when (geoObject.orientation) {
+            GraphOrientation.Y_OF_X -> RectF(
+                axisRange.start.toFloat(), expanded.top, axisRange.end.toFloat(), expanded.bottom,
+            )
+            GraphOrientation.X_OF_Y -> RectF(
+                expanded.left, axisRange.start.toFloat(), expanded.right, axisRange.end.toFloat(),
+            )
+        }
+    }
 }
 
 fun nearestZeroPoint(
@@ -669,9 +722,16 @@ private fun graphAxisRange(graph: GeoObject.FunctionGraph, viewport: RectF?): Ax
         GraphOrientation.Y_OF_X -> fallbackViewport.right
         GraphOrientation.X_OF_Y -> fallbackViewport.bottom
     }
-    val start = graph.domainStart ?: viewportStart.toDouble()
-    val end = graph.domainEnd ?: viewportEnd.toDouble()
-    return orderedRange(start, end)
+    val graphRange = orderedRange(
+        graph.domainStart ?: viewportStart.toDouble(),
+        graph.domainEnd ?: viewportEnd.toDouble(),
+    ) ?: return null
+    if (viewport == null) return graphRange
+
+    val viewportSpan = (viewportEnd - viewportStart).coerceAtLeast(1f)
+    val expansion = viewportSpan * FUNCTION_VIEWPORT_EXPANSION_FRACTION
+    val viewportRange = orderedRange(viewportStart - expansion, viewportEnd + expansion) ?: return null
+    return graphRange.intersect(viewportRange)
 }
 
 private fun axisInGraphRange(graph: GeoObject.FunctionGraph, axis: Double, viewport: RectF?): Boolean {

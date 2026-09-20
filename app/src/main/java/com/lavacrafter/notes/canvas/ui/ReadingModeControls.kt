@@ -48,12 +48,13 @@ internal fun BoxScope.ReadingModeControls(
     visible: Boolean,
     pageIndex: Int,
     pageCount: Int,
+    screenOnStatus: ReadingScreenOnStatus,
     onExit: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onFit: () -> Unit,
 ) {
-    if (!visible) return
+    if (!visible && screenOnStatus == ReadingScreenOnStatus.Active) return
 
     val colorScheme = MaterialTheme.colorScheme
     Surface(
@@ -69,10 +70,10 @@ internal fun BoxScope.ReadingModeControls(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+            if (visible) Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                 ReadingModeAction(
                     icon = Icons.Default.Close,
                     description = stringResource(R.string.canvas_reading_exit),
@@ -91,10 +92,10 @@ internal fun BoxScope.ReadingModeControls(
                     onClick = onFit,
                 )
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+            if (visible) Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                 ReadingModeAction(
                     icon = Icons.Default.KeyboardArrowLeft,
                     description = stringResource(R.string.canvas_reading_previous_page),
@@ -108,6 +109,19 @@ internal fun BoxScope.ReadingModeControls(
                     onClick = onNext,
                 )
             }
+            Text(
+                text = stringResource(
+                    when (screenOnStatus) {
+                        ReadingScreenOnStatus.Active -> R.string.canvas_reading_screen_on_active
+                        ReadingScreenOnStatus.DisabledByUser -> R.string.canvas_reading_screen_on_disabled
+                        ReadingScreenOnStatus.DisabledByPowerSaver -> R.string.canvas_reading_screen_on_power_saver
+                        ReadingScreenOnStatus.DisabledByLowBattery -> R.string.canvas_reading_screen_on_low_battery
+                        ReadingScreenOnStatus.InteractionTimedOut -> R.string.canvas_reading_screen_on_timed_out
+                    }
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

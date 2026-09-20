@@ -1,5 +1,10 @@
 package com.lavacrafter.notes.automation
 
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import android.os.PowerManager
+import android.view.WindowManager
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsEnabled
@@ -14,7 +19,18 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.filters.LargeTest
+import androidx.test.platform.app.InstrumentationRegistry
 import com.lavacrafter.notes.MainActivity
+import com.lavacrafter.notes.R
+import com.lavacrafter.notes.canvas.ui.ReadingPowerEnvironment
+import com.lavacrafter.notes.canvas.ui.ReadingScreenOnPolicy
+import com.lavacrafter.notes.canvas.ui.ReadingScreenOnStatus
+import com.lavacrafter.notes.data.AppPreferences
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -22,12 +38,34 @@ import org.junit.Test
 class MainActivityReadingE2eTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<MainActivity>()
+    private var originalReadingKeepScreenOn: Boolean? = null
+    private var originalReadingTimeoutMinutes: Int? = null
+
+    @After
+    fun restoreReadingPreference() {
+        originalReadingKeepScreenOn?.let { original ->
+            runBlocking { AppPreferences(composeRule.activity).setReadingKeepScreenOnEnabled(original) }
+        }
+        originalReadingTimeoutMinutes?.let { original ->
+            runBlocking { AppPreferences(composeRule.activity).setReadingScreenOnTimeoutMinutes(original) }
+        }
+    }
 
     @Test
     fun seededNoteEntersAndExitsReadingModeWithoutWorkspaceChrome() {
         val fixture = DeviceTestFixture()
         val testId = "READING-E2E-01"
         fixture.reset(TestRun.runId, testId)
+        val preferences = AppPreferences(fixture.context)
+        originalReadingKeepScreenOn = runBlocking { preferences.readingKeepScreenOnEnabled.first() }
+        originalReadingTimeoutMinutes = runBlocking { preferences.readingScreenOnTimeoutMinutes.first() }
+        val verifyInteractionTimeout = InstrumentationRegistry.getArguments()
+            .getString("readingTimeoutCheck")
+            ?.toBoolean() == true
+        runBlocking {
+            preferences.setReadingKeepScreenOnEnabled(true)
+            if (verifyInteractionTimeout) preferences.setReadingScreenOnTimeoutMinutes(1)
+        }
         val noteId = fixture.seedMultiPageNote(TestRun.runId, testId, "Reading automation note", pageCount = 3)
 
         composeRule.waitUntil(timeoutMillis = 15_000L) {
@@ -53,6 +91,14 @@ class MainActivityReadingE2eTest {
         DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "reading", "enter-requested")
         composeRule.onNodeWithTag("lava-menu-item:reading-mode").performClick()
         composeRule.onNodeWithTag("reading-surface").assertIsDisplayed()
+        val expectedScreenOnStatus = currentScreenOnStatus()
+        if (expectedScreenOnStatus == ReadingScreenOnStatus.Active) {
+            composeRule.waitUntil(timeoutMillis = 5_000L) { keepScreenOnFlagIsSet() }
+            assertTrue("reading mode should keep the screen on when policy is active", keepScreenOnFlagIsSet())
+        } else {
+            assertFalse("power policy should suppress the keep-screen-on flag", keepScreenOnFlagIsSet())
+        }
+        composeRule.onAllNodesWithText(statusText(expectedScreenOnStatus)).assertCountEquals(1)
         composeRule.onAllNodesWithContentDescription("More options").assertCountEquals(0)
         composeRule.onAllNodesWithContentDescription("Toggle sidebar").assertCountEquals(0)
         composeRule.onAllNodesWithTag("fast-scroll-thumb").assertCountEquals(0)
@@ -80,7 +126,15 @@ class MainActivityReadingE2eTest {
             advanceEventTime(700L)
             up()
         }
+        if (verifyInteractionTimeout && expectedScreenOnStatus == ReadingScreenOnStatus.Active) {
+            composeRule.waitUntil(timeoutMillis = 70_000L) { !keepScreenOnFlagIsSet() }
+            assertFalse("reading inactivity should clear the keep-screen-on flag", keepScreenOnFlagIsSet())
+            composeRule.onAllNodesWithText(statusText(ReadingScreenOnStatus.InteractionTimedOut))
+                .assertCountEquals(1)
+        }
         composeRule.onNodeWithTag("reading-exit").assertIsDisplayed().performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) { !keepScreenOnFlagIsSet() }
+        assertFalse("leaving reading mode should clear the keep-screen-on flag", keepScreenOnFlagIsSet())
         composeRule.waitUntil(timeoutMillis = 30_000L) {
             composeRule.onAllNodesWithContentDescription("More options").fetchSemanticsNodes().isNotEmpty()
         }
@@ -92,6 +146,37 @@ class MainActivityReadingE2eTest {
         DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "reading", "exit-confirmed")
         fixture.writeStateSnapshot(TestRun.runId, testId, "reading-e2e")
     }
+
+    private fun keepScreenOnFlagIsSet(): Boolean =
+        composeRule.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
+
+    private fun currentScreenOnStatus(): ReadingScreenOnStatus {
+        val battery = composeRule.activity.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = battery?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = battery?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        val status = battery?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val environment = ReadingPowerEnvironment(
+            powerSaveMode = (composeRule.activity.getSystemService(PowerManager::class.java))?.isPowerSaveMode == true,
+            batteryPercent = if (level >= 0 && scale > 0) level * 100 / scale else null,
+            charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL,
+        )
+        return ReadingScreenOnPolicy.resolve(
+            enabledByUser = true,
+            environment = environment,
+            interactionTimedOut = false,
+        )
+    }
+
+    private fun statusText(status: ReadingScreenOnStatus): String = composeRule.activity.getString(
+        when (status) {
+            ReadingScreenOnStatus.Active -> R.string.canvas_reading_screen_on_active
+            ReadingScreenOnStatus.DisabledByUser -> R.string.canvas_reading_screen_on_disabled
+            ReadingScreenOnStatus.DisabledByPowerSaver -> R.string.canvas_reading_screen_on_power_saver
+            ReadingScreenOnStatus.DisabledByLowBattery -> R.string.canvas_reading_screen_on_low_battery
+            ReadingScreenOnStatus.InteractionTimedOut -> R.string.canvas_reading_screen_on_timed_out
+        }
+    )
 
     private fun assertReadingPage(page: Int) {
         val expected = "$page / 3"

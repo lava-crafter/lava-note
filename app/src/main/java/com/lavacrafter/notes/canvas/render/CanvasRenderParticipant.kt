@@ -7,5 +7,7 @@ internal interface CanvasRenderParticipant {
 
     fun onDetached()
 
+    fun onRenderingActiveChanged(active: Boolean) = Unit
+
     fun trimMemory(level: Int)
 }

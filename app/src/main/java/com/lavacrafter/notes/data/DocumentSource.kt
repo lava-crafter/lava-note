@@ -74,6 +74,9 @@ interface StrokeMutationStore {
 }
 
 interface NotePreviewOperations {
+    suspend fun refreshPreview(noteId: Long): NotePreviewGenerationResult =
+        NotePreviewGenerationResult.Failed(UnsupportedOperationException("Preview refresh is not supported"))
+
     suspend fun refreshPreview(noteId: Long, branchId: String): NotePreviewGenerationResult =
         NotePreviewGenerationResult.Failed(UnsupportedOperationException("Preview refresh is not supported"))
 }
@@ -191,6 +194,16 @@ interface MathWorkspaceStore : NoteDocumentReader {
         workspacePageId: Long,
         widgets: List<MathWidget>,
     ): NotePreviewGenerationResult = NotePreviewGenerationResult.Empty
+
+    /** Persists workspace content without forcing synchronous preview generation. */
+    suspend fun saveMathWorkspaceContent(
+        noteId: Long,
+        workspaceId: Long,
+        workspacePageId: Long,
+        widgets: List<MathWidget>,
+    ) {
+        saveMathWorkspaceWidgets(noteId, workspaceId, workspacePageId, widgets)
+    }
 
     suspend fun deleteMathWorkspace(
         noteId: Long,

@@ -62,7 +62,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -149,7 +148,13 @@ import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.ui.system.WindowExperienceController
 import com.lavacrafter.notes.workspace.MathPaneDraftState
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.floor
@@ -157,6 +162,8 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+private const val MATH_SAVE_IDLE_DEBOUNCE_MS = 750L
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -192,8 +199,10 @@ internal fun MathPageScreen(
     val mathHitRadiusPx = with(density) { 40.dp.toPx() }
     // The editor has one routed source page. pageIndex remains a local renderer convenience only.
     val mathPageIndex = 0
-    val rememberedMathWidgets = remember(noteId, workspaceId, workspacePageId) { mutableStateListOf<MathWidget>() }
-    val mathWidgets = sharedSession?.widgets ?: rememberedMathWidgets
+    val pageSession = sharedSession ?: remember(noteId, workspaceId, workspacePageId) {
+        com.lavacrafter.notes.math.MathWorkspacePageSession()
+    }
+    val mathWidgets = pageSession.widgets
     val mathDraftState = retainedMathDraftState ?: remember { MathPaneDraftState() }
     val mathOverlayViewRef = remember { mutableStateOf<MathOverlayView?>(null) }
     var selectedWidgetIndex by mathDraftState::selectedWidgetIndex
@@ -262,6 +271,10 @@ internal fun MathPageScreen(
     var lastTransformSpan by remember(noteId, workspaceId, workspacePageId) { mutableStateOf(0f) }
     var mathWidgetsLoaded by remember(noteId, workspaceId, workspacePageId) { mutableStateOf(false) }
     var mathWidgetsLoadFailed by remember(noteId, workspaceId, workspacePageId) { mutableStateOf(false) }
+    var mathSaveDebounceJob by remember(noteId, workspaceId, workspacePageId) { mutableStateOf<Job?>(null) }
+    var editorPreviewWidgets by remember(noteId, workspaceId, workspacePageId) {
+        mutableStateOf<List<MathWidget>>(emptyList())
+    }
 
     DisposableEffect(activity, manageWindowExperience) {
         if (activity == null || !manageWindowExperience) {
@@ -421,30 +434,62 @@ internal fun MathPageScreen(
         )
     }
 
-    suspend fun persistConfirmedMathWidgets(snapshot: List<MathWidget>): NotePreviewGenerationResult {
-        val save: suspend (List<MathWidget>) -> NotePreviewGenerationResult = { widgets ->
-            contentRepository.saveMathWorkspaceWidgets(
+    suspend fun persistConfirmedMathContent(snapshot: List<MathWidget>) {
+        pageSession.persistLatest(snapshot) { widgets ->
+            contentRepository.saveMathWorkspaceContent(
                 noteId = noteId,
                 workspaceId = workspaceId,
                 workspacePageId = workspacePageId,
                 widgets = widgets,
             )
         }
-        return sharedSession?.persist(snapshot, save) ?: save(snapshot)
+    }
+
+    suspend fun refreshMathPreviewLatest() {
+        try {
+            val previewResult = pageSession.refreshPreviewLatest {
+                contentRepository.refreshPreview(noteId)
+            }
+            onPreviewPathUpdated(previewResult)
+        } catch (t: Throwable) {
+            if (t is java.util.concurrent.CancellationException) throw t
+            // Content is already durable. Preview failure is intentionally non-transactional.
+            android.util.Log.w("MathPageScreen", "refreshMathPreview failed noteId=$noteId", t)
+        }
     }
 
     fun persistMathWidgets() {
+        mathSaveDebounceJob?.cancel()
+        mathSaveDebounceJob = null
         val workspaceWidgets = confirmedMathWidgetsSnapshot()
         persistenceScope.launch {
             try {
-                val previewResult = persistConfirmedMathWidgets(workspaceWidgets)
-                onPreviewPathUpdated(previewResult)
+                persistConfirmedMathContent(workspaceWidgets)
                 mathDraftState.saveErrorMessage = null
+                refreshMathPreviewLatest()
             } catch (t: Throwable) {
                 if (t is java.util.concurrent.CancellationException) {
                     throw t
                 }
                 android.util.Log.e("MathPageScreen", "saveMathWidgets failed noteId=$noteId", t)
+                mathDraftState.saveErrorMessage = mathSaveFailedMessage
+            }
+        }
+    }
+
+    fun scheduleMathWidgetsPersist() {
+        mathSaveDebounceJob?.cancel()
+        mathSaveDebounceJob = persistenceScope.launch {
+            delay(MATH_SAVE_IDLE_DEBOUNCE_MS)
+            val snapshot = confirmedMathWidgetsSnapshot()
+            try {
+                persistConfirmedMathContent(snapshot)
+                currentCoroutineContext().ensureActive()
+                mathDraftState.saveErrorMessage = null
+                refreshMathPreviewLatest()
+            } catch (t: Throwable) {
+                if (t is java.util.concurrent.CancellationException) throw t
+                android.util.Log.e("MathPageScreen", "debounced save failed noteId=$noteId", t)
                 mathDraftState.saveErrorMessage = mathSaveFailedMessage
             }
         }
@@ -473,11 +518,14 @@ internal fun MathPageScreen(
         }
         mathDraftState.returnInFlight = true
         mathDraftState.saveErrorMessage = null
+        mathSaveDebounceJob?.cancel()
+        mathSaveDebounceJob = null
         val snapshot = confirmedMathWidgetsSnapshot()
         persistenceScope.launch {
             try {
-                val previewResult = persistConfirmedMathWidgets(snapshot)
-                onPreviewPathUpdated(previewResult)
+                persistConfirmedMathContent(snapshot)
+                // Navigation waits for content only; preview is a latest-wins derivative.
+                persistenceScope.launch { refreshMathPreviewLatest() }
                 onNavigateBack()
             } catch (t: Throwable) {
                 if (t is java.util.concurrent.CancellationException) {
@@ -531,7 +579,7 @@ internal fun MathPageScreen(
         mathOverlayViewRef.value?.previewWidgets = buildList {
             if (showMathEditor) {
                 mathIntersectionGuessPreviewWidget()?.let { add(it) }
-                addAll(buildMathWidgetsFromRequest(mathEditorRequest, mathWidgets.toList()).map { it.asPreview() })
+                addAll(editorPreviewWidgets)
             }
             pointSettingsPreview?.let { add(it) }
             lineSettingsPreview?.let { add(it) }
@@ -771,14 +819,13 @@ internal fun MathPageScreen(
                 displayScaleProvider = { viewportTransformState.value.safeScale },
                 interactionReadyProvider = { mathWidgetsLoaded },
                 onWidgetsChanged = { changedWidgetIds ->
-                    val didRebuild = rebuildMathWorkspaceDependentWidgets(mathWidgets, changedWidgetIds)
+                    rebuildMathWorkspaceDependentWidgets(mathWidgets, changedWidgetIds)
                     changedWidgetIds.firstOrNull()?.let { changedWidgetId ->
                         selectedWidgetIndex = mathWidgets.indexOfFirst { it.id == changedWidgetId && it.pageIndex == mathPageIndex }.takeIf { it >= 0 }
                     }
                     refreshOverlay()
-                    if (didRebuild) {
-                        persistMathWidgets()
-                    }
+                    // MOVE remains memory-only; one idle/latest snapshot is queued instead.
+                    scheduleMathWidgetsPersist()
                 },
                 onDragFinished = {
                     refreshOverlay()
@@ -812,6 +859,33 @@ internal fun MathPageScreen(
 
     DisposableEffect(mathInputHandler) {
         onDispose { mathInputHandler.cancelInteraction() }
+    }
+
+    val previewSourceWidgets = mathWidgets.toList()
+    LaunchedEffect(showMathEditor, mathEditorRequest, previewSourceWidgets) {
+        editorPreviewWidgets = if (!showMathEditor) {
+            emptyList()
+        } else {
+            withContext(Dispatchers.Default) {
+                buildMathWidgetsFromRequest(mathEditorRequest, previewSourceWidgets).map { it.asPreview() }
+            }
+        }
+        refreshOverlay()
+    }
+
+    LaunchedEffect(focused, mathWidgetsLoaded) {
+        if (!focused && mathWidgetsLoaded) {
+            mathSaveDebounceJob?.cancel()
+            mathSaveDebounceJob = null
+            try {
+                persistConfirmedMathContent(confirmedMathWidgetsSnapshot())
+                mathDraftState.saveErrorMessage = null
+                refreshMathPreviewLatest()
+            } catch (t: Throwable) {
+                if (t is java.util.concurrent.CancellationException) throw t
+                mathDraftState.saveErrorMessage = mathSaveFailedMessage
+            }
+        }
     }
 
     LaunchedEffect(showMathEditor) {
@@ -865,7 +939,7 @@ internal fun MathPageScreen(
             val loader: suspend () -> List<MathWidget> = {
                 contentRepository.loadMathWorkspaceWidgets(noteId, workspaceId, workspacePageId)
             }
-            sharedSession?.loadOnce(loader) ?: loader()
+            pageSession.loadOnce(loader)
         } catch (t: Throwable) {
             if (t is java.util.concurrent.CancellationException) {
                 throw t
@@ -884,10 +958,7 @@ internal fun MathPageScreen(
                     workspacePageId = workspacePageId,
                 )
             }
-        if (sharedSession == null) {
-            mathWidgets.clear()
-            mathWidgets.addAll(workspaceWidgets)
-        } else if (mathWidgets != workspaceWidgets) {
+        if (mathWidgets != workspaceWidgets) {
             mathWidgets.clear()
             mathWidgets.addAll(workspaceWidgets)
         }
@@ -1488,7 +1559,7 @@ internal fun MathPageScreen(
                         view.previewWidgets = buildList {
                             if (showMathEditor) {
                                 mathIntersectionGuessPreviewWidget()?.let { add(it) }
-                                addAll(buildMathWidgetsFromRequest(mathEditorRequest, mathWidgets.toList()).map { it.asPreview() })
+                                addAll(editorPreviewWidgets)
                             }
                             pointSettingsPreview?.let { add(it) }
                             lineSettingsPreview?.let { add(it) }

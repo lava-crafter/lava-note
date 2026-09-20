@@ -299,7 +299,16 @@ class PdfViewportPerformanceE2eTest {
         return try {
             surface.performTouchInput {
                 down(center)
-                moveBy(Offset(0f, verticalDistance), delayMillis = delayMillis)
+                val stepDelayMillis = maxOf(
+                    MIN_PAN_STEP_DELAY_MS,
+                    delayMillis / PAN_MOVE_STEPS,
+                )
+                repeat(PAN_MOVE_STEPS) {
+                    moveBy(
+                        Offset(0f, verticalDistance / PAN_MOVE_STEPS),
+                        delayMillis = stepDelayMillis,
+                    )
+                }
                 advanceEventTime(160L)
                 up()
             }
@@ -318,9 +327,23 @@ class PdfViewportPerformanceE2eTest {
                 down(0, anchor + Offset(-initialHalfSpan, 0f))
                 down(1, anchor + Offset(initialHalfSpan, 0f))
                 advanceEventTime(80L)
-                moveTo(0, anchor + Offset(-finalHalfSpan, 0f))
-                advanceEventTime(80L)
-                moveTo(1, anchor + Offset(finalHalfSpan, 0f))
+
+                // Touch navigation intentionally does not replay the movement that passes
+                // palm/contact admission. Establish an active stream with a small two-finger
+                // pan first, then apply the measured pinch in subsequent MOVE frames.
+                val admittedAnchor = anchor + Offset(0f, PINCH_ADMISSION_PAN_PX)
+                moveTo(0, admittedAnchor + Offset(-initialHalfSpan, 0f))
+                advanceEventTime(PINCH_ADMISSION_WAIT_MS)
+                moveTo(1, admittedAnchor + Offset(initialHalfSpan, 0f))
+                advanceEventTime(PINCH_MOVE_STEP_DELAY_MS)
+                repeat(PINCH_MOVE_STEPS) { step ->
+                    val progress = (step + 1f) / PINCH_MOVE_STEPS
+                    val halfSpan = initialHalfSpan + (finalHalfSpan - initialHalfSpan) * progress
+                    moveTo(0, admittedAnchor + Offset(-halfSpan, 0f))
+                    advanceEventTime(PINCH_MOVE_STEP_DELAY_MS)
+                    moveTo(1, admittedAnchor + Offset(halfSpan, 0f))
+                    advanceEventTime(PINCH_MOVE_STEP_DELAY_MS)
+                }
                 advanceEventTime(120L)
                 up(1)
                 up(0)
@@ -445,12 +468,18 @@ class PdfViewportPerformanceE2eTest {
         const val FAST_PANS = 2
         const val SLOW_PAN_DISTANCE_PX = 420f
         const val FAST_PAN_DISTANCE_PX = 620f
+        const val PAN_MOVE_STEPS = 8
+        const val MIN_PAN_STEP_DELAY_MS = 16L
         const val TARGET_HIGH_ZOOM_SCALE = 6.75f
         const val MIN_ACCEPTED_HIGH_ZOOM_SCALE = 6.50f
         const val MAX_ACCEPTED_HIGH_ZOOM_SCALE = 7.00f
         const val MAX_HIGH_ZOOM_PINCHES = 24
         const val PINCH_FACTOR = 1.10f
         const val PINCH_INITIAL_HALF_SPAN_PX = 110f
+        const val PINCH_ADMISSION_PAN_PX = 64f
+        const val PINCH_ADMISSION_WAIT_MS = 64L
+        const val PINCH_MOVE_STEPS = 4
+        const val PINCH_MOVE_STEP_DELAY_MS = 16L
         const val PINCH_SETTLE_WAIT_MS = 350L
         const val PINCH_PERSISTENCE_TIMEOUT_MS = 3_000L
         const val SCALE_CHANGE_EPSILON = 0.001f

@@ -16,6 +16,11 @@
     <string name="canvas_reading_fit_page">适配页面</string>
     <string name="canvas_reading_previous_page">上一页</string>
     <string name="canvas_reading_next_page">下一页</string>
+    <string name="canvas_reading_screen_on_active">最近有操作，屏幕将保持唤醒</string>
+    <string name="canvas_reading_screen_on_disabled">屏幕常亮选项已关闭</string>
+    <string name="canvas_reading_screen_on_power_saver">省电模式已禁用屏幕常亮</string>
+    <string name="canvas_reading_screen_on_low_battery">低电量时已禁用屏幕常亮</string>
+    <string name="canvas_reading_screen_on_timed_out">阅读交互已超时；再次操作可恢复屏幕常亮</string>
 
     <string name="canvas_pdf_import_already_in_progress">PDF 导入已在进行中。</string>
     <string name="canvas_pdf_import_still_in_progress">PDF 导入仍在进行中。</string>

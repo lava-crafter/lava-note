@@ -31,6 +31,10 @@ val releaseSigningPropertiesFile = File(System.getProperty("user.home"), ".andro
 val releaseKeystoreFile = File(System.getProperty("user.home"), ".android/my-release-key.jks")
 
 val releaseSigningProperties = Properties()
+val enableShapeDebugRecording = providers.gradleProperty("enableShapeDebugRecording")
+    .orNull?.toBooleanStrictOrNull() ?: false
+val enablePdfDebugDiagnostics = providers.gradleProperty("enablePdfDebugDiagnostics")
+    .orNull?.toBooleanStrictOrNull() ?: true
 
 val hasReleaseSigning =
     releaseSigningPropertiesFile.exists() && releaseKeystoreFile.exists()
@@ -101,6 +105,8 @@ extensions.configure<ApplicationExtension> {
             applicationIdSuffix = ".debug"
             buildConfigField("boolean", "ENABLE_PDF_BACKEND", "true")
             buildConfigField("boolean", "ENABLE_HISTORY_TILE_APPEND_CACHE", "true")
+            buildConfigField("boolean", "ENABLE_SHAPE_DEBUG_RECORDING", enableShapeDebugRecording.toString())
+            buildConfigField("boolean", "ENABLE_PDF_DEBUG_DIAGNOSTICS", enablePdfDebugDiagnostics.toString())
         }
 
         release {
@@ -112,6 +118,8 @@ extensions.configure<ApplicationExtension> {
 
             buildConfigField("boolean", "ENABLE_PDF_BACKEND", "true")
             buildConfigField("boolean", "ENABLE_HISTORY_TILE_APPEND_CACHE", "true")
+            buildConfigField("boolean", "ENABLE_SHAPE_DEBUG_RECORDING", "false")
+            buildConfigField("boolean", "ENABLE_PDF_DEBUG_DIAGNOSTICS", "false")
         }
 
         create("profile") {

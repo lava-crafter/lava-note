@@ -56,8 +56,17 @@ internal class MathWorkspaceService(
         widgets: List<MathWidget>,
         previewBranchId: String,
     ): NotePreviewContent {
-        sharedContentStore.writeWorkspacePageWidgets(noteId, workspaceId, workspacePageId, widgets)
+        saveMathWorkspaceContent(noteId, workspaceId, workspacePageId, widgets)
         return previewContentForBranch(noteId, previewBranchId)
+    }
+
+    fun saveMathWorkspaceContent(
+        noteId: Long,
+        workspaceId: Long,
+        workspacePageId: Long,
+        widgets: List<MathWidget>,
+    ) {
+        sharedContentStore.writeWorkspacePageWidgets(noteId, workspaceId, workspacePageId, widgets)
     }
 
     suspend fun deleteMathWorkspace(
@@ -119,7 +128,7 @@ internal class MathWorkspaceService(
         )
     }
 
-    private fun previewContentForBranch(noteId: Long, branchId: String): NotePreviewContent {
+    internal fun previewContentForBranch(noteId: Long, branchId: String): NotePreviewContent {
         val pages = branchPageContentStore.loadPageContents(noteId, branchId)
         return NotePreviewContent(
             strokes = strokeBranchStore.readMergedStrokes(noteId, branchId),

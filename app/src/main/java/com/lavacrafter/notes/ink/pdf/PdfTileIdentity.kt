@@ -40,8 +40,13 @@ internal data class PdfHighTileKey(
     val scaleBucketId: PdfScaleBucketId,
     val tileX: Int,
     val tileY: Int,
+    val fixedTileEdgePx: Int = PdfTilePlanner.DEFAULT_HIGH_TILE_EDGE_PX,
 ) : PdfRasterKey
 {
+    init {
+        require(fixedTileEdgePx > 0) { "fixedTileEdgePx must be positive" }
+    }
+
     val scaleBucket: PdfScaleBucketId get() = scaleBucketId
 }
 

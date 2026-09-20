@@ -186,6 +186,7 @@ internal class ImageRenderCoordinator(
             failures.clear()
             rejectedPrefetchKeys.clear()
             queue.clear()
+            generation += 1L
         }
     }
 

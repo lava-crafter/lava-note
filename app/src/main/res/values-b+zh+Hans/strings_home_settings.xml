@@ -134,6 +134,10 @@
     <string name="settings_display">显示</string>
     <string name="settings_dark_mode">深色模式</string>
     <string name="settings_dark_mode_description">在整个应用中使用深色主题</string>
+    <string name="settings_reading_keep_screen_on">阅读时保持屏幕常亮</string>
+    <string name="settings_reading_keep_screen_on_description">最近有阅读交互时保持屏幕唤醒；省电模式和低电量始终优先</string>
+    <string name="settings_reading_screen_timeout">阅读交互超时</string>
+    <string name="settings_reading_screen_timeout_description">无交互 %1$d 分钟后允许屏幕休眠</string>
     <string name="settings_default_home">默认开屏</string>
     <string name="settings_default_home_description">选择打开 Lava Note 时显示的内容</string>
     <string name="settings_default_home_folder">根目录</string>

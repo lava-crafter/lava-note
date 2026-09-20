@@ -22,9 +22,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
-import android.util.Log
 import androidx.compose.ui.geometry.Offset
-import net.objecthunter.exp4j.Expression
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.hypot
@@ -36,12 +34,9 @@ class MathWidgetRenderer(
     var renderConfig: MathRenderConfig = MathRenderConfig.Default,
 ) {
     private companion object {
-        const val MAX_GRAPH_SAMPLE_POINTS = 64_000
-        const val GRAPH_SAMPLE_SPACING_SCREEN_PX = 2f
         const val RENDER_OVERSCAN_SCREEN_PX = 48f
     }
 
-    private val reusablePath = Path()
     private val graphPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val pointPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -57,10 +52,9 @@ class MathWidgetRenderer(
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         textAlign = Paint.Align.CENTER
     }
-    private val expressionCache = object : LinkedHashMap<String, Expression>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Expression>): Boolean {
-            return size > 64
-        }
+    private val graphPathCache = object : LinkedHashMap<FunctionGraphSampleKey, Path>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<FunctionGraphSampleKey, Path>): Boolean =
+            size > 64
     }
 
     fun draw(
@@ -402,112 +396,27 @@ class MathWidgetRenderer(
         viewport: RectF,
         ignoreDomain: Boolean = false
     ) {
-        val normalized = normalizeMathExpression(graph.expression, graph.variableName)
-        val expression = compileExpression(normalized, graph.variableName) ?: return
-        val safeZoom = zoom.coerceAtLeast(0.001f)
-        val targetScreenSpacing = min(graph.sampleSpacingPx, GRAPH_SAMPLE_SPACING_SCREEN_PX)
-        val baseSpacing = (targetScreenSpacing / safeZoom).coerceIn(0.001f, 24f)
-
-        reusablePath.rewind()
-        var hasPreviousPoint = false
-        var previousAxisValue = 0f
-        when (graph.orientation) {
-            GraphOrientation.Y_OF_X -> {
-                val defaultStart = viewport.left
-                val defaultEnd = viewport.right
-                val domainStart = if (ignoreDomain) defaultStart else graph.domainStart?.toFloat() ?: defaultStart
-                val domainEnd = if (ignoreDomain) defaultEnd else graph.domainEnd?.toFloat() ?: defaultEnd
-                val start = max(min(domainStart, domainEnd), defaultStart)
-                val end = min(max(domainStart, domainEnd), defaultEnd)
-                if (end <= start) {
-                    return
-                }
-
-                val axisSpan = (end - start).coerceAtLeast(1f)
-                val spacing = max(baseSpacing, axisSpan / MAX_GRAPH_SAMPLE_POINTS)
-                val dependentMin = viewport.top
-                val dependentMax = viewport.bottom
-                val dependentSpan = (dependentMax - dependentMin).coerceAtLeast(1f)
-                val dependentMargin = dependentSpan * 0.35f
-                val jumpThreshold = dependentSpan * 1.5f
-
-                var x = start
-                while (x <= end + 0.001f) {
-                    val y = evaluateExpression(expression, graph.variableName, x.toDouble())?.toFloat()
-                    if (y != null && y.isFinite() && y >= dependentMin - dependentMargin && y <= dependentMax + dependentMargin) {
-                        if (!hasPreviousPoint || abs(y - previousAxisValue) > jumpThreshold) {
-                            reusablePath.moveTo(x, y)
-                        } else {
-                            reusablePath.lineTo(x, y)
-                        }
-                        hasPreviousPoint = true
-                        previousAxisValue = y
-                    } else {
-                        hasPreviousPoint = false
-                    }
-                    x += spacing
+        val polyline = sampleFunctionGraphPolyline(graph, viewport, zoom, ignoreDomain)
+        if (polyline.points.isEmpty()) return
+        val path = graphPathCache[polyline.key] ?: Path().also { created ->
+            var startsSegment = true
+            polyline.points.forEach { point ->
+                if (!point.x.isFinite() || !point.y.isFinite()) {
+                    startsSegment = true
+                } else if (startsSegment) {
+                    created.moveTo(point.x, point.y)
+                    startsSegment = false
+                } else {
+                    created.lineTo(point.x, point.y)
                 }
             }
-            GraphOrientation.X_OF_Y -> {
-                val defaultStart = viewport.top
-                val defaultEnd = viewport.bottom
-                val domainStart = if (ignoreDomain) defaultStart else graph.domainStart?.toFloat() ?: defaultStart
-                val domainEnd = if (ignoreDomain) defaultEnd else graph.domainEnd?.toFloat() ?: defaultEnd
-                val start = max(min(domainStart, domainEnd), defaultStart)
-                val end = min(max(domainStart, domainEnd), defaultEnd)
-                if (end <= start) {
-                    return
-                }
-
-                val axisSpan = (end - start).coerceAtLeast(1f)
-                val spacing = max(baseSpacing, axisSpan / MAX_GRAPH_SAMPLE_POINTS)
-                val dependentMin = viewport.left
-                val dependentMax = viewport.right
-                val dependentSpan = (dependentMax - dependentMin).coerceAtLeast(1f)
-                val dependentMargin = dependentSpan * 0.35f
-                val jumpThreshold = dependentSpan * 1.5f
-
-                var y = start
-                while (y <= end + 0.001f) {
-                    val x = evaluateExpression(expression, graph.variableName, y.toDouble())?.toFloat()
-                    if (x != null && x.isFinite() && x >= dependentMin - dependentMargin && x <= dependentMax + dependentMargin) {
-                        if (!hasPreviousPoint || abs(x - previousAxisValue) > jumpThreshold) {
-                            reusablePath.moveTo(x, y)
-                        } else {
-                            reusablePath.lineTo(x, y)
-                        }
-                        hasPreviousPoint = true
-                        previousAxisValue = x
-                    } else {
-                        hasPreviousPoint = false
-                    }
-                    y += spacing
-                }
-            }
+            graphPathCache[polyline.key] = created
         }
-
-        if (reusablePath.isEmpty) {
-            return
-        }
-
         val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
         configurePaint(graphPaint, graph.color, graph.alpha, Paint.Style.STROKE, graph.strokeWidth * strokeScale)
         graphPaint.strokeCap = Paint.Cap.ROUND
         graphPaint.strokeJoin = Paint.Join.ROUND
-        canvas.drawPath(reusablePath, graphPaint)
-    }
-
-    private fun compileExpression(expression: String, variableName: String): Expression? {
-        val cacheKey = "$variableName::$expression"
-        expressionCache[cacheKey]?.let { return it }
-        return try {
-            val compiled = buildExpression(expression, variableName) ?: return null
-            expressionCache[cacheKey] = compiled
-            compiled
-        } catch (throwable: Throwable) {
-            Log.w("MathWidgetRenderer", "Invalid expression: $expression", throwable)
-            null
-        }
+        canvas.drawPath(path, graphPaint)
     }
 
     private fun drawAnchors(canvas: Canvas, widget: MathWidget, zoom: Float) {

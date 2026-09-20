@@ -63,6 +63,7 @@ internal class CanvasRenderCoordinator(
         if (detached || renderingActive == active) return
         renderingActive = active
         if (!active) pendingEvents.clear()
+        participants.values.forEach { it.onRenderingActiveChanged(active) }
     }
 
     fun currentAnchorGeneration(): Long = latestMotion?.anchorGeneration ?: 0L
@@ -114,13 +115,15 @@ internal class CanvasRenderCoordinator(
             )
         }
         invalidationBatcher.request(update.invalidateResources)
-        val cycleSummary = "anchor=${context.stableAnchorGeneration} motion=${context.motion.state} " +
-            "events=${events.map { it::class.simpleName }} participants=${participants.keys} " +
-            "invalidate=${update.invalidateResources}"
-        logDiagnostic(
-            signature = cycleSummary,
-            message = "cycle=${context.planEpoch} $cycleSummary",
-        )
+        if (BuildConfig.DEBUG) {
+            val cycleSummary = "anchor=${context.stableAnchorGeneration} motion=${context.motion.state} " +
+                "events=${events.map { it::class.simpleName }} participants=${participants.keys} " +
+                "invalidate=${update.invalidateResources}"
+            logDiagnostic(
+                signature = cycleSummary,
+                message = "cycle=${context.planEpoch} $cycleSummary",
+            )
+        }
         if (update.requestPlanCycle && !detached) schedulePlanCycle()
     }
 

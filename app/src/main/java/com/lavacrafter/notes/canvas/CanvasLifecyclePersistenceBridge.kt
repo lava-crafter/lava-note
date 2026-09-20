@@ -34,6 +34,7 @@ internal fun CanvasLifecyclePersistenceBridge(
     exitNavigationInProgress: AtomicBoolean,
     persistenceScope: CoroutineScope,
     compactNow: () -> Job?,
+    flushJournal: () -> Job,
     flushViewport: suspend () -> Unit = {},
     flushPendingShapeStrokes: (String) -> Unit,
     onNavigateBack: () -> Unit,
@@ -59,7 +60,7 @@ internal fun CanvasLifecyclePersistenceBridge(
                 flushPendingShapeStrokes("lifecycle-${event.name}")
                 persistenceScope.launch {
                     flushViewport()
-                    compactNow()?.join()
+                    flushJournal().join()
                 }
             }
         }
@@ -70,7 +71,7 @@ internal fun CanvasLifecyclePersistenceBridge(
                 flushPendingShapeStrokes("dispose")
                 persistenceScope.launch {
                     flushViewport()
-                    compactNow()?.join()
+                    flushJournal().join()
                 }
             }
         }

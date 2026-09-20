@@ -98,6 +98,8 @@ internal class PdfRenderCoordinator(
     private var completedHighCount = 0
     private var completedVisibleHighCount = 0
     private var staleHighCompletionCount = 0L
+    private var completedHighLifetimeCount = 0L
+    private val workUnitPolicy = PdfRasterWorkUnitPolicy()
     private var admissionFailureCount = 0L
     private var lastAdmissionFailureReason: String? = null
     private var closed = false
@@ -203,6 +205,8 @@ internal class PdfRenderCoordinator(
                 ?.scaleBucketId,
             pressureSuggestedBucket = pressureReplansByRevision[currentDemand.revision]?.suggestedScaleBucket,
             terminalVisibleFailureCount = visibleKeys.count(::hasTerminalFailureLocked),
+            recommendedHighTileEdgePx = workUnitPolicy.recommendedTileEdgePx,
+            completedHighLifetimeCount = completedHighLifetimeCount,
         )
     }
 
@@ -389,7 +393,10 @@ internal class PdfRenderCoordinator(
         var deferRetry = false
         synchronized(lock) {
             if (renderingKey != job.key || renderingGeneration != generation) {
-                if (job.key is PdfHighTileKey) staleHighCompletionCount += 1L
+                if (job.key is PdfHighTileKey) {
+                    staleHighCompletionCount += 1L
+                    workUnitPolicy.recordHighCompletion(stale = true)
+                }
                 (result as? PdfBackendRenderResult.Success)?.bitmap?.let(recycleGuard::retire)
                 return
             }
@@ -404,7 +411,10 @@ internal class PdfRenderCoordinator(
             when (result) {
                 is PdfBackendRenderResult.Success -> {
                     if (!stillCurrent) {
-                        if (job.key is PdfHighTileKey) staleHighCompletionCount += 1L
+                        if (job.key is PdfHighTileKey) {
+                            staleHighCompletionCount += 1L
+                            workUnitPolicy.recordHighCompletion(stale = true)
+                        }
                         recycleGuard.retire(result.bitmap)
                     } else {
                         val admission = admitLocked(job.request, result.bitmap)
@@ -412,6 +422,8 @@ internal class PdfRenderCoordinator(
                             failures.remove(job.key)
                             if (job.key is PdfHighTileKey) {
                                 completedHighCount += 1
+                                completedHighLifetimeCount += 1L
+                                workUnitPolicy.recordHighCompletion(stale = false)
                                 if (currentDemand.visibleHigh.any { it.key == job.key }) {
                                     completedVisibleHighCount += 1
                                 }
@@ -494,7 +506,10 @@ internal class PdfRenderCoordinator(
                     }
                 }
 
-                PdfBackendRenderResult.StaleOrCanceled -> Unit
+                PdfBackendRenderResult.StaleOrCanceled -> if (!stillCurrent && job.key is PdfHighTileKey) {
+                    staleHighCompletionCount += 1L
+                    workUnitPolicy.recordHighCompletion(stale = true)
+                }
             }
             enqueueMissingLocked(blockedKey = job.key.takeIf { deferRetry })
             pumpLocked()

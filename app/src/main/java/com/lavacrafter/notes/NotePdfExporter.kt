@@ -17,18 +17,23 @@ limitations under the License.
 */
 
 import android.content.Context
+import android.app.ActivityManager
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
+import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathRenderConfig
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.PageLayout
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 class NotePdfExporter(
     private val context: Context,
@@ -40,7 +45,7 @@ class NotePdfExporter(
     private val applicationContext: Context = context.applicationContext
     private val pagePainter = NotePdfPagePainter(applicationContext)
 
-    fun exportToUri(
+    suspend fun exportToUri(
         targetUri: Uri,
         noteId: Long,
         drawingData: DrawingData,
@@ -56,13 +61,37 @@ class NotePdfExporter(
         val document = PdfDocument()
         val handlesByPath = LinkedHashMap<String, PdfiumDocumentHandle>()
         val outputScale = options.dpi.coerceAtLeast(1) / BASE_CANVAS_DPI
+        val memoryClassMb = (applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
+            ?.memoryClass ?: 256
+        val stripBudgetBytes = PdfExportRasterPolicy.stripBudgetBytes(memoryClassMb)
+        val maximumDimension = PdfExportRasterPolicy.maxOutputDimension(memoryClassMb)
+        val maximumPdfRasterWidth = PdfExportRasterPolicy.maxPdfRasterWidth(memoryClassMb)
+        val exportJob = currentCoroutineContext()[Job]
         val pagesToExport = options.pageIndices
             .distinct()
             .mapNotNull { pageLayout.pageSpec(it) }
             .ifEmpty { pageLayout.orderedPageSpecs() }
 
+        pagesToExport.forEach { pageSpec ->
+            val width = (pageSpec.widthPx * outputScale).roundToInt().coerceAtLeast(1)
+            val height = (pageSpec.heightPx * outputScale).roundToInt().coerceAtLeast(1)
+            val pageWidthLimit = if (pageContents.any {
+                    it.pageIndex == pageSpec.index && it.type == PageContentType.PDF
+                }
+            ) {
+                maximumPdfRasterWidth
+            } else {
+                maximumDimension
+            }
+            require(width <= pageWidthLimit && height <= maximumDimension) {
+                "The selected ${options.dpi} DPI exceeds the safe " +
+                    "${pageWidthLimit}px × ${maximumDimension}px page limit for this device."
+            }
+        }
+
         try {
             pagesToExport.forEachIndexed { exportIndex, pageSpec ->
+                currentCoroutineContext().ensureActive()
                 val pageWidth = (pageSpec.widthPx * outputScale).roundToInt().coerceAtLeast(1)
                 val pageHeight = (pageSpec.heightPx * outputScale).roundToInt().coerceAtLeast(1)
                 val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, exportIndex + 1).create()
@@ -83,6 +112,8 @@ class NotePdfExporter(
                         outputScale = outputScale,
                         colorMode = options.colorMode,
                         mathRenderConfig = mathRenderConfig,
+                        pdfStripBudgetBytes = stripBudgetBytes,
+                        isCanceled = { exportJob?.isActive == false },
                     )
                 } finally {
                     document.finishPage(page)
@@ -90,6 +121,7 @@ class NotePdfExporter(
             }
 
             applicationContext.contentResolver.openOutputStream(targetUri)?.use { output ->
+                currentCoroutineContext().ensureActive()
                 document.writeTo(output)
             } ?: throw IllegalStateException("Unable to open export destination")
         } finally {

@@ -119,6 +119,9 @@ import com.lavacrafter.notes.canvas.ui.CanvasSurfaceCallbacks
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceContentState
 import com.lavacrafter.notes.canvas.ui.CanvasOverlayLayer
 import com.lavacrafter.notes.canvas.ui.ReadingModeControls
+import com.lavacrafter.notes.canvas.ui.ReadingScreenOnPolicy
+import com.lavacrafter.notes.canvas.ui.ReadingScreenOnStatus
+import com.lavacrafter.notes.canvas.ui.rememberReadingPowerEnvironment
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceLayer
 import com.lavacrafter.notes.canvas.ui.CanvasFastScrollInteraction
 import com.lavacrafter.notes.canvas.ui.CanvasFastScrollDebugDiagnostics
@@ -270,6 +273,11 @@ internal fun CanvasScreen(
     )
     val isStylusOnlyFlow by appPreferences.isStylusOnly.collectAsState(initial = true)
     val strokePredictionEnabled by appPreferences.strokePredictionEnabled.collectAsState(initial = true)
+    val readingKeepScreenOnEnabled by appPreferences.readingKeepScreenOnEnabled.collectAsState(initial = true)
+    val readingScreenOnTimeoutMinutes by appPreferences.readingScreenOnTimeoutMinutes.collectAsState(
+        initial = DEFAULT_READING_SCREEN_ON_TIMEOUT_MINUTES,
+    )
+    val readingPowerEnvironment = rememberReadingPowerEnvironment(context)
     val latestStrokePredictionEnabled = rememberUpdatedState(strokePredictionEnabled)
     val rememberedCanvasUiState = rememberCanvasUiState(
         noteId = noteId,
@@ -1188,6 +1196,7 @@ internal fun CanvasScreen(
         exitNavigationInProgress = exitNavigationInProgress,
         persistenceScope = persistenceScope,
         compactNow = ::compactNow,
+        flushJournal = persistenceController::flush,
         flushViewport = viewportPersistenceCoordinator::flush,
         flushPendingShapeStrokes = { reason -> strokeSession.flushPendingShapeStrokes(reason) },
         onNavigateBack = onNavigateBack,
@@ -1219,6 +1228,8 @@ internal fun CanvasScreen(
     var readingPageIndex by remember(noteId) { mutableIntStateOf(0) }
     var readingControlsVisible by remember(noteId) { mutableStateOf(true) }
     var readingEdgeDragPx by remember(noteId) { mutableFloatStateOf(0f) }
+    var readingInteractionGeneration by remember(noteId) { mutableLongStateOf(0L) }
+    var readingInteractionTimedOut by remember(noteId) { mutableStateOf(false) }
     var readingEntryViewport by remember(noteId) { mutableStateOf(initialReadingEntryViewport) }
     val readingViewports = remember(noteId) {
         mutableStateMapOf<Long, ReadingPageViewportState>().apply { putAll(initialReadingViewports) }
@@ -1228,6 +1239,29 @@ internal fun CanvasScreen(
         if (readingModeActive && !readingMode) pendingReadingFit = true
         readingMode = readingModeActive
     }
+
+    fun recordReadingInteraction() {
+        readingInteractionTimedOut = false
+        readingInteractionGeneration += 1L
+    }
+
+    LaunchedEffect(
+        readingMode,
+        readingKeepScreenOnEnabled,
+        readingScreenOnTimeoutMinutes,
+        readingInteractionGeneration,
+    ) {
+        readingInteractionTimedOut = false
+        if (readingMode && readingKeepScreenOnEnabled) {
+            delay(readingScreenOnTimeoutMinutes.coerceAtLeast(1) * 60_000L)
+            readingInteractionTimedOut = true
+        }
+    }
+    val readingScreenOnStatus = ReadingScreenOnPolicy.resolve(
+        enabledByUser = readingKeepScreenOnEnabled,
+        environment = readingPowerEnvironment,
+        interactionTimedOut = readingInteractionTimedOut,
+    )
 
     fun setReadingMode(enabled: Boolean) {
         if (enabled && !readingMode) {
@@ -1242,14 +1276,16 @@ internal fun CanvasScreen(
             onReadingEntryViewportChanged(null)
         }
         readingMode = enabled
+        if (enabled) recordReadingInteraction()
         if (!enabled) viewportPersistenceCoordinator.onSettled()
         onReadingModeChanged(enabled)
     }
 
-    DisposableEffect(readingMode, activity) {
-        if (readingMode) activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    DisposableEffect(readingMode, activity, readingScreenOnStatus) {
+        val keepScreenOn = readingMode && readingScreenOnStatus == ReadingScreenOnStatus.Active
+        if (keepScreenOn) activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose {
-            if (readingMode) activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (keepScreenOn) activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
     BackHandler(enabled = readingMode) { setReadingMode(false) }
@@ -2467,6 +2503,7 @@ internal fun CanvasScreen(
                         .automationTag(AutomationTags.readingSurface)
                         .pointerInput(readingPageIndex, pageCount, pageLayout?.renderSignature) {
                             detectTransformGestures { centroid, pan, zoom, _ ->
+                                recordReadingInteraction()
                                 val layout = pageLayout ?: return@detectTransformGestures
                                 val spec = layout.pageSpec(readingPageIndex) ?: return@detectTransformGestures
                                 val rect = layout.pageRect(spec)
@@ -2512,9 +2549,16 @@ internal fun CanvasScreen(
                         }
                         .pointerInput(readingPageIndex, pageCount) {
                             detectTapGestures(
-                                onLongPress = { readingControlsVisible = !readingControlsVisible },
-                                onDoubleTap = { showReadingPage(readingPageIndex, forceFit = true) },
+                                onLongPress = {
+                                    recordReadingInteraction()
+                                    readingControlsVisible = !readingControlsVisible
+                                },
+                                onDoubleTap = {
+                                    recordReadingInteraction()
+                                    showReadingPage(readingPageIndex, forceFit = true)
+                                },
                                 onTap = { position ->
+                                    recordReadingInteraction()
                                     val next = if (position.x < size.width / 2f) readingPageIndex - 1 else readingPageIndex + 1
                                     if (next !in 0 until pageCount) {
                                         Toast.makeText(
@@ -2531,10 +2575,23 @@ internal fun CanvasScreen(
                         visible = readingControlsVisible,
                         pageIndex = readingPageIndex,
                         pageCount = pageCount,
-                        onExit = { setReadingMode(false) },
-                        onPrevious = { if (readingPageIndex > 0) showReadingPage(readingPageIndex - 1) },
-                        onNext = { if (readingPageIndex + 1 < pageCount) showReadingPage(readingPageIndex + 1) },
-                        onFit = { showReadingPage(readingPageIndex, forceFit = true) },
+                        screenOnStatus = readingScreenOnStatus,
+                        onExit = {
+                            recordReadingInteraction()
+                            setReadingMode(false)
+                        },
+                        onPrevious = {
+                            recordReadingInteraction()
+                            if (readingPageIndex > 0) showReadingPage(readingPageIndex - 1)
+                        },
+                        onNext = {
+                            recordReadingInteraction()
+                            if (readingPageIndex + 1 < pageCount) showReadingPage(readingPageIndex + 1)
+                        },
+                        onFit = {
+                            recordReadingInteraction()
+                            showReadingPage(readingPageIndex, forceFit = true)
+                        },
                     )
                 }
             }

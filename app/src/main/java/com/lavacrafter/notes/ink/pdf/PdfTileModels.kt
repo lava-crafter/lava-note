@@ -81,7 +81,7 @@ internal data class PdfRasterRequest(
             key: PdfHighTileKey,
             sourceFile: File,
             pageRect: PdfPageTileRect,
-            fixedTileEdgePx: Int = PdfTilePlanner.DEFAULT_HIGH_TILE_EDGE_PX,
+            fixedTileEdgePx: Int = key.fixedTileEdgePx,
         ): PdfRasterRequest {
             require(fixedTileEdgePx > 0) { "fixedTileEdgePx must be positive" }
             val grid = PdfTilePlanner.gridSize(pageRect, key.scaleBucketId, fixedTileEdgePx)
@@ -210,4 +210,51 @@ internal data class PdfCoordinatorSnapshot(
     val pressureFailedBucket: PdfScaleBucketId?,
     val pressureSuggestedBucket: PdfScaleBucketId?,
     val terminalVisibleFailureCount: Int,
+    val recommendedHighTileEdgePx: Int = PdfTilePlanner.DEFAULT_HIGH_TILE_EDGE_PX,
+    val completedHighLifetimeCount: Long = 0L,
 )
+
+/** Rolling stale-work policy. It changes only raster unit size, never visible quality or demand. */
+internal class PdfRasterWorkUnitPolicy(
+    private val defaultTileEdgePx: Int = PdfTilePlanner.DEFAULT_HIGH_TILE_EDGE_PX,
+    private val reducedTileEdgePx: Int = 256,
+    private val windowSize: Int = 8,
+) {
+    init {
+        require(defaultTileEdgePx > 0 && reducedTileEdgePx in 1..defaultTileEdgePx)
+        require(windowSize > 0)
+    }
+
+    var recommendedTileEdgePx: Int = defaultTileEdgePx
+        private set
+    private var windowCompleted = 0
+    private var windowStale = 0
+
+    fun recordHighCompletion(stale: Boolean) {
+        if (stale) windowStale += 1 else windowCompleted += 1
+        val total = windowCompleted + windowStale
+        if (total < windowSize) return
+        val staleRatio = windowStale.toFloat() / total
+        recommendedTileEdgePx = when {
+            staleRatio >= 0.35f -> reducedTileEdgePx
+            staleRatio <= 0.10f -> defaultTileEdgePx
+            else -> recommendedTileEdgePx
+        }
+        windowCompleted = 0
+        windowStale = 0
+    }
+}
+
+/** Keeps a settled demand's tile identity stable until the next viewport interaction. */
+internal fun pdfRasterTileEdgeForMotion(
+    currentTileEdgePx: Int,
+    recommendedTileEdgePx: Int,
+    motionState: PdfViewportMotionState,
+): Int {
+    require(currentTileEdgePx > 0 && recommendedTileEdgePx > 0)
+    return if (motionState == PdfViewportMotionState.SETTLED) {
+        currentTileEdgePx
+    } else {
+        recommendedTileEdgePx
+    }
+}

@@ -250,6 +250,17 @@ class NoteContentRepository(
         }
     }
 
+    override suspend fun saveMathWorkspaceContent(
+        noteId: Long,
+        workspaceId: Long,
+        workspacePageId: Long,
+        widgets: List<MathWidget>,
+    ) = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            mathWorkspaceService.saveMathWorkspaceContent(noteId, workspaceId, workspacePageId, widgets)
+        }
+    }
+
     override suspend fun deleteMathWorkspace(
         noteId: Long,
         workspaceId: Long,
@@ -533,6 +544,9 @@ class NoteContentRepository(
             )
         }
     }
+
+    override suspend fun refreshPreview(noteId: Long): NotePreviewGenerationResult =
+        refreshPreview(noteId, activeBranchIdForOperation(noteId))
 
     override fun deleteNoteFiles(noteId: Long) {
         fileStore.deleteNoteFiles(noteId)
