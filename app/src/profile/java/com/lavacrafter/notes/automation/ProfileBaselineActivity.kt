@@ -46,7 +46,10 @@ class ProfileBaselineActivity : Activity() {
     }
 
     private fun runBaseline(runId: String) {
-        event(runId, "profile-baseline-start", mapOf("buildType" to BuildConfig.BUILD_TYPE))
+        event(runId, "profile-baseline-start", mapOf(
+            "buildType" to BuildConfig.BUILD_TYPE,
+            "refreshRateHz" to (display?.refreshRate ?: 60f),
+        ))
         val backend = PdfiumBackend(this)
         val fixtures = Fixture.values().map { fixture -> fixture to createFixture(fixture) }
         var completed = 0

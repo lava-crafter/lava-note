@@ -36,6 +36,7 @@ RUNNER = "androidx.test.runner.AndroidJUnitRunner"
 DEBUG_APP_APK = ROOT / "app/build/outputs/apk/debug/app-debug.apk"
 DEBUG_TEST_APK = ROOT / "app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
 PROFILE_APP_APK = ROOT / "app/build/outputs/apk/profile/app-profile.apk"
+PROFILE_SUITES = frozenset(("profile-baseline", "profile-performance"))
 APP_APK = DEBUG_APP_APK
 TEST_APK = DEBUG_TEST_APK
 PDF_PERFORMANCE_TEST_CLASSES = (
@@ -255,6 +256,21 @@ def parse_process_cpu_percent(text: str, package_name: str) -> float | None:
         re.MULTILINE,
     )
     return float(match.group(1)) if match else None
+
+
+def current_commit() -> str | None:
+    """Capture the local revision as provenance; a non-git checkout remains reportable."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+            check=False,
+            text=True,
+            capture_output=True,
+        )
+    except (OSError, TypeError):
+        return None
+    commit = result.stdout.strip()
+    return commit if result.returncode == 0 and commit else None
 
 
 def _revision_timestamp(fields: dict[str, str]) -> int | None:
@@ -1292,6 +1308,7 @@ class DeviceStatsSampler:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._last_valid: dict[str, str] = {}
+        self._peak_memory = {"totalPssKb": None, "nativeHeapKb": None}
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
@@ -1307,6 +1324,10 @@ class DeviceStatsSampler:
         with self._lock:
             return self._last_valid.get(name)
 
+    def peak_memory(self) -> dict[str, int | None]:
+        with self._lock:
+            return dict(self._peak_memory)
+
     def _run(self) -> None:
         while not self._stop.is_set():
             for name, adb_args in self._COMMANDS.items():
@@ -1315,6 +1336,11 @@ class DeviceStatsSampler:
                 if result.returncode == 0 and text.strip() and "No process found" not in text:
                     with self._lock:
                         self._last_valid[name] = text
+                        if name == "meminfo.txt":
+                            for metric, value in parse_meminfo(text).items():
+                                current = self._peak_memory.get(metric)
+                                if value is not None and (current is None or value > current):
+                                    self._peak_memory[metric] = value
             self._stop.wait(self.interval_seconds)
 
 
@@ -1364,6 +1390,11 @@ def install_apks(adb: str, serial: str, include_test_apk: bool) -> None:
         result = command(adb, serial, "install", "-r", "-t", str(apk), check=False)
         if result.returncode != 0 or "Success" not in result.stdout:
             raise RuntimeError(f"Failed to install {apk.name}:\n{result.stdout}{result.stderr}")
+
+
+def install_debug_apks(adb: str, serial: str) -> None:
+    """Compatibility wrapper for the debug acceptance path."""
+    install_apks(adb, serial, include_test_apk=True)
 
 
 def orientation_for_suite(suite: str, requested: str | None = None) -> str:
@@ -1698,33 +1729,45 @@ def run_instrumentation(
     return result.returncode == 0 and not any(marker in transcript for marker in failed_markers)
 
 
-def run_profile_baseline(adb: str, serial: str, run_id: str, output: Path) -> bool:
-    """Start the profile-only workload and wait for its structured completion marker."""
-    component = f"{APP_PACKAGE}/com.lavacrafter.notes.automation.ProfileBaselineActivity"
-    started = command(
-        adb, serial, "shell", "am", "start", "-W", "-n", component,
-        "--es", "runId", run_id,
-        check=False,
-    )
+def run_profile_workload(
+    adb: str,
+    serial: str,
+    run_id: str,
+    output: Path,
+    suite: str,
+    refresh_rate: str | None = None,
+) -> bool:
+    """Start a profile-only workload and wait for its structured completion marker."""
+    if suite not in PROFILE_SUITES:
+        raise ValueError(f"Unsupported profile workload: {suite}")
+    activity = "ProfileBaselineActivity" if suite == "profile-baseline" else "ProfilePerformanceActivity"
+    event_tag = "LavaProfileBaseline" if suite == "profile-baseline" else "LavaProfilePerformance"
+    complete_event = "profile-baseline-complete" if suite == "profile-baseline" else "profile-performance-complete"
+    failed_event = "profile-baseline-failed" if suite == "profile-baseline" else "profile-performance-failed"
+    component = f"{APP_PACKAGE}/com.lavacrafter.notes.automation.{activity}"
+    start_args = ["shell", "am", "start", "-W", "-n", component, "--es", "runId", run_id]
+    if refresh_rate and suite == "profile-performance":
+        start_args += ["--es", "targetRefreshHz", refresh_rate]
+    started = command(adb, serial, *start_args, check=False)
     transcript = started.stdout + started.stderr
     if started.returncode != 0 or "Error type" in transcript or "Error:" in transcript:
         output.write_text(transcript, encoding="utf-8")
-        output.with_name("profile-baseline.jsonl").write_text("", encoding="utf-8")
+        output.with_name(f"{suite}.jsonl").write_text("", encoding="utf-8")
         return False
-    deadline = time.monotonic() + 90.0
+    deadline = time.monotonic() + (90.0 if suite == "profile-baseline" else 300.0)
     events = ""
     while time.monotonic() < deadline:
         dumped = command(
-            adb, serial, "shell", "logcat", "-d", "-v", "raw", "-s", "LavaProfileBaseline:I",
+            adb, serial, "shell", "logcat", "-d", "-v", "raw", "-s", f"{event_tag}:I",
             check=False,
         )
         events = dumped.stdout + dumped.stderr
-        if '"profile-baseline-complete"' in events or '"profile-baseline-failed"' in events:
+        if f'"{complete_event}"' in events or f'"{failed_event}"' in events:
             break
         time.sleep(0.25)
     output.write_text(transcript, encoding="utf-8")
-    output.with_name("profile-baseline.jsonl").write_text(events, encoding="utf-8")
-    return started.returncode == 0 and '"profile-baseline-complete"' in events and '"profile-baseline-failed"' not in events
+    output.with_name(f"{suite}.jsonl").write_text(events, encoding="utf-8")
+    return started.returncode == 0 and f'"{complete_event}"' in events and f'"{failed_event}"' not in events
 
 
 def parse_profile_baseline_events(events_text: str) -> dict[str, object]:
@@ -1749,6 +1792,43 @@ def parse_profile_baseline_events(events_text: str) -> dict[str, object]:
         and all(isinstance(event.get("durationMs"), (int, float)) and event["durationMs"] >= 0 for event in samples)
     )
     return {"valid": valid, "sampleCount": len(samples), "complete": complete, "events": events}
+
+
+def parse_profile_performance_events(events_text: str) -> dict[str, object]:
+    """Validate the profileable Phase 4 event contract without using debug diagnostics."""
+    events: list[dict[str, object]] = []
+    for line in events_text.splitlines():
+        start = line.find("{")
+        if start < 0:
+            continue
+        try:
+            event = json.loads(line[start:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict) and event.get("step") == "profile-performance":
+            events.append(event)
+    complete = next((event for event in reversed(events) if event.get("event") == "profile-performance-complete"), None)
+    scenarios = [event for event in events if event.get("event") == "scenario-result"]
+    expected = {
+        "frame-pacing",
+        "strokes-50k",
+        "math-graph-zoom",
+        "pdf-cold-open-scroll",
+        "pdf-export",
+        "pdf-pane-resident",
+        "reading-idle-power",
+    }
+    observed = {str(event.get("scenario")) for event in scenarios}
+    valid = (
+        isinstance(complete, dict)
+        and complete.get("buildType") == "profile"
+        and complete.get("profileable") is True
+        and expected <= observed
+        and len([event for event in scenarios if event.get("scenario") == "pdf-cold-open-scroll"]) == 3
+        and len([event for event in scenarios if event.get("scenario") == "pdf-export"]) == 3
+        and len([event for event in scenarios if event.get("scenario") == "pdf-pane-resident"]) == 3
+    )
+    return {"valid": valid, "scenarioCount": len(scenarios), "complete": complete, "events": events}
 
 
 def run_cold_start_suite(
@@ -1880,6 +1960,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--serial")
     parser.add_argument("--suite", default="smoke")
     parser.add_argument("--orientation", choices=ORIENTATION_CHOICES)
+    parser.add_argument("--refresh-rate", type=float)
     parser.add_argument("--artifacts")
     parser.add_argument("--guided-stylus", action="store_true")
     parser.add_argument("--screenshot-on-failure", action="store_true")
@@ -1892,8 +1973,10 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     global APP_PACKAGE, TEST_PACKAGE, APP_APK, TEST_APK
     args = parse_args()
+    profile_workload = args.suite in PROFILE_SUITES
     profile_baseline = args.suite == "profile-baseline"
-    if profile_baseline:
+    profile_performance = args.suite == "profile-performance"
+    if profile_workload:
         APP_PACKAGE = PROFILE_APP_PACKAGE
         APP_APK = PROFILE_APP_APK
         # A non-debuggable profileable app never receives a debug instrumentation target.
@@ -1921,6 +2004,7 @@ def main() -> int:
     log_file = None
     log_process = None
     stats_sampler: DeviceStatsSampler | None = None
+    device: dict[str, str] = {}
 
     def note_error(prefix: str, error: BaseException) -> None:
         nonlocal run_error
@@ -1940,15 +2024,17 @@ def main() -> int:
             restored_device_settings,
             False,
         )
-        (artifacts / "device.json").write_text(
-            json.dumps(device_metadata(args.adb, serial), ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        device = device_metadata(args.adb, serial)
+        (artifacts / "device.json").write_text(json.dumps(device, ensure_ascii=False, indent=2), encoding="utf-8")
 
-        install_apks(args.adb, serial, include_test_apk=not profile_baseline)
+        if profile_workload:
+            install_apks(args.adb, serial, include_test_apk=False)
+        else:
+            install_debug_apks(args.adb, serial)
         prepare_device(
             args.adb,
             serial,
-            keep_screen_awake=args.suite in {"pdf-performance", "profile-baseline"},
+            keep_screen_awake=args.suite in {"pdf-performance", *PROFILE_SUITES},
             orientation=orientation,
             settings=device_settings,
             applied_settings=applied_device_settings,
@@ -1957,7 +2043,7 @@ def main() -> int:
         command(args.adb, serial, "logcat", "-c", check=False)
         uid = resolve_uid(args.adb, serial)
 
-        if args.suite in {"pdf-performance", "profile-baseline"}:
+        if args.suite == "pdf-performance":
             original_log_tags = set_debug_log_tags(args.adb, serial)
             (artifacts / "debug-log-tags.json").write_text(
                 json.dumps(
@@ -1979,7 +2065,7 @@ def main() -> int:
             stdout=log_file,
             stderr=subprocess.STDOUT,
         )
-        if args.suite in {"pdf-performance", "profile-baseline"}:
+        if args.suite in {"pdf-performance", *PROFILE_SUITES}:
             stats_sampler = DeviceStatsSampler(args.adb, serial)
             stats_sampler.start()
         requested_suite = (
@@ -1999,8 +2085,15 @@ def main() -> int:
             ),
         }
         passed = (
-            run_profile_baseline(args.adb, serial, run_id, artifacts / "profile-baseline.txt")
-            if profile_baseline else
+            run_profile_workload(
+                args.adb,
+                serial,
+                run_id,
+                artifacts / f"{args.suite}.txt",
+                args.suite,
+                str(args.refresh_rate) if args.refresh_rate is not None else None,
+            )
+            if profile_workload else
             run_cold_start_suite(args.adb, serial, run_id, artifacts, *cold_start_suites[args.suite])
             if args.suite in cold_start_suites and not args.guided_stylus
             else run_instrumentation(args.adb, serial, run_id, requested_suite, artifacts / "instrumentation.txt")
@@ -2142,6 +2235,11 @@ def main() -> int:
         if (artifacts / "profile-baseline.jsonl").is_file() else ""
     )
     profile_baseline_result = parse_profile_baseline_events(profile_baseline_events_text) if profile_baseline else None
+    profile_performance_events_text = (
+        (artifacts / "profile-performance.jsonl").read_text(encoding="utf-8", errors="replace")
+        if (artifacts / "profile-performance.jsonl").is_file() else ""
+    )
+    profile_performance_result = parse_profile_performance_events(profile_performance_events_text) if profile_performance else None
     if args.suite == "pdf-performance" and run_error is not None and benchmark_validity is not None:
         benchmark_validity["benchmarkValid"] = False
         reasons = list(benchmark_validity.get("reasons") or [])
@@ -2181,6 +2279,16 @@ def main() -> int:
     anr_count = logcat.count(f"ANR in {APP_PACKAGE}")
     gfxinfo = parse_gfxinfo(gfxinfo_text)
     meminfo = parse_meminfo(meminfo_text)
+    peak_meminfo = stats_sampler.peak_memory() if stats_sampler is not None else {
+        "totalPssKb": None,
+        "nativeHeapKb": None,
+    }
+    # A short profile workload can finish before the asynchronous sampler's first polling cycle.
+    # The final live dumpsys sample remains a valid lower bound for the observed peak.
+    for metric, value in meminfo.items():
+        peak_value = peak_meminfo.get(metric)
+        if value is not None and (peak_value is None or value > peak_value):
+            peak_meminfo[metric] = value
     process_cpu_percent = parse_process_cpu_percent(cpuinfo_text, APP_PACKAGE)
     parsed_log["metrics"]["frame"]["gfxinfoJankyFrames"] = gfxinfo["jankyFrames"]
     parsed_log["metrics"]["frame"]["gfxinfoTotalFrames"] = gfxinfo["totalFrames"]
@@ -2192,8 +2300,9 @@ def main() -> int:
     if args.suite == "pdf-performance":
         benchmark_valid = bool(benchmark_validity and benchmark_validity.get("benchmarkValid"))
         final_passed = instrumentation_passed and benchmark_valid and not has_crash and anr_count == 0
-    elif profile_baseline:
-        benchmark_valid = bool(profile_baseline_result and profile_baseline_result.get("valid"))
+    elif profile_workload:
+        profile_result = profile_baseline_result if profile_baseline else profile_performance_result
+        benchmark_valid = bool(profile_result and profile_result.get("valid"))
         final_passed = (
             instrumentation_passed
             and benchmark_valid
@@ -2214,13 +2323,13 @@ def main() -> int:
             and (device_settings_restored is not False)
         )
     report = {
-        "reportVersion": 3,
+        "reportVersion": 4,
         "runId": run_id,
         "serial": serial,
         "suite": args.suite,
         "orientation": orientation,
-        "instrumentationPassed": None if profile_baseline else instrumentation_passed,
-        "profileDriverPassed": passed if profile_baseline else None,
+        "instrumentationPassed": None if profile_workload else instrumentation_passed,
+        "profileDriverPassed": passed if profile_workload else None,
         "benchmarkValid": benchmark_valid,
         "passed": final_passed,
         "durationSeconds": round(time.monotonic() - started, 3),
@@ -2236,10 +2345,41 @@ def main() -> int:
         "deviceSettingsRestored": device_settings_restored,
         "gfxinfo": gfxinfo,
         "meminfo": meminfo,
+        "peakMeminfo": peak_meminfo,
         "processCpuPercent": process_cpu_percent,
         "metrics": parsed_log["metrics"],
         "benchmark": benchmark if args.suite == "pdf-performance" else None,
         "profileBaseline": profile_baseline_result,
+        "profilePerformance": profile_performance_result,
+        "environment": {
+            "variant": "profile" if profile_workload else "debug",
+            "deviceModel": device.get("model"),
+            "androidRelease": device.get("androidRelease"),
+            "orientation": orientation,
+            "battery": device.get("battery"),
+            "thermalStatus": device.get("thermalStatus"),
+            "refreshRateHz": next(
+                (
+                    event.get("refreshRateHz")
+                    for event in (
+                        (profile_performance_result or profile_baseline_result or {}).get("events", [])
+                    )
+                    if isinstance(event, dict)
+                    and event.get("scenario") == "frame-pacing"
+                    and event.get("refreshRateHz") is not None
+                ),
+                next(
+                    (
+                        event.get("refreshRateHz")
+                        for event in (profile_baseline_result or {}).get("events", [])
+                        if isinstance(event, dict) and event.get("refreshRateHz") is not None
+                    ),
+                    None,
+                ),
+            ),
+            "commit": current_commit(),
+            "artifactPath": str(artifacts.resolve()),
+        },
         "artifacts": {
             "device": "device.json",
             "deviceSettings": "device-settings.json",
@@ -2248,6 +2388,7 @@ def main() -> int:
             "events": "events.jsonl",
             "pdfPerformanceEvents": "pdf-performance.jsonl",
             "profileBaselineEvents": "profile-baseline.jsonl",
+            "profilePerformanceEvents": "profile-performance.jsonl",
             "gfxinfo": "dumpsys/gfxinfo.txt",
             "meminfo": "dumpsys/meminfo.txt",
             "cpuinfo": "dumpsys/cpuinfo.txt",

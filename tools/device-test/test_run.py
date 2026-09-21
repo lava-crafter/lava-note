@@ -698,6 +698,33 @@ class DeviceEnvironmentTest(unittest.TestCase):
             self.assertFalse(settings_artifact["deviceSettingsRestored"])
             self.assertFalse(settings_artifact["restored"]["user_rotation"])
 
+class ProfilePerformanceParserTest(unittest.TestCase):
+    def test_requires_all_profile_scenarios_and_expected_cardinality(self):
+        scenarios = [
+            {"scenario": "frame-pacing"},
+            {"scenario": "strokes-50k"},
+            {"scenario": "math-graph-zoom"},
+            *[{"scenario": "pdf-cold-open-scroll", "pageCount": pages} for pages in (100, 300, 1000)],
+            *[{"scenario": "pdf-export", "dpi": dpi} for dpi in (300, 600, 1200)],
+            *[{"scenario": "pdf-pane-resident", "paneCount": panes} for panes in (1, 2, 3)],
+            {"scenario": "reading-idle-power"},
+        ]
+        events = [
+            {"step": "profile-performance", "event": "scenario-result", **scenario}
+            for scenario in scenarios
+        ]
+        events.append({
+            "step": "profile-performance",
+            "event": "profile-performance-complete",
+            "buildType": "profile",
+            "profileable": True,
+        })
+
+        parsed = run.parse_profile_performance_events("\n".join(json.dumps(event) for event in events))
+
+        self.assertTrue(parsed["valid"])
+        self.assertEqual(13, parsed["scenarioCount"])
+
 
 if __name__ == "__main__":
     unittest.main()

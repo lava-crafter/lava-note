@@ -379,10 +379,14 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
                 .mapNotNull { pageSnapshots ->
                     pageSnapshots.maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs)
                 }
-            val generations = latestByPage.mapNotNull { it.viewportGeneration }.toSet()
-            val ready = latestByPage.isNotEmpty() &&
-                generations.size == 1 &&
-                latestByPage.all { snapshot ->
+            // The debug bridge intentionally retains one snapshot for pages which have left the
+            // viewport. Only the newest generation represents the current viewport baseline;
+            // older retained pages must not make a complete current demand look incomplete.
+            val currentGeneration = latestByPage.maxOfOrNull { it.viewportGeneration ?: Long.MIN_VALUE }
+            val currentGenerationSnapshots = latestByPage.filter { it.viewportGeneration == currentGeneration }
+            val ready = currentGeneration != null &&
+                currentGenerationSnapshots.isNotEmpty() &&
+                currentGenerationSnapshots.all { snapshot ->
                     snapshot.visibleTileCount > 0 &&
                     snapshot.missingVisibleTileCount == 0 &&
                     (snapshot.coordinatorVisibleRequiredCount ?: 0) > 0 &&
@@ -395,7 +399,7 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
                 stableSinceUptimeMs = 0L
                 return@waitUntil false
             }
-            val signature = latestByPage
+            val signature = currentGenerationSnapshots
                 .sortedBy { it.pageIndex }
                 .joinToString("|") { snapshot ->
                     listOf(
