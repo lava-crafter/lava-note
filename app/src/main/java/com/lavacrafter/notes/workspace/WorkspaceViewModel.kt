@@ -76,8 +76,12 @@ class WorkspaceViewModel(
     private val latestViewportGenerationByNote = mutableMapOf<Long, Long>()
     private val viewportSessionByTab = mutableMapOf<TabId, ViewportSessionOwner>()
     private val persistedNoteViewports = mutableMapOf<Long, CanvasViewportSnapshot>()
+    private val memoryPressureOwner = Any()
 
     init {
+        WorkspaceSessionMemoryPressure.register(memoryPressureOwner) { level ->
+            sessionRegistry.handleMemoryPressure(level, viewModelScope)
+        }
         viewModelScope.launch { appPreferences.workspaceBackAction.collect { _rememberedBackAction.value = it } }
         viewModelScope.launch {
             workspaceRepository.cleanupLegacySingleTabWorkspaces()
@@ -110,6 +114,11 @@ class WorkspaceViewModel(
                 }
             }
         }
+    }
+
+    override fun onCleared() {
+        WorkspaceSessionMemoryPressure.unregister(memoryPressureOwner)
+        super.onCleared()
     }
 
     private suspend fun loadNotesByIds(noteIds: List<Long>): Map<Long, NoteEntity> =
@@ -218,7 +227,7 @@ class WorkspaceViewModel(
         controller = WorkspaceController(updatedTarget)
         _state.value = updatedTarget
         _managerState.value = WorkspaceManagerState(targetWorkspaceId, updatedWorkspaces)
-        sessionRegistry.prune(_managerState.value)
+        reconcileSessionRegistry()
         viewModelScope.launch {
             persistCapturedNoteSessions(sourceCapture.noteSessions)
             persistRuntimeWorkspaceIfEligible(updatedTarget, foregroundDirty)
@@ -508,7 +517,7 @@ class WorkspaceViewModel(
             workspaces = _managerState.value.workspaces + (workspaceId to workspace),
         )
         sessionRegistry.workspaceRuntime(workspaceId)
-        sessionRegistry.prune(_managerState.value)
+        reconcileSessionRegistry()
         return true
     }
     fun resolveRecovery(restore: Boolean) {
@@ -649,7 +658,7 @@ class WorkspaceViewModel(
                     persistRuntimeWorkspaceIfEligible(otherController.state, foregroundDirty)
                 }
             }
-            sessionRegistry.prune(_managerState.value)
+            reconcileSessionRegistry()
             return
         }
         controller.closeTab(tab)
@@ -691,6 +700,11 @@ class WorkspaceViewModel(
     internal fun paneSession(key: PaneDocumentKey): WorkspaceRetainedPaneState =
         sessionRegistry.paneState(key)
 
+    private fun reconcileSessionRegistry() {
+        sessionRegistry.prune(_managerState.value)
+        sessionRegistry.reconcileActivity(_managerState.value, viewModelScope)
+    }
+
     private fun publish(schedule: Boolean = true) {
         _state.value = controller.state
         val manager = _managerState.value
@@ -704,7 +718,7 @@ class WorkspaceViewModel(
             activeWorkspaceId = controller.state.workspaceId.takeIf { isRuntimeWorkspace },
             workspaces = workspaces,
         )
-        sessionRegistry.prune(_managerState.value)
+        reconcileSessionRegistry()
         if (schedule && isRuntimeWorkspace) scheduleSave(controller.state)
     }
 
@@ -726,7 +740,7 @@ class WorkspaceViewModel(
             ?.takeIf { it != workspaceId && it in remaining }
             ?: remaining.values.maxByOrNull { it.metadata.updatedAtUtcMillis }?.workspaceId
         _managerState.value = WorkspaceManagerState(nextId, remaining)
-        sessionRegistry.prune(_managerState.value)
+        reconcileSessionRegistry()
         if (controller.state.workspaceId == workspaceId) {
             val replacement = nextId?.let(remaining::get) ?: WorkspaceState()
             controller = WorkspaceController(replacement)

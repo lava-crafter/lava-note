@@ -5,7 +5,12 @@ import com.lavacrafter.notes.data.NoteBranchMeta
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.runBlocking
 
 class WorkspaceSessionRegistryTest {
     @Test
@@ -94,6 +99,74 @@ class WorkspaceSessionRegistryTest {
         pane.canvasUiState.updateViewport(readingPosition)
 
         assertEquals(canvasPosition, pane.canvasViewportPositionForPersistence())
+    }
+
+    @Test
+    fun `inactive eviction runs barrier and retains lightweight identity`() = runBlocking {
+        val registry = WorkspaceSessionRegistry(maxRetainedBytes = { 0L })
+        val document = registry.documentState(1L)
+        document.branchDocumentState("main")
+        var barrierCount = 0
+        var dirty = true
+        document.registerRuntime(
+            "runtime",
+            WorkspaceDocumentRuntimeHooks(
+                flushJournalBarrier = {
+                    barrierCount += 1
+                    dirty = false
+                },
+                pinReasons = {
+                    if (dirty) setOf(WorkspaceDocumentPinReason.DirtyJournal) else emptySet()
+                },
+            ),
+        )
+        val workspace = workspaceWithActiveNote(1L)
+        val scope = CoroutineScope(Dispatchers.Unconfined + Job())
+        registry.reconcileActivity(WorkspaceManagerState(workspace.workspaceId, mapOf(workspace.workspaceId to workspace)), scope)
+        assertEquals(WorkspaceDocumentSessionStatus.Active, document.status)
+
+        registry.reconcileActivity(WorkspaceManagerState(null, mapOf(workspace.workspaceId to workspace)), scope)
+        val evicted = registry.evictInactive(force = true)
+
+        assertEquals(listOf(1L), evicted)
+        assertEquals(1, barrierCount)
+        assertEquals(WorkspaceDocumentSessionStatus.Unloaded, document.status)
+        assertSame(document, registry.documentState(1L))
+    }
+
+    @Test
+    fun `pin blocks inactive eviction until released`() = runBlocking {
+        val registry = WorkspaceSessionRegistry(maxRetainedBytes = { 0L })
+        val document = registry.documentState(2L)
+        document.branchDocumentState("main")
+        var pins = setOf(WorkspaceDocumentPinReason.Selection)
+        document.registerRuntime(
+            "runtime",
+            WorkspaceDocumentRuntimeHooks(
+                flushJournalBarrier = {},
+                pinReasons = { pins },
+            ),
+        )
+        val workspace = workspaceWithActiveNote(2L)
+        val scope = CoroutineScope(Dispatchers.Unconfined + Job())
+        registry.reconcileActivity(WorkspaceManagerState(null, mapOf(workspace.workspaceId to workspace)), scope)
+
+        assertTrue(registry.evictInactive(force = true).isEmpty())
+        assertEquals(WorkspaceDocumentSessionStatus.Idle, document.status)
+
+        pins = emptySet()
+        assertEquals(listOf(2L), registry.evictInactive(force = true))
+        assertEquals(WorkspaceDocumentSessionStatus.Unloaded, document.status)
+    }
+
+    private fun workspaceWithActiveNote(noteId: Long): WorkspaceState {
+        val tabId = TabId("tab-$noteId")
+        return WorkspaceState(
+            workspaceId = WorkspaceId("workspace-$noteId"),
+            tabs = mapOf(tabId to WorkspaceTabState(tabId, noteId)),
+            documents = mapOf(noteId to WorkspaceDocument(noteId)),
+            panes = mapOf(ROOT_PANE_ID to WorkspacePaneState(ROOT_PANE_ID, listOf(tabId), tabId)),
+        )
     }
 
     private fun branch(branchId: String, isActive: Boolean): NoteBranchMeta = NoteBranchMeta(

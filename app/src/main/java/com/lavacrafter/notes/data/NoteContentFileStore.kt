@@ -74,6 +74,18 @@ class NoteContentFileStore(
         return File(branchDir(noteId, branchId), "note_math_embeds.bin")
     }
 
+    fun branchPageManifestFile(noteId: Long, branchId: String): File =
+        File(branchDir(noteId, branchId), "manifest.bin")
+
+    fun branchPageShardsDir(noteId: Long, branchId: String): File =
+        File(branchDir(noteId, branchId), "pages")
+
+    fun branchGlobalShardDir(noteId: Long, branchId: String): File =
+        File(branchDir(noteId, branchId), "global")
+
+    fun branchPageTransactionsDir(noteId: Long, branchId: String): File =
+        File(branchDir(noteId, branchId), "page_transactions")
+
     fun previewFile(noteId: Long): File = File(noteDir(noteId), "preview.png")
 
     fun pdfAssetsDir(noteId: Long): File = File(noteDir(noteId), "pdf")

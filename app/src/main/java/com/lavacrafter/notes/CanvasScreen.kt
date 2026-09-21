@@ -156,6 +156,9 @@ import com.lavacrafter.notes.model.*
 import com.lavacrafter.notes.workspace.ReadingPageViewportState
 import com.lavacrafter.notes.workspace.ReadingPageBounds
 import com.lavacrafter.notes.workspace.ReadingViewportPolicy
+import com.lavacrafter.notes.workspace.WorkspaceDocumentPinReason
+import com.lavacrafter.notes.workspace.WorkspaceDocumentRuntimeHooks
+import com.lavacrafter.notes.workspace.WorkspaceRetainedDocumentState
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.automation.AutomationTags
 import androidx.activity.ComponentActivity
@@ -187,6 +190,10 @@ internal fun CanvasScreen(
     initialCanvasViewport: com.lavacrafter.notes.workspace.CanvasViewportSnapshot? = null,
     onCanvasViewportPersisted: suspend (com.lavacrafter.notes.workspace.CanvasViewportSnapshot) -> Unit = {},
     retainedLoadCoordinator: com.lavacrafter.notes.canvas.session.CanvasDocumentLoadCoordinator? = null,
+    retainedDocumentSession: DocumentSession? = null,
+    documentDemandOwnerId: String = "canvas-$noteId",
+    retainedWorkspaceDocumentState: WorkspaceRetainedDocumentState? = null,
+    branchDocumentSessionProvider: ((String) -> DocumentSession?)? = null,
     retainedHistoryStateProvider: ((String) -> com.lavacrafter.notes.canvas.history.CanvasHistoryState)? = null,
     retainedHistoryCoordinator: com.lavacrafter.notes.canvas.history.CanvasHistoryCoordinator? = null,
     runtimeActive: Boolean = true,
@@ -371,6 +378,9 @@ internal fun CanvasScreen(
         onHistoryContentInvalidated = {
             persistentLayerHostRef.value?.dispatchHistoryContentInvalidated()
         },
+        documentSession = retainedDocumentSession,
+        documentDemandOwnerId = documentDemandOwnerId,
+        branchDocumentSessionProvider = branchDocumentSessionProvider,
     )
     CanvasHistoryRuntimeEffect(
         retainedHistoryCoordinator = retainedHistoryCoordinator,
@@ -507,6 +517,37 @@ internal fun CanvasScreen(
     val imageImport = dialogState.imageImport
     val pdfExport = dialogState.pdfExport
     val activeBranchId = documentState.activeNoteBranchId
+    val workspaceRuntimeHooks = remember(
+        retainedWorkspaceDocumentState,
+        session,
+        retainedLoadCoordinator,
+        historyRuntimeId,
+    ) {
+        WorkspaceDocumentRuntimeHooks(
+            flushJournalBarrier = { session.persistenceController.flush().join() },
+            cancelLoadsAndPrefetch = { retainedLoadCoordinator?.reset() },
+            pinReasons = {
+                buildSet {
+                    if (canvasUiState.inProgressStrokeId != null) add(WorkspaceDocumentPinReason.Writing)
+                    if (session.strokeSelectionState.elementSelection().let { selection ->
+                            selection.strokeIds.isNotEmpty() || selection.imageObjectIds.isNotEmpty() || selection.mathWidgetIds.isNotEmpty()
+                        }) add(WorkspaceDocumentPinReason.Selection)
+                    if (session.persistenceController.hasUnflushedChanges()) add(WorkspaceDocumentPinReason.DirtyJournal)
+                    if (session.historyController.referencedPageIds().isNotEmpty()) add(WorkspaceDocumentPinReason.UndoRedo)
+                    if (session.dialogState.pdfExport.inFlight) add(WorkspaceDocumentPinReason.ExportJob)
+                    if (retainedLoadCoordinator?.state is com.lavacrafter.notes.canvas.session.DocumentLoadState.Loading) {
+                        add(WorkspaceDocumentPinReason.LoadJob)
+                    }
+                }
+            },
+        )
+    }
+    DisposableEffect(retainedWorkspaceDocumentState, historyRuntimeId, workspaceRuntimeHooks) {
+        retainedWorkspaceDocumentState?.registerRuntime(historyRuntimeId, workspaceRuntimeHooks)
+        onDispose {
+            retainedWorkspaceDocumentState?.detachRuntime(historyRuntimeId, workspaceRuntimeHooks)
+        }
+    }
     var noteLoading by remember(noteId, activeBranchId) { mutableStateOf(true) }
     val documentMutationBlocked = noteLoading || pdfImport.inFlight
     val documentMutationBlockedMessage = when {
@@ -817,8 +858,9 @@ internal fun CanvasScreen(
     fun persistImageObjects() {
         val branchId = documentState.activeNoteBranchId
         val snapshot = imageObjects.toList()
+        val pageIds = documentState.materializedPageIds()
         persistChanges("saveImageObjects noteId=$noteId") {
-            contentRepository.saveImageObjects(noteId, branchId, snapshot)
+            contentRepository.saveImageObjectsForPages(noteId, branchId, pageIds, snapshot)
         }
     }
 
@@ -871,6 +913,7 @@ internal fun CanvasScreen(
         setSelectedMathWidgetIndex = { selectedMathWidgetIndex = it },
         onPageBackgroundInvalidated = { pageBackgroundCanvasViewRef.value?.invalidate() },
         mathOverlayBridge = mathOverlayBridge,
+        documentSession = retainedDocumentSession,
     )
 
     var palmRejectionEnabled by remember(isStylusOnlyFlow) { mutableStateOf(isStylusOnlyFlow) }
@@ -1511,6 +1554,101 @@ internal fun CanvasScreen(
         }
         
         val viewportRect = routeMetrics.viewportRect
+        val selectedElementsForPagePins = strokeSelectionState.observableElementSelection()
+        val selectedPageIds = buildSet {
+            if (selectedElementsForPagePins.strokeIds.isNotEmpty()) {
+                synchronized(drawingData.lock) {
+                    drawingData.strokes.asSequence()
+                        .filter { it.id in selectedElementsForPagePins.strokeIds }
+                        .map { it.pageId }
+                        .filter { it > 0L }
+                        .forEach(::add)
+                }
+            }
+            imageObjects.asSequence()
+                .filter { it.id in selectedElementsForPagePins.imageObjectIds }
+                .map(ImageObjectData::pageId)
+                .filter { it > 0L }
+                .forEach(::add)
+            mathWidgets.asSequence()
+                .filter { it.id in selectedElementsForPagePins.mathWidgetIds }
+                .mapNotNull(MathWidget::notePageId)
+                .filter { it > 0L }
+                .forEach(::add)
+        }
+        val visibleDemandPageIds = if (pageLayout == null) {
+            emptySet()
+        } else {
+            pageLayout.orderedPageSpecs().asSequence()
+                .filter { spec ->
+                    RectF.intersects(pageLayout.pageRect(spec), viewportRect)
+                }
+                .map { it.pageId }
+                .toSet()
+        }
+        val historyPinnedPageIds = historyController.referencedPageIds()
+        val materializedPageIds = documentState.materializedPageIds()
+        val documentMotion = when {
+            !runtimeActive -> DocumentViewportMotion.Background
+            readingPowerEnvironment.powerSaveMode -> DocumentViewportMotion.PowerSaver
+            isTransforming && inputState.touchNavigationPointerCount >= 2 -> DocumentViewportMotion.Pinch
+            isTransforming || viewportFlingJob != null || fastScrollState.dragging -> DocumentViewportMotion.FastFling
+            else -> DocumentViewportMotion.Settled
+        }
+        LaunchedEffect(
+            retainedDocumentSession,
+            documentDemandOwnerId,
+            visibleDemandPageIds,
+            selectedPageIds,
+            historyPinnedPageIds,
+            materializedPageIds,
+            documentMotion,
+            noteLoading,
+        ) {
+            val pageSession = retainedDocumentSession ?: return@LaunchedEffect
+            if (noteLoading) return@LaunchedEffect
+            if (documentMotion == DocumentViewportMotion.FastFling) {
+                // Changing landing pages cancels this delay, so a fling does not materialize every
+                // page that merely passes through the viewport.
+                delay(120L)
+            }
+            persistenceController.flush().join()
+            val pins = buildMap<DocumentPagePinReason, Set<Long>> {
+                if (canvasUiState.inProgressStrokeId != null) put(DocumentPagePinReason.Editing, visibleDemandPageIds)
+                if (selectedPageIds.isNotEmpty()) put(DocumentPagePinReason.Selection, selectedPageIds)
+                if (historyPinnedPageIds.isNotEmpty()) put(DocumentPagePinReason.UndoRedo, historyPinnedPageIds)
+                if (persistenceController.pendingOperationCount.get() > 0) {
+                    put(DocumentPagePinReason.DirtyJournal, materializedPageIds)
+                }
+                if (pdfExport.inFlight) put(DocumentPagePinReason.Export, materializedPageIds)
+            }
+            val materialization = pageSession.updateDemand(
+                DocumentPageDemand(
+                    ownerId = documentDemandOwnerId,
+                    visiblePageIds = visibleDemandPageIds,
+                    predictedLandingPageIds = visibleDemandPageIds,
+                    motion = documentMotion,
+                    pins = pins,
+                    adjacentPageCount = 1,
+                ),
+            )
+            documentState.applyMaterialization(materialization)
+            sceneCoordinator.invalidateContent()
+            session.historyRedrawScheduler.requestRedraw(
+                reason = "document-page-demand",
+                invalidationScope = HistoryInvalidationScope.Full,
+            )
+        }
+        DisposableEffect(retainedDocumentSession, documentDemandOwnerId) {
+            onDispose {
+                retainedDocumentSession?.let { pageSession ->
+                    persistenceScope.launch {
+                        runCatching { persistenceController.flush().join() }
+                        runCatching { pageSession.removeDemand(documentDemandOwnerId) }
+                    }
+                }
+            }
+        }
         val currentMathPageWidgets = mathController.currentMainNoteWidgets()
         val selectedMathEmbedIdForMenu = singleSelectedMathEmbedId(
             selection = strokeSelectionState.observableElementSelection(),

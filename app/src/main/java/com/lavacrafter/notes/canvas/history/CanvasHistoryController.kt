@@ -63,6 +63,35 @@ internal class CanvasHistoryController(
         }
     }
 
+    fun referencedPageIds(): Set<Long> {
+        val state = historyState()
+        return synchronized(state.mutationLock) {
+            buildSet {
+                state.undoStack.forEach { action -> addHistoryPageIds(action) }
+                state.redoStack.forEach { action -> addHistoryPageIds(action) }
+            }
+        }
+    }
+
+    private fun MutableSet<Long>.addHistoryPageIds(action: HistoryAction) {
+        fun addStroke(stroke: Stroke) { stroke.pageId.takeIf { it > 0L }?.let(::add) }
+        fun addImage(image: ImageObjectData) { image.pageId.takeIf { it > 0L }?.let(::add) }
+        fun addMath(widget: MathWidget) { widget.notePageId?.takeIf { it > 0L }?.let(::add) }
+        when (action) {
+            is HistoryAction.AddStroke -> addStroke(action.stroke)
+            is HistoryAction.RemoveStrokes -> action.strokes.forEach(::addStroke)
+            is HistoryAction.ReplaceStrokes -> (action.removed + action.added).forEach(::addStroke)
+            is HistoryAction.AddImageObject -> addImage(action.imageObject)
+            is HistoryAction.RemoveImageObjects -> action.imageObjects.forEach(::addImage)
+            is HistoryAction.ReplaceImageObject -> { addImage(action.before); addImage(action.after) }
+            is HistoryAction.ReplaceImageObjects -> (action.before + action.after).forEach(::addImage)
+            is HistoryAction.ReplaceMathWidgets -> (action.before + action.after).forEach(::addMath)
+            is HistoryAction.AddMathWidgets -> action.widgets.forEach(::addMath)
+            is HistoryAction.RemoveMathWidgets -> action.widgets.forEach(::addMath)
+            is HistoryAction.Composite -> action.actions.forEach { addHistoryPageIds(it) }
+        }
+    }
+
     fun removeStrokeById(id: Int) {
         val idx = drawingData.strokes.indexOfFirst { it.id == id }
         if (idx != -1) {

@@ -170,6 +170,10 @@ internal class CanvasPersistenceController(
         return persistenceQueue.flush()
     }
 
+    fun hasUnflushedChanges(): Boolean = synchronized(schedulingLock) {
+        pendingAppendMutations.isNotEmpty() || !persistenceQueue.isIdle()
+    }
+
     suspend fun flushForBranchMutation() {
         documentMutationMutex.withLock {
             completionTracker.awaitMutationSafe()

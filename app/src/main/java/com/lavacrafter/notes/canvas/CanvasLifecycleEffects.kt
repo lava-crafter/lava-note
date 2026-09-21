@@ -17,6 +17,7 @@ import com.lavacrafter.notes.canvas.math.CanvasMathController
 import com.lavacrafter.notes.canvas.math.CanvasMathOverlayBridge
 import com.lavacrafter.notes.canvas.session.CanvasDocumentLoadCoordinator
 import com.lavacrafter.notes.data.DocumentSource
+import com.lavacrafter.notes.data.DocumentSession
 import com.lavacrafter.notes.data.NotePageDefaults
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.math.MathEmbedInsertPayload
@@ -193,6 +194,7 @@ internal fun CanvasMathRefreshEffect(
     setSelectedMathWidgetIndex: (Int?) -> Unit,
     onPageBackgroundInvalidated: () -> Unit,
     mathOverlayBridge: CanvasMathOverlayBridge,
+    documentSession: DocumentSession? = null,
 ) {
     LaunchedEffect(noteId, mathRefreshToken, noteLoading, pendingMathEmbedInsert) {
         if (mathRefreshToken == 0L || noteLoading || pendingMathEmbedInsert != null) {
@@ -202,7 +204,13 @@ internal fun CanvasMathRefreshEffect(
             ?.let { index -> mathController.currentMainNoteWidgets().getOrNull(index) }
             ?.id
         val refreshedMathWidgets = try {
-            contentRepository.loadMathWidgets(noteId, documentState.activeNoteBranchId)
+            if (documentSession != null) {
+                documentSession.loadPagesForAggregate(documentState.materializedPageIds())
+                    .flatMap { it.mathWidgets }
+                    .distinctBy { it.id }
+            } else {
+                contentRepository.loadMathWidgets(noteId, documentState.activeNoteBranchId)
+            }
         } catch (t: Throwable) {
             if (t is java.util.concurrent.CancellationException) {
                 throw t

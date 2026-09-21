@@ -1,0 +1,276 @@
+package com.lavacrafter.notes.data
+
+import java.io.Closeable
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** L0 metadata. Page IDs are authoritative; pageIndex is only the current manifest order. */
+data class NoteManifest(
+    val noteId: Long,
+    val branchId: String,
+    val revision: Long,
+    val pages: List<PageContentData>,
+    val noteBranches: List<NoteBranchMeta>,
+    val pendingOperationCount: Int,
+)
+
+sealed interface DocumentPageState {
+    data object Unloaded : DocumentPageState
+    data class Loading(val demandRevision: Long) : DocumentPageState
+    data class Ready(
+        val snapshot: DocumentPageSnapshot,
+        val estimatedBytes: Long,
+        val lastAccessSequence: Long,
+    ) : DocumentPageState
+    data class Failed(val cause: Throwable, val demandRevision: Long) : DocumentPageState
+}
+
+enum class DocumentPagePinReason {
+    Visible,
+    Editing,
+    Selection,
+    DirtyJournal,
+    UndoRedo,
+    Export,
+    LoadJob,
+}
+
+enum class DocumentViewportMotion {
+    Settled,
+    FastFling,
+    Pinch,
+    PowerSaver,
+    Background,
+}
+
+data class DocumentPageDemand(
+    val ownerId: String,
+    val visiblePageIds: Set<Long>,
+    val predictedLandingPageIds: Set<Long> = emptySet(),
+    val motion: DocumentViewportMotion = DocumentViewportMotion.Settled,
+    val pins: Map<DocumentPagePinReason, Set<Long>> = emptyMap(),
+    val adjacentPageCount: Int = 1,
+)
+
+data class DocumentMaterialization(
+    val manifest: NoteManifest,
+    val readyPages: List<DocumentPageSnapshot>,
+    val states: Map<Long, DocumentPageState>,
+    val evictedPageIds: Set<Long> = emptySet(),
+)
+
+interface DocumentSession : Closeable {
+    suspend fun manifest(refresh: Boolean = false): NoteManifest
+    suspend fun updateDemand(demand: DocumentPageDemand): DocumentMaterialization
+    suspend fun removeDemand(ownerId: String): DocumentMaterialization
+    suspend fun loadPagesForAggregate(pageIds: Set<Long>): List<DocumentPageSnapshot>
+    suspend fun evictUnpinned(): Set<Long>
+    fun pageStates(): Map<Long, DocumentPageState>
+    fun estimatedMaterializedBytes(): Long
+}
+
+/**
+ * One instance is retained per note/branch and shared by every pane. It merges owner demands,
+ * keeps explicit page states and never evicts a demanded or pinned page to satisfy its soft cap.
+ */
+internal class PageBackedDocumentSession(
+    private val noteId: Long,
+    private val branchId: String,
+    private val manifestLoader: suspend () -> NoteManifest,
+    private val pageLoader: suspend (NoteManifest, Long) -> DocumentPageSnapshot,
+    private val maxMaterializedBytes: Long = defaultDocumentMaterializedBytes(),
+) : DocumentSession {
+    private val mutex = Mutex()
+    private val demands = ConcurrentHashMap<String, DocumentPageDemand>()
+    private val states = ConcurrentHashMap<Long, DocumentPageState>()
+    @Volatile private var currentManifest: NoteManifest? = null
+    private var demandRevision = 0L
+    private var accessSequence = 0L
+    @Volatile private var closed = false
+
+    override suspend fun manifest(refresh: Boolean): NoteManifest = mutex.withLock {
+        checkOpen()
+        loadManifestLocked(refresh)
+    }
+
+    override suspend fun updateDemand(demand: DocumentPageDemand): DocumentMaterialization = mutex.withLock {
+        checkOpen()
+        demands[demand.ownerId] = demand
+        demandRevision += 1L
+        materializeLocked(loadManifestLocked(refresh = true))
+    }
+
+    override suspend fun removeDemand(ownerId: String): DocumentMaterialization = mutex.withLock {
+        checkOpen()
+        demands.remove(ownerId)
+        demandRevision += 1L
+        materializeLocked(loadManifestLocked(refresh = false))
+    }
+
+    override suspend fun loadPagesForAggregate(pageIds: Set<Long>): List<DocumentPageSnapshot> = mutex.withLock {
+        checkOpen()
+        val manifest = loadManifestLocked(refresh = false)
+        val validIds = manifest.pages.asSequence().map(PageContentData::pageId).filter(pageIds::contains).toList()
+        validIds.map { pageId ->
+            val ready = states[pageId] as? DocumentPageState.Ready
+            ready?.snapshot ?: pageLoader(manifest, pageId)
+        }
+    }
+
+    override suspend fun evictUnpinned(): Set<Long> = mutex.withLock {
+        checkOpen()
+        val protected = protectedPageIds(loadManifestLocked(refresh = false))
+        val evicted = states.entries
+            .filter { (pageId, state) -> state is DocumentPageState.Ready && pageId !in protected }
+            .mapTo(linkedSetOf()) { it.key }
+        evicted.forEach { states[it] = DocumentPageState.Unloaded }
+        evicted
+    }
+
+    override fun pageStates(): Map<Long, DocumentPageState> = states.toMap()
+
+    override fun estimatedMaterializedBytes(): Long =
+        states.values.sumOf { (it as? DocumentPageState.Ready)?.estimatedBytes ?: 0L }
+
+    override fun close() {
+        closed = true
+        states.clear()
+        demands.clear()
+        currentManifest = null
+    }
+
+    private suspend fun loadManifestLocked(refresh: Boolean): NoteManifest {
+        if (!refresh) currentManifest?.let { return it }
+        val previous = currentManifest
+        val loaded = manifestLoader()
+        require(loaded.noteId == noteId && loaded.branchId == branchId)
+        currentManifest = loaded
+        val validIds = loaded.pages.mapTo(hashSetOf(), PageContentData::pageId)
+        states.keys.retainAll(validIds)
+        if (previous != null && previous.revision != loaded.revision) {
+            states.replaceAll { _, state ->
+                if (state is DocumentPageState.Ready || state is DocumentPageState.Failed) {
+                    DocumentPageState.Unloaded
+                } else {
+                    state
+                }
+            }
+        }
+        loaded.pages.forEach { states.putIfAbsent(it.pageId, DocumentPageState.Unloaded) }
+        return loaded
+    }
+
+    private suspend fun materializeLocked(manifest: NoteManifest): DocumentMaterialization {
+        val protected = protectedPageIds(manifest)
+        val revision = demandRevision
+        protected.forEach { pageId ->
+            if (states[pageId] is DocumentPageState.Ready) {
+                val ready = states.getValue(pageId) as DocumentPageState.Ready
+                states[pageId] = ready.copy(lastAccessSequence = ++accessSequence)
+                return@forEach
+            }
+            states[pageId] = DocumentPageState.Loading(revision)
+            try {
+                val snapshot = pageLoader(manifest, pageId)
+                if (snapshot.pageId != pageId) {
+                    throw IOException("Page loader returned ${snapshot.pageId} for requested page $pageId")
+                }
+                states[pageId] = DocumentPageState.Ready(
+                    snapshot = snapshot,
+                    estimatedBytes = estimatePageBytes(snapshot),
+                    lastAccessSequence = ++accessSequence,
+                )
+            } catch (failure: Throwable) {
+                if (failure is CancellationException) {
+                    states[pageId] = DocumentPageState.Unloaded
+                    throw failure
+                }
+                states[pageId] = DocumentPageState.Failed(failure, revision)
+                throw failure
+            }
+        }
+
+        val evicted = linkedSetOf<Long>()
+        states.entries
+            .filter { (pageId, state) -> state is DocumentPageState.Ready && pageId !in protected }
+            .sortedBy { (_, state) -> (state as DocumentPageState.Ready).lastAccessSequence }
+            .forEach { (pageId, _) ->
+                states[pageId] = DocumentPageState.Unloaded
+                evicted += pageId
+            }
+
+        // The cap is soft for protected demand. It only removes old, unprotected materialization;
+        // visible/pinned pages are never silently degraded.
+        if (estimatedMaterializedBytes() > maxMaterializedBytes) {
+            states.entries
+                .filter { (pageId, state) -> state is DocumentPageState.Ready && pageId !in protected }
+                .sortedBy { (_, state) -> (state as DocumentPageState.Ready).lastAccessSequence }
+                .forEach { (pageId, _) ->
+                    states[pageId] = DocumentPageState.Unloaded
+                    evicted += pageId
+                }
+        }
+        return snapshot(manifest, evicted)
+    }
+
+    private fun protectedPageIds(manifest: NoteManifest): Set<Long> {
+        val ordered = manifest.pages.sortedBy(PageContentData::pageIndex)
+        val indexById = ordered.mapIndexed { index, page -> page.pageId to index }.toMap()
+        val result = linkedSetOf<Long>()
+        demands.values.forEach { demand ->
+            val visible = demand.visiblePageIds.filterTo(linkedSetOf(), indexById::containsKey)
+            when (demand.motion) {
+                DocumentViewportMotion.Settled -> {
+                    result += visible
+                    visible.forEach { pageId ->
+                        val index = indexById.getValue(pageId)
+                        for (distance in 1..demand.adjacentPageCount.coerceAtLeast(0)) {
+                            ordered.getOrNull(index - distance)?.pageId?.let(result::add)
+                            ordered.getOrNull(index + distance)?.pageId?.let(result::add)
+                        }
+                    }
+                }
+                DocumentViewportMotion.FastFling -> {
+                    result += demand.predictedLandingPageIds.ifEmpty { visible }
+                }
+                DocumentViewportMotion.Pinch -> {
+                    result += visible
+                    states.filterValues { it is DocumentPageState.Ready }.keys.forEach(result::add)
+                }
+                DocumentViewportMotion.PowerSaver -> result += visible
+                DocumentViewportMotion.Background -> Unit
+            }
+            demand.pins.values.forEach { pinned ->
+                pinned.filterTo(result, indexById::containsKey)
+            }
+        }
+        return result
+    }
+
+    private fun snapshot(manifest: NoteManifest, evicted: Set<Long>): DocumentMaterialization {
+        val readyById = states.mapNotNull { (pageId, state) ->
+            (state as? DocumentPageState.Ready)?.snapshot?.let { pageId to it }
+        }.toMap()
+        return DocumentMaterialization(
+            manifest = manifest,
+            readyPages = manifest.pages.mapNotNull { readyById[it.pageId] },
+            states = states.toMap(),
+            evictedPageIds = evicted,
+        )
+    }
+
+    private fun checkOpen() = check(!closed) { "DocumentSession is closed" }
+}
+
+private fun estimatePageBytes(page: DocumentPageSnapshot): Long {
+    val strokeBytes = page.strokes.sumOf { stroke ->
+        160L + stroke.points.size.toLong() * 32L
+    }
+    return 512L + strokeBytes + page.mathWidgets.size * 1_024L + page.imageObjects.size * 512L
+}
+
+private fun defaultDocumentMaterializedBytes(): Long =
+    (Runtime.getRuntime().maxMemory() / 10L).coerceIn(16L * 1024L * 1024L, 128L * 1024L * 1024L)

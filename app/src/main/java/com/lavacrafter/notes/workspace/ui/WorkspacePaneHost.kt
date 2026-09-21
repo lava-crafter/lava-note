@@ -223,6 +223,16 @@ internal fun WorkspacePaneHost(
                             )
                         },
                         retainedLoadCoordinator = retainedDocument.loadCoordinator(viewState.activeBranchId),
+                        retainedDocumentSession = retainedDocument.documentSession(
+                            noteId,
+                            viewState.activeBranchId,
+                            contentRepository,
+                        ),
+                        documentDemandOwnerId = "${state.workspaceId.value}:${tabId.value}:${viewState.activeBranchId}",
+                        retainedWorkspaceDocumentState = retainedDocument,
+                        branchDocumentSessionProvider = { branchId ->
+                            retainedDocument.documentSession(noteId, branchId, contentRepository)
+                        },
                         retainedHistoryStateProvider = { branchId ->
                             retainedDocument.historyState(branchId)
                         },

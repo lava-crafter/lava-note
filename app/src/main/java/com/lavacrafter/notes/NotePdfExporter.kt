@@ -30,10 +30,12 @@ import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathRenderConfig
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.PageLayout
+import com.lavacrafter.notes.model.PageSpec
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import com.lavacrafter.notes.data.DocumentPageSnapshot
 
 class NotePdfExporter(
     private val context: Context,
@@ -57,6 +59,7 @@ class NotePdfExporter(
         noteContentFileStore: NoteContentFileStore?,
         options: NotePdfExportOptions = NotePdfExportOptions(pageIndices = pageLayout.orderedPageSpecs().map { it.index }),
         mathRenderConfig: MathRenderConfig = MathRenderConfig.Default,
+        pageSnapshotLoader: (suspend (PageSpec) -> DocumentPageSnapshot?)? = null,
     ) {
         val document = PdfDocument()
         val handlesByPath = LinkedHashMap<String, PdfiumDocumentHandle>()
@@ -92,6 +95,14 @@ class NotePdfExporter(
         try {
             pagesToExport.forEachIndexed { exportIndex, pageSpec ->
                 currentCoroutineContext().ensureActive()
+                val streamedPage = pageSnapshotLoader?.invoke(pageSpec)
+                val pageDrawingData = streamedPage?.let { snapshot ->
+                    DrawingData().also { data ->
+                        synchronized(data.lock) { data.strokes.addAll(snapshot.strokes) }
+                    }
+                } ?: drawingData
+                val pageMathWidgets = streamedPage?.mathWidgets ?: mathWidgets
+                val pageImageObjects = streamedPage?.imageObjects ?: imageObjects
                 val pageWidth = (pageSpec.widthPx * outputScale).roundToInt().coerceAtLeast(1)
                 val pageHeight = (pageSpec.heightPx * outputScale).roundToInt().coerceAtLeast(1)
                 val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, exportIndex + 1).create()
@@ -100,13 +111,13 @@ class NotePdfExporter(
                     pagePainter.drawPage(
                         canvas = page.canvas,
                         noteId = noteId,
-                        drawingData = drawingData,
-                        mathWidgets = mathWidgets,
+                        drawingData = pageDrawingData,
+                        mathWidgets = pageMathWidgets,
                         pageLayout = pageLayout,
                         pageSpec = pageSpec,
                         canvasConfig = canvasConfig,
                         pageContents = pageContents,
-                        imageObjects = imageObjects,
+                        imageObjects = pageImageObjects,
                         noteContentFileStore = noteContentFileStore,
                         handlesByPath = handlesByPath,
                         outputScale = outputScale,

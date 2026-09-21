@@ -25,4 +25,6 @@ internal class PersistenceQueue(
     fun flush(): Job {
         return enqueue { }
     }
+
+    fun isIdle(): Boolean = synchronized(lock) { tail.isCompleted }
 }

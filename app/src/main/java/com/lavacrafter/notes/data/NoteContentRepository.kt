@@ -21,6 +21,7 @@ import android.net.Uri
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.isRenderableOnMainNote
 import com.lavacrafter.notes.math.matchesCanvasNotePage
+import com.lavacrafter.notes.math.resolveMathEmbedWidgets
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +57,7 @@ class NoteContentRepository(
     private val pageMetadataStore = PageMetadataStore(fileStore, proto)
     private val branchPageContentStore = BranchPageContentStore(context, fileStore, pageMetadataStore, proto)
     private val branchMathEmbedStore = BranchMathEmbedStore(fileStore, proto)
+    private val branchPageStore = BranchPageStore(fileStore, strokeManager, proto)
     private val branchContentMutationCoordinator = BranchContentMutationCoordinator(
         branchPageContentStore, strokeBranchStore, imageBranchStore, branchMathEmbedStore,
     )
@@ -148,7 +150,21 @@ class NoteContentRepository(
     override suspend fun loadNote(noteId: Long, branchId: String): NoteLoadResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             initializeEmptyNoteIfNeeded(noteId)
-            documentLoader.load(noteId, branchId, branchStore.ensureBranches(noteId))
+            val branches = branchStore.ensureBranches(noteId)
+            if (!branchPageStore.isActive(noteId, branchId)) {
+                val legacy = documentLoader.load(noteId, branchId, branches)
+                runCatching { syncPageStoreFromLegacyLocked(noteId, branchId) }
+                    .onFailure { failure ->
+                        android.util.Log.e(
+                            TAG,
+                            "Page-store migration failed after legacy load noteId=$noteId branchId=$branchId",
+                            failure,
+                        )
+                    }
+                legacy
+            } else {
+                aggregatePageStoreLocked(noteId, branchId, branches)
+            }
         }
     }
 
@@ -156,20 +172,68 @@ class NoteContentRepository(
         loadPage(noteId, activeBranchIdForOperation(noteId), pageIndex)
 
     override suspend fun loadPage(noteId: Long, branchId: String, pageIndex: Int): DocumentPageSnapshot = withContext(Dispatchers.IO) {
-        val result = loadNote(noteId, branchId)
-        val pageSnapshot = DocumentPageSnapshot(
-            pageIndex = pageIndex,
-            strokes = result.strokes.filter { it.pageIndex == pageIndex },
-            mathWidgets = result.mathWidgets.filter { widget ->
-                widget.isRenderableOnMainNote() && widget.matchesCanvasNotePage(pageIndex)
+        mutexFor(noteId).withLock {
+            initializeEmptyNoteIfNeeded(noteId)
+            val branches = branchStore.ensureBranches(noteId)
+            if (preparePageStoreOrLegacyFallbackLocked(noteId, branchId)) {
+                val manifest = branchPageStore.readManifest(noteId, branchId)
+                val page = manifest.pages.firstOrNull { it.pageIndex == pageIndex }
+                    ?: throw IndexOutOfBoundsException("Unknown pageIndex=$pageIndex noteId=$noteId branchId=$branchId")
+                loadResolvedPageLocked(noteId, branchId, manifest, page.pageId)
+            } else {
+                loadLegacyPageLocked(noteId, branchId, pageIndex, branches)
             }
-        )
-        android.util.Log.d(
-            TAG,
-            "loadPage noteId=$noteId pageIndex=$pageIndex strokes=${pageSnapshot.strokes.size} math=${pageSnapshot.mathWidgets.size}"
-        )
-        pageSnapshot
+        }
     }
+
+    override fun openDocumentSession(noteId: Long, branchId: String): DocumentSession =
+        PageBackedDocumentSession(
+            noteId = noteId,
+            branchId = branchId,
+            manifestLoader = {
+                withContext(Dispatchers.IO) {
+                    mutexFor(noteId).withLock {
+                        initializeEmptyNoteIfNeeded(noteId)
+                        val branches = branchStore.ensureBranches(noteId)
+                        if (preparePageStoreOrLegacyFallbackLocked(noteId, branchId)) {
+                            branchPageStore.readManifest(noteId, branchId).toNoteManifest(noteId, branches)
+                        } else {
+                            val legacy = documentLoader.load(noteId, branchId, branches)
+                            NoteManifest(
+                                noteId = noteId,
+                                branchId = branchId,
+                                revision = 0L,
+                                pages = legacy.pageContents,
+                                noteBranches = legacy.noteBranches,
+                                pendingOperationCount = legacy.pendingOperationCount,
+                            )
+                        }
+                    }
+                }
+            },
+            pageLoader = { manifest, pageId ->
+                withContext(Dispatchers.IO) {
+                    mutexFor(noteId).withLock {
+                        if (branchPageStore.isActive(noteId, branchId)) {
+                            val stored = branchPageStore.readManifest(noteId, branchId)
+                            require(stored.revision >= manifest.revision) {
+                                "Page manifest revision moved backwards"
+                            }
+                            loadResolvedPageLocked(noteId, branchId, stored, pageId)
+                        } else {
+                            val pageIndex = manifest.pages.firstOrNull { it.pageId == pageId }?.pageIndex
+                                ?: throw IndexOutOfBoundsException("Unknown legacy pageId=$pageId")
+                            loadLegacyPageLocked(
+                                noteId,
+                                branchId,
+                                pageIndex,
+                                branchStore.ensureBranches(noteId),
+                            )
+                        }
+                    }
+                }
+            },
+        )
 
     override suspend fun saveMathWidgets(noteId: Long, widgets: List<MathWidget>): NotePreviewGenerationResult =
         saveMathWidgets(noteId, activeBranchIdForOperation(noteId), widgets)
@@ -177,6 +241,7 @@ class NoteContentRepository(
     override suspend fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             val previewContent = mathWorkspaceService.saveMathWidgets(noteId, branchId, widgets)
+            syncActivePageStoreFromLegacyLocked(noteId, branchId)
             android.util.Log.d(
                 TAG,
                 "saveMathWidgets noteId=$noteId branchId=$branchId pagesForPreview=${previewContent.pageContents.size} strokesForPreview=${previewContent.strokes.size}"
@@ -317,33 +382,71 @@ class NoteContentRepository(
         addStandardPage(noteId, activeBranchIdForOperation(noteId), insertAtPageIndex)
 
     override suspend fun addStandardPage(noteId: Long, branchId: String, insertAtPageIndex: Int?): PageOperationResult = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock { notePageService.addStandardPage(noteId, branchId, insertAtPageIndex) }
+        mutexFor(noteId).withLock {
+            notePageService.addStandardPage(noteId, branchId, insertAtPageIndex).also {
+                syncActivePageStoreFromLegacyLocked(noteId, branchId)
+            }
+        }
     }
 
     override suspend fun movePage(noteId: Long, pageId: Long, targetPageIndex: Int): PageOperationResult? =
         movePage(noteId, activeBranchIdForOperation(noteId), pageId, targetPageIndex)
 
     override suspend fun movePage(noteId: Long, branchId: String, pageId: Long, targetPageIndex: Int): PageOperationResult? = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock { notePageService.movePage(noteId, branchId, pageId, targetPageIndex) }
+        mutexFor(noteId).withLock {
+            notePageService.movePage(noteId, branchId, pageId, targetPageIndex).also {
+                if (it != null) syncActivePageStoreFromLegacyLocked(noteId, branchId)
+            }
+        }
     }
 
     override suspend fun deletePage(noteId: Long, pageId: Long): PageOperationResult? =
         deletePage(noteId, activeBranchIdForOperation(noteId), pageId)
 
     override suspend fun deletePage(noteId: Long, branchId: String, pageId: Long): PageOperationResult? = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock { notePageService.deletePage(noteId, branchId, pageId) }
+        mutexFor(noteId).withLock {
+            notePageService.deletePage(noteId, branchId, pageId).also {
+                if (it != null) syncActivePageStoreFromLegacyLocked(noteId, branchId)
+            }
+        }
     }
 
     override suspend fun copyPage(noteId: Long, pageId: Long, insertAtPageIndex: Int?): PageOperationResult? =
         copyPage(noteId, activeBranchIdForOperation(noteId), pageId, insertAtPageIndex)
 
     override suspend fun copyPage(noteId: Long, branchId: String, pageId: Long, insertAtPageIndex: Int?): PageOperationResult? = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock { notePageService.copyPage(noteId, branchId, pageId, insertAtPageIndex) }
+        mutexFor(noteId).withLock {
+            notePageService.copyPage(noteId, branchId, pageId, insertAtPageIndex).also {
+                if (it != null) syncActivePageStoreFromLegacyLocked(noteId, branchId)
+            }
+        }
     }
 
     override suspend fun saveImageObjects(noteId: Long, branchId: String, imageObjects: List<ImageObjectData>) {
         withContext(Dispatchers.IO) {
-            mutexFor(noteId).withLock { notePageService.saveImageObjects(noteId, branchId, imageObjects) }
+            mutexFor(noteId).withLock {
+                notePageService.saveImageObjects(noteId, branchId, imageObjects)
+                syncActivePageStoreFromLegacyLocked(noteId, branchId)
+            }
+        }
+    }
+
+    override suspend fun saveImageObjectsForPages(
+        noteId: Long,
+        branchId: String,
+        pageIds: Set<Long>,
+        imageObjects: List<ImageObjectData>,
+    ) {
+        if (pageIds.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            mutexFor(noteId).withLock {
+                val existing = imageBranchStore.readImageObjects(noteId, branchId)
+                val merged = existing.filterNot { it.pageId in pageIds } + imageObjects.filter { it.pageId in pageIds }
+                notePageService.saveImageObjects(noteId, branchId, merged)
+                if (branchPageStore.isActive(noteId, branchId)) {
+                    branchPageStore.replaceImagePages(noteId, branchId, pageIds, imageObjects)
+                }
+            }
         }
     }
 
@@ -353,7 +456,19 @@ class NoteContentRepository(
 
     override suspend fun loadNoteBranchContent(noteId: Long, branchId: String): NoteBranchContent = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            noteBranchService.loadContent(noteId, branchId)
+            if (branchPageStore.isActive(noteId, branchId)) {
+                val loaded = aggregatePageStoreLocked(noteId, branchId, branchStore.ensureBranches(noteId))
+                NoteBranchContent(
+                    branchId = branchId,
+                    pageContents = loaded.pageContents,
+                    strokes = loaded.strokes,
+                    mathWidgets = loaded.mathWidgets,
+                    imageObjects = loaded.imageObjects,
+                    pendingOperationCount = loaded.pendingOperationCount,
+                )
+            } else {
+                noteBranchService.loadContent(noteId, branchId)
+            }
         }
     }
 
@@ -383,7 +498,7 @@ class NoteContentRepository(
 
     override suspend fun deleteNoteBranch(noteId: Long, branchId: String): List<NoteBranchMeta> = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            noteBranchService.delete(noteId, branchId)
+            noteBranchService.delete(noteId, branchId).also { branchPageStore.delete(noteId, branchId) }
         }
     }
 
@@ -417,7 +532,9 @@ class NoteContentRepository(
                 centerXOnPage = centerXOnPage,
                 centerYOnPage = centerYOnPage,
                 assetPolicy = assetPolicy,
-            )
+            ).also { result ->
+                if (result != null) syncActivePageStoreFromLegacyLocked(noteId, branchId)
+            }
         }
     }
 
@@ -426,7 +543,9 @@ class NoteContentRepository(
 
     override suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            pdfImportService.import(noteId, branchId, sourceUri, insertAtPageIndex)
+            pdfImportService.import(noteId, branchId, sourceUri, insertAtPageIndex).also { result ->
+                if (result != null) syncActivePageStoreFromLegacyLocked(noteId, branchId)
+            }
         }
     }
 
@@ -436,6 +555,9 @@ class NoteContentRepository(
     override suspend fun saveMathWidgets(noteId: Long, branchId: String, pageIndex: Int, widgets: List<MathWidget>): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             val previewContent = mathWorkspaceService.saveMathWidgetsForPage(noteId, branchId, pageIndex, widgets)
+            if (branchPageStore.isActive(noteId, branchId)) {
+                branchPageStore.replaceMathPage(noteId, branchId, pageIndex, widgets)
+            }
             android.util.Log.d(
                 TAG,
                 "saveMathWidgets noteId=$noteId branchId=$branchId pageIndex=$pageIndex incoming=${widgets.size} pagesForPreview=${previewContent.pageContents.size} strokesForPreview=${previewContent.strokes.size}",
@@ -468,7 +590,11 @@ class NoteContentRepository(
     override suspend fun appendAdd(noteId: Long, stroke: Stroke) {
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
-                strokeMutationService.appendAdd(noteId, branchStore.activeBranchId(noteId), stroke)
+                val branchId = branchStore.activeBranchId(noteId)
+                strokeMutationService.appendAdd(noteId, branchId, stroke)
+                if (branchPageStore.isActive(noteId, branchId)) {
+                    branchPageStore.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.ADD, stroke)))
+                }
             }
         }
     }
@@ -478,60 +604,114 @@ class NoteContentRepository(
             return
         }
         withContext(Dispatchers.IO) {
-            mutexFor(noteId).withLock { strokeMutationService.appendMutations(noteId, mutations) }
+            mutexFor(noteId).withLock {
+                strokeMutationService.appendMutations(noteId, mutations)
+                mutations.groupBy(BranchNoteMutation::branchId).forEach { (branchId, branchMutations) ->
+                    if (branchPageStore.isActive(noteId, branchId)) {
+                        branchPageStore.appendMutations(noteId, branchId, branchMutations)
+                    }
+                }
+            }
         }
     }
 
     override suspend fun appendAdd(noteId: Long, branchId: String, stroke: Stroke) {
         withContext(Dispatchers.IO) {
-            mutexFor(noteId).withLock { strokeMutationService.appendAdd(noteId, branchId, stroke) }
+            mutexFor(noteId).withLock {
+                strokeMutationService.appendAdd(noteId, branchId, stroke)
+                if (branchPageStore.isActive(noteId, branchId)) {
+                    branchPageStore.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.ADD, stroke)))
+                }
+            }
         }
     }
 
     override suspend fun appendRemoveMany(noteId: Long, targetIds: List<Int>) {
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
-                strokeMutationService.appendRemoveMany(noteId, branchStore.activeBranchId(noteId), targetIds)
+                val branchId = branchStore.activeBranchId(noteId)
+                strokeMutationService.appendRemoveMany(noteId, branchId, targetIds)
+                if (branchPageStore.isActive(noteId, branchId)) {
+                    branchPageStore.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.REMOVE_MANY, targetIds = targetIds)))
+                }
             }
         }
     }
 
     override suspend fun appendRemoveMany(noteId: Long, branchId: String, targetIds: List<Int>) {
         withContext(Dispatchers.IO) {
-            mutexFor(noteId).withLock { strokeMutationService.appendRemoveMany(noteId, branchId, targetIds) }
+            mutexFor(noteId).withLock {
+                strokeMutationService.appendRemoveMany(noteId, branchId, targetIds)
+                if (branchPageStore.isActive(noteId, branchId)) {
+                    branchPageStore.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.REMOVE_MANY, targetIds = targetIds)))
+                }
+            }
         }
     }
 
     override suspend fun appendClear(noteId: Long) {
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
-                strokeMutationService.appendClear(noteId, branchStore.activeBranchId(noteId))
+                val branchId = branchStore.activeBranchId(noteId)
+                strokeMutationService.appendClear(noteId, branchId)
+                if (branchPageStore.isActive(noteId, branchId)) {
+                    branchPageStore.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.CLEAR)))
+                }
             }
         }
     }
 
     override suspend fun appendClear(noteId: Long, branchId: String) {
         withContext(Dispatchers.IO) {
-            mutexFor(noteId).withLock { strokeMutationService.appendClear(noteId, branchId) }
+            mutexFor(noteId).withLock {
+                strokeMutationService.appendClear(noteId, branchId)
+                if (branchPageStore.isActive(noteId, branchId)) {
+                    branchPageStore.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.CLEAR)))
+                }
+            }
         }
     }
 
     override suspend fun compact(noteId: Long, strokes: List<Stroke>): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             val branchId = branchStore.activeBranchId(noteId)
-            generatePreviewSafely(noteId, branchId, "compaction", strokeMutationService.compact(noteId, branchId, strokes))
+            if (branchPageStore.isActive(noteId, branchId)) {
+                compactPageStoreAndPreviewLocked(noteId, branchId)
+            } else {
+                generatePreviewSafely(noteId, branchId, "compaction", strokeMutationService.compact(noteId, branchId, strokes))
+            }
         }
     }
 
     override suspend fun compact(noteId: Long, branchId: String, strokes: List<Stroke>): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            generatePreviewSafely(noteId, branchId, "compaction", strokeMutationService.compact(noteId, branchId, strokes))
+            if (branchPageStore.isActive(noteId, branchId)) {
+                compactPageStoreAndPreviewLocked(noteId, branchId)
+            } else {
+                generatePreviewSafely(noteId, branchId, "compaction", strokeMutationService.compact(noteId, branchId, strokes))
+            }
         }
     }
 
     override suspend fun refreshPreview(noteId: Long, branchId: String): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             initializeEmptyNoteIfNeeded(noteId)
+            if (branchPageStore.isActive(noteId, branchId)) {
+                val manifest = branchPageStore.readManifest(noteId, branchId)
+                val firstPage = manifest.pages.minByOrNull(PageContentData::pageIndex)
+                    ?: return@withLock NotePreviewGenerationResult.Empty
+                val page = loadResolvedPageLocked(noteId, branchId, manifest, firstPage.pageId)
+                return@withLock generatePreviewSafely(
+                    noteId = noteId,
+                    branchId = branchId,
+                    operation = "explicit page-stream refresh",
+                    previewContent = NotePreviewContent(
+                        strokes = page.strokes,
+                        pageContents = manifest.pages,
+                        mathWidgets = page.mathWidgets,
+                    ),
+                )
+            }
             generatePreviewSafely(
                 noteId = noteId,
                 branchId = branchId,
@@ -555,5 +735,122 @@ class NoteContentRepository(
     override fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) {
         fileStore.copyNoteFiles(sourceNoteId, targetNoteId)
     }
+
+    private fun ensurePageStoreLocked(noteId: Long, branchId: String) {
+        if (!branchPageStore.isActive(noteId, branchId)) syncPageStoreFromLegacyLocked(noteId, branchId)
+    }
+
+    private fun preparePageStoreOrLegacyFallbackLocked(noteId: Long, branchId: String): Boolean {
+        if (branchPageStore.isActive(noteId, branchId)) return true
+        return try {
+            ensurePageStoreLocked(noteId, branchId)
+            true
+        } catch (failure: Exception) {
+            android.util.Log.e(TAG, "Page-store migration failed; legacy remains authoritative noteId=$noteId branchId=$branchId", failure)
+            false
+        }
+    }
+
+    private fun syncActivePageStoreFromLegacyLocked(noteId: Long, branchId: String) {
+        if (branchPageStore.isActive(noteId, branchId)) syncPageStoreFromLegacyLocked(noteId, branchId)
+    }
+
+    private fun syncPageStoreFromLegacyLocked(noteId: Long, branchId: String) {
+        val content = branchContentMutationCoordinator.loadAndReconcile(noteId, branchId)
+        branchPageStore.replaceFromLegacy(
+            noteId = noteId,
+            branchId = branchId,
+            pages = content.pages,
+            strokes = content.strokes,
+            images = content.images,
+            mathWidgets = content.mathWidgets,
+            pendingOperationCount = strokeBranchStore.readOperations(noteId, branchId).size,
+        )
+    }
+
+    private fun aggregatePageStoreLocked(
+        noteId: Long,
+        branchId: String,
+        branches: List<NoteBranchMeta>,
+    ): NoteLoadResult {
+        require(branches.any { it.branchId == branchId }) { "Unknown branch $branchId for note $noteId" }
+        val aggregate = branchPageStore.loadAggregate(noteId, branchId)
+        strokeManager.ensureNextIdAtLeast((aggregate.manifest.strokePageIndex.keys.maxOrNull() ?: 0) + 1)
+        return NoteLoadResult(
+            strokes = aggregate.strokes,
+            mathWidgets = resolveMathEmbedWidgets(
+                sharedContentStore.readMathWorkspaceWidgets(noteId) + aggregate.mathWidgets,
+            ),
+            pageContents = aggregate.manifest.pages,
+            imageObjects = aggregate.imageObjects,
+            noteBranches = branches,
+            activeNoteBranchId = branchId,
+            pendingOperationCount = aggregate.manifest.pendingOperationCount,
+        )
+    }
+
+    private fun loadResolvedPageLocked(
+        noteId: Long,
+        branchId: String,
+        manifest: PageStoreManifestSnapshot,
+        pageId: Long,
+    ): DocumentPageSnapshot {
+        val page = branchPageStore.readPage(noteId, branchId, manifest, pageId)
+        val resolved = resolveMathEmbedWidgets(sharedContentStore.readMathWorkspaceWidgets(noteId) + page.mathWidgets)
+            .filter { widget -> widget.isRenderableOnMainNote() && widget.matchesCanvasNotePage(page.pageIndex) }
+        return page.copy(mathWidgets = resolved)
+    }
+
+    private fun loadLegacyPageLocked(
+        noteId: Long,
+        branchId: String,
+        pageIndex: Int,
+        branches: List<NoteBranchMeta>,
+    ): DocumentPageSnapshot {
+        val result = documentLoader.load(noteId, branchId, branches)
+        val page = result.pageContents.firstOrNull { it.pageIndex == pageIndex }
+            ?: throw IndexOutOfBoundsException("Unknown legacy pageIndex=$pageIndex")
+        return DocumentPageSnapshot(
+            pageIndex = pageIndex,
+            pageId = page.pageId,
+            pageContent = page,
+            strokes = result.strokes.filter { it.pageId == page.pageId },
+            mathWidgets = result.mathWidgets.filter { it.isRenderableOnMainNote() && it.matchesCanvasNotePage(pageIndex) },
+            imageObjects = result.imageObjects.filter { it.pageId == page.pageId },
+        )
+    }
+
+    private suspend fun compactPageStoreAndPreviewLocked(
+        noteId: Long,
+        branchId: String,
+    ): NotePreviewGenerationResult {
+        branchPageStore.compact(noteId, branchId)
+        val manifest = branchPageStore.readManifest(noteId, branchId)
+        val firstPage = manifest.pages.minByOrNull(PageContentData::pageIndex)
+            ?: return NotePreviewGenerationResult.Empty
+        val page = loadResolvedPageLocked(noteId, branchId, manifest, firstPage.pageId)
+        return generatePreviewSafely(
+            noteId,
+            branchId,
+            "page-stream compaction",
+            NotePreviewContent(
+                strokes = page.strokes,
+                pageContents = manifest.pages,
+                mathWidgets = page.mathWidgets,
+            ),
+        )
+    }
+
+    private fun PageStoreManifestSnapshot.toNoteManifest(
+        noteId: Long,
+        branches: List<NoteBranchMeta>,
+    ): NoteManifest = NoteManifest(
+        noteId = noteId,
+        branchId = branchId,
+        revision = revision,
+        pages = pages,
+        noteBranches = branches,
+        pendingOperationCount = pendingOperationCount,
+    )
 
 }

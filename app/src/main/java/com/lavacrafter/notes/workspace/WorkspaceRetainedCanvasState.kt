@@ -11,6 +11,11 @@ import com.lavacrafter.notes.canvas.session.CanvasDocumentLoadCoordinator
 import com.lavacrafter.notes.canvas.history.CanvasHistoryCoordinator
 import com.lavacrafter.notes.canvas.history.CanvasHistoryState
 import com.lavacrafter.notes.data.NoteBranchMeta
+import com.lavacrafter.notes.data.DocumentSession
+import com.lavacrafter.notes.data.DocumentSource
+import com.lavacrafter.notes.canvas.session.DocumentLoadState
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
 import com.lavacrafter.notes.math.MathCircleSettingsDraft
 import com.lavacrafter.notes.math.MathEditorDraft
@@ -23,15 +28,43 @@ import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWorkspacePageSession
 
 /** Logical state retained by the Activity ViewModel; it deliberately owns no View. */
+internal enum class WorkspaceDocumentSessionStatus { Active, Idle, Evicting, Unloaded }
+
+internal enum class WorkspaceDocumentPinReason {
+    ActivePane,
+    Writing,
+    Selection,
+    DirtyJournal,
+    UndoRedo,
+    ExportJob,
+    LoadJob,
+}
+
+internal data class WorkspaceDocumentRuntimeHooks(
+    val flushJournalBarrier: suspend () -> Unit,
+    val cancelLoadsAndPrefetch: () -> Unit = {},
+    val closeRuntimeResources: () -> Unit = {},
+    val pinReasons: () -> Set<WorkspaceDocumentPinReason> = { emptySet() },
+)
+
 internal class WorkspaceRetainedDocumentState {
     private val branchDocumentStates = mutableMapOf<String, CanvasDocumentState>()
     private val branchLoadCoordinators = mutableMapOf<String, CanvasDocumentLoadCoordinator>()
     private val branchHistories = mutableMapOf<String, CanvasHistoryState>()
     private val mathWorkspaceSessions = mutableMapOf<Pair<Long, Long>, MathWorkspacePageSession>()
+    private val branchDocumentSessions = mutableMapOf<String, DocumentSession>()
+    private val runtimeHooks = mutableMapOf<Any, WorkspaceDocumentRuntimeHooks>()
+    private val evictionMutex = Mutex()
+    var status: WorkspaceDocumentSessionStatus = WorkspaceDocumentSessionStatus.Unloaded
+        private set
+    var lastAccessSequence: Long = 0L
+        private set
     val historyCoordinator = CanvasHistoryCoordinator()
 
     fun branchDocumentState(branchId: String): CanvasDocumentState =
-        branchDocumentStates.getOrPut(branchId) { CanvasDocumentState(branchId) }
+        branchDocumentStates.getOrPut(branchId) { CanvasDocumentState(branchId) }.also {
+            if (status == WorkspaceDocumentSessionStatus.Unloaded) status = WorkspaceDocumentSessionStatus.Idle
+        }
 
     fun updateBranchMetadata(branches: List<NoteBranchMeta>) {
         branchDocumentStates.values.forEach { it.updateNoteBranches(branches) }
@@ -48,11 +81,91 @@ internal class WorkspaceRetainedDocumentState {
     fun mathWorkspaceSession(workspaceId: Long, pageId: Long): MathWorkspacePageSession =
         mathWorkspaceSessions.getOrPut(workspaceId to pageId) { MathWorkspacePageSession() }
 
+    fun documentSession(noteId: Long, branchId: String, source: DocumentSource): DocumentSession? =
+        branchDocumentSessions[branchId]
+            ?: source.openDocumentSession(noteId, branchId)?.also { branchDocumentSessions[branchId] = it }
+
     fun removeBranch(branchId: String) {
         branchDocumentStates.remove(branchId)
         branchLoadCoordinators.remove(branchId)
         branchHistories.remove(branchId)
+        branchDocumentSessions.remove(branchId)?.close()
         historyCoordinator.clearBranch(branchId)
+    }
+
+    fun unloadHeavyweightState() {
+        branchDocumentStates.values.forEach(CanvasDocumentState::clearHeavyweightState)
+        branchDocumentStates.clear()
+        branchLoadCoordinators.clear()
+        branchHistories.keys.toList().forEach(historyCoordinator::clearBranch)
+        branchHistories.clear()
+        mathWorkspaceSessions.clear()
+        branchDocumentSessions.values.forEach(DocumentSession::close)
+        branchDocumentSessions.clear()
+    }
+
+    fun markActive(accessSequence: Long) {
+        lastAccessSequence = accessSequence
+        status = WorkspaceDocumentSessionStatus.Active
+    }
+
+    fun markIdle(accessSequence: Long) {
+        if (status == WorkspaceDocumentSessionStatus.Active) lastAccessSequence = accessSequence
+        if (status != WorkspaceDocumentSessionStatus.Unloaded && status != WorkspaceDocumentSessionStatus.Evicting) {
+            status = WorkspaceDocumentSessionStatus.Idle
+        }
+    }
+
+    fun registerRuntime(runtimeId: Any, hooks: WorkspaceDocumentRuntimeHooks) {
+        runtimeHooks[runtimeId] = hooks
+    }
+
+    /** The last hooks remain until eviction so the journal barrier is still available after dispose. */
+    fun detachRuntime(runtimeId: Any, hooks: WorkspaceDocumentRuntimeHooks) {
+        runtimeHooks[runtimeId] = hooks
+    }
+
+    fun pinReasons(): Set<WorkspaceDocumentPinReason> = buildSet {
+        if (status == WorkspaceDocumentSessionStatus.Active) add(WorkspaceDocumentPinReason.ActivePane)
+        runtimeHooks.values.forEach { hooks -> addAll(hooks.pinReasons()) }
+        if (branchLoadCoordinators.values.any { it.state is DocumentLoadState.Loading }) {
+            add(WorkspaceDocumentPinReason.LoadJob)
+        }
+    }
+
+    suspend fun evictIfIdle(): Boolean = evictionMutex.withLock {
+        if (status != WorkspaceDocumentSessionStatus.Idle) return@withLock false
+        val nonFlushablePins = pinReasons() - WorkspaceDocumentPinReason.DirtyJournal
+        if (nonFlushablePins.isNotEmpty()) return@withLock false
+        status = WorkspaceDocumentSessionStatus.Evicting
+        val hooks = runtimeHooks.values.distinct()
+        try {
+            hooks.forEach { it.flushJournalBarrier() }
+            if ((pinReasons() - WorkspaceDocumentPinReason.DirtyJournal).isNotEmpty() ||
+                WorkspaceDocumentPinReason.DirtyJournal in pinReasons()) {
+                status = WorkspaceDocumentSessionStatus.Idle
+                return@withLock false
+            }
+            hooks.forEach { it.cancelLoadsAndPrefetch() }
+            branchLoadCoordinators.values.forEach(CanvasDocumentLoadCoordinator::reset)
+            hooks.forEach { it.closeRuntimeResources() }
+            unloadHeavyweightState()
+            runtimeHooks.clear()
+            status = WorkspaceDocumentSessionStatus.Unloaded
+            true
+        } catch (failure: Throwable) {
+            status = WorkspaceDocumentSessionStatus.Idle
+            throw failure
+        }
+    }
+
+    fun estimatedHeavyweightBytes(): Long {
+        val documentBytes = branchDocumentStates.values.sumOf { state ->
+            val strokes = state.snapshotCurrentStrokes()
+            strokes.sumOf { 160L + it.points.size.toLong() * 32L } +
+                state.mathWidgets.size * 1_024L + state.imageObjects.size * 512L
+        }
+        return documentBytes + branchDocumentSessions.values.sumOf(DocumentSession::estimatedMaterializedBytes)
     }
 }
 

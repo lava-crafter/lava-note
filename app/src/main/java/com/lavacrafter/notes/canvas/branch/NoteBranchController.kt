@@ -23,6 +23,10 @@ import com.lavacrafter.notes.canvas.CanvasPersistenceController
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.data.DocumentSource
+import com.lavacrafter.notes.data.DocumentSession
+import com.lavacrafter.notes.data.DocumentPageDemand
+import com.lavacrafter.notes.data.DocumentPagePinReason
+import com.lavacrafter.notes.data.DocumentViewportMotion
 import com.lavacrafter.notes.data.NoteBranchMeta
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -44,6 +48,8 @@ internal class NoteBranchController(
     private val persistenceController: CanvasPersistenceController,
     private val historyCanvasViewProvider: () -> com.lavacrafter.notes.HistoryCanvasView?,
     private val branchDocumentStateProvider: (String) -> CanvasDocumentState = { documentState },
+    private val branchDocumentSessionProvider: (String) -> DocumentSession? = { null },
+    private val documentDemandOwnerId: String = "branch-switch-$noteId",
     private val onBranchActivated: (String) -> Unit = {},
     private val onBranchDeleted: (deletedBranchId: String, fallbackBranchId: String) -> Unit = { _, _ -> },
     private val onBranchMetadataChanged: (List<NoteBranchMeta>) -> Unit = {},
@@ -130,17 +136,16 @@ internal class NoteBranchController(
                 )
             }
             val fallbackActiveBranchId = fallbackBranchId
-            val content = contentRepository.loadNoteBranchContent(noteId, fallbackActiveBranchId)
-            branchDocumentStateProvider(fallbackActiveBranchId).applyNoteBranchContent(content, updatedBranches)
+            val pendingOperationCount = loadBranchState(fallbackActiveBranchId, updatedBranches)
             onBranchMetadataChanged(updatedBranches)
             onBranchActivated(fallbackActiveBranchId)
-            persistenceController.setPendingOperationCount(content.pendingOperationCount)
+            persistenceController.setPendingOperationCount(pendingOperationCount)
             clearTransientEditState()
             refreshPreview(fallbackActiveBranchId, "active branch deleted noteId=$noteId")
             NoteBranchSwitchResult(
                 branches = updatedBranches,
-                activeBranchId = content.branchId,
-                pendingOperationCount = content.pendingOperationCount,
+                activeBranchId = fallbackActiveBranchId,
+                pendingOperationCount = pendingOperationCount,
             )
         }
     }
@@ -148,18 +153,44 @@ internal class NoteBranchController(
     private suspend fun loadAndApply(branchId: String): NoteBranchSwitchResult {
         val updatedBranches = contentRepository.setActiveNoteBranch(noteId, branchId)
         val activeBranchId = updatedBranches.firstOrNull { it.isActive }?.branchId ?: branchId
-        val content = contentRepository.loadNoteBranchContent(noteId, activeBranchId)
-        branchDocumentStateProvider(activeBranchId).applyNoteBranchContent(content, updatedBranches)
+        val pendingOperationCount = loadBranchState(activeBranchId, updatedBranches)
         onBranchMetadataChanged(updatedBranches)
         onBranchActivated(activeBranchId)
-        persistenceController.setPendingOperationCount(content.pendingOperationCount)
+        persistenceController.setPendingOperationCount(pendingOperationCount)
         clearTransientEditState()
-        refreshPreview(content.branchId, "active branch switched noteId=$noteId")
+        refreshPreview(activeBranchId, "active branch switched noteId=$noteId")
         return NoteBranchSwitchResult(
             branches = updatedBranches,
-            activeBranchId = content.branchId,
-            pendingOperationCount = content.pendingOperationCount,
+            activeBranchId = activeBranchId,
+            pendingOperationCount = pendingOperationCount,
         )
+    }
+
+    private suspend fun loadBranchState(branchId: String, branches: List<NoteBranchMeta>): Int {
+        val pageSession = branchDocumentSessionProvider(branchId)
+        if (pageSession == null) {
+            val content = contentRepository.loadNoteBranchContent(noteId, branchId)
+            branchDocumentStateProvider(branchId).applyNoteBranchContent(content, branches)
+            return content.pendingOperationCount
+        }
+        val manifest = pageSession.manifest(refresh = true)
+        val firstPageId = manifest.pages.minByOrNull { it.pageIndex }?.pageId
+        val temporaryOwnerId = "$documentDemandOwnerId:branch-switch:$branchId"
+        val materialization = pageSession.updateDemand(
+            DocumentPageDemand(
+                ownerId = temporaryOwnerId,
+                visiblePageIds = setOfNotNull(firstPageId),
+                motion = DocumentViewportMotion.PowerSaver,
+                pins = mapOf(DocumentPagePinReason.LoadJob to setOfNotNull(firstPageId)),
+                adjacentPageCount = 0,
+            ),
+        )
+        try {
+            branchDocumentStateProvider(branchId).applyMaterialization(materialization)
+        } finally {
+            pageSession.removeDemand(temporaryOwnerId)
+        }
+        return manifest.pendingOperationCount
     }
 
     private fun clearTransientEditState() {

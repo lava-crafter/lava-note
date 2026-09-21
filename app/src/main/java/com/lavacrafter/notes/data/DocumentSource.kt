@@ -22,8 +22,11 @@ import com.lavacrafter.notes.math.MathWidget
 
 data class DocumentPageSnapshot(
     val pageIndex: Int,
+    val pageId: Long = 0L,
+    val pageContent: PageContentData? = null,
     val strokes: List<Stroke> = emptyList(),
     val mathWidgets: List<MathWidget> = emptyList(),
+    val imageObjects: List<ImageObjectData> = emptyList(),
 )
 
 interface NoteDocumentReader {
@@ -41,6 +44,13 @@ interface NoteDocumentReader {
 
     suspend fun loadPages(noteId: Long, branchId: String, pageIndices: IntRange): List<DocumentPageSnapshot> =
         pageIndices.map { pageIndex -> loadPage(noteId, branchId, pageIndex) }
+
+    /**
+     * Opens the page-demand path used by Canvas. Legacy implementations may return null and keep
+     * using the aggregate adapter; the production repository always returns a shared-capable
+     * page-backed session.
+     */
+    fun openDocumentSession(noteId: Long, branchId: String): DocumentSession? = null
 }
 
 interface StrokeMutationStore {
@@ -239,6 +249,14 @@ interface AssetImportService {
     ): ImageImportResult? = null
 
     suspend fun saveImageObjects(noteId: Long, branchId: String, imageObjects: List<ImageObjectData>) = Unit
+
+    /** Replaces image state only for the supplied materialized pages. */
+    suspend fun saveImageObjectsForPages(
+        noteId: Long,
+        branchId: String,
+        pageIds: Set<Long>,
+        imageObjects: List<ImageObjectData>,
+    ) = saveImageObjects(noteId, branchId, imageObjects)
 }
 
 enum class ImageImportAssetPolicy {
