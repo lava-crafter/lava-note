@@ -22,6 +22,8 @@ object CanvasPerformanceMetrics {
     private val mathRendererEntries = AtomicLong()
     private val mathOffscreenSkips = AtomicLong()
     private val imageRendererEntries = AtomicLong()
+    private val pdfSourceFileChecks = AtomicLong()
+    private val pdfDrawSourceFileChecks = AtomicLong()
     private val pdfSourceRevisions = AtomicLong()
     private val pdfDrawSourceRevisions = AtomicLong()
     private val pdfTilePlans = AtomicLong()
@@ -68,6 +70,8 @@ object CanvasPerformanceMetrics {
             mathRendererEntries = mathRendererEntries.get(),
             mathOffscreenSkips = mathOffscreenSkips.get(),
             imageRendererEntries = imageRendererEntries.get(),
+            pdfSourceFileChecks = pdfSourceFileChecks.get(),
+            pdfDrawSourceFileChecks = pdfDrawSourceFileChecks.get(),
             pdfSourceRevisions = pdfSourceRevisions.get(),
             pdfDrawSourceRevisions = pdfDrawSourceRevisions.get(),
             pdfTilePlans = pdfTilePlans.get(),
@@ -100,6 +104,11 @@ object CanvasPerformanceMetrics {
     fun recordMathRendererEntry() = increment(mathRendererEntries)
     fun recordMathOffscreenSkip() = increment(mathOffscreenSkips)
     fun recordImageRendererEntry() = increment(imageRendererEntries)
+
+    fun recordPdfSourceFileCheck(drawPhase: Boolean = false) {
+        increment(pdfSourceFileChecks)
+        if (drawPhase) increment(pdfDrawSourceFileChecks)
+    }
 
     fun recordPdfSourceRevision(drawPhase: Boolean = false) {
         increment(pdfSourceRevisions)
@@ -158,6 +167,8 @@ object CanvasPerformanceMetrics {
         mathRendererEntries,
         mathOffscreenSkips,
         imageRendererEntries,
+        pdfSourceFileChecks,
+        pdfDrawSourceFileChecks,
         pdfSourceRevisions,
         pdfDrawSourceRevisions,
         pdfTilePlans,
@@ -186,6 +197,8 @@ data class CanvasPerformanceSnapshot(
     val mathRendererEntries: Long = 0L,
     val mathOffscreenSkips: Long = 0L,
     val imageRendererEntries: Long = 0L,
+    val pdfSourceFileChecks: Long = 0L,
+    val pdfDrawSourceFileChecks: Long = 0L,
     val pdfSourceRevisions: Long = 0L,
     val pdfDrawSourceRevisions: Long = 0L,
     val pdfTilePlans: Long = 0L,
@@ -222,6 +235,8 @@ data class CanvasPerformanceSnapshot(
         "mathRendererEntries" to mathRendererEntries,
         "mathOffscreenSkips" to mathOffscreenSkips,
         "imageRendererEntries" to imageRendererEntries,
+        "pdfSourceFileChecks" to pdfSourceFileChecks,
+        "pdfDrawSourceFileChecks" to pdfDrawSourceFileChecks,
         "pdfSourceRevisions" to pdfSourceRevisions,
         "pdfDrawSourceRevisions" to pdfDrawSourceRevisions,
         "pdfTilePlans" to pdfTilePlans,

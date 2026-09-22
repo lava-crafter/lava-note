@@ -732,6 +732,9 @@ class ProfileCanvasPerformanceParserTest(unittest.TestCase):
         events = []
         counters = {field: 2 for field in run.CANVAS_COUNTER_FIELDS}
         counters.update({
+            "pdfDrawSourceFileChecks": 0,
+            "pdfDrawSourceRevisions": 0,
+            "pdfDrawTilePlans": 0,
             "suspendedQueueEvents": 0,
             "suspendedRasterEvents": 0,
             "suspendedRetryEvents": 0,
@@ -864,6 +867,23 @@ class ProfileCanvasPerformanceParserTest(unittest.TestCase):
         self.assertFalse(parsed["valid"])
         self.assertIn("hidden_resume_failed", parsed["runs"][0]["reasons"])
         self.assertIn("background_suspend_failed", parsed["runs"][0]["reasons"])
+
+    def test_rejects_pdf_draw_phase_file_source_or_tile_planning(self):
+        for field in run.CANVAS_REQUIRED_ZERO_COUNTERS:
+            with self.subTest(field=field):
+                events = [json.loads(line) for line in self.events().splitlines()]
+                complete = next(
+                    event for event in events
+                    if event.get("iteration") == 1 and event.get("event") == "profile-canvas-performance-complete"
+                )
+                complete["counters"][field] = 1
+
+                parsed = run.parse_profile_canvas_performance_events(
+                    "\n".join(json.dumps(event) for event in events)
+                )
+
+                self.assertFalse(parsed["valid"])
+                self.assertIn("pdf_draw_path_not_cache_only", parsed["runs"][0]["reasons"])
 
     def test_rejects_process_recreation_failure_event(self):
         events = [json.loads(line) for line in self.events().splitlines()]

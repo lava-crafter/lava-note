@@ -1931,6 +1931,8 @@ CANVAS_COUNTER_FIELDS = frozenset((
     "mathRendererEntries",
     "mathOffscreenSkips",
     "imageRendererEntries",
+    "pdfSourceFileChecks",
+    "pdfDrawSourceFileChecks",
     "pdfSourceRevisions",
     "pdfDrawSourceRevisions",
     "pdfTilePlans",
@@ -1944,12 +1946,17 @@ CANVAS_COUNTER_FIELDS = frozenset((
     "suspendedRasterEvents",
     "suspendedRetryEvents",
 ))
+CANVAS_REQUIRED_ZERO_COUNTERS = frozenset((
+    "pdfDrawSourceFileChecks",
+    "pdfDrawSourceRevisions",
+    "pdfDrawTilePlans",
+))
 CANVAS_REQUIRED_POSITIVE_COUNTERS = CANVAS_COUNTER_FIELDS - frozenset((
     "mathOffscreenSkips",
     "suspendedQueueEvents",
     "suspendedRasterEvents",
     "suspendedRetryEvents",
-))
+)) - CANVAS_REQUIRED_ZERO_COUNTERS
 CANVAS_PROCESS_FIELDS = frozenset((
     "elapsedMs",
     "processCpuTimeMs",
@@ -2141,8 +2148,11 @@ def parse_profile_canvas_performance_events(
         counters = complete.get("counters") if isinstance(complete, dict) else None
         if not isinstance(counters, dict) or not CANVAS_COUNTER_FIELDS.issubset(counters):
             run_reasons.append("counter_contract_missing")
-        elif any((_json_number(counters.get(field)) or 0) <= 0 for field in CANVAS_REQUIRED_POSITIVE_COUNTERS):
-            run_reasons.append("required_production_counter_not_hit")
+        else:
+            if any((_json_number(counters.get(field)) or 0) <= 0 for field in CANVAS_REQUIRED_POSITIVE_COUNTERS):
+                run_reasons.append("required_production_counter_not_hit")
+            if any((_json_number(counters.get(field)) or 0) != 0 for field in CANVAS_REQUIRED_ZERO_COUNTERS):
+                run_reasons.append("pdf_draw_path_not_cache_only")
         if not isinstance(complete, dict) or complete.get("productionPathHit") is not True:
             run_reasons.append("workspace_canvas_host_path_not_hit")
         runs.append({

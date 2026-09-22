@@ -17,6 +17,7 @@ class CanvasPerformanceMetricsTest {
         CanvasPerformanceMetrics.recordMathRendererEntry()
         CanvasPerformanceMetrics.recordMathOffscreenSkip()
         CanvasPerformanceMetrics.recordImageRendererEntry()
+        CanvasPerformanceMetrics.recordPdfSourceFileCheck(drawPhase = true)
         CanvasPerformanceMetrics.recordPdfSourceRevision(drawPhase = true)
         CanvasPerformanceMetrics.recordPdfTilePlan(drawPhase = true)
         CanvasPerformanceMetrics.recordPdfDraw()

@@ -364,7 +364,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val exact = awaitCondition(PDF_CONVERGENCE_TIMEOUT_MS) {
             CanvasPerformanceMetrics.snapshot().let { snapshot ->
                 snapshot.pdfExactHighNoteId == noteId &&
-                    snapshot.pdfExactHighPageIndex == (pageCount - 1).toLong()
+                    snapshot.pdfExactHighPageIndex == (pageCount - 1).toLong() &&
+                    snapshot.pdfExactHighConverged
             }
         }
         val settleMs = elapsedMs(settleAt)
