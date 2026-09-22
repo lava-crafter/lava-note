@@ -59,6 +59,8 @@ import com.lavacrafter.notes.ink.pdf.PdfSnapshotUiUpdate
 import com.lavacrafter.notes.ink.pdf.PdfSnapshotUiUpdatePolicy
 import com.lavacrafter.notes.ink.pdf.PdfViewportMotionTracker
 import com.lavacrafter.notes.ink.pdf.PdfViewportMotionSnapshot
+import com.lavacrafter.notes.ink.history.HistoryContentIdentity
+import com.lavacrafter.notes.ink.history.HistorySceneSnapshotFactory
 import com.lavacrafter.notes.canvas.render.CanvasRenderContext
 import com.lavacrafter.notes.canvas.render.CanvasRenderEvent
 import com.lavacrafter.notes.canvas.render.CanvasRenderUiUpdate
@@ -200,6 +202,10 @@ class HistoryCanvasView : View {
     private var historyFrameId: Long = 0L
     private var latestHistoryTileDiagnostics: HistoryTileFrameDiagnostics? = null
     private var pendingHistoryInvalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.Full
+    private var hiddenStrokeIdentityGeneration: Long = 0L
+    private var cachedHiddenStrokeIdentityGeneration: Long = Long.MIN_VALUE
+    private var sortedHiddenStrokeIds: List<Int> = emptyList()
+    private var cachedHistoryContentIdentity: HistoryContentIdentity? = null
     private var historyCoverageAnchor: HistoryCoverageAnchor? = null
     private var nextHistoryCoverageAnchorGeneration: Long = 0L
     private var lastHistoryCoveragePrefetchSignature: String? = null
@@ -353,6 +359,8 @@ class HistoryCanvasView : View {
                 return
             }
             field = value.toSet()
+            sortedHiddenStrokeIds = field.sorted()
+            hiddenStrokeIdentityGeneration += 1L
             requestLegacyInvalidate("hidden-stroke-ids")
         }
 
@@ -918,7 +926,7 @@ class HistoryCanvasView : View {
         val coverageAnchor = resolveHistoryCoverageAnchor(viewportInteraction)
         return InkHistoryRenderState(
             drawingData = currentDrawingData,
-            hiddenStrokeIds = hiddenStrokeIds.toSet(),
+            hiddenStrokeIds = hiddenStrokeIds,
             allowInteractiveTileMissRenders = allowInteractiveTileMissRenders,
             cacheOnlyComposition = cacheOnlyComposition,
             canvasConfig = canvasConfig,
@@ -945,6 +953,7 @@ class HistoryCanvasView : View {
             viewportGeneration = viewportGeneration,
             sceneGeneration = sceneGeneration,
             contentRevision = currentDrawingData.contentRevision,
+            preparedHistoryContentIdentity = resolveHistoryContentIdentity(currentDrawingData),
             historyInvalidationScope = pendingHistoryInvalidationScope,
             onHistoryInvalidationConsumed = ::consumeHistoryInvalidation,
             noteId = noteId,
@@ -1233,6 +1242,7 @@ class HistoryCanvasView : View {
             viewportGeneration = viewportGeneration,
             sceneGeneration = sceneGeneration,
             contentRevision = currentRevision,
+            preparedHistoryContentIdentity = currentDrawingData?.let(::resolveHistoryContentIdentity),
             historyInvalidationScope = pendingHistoryInvalidationScope,
             onHistoryInvalidationConsumed = ::consumeHistoryInvalidation,
             noteId = noteId,
@@ -1550,6 +1560,37 @@ class HistoryCanvasView : View {
 
     internal fun recordHistoryInvalidation(invalidationScope: HistoryInvalidationScope) {
         pendingHistoryInvalidationScope = pendingHistoryInvalidationScope.merge(invalidationScope)
+    }
+
+    /** Sorts hidden IDs only when their owner mutates them, never on viewport-only render frames. */
+    private fun resolveHistoryContentIdentity(currentDrawingData: DrawingData): HistoryContentIdentity {
+        val baseGeometrySignature = pageLayout?.renderSignature
+            ?: HistorySceneSnapshotFactory.baseGeometrySignature(canvasDimensions ?: canvasConfig.dimensions)
+        val geometrySignature = HistorySceneSnapshotFactory.geometrySignature(
+            baseGeometrySignature,
+            viewportTransform.invertYAxis,
+        )
+        cachedHistoryContentIdentity?.let { cached ->
+            if (cachedHiddenStrokeIdentityGeneration == hiddenStrokeIdentityGeneration &&
+                cached.noteId == noteId &&
+                cached.branchId == activeBranchId &&
+                cached.sourceInstanceId == System.identityHashCode(currentDrawingData) &&
+                cached.contentRevision == currentDrawingData.contentRevision &&
+                cached.geometrySignature == geometrySignature
+            ) return cached
+        }
+        return HistorySceneSnapshotFactory.createIdentity(
+            drawingData = currentDrawingData,
+            contentRevision = currentDrawingData.contentRevision,
+            noteId = noteId,
+            branchId = activeBranchId,
+            sortedHiddenStrokeIds = sortedHiddenStrokeIds,
+            baseGeometrySignature = baseGeometrySignature,
+            invertYAxis = viewportTransform.invertYAxis,
+        ).also { identity ->
+            cachedHistoryContentIdentity = identity
+            cachedHiddenStrokeIdentityGeneration = hiddenStrokeIdentityGeneration
+        }
     }
 
     private fun consumeHistoryInvalidation(contentRevision: Long) {

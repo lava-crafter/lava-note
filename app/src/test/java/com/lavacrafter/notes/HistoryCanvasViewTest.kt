@@ -36,7 +36,9 @@ import com.lavacrafter.notes.model.ToolType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -1129,6 +1131,28 @@ class HistoryCanvasViewTest {
         assertTrue(appended.contentRevision > initial.contentRevision)
         assertEquals(initial.historyCoverageAnchorGeneration, appended.historyCoverageAnchorGeneration)
         assertEquals(initial.historyCoverageAnchorViewportRect, appended.historyCoverageAnchorViewportRect)
+    }
+
+    @Test
+    fun historyContentIdentityIsReusedForViewportOnlySnapshotsAndRebuiltForContentInputs() {
+        val view = testHistoryCanvasView()
+        val drawingData = DrawingData()
+        view.applyRenderInputs(renderInputs(drawingData))
+
+        val initial = checkNotNull(view.snapshotRenderState()?.preparedHistoryContentIdentity)
+        view.viewportRect = RectF(10f, 10f, 90f, 90f)
+        val viewportOnly = checkNotNull(view.snapshotRenderState()?.preparedHistoryContentIdentity)
+        assertSame(initial, viewportOnly)
+
+        view.hiddenStrokeIds = setOf(7, 3)
+        val hiddenChanged = checkNotNull(view.snapshotRenderState()?.preparedHistoryContentIdentity)
+        assertNotSame(initial, hiddenChanged)
+        assertEquals(listOf(3, 7), hiddenChanged.hiddenStrokeIds)
+
+        drawingData.strokes.add(testStroke(id = 92, bounds = RectF(10f, 10f, 20f, 20f)))
+        val contentChanged = checkNotNull(view.snapshotRenderState()?.preparedHistoryContentIdentity)
+        assertNotSame(hiddenChanged, contentChanged)
+        assertTrue(contentChanged.contentRevision > hiddenChanged.contentRevision)
     }
 
     private fun renderInputs(drawingData: DrawingData): HistoryCanvasRenderInputs {

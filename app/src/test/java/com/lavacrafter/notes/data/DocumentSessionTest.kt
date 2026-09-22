@@ -2,6 +2,7 @@ package com.lavacrafter.notes.data
 
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -77,6 +78,18 @@ class DocumentSessionTest {
         session.updateDemand(demand)
 
         assertEquals(2, loads.count { it == 2L })
+    }
+
+    @Test
+    fun `closed session reports lifecycle-specific failure`() {
+        val session = session(mutableListOf())
+        session.close()
+
+        assertThrows(DocumentSessionClosedException::class.java) {
+            runBlocking {
+                session.updateDemand(DocumentPageDemand("stale-pane", setOf(1L)))
+            }
+        }
     }
 
     private fun session(loads: MutableList<Long>) = PageBackedDocumentSession(

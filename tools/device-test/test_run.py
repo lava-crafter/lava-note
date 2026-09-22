@@ -903,5 +903,37 @@ class ProfileCanvasPerformanceParserTest(unittest.TestCase):
         self.assertIn("failure_event", parsed["runs"][0]["reasons"])
 
 
+class GuidedStylusDriverTest(unittest.TestCase):
+    def test_uiautomator_parser_ignores_trailing_diagnostics(self):
+        root = run._parse_uiautomator_hierarchy(
+            "noise<?xml version='1.0'?><hierarchy><node text='target'/></hierarchy>UI hierarchy dumped"
+        )
+
+        self.assertIsNotNone(root)
+        self.assertEqual("target", next(root.iter("node")).attrib["text"])
+
+    def test_guided_session_starts_explicit_activity(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            artifacts = Path(temp_dir)
+            log_file = artifacts / "logcat.txt"
+            log_file.write_text("", encoding="utf-8")
+            completed = SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with (
+                patch.object(run, "command", return_value=completed) as command_mock,
+                patch.object(run, "tap_text", return_value=True),
+                patch("builtins.input", side_effect=["", "n"]),
+                patch("builtins.print"),
+            ):
+                run.guided_session("adb", "serial", artifacts, log_file)
+
+            command_mock.assert_called_once_with(
+                "adb", "serial", "shell", "am", "start", "-W", "-n",
+                f"{run.APP_PACKAGE}/com.lavacrafter.notes.MainActivity", check=False,
+            )
+            result = json.loads((artifacts / "guided-result.json").read_text(encoding="utf-8"))
+            self.assertEqual("n", result["physicalStylusVisualResult"])
+
+
 if __name__ == "__main__":
     unittest.main()

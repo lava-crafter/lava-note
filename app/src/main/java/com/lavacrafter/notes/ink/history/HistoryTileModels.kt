@@ -61,7 +61,7 @@ internal data class HistoryPixelRect(
 }
 
 /** Viewport-independent identity for one immutable committed-ink appearance. */
-internal data class HistoryContentIdentity(
+data class HistoryContentIdentity(
     val noteId: Long?,
     val branchId: String?,
     val sourceInstanceId: Int,
@@ -82,18 +82,113 @@ internal data class HistoryStrokeSnapshot(
     val stroke: Stroke,
     val documentBounds: HistoryRect?,
     val sourceInstanceId: Int = System.identityHashCode(stroke),
+    val sourceOrder: Long = Long.MAX_VALUE,
 )
 
 internal data class HistoryPageSnapshot(
     val identity: HistoryPageIdentity,
     val strokes: List<HistoryStrokeSnapshot>,
+) {
+    internal fun strokeSequence(): Sequence<HistoryStrokeSnapshot> =
+        (strokes as? HistoryChunkedStrokeList)?.strokeSequence() ?: strokes.asSequence()
+
+    internal fun chunkedStrokes(): HistoryChunkedStrokeList =
+        strokes as? HistoryChunkedStrokeList ?: HistoryChunkedStrokeList.from(strokes)
+}
+
+/** Immutable fixed-size chunks let a content revision share every untouched stroke block. */
+internal class HistoryChunkedStrokeList private constructor(
+    internal val chunks: List<List<HistoryStrokeSnapshot>>,
+) : AbstractList<HistoryStrokeSnapshot>() {
+    private val nonEmptyChunkIndices: IntArray
+    private val nonEmptyChunkStarts: IntArray
+
+    override val size: Int
+
+    init {
+        val indices = ArrayList<Int>(chunks.size)
+        val starts = ArrayList<Int>(chunks.size)
+        var total = 0
+        chunks.forEachIndexed { index, chunk ->
+            if (chunk.isNotEmpty()) {
+                indices += index
+                starts += total
+                total += chunk.size
+            }
+        }
+        size = total
+        nonEmptyChunkIndices = indices.toIntArray()
+        nonEmptyChunkStarts = starts.toIntArray()
+    }
+
+    override fun get(index: Int): HistoryStrokeSnapshot {
+        if (index !in 0 until size) throw IndexOutOfBoundsException("index=$index size=$size")
+        var low = 0
+        var high = nonEmptyChunkStarts.lastIndex
+        while (low <= high) {
+            val middle = (low + high).ushr(1)
+            if (nonEmptyChunkStarts[middle] <= index) low = middle + 1 else high = middle - 1
+        }
+        val slot = high.coerceAtLeast(0)
+        val chunk = chunks[nonEmptyChunkIndices[slot]]
+        return chunk[index - nonEmptyChunkStarts[slot]]
+    }
+
+    internal fun strokeSequence(): Sequence<HistoryStrokeSnapshot> =
+        chunks.asSequence().flatMap { it.asSequence() }
+
+    internal fun findBySourceOrder(sourceOrder: Long): Pair<Int, HistoryStrokeSnapshot>? {
+        var low = 0
+        var high = chunks.lastIndex
+        while (low <= high) {
+            val middle = (low + high).ushr(1)
+            val chunk = chunks[middle]
+            val first = chunk.first().sourceOrder
+            val last = chunk.last().sourceOrder
+            when {
+                sourceOrder < first -> high = middle - 1
+                sourceOrder > last -> low = middle + 1
+                else -> return chunk.firstOrNull { it.sourceOrder == sourceOrder }?.let { middle to it }
+            }
+        }
+        return null
+    }
+
+    companion object {
+        internal const val CHUNK_SIZE = 128
+
+        internal fun from(strokes: List<HistoryStrokeSnapshot>): HistoryChunkedStrokeList {
+            if (strokes is HistoryChunkedStrokeList) return strokes
+            return HistoryChunkedStrokeList(
+                strokes.chunked(CHUNK_SIZE).map { it.toList() },
+            )
+        }
+
+        internal fun fromChunks(chunks: List<List<HistoryStrokeSnapshot>>): HistoryChunkedStrokeList =
+            HistoryChunkedStrokeList(chunks.filter { it.isNotEmpty() })
+    }
+}
+
+internal data class HistorySceneStrokeMutation(
+    val pageId: Long,
+    val pageDocumentRect: HistoryRect,
+    val stroke: HistoryStrokeSnapshot,
 )
 
+internal data class HistorySceneMutation(
+    val added: List<HistorySceneStrokeMutation> = emptyList(),
+    val removed: List<HistorySceneStrokeMutation> = emptyList(),
+)
+
+/** Immutable page/chunk scene plus the exact source mutation position used for the next delta. */
 internal data class HistoryInkSceneSnapshot(
     val identity: HistoryContentIdentity,
     val sceneGeneration: Long,
     val invertYAxis: Boolean,
     val pages: List<HistoryPageSnapshot>,
+    val sourceMutationVersion: Long = 0L,
+    val sourceStrokeCount: Int = 0,
+    val mutationFromPrevious: HistorySceneMutation? = null,
 ) {
     val pagesById: Map<Long, HistoryPageSnapshot> = pages.associateBy { it.identity.pageId }
 }
@@ -195,6 +290,10 @@ internal data class HistoryTileDemand(
     val visibleBaseKeys: Set<HistoryBaseKey> = visibleBase.mapTo(LinkedHashSet()) { it.key as HistoryBaseKey }
     val visibleHighKeys: Set<HistoryHighKey> = visibleHigh.mapTo(LinkedHashSet()) { it.key as HistoryHighKey }
     val guardHighKeys: Set<HistoryHighKey> = guardHigh.mapTo(LinkedHashSet()) { it.key as HistoryHighKey }
+    val visibleBaseByPageId: Map<Long, HistoryRasterRequest> = visibleBase.associateBy { it.page.identity.pageId }
+    val visibleHighKeysByPageId: Map<Long, Set<HistoryHighKey>> = visibleHigh
+        .groupBy { it.page.identity.pageId }
+        .mapValues { (_, requests) -> requests.mapTo(linkedSetOf()) { it.key as HistoryHighKey } }
     val mutationDirtyVisibleHighKeys: Set<HistoryHighKey> = visibleHigh.asSequence()
         .filter { request ->
             mutationDirtyBoundsByPageId[request.page.identity.pageId].orEmpty()
@@ -296,8 +395,13 @@ internal data class HistoryHighPresentation(
     val currentKeys: Set<HistoryHighKey>,
     val fallbackKeys: Set<HistoryHighKey>,
     val mutationKind: HistoryMutationKind,
+    val currentKeysByPageId: Map<Long, List<HistoryHighKey>> = currentKeys.groupBy { it.pageIdentity.pageId },
+    val fallbackKeysByPageId: Map<Long, List<HistoryHighKey>> = fallbackKeys.groupBy { it.pageIdentity.pageId },
 ) {
     val mutationTransitionActive: Boolean get() = mutationKind != HistoryMutationKind.NONE
+
+    fun currentKeysFor(pageId: Long): List<HistoryHighKey> = currentKeysByPageId[pageId].orEmpty()
+    fun fallbackKeysFor(pageId: Long): List<HistoryHighKey> = fallbackKeysByPageId[pageId].orEmpty()
 }
 
 internal data class HistoryDisplayPlan(

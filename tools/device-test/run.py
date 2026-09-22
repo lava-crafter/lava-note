@@ -2285,9 +2285,8 @@ def tap_text(adb: str, serial: str, text: str, timeout_seconds: float = 15) -> b
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
         dump = command(adb, serial, "exec-out", "uiautomator", "dump", "/dev/tty", check=False)
-        try:
-            root = ET.fromstring(dump.stdout)
-        except ET.ParseError:
+        root = _parse_uiautomator_hierarchy(dump.stdout)
+        if root is None:
             time.sleep(0.25)
             continue
         for node in root.iter("node"):
@@ -2303,10 +2302,22 @@ def tap_text(adb: str, serial: str, text: str, timeout_seconds: float = 15) -> b
     return False
 
 
+def _parse_uiautomator_hierarchy(output: str) -> ET.Element | None:
+    """Extract XML when device builds append diagnostics after the hierarchy."""
+    xml_start = output.find("<?xml")
+    xml_end = output.rfind("</hierarchy>")
+    if xml_start < 0 or xml_end < xml_start:
+        return None
+    try:
+        return ET.fromstring(output[xml_start:xml_end + len("</hierarchy>")])
+    except ET.ParseError:
+        return None
+
+
 def guided_session(adb: str, serial: str, artifacts: Path, log_file: Path) -> None:
     command(
-        adb, serial, "shell", "monkey", "-p", APP_PACKAGE,
-        "-c", "android.intent.category.LAUNCHER", "1", check=False,
+        adb, serial, "shell", "am", "start", "-W", "-n",
+        f"{APP_PACKAGE}/com.lavacrafter.notes.MainActivity", check=False,
     )
     if not tap_text(adb, serial, "Physical stylus guided note"):
         raise RuntimeError("Unable to open the prepared physical stylus note through UiAutomator")

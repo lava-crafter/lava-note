@@ -72,6 +72,8 @@ interface DocumentSession : Closeable {
     fun estimatedMaterializedBytes(): Long
 }
 
+internal class DocumentSessionClosedException : IllegalStateException("DocumentSession is closed")
+
 /**
  * One instance is retained per note/branch and shared by every pane. It merges owner demands,
  * keeps explicit page states and never evicts a demanded or pinned page to satisfy its soft cap.
@@ -262,7 +264,9 @@ internal class PageBackedDocumentSession(
         )
     }
 
-    private fun checkOpen() = check(!closed) { "DocumentSession is closed" }
+    private fun checkOpen() {
+        if (closed) throw DocumentSessionClosedException()
+    }
 }
 
 private fun estimatePageBytes(page: DocumentPageSnapshot): Long {

@@ -552,6 +552,38 @@ class BaseHighInkHistoryRendererTest {
         }
     }
 
+    @Test
+    fun appendSafeRenderRaceKeepsRetainedSceneAndVectorTailVisibleWithoutCapturingInDraw() {
+        val renderer = renderer(SceneIdsRasterizer())
+        val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val original = testStroke(41)
+        val drawingData = DrawingData().apply { strokes.add(original) }
+        val confirmations = mutableListOf<RenderedStrokeConfirmation>()
+        val first = state(drawingData, backgroundRenderer).copy(onRenderedStrokeIds = confirmations::add)
+        try {
+            renderer.prepare(first)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+
+            val added = testStroke(42)
+            drawingData.strokes.add(added)
+            val racedState = first.copy(
+                sceneGeneration = 2L,
+                contentRevision = drawingData.contentRevision,
+                historyInvalidationScope = HistoryInvalidationScope.handoffStrokeAdded(added),
+            )
+            val frame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            var vectorDrawCount = 0
+            renderer.render(Canvas(frame), racedState) { vectorDrawCount += 1 }
+
+            assertEquals(2, vectorDrawCount)
+            assertTrue(confirmations.any { 42 in it.strokeIds })
+            frame.recycle()
+        } finally {
+            renderer.close()
+            backgroundRenderer.close()
+        }
+    }
+
     private fun renderer(rasterizer: HistoryRasterizer) = BaseHighInkHistoryRenderer(
         baseCacheBytes = 1024L * 1024L,
         highCacheBytes = 1024L * 1024L,

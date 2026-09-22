@@ -1,135 +1,371 @@
 package com.lavacrafter.notes.ink.history
 
 import android.graphics.RectF
-import com.lavacrafter.notes.ink.InkHistoryRenderState
+import android.util.Size
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
+import com.lavacrafter.notes.data.DrawingData
+import com.lavacrafter.notes.data.PageIndexedStrokeMutation
+import com.lavacrafter.notes.data.StrokeMutationToken
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
+import com.lavacrafter.notes.ink.InkHistoryRenderState
+import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 
 /** Captures committed ink once before any raster request leaves the UI-side render adapter. */
 internal object HistorySceneSnapshotFactory {
     fun identityFor(state: InkHistoryRenderState): HistoryContentIdentity? {
         val drawingData = state.drawingData ?: return null
-        val baseGeometrySignature = state.pageLayout?.renderSignature ?: run {
-            val dimensions = state.canvasDimensions ?: state.canvasConfig.dimensions
-            31 * (dimensions?.width ?: 0) + (dimensions?.height ?: 0)
+        val geometrySignature = geometrySignature(state)
+        state.preparedHistoryContentIdentity?.let { prepared ->
+            // The owner invalidates this value when hidden IDs change. The remaining checks make
+            // accidental reuse across content/branch/geometry changes fail closed in O(1).
+            if (prepared.noteId == state.noteId &&
+                prepared.branchId == state.activeBranchId &&
+                prepared.sourceInstanceId == System.identityHashCode(drawingData) &&
+                prepared.contentRevision == state.contentRevision &&
+                prepared.geometrySignature == geometrySignature
+            ) return prepared
         }
-        val geometrySignature = 31 * baseGeometrySignature + state.viewportTransform.invertYAxis.hashCode()
-        return HistoryContentIdentity(
+        return createIdentity(
+            drawingData = drawingData,
+            contentRevision = state.contentRevision,
             noteId = state.noteId,
             branchId = state.activeBranchId,
-            sourceInstanceId = System.identityHashCode(drawingData),
-            contentRevision = state.contentRevision,
-            hiddenStrokeIds = state.hiddenStrokeIds.sorted(),
-            geometrySignature = geometrySignature,
+            hiddenStrokeIds = state.hiddenStrokeIds,
+            baseGeometrySignature = baseGeometrySignature(state),
+            invertYAxis = state.viewportTransform.invertYAxis,
         )
     }
+
+    internal fun createIdentity(
+        drawingData: DrawingData,
+        contentRevision: Long,
+        noteId: Long?,
+        branchId: String?,
+        hiddenStrokeIds: Set<Int>,
+        baseGeometrySignature: Int,
+        invertYAxis: Boolean,
+    ): HistoryContentIdentity = createIdentity(
+        drawingData = drawingData,
+        contentRevision = contentRevision,
+        noteId = noteId,
+        branchId = branchId,
+        sortedHiddenStrokeIds = hiddenStrokeIds.sorted(),
+        baseGeometrySignature = baseGeometrySignature,
+        invertYAxis = invertYAxis,
+    )
+
+    internal fun createIdentity(
+        drawingData: DrawingData,
+        contentRevision: Long,
+        noteId: Long?,
+        branchId: String?,
+        sortedHiddenStrokeIds: List<Int>,
+        baseGeometrySignature: Int,
+        invertYAxis: Boolean,
+    ): HistoryContentIdentity = HistoryContentIdentity(
+        noteId = noteId,
+        branchId = branchId,
+        sourceInstanceId = System.identityHashCode(drawingData),
+        contentRevision = contentRevision,
+        hiddenStrokeIds = sortedHiddenStrokeIds,
+        geometrySignature = geometrySignature(baseGeometrySignature, invertYAxis),
+    )
+
+    internal fun baseGeometrySignature(state: InkHistoryRenderState): Int =
+        state.pageLayout?.renderSignature ?: baseGeometrySignature(
+            state.canvasDimensions ?: state.canvasConfig.dimensions,
+        )
+
+    internal fun baseGeometrySignature(dimensions: Size?): Int =
+        31 * (dimensions?.width ?: 0) + (dimensions?.height ?: 0)
+
+    internal fun geometrySignature(baseGeometrySignature: Int, invertYAxis: Boolean): Int =
+        31 * baseGeometrySignature + invertYAxis.hashCode()
 
     fun capture(
         state: InkHistoryRenderState,
         previous: HistoryInkSceneSnapshot? = null,
     ): HistoryInkSceneSnapshot? {
-        if (previous == null) {
-            CanvasPerformanceMetrics.recordHistoryFullCapture()
-        } else {
-            CanvasPerformanceMetrics.recordHistoryDeltaCapture()
-        }
         val drawingData = state.drawingData ?: return null
         val identity = identityFor(state) ?: return null
-        val pageGeometry = when {
-            state.pageLayout != null -> state.pageLayout.orderedPageSpecs().map { pageSpec ->
-                CapturedPageGeometry(
-                    pageId = pageSpec.pageId,
-                    pageIndex = pageSpec.index,
-                    documentRect = HistoryRect.from(state.pageLayout.pageRect(pageSpec)),
-                )
-            }
-
-            state.canvasDimensions != null || state.canvasConfig.dimensions != null -> {
-                val dimensions = state.canvasDimensions ?: checkNotNull(state.canvasConfig.dimensions)
-                listOf(
-                    CapturedPageGeometry(
-                        pageId = 0L,
-                        pageIndex = 0,
-                        documentRect = HistoryRect(0f, 0f, dimensions.width.toFloat(), dimensions.height.toFloat()),
-                    ),
-                )
-            }
-
-            else -> return null
-        }
-        if (pageGeometry.isEmpty()) return HistoryInkSceneSnapshot(
-            identity = identity,
-            sceneGeneration = state.sceneGeneration,
-            invertYAxis = state.viewportTransform.invertYAxis,
-            pages = emptyList(),
-        )
-
-        val byPageId = pageGeometry.associateBy(CapturedPageGeometry::pageId)
-        val byPageIndex = pageGeometry.associateBy(CapturedPageGeometry::pageIndex)
-        val hiddenStrokeIds = state.hiddenStrokeIds
-        val reusableSnapshots = previous?.takeIf { previousScene ->
-            previousScene.identity.copy(contentRevision = identity.contentRevision) == identity
-        }?.strokeSnapshotsById().orEmpty()
-        val strokesByPage = pageGeometry.associate { it.pageId to ArrayList<HistoryStrokeSnapshot>() }
+        val pageGeometry = capturePageGeometry(state) ?: return null
         val readLock = drawingData.lock.readLock()
         readLock.lock()
         try {
-            drawingData.strokes.forEach { stroke ->
-                if (stroke.id in hiddenStrokeIds) return@forEach
-                val page = (
-                    if (stroke.pageId != 0L) byPageId[stroke.pageId] else byPageIndex[stroke.pageIndex]
-                    ) ?: return@forEach
-                val reusable = reusableSnapshots[stroke.id]?.takeIf { snapshot ->
-                    snapshot.sourceInstanceId == System.identityHashCode(stroke)
+            // Never attach a newer authoritative stroke list to an older render identity. The
+            // next invalidation will publish a state carrying the matching revision.
+            if (drawingData.contentRevision != state.contentRevision) return null
+            if (previous != null) {
+                captureIncremental(state, drawingData, identity, pageGeometry, previous)?.let { scene ->
+                    CanvasPerformanceMetrics.recordHistoryDeltaCapture()
+                    return scene
                 }
-                if (reusable != null) {
-                    strokesByPage.getValue(page.pageId) += reusable
-                    return@forEach
-                }
-                val ownBounds = StrokeSpaceHelper.strokeBoundsInOwnSpace(stroke)?.let(::RectF)
-                val copiedStroke = stroke.copy(
-                    bounds = ownBounds,
-                    // Raster and fallback transforms do not consume raw points; bounds are frozen above.
-                    points = emptyList(),
-                )
-                val pageRect = page.documentRect.toRectF()
-                val documentBounds = StrokeSpaceHelper.strokeBoundsInDocument(copiedStroke, pageRect)
-                    ?.let(HistoryRect::from)
-                strokesByPage.getValue(page.pageId) += HistoryStrokeSnapshot(
-                    stroke = copiedStroke,
-                    documentBounds = documentBounds,
-                    sourceInstanceId = System.identityHashCode(stroke),
-                )
             }
+            CanvasPerformanceMetrics.recordHistoryFullCapture()
+            return captureFull(state, drawingData, identity, pageGeometry, previous)
         } finally {
             readLock.unlock()
         }
+    }
 
+    private fun captureIncremental(
+        state: InkHistoryRenderState,
+        drawingData: DrawingData,
+        identity: HistoryContentIdentity,
+        pageGeometry: List<CapturedPageGeometry>,
+        previous: HistoryInkSceneSnapshot,
+    ): HistoryInkSceneSnapshot? {
+        val mutation = state.historyInvalidationScope as? HistoryInvalidationScope.StrokeMutation ?: return null
+        if (previous.identity.copy(contentRevision = identity.contentRevision) != identity ||
+            previous.invertYAxis != state.viewportTransform.invertYAxis ||
+            !samePageGeometry(previous, pageGeometry)
+        ) return null
+
+        val mutationSnapshot = drawingData.strokes.historyMutationsSince(previous.sourceMutationVersion) ?: return null
+        if (mutationSnapshot.mutations.isEmpty() ||
+            mutationSnapshot.mutations.any { it is PageIndexedStrokeMutation.Full }
+        ) return null
+
+        val journalAdded = mutationSnapshot.mutations.flatMap { entry ->
+            (entry as? PageIndexedStrokeMutation.Appended)?.strokes.orEmpty()
+        }
+        val journalRemoved = mutationSnapshot.mutations.flatMap { entry ->
+            (entry as? PageIndexedStrokeMutation.Removed)?.strokes.orEmpty()
+        }
+        val declaredAdded = mutation.addedStrokes.map { it.historyMutationIdentity() }
+        val declaredRemoved = mutation.removedStrokes.map { it.historyMutationIdentity() }
+        if (journalAdded.map { it.identity() } != declaredAdded ||
+            journalRemoved.map { it.identity() } != declaredRemoved ||
+            mutationSnapshot.strokeCount != previous.sourceStrokeCount + journalAdded.size - journalRemoved.size
+        ) return null
+
+        val hiddenStrokeIds = state.hiddenStrokeIds
+        val pagePositionById = pageGeometry.indices.associateBy { pageGeometry[it].pageId }
+        val pagePositionByIndex = pageGeometry.indices.associateBy { pageGeometry[it].pageIndex }
+        val pageChunks = previous.pages.map { page ->
+            page.chunkedStrokes().chunks.toMutableList()
+        }
+
+        data class PendingRemoval(
+            val pagePosition: Int,
+            val chunkIndex: Int,
+            val snapshot: HistoryStrokeSnapshot,
+        )
+
+        val pendingRemovals = ArrayList<PendingRemoval>()
+        mutation.removedStrokes.zip(journalRemoved).forEach { (stroke, token) ->
+            if (stroke.id in hiddenStrokeIds) return@forEach
+            val pagePosition = resolvePagePosition(stroke, pagePositionById, pagePositionByIndex) ?: return@forEach
+            val located = previous.pages[pagePosition].chunkedStrokes().findBySourceOrder(token.sourceOrder)
+                ?: return null
+            val chunkIndex = located.first
+            val snapshot = located.second.takeIf {
+                it.stroke.id == stroke.id && it.sourceInstanceId == System.identityHashCode(stroke)
+            }
+                ?: return null
+            pendingRemovals += PendingRemoval(pagePosition, chunkIndex, snapshot)
+        }
+
+        data class PendingAddition(
+            val pagePosition: Int,
+            val snapshot: HistoryStrokeSnapshot,
+        )
+
+        val pendingAdditions = ArrayList<PendingAddition>()
+        mutation.addedStrokes.zip(journalAdded).forEach { (stroke, token) ->
+            if (stroke.id in hiddenStrokeIds) return@forEach
+            val pagePosition = resolvePagePosition(stroke, pagePositionById, pagePositionByIndex)
+                ?: return@forEach
+            val snapshot = captureStroke(stroke, pageGeometry[pagePosition], token.sourceOrder)
+            pendingAdditions += PendingAddition(pagePosition, snapshot)
+        }
+
+        val removedMutations = ArrayList<HistorySceneStrokeMutation>(pendingRemovals.size)
+        pendingRemovals.groupBy { it.pagePosition to it.chunkIndex }.forEach { (location, removals) ->
+            val (pagePosition, chunkIndex) = location
+            val removedIds = removals.mapTo(hashSetOf()) { it.snapshot.stroke.id }
+            val replacement = pageChunks[pagePosition][chunkIndex].filterNot { it.stroke.id in removedIds }
+            pageChunks[pagePosition][chunkIndex] = replacement
+            removals.forEach { removal ->
+                removedMutations += HistorySceneStrokeMutation(
+                    pageId = pageGeometry[pagePosition].pageId,
+                    pageDocumentRect = pageGeometry[pagePosition].documentRect,
+                    stroke = removal.snapshot,
+                )
+            }
+        }
+
+        val addedMutations = ArrayList<HistorySceneStrokeMutation>(pendingAdditions.size)
+        pendingAdditions.groupBy { it.pagePosition }.forEach { (pagePosition, additions) ->
+            val chunks = pageChunks[pagePosition]
+            additions.forEach { addition ->
+                var chunkIndex = chunks.lastIndex
+                if (chunkIndex < 0 || chunks[chunkIndex].size >= HistoryChunkedStrokeList.CHUNK_SIZE) {
+                    chunks.add(emptyList())
+                    chunkIndex = chunks.lastIndex
+                }
+                val replacement = chunks[chunkIndex] + addition.snapshot
+                chunks[chunkIndex] = replacement
+                addedMutations += HistorySceneStrokeMutation(
+                    pageId = pageGeometry[pagePosition].pageId,
+                    pageDocumentRect = pageGeometry[pagePosition].documentRect,
+                    stroke = addition.snapshot,
+                )
+            }
+        }
+
+        val pages = pageGeometry.mapIndexed { pagePosition, geometry ->
+            HistoryPageSnapshot(
+                identity = HistoryPageIdentity(
+                    content = identity,
+                    pageId = geometry.pageId,
+                    pageIndex = geometry.pageIndex,
+                    documentRect = geometry.documentRect,
+                ),
+                strokes = HistoryChunkedStrokeList.fromChunks(pageChunks[pagePosition]),
+            )
+        }
         return HistoryInkSceneSnapshot(
             identity = identity,
             sceneGeneration = state.sceneGeneration,
             invertYAxis = state.viewportTransform.invertYAxis,
-            pages = pageGeometry.map { page ->
-                HistoryPageSnapshot(
-                    identity = HistoryPageIdentity(
-                        content = identity,
-                        pageId = page.pageId,
-                        pageIndex = page.pageIndex,
-                        documentRect = page.documentRect,
-                    ),
-                    strokes = strokesByPage.getValue(page.pageId).toList(),
-                )
-            },
+            pages = pages,
+            sourceMutationVersion = mutationSnapshot.version,
+            sourceStrokeCount = mutationSnapshot.strokeCount,
+            mutationFromPrevious = HistorySceneMutation(
+                added = addedMutations,
+                removed = removedMutations,
+            ),
         )
     }
+
+    private fun captureFull(
+        state: InkHistoryRenderState,
+        drawingData: DrawingData,
+        identity: HistoryContentIdentity,
+        pageGeometry: List<CapturedPageGeometry>,
+        previous: HistoryInkSceneSnapshot?,
+    ): HistoryInkSceneSnapshot {
+        val byPageId = pageGeometry.indices.associateBy { pageGeometry[it].pageId }
+        val byPageIndex = pageGeometry.indices.associateBy { pageGeometry[it].pageIndex }
+        val hiddenStrokeIds = state.hiddenStrokeIds
+        val strokesByPage = pageGeometry.map { ArrayList<HistoryStrokeSnapshot>() }
+        val reusablePrevious = previous?.takeIf { oldScene ->
+            oldScene.identity.copy(contentRevision = identity.contentRevision) == identity &&
+                oldScene.invertYAxis == state.viewportTransform.invertYAxis &&
+                samePageGeometry(oldScene, pageGeometry)
+        }
+        drawingData.strokes.forEach { stroke ->
+            if (stroke.id in hiddenStrokeIds) return@forEach
+            val pagePosition = resolvePagePosition(stroke, byPageId, byPageIndex) ?: return@forEach
+            val sourceOrder = drawingData.strokes.historyOrderFor(stroke) ?: Long.MAX_VALUE
+            val reusable = reusableSnapshot(reusablePrevious, pagePosition, stroke, sourceOrder)
+            strokesByPage[pagePosition] += reusable
+                ?: captureStroke(stroke, pageGeometry[pagePosition], sourceOrder)
+        }
+
+        val pages = pageGeometry.mapIndexed { pagePosition, geometry ->
+            val chunked = HistoryChunkedStrokeList.from(strokesByPage[pagePosition])
+            HistoryPageSnapshot(
+                identity = HistoryPageIdentity(
+                    content = identity,
+                    pageId = geometry.pageId,
+                    pageIndex = geometry.pageIndex,
+                    documentRect = geometry.documentRect,
+                ),
+                strokes = chunked,
+            )
+        }
+        return HistoryInkSceneSnapshot(
+            identity = identity,
+            sceneGeneration = state.sceneGeneration,
+            invertYAxis = state.viewportTransform.invertYAxis,
+            pages = pages,
+            sourceMutationVersion = drawingData.strokes.historyMutationVersion(),
+            sourceStrokeCount = drawingData.strokes.size,
+        )
+    }
+
+    private fun reusableSnapshot(
+        previous: HistoryInkSceneSnapshot?,
+        pagePosition: Int,
+        stroke: Stroke,
+        sourceOrder: Long,
+    ): HistoryStrokeSnapshot? {
+        val page = previous?.pages?.getOrNull(pagePosition) ?: return null
+        return page.chunkedStrokes().findBySourceOrder(sourceOrder)?.second?.takeIf { snapshot ->
+            snapshot.stroke.id == stroke.id && snapshot.sourceInstanceId == System.identityHashCode(stroke)
+        }
+    }
+
+    private fun captureStroke(
+        stroke: Stroke,
+        page: CapturedPageGeometry,
+        sourceOrder: Long,
+    ): HistoryStrokeSnapshot {
+        val ownBounds = StrokeSpaceHelper.strokeBoundsInOwnSpace(stroke)?.let(::RectF)
+        val copiedStroke = stroke.copy(
+            bounds = ownBounds,
+            // Raster and fallback transforms do not consume raw points; bounds are frozen above.
+            points = emptyList(),
+        )
+        val documentBounds = StrokeSpaceHelper.strokeBoundsInDocument(copiedStroke, page.documentRect.toRectF())
+            ?.let(HistoryRect::from)
+        return HistoryStrokeSnapshot(
+            stroke = copiedStroke,
+            documentBounds = documentBounds,
+            sourceInstanceId = System.identityHashCode(stroke),
+            sourceOrder = sourceOrder,
+        )
+    }
+
+    private fun capturePageGeometry(state: InkHistoryRenderState): List<CapturedPageGeometry>? = when {
+        state.pageLayout != null -> state.pageLayout.orderedPageSpecs().map { pageSpec ->
+            CapturedPageGeometry(
+                pageId = pageSpec.pageId,
+                pageIndex = pageSpec.index,
+                documentRect = HistoryRect.from(state.pageLayout.pageRect(pageSpec)),
+            )
+        }
+        state.canvasDimensions != null || state.canvasConfig.dimensions != null -> {
+            val dimensions = state.canvasDimensions ?: checkNotNull(state.canvasConfig.dimensions)
+            listOf(
+                CapturedPageGeometry(
+                    pageId = 0L,
+                    pageIndex = 0,
+                    documentRect = HistoryRect(0f, 0f, dimensions.width.toFloat(), dimensions.height.toFloat()),
+                ),
+            )
+        }
+        else -> null
+    }
+
+    private fun samePageGeometry(
+        previous: HistoryInkSceneSnapshot,
+        current: List<CapturedPageGeometry>,
+    ): Boolean = previous.pages.size == current.size && current.indices.all { index ->
+        val old = previous.pages[index].identity
+        val next = current[index]
+        old.pageId == next.pageId && old.pageIndex == next.pageIndex && old.documentRect == next.documentRect
+    }
+
+    private fun resolvePagePosition(
+        stroke: Stroke,
+        byPageId: Map<Long, Int>,
+        byPageIndex: Map<Int, Int>,
+    ): Int? = if (stroke.pageId != 0L) byPageId[stroke.pageId] else byPageIndex[stroke.pageIndex]
+
+    private fun Stroke.historyMutationIdentity(): Pair<Int, Int> = id to System.identityHashCode(this)
+
+    private fun StrokeMutationToken.identity(): Pair<Int, Int> = id to sourceInstanceId
+
+    private fun geometrySignature(state: InkHistoryRenderState): Int =
+        geometrySignature(baseGeometrySignature(state), state.viewportTransform.invertYAxis)
 
     private data class CapturedPageGeometry(
         val pageId: Long,
         val pageIndex: Int,
         val documentRect: HistoryRect,
     )
-
-    private fun HistoryInkSceneSnapshot.strokeSnapshotsById(): Map<Int, HistoryStrokeSnapshot> = pages.asSequence()
-        .flatMap { it.strokes.asSequence() }
-        .associateBy { it.stroke.id }
 }

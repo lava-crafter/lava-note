@@ -44,6 +44,8 @@ internal class HistoryRenderCoordinator(
     private val recycleGuard = HistoryBitmapRecycleGuard()
     private val transientLeases = LinkedHashMap<HistoryRasterKey, RenderMemoryAllocator.Lease>()
     private val residentLeases = LinkedHashMap<HistoryRasterKey, RenderMemoryAllocator.Lease>()
+    private val residentKeysByLeaseId = LinkedHashMap<Long, HistoryRasterKey>()
+    private var classifiedActiveResidentKeys = emptySet<HistoryRasterKey>()
     private val allocatorBlockedKeys = linkedSetOf<HistoryRasterKey>()
     private val baseCache = HistoryBitmapCache<HistoryBaseKey>(
         baseCacheBytes,
@@ -78,6 +80,11 @@ internal class HistoryRenderCoordinator(
     private var mutationDirtyTargetKeys = emptySet<HistoryHighKey>()
     private var mutationTransitionKind = HistoryMutationKind.NONE
     private var continuityBaseKeys = emptySet<HistoryBaseKey>()
+    private var indexedHighPresentation = HistoryHighPresentation(
+        currentKeys = emptySet(),
+        fallbackKeys = emptySet(),
+        mutationKind = HistoryMutationKind.NONE,
+    )
     private var presentationGeneration = 0L
     private var staleCompletionCount = 0L
     private var admissionFailureCount = 0L
@@ -167,8 +174,9 @@ internal class HistoryRenderCoordinator(
             demand.requiredRequests.forEach { request ->
                 if (queue.contains(request.key)) queue.offer(request, demand.revision)
             }
-            retagResidentLeasesLocked()
             tryCommitHighLocked()
+            retagResidentLeasesLocked()
+            refreshPresentationIndexLocked()
             enqueueMissingLocked()
             pumpLocked()
         }
@@ -188,11 +196,7 @@ internal class HistoryRenderCoordinator(
     fun committedHighKeys(): Set<HistoryHighKey> = synchronized(lock) { committedHighKeys.toSet() }
 
     fun highPresentation(): HistoryHighPresentation = synchronized(lock) {
-        HistoryHighPresentation(
-            currentKeys = committedHighKeys.toSet(),
-            fallbackKeys = fallbackHighKeys.toSet(),
-            mutationKind = mutationTransitionKind,
-        )
+        indexedHighPresentation
     }
 
     fun mutationTransitionKind(): HistoryMutationKind = synchronized(lock) { mutationTransitionKind }
@@ -222,6 +226,7 @@ internal class HistoryRenderCoordinator(
             degradedState = null
             renderGeneration += 1L
             retagResidentLeasesLocked()
+            refreshPresentationIndexLocked()
             memoryConsumer?.clearWorkingSet()
         }
     }
@@ -281,8 +286,11 @@ internal class HistoryRenderCoordinator(
                     allocatorBlockedKeys.clear()
                     degradedState = null
                     renderGeneration += 1L
+                    classifiedActiveResidentKeys = emptySet()
+                    refreshPresentationIndexLocked()
                     baseCache.clear()
                     highCache.clear()
+                    releaseOrphanedResidentLeasesLocked()
                     memoryConsumer?.clearWorkingSet()
                 }
 
@@ -320,8 +328,11 @@ internal class HistoryRenderCoordinator(
             degradedState = null
             presentationGeneration += 1L
             renderGeneration += 1L
+            classifiedActiveResidentKeys = emptySet()
+            refreshPresentationIndexLocked()
             baseCache.clear()
             highCache.clear()
+            releaseOrphanedResidentLeasesLocked()
             memoryConsumer?.clearWorkingSet()
         }
     }
@@ -342,6 +353,8 @@ internal class HistoryRenderCoordinator(
             allocatorBlockedKeys.clear()
             degradedState = null
             renderGeneration += 1L
+            classifiedActiveResidentKeys = emptySet()
+            refreshPresentationIndexLocked()
             workerJob?.cancel()
             memoryConsumer?.clearWorkingSet()
         }
@@ -349,7 +362,18 @@ internal class HistoryRenderCoordinator(
         ownedDispatcher?.close()
         baseCache.clear()
         highCache.clear()
+        synchronized(lock) {
+            releaseOrphanedResidentLeasesLocked()
+        }
+        val abandonedTransientLeases = synchronized(lock) {
+            transientLeases.values.toList().also { transientLeases.clear() }
+        }
+        abandonedTransientLeases.forEach { memoryConsumer?.release(it) }
         memoryConsumer?.unregisterConsumer()
+        synchronized(lock) {
+            residentLeases.clear()
+            residentKeysByLeaseId.clear()
+        }
     }
 
     private fun enqueueMissingLocked() {
@@ -465,6 +489,7 @@ internal class HistoryRenderCoordinator(
                                 ).copy(bytes = bytes),
                             )
                             residentLeases[job.key] = lease
+                            residentKeysByLeaseId[lease.id] = job.key
                         }
                         allocatorBlockedKeys.remove(job.key)
                         if (job.key is HistoryHighKey) completedHighCount += 1
@@ -548,6 +573,8 @@ internal class HistoryRenderCoordinator(
                 }
             }
             clearRecoveredDegradedStateLocked()
+            retagResidentLeasesLocked()
+            refreshPresentationIndexLocked()
             if (!closed) {
                 enqueueMissingLocked()
                 pumpLocked()
@@ -720,10 +747,11 @@ internal class HistoryRenderCoordinator(
             }
             val source = sourceKeys.firstOrNull { it.isSameLogicalTile(target) } ?: return@forEach
             if (target in dirtyTargets) return@forEach
-            if (highCache.rekey(source, target) { snapshot -> snapshot.copy(key = target) }) {
-                residentLeases.remove(source)?.let { lease ->
-                    residentLeases[target] = lease
-                    retagLeaseLocked(target, lease, RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH)
+                if (highCache.rekey(source, target) { snapshot -> snapshot.copy(key = target) }) {
+                    residentLeases.remove(source)?.let { lease ->
+                        residentLeases[target] = lease
+                        residentKeysByLeaseId[lease.id] = target
+                        retagLeaseLocked(target, lease, RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH)
                 }
                 retainedFallback -= source
                 current += target
@@ -875,22 +903,47 @@ internal class HistoryRenderCoordinator(
 
     private fun releaseResidentLease(key: HistoryRasterKey) {
         val lease = synchronized(lock) { residentLeases.remove(key) } ?: return
+        synchronized(lock) { residentKeysByLeaseId.remove(lease.id) }
         memoryConsumer?.release(lease)
     }
 
+    /** Cache callbacks own normal release; this closes any bookkeeping gap on terminal clears. */
+    private fun releaseOrphanedResidentLeasesLocked() {
+        if (residentLeases.isEmpty()) {
+            residentKeysByLeaseId.clear()
+            return
+        }
+        val orphaned = residentLeases.values.toList()
+        residentLeases.clear()
+        residentKeysByLeaseId.clear()
+        orphaned.forEach { memoryConsumer?.release(it) }
+    }
+
     private fun retagResidentLeasesLocked() {
-        residentLeases.forEach { (key, lease) ->
+        val demand = currentDemand
+        val nearPageBaseKeys = demand?.nearPageBase.orEmpty().mapTo(linkedSetOf()) { it.key }
+        val activeKeys = buildSet<HistoryRasterKey> {
+            addAll(demand?.visibleHighKeys.orEmpty())
+            addAll(demand?.visibleBaseKeys.orEmpty())
+            addAll(fallbackHighKeys)
+            addAll(continuityBaseKeys)
+            addAll(demand?.guardHighKeys.orEmpty())
+            addAll(nearPageBaseKeys)
+        }
+        val affectedKeys = classifiedActiveResidentKeys + activeKeys
+        affectedKeys.forEach { key ->
+            val lease = residentLeases[key] ?: return@forEach
             val priority = when {
-                key in currentDemand?.visibleHighKeys.orEmpty() -> RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH
-                key in currentDemand?.visibleBaseKeys.orEmpty() -> RenderMemoryAllocator.Priority.VISIBLE_FALLBACK_BASE
+                key in demand?.visibleHighKeys.orEmpty() -> RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH
+                key in demand?.visibleBaseKeys.orEmpty() -> RenderMemoryAllocator.Priority.VISIBLE_FALLBACK_BASE
                 key in fallbackHighKeys || key in continuityBaseKeys -> RenderMemoryAllocator.Priority.TRANSITION_HEADROOM
-                key in currentDemand?.guardHighKeys.orEmpty() -> RenderMemoryAllocator.Priority.GUARD
-                key in currentDemand?.nearPageBase.orEmpty().mapTo(linkedSetOf()) { it.key } ->
-                    RenderMemoryAllocator.Priority.ADJACENT_BASE
+                key in demand?.guardHighKeys.orEmpty() -> RenderMemoryAllocator.Priority.GUARD
+                key in nearPageBaseKeys -> RenderMemoryAllocator.Priority.ADJACENT_BASE
                 else -> RenderMemoryAllocator.Priority.OLD_BUCKET
             }
             retagLeaseLocked(key, lease, priority)
         }
+        classifiedActiveResidentKeys = activeKeys
     }
 
     private fun retagLeaseLocked(
@@ -929,7 +982,7 @@ internal class HistoryRenderCoordinator(
     private fun onAllocatorReclaim(request: RenderMemoryAllocator.ReclaimRequest) {
         scope.launch {
             val keys = synchronized(lock) {
-                residentLeases.filterValues { it.id in request.leaseIds }.keys.toSet()
+                request.leaseIds.mapNotNullTo(linkedSetOf()) { residentKeysByLeaseId[it] }
             }
             if (keys.isEmpty()) return@launch
             baseCache.invalidate { it in keys }
@@ -943,6 +996,9 @@ internal class HistoryRenderCoordinator(
                 if (previousCurrent != committedHighKeys || previousFallback != fallbackHighKeys) {
                     presentationGeneration += 1L
                 }
+                classifiedActiveResidentKeys = classifiedActiveResidentKeys - keys
+                retagResidentLeasesLocked()
+                refreshPresentationIndexLocked()
                 enqueueMissingLocked()
                 pumpLocked()
             }
@@ -975,6 +1031,23 @@ internal class HistoryRenderCoordinator(
             degradedState = null
             allocatorBlockedKeys.clear()
         }
+    }
+
+    /** Rebuilt only with presentation mutations; draw reads page-local lists without global scans. */
+    private fun refreshPresentationIndexLocked() {
+        if (indexedHighPresentation.mutationKind == mutationTransitionKind &&
+            indexedHighPresentation.currentKeys == committedHighKeys &&
+            indexedHighPresentation.fallbackKeys == fallbackHighKeys
+        ) return
+        val current = committedHighKeys.toSet()
+        val fallback = fallbackHighKeys.toSet()
+        indexedHighPresentation = HistoryHighPresentation(
+            currentKeys = current,
+            fallbackKeys = fallback,
+            mutationKind = mutationTransitionKind,
+            currentKeysByPageId = current.groupBy { it.pageIdentity.pageId },
+            fallbackKeysByPageId = fallback.groupBy { it.pageIdentity.pageId },
+        )
     }
 
     private fun memoryRequest(

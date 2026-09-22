@@ -1713,16 +1713,21 @@ internal fun CanvasScreen(
                 }
                 if (pdfExport.inFlight) put(DocumentPagePinReason.Export, materializedPageIds)
             }
-            val materialization = pageSession.updateDemand(
-                DocumentPageDemand(
-                    ownerId = documentDemandOwnerId,
-                    visiblePageIds = visibleDemandPageIds,
-                    predictedLandingPageIds = visibleDemandPageIds,
-                    motion = documentMotion,
-                    pins = pins,
-                    adjacentPageCount = 1,
-                ),
-            )
+            val materialization = try {
+                pageSession.updateDemand(
+                    DocumentPageDemand(
+                        ownerId = documentDemandOwnerId,
+                        visiblePageIds = visibleDemandPageIds,
+                        predictedLandingPageIds = visibleDemandPageIds,
+                        motion = documentMotion,
+                        pins = pins,
+                        adjacentPageCount = 1,
+                    ),
+                )
+            } catch (_: DocumentSessionClosedException) {
+                // Session eviction can win the frame against disposal of this LaunchedEffect.
+                return@LaunchedEffect
+            }
             documentState.applyMaterialization(materialization)
             sceneCoordinator.invalidateContent()
             session.historyRedrawScheduler.requestRedraw(

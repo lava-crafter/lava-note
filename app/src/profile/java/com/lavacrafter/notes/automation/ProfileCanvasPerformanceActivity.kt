@@ -229,7 +229,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val openProbe = FrameProbe()
         withContext(Dispatchers.Main) { openProbe.start() }
         val openAt = SystemClock.elapsedRealtimeNanos()
-        val session = switchToSingleNote(noteId)
+        val session = switchToSingleNote(noteId, requireLoadedStrokes = true)
         val openMs = elapsedMs(openAt)
         delay(SETTLE_MS)
         val openFrames = withContext(Dispatchers.Main) { openProbe.stop() }
@@ -566,7 +566,10 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         }
     }
 
-    private suspend fun switchToSingleNote(noteId: Long): ProfileCanvasAutomationSession {
+    private suspend fun switchToSingleNote(
+        noteId: Long,
+        requireLoadedStrokes: Boolean = false,
+    ): ProfileCanvasAutomationSession {
         val previousSessionIds = ProfileCanvasAutomationBridge.sessionsForNote(noteId)
             .mapTo(hashSetOf(), ProfileCanvasAutomationSession::sessionId)
         withContext(Dispatchers.Main) {
@@ -578,19 +581,32 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             refs.forEach(workspaceViewModel::close)
             check(workspaceViewModel.openStandaloneNote(noteId) != OpenNoteResult.MaxDocuments)
         }
-        return awaitReadySessions(noteId, 1, excludedSessionIds = previousSessionIds).first()
+        return awaitReadySessions(
+            noteId = noteId,
+            count = 1,
+            excludedSessionIds = previousSessionIds,
+            minimumStrokeCount = if (requireLoadedStrokes) 1 else null,
+        ).first()
     }
 
     private suspend fun awaitReadySessions(
         noteId: Long,
         count: Int,
         excludedSessionIds: Set<String> = emptySet(),
+        minimumStrokeCount: Int? = null,
     ): List<ProfileCanvasAutomationSession> {
         var result = emptyList<ProfileCanvasAutomationSession>()
         val ready = awaitCondition(CANVAS_READY_TIMEOUT_MS) {
-            result = ProfileCanvasAutomationBridge.sessionsForNote(noteId)
-                .filterNot { it.sessionId in excludedSessionIds }
-                .filter { it.isReadyOnMain() }
+            result = buildList {
+                ProfileCanvasAutomationBridge.sessionsForNote(noteId).forEach { session ->
+                    if (session.sessionId !in excludedSessionIds &&
+                        session.isReadyOnMain() &&
+                        (minimumStrokeCount == null || session.strokeCountOnMain() >= minimumStrokeCount)
+                    ) {
+                        add(session)
+                    }
+                }
+            }
             result.size >= count
         }
         check(ready) { "Canvas sessions not ready noteId=$noteId expected=$count actual=${result.size}" }

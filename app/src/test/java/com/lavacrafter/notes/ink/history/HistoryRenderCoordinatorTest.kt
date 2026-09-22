@@ -255,11 +255,15 @@ class HistoryRenderCoordinatorTest {
             val pending = coordinator.highPresentation()
             assertTrue(pending.currentKeys.isEmpty())
             assertEquals(setOf(old.key), pending.fallbackKeys)
+            assertTrue(pending.currentKeysFor(old.key.pageIdentity.pageId).isEmpty())
+            assertEquals(listOf(old.key), pending.fallbackKeysFor(old.key.pageIdentity.pageId))
 
             rasterizer.releaseBlockedCall.countDown()
 
             assertTrue(eventually { coordinator.committedHighKeys() == setOf(target.key) })
-            assertTrue(coordinator.highPresentation().fallbackKeys.isEmpty())
+            val committed = coordinator.highPresentation()
+            assertTrue(committed.fallbackKeys.isEmpty())
+            assertEquals(listOf(target.key), committed.currentKeysFor(target.key.pageIdentity.pageId))
         } finally {
             rasterizer.releaseBlockedCall.countDown()
             coordinator.close()
@@ -581,6 +585,57 @@ class HistoryRenderCoordinatorTest {
             blocker.close()
         }
         assertEquals(0L, allocator.snapshot().grantedBytes)
+    }
+
+    @Test
+    fun clearAndCloseReleaseResidentLeaseAndReverseIndexAccounting() {
+        val allocator = RenderMemoryAllocator(capBytes = 1L * 1024L * 1024L)
+        val coordinator = HistoryRenderCoordinator(
+            rasterizer = FakeRasterizer(),
+            baseCacheBytes = allocator.capBytes,
+            highCacheBytes = allocator.capBytes,
+            memoryAllocator = allocator,
+            memoryOwnerId = "history-lease-clear-test",
+        )
+        val request = highRequest(content, 0)
+        try {
+            coordinator.publishDemand(demand(1L, listOf(request)))
+            assertTrue(eventually { allocator.snapshot().grantedBytes > 0L })
+
+            coordinator.clear()
+
+            assertTrue(eventually { allocator.snapshot().grantedBytes == 0L })
+            assertEquals(null, coordinator.getHigh(request.key as HistoryHighKey))
+        } finally {
+            coordinator.close()
+        }
+        assertEquals(0L, allocator.snapshot().grantedBytes)
+    }
+
+    @Test
+    fun closeReleasesInFlightTransientLease() {
+        val allocator = RenderMemoryAllocator(capBytes = 1L * 1024L * 1024L)
+        val rasterizer = FakeRasterizer(blockCall = 1, honorCancellation = false)
+        val coordinator = HistoryRenderCoordinator(
+            rasterizer = rasterizer,
+            baseCacheBytes = allocator.capBytes,
+            highCacheBytes = allocator.capBytes,
+            memoryAllocator = allocator,
+            memoryOwnerId = "history-transient-close-test",
+        )
+        val request = highRequest(content, 0)
+        try {
+            coordinator.publishDemand(demand(1L, listOf(request)))
+            assertTrue(rasterizer.blockedCallStarted.await(2, TimeUnit.SECONDS))
+            assertTrue(allocator.snapshot().grantedBytes > 0L)
+
+            coordinator.close()
+
+            assertEquals(0L, allocator.snapshot().grantedBytes)
+        } finally {
+            rasterizer.releaseBlockedCall.countDown()
+            coordinator.close()
+        }
     }
 
     private fun coordinator(rasterizer: HistoryRasterizer) = HistoryRenderCoordinator(

@@ -10,6 +10,7 @@ import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -33,6 +34,24 @@ class DrawingDataTest {
         )
 
         assertEquals(1, changes)
+        assertEquals(1L, drawingData.contentRevision)
+    }
+
+    @Test
+    fun equalReplacementKeepsIndexedSourceInstanceStable() {
+        val drawingData = DrawingData()
+        val original = testStroke(
+            id = 7,
+            pageIndex = 0,
+            coordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
+            bounds = RectF(0f, 0f, 10f, 10f),
+        )
+        drawingData.strokes.add(original)
+
+        drawingData.strokes[0] = original.copy()
+
+        assertSame(original, drawingData.strokes[0])
+        assertSame(original, drawingData.strokesInPage(0).single())
         assertEquals(1L, drawingData.contentRevision)
     }
 

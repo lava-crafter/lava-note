@@ -20,14 +20,48 @@ import android.graphics.RectF
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.math.floor
+
+internal data class StrokeMutationToken(
+    val id: Int,
+    val sourceInstanceId: Int,
+    val sourceOrder: Long,
+)
+
+internal sealed interface PageIndexedStrokeMutation {
+    val version: Long
+
+    data class Appended(
+        override val version: Long,
+        val strokes: List<StrokeMutationToken>,
+    ) : PageIndexedStrokeMutation
+
+    data class Removed(
+        override val version: Long,
+        val strokes: List<StrokeMutationToken>,
+    ) : PageIndexedStrokeMutation
+
+    data class Full(override val version: Long) : PageIndexedStrokeMutation
+}
+
+internal data class PageIndexedStrokeMutationSnapshot(
+    val version: Long,
+    val strokeCount: Int,
+    val mutations: List<PageIndexedStrokeMutation>,
+)
 
 class PageIndexedStrokeList(
     private val onChanged: () -> Unit,
     private val cellSizePx: Float = 256f
 ) : AbstractMutableList<Stroke>() {
+    private companion object {
+        /** Bounds removed-stroke retention while allowing normal frame-coalesced writes to stay incremental. */
+        const val HISTORY_MUTATION_JOURNAL_CAPACITY = 4_096
+    }
+
     private data class StrokeSpatialIndexEntry(
         val pageIndex: Int,
         val coordinateSpace: StrokeCoordinateSpace,
@@ -42,8 +76,12 @@ class PageIndexedStrokeList(
     private val strokeSpatialIndexEntryById = mutableMapOf<Int, StrokeSpatialIndexEntry>()
     private val strokesWithoutSpatialIndexByPage = mutableMapOf<Int, MutableMap<StrokeCoordinateSpace, MutableList<Stroke>>>()
     private val strokeCountByPageAndSpace = mutableMapOf<Int, MutableMap<StrokeCoordinateSpace, Int>>()
+    // Stroke IDs are document-unique throughout DrawingData and all persistence/render indexes.
     private val strokeOrderById = mutableMapOf<Int, Long>()
     private var nextStrokeOrder = 0L
+    private var historyMutationVersion = 0L
+    private val historyMutationJournal = ArrayDeque<PageIndexedStrokeMutation>()
+    private var historyMutationJournalStrokeCount = 0
 
     override val size: Int
         get() = backing.size
@@ -53,34 +91,48 @@ class PageIndexedStrokeList(
     }
 
     override fun add(index: Int, element: Stroke) {
+        val appended = index == backing.size
         backing.add(index, element)
-        recordStrokeOrder(element)
+        if (appended) recordStrokeOrder(element) else rebuildStrokeOrder()
         addToPageBucket(element)
         addToSpatialIndex(element)
+        recordHistoryMutation(
+            if (appended) {
+                PageIndexedStrokeMutation.Appended(nextHistoryMutationVersion(), listOf(element.historyMutationToken()))
+            } else {
+                PageIndexedStrokeMutation.Full(nextHistoryMutationVersion())
+            },
+        )
         onChanged()
     }
 
     override fun removeAt(index: Int): Stroke {
         val removed = backing.removeAt(index)
+        val mutationToken = removed.historyMutationToken()
         removeFromPageBucket(removed)
         removeFromSpatialIndex(removed)
         strokeOrderById.remove(removed.id)
+        recordHistoryMutation(
+            PageIndexedStrokeMutation.Removed(nextHistoryMutationVersion(), listOf(mutationToken)),
+        )
         onChanged()
         return removed
     }
 
     override fun set(index: Int, element: Stroke): Stroke {
-        val previous = backing.set(index, element)
+        val previous = backing[index]
         if (previous == element) {
             return previous
         }
+        backing[index] = element
         removeFromPageBucket(previous)
         removeFromSpatialIndex(previous)
         strokeOrderById.remove(previous.id)
-        recordStrokeOrder(element)
+        rebuildStrokeOrder()
         addToPageBucket(element)
         addToSpatialIndex(element)
         if (previous.id != element.id || previous.pageIndex != element.pageIndex || previous !== element) {
+            recordHistoryMutation(PageIndexedStrokeMutation.Full(nextHistoryMutationVersion()))
             onChanged()
         }
         return previous
@@ -92,6 +144,7 @@ class PageIndexedStrokeList(
         }
         backing.clear()
         clearIndexes()
+        recordHistoryMutation(PageIndexedStrokeMutation.Full(nextHistoryMutationVersion()))
         onChanged()
     }
 
@@ -99,10 +152,21 @@ class PageIndexedStrokeList(
         if (elements.isEmpty()) {
             return false
         }
+        val appended = index == backing.size
         backing.addAll(index, elements)
-        elements.forEach { recordStrokeOrder(it) }
+        if (appended) elements.forEach { recordStrokeOrder(it) } else rebuildStrokeOrder()
         elements.forEach { addToPageBucket(it) }
         elements.forEach { addToSpatialIndex(it) }
+        recordHistoryMutation(
+            if (appended && elements.size <= HISTORY_MUTATION_JOURNAL_CAPACITY) {
+                PageIndexedStrokeMutation.Appended(
+                    nextHistoryMutationVersion(),
+                    elements.map { it.historyMutationToken() },
+                )
+            } else {
+                PageIndexedStrokeMutation.Full(nextHistoryMutationVersion())
+            },
+        )
         onChanged()
         return true
     }
@@ -117,8 +181,34 @@ class PageIndexedStrokeList(
         elements.forEach { recordStrokeOrder(it) }
         elements.forEach { addToPageBucket(it) }
         elements.forEach { addToSpatialIndex(it) }
+        recordHistoryMutation(PageIndexedStrokeMutation.Full(nextHistoryMutationVersion()))
         onChanged()
     }
+
+    /**
+     * Returns the exact bounded mutation stream after [version]. A null result means the caller
+     * fell behind the journal and must rebuild from the authoritative stroke list.
+     *
+     * Callers hold [DrawingData.lock] while consuming this snapshot, matching all render capture
+     * reads of [backing].
+     */
+    internal fun historyMutationsSince(version: Long): PageIndexedStrokeMutationSnapshot? {
+        if (version > historyMutationVersion) return null
+        if (version == historyMutationVersion) {
+            return PageIndexedStrokeMutationSnapshot(historyMutationVersion, backing.size, emptyList())
+        }
+        val firstRetainedVersion = historyMutationJournal.peekFirst()?.version ?: return null
+        if (version + 1L < firstRetainedVersion) return null
+        return PageIndexedStrokeMutationSnapshot(
+            version = historyMutationVersion,
+            strokeCount = backing.size,
+            mutations = historyMutationJournal.filter { it.version > version },
+        )
+    }
+
+    internal fun historyMutationVersion(): Long = historyMutationVersion
+
+    internal fun historyOrderFor(stroke: Stroke): Long? = strokeOrderById[stroke.id]
 
     fun strokesInPage(pageIndex: Int, viewportRect: RectF? = null, pageRect: RectF? = null): List<Stroke> {
         val pageStrokes = strokesByPage[pageIndex] ?: return emptyList()
@@ -184,8 +274,46 @@ class PageIndexedStrokeList(
     }
 
     private fun recordStrokeOrder(stroke: Stroke) {
-        strokeOrderById[stroke.id] = nextStrokeOrder++
+        val order = nextStrokeOrder++
+        strokeOrderById[stroke.id] = order
     }
+
+    private fun rebuildStrokeOrder() {
+        strokeOrderById.clear()
+        nextStrokeOrder = 0L
+        backing.forEach(::recordStrokeOrder)
+    }
+
+    private fun nextHistoryMutationVersion(): Long {
+        historyMutationVersion += 1L
+        return historyMutationVersion
+    }
+
+    private fun recordHistoryMutation(mutation: PageIndexedStrokeMutation) {
+        if (mutation is PageIndexedStrokeMutation.Full) {
+            historyMutationJournal.clear()
+            historyMutationJournalStrokeCount = 0
+        }
+        historyMutationJournal.addLast(mutation)
+        historyMutationJournalStrokeCount += mutation.strokeCount()
+        while (historyMutationJournal.size > HISTORY_MUTATION_JOURNAL_CAPACITY ||
+            historyMutationJournalStrokeCount > HISTORY_MUTATION_JOURNAL_CAPACITY
+        ) {
+            historyMutationJournalStrokeCount -= historyMutationJournal.removeFirst().strokeCount()
+        }
+    }
+
+    private fun PageIndexedStrokeMutation.strokeCount(): Int = when (this) {
+        is PageIndexedStrokeMutation.Appended -> strokes.size
+        is PageIndexedStrokeMutation.Removed -> strokes.size
+        is PageIndexedStrokeMutation.Full -> 0
+    }
+
+    private fun Stroke.historyMutationToken(): StrokeMutationToken = StrokeMutationToken(
+        id = id,
+        sourceInstanceId = System.identityHashCode(this),
+        sourceOrder = strokeOrderById[id] ?: Long.MAX_VALUE,
+    )
 
     private fun addToPageBucket(stroke: Stroke) {
         if (stroke.pageId > 0L) strokesByPageId.getOrPut(stroke.pageId) { mutableListOf() }.add(stroke)

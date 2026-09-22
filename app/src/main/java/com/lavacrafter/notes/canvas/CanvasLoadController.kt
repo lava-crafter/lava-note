@@ -11,6 +11,7 @@ import com.lavacrafter.notes.data.NoteLoadResult
 import com.lavacrafter.notes.data.DocumentPageDemand
 import com.lavacrafter.notes.data.DocumentPagePinReason
 import com.lavacrafter.notes.data.DocumentSession
+import com.lavacrafter.notes.data.DocumentSessionClosedException
 import com.lavacrafter.notes.data.DocumentViewportMotion
 
 internal data class CanvasLoadResult(
@@ -44,32 +45,41 @@ internal class CanvasLoadController(
         val savedCanvasPageHeight = noteEntity?.canvasPageHeight
 
         val (loadResult, materialization, contentLoaded) = try {
-            val pageSession = documentSession
-            if (pageSession == null) {
+            try {
+                val pageSession = documentSession
+                if (pageSession == null) {
+                    Triple(contentRepository.loadNote(noteId, currentBranchId()), null, true)
+                } else {
+                    val manifest = pageSession.manifest(refresh = true)
+                    val firstPageId = manifest.pages.minByOrNull { it.pageIndex }?.pageId
+                    val loaded = pageSession.updateDemand(
+                        DocumentPageDemand(
+                            ownerId = documentDemandOwnerId,
+                            visiblePageIds = setOfNotNull(firstPageId),
+                            motion = DocumentViewportMotion.PowerSaver,
+                            pins = mapOf(DocumentPagePinReason.LoadJob to setOfNotNull(firstPageId)),
+                            adjacentPageCount = 0,
+                        ),
+                    )
+                    Triple(
+                        NoteLoadResult(
+                            strokes = emptyList(),
+                            pageContents = manifest.pages,
+                            noteBranches = manifest.noteBranches,
+                            activeNoteBranchId = manifest.branchId,
+                            pendingOperationCount = manifest.pendingOperationCount,
+                        ),
+                        loaded,
+                        true,
+                    )
+                }
+            } catch (_: DocumentSessionClosedException) {
+                // Retained-document eviction can finish while a replacement Canvas is entering
+                // composition. Do not publish an empty document from that stale session: the
+                // aggregate source remains authoritative and keeps this load complete until the
+                // next composition acquires a fresh page-backed session.
+                Log.w("CanvasScreen", "page session closed during load noteId=$noteId; using aggregate source")
                 Triple(contentRepository.loadNote(noteId, currentBranchId()), null, true)
-            } else {
-                val manifest = pageSession.manifest(refresh = true)
-                val firstPageId = manifest.pages.minByOrNull { it.pageIndex }?.pageId
-                val loaded = pageSession.updateDemand(
-                    DocumentPageDemand(
-                        ownerId = documentDemandOwnerId,
-                        visiblePageIds = setOfNotNull(firstPageId),
-                        motion = DocumentViewportMotion.PowerSaver,
-                        pins = mapOf(DocumentPagePinReason.LoadJob to setOfNotNull(firstPageId)),
-                        adjacentPageCount = 0,
-                    ),
-                )
-                Triple(
-                    NoteLoadResult(
-                        strokes = emptyList(),
-                        pageContents = manifest.pages,
-                        noteBranches = manifest.noteBranches,
-                        activeNoteBranchId = manifest.branchId,
-                        pendingOperationCount = manifest.pendingOperationCount,
-                    ),
-                    loaded,
-                    true,
-                )
             }
         } catch (t: Throwable) {
             if (t is java.util.concurrent.CancellationException) {
