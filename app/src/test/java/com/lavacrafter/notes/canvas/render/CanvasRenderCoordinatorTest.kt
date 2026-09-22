@@ -12,6 +12,7 @@ import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -257,6 +258,61 @@ class CanvasRenderCoordinatorTest {
         assertEquals(listOf(10), pdf.trimLevels)
     }
 
+    @Test
+    fun visibleUnfocusedKeepsRenderingAndExactParticipantsActive() {
+        val fixture = fixture(withPdf = true)
+        val participant = RecordingParticipant(CanvasRenderResourceKind.Pdf)
+        fixture.coordinator.register(participant)
+        fixture.coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+
+        fixture.coordinator.setRuntimeState(CanvasRuntimeState.VisibleUnfocused)
+        fixture.coordinator.dispatch(CanvasRenderEvent.ViewportChanged(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+
+        assertEquals(2, participant.cycles)
+        assertTrue(participant.renderingActive.all { it })
+        assertTrue(participant.activityChanges.isEmpty())
+    }
+
+    @Test
+    fun suspendedDropsPendingAndLateEventsThenRebuildsFromCurrentViewport() {
+        val fixture = fixture(withPdf = true)
+        val participant = RecordingParticipant(CanvasRenderResourceKind.Pdf)
+        fixture.coordinator.register(participant)
+        fixture.coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+
+        fixture.coordinator.setRuntimeState(CanvasRuntimeState.Suspended)
+        fixture.runUi()
+        fixture.coordinator.dispatch(CanvasRenderEvent.ViewportChanged(fixture.scene), fixture.motionInput)
+        fixture.coordinator.dispatch(
+            CanvasRenderEvent.ResourceReady(fixture.pdfIdentity(), CanvasRenderWorkClass.VisibleExact),
+        )
+        fixture.runUi()
+
+        assertEquals(0, participant.cycles)
+        assertEquals(listOf(false), participant.activityChanges)
+
+        val resumedViewport = RectF(100f, 200f, 300f, 400f)
+        val resumedMotion = fixture.motionInput.copy(viewportRect = resumedViewport)
+        fixture.coordinator.setRuntimeState(CanvasRuntimeState.VisibleUnfocused)
+        fixture.coordinator.dispatch(CanvasRenderEvent.ViewportChanged(fixture.scene), resumedMotion)
+        fixture.runUi()
+
+        assertEquals(1, participant.cycles)
+        assertTrue(participant.renderingActive.single())
+        assertEquals(resumedViewport, participant.lastMotion?.currentViewportRect)
+        assertEquals(listOf(false, true), participant.activityChanges)
+    }
+
+    @Test
+    fun runtimePolicySuspendsOnlyWhenNotVisible() {
+        assertEquals(CanvasRuntimeState.VisibleFocused, CanvasRuntimeState.resolve(visible = true, focused = true))
+        assertEquals(CanvasRuntimeState.VisibleUnfocused, CanvasRuntimeState.resolve(visible = true, focused = false))
+        assertEquals(CanvasRuntimeState.Suspended, CanvasRuntimeState.resolve(visible = false, focused = true))
+        assertFalse(CanvasRuntimeState.Suspended.renderingActive)
+    }
+
     private class Fixture(withPdf: Boolean = false, withImage: Boolean = false) {
         val ui = ArrayDeque<Runnable>()
         val frames = ArrayDeque<Runnable>()
@@ -343,14 +399,18 @@ class CanvasRenderCoordinatorTest {
         var cycles = 0
         val events = mutableListOf<List<CanvasRenderEvent>>()
         val trimLevels = mutableListOf<Int>()
+        val renderingActive = mutableListOf<Boolean>()
+        val activityChanges = mutableListOf<Boolean>()
         var lastMotion: CanvasViewportMotionSnapshot? = null
         override fun onRenderEvent(context: CanvasRenderContext, event: CanvasRenderEvent): CanvasRenderUiUpdate {
             cycles++
             lastMotion = context.motion
+            renderingActive += context.renderingActive
             events += (event as CanvasRenderEvent.Batch).events
             return CanvasRenderUiUpdate(invalidateResources = invalidates)
         }
         override fun onDetached() = Unit
+        override fun onRenderingActiveChanged(active: Boolean) { activityChanges += active }
         override fun trimMemory(level: Int) { trimLevels += level }
     }
 }

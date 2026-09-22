@@ -18,6 +18,10 @@ internal class CanvasRenderInvalidationBatcher(
         }
     }
 
+    fun clearPending() {
+        pending.clear()
+    }
+
     fun detach() {
         detached = true
         pending.clear()

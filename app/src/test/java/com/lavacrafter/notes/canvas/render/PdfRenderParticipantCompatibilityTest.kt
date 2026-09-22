@@ -6,6 +6,17 @@ import org.junit.Test
 
 class PdfRenderParticipantCompatibilityTest {
     @Test
+    fun inactiveTransitionRunsPdfCleanupCallback() {
+        var inactiveCallbacks = 0
+        val participant = PdfRenderParticipant(onInactiveCallback = { inactiveCallbacks += 1 })
+
+        participant.onRenderingActiveChanged(true)
+        participant.onRenderingActiveChanged(false)
+
+        assertEquals(1, inactiveCallbacks)
+    }
+
+    @Test
     fun pdfMotionMappingMatchesLegacyStateTable() {
         assertEquals(PdfViewportMotionState.SETTLED, PdfRenderParticipant.mapMotionState(CanvasViewportMotionState.Settled))
         assertEquals(PdfViewportMotionState.SMALL_MOVE, PdfRenderParticipant.mapMotionState(CanvasViewportMotionState.SmallMove))

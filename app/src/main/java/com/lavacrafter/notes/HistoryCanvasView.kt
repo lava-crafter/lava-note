@@ -562,6 +562,13 @@ class HistoryCanvasView : View {
         }
     }
 
+    /** PDF participant hook: invalidate demand without evicting reusable resident tiles. */
+    internal fun clearPdfDemandForInactive() {
+        cancelPdfViewportPlan()
+        cancelPdfSnapshotBatch()
+        pageBackgroundRenderer.clearDemandForInactive()
+    }
+
     private fun registerSnapshotListeners() {
         if (!renderingActive) return
         synchronized(pdfSnapshotBatchLock) {

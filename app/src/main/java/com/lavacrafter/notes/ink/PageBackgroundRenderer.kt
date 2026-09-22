@@ -166,9 +166,20 @@ class PageBackgroundRenderer(context: Context) {
     val cacheRevision: Long
         get() = pdfCacheRevision
 
-    /** Metrics-only in Phase 5.0; lifecycle cancellation remains a Phase 5.1 behavior change. */
     fun setRenderingActive(active: Boolean) {
-        renderingActive = active
+        if (renderingActive == active) return
+        if (active) {
+            renderingActive = true
+        } else {
+            clearDemandForInactive()
+        }
+    }
+
+    /** Stops viewport work while retaining reusable BASE/HIGH cache entries. */
+    fun clearDemandForInactive() {
+        if (!renderingActive) return
+        renderingActive = false
+        clearPdfDemand()
     }
 
     fun clearPrefetchState() {
@@ -192,7 +203,9 @@ class PageBackgroundRenderer(context: Context) {
 
     private fun clearPdfDemand() {
         lastPdfDemandSignature = null
-        pdfCoordinator?.clearDemand()
+        pdfCoordinator?.clearDemand()?.let { clearedRevision ->
+            pdfDemandRevision = maxOf(pdfDemandRevision, clearedRevision)
+        }
     }
 
     fun close() {
@@ -207,7 +220,10 @@ class PageBackgroundRenderer(context: Context) {
      */
     fun scheduleViewport(state: InkHistoryRenderState) {
         if (!state.renderPageBackgrounds) return
-        if (!renderingActive) CanvasPerformanceMetrics.recordSuspendedQueue()
+        if (!renderingActive) {
+            CanvasPerformanceMetrics.recordSuspendedQueue()
+            return
+        }
         schedulePdfViewport(state)
     }
 
@@ -445,6 +461,7 @@ class PageBackgroundRenderer(context: Context) {
 
     private fun onPdfResourceReady(event: PdfResourceReady) {
         CanvasPerformanceMetrics.recordPdfRasterCompletion(suspended = !renderingActive)
+        if (!renderingActive) return
         pdfCacheRevision += 1L
         if (pdfDiagnosticsEnabled && event.key is PdfHighTileKey) {
             val identity = event.key.identity
@@ -472,7 +489,10 @@ class PageBackgroundRenderer(context: Context) {
     }
 
     private fun onPdfPressureReplan(replan: PdfPressureReplan) {
-        if (!renderingActive) CanvasPerformanceMetrics.recordSuspendedRetry()
+        if (!renderingActive) {
+            CanvasPerformanceMetrics.recordSuspendedRetry()
+            return
+        }
         if (replan.suggestedScaleBucket == null ||
             replan.demandRevision != pdfDemandRevision ||
             replan.demandRevision == pdfLastPressureReplanRevision

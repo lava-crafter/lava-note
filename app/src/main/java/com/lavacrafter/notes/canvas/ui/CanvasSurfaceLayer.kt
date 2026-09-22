@@ -60,6 +60,7 @@ import com.lavacrafter.notes.canvas.math.CanvasMathState
 import com.lavacrafter.notes.canvas.scene.CanvasSceneDiagnostics
 import com.lavacrafter.notes.canvas.scene.CanvasSceneSnapshot
 import com.lavacrafter.notes.canvas.scene.CanvasDocumentContentView
+import com.lavacrafter.notes.canvas.render.CanvasRuntimeState
 
 internal data class CanvasSurfaceContentState(
     val sceneSnapshot: CanvasSceneSnapshot,
@@ -137,8 +138,11 @@ internal data class CanvasSurfaceRenderState(
     val inProgressStrokeMaskOcclusionBounds: List<android.graphics.Rect>,
     val inProgressOverlayVisible: Boolean,
     val selectedToolType: ToolType,
-    val runtimeActive: Boolean,
+    val runtimeState: CanvasRuntimeState,
 ) {
+    val runtimeActive: Boolean
+        get() = runtimeState.renderingActive
+
     companion object {
         fun from(
             sceneSnapshot: CanvasSceneSnapshot,
@@ -147,7 +151,7 @@ internal data class CanvasSurfaceRenderState(
             useAndroidxInkBackend: Boolean,
             inputRouteState: CanvasInputRouteState,
             selectedToolType: ToolType,
-            runtimeActive: Boolean,
+            runtimeState: CanvasRuntimeState,
             minimumReachableViewportScale: Float,
             historyZoomGestureActive: Boolean = false,
             inProgressStrokeMaskOcclusionBounds: List<android.graphics.Rect> = emptyList(),
@@ -168,7 +172,7 @@ internal data class CanvasSurfaceRenderState(
                 inProgressStrokeMaskOcclusionBounds = inProgressStrokeMaskOcclusionBounds,
                 inProgressOverlayVisible = inputRouteState.inProgressOverlayVisible,
                 selectedToolType = selectedToolType,
-                runtimeActive = runtimeActive,
+                runtimeState = runtimeState,
             )
         }
     }
@@ -257,7 +261,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
                     liveViewport = liveViewport,
                     isTransforming = renderState.isTransforming,
                     zoomUnsettled = renderState.historyZoomGestureActive,
-                    renderingActive = renderState.runtimeActive,
+                    runtimeState = renderState.runtimeState,
                 )
                 callbacksState.value.onPersistentLayerHostCreated(this)
                 callbacks.onPageBackgroundCanvasViewCreated(backgroundView)
@@ -326,7 +330,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 liveViewport = liveViewport,
                 isTransforming = renderState.isTransforming,
                 zoomUnsettled = renderState.historyZoomGestureActive,
-                renderingActive = renderState.runtimeActive,
+                runtimeState = renderState.runtimeState,
             )
             if (!renderState.runtimeActive) {
                 // Keep retained inputs current without scheduling work for a hidden tab.

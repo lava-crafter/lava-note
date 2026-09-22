@@ -21,6 +21,7 @@ import com.lavacrafter.notes.canvas.render.CanvasRenderParticipant
 import com.lavacrafter.notes.canvas.render.CanvasRenderResourceKind
 import com.lavacrafter.notes.canvas.render.CanvasRenderUiUpdate
 import com.lavacrafter.notes.canvas.render.CanvasRenderWorkClass
+import com.lavacrafter.notes.canvas.render.CanvasRuntimeState
 import com.lavacrafter.notes.canvas.render.CanvasViewportMotionInput
 import com.lavacrafter.notes.canvas.render.HistoryRenderParticipant
 import com.lavacrafter.notes.canvas.render.ImageRenderParticipant
@@ -79,6 +80,7 @@ internal class CanvasPersistentLayerHost(
     private var lastMotionInput: CanvasViewportMotionInput? = null
     private var lastStoppedMotionSignature: StoppedMotionSignature? = null
     private var latestImagePlanStamp: ImagePlanStamp? = null
+    private var runtimeState = CanvasRuntimeState.VisibleFocused
     private val pdfUpdateLock = Any()
     private var pendingPdfUpdate = PdfSnapshotUiUpdatePolicy.NONE
     private val historyUpdateLock = Any()
@@ -91,6 +93,7 @@ internal class CanvasPersistentLayerHost(
     private val pdfParticipant: CanvasRenderParticipant = PdfRenderParticipant(
         onEvent = ::applyPdfRenderContext,
         onTrimMemory = backgroundView::trimMemory,
+        onInactiveCallback = ::suspendPdfParticipant,
     )
     private val imageParticipant: CanvasRenderParticipant = ImageRenderParticipant(
         planner = ImageRenderPlanner(imageCacheBytes) { speculativeRenderWorkAllowed() },
@@ -150,10 +153,11 @@ internal class CanvasPersistentLayerHost(
         liveViewport: CanvasLiveViewport,
         isTransforming: Boolean,
         zoomUnsettled: Boolean,
-        renderingActive: Boolean,
+        runtimeState: CanvasRuntimeState,
     ) {
-        renderCoordinator.setRenderingActive(renderingActive)
-        if (!renderingActive) {
+        this.runtimeState = runtimeState
+        renderCoordinator.setRuntimeState(runtimeState)
+        if (!runtimeState.renderingActive) {
             lastDispatchedInteracting = isTransforming
             return
         }
@@ -294,6 +298,7 @@ internal class CanvasPersistentLayerHost(
     }
 
     private fun requestCoordinatedPdfViewportPlan() {
+        if (!runtimeState.renderingActive) return
         val scene = lastDispatchedScene ?: return
         val previousMotionInput = lastMotionInput ?: return
         // Delayed scale settling happens inside HistoryCanvasView, after Compose has supplied
@@ -412,7 +417,7 @@ internal class CanvasPersistentLayerHost(
     }
 
     private fun enqueuePdfSnapshotUiUpdate(update: PdfSnapshotUiUpdate) {
-        if (!update.hasWork) return
+        if (!update.hasWork || !runtimeState.renderingActive) return
         val identity = currentPdfIdentity() ?: return
         synchronized(pdfUpdateLock) {
             pendingPdfUpdate = PdfSnapshotUiUpdate(
@@ -421,6 +426,13 @@ internal class CanvasPersistentLayerHost(
             )
         }
         renderCoordinator.dispatch(CanvasRenderEvent.ResourceReady(identity, CanvasRenderWorkClass.VisibleExact))
+    }
+
+    private fun suspendPdfParticipant() {
+        backgroundView.clearPdfDemandForInactive()
+        synchronized(pdfUpdateLock) {
+            pendingPdfUpdate = PdfSnapshotUiUpdatePolicy.NONE
+        }
     }
 
     private fun enqueueHistorySnapshotUiUpdate(update: HistorySnapshotUiUpdate) {

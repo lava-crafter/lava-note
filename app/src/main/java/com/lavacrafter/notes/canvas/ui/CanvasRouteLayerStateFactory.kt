@@ -6,6 +6,7 @@ import androidx.compose.ui.geometry.Rect
 import com.lavacrafter.notes.canvas.math.CanvasMathState
 import com.lavacrafter.notes.SelectionMenuAnchor
 import com.lavacrafter.notes.canvas.scene.CanvasSceneSnapshot
+import com.lavacrafter.notes.canvas.render.CanvasRuntimeState
 import com.lavacrafter.notes.canvas.tools.CanvasBrushState
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
@@ -91,7 +92,7 @@ internal object CanvasRouteLayerStateFactory {
         useAndroidxInkBackend: Boolean,
         inputRouteState: CanvasInputRouteState,
         selectedToolType: ToolType,
-        runtimeActive: Boolean,
+        runtimeState: CanvasRuntimeState,
         minimumReachableViewportScale: Float,
         historyZoomGestureActive: Boolean = false,
         toolbarBoundsPx: Rect? = null,
@@ -114,7 +115,7 @@ internal object CanvasRouteLayerStateFactory {
                 useAndroidxInkBackend = useAndroidxInkBackend,
                 inputRouteState = inputRouteState,
                 selectedToolType = selectedToolType,
-                runtimeActive = runtimeActive,
+                runtimeState = runtimeState,
                 minimumReachableViewportScale = minimumReachableViewportScale,
                 historyZoomGestureActive = historyZoomGestureActive,
                 inProgressStrokeMaskOcclusionBounds = listOfNotNull(

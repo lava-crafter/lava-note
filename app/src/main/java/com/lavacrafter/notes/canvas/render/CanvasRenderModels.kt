@@ -9,6 +9,22 @@ internal enum class CanvasRenderResourceKind {
     Image,
 }
 
+/** Runtime policy shared by workspace panes and the render control plane. */
+internal enum class CanvasRuntimeState(val renderingActive: Boolean) {
+    VisibleFocused(renderingActive = true),
+    VisibleUnfocused(renderingActive = true),
+    Suspended(renderingActive = false),
+    ;
+
+    companion object {
+        fun resolve(visible: Boolean, focused: Boolean): CanvasRuntimeState = when {
+            !visible -> Suspended
+            focused -> VisibleFocused
+            else -> VisibleUnfocused
+        }
+    }
+}
+
 internal enum class CanvasViewportMotionState {
     Settled,
     SmallMove,

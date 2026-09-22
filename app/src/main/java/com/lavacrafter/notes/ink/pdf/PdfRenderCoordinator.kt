@@ -304,19 +304,18 @@ internal class PdfRenderCoordinator(
     }
 
     /** Stops work for a detached viewport while preserving reusable cache entries. */
-    fun clearDemand() {
-        synchronized(lock) {
-            if (closed) return
-            currentDemand = PdfTileDemand.empty(currentDemand.revision + 1L)
-            queue.clear()
-            failures.clear()
-            pressureReplansByRevision.clear()
-            allocatorBlockedKeys.clear()
-            degradedState = null
-            renderGeneration += 1L
-            cancelRetryWakeupLocked()
-            memoryConsumer?.clearWorkingSet()
-        }
+    fun clearDemand(): Long = synchronized(lock) {
+        if (closed) return@synchronized currentDemand.revision
+        currentDemand = PdfTileDemand.empty(currentDemand.revision + 1L)
+        queue.clear()
+        failures.clear()
+        pressureReplansByRevision.clear()
+        allocatorBlockedKeys.clear()
+        degradedState = null
+        renderGeneration += 1L
+        cancelRetryWakeupLocked()
+        memoryConsumer?.clearWorkingSet()
+        currentDemand.revision
     }
 
     fun clear() {

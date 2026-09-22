@@ -283,6 +283,56 @@ class PdfRenderCoordinatorTest {
     }
 
     @Test
+    fun clearDemandInvalidatesInflightAndQueuedWorkWithoutReadyCompletion() {
+        val rasterizer = FakeRasterizer(blockFirst = true, honorCancellation = false)
+        val coordinator = coordinator(rasterizer)
+        val first = highRequest(0)
+        val second = highRequest(1)
+        val events = Collections.synchronizedList(mutableListOf<PdfResourceReady>())
+        coordinator.addOnResourceReadyListener(events::add)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(first, second)))
+            assertTrue(rasterizer.firstStarted.await(2, TimeUnit.SECONDS))
+
+            coordinator.clearDemand()
+            val suspended = coordinator.snapshot()
+            assertEquals(0, suspended.visibleRequiredCount)
+            assertEquals(0, suspended.queuedCount)
+            rasterizer.releaseFirst.countDown()
+
+            assertTrue(eventually { coordinator.snapshot().renderingKey == null })
+            assertTrue(events.isEmpty())
+            assertNull(coordinator.getHigh(first.key as PdfHighTileKey))
+            assertEquals(1, rasterizer.callCount.get())
+        } finally {
+            rasterizer.releaseFirst.countDown()
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun clearDemandPreservesReusableResidentCache() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = coordinator(rasterizer)
+        val high = highRequest(0)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(high)))
+            assertTrue(eventually { coordinator.state(high.key) == PdfRasterState.CACHED })
+            val residentEntries = coordinator.snapshot().highCacheEntries
+
+            coordinator.clearDemand()
+
+            val suspended = coordinator.snapshot()
+            assertEquals(0, suspended.visibleRequiredCount)
+            assertEquals(0, suspended.queuedCount)
+            assertEquals(residentEntries, suspended.highCacheEntries)
+            assertNotNull(coordinator.getHigh(high.key as PdfHighTileKey))
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun closeCancelsStationaryRetryWakeup() {
         val rasterizer = FakeRasterizer(results = ArrayDeque(listOf(PdfBackendRenderResult.RenderError())))
         val coordinator = coordinator(rasterizer, cooldownMs = 100L)

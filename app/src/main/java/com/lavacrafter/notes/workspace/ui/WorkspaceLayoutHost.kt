@@ -63,6 +63,7 @@ internal fun WorkspaceLayoutHost(
     node: WorkspaceLayoutNode,
     path: WorkspaceLayoutPath,
     state: WorkspaceState,
+    workspaceVisible: Boolean,
     workspaceViewModel: WorkspaceViewModel,
     strokeManager: StrokeManager,
     contentRepository: DocumentSource,
@@ -88,7 +89,7 @@ internal fun WorkspaceLayoutHost(
 ) {
     when (node) {
         is WorkspaceLayoutNode.Pane -> WorkspacePaneHost(
-            node.paneId, state, workspaceViewModel, strokeManager, contentRepository, appPreferences,
+            node.paneId, state, workspaceVisible, workspaceViewModel, strokeManager, contentRepository, appPreferences,
             noteDao, folders, notes, selectedFolderId, onFolderSelected, onPreviewPathUpdated,
             onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
             workspaceSidebarState, workspaceToolbarBounds, onWorkspaceToolbarBoundsChanged,
@@ -97,7 +98,7 @@ internal fun WorkspaceLayoutHost(
         is WorkspaceLayoutNode.Split -> {
             val first: @Composable BoxScope.() -> Unit = {
                 WorkspaceLayoutHost(
-                    node.first, WorkspaceLayoutPath(path.childIndices + 0), state, workspaceViewModel,
+                    node.first, WorkspaceLayoutPath(path.childIndices + 0), state, workspaceVisible, workspaceViewModel,
                     strokeManager, contentRepository, appPreferences, noteDao, folders, notes, selectedFolderId,
                     onFolderSelected, onPreviewPathUpdated, onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
                     workspaceSidebarState, workspaceToolbarBounds, onWorkspaceToolbarBoundsChanged,
@@ -106,7 +107,7 @@ internal fun WorkspaceLayoutHost(
             }
             val second: @Composable BoxScope.() -> Unit = {
                 WorkspaceLayoutHost(
-                    node.second, WorkspaceLayoutPath(path.childIndices + 1), state, workspaceViewModel,
+                    node.second, WorkspaceLayoutPath(path.childIndices + 1), state, workspaceVisible, workspaceViewModel,
                     strokeManager, contentRepository, appPreferences, noteDao, folders, notes, selectedFolderId,
                     onFolderSelected, onPreviewPathUpdated, onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
                     workspaceSidebarState, workspaceToolbarBounds, onWorkspaceToolbarBoundsChanged,

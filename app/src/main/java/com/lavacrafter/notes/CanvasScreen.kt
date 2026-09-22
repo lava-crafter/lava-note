@@ -152,6 +152,7 @@ import com.lavacrafter.notes.manager.*
 import com.lavacrafter.notes.math.*
 import com.lavacrafter.notes.canvas.eraseStrokesAt
 import com.lavacrafter.notes.canvas.resolveDisplayRefreshRate
+import com.lavacrafter.notes.canvas.render.CanvasRuntimeState
 import com.lavacrafter.notes.model.*
 import com.lavacrafter.notes.workspace.ReadingPageViewportState
 import com.lavacrafter.notes.workspace.ReadingPageBounds
@@ -199,7 +200,7 @@ internal fun CanvasScreen(
     branchDocumentSessionProvider: ((String) -> DocumentSession?)? = null,
     retainedHistoryStateProvider: ((String) -> com.lavacrafter.notes.canvas.history.CanvasHistoryState)? = null,
     retainedHistoryCoordinator: com.lavacrafter.notes.canvas.history.CanvasHistoryCoordinator? = null,
-    runtimeActive: Boolean = true,
+    runtimeState: CanvasRuntimeState = CanvasRuntimeState.VisibleFocused,
     showWorkspaceChrome: Boolean = true,
     branchDocumentStateProvider: ((String) -> com.lavacrafter.notes.canvas.CanvasDocumentState)? = null,
     onBranchActivated: (String) -> Unit = {},
@@ -224,6 +225,7 @@ internal fun CanvasScreen(
     initialReadingEntryViewport: PreciseViewportPosition? = null,
     onReadingEntryViewportChanged: (PreciseViewportPosition?) -> Unit = {},
 ) {
+    val runtimeActive = runtimeState.renderingActive
     DisposableEffect(noteId, documentDemandOwnerId) {
         CanvasPerformanceMetrics.recordCanvasScreenEntry()
         onDispose { }
@@ -2017,7 +2019,7 @@ internal fun CanvasScreen(
                 useAndroidxInkBackend = useAndroidxInkBackend,
                 inputRouteState = inputRouteState,
                 selectedToolType = selectedToolTypeState.value,
-                runtimeActive = runtimeActive,
+                runtimeState = runtimeState,
                 minimumReachableViewportScale = minCanvasScale,
                 historyZoomGestureActive = historyZoomPresentationActive,
                 toolbarBoundsPx = toolbarBoundsPx,
