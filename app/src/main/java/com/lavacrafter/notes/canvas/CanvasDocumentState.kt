@@ -20,10 +20,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
@@ -41,21 +43,37 @@ import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportSnapshot
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.manager.Stroke
+import java.util.RandomAccess
 
 @Stable
 internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_BRANCH_ID) {
-    val drawingData = DrawingData()
-    val mathWidgets = mutableStateListOf<MathWidget>()
-    val pageContents = mutableStateListOf<PageContentData>()
-    val imageObjects = mutableStateListOf<ImageObjectData>()
+    var sceneContentRevision by mutableLongStateOf(0L)
+        private set
+
+    val drawingData = DrawingData(onContentChanged = ::bumpSceneContentRevision)
+    val mathWidgets: MutableList<MathWidget> = sceneRevisionStateListOf(::bumpSceneContentRevision)
+    val pageContents: MutableList<PageContentData> = sceneRevisionStateListOf(::bumpSceneContentRevision)
+    val imageObjects: MutableList<ImageObjectData> = sceneRevisionStateListOf(::bumpSceneContentRevision)
     val noteBranches = mutableStateListOf<NoteBranchMeta>()
-    var activeNoteBranchId by mutableStateOf(initialActiveBranchId)
+    private var activeNoteBranchIdState by mutableStateOf(initialActiveBranchId)
+    var activeNoteBranchId: String
+        get() = activeNoteBranchIdState
+        private set(value) {
+            if (activeNoteBranchIdState == value) return
+            activeNoteBranchIdState = value
+            bumpSceneContentRevision()
+        }
     var layoutRevision by mutableIntStateOf(0)
         private set
     private val loadedPageIds = linkedSetOf<Long>()
 
     fun bumpLayoutRevision() {
         layoutRevision += 1
+        bumpSceneContentRevision()
+    }
+
+    private fun bumpSceneContentRevision() {
+        sceneContentRevision += 1L
     }
 
     fun clearForReload() {
@@ -221,6 +239,50 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         )
     }
 }
+
+/** Snapshot-observable list that also advances the document-wide scene revision on mutation. */
+private class SceneRevisionStateList<T>(
+    private val values: SnapshotStateList<T>,
+    private val onChanged: () -> Unit,
+) : AbstractMutableList<T>(), RandomAccess {
+    override val size: Int
+        get() = values.size
+
+    override fun get(index: Int): T = values[index]
+
+    override fun add(index: Int, element: T) {
+        values.add(index, element)
+        onChanged()
+    }
+
+    override fun addAll(index: Int, elements: Collection<T>): Boolean {
+        if (elements.isEmpty()) return false
+        val changed = values.addAll(index, elements)
+        if (changed) onChanged()
+        return changed
+    }
+
+    override fun removeAt(index: Int): T {
+        return values.removeAt(index).also { onChanged() }
+    }
+
+    override fun set(index: Int, element: T): T {
+        val previous = values[index]
+        if (previous == element) return previous
+        values[index] = element
+        onChanged()
+        return previous
+    }
+
+    override fun clear() {
+        if (values.isEmpty()) return
+        values.clear()
+        onChanged()
+    }
+}
+
+private fun <T> sceneRevisionStateListOf(onChanged: () -> Unit): MutableList<T> =
+    SceneRevisionStateList(mutableStateListOf(), onChanged)
 
 @Composable
 internal fun rememberCanvasDocumentState(noteId: Long): CanvasDocumentState {

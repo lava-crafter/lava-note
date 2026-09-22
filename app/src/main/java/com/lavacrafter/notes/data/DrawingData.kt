@@ -384,14 +384,16 @@ sealed class HistoryAction {
     data class Composite(val actions: List<HistoryAction>) : HistoryAction()
 }
 
-class DrawingData {
+class DrawingData(
+    private val onContentChanged: () -> Unit = {},
+) {
     val lock = ReentrantReadWriteLock()
     private val revisionCounter = AtomicLong(0L)
     val contentRevision: Long
         get() = revisionCounter.get()
     val strokes = PageIndexedStrokeList(onChanged = {
         revisionCounter.incrementAndGet()
-        Unit
+        onContentChanged()
     })
     fun strokesInPage(pageIndex: Int, viewportRect: RectF? = null, pageRect: RectF? = null): List<Stroke> {
         return strokes.strokesInPage(pageIndex, viewportRect, pageRect)

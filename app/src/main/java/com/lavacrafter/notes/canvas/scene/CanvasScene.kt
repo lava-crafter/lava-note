@@ -78,9 +78,12 @@ data class CanvasSceneSnapshot(
     val branchId: String,
     val pageIds: List<Long>,
     val generation: CanvasSceneGeneration,
+    val sceneContentRevision: Long,
     val contentRevision: CanvasSceneContentRevision,
     val viewport: CanvasSceneViewport,
     val layers: List<CanvasSceneLayerDescriptor>,
+    val contentNodes: List<CanvasSceneLayerDescriptor>,
+    val hitTestNodes: List<CanvasSceneLayerDescriptor>,
     val drawingData: DrawingData,
     val canvasConfig: CanvasConfig,
     val canvasDimensions: Size?,
@@ -97,6 +100,7 @@ data class CanvasSceneInput(
     val noteId: Long,
     val branchId: String,
     val drawingData: DrawingData,
+    val sceneContentRevision: Long,
     val layoutRevision: Long,
     val canvasConfig: CanvasConfig,
     val canvasDimensions: Size?,
@@ -118,6 +122,7 @@ data class CanvasSceneInput(
 internal class CanvasSceneCoordinator {
     private var nextGeneration = 1L
     private var published: CanvasSceneSnapshot? = null
+    private var publishedDebugContentHash: Long? = null
     private var invalidationTick by mutableLongStateOf(0L)
 
     fun invalidateContent() {
@@ -130,18 +135,29 @@ internal class CanvasSceneCoordinator {
         // This observable read makes non-Compose DrawingData mutations request a new publication.
         invalidationTick
         val current = published
-        if (input.isInteracting && current != null && sameDocument(current, input)) {
-            val candidate = buildSnapshot(input, CanvasSceneGeneration(nextGeneration))
-            if (sameDocumentContent(current, candidate)) {
-                CanvasPerformanceMetrics.recordSceneFastPath()
+        if (current != null && canReuseContent(current, input)) {
+            verifyDebugContentRevision(input)
+            CanvasPerformanceMetrics.recordSceneFastPath()
+            if (input.isInteracting) {
                 return current.copy(
                     viewport = current.viewport.copy(presentationTransform = input.viewportTransform),
                     isInteracting = true,
                 )
             }
-            val updated = candidate.copy(
-                viewport = current.viewport.copy(presentationTransform = input.viewportTransform),
-                isInteracting = true,
+
+            if (sameViewport(current.viewport, input) && !current.isInteracting) {
+                return current
+            }
+
+            val updated = current.copy(
+                generation = CanvasSceneGeneration(nextGeneration),
+                viewport = CanvasSceneViewport(
+                    transform = input.viewportTransform,
+                    documentRect = RectF(input.viewportRect),
+                    viewportSize = input.canvasDimensions,
+                    presentationTransform = null,
+                ),
+                isInteracting = false,
             )
             nextGeneration += 1L
             published = updated
@@ -149,12 +165,16 @@ internal class CanvasSceneCoordinator {
         }
 
         val candidate = buildSnapshot(input, CanvasSceneGeneration(nextGeneration))
-        if (current != null && samePublication(current, candidate) && !current.isInteracting) {
-            return current
-        }
+        val updated = if (input.isInteracting && current != null && sameDocument(current, input)) {
+            candidate.copy(
+                viewport = current.viewport.copy(presentationTransform = input.viewportTransform),
+                isInteracting = true,
+            )
+        } else candidate
         nextGeneration += 1L
-        published = candidate
-        return candidate
+        published = updated
+        publishedDebugContentHash = debugContentHash(input)
+        return updated
     }
 
     private fun buildSnapshot(input: CanvasSceneInput, generation: CanvasSceneGeneration): CanvasSceneSnapshot {
@@ -173,11 +193,71 @@ internal class CanvasSceneCoordinator {
         )
         val resourcePrefix = "note:${input.noteId}:branch:${input.branchId}"
         val hasPdf = input.pageLayout?.hasPdfContent == true
+        CanvasPerformanceMetrics.recordContentSort()
+        val layers = CanvasSceneLayerOrder.ordered(buildList {
+            add(
+                CanvasSceneLayerDescriptor(
+                    stableResourceId = "$resourcePrefix:background",
+                    kind = CanvasSceneLayerKind.PageBackground,
+                    band = CanvasSceneLayerBand.Background,
+                    orderInBand = 0L,
+                    revision = revisions.pageBackground,
+                )
+            )
+            if (hasPdf) {
+                add(
+                    CanvasSceneLayerDescriptor(
+                        stableResourceId = "$resourcePrefix:pdf",
+                        kind = CanvasSceneLayerKind.Pdf,
+                        band = CanvasSceneLayerBand.Background,
+                        orderInBand = 1L,
+                        revision = revisions.pageBackground,
+                    )
+                )
+            }
+            imageObjects.forEachIndexed { index, image ->
+                add(
+                    CanvasSceneLayerDescriptor(
+                        stableResourceId = "$resourcePrefix:image:${image.id}",
+                        kind = CanvasSceneLayerKind.Image,
+                        band = CanvasSceneLayerBand.Content,
+                        orderInBand = index.toLong(),
+                        revision = image.hashCode().toLong(),
+                        contentId = image.id,
+                        sourceIndex = index,
+                    )
+                )
+            }
+            mathWidgets.forEachIndexed { index, widget ->
+                add(
+                    CanvasSceneLayerDescriptor(
+                        stableResourceId = "$resourcePrefix:${widget.stableSceneResourceId()}",
+                        kind = CanvasSceneLayerKind.Math,
+                        band = CanvasSceneLayerBand.Content,
+                        orderInBand = imageObjects.size.toLong() + index,
+                        revision = stableMathWidgetRevision(widget),
+                        contentId = widget.id.takeIf { it != 0L },
+                        sourceIndex = index,
+                    )
+                )
+            }
+            add(
+                CanvasSceneLayerDescriptor(
+                    stableResourceId = "$resourcePrefix:ink",
+                    kind = CanvasSceneLayerKind.InkHistory,
+                    band = CanvasSceneLayerBand.InkHistory,
+                    orderInBand = 0L,
+                    revision = revisions.drawing,
+                )
+            )
+        })
+        val contentNodes = layers.filter { it.band == CanvasSceneLayerBand.Content }
         return CanvasSceneSnapshot(
             noteId = input.noteId,
             branchId = input.branchId,
             pageIds = pageIds,
             generation = generation,
+            sceneContentRevision = input.sceneContentRevision,
             contentRevision = revisions,
             viewport = CanvasSceneViewport(
                 transform = input.viewportTransform,
@@ -185,63 +265,9 @@ internal class CanvasSceneCoordinator {
                 viewportSize = input.canvasDimensions,
                 presentationTransform = null,
             ),
-            layers = CanvasSceneLayerOrder.ordered(buildList {
-                add(
-                    CanvasSceneLayerDescriptor(
-                        stableResourceId = "$resourcePrefix:background",
-                        kind = CanvasSceneLayerKind.PageBackground,
-                        band = CanvasSceneLayerBand.Background,
-                        orderInBand = 0L,
-                        revision = revisions.pageBackground,
-                    )
-                )
-                if (hasPdf) {
-                    add(
-                        CanvasSceneLayerDescriptor(
-                            stableResourceId = "$resourcePrefix:pdf",
-                            kind = CanvasSceneLayerKind.Pdf,
-                            band = CanvasSceneLayerBand.Background,
-                            orderInBand = 1L,
-                            revision = revisions.pageBackground,
-                        )
-                    )
-                }
-                imageObjects.forEachIndexed { index, image ->
-                    add(
-                        CanvasSceneLayerDescriptor(
-                            stableResourceId = "$resourcePrefix:image:${image.id}",
-                            kind = CanvasSceneLayerKind.Image,
-                            band = CanvasSceneLayerBand.Content,
-                            orderInBand = index.toLong(),
-                            revision = image.hashCode().toLong(),
-                            contentId = image.id,
-                            sourceIndex = index,
-                        )
-                    )
-                }
-                mathWidgets.forEachIndexed { index, widget ->
-                    add(
-                        CanvasSceneLayerDescriptor(
-                            stableResourceId = "$resourcePrefix:${widget.stableSceneResourceId()}",
-                            kind = CanvasSceneLayerKind.Math,
-                            band = CanvasSceneLayerBand.Content,
-                            orderInBand = imageObjects.size.toLong() + index,
-                            revision = stableMathWidgetRevision(widget),
-                            contentId = widget.id.takeIf { it != 0L },
-                            sourceIndex = index,
-                        )
-                    )
-                }
-                add(
-                    CanvasSceneLayerDescriptor(
-                        stableResourceId = "$resourcePrefix:ink",
-                        kind = CanvasSceneLayerKind.InkHistory,
-                        band = CanvasSceneLayerBand.InkHistory,
-                        orderInBand = 0L,
-                        revision = revisions.drawing,
-                    )
-                )
-            }),
+            layers = layers,
+            contentNodes = contentNodes,
+            hitTestNodes = contentNodes.asReversed(),
             drawingData = input.drawingData,
             canvasConfig = input.canvasConfig,
             canvasDimensions = input.canvasDimensions,
@@ -259,20 +285,48 @@ internal class CanvasSceneCoordinator {
         return snapshot.noteId == input.noteId && snapshot.branchId == input.branchId
     }
 
-    private fun samePublication(left: CanvasSceneSnapshot, right: CanvasSceneSnapshot): Boolean {
-        return sameDocumentContent(left, right) &&
-            left.viewport.transform == right.viewport.transform &&
-            sameRect(left.viewport.documentRect, right.viewport.documentRect) &&
-            left.viewport.viewportSize == right.viewport.viewportSize
+    private fun canReuseContent(snapshot: CanvasSceneSnapshot, input: CanvasSceneInput): Boolean {
+        return sameDocument(snapshot, input) &&
+            snapshot.sceneContentRevision == input.sceneContentRevision &&
+            snapshot.drawingData === input.drawingData &&
+            snapshot.contentRevision.drawing == input.drawingData.contentRevision &&
+            snapshot.canvasConfig == input.canvasConfig &&
+            snapshot.pageLayout === input.pageLayout &&
+            snapshot.pageGapPx == input.pageGapPx &&
+            snapshot.noteContentFileStore === input.noteContentFileStore
     }
 
-    private fun sameDocumentContent(left: CanvasSceneSnapshot, right: CanvasSceneSnapshot): Boolean {
-        return left.noteId == right.noteId &&
-            left.branchId == right.branchId &&
-            left.pageIds == right.pageIds &&
-            left.contentRevision == right.contentRevision &&
-            left.canvasConfig == right.canvasConfig &&
-            left.pageGapPx == right.pageGapPx
+    private fun sameViewport(viewport: CanvasSceneViewport, input: CanvasSceneInput): Boolean {
+        return viewport.transform == input.viewportTransform &&
+            sameRect(viewport.documentRect, input.viewportRect) &&
+            viewport.viewportSize == input.canvasDimensions &&
+            viewport.presentationTransform == null
+    }
+
+    private fun verifyDebugContentRevision(input: CanvasSceneInput) {
+        if (!BuildConfig.DEBUG) return
+        val actualHash = debugContentHash(input)
+        check(actualHash == publishedDebugContentHash) {
+            "Canvas content changed without sceneContentRevision advancing " +
+                "noteId=${input.noteId} branchId=${input.branchId} revision=${input.sceneContentRevision}"
+        }
+    }
+
+    private fun debugContentHash(input: CanvasSceneInput): Long? {
+        if (!BuildConfig.DEBUG) return null
+        var revision = input.noteId
+        revision = combineRevision(revision, input.branchId.hashCode().toLong())
+        revision = combineRevision(revision, synchronized(input.drawingData.lock) {
+            stableListRevision(input.drawingData.strokes)
+        })
+        revision = combineRevision(revision, stableListRevision(input.pageContents))
+        revision = combineRevision(revision, stableListRevision(input.imageObjects))
+        revision = combineRevision(revision, stableMathListRevision(input.mathWidgets))
+        revision = combineRevision(revision, input.layoutRevision)
+        revision = combineRevision(revision, input.pageLayout?.renderSignature?.toLong() ?: 0L)
+        revision = combineRevision(revision, input.canvasConfig.hashCode().toLong())
+        revision = combineRevision(revision, input.pageGapPx.toBits().toLong())
+        return revision
     }
 
     private fun stableListRevision(values: List<*>): Long {

@@ -19,6 +19,24 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class DrawingDataTest {
     @Test
+    fun strokeMutationNotifiesDocumentRevisionOwner() {
+        var changes = 0
+        val drawingData = DrawingData(onContentChanged = { changes += 1 })
+
+        drawingData.strokes.add(
+            testStroke(
+                id = 99,
+                pageIndex = 0,
+                coordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
+                bounds = RectF(0f, 0f, 10f, 10f),
+            )
+        )
+
+        assertEquals(1, changes)
+        assertEquals(1L, drawingData.contentRevision)
+    }
+
+    @Test
     fun strokesInPageFiltersMixedCoordinateSpacesByViewportWhenPageRectProvided() {
         val drawingData = DrawingData()
         val pageLayout = PageLayout.build(

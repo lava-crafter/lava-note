@@ -27,6 +27,7 @@ class CanvasRouteLayerStateFactoryTest {
                 noteId = 1L,
                 branchId = "main",
                 drawingData = DrawingData(),
+                sceneContentRevision = 0L,
                 layoutRevision = 0L,
                 canvasConfig = CanvasConfig(),
                 canvasDimensions = null,

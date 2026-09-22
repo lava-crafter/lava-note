@@ -710,7 +710,9 @@ class MathWidgetRenderer(
     }
 }
 
-private fun MathWidget.rendersFunctionOutsideBounds(): Boolean {
+private fun MathWidget.rendersFunctionOutsideBounds(): Boolean = rendersContentOutsideBounds()
+
+internal fun MathWidget.rendersContentOutsideBounds(): Boolean {
     val rendersBeyondStoredBounds = geoObjects.any { geoObject ->
         geoObject is GeoObject.FunctionGraph ||
             (geoObject is GeoObject.LineSegment && geoObject.representation != LineRepresentation.SEGMENT)

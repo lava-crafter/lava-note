@@ -340,7 +340,7 @@ class CanvasRenderCoordinatorTest {
         }
         val scene = CanvasSceneCoordinator().snapshot(
             CanvasSceneInput(
-                noteId = 1L, branchId = "main", drawingData = DrawingData(), layoutRevision = 0L,
+                noteId = 1L, branchId = "main", drawingData = DrawingData(), sceneContentRevision = 0L, layoutRevision = 0L,
                 canvasConfig = CanvasConfig(), canvasDimensions = null, pageLayout = pageLayout, pageGapPx = 0f,
                 pageContents = pageContents,
                 imageObjects = if (withImage) {

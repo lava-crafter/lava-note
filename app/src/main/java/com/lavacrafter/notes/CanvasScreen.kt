@@ -1996,6 +1996,7 @@ internal fun CanvasScreen(
                     noteId = noteId,
                     branchId = documentState.activeNoteBranchId,
                     drawingData = drawingData,
+                    sceneContentRevision = documentState.sceneContentRevision,
                     layoutRevision = documentState.layoutRevision.toLong(),
                     canvasConfig = canvasConfig,
                     canvasDimensions = canvasDimensions,

@@ -17,6 +17,8 @@ import com.lavacrafter.notes.ink.image.ImageRenderDebugDiagnostics
 import com.lavacrafter.notes.ink.image.ImageRenderDebugSnapshot
 import com.lavacrafter.notes.math.MathWidgetRenderer
 import com.lavacrafter.notes.math.MathRenderConfig
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.rendersContentOutsideBounds
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 
@@ -230,6 +232,10 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
     ) {
         val widget = node.sourceIndex?.let(scene.mathWidgets::getOrNull) ?: return
         if (widget.id in hiddenMathWidgetIds) return
+        if (!shouldEnterMathRenderer(widget, viewportRect)) {
+            CanvasPerformanceMetrics.recordMathOffscreenSkip()
+            return
+        }
         mathRenderer.drawBody(
             canvas = canvas,
             widget = widget,
@@ -237,4 +243,8 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
             visibleDocumentRect = viewportRect,
         )
     }
+}
+
+internal fun shouldEnterMathRenderer(widget: MathWidget, viewportRect: RectF): Boolean {
+    return widget.rendersContentOutsideBounds() || RectF.intersects(widget.bounds, viewportRect)
 }

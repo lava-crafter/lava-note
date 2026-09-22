@@ -201,7 +201,7 @@ class ImageRenderPlannerTest {
 
     private fun scene(images: List<ImageObjectData>) = CanvasSceneCoordinator().snapshot(
         CanvasSceneInput(
-            noteId = 1L, branchId = "main", drawingData = DrawingData(), layoutRevision = 0L,
+            noteId = 1L, branchId = "main", drawingData = DrawingData(), sceneContentRevision = 0L, layoutRevision = 0L,
             canvasConfig = CanvasConfig(), canvasDimensions = null, pageLayout = null, pageGapPx = 0f,
             pageContents = emptyList(), imageObjects = images, mathWidgets = emptyList(), noteContentFileStore = null,
             viewportTransform = CanvasViewportTransform(1f, 0f, 0f), viewportRect = RectF(0f, 0f, 100f, 100f), isInteracting = false,

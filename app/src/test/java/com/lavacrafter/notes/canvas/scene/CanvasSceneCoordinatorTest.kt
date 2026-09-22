@@ -8,6 +8,7 @@ import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -15,19 +16,20 @@ class CanvasSceneCoordinatorTest {
     @Test
     fun gestureFreezesPublishedSceneAndSettlesAtomically() {
         val coordinator = CanvasSceneCoordinator()
+        val drawingData = DrawingData()
         val initialTransform = CanvasViewportTransform(1f, 0f, 0f)
         val movedTransform = CanvasViewportTransform(2f, 30f, 40f)
-        val initial = coordinator.snapshot(input(transform = initialTransform))
+        val initial = coordinator.snapshot(input(drawingData = drawingData, transform = initialTransform))
 
         val presented = coordinator.snapshot(
-            input(transform = movedTransform, interacting = true)
+            input(drawingData = drawingData, transform = movedTransform, interacting = true)
         )
 
         assertEquals(initial.generation, presented.generation)
         assertEquals(initialTransform, presented.viewport.transform)
         assertEquals(movedTransform, presented.viewport.presentationTransform)
 
-        val settled = coordinator.snapshot(input(transform = movedTransform))
+        val settled = coordinator.snapshot(input(drawingData = drawingData, transform = movedTransform))
 
         assertTrue(settled.generation.value > initial.generation.value)
         assertEquals(movedTransform, settled.viewport.transform)
@@ -49,6 +51,7 @@ class CanvasSceneCoordinatorTest {
                 transform = presentedTransform,
                 interacting = true,
                 imageObjects = listOf(movedImage),
+                sceneContentRevision = 1L,
             )
         )
 
@@ -70,6 +73,59 @@ class CanvasSceneCoordinatorTest {
         assertTrue(otherBranch.generation.value > initial.generation.value)
         assertEquals("other", otherBranch.branchId)
         assertTrue(otherBranch.layers.all { it.stableResourceId.contains("branch:other") })
+    }
+
+    @Test
+    fun viewportOnlyUpdatesReusePublishedContentAndOnlySettledViewportAdvancesGeneration() {
+        val coordinator = CanvasSceneCoordinator()
+        val drawingData = DrawingData()
+        val image = image(11L)
+        val initial = coordinator.snapshot(
+            input(drawingData = drawingData, imageObjects = listOf(image), sceneContentRevision = 4L)
+        )
+
+        val presented = coordinator.snapshot(
+            input(
+                transform = CanvasViewportTransform(1.5f, -20f, -30f),
+                interacting = true,
+                drawingData = drawingData,
+                imageObjects = listOf(image),
+                sceneContentRevision = 4L,
+            )
+        )
+        val settled = coordinator.snapshot(
+            input(
+                transform = CanvasViewportTransform(1.5f, -20f, -30f),
+                drawingData = drawingData,
+                imageObjects = listOf(image),
+                sceneContentRevision = 4L,
+            )
+        )
+
+        assertEquals(initial.generation, presented.generation)
+        assertTrue(settled.generation.value > initial.generation.value)
+        assertSame(initial.layers, presented.layers)
+        assertSame(initial.layers, settled.layers)
+        assertSame(initial.contentNodes, settled.contentNodes)
+        assertSame(initial.hitTestNodes, settled.hitTestNodes)
+        assertSame(initial.imageObjects, settled.imageObjects)
+    }
+
+    @Test
+    fun authoritativeContentRevisionPublishesNewGeneration() {
+        val coordinator = CanvasSceneCoordinator()
+        val initial = coordinator.snapshot(
+            input(imageObjects = listOf(image(11L)), sceneContentRevision = 8L)
+        )
+        val updatedImage = image(11L).copy(xOnPage = 60f)
+
+        val updated = coordinator.snapshot(
+            input(imageObjects = listOf(updatedImage), sceneContentRevision = 9L)
+        )
+
+        assertTrue(updated.generation.value > initial.generation.value)
+        assertEquals(9L, updated.sceneContentRevision)
+        assertEquals(updatedImage, updated.imageObjects.single())
     }
 
     @Test
@@ -117,6 +173,8 @@ class CanvasSceneCoordinatorTest {
         })
         assertEquals(CanvasSceneLayerBand.InkHistory, snapshot.layers.last().band)
         assertEquals(listOf(22L, 21L, 12L, 11L), CanvasDocumentCompositor().hitTestNodes(snapshot).map { it.contentId })
+        assertSame(snapshot.contentNodes, CanvasDocumentCompositor().contentNodes(snapshot))
+        assertSame(snapshot.hitTestNodes, CanvasDocumentCompositor().hitTestNodes(snapshot))
     }
 
     @Test
@@ -149,11 +207,13 @@ class CanvasSceneCoordinatorTest {
         interacting: Boolean = false,
         imageObjects: List<ImageObjectData> = emptyList(),
         mathWidgets: List<MathWidget> = emptyList(),
+        sceneContentRevision: Long = 0L,
     ): CanvasSceneInput {
         return CanvasSceneInput(
             noteId = 7L,
             branchId = branchId,
             drawingData = drawingData,
+            sceneContentRevision = sceneContentRevision,
             layoutRevision = 0L,
             canvasConfig = CanvasConfig(),
             canvasDimensions = null,

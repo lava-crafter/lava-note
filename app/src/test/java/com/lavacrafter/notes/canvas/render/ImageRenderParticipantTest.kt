@@ -100,7 +100,7 @@ class ImageRenderParticipantTest {
 
     private fun scene() = CanvasSceneCoordinator().snapshot(
         CanvasSceneInput(
-            noteId = 1L, branchId = "main", drawingData = DrawingData(), layoutRevision = 0L,
+            noteId = 1L, branchId = "main", drawingData = DrawingData(), sceneContentRevision = 0L, layoutRevision = 0L,
             canvasConfig = CanvasConfig(), canvasDimensions = null, pageLayout = null, pageGapPx = 0f,
             pageContents = emptyList(),
             imageObjects = listOf(ImageObjectData(1L, 0, sourcePath = "image.png", xOnPage = 20f, yOnPage = 20f, width = 20f, height = 20f)),
