@@ -11,5 +11,9 @@
         <activity
             android:name="com.lavacrafter.notes.automation.ProfilePerformanceActivity"
             android:exported="true" />
+        <activity
+            android:name="com.lavacrafter.notes.automation.ProfileCanvasPerformanceActivity"
+            android:exported="true"
+            android:launchMode="singleTask" />
     </application>
 </manifest>

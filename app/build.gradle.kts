@@ -107,6 +107,7 @@ extensions.configure<ApplicationExtension> {
             buildConfigField("boolean", "ENABLE_HISTORY_TILE_APPEND_CACHE", "true")
             buildConfigField("boolean", "ENABLE_SHAPE_DEBUG_RECORDING", enableShapeDebugRecording.toString())
             buildConfigField("boolean", "ENABLE_PDF_DEBUG_DIAGNOSTICS", enablePdfDebugDiagnostics.toString())
+            buildConfigField("boolean", "ENABLE_CANVAS_PERFORMANCE_METRICS", "false")
         }
 
         release {
@@ -120,6 +121,8 @@ extensions.configure<ApplicationExtension> {
             buildConfigField("boolean", "ENABLE_HISTORY_TILE_APPEND_CACHE", "true")
             buildConfigField("boolean", "ENABLE_SHAPE_DEBUG_RECORDING", "false")
             buildConfigField("boolean", "ENABLE_PDF_DEBUG_DIAGNOSTICS", "false")
+            // Small numeric counters only: no debug snapshots, strings, or test automation.
+            buildConfigField("boolean", "ENABLE_CANVAS_PERFORMANCE_METRICS", "true")
         }
 
         create("profile") {
@@ -265,6 +268,28 @@ tasks.register<Exec>("profilePerformance") {
         rootProject.file("tools/device-test/run.py").absolutePath,
         "--suite",
         "profile-performance",
+    )
+    serial.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--serial", it) }
+    orientation.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--orientation", it) }
+    refreshRate.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--refresh-rate", it) }
+    commandLine(arguments)
+}
+
+tasks.register<Exec>("profileCanvasPerformance") {
+    group = "verification"
+    description = "Runs five repeated real-Canvas profileable workloads and summarizes their distributions."
+    dependsOn("assembleProfile")
+    val serial = providers.gradleProperty("serial")
+    val orientation = providers.gradleProperty("orientation")
+    val refreshRate = providers.gradleProperty("refreshRate")
+    val iterations = providers.gradleProperty("iterations").orElse("5")
+    val arguments = mutableListOf(
+        "python3",
+        rootProject.file("tools/device-test/run.py").absolutePath,
+        "--suite",
+        "profile-canvas-performance",
+        "--iterations",
+        iterations.get(),
     )
     serial.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--serial", it) }
     orientation.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--orientation", it) }

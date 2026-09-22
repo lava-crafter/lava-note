@@ -62,6 +62,7 @@ import kotlinx.coroutines.launch
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
+import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 
 private const val WORKSPACE_DRAG_LOG_TAG = "WorkspaceDrag"
 
@@ -81,6 +82,10 @@ internal fun WorkspaceRoute(
     @Suppress("UNUSED_PARAMETER")
     windowClass: LavaWindowClass,
 ) {
+    DisposableEffect(Unit) {
+        CanvasPerformanceMetrics.recordWorkspaceRouteEntry()
+        onDispose { }
+    }
     val state by workspaceViewModel.state.collectAsState()
     val managerState by workspaceViewModel.managerState.collectAsState()
     val rememberedBackAction by workspaceViewModel.rememberedBackAction.collectAsState()

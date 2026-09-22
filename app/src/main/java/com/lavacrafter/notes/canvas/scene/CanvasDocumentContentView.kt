@@ -18,6 +18,7 @@ import com.lavacrafter.notes.ink.image.ImageRenderDebugSnapshot
 import com.lavacrafter.notes.math.MathWidgetRenderer
 import com.lavacrafter.notes.math.MathRenderConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
+import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 
 /**
  * Draws instance-level image and math content in scene order. Interaction chrome intentionally
@@ -204,6 +205,7 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
 
         val saveCount = canvas.save()
         val observation = try {
+            CanvasPerformanceMetrics.recordImageRendererEntry()
             pageSpec?.let { canvas.clipRect(scene.pageLayout.pageRect(it)) }
             imageRenderer?.renderImage(
                 canvas = canvas,

@@ -15,6 +15,7 @@ import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
+import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 
 @JvmInline
 value class CanvasSceneGeneration(val value: Long)
@@ -132,6 +133,7 @@ internal class CanvasSceneCoordinator {
         if (input.isInteracting && current != null && sameDocument(current, input)) {
             val candidate = buildSnapshot(input, CanvasSceneGeneration(nextGeneration))
             if (sameDocumentContent(current, candidate)) {
+                CanvasPerformanceMetrics.recordSceneFastPath()
                 return current.copy(
                     viewport = current.viewport.copy(presentationTransform = input.viewportTransform),
                     isInteracting = true,
@@ -156,6 +158,7 @@ internal class CanvasSceneCoordinator {
     }
 
     private fun buildSnapshot(input: CanvasSceneInput, generation: CanvasSceneGeneration): CanvasSceneSnapshot {
+        CanvasPerformanceMetrics.recordSceneFullBuild()
         val pageContents = input.pageContents.toList()
         val imageObjects = input.imageObjects.toList()
         val mathWidgets = input.mathWidgets.toList()

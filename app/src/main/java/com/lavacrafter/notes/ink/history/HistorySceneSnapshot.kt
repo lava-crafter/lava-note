@@ -3,6 +3,7 @@ package com.lavacrafter.notes.ink.history
 import android.graphics.RectF
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
+import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 
 /** Captures committed ink once before any raster request leaves the UI-side render adapter. */
 internal object HistorySceneSnapshotFactory {
@@ -27,6 +28,11 @@ internal object HistorySceneSnapshotFactory {
         state: InkHistoryRenderState,
         previous: HistoryInkSceneSnapshot? = null,
     ): HistoryInkSceneSnapshot? {
+        if (previous == null) {
+            CanvasPerformanceMetrics.recordHistoryFullCapture()
+        } else {
+            CanvasPerformanceMetrics.recordHistoryDeltaCapture()
+        }
         val drawingData = state.drawingData ?: return null
         val identity = identityFor(state) ?: return null
         val pageGeometry = when {

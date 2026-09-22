@@ -544,6 +544,7 @@ class HistoryCanvasView : View {
     fun setRenderingActive(active: Boolean) {
         if (renderingActive == active) return
         renderingActive = active
+        pageBackgroundRenderer.setRenderingActive(active)
         if (active) {
             registerSnapshotListeners()
             schedulePdfViewportPlan()

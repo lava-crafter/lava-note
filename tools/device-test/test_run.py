@@ -726,5 +726,162 @@ class ProfilePerformanceParserTest(unittest.TestCase):
         self.assertEqual(13, parsed["scenarioCount"])
 
 
+class ProfileCanvasPerformanceParserTest(unittest.TestCase):
+    @staticmethod
+    def events(iterations=5, exact_high=True):
+        events = []
+        counters = {field: 2 for field in run.CANVAS_COUNTER_FIELDS}
+        counters.update({
+            "suspendedQueueEvents": 0,
+            "suspendedRasterEvents": 0,
+            "suspendedRetryEvents": 0,
+        })
+        process = {
+            "elapsedMs": 3000,
+            "processCpuTimeMs": 12,
+            "processCpuPercent": 0.4,
+            "wakeups": None,
+            "energyCounterNwh": None,
+            "chargeCounterUah": -1,
+            "thermalStatusStart": 0,
+            "thermalStatusEnd": 0,
+        }
+        for iteration in range(1, iterations + 1):
+            base = {
+                "runId": "run",
+                "step": "profile-canvas-performance",
+                "iteration": iteration,
+            }
+            events.append({
+                **base,
+                "event": "profile-canvas-performance-start",
+                "buildType": "profile",
+                "profileable": True,
+                "refreshRateHz": 120.0,
+                "thermalStatus": 0,
+            })
+            scenarios = [
+                *[
+                    {
+                        "scenario": "canvas-strokes",
+                        "strokeCount": count,
+                        "persistedStrokeCount": count,
+                        "documentPageCount": max(1, count // 500),
+                        "openMs": count / 1000 + iteration,
+                        "handoffMissingStrokeCount": 0,
+                        "process": process,
+                    }
+                    for count in (1_000, 10_000, 50_000)
+                ],
+                {"scenario": "history-handoff", "blankFrameCount": 0, "handoffMissingStrokeCount": 0},
+                *[
+                    {
+                        "scenario": "canvas-pdf",
+                        "pageCount": pages,
+                        "exactHighConverged": exact_high,
+                        "exactHighSettleMs": pages + iteration,
+                    }
+                    for pages in (100, 300, 1_000)
+                ],
+                {"scenario": "canvas-mixed", "pdfImageMathHistoryPathHit": True},
+                {"scenario": "canvas-reading-idle", "process": process},
+                {"scenario": "canvas-hidden-idle", "suspended": True, "resumed": True, "process": process},
+                {
+                    "scenario": "canvas-background-idle",
+                    "suspended": True,
+                    "resumed": True,
+                    "activityStopped": True,
+                    "activityResumed": True,
+                    "canvasRuntimeActiveWhileStopped": True,
+                    "canvasRuntimeResumed": True,
+                    "process": process,
+                },
+                *[
+                    {
+                        "scenario": "canvas-panes",
+                        "paneCount": panes,
+                        "runtimeActiveSessionCount": panes,
+                    }
+                    for panes in (1, 2, 3)
+                ],
+            ]
+            events.extend({**base, "event": "scenario-result", **scenario} for scenario in scenarios)
+            events.append({
+                **base,
+                "event": "profile-canvas-performance-complete",
+                "buildType": "profile",
+                "profileable": True,
+                "scenarioCount": 14,
+                "productionPathHit": True,
+                "counters": counters,
+            })
+        return "\n".join(json.dumps(event) for event in events)
+
+    def test_requires_five_structurally_complete_production_runs(self):
+        parsed = run.parse_profile_canvas_performance_events(self.events())
+
+        self.assertTrue(parsed["valid"])
+        self.assertTrue(parsed["structurallyStable"])
+        self.assertTrue(parsed["environmentConsistent"])
+        self.assertEqual(5, parsed["iterationCount"])
+        self.assertEqual(70, parsed["scenarioCount"])
+        stroke_10k = next(
+            item for item in parsed["scenarioDistributions"]
+            if item.get("scenario") == "canvas-strokes" and item.get("strokeCount") == 10_000
+        )
+        self.assertEqual(5, stroke_10k["sampleCount"])
+        self.assertEqual(13, stroke_10k["metrics"]["openMs"]["median"])
+        self.assertEqual(15, parsed["measurementAvailability"]["chargeCounterUah"])
+        self.assertEqual(0, parsed["measurementAvailability"]["energyCounterNwh"])
+
+    def test_rejects_insufficient_runs_and_missing_exact_high(self):
+        insufficient = run.parse_profile_canvas_performance_events(self.events(iterations=4))
+        self.assertFalse(insufficient["valid"])
+        self.assertIn("insufficient_iterations", insufficient["reasons"])
+
+        missing_high = run.parse_profile_canvas_performance_events(self.events(exact_high=False))
+        self.assertFalse(missing_high["valid"])
+        self.assertIn("invalid_iteration_run", missing_high["reasons"])
+        self.assertIn("pdf_exact_high_not_converged", missing_high["runs"][0]["reasons"])
+
+    def test_rejects_idle_transition_failures(self):
+        events = [json.loads(line) for line in self.events().splitlines()]
+        hidden = next(
+            event for event in events
+            if event.get("iteration") == 1 and event.get("scenario") == "canvas-hidden-idle"
+        )
+        background = next(
+            event for event in events
+            if event.get("iteration") == 1 and event.get("scenario") == "canvas-background-idle"
+        )
+        hidden["resumed"] = False
+        background["suspended"] = False
+
+        parsed = run.parse_profile_canvas_performance_events(
+            "\n".join(json.dumps(event) for event in events)
+        )
+
+        self.assertFalse(parsed["valid"])
+        self.assertIn("hidden_resume_failed", parsed["runs"][0]["reasons"])
+        self.assertIn("background_suspend_failed", parsed["runs"][0]["reasons"])
+
+    def test_rejects_process_recreation_failure_event(self):
+        events = [json.loads(line) for line in self.events().splitlines()]
+        events.append({
+            "runId": "run",
+            "step": "profile-canvas-performance",
+            "iteration": 1,
+            "event": "profile-canvas-performance-failed",
+            "error": "Activity process was recreated during background resume",
+        })
+
+        parsed = run.parse_profile_canvas_performance_events(
+            "\n".join(json.dumps(event) for event in events)
+        )
+
+        self.assertFalse(parsed["valid"])
+        self.assertIn("failure_event", parsed["runs"][0]["reasons"])
+
+
 if __name__ == "__main__":
     unittest.main()

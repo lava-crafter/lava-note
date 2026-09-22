@@ -29,6 +29,7 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 
 class MathWidgetRenderer(
     var renderConfig: MathRenderConfig = MathRenderConfig.Default,
@@ -68,6 +69,7 @@ class MathWidgetRenderer(
         showPointCoordinates: Boolean = false
     ) {
         if (!widget.rendersFunctionOutsideBounds() && !RectF.intersects(widget.bounds, viewport)) {
+            CanvasPerformanceMetrics.recordMathOffscreenSkip()
             return
         }
 
@@ -95,6 +97,7 @@ class MathWidgetRenderer(
         zoom: Float,
         visibleDocumentRect: RectF? = null
     ) {
+        CanvasPerformanceMetrics.recordMathRendererEntry()
         val bodySaveCount = canvas.save()
         try {
             val renderZoom = (zoom * widget.contentToDocumentScale()).coerceAtLeast(0.001f)

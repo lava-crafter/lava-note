@@ -27,6 +27,7 @@ import com.lavacrafter.notes.ink.RenderMemoryCoordinator
 import com.lavacrafter.notes.ink.RenderMemoryAllocator
 import com.lavacrafter.notes.ink.confirmRenderedStrokes
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 import java.util.concurrent.atomic.AtomicLong
 
 /** BASE continuity plus atomically committed HIGH detail; [render] never starts raster work. */
@@ -550,6 +551,7 @@ internal class BaseHighInkHistoryRenderer(
         strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
         renderedStrokeIds: MutableSet<Int>,
     ) {
+        CanvasPerformanceMetrics.recordHistoryRenderFallback()
         drawPageVectorStrokes(
             canvas = canvas,
             state = state,
@@ -599,6 +601,7 @@ internal class BaseHighInkHistoryRenderer(
         renderedStrokeIds: MutableSet<Int>,
     ) {
         if (dirtyRects.isEmpty()) return
+        CanvasPerformanceMetrics.recordHistoryRenderFallback()
         drawPageVectorStrokes(
             canvas = canvas,
             state = state,

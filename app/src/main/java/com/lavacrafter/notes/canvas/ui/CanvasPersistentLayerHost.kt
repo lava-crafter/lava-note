@@ -37,6 +37,7 @@ import com.lavacrafter.notes.ink.pdf.PdfSnapshotUiUpdatePolicy
 import com.lavacrafter.notes.ink.HistorySnapshotUiUpdate
 import com.lavacrafter.notes.ink.HistorySnapshotUiUpdatePolicy
 import com.lavacrafter.notes.model.CanvasViewportTransform
+import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 
 /**
  * Owns the physical order of persistent document surfaces. All three children are dispatched by
@@ -123,6 +124,7 @@ internal class CanvasPersistentLayerHost(
     )
 
     init {
+        CanvasPerformanceMetrics.recordPersistentLayerHostCreation()
         clipChildren = true
         clipToPadding = true
         addFullSize(backgroundView)

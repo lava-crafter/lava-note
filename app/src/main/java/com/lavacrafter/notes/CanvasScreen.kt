@@ -161,6 +161,8 @@ import com.lavacrafter.notes.workspace.WorkspaceDocumentRuntimeHooks
 import com.lavacrafter.notes.workspace.WorkspaceRetainedDocumentState
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.automation.AutomationTags
+import com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge
+import com.lavacrafter.notes.automation.ProfileCanvasAutomationSession
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
@@ -168,6 +170,7 @@ import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlin.math.roundToInt
+import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -221,6 +224,10 @@ internal fun CanvasScreen(
     initialReadingEntryViewport: PreciseViewportPosition? = null,
     onReadingEntryViewportChanged: (PreciseViewportPosition?) -> Unit = {},
 ) {
+    DisposableEffect(noteId, documentDemandOwnerId) {
+        CanvasPerformanceMetrics.recordCanvasScreenEntry()
+        onDispose { }
+    }
     // --- State Management ---
     // drawingData holds the current set of strokes and history (undo/redo) for the active note.
     val scope = rememberCoroutineScope()
@@ -1392,6 +1399,88 @@ internal fun CanvasScreen(
                     screenOriginDocumentY = viewport.originY,
                 )
             )
+        }
+
+        if (ProfileCanvasAutomationBridge.enabled) {
+            DisposableEffect(
+                noteId,
+                documentDemandOwnerId,
+                pageLayout?.renderSignature,
+                noteLoading,
+                runtimeActive,
+            ) {
+                val profileSession = ProfileCanvasAutomationSession(
+                    sessionId = documentDemandOwnerId,
+                    noteId = noteId,
+                    isReady = {
+                        !noteLoading && pageLayout != null && persistentLayerHostRef.value != null
+                    },
+                    isRuntimeActive = { runtimeActive },
+                    strokeCount = { drawingData.lock.readLock().let { lock ->
+                        lock.lock()
+                        try {
+                            drawingData.strokes.size
+                        } finally {
+                            lock.unlock()
+                        }
+                    } },
+                    surfaceBoundsInRoot = {
+                        canvasLayerBoundsInRoot?.let { bounds ->
+                            RectF(bounds.left, bounds.top, bounds.right, bounds.bottom)
+                        }
+                    },
+                    selectTool = ::selectCanvasTool,
+                    undo = historyActions::performUndo,
+                    beginViewportInteraction = ::beginViewportTouchInteraction,
+                    panBy = { dx, dy ->
+                        val current = viewportController.currentPreciseViewportPosition()
+                        viewportController.markUserViewportInteraction()
+                        canvasUiState.updateViewport(
+                            PreciseViewportPosition(
+                                scale = current.scale,
+                                screenOriginDocumentX = current.screenOriginDocumentX + dx,
+                                screenOriginDocumentY = current.screenOriginDocumentY + dy,
+                            )
+                        )
+                    },
+                    jumpToPage = { requestedIndex ->
+                        val layout = viewportController.currentPageLayout()
+                        val spec = layout?.pageSpec(
+                            requestedIndex.coerceIn(0, (layout.pageCount - 1).coerceAtLeast(0))
+                        )
+                        if (layout != null && spec != null) {
+                            val current = viewportController.currentPreciseViewportPosition()
+                            viewportController.markUserViewportInteraction()
+                            canvasUiState.updateViewport(
+                                PreciseViewportPosition(
+                                    scale = current.scale,
+                                    screenOriginDocumentX = layout.pageLeft(spec).toDouble(),
+                                    screenOriginDocumentY = spec.topPx.toDouble(),
+                                )
+                            )
+                        }
+                    },
+                    zoomBy = { factor ->
+                        val current = viewportController.currentPreciseViewportPosition()
+                        markHistoryZoomObserved()
+                        viewportController.markUserViewportInteraction()
+                        canvasUiState.updateViewport(
+                            current.copy(scale = (current.scale * factor).coerceIn(minCanvasScale, 8f))
+                        )
+                    },
+                    endViewportInteraction = ::endViewportTouchInteraction,
+                    setReadingMode = ::setReadingMode,
+                    requestDraw = {
+                        pageBackgroundCanvasViewRef.value?.postInvalidateOnAnimation()
+                        documentContentViewRef.value?.postInvalidateOnAnimation()
+                        historyCanvasViewRef.value?.postInvalidateOnAnimation()
+                    },
+                )
+                ProfileCanvasAutomationBridge.attach(profileSession)
+                onDispose {
+                    ProfileCanvasAutomationBridge.detach(documentDemandOwnerId, profileSession)
+                }
+            }
         }
 
         LaunchedEffect(readingMode, pageLayout?.renderSignature, maxWidth, maxHeight) {

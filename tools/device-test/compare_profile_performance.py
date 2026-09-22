@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare Phase 4 profileable reports only when their workload environments match."""
+"""Compare profileable micro or real-Canvas reports when environments match."""
 
 from __future__ import annotations
 
@@ -10,10 +10,14 @@ from pathlib import Path
 from typing import Any
 
 
-PROVENANCE_FIELDS = ("deviceModel", "androidRelease", "orientation", "variant", "refreshRateHz")
+PROVENANCE_FIELDS = (
+    "deviceModel", "androidRelease", "orientation", "variant", "refreshRateHz", "thermalStatus",
+)
 LOWER_IS_BETTER = frozenset((
     "frameIntervalP95Ms", "openMs", "panMs", "eraseMs", "lassoMs", "durationMs",
     "coldOpenMs", "coldCacheScrollMs", "cancellationLatencyMs", "residentBytes", "staleRasterRatio",
+    "appendMs", "undoMs", "zoomMs", "fastScrollMs", "exactHighSettleMs", "frameP95Ms",
+    "openFrameP95Ms", "operationFrameP95Ms", "mainThreadStallMaxMs",
 ))
 
 
@@ -33,13 +37,18 @@ def _environment(report: dict[str, Any]) -> dict[str, Any]:
 
 
 def _scenarios(report: dict[str, Any]) -> list[dict[str, Any]]:
+    canvas = report.get("profileCanvasPerformance")
+    if isinstance(canvas, dict):
+        medians = canvas.get("medianScenarios")
+        if isinstance(medians, list):
+            return [event for event in medians if isinstance(event, dict)]
     performance = report.get("profilePerformance")
     events = performance.get("events") if isinstance(performance, dict) else None
     return [event for event in events or [] if isinstance(event, dict) and event.get("event") == "scenario-result"]
 
 
 def _scenario_key(event: dict[str, Any]) -> tuple[object, ...]:
-    return tuple(event.get(field) for field in ("scenario", "pageCount", "dpi", "paneCount"))
+    return tuple(event.get(field) for field in ("scenario", "strokeCount", "pageCount", "dpi", "paneCount"))
 
 
 def _number(value: object) -> float | None:
@@ -52,6 +61,19 @@ def _number(value: object) -> float | None:
 def compare_reports(baseline: dict[str, Any], candidate: dict[str, Any], tolerance: float = 0.05) -> dict[str, Any]:
     if tolerance < 0:
         raise ValueError("tolerance must be non-negative")
+    invalid_canvas_reports = [
+        label
+        for label, report in (("baseline", baseline), ("candidate", candidate))
+        if isinstance((canvas := report.get("profileCanvasPerformance")), dict)
+        and (canvas.get("valid") is not True or report.get("passed") is not True)
+    ]
+    if invalid_canvas_reports:
+        return {
+            "passed": False,
+            "reason": "invalid_profile_canvas_report",
+            "invalidReports": invalid_canvas_reports,
+            "comparisons": [],
+        }
     provenance_mismatches = {
         field: {"baseline": _environment(baseline).get(field), "candidate": _environment(candidate).get(field)}
         for field in PROVENANCE_FIELDS

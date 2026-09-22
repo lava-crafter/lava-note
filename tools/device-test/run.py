@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real-device acceptance runner for the debug application only.
+"""Real-device acceptance and release-like profile workload runner.
 
 It installs debug APKs, runs AndroidJUnitRunner, captures structured artifacts,
 and optionally guides a physical-stylus session. It never records video.
@@ -36,7 +36,7 @@ RUNNER = "androidx.test.runner.AndroidJUnitRunner"
 DEBUG_APP_APK = ROOT / "app/build/outputs/apk/debug/app-debug.apk"
 DEBUG_TEST_APK = ROOT / "app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
 PROFILE_APP_APK = ROOT / "app/build/outputs/apk/profile/app-profile.apk"
-PROFILE_SUITES = frozenset(("profile-baseline", "profile-performance"))
+PROFILE_SUITES = frozenset(("profile-baseline", "profile-performance", "profile-canvas-performance"))
 APP_APK = DEBUG_APP_APK
 TEST_APK = DEBUG_TEST_APK
 PDF_PERFORMANCE_TEST_CLASSES = (
@@ -1736,41 +1736,120 @@ def run_profile_workload(
     output: Path,
     suite: str,
     refresh_rate: str | None = None,
+    iterations: int = 1,
 ) -> bool:
     """Start a profile-only workload and wait for its structured completion marker."""
     if suite not in PROFILE_SUITES:
         raise ValueError(f"Unsupported profile workload: {suite}")
-    activity = "ProfileBaselineActivity" if suite == "profile-baseline" else "ProfilePerformanceActivity"
-    event_tag = "LavaProfileBaseline" if suite == "profile-baseline" else "LavaProfilePerformance"
-    complete_event = "profile-baseline-complete" if suite == "profile-baseline" else "profile-performance-complete"
-    failed_event = "profile-baseline-failed" if suite == "profile-baseline" else "profile-performance-failed"
+    configurations = {
+        "profile-baseline": (
+            "ProfileBaselineActivity", "LavaProfileBaseline", "profile-pdf-baseline",
+            "profile-baseline-complete", "profile-baseline-failed", 90.0,
+        ),
+        "profile-performance": (
+            "ProfilePerformanceActivity", "LavaProfilePerformance", "profile-performance",
+            "profile-performance-complete", "profile-performance-failed", 300.0,
+        ),
+        "profile-canvas-performance": (
+            "ProfileCanvasPerformanceActivity", "LavaProfileCanvas", "profile-canvas-performance",
+            "profile-canvas-performance-complete", "profile-canvas-performance-failed", 600.0,
+        ),
+    }
+    activity, event_tag, event_step, complete_event, failed_event, timeout_seconds = configurations[suite]
     component = f"{APP_PACKAGE}/com.lavacrafter.notes.automation.{activity}"
-    start_args = ["shell", "am", "start", "-W", "-n", component, "--es", "runId", run_id]
-    if refresh_rate and suite == "profile-performance":
-        start_args += ["--es", "targetRefreshHz", refresh_rate]
-    started = command(adb, serial, *start_args, check=False)
-    transcript = started.stdout + started.stderr
-    if started.returncode != 0 or "Error type" in transcript or "Error:" in transcript:
-        output.write_text(transcript, encoding="utf-8")
-        output.with_name(f"{suite}.jsonl").write_text("", encoding="utf-8")
-        return False
-    deadline = time.monotonic() + (90.0 if suite == "profile-baseline" else 300.0)
-    events = ""
-    while time.monotonic() < deadline:
-        dumped = command(
-            adb, serial, "shell", "logcat", "-d", "-v", "raw", "-s", f"{event_tag}:I",
-            check=False,
-        )
-        events = dumped.stdout + dumped.stderr
-        if f'"{complete_event}"' in events or f'"{failed_event}"' in events:
+    requested_iterations = iterations if suite == "profile-canvas-performance" else 1
+    if requested_iterations < 1:
+        raise ValueError("Profile workload iterations must be at least one")
+    transcripts: list[str] = []
+    all_events: list[dict[str, object]] = []
+    all_passed = True
+
+    for iteration in range(1, requested_iterations + 1):
+        if suite == "profile-canvas-performance":
+            command(adb, serial, "shell", "am", "force-stop", APP_PACKAGE, check=False)
+        start_args = ["shell", "am", "start", "-W", "-n", component, "--es", "runId", run_id]
+        if refresh_rate and suite in {"profile-performance", "profile-canvas-performance"}:
+            start_args += ["--es", "targetRefreshHz", refresh_rate]
+        if suite == "profile-canvas-performance":
+            start_args += ["--ei", "iteration", str(iteration)]
+        started = command(adb, serial, *start_args, check=False)
+        transcript = started.stdout + started.stderr
+        transcripts.append(transcript)
+        if started.returncode != 0 or "Error type" in transcript or "Error:" in transcript:
+            all_passed = False
             break
-        time.sleep(0.25)
-    output.write_text(transcript, encoding="utf-8")
-    output.with_name(f"{suite}.jsonl").write_text(events, encoding="utf-8")
-    return started.returncode == 0 and f'"{complete_event}"' in events and f'"{failed_event}"' not in events
+
+        deadline = time.monotonic() + timeout_seconds
+        iteration_events: list[dict[str, object]] = []
+        backgrounded = False
+        resumed = False
+        while time.monotonic() < deadline:
+            dumped = command(
+                adb, serial, "shell", "logcat", "-d", "-v", "raw", "-s", f"{event_tag}:I",
+                check=False,
+            )
+            observed = _structured_events(dumped.stdout + dumped.stderr, event_step, run_id)
+            iteration_events = [
+                event for event in observed
+                if suite != "profile-canvas-performance" or event.get("iteration") == iteration
+            ]
+            event_names = {event.get("event") for event in iteration_events}
+            if suite == "profile-canvas-performance" and "background-idle-ready" in event_names and not backgrounded:
+                home = command(adb, serial, "shell", "input", "keyevent", "KEYCODE_HOME", check=False)
+                transcripts.append(home.stdout + home.stderr)
+                backgrounded = home.returncode == 0
+                if not backgrounded:
+                    all_passed = False
+                    break
+            if suite == "profile-canvas-performance" and "background-idle-observed" in event_names and not resumed:
+                resume_args = [
+                    "shell", "am", "start", "-W", "-n", component,
+                    "--ez", "resumeExisting", "true", "--es", "runId", run_id,
+                    "--ei", "iteration", str(iteration),
+                ]
+                resumed_result = command(adb, serial, *resume_args, check=False)
+                transcripts.append(resumed_result.stdout + resumed_result.stderr)
+                resumed = resumed_result.returncode == 0
+                if not resumed:
+                    all_passed = False
+                    break
+            if complete_event in event_names or failed_event in event_names:
+                break
+            if suite == "profile-canvas-performance":
+                pid = command(adb, serial, "shell", "pidof", APP_PACKAGE, check=False)
+                if pid.returncode != 0 or not pid.stdout.strip():
+                    all_passed = False
+                    break
+            time.sleep(0.25)
+
+        all_events.extend(iteration_events)
+        if suite == "profile-canvas-performance":
+            iteration_path = output.with_name(f"{suite}-iteration-{iteration:02d}.jsonl")
+            iteration_path.write_text(
+                "\n".join(json.dumps(event, ensure_ascii=False) for event in iteration_events) + "\n",
+                encoding="utf-8",
+            )
+        event_names = {event.get("event") for event in iteration_events}
+        iteration_passed = complete_event in event_names and failed_event not in event_names
+        if suite == "profile-canvas-performance":
+            iteration_passed = iteration_passed and backgrounded and resumed
+        all_passed = all_passed and iteration_passed
+        if not iteration_passed:
+            break
+
+    output.write_text("\n".join(transcripts), encoding="utf-8")
+    output.with_name(f"{suite}.jsonl").write_text(
+        "\n".join(json.dumps(event, ensure_ascii=False) for event in all_events) + ("\n" if all_events else ""),
+        encoding="utf-8",
+    )
+    return all_passed and len({event.get("iteration") for event in all_events if event.get("event") == complete_event}) >= requested_iterations
 
 
-def parse_profile_baseline_events(events_text: str) -> dict[str, object]:
+def _structured_events(
+    events_text: str,
+    step: str,
+    run_id: str | None = None,
+) -> list[dict[str, object]]:
     events: list[dict[str, object]] = []
     for line in events_text.splitlines():
         start = line.find("{")
@@ -1780,8 +1859,17 @@ def parse_profile_baseline_events(events_text: str) -> dict[str, object]:
             event = json.loads(line[start:])
         except json.JSONDecodeError:
             continue
-        if isinstance(event, dict) and event.get("step") == "profile-pdf-baseline":
+        if (
+            isinstance(event, dict)
+            and event.get("step") == step
+            and (run_id is None or event.get("runId") == run_id)
+        ):
             events.append(event)
+    return events
+
+
+def parse_profile_baseline_events(events_text: str) -> dict[str, object]:
+    events = _structured_events(events_text, "profile-pdf-baseline")
     complete = next((event for event in reversed(events) if event.get("event") == "profile-baseline-complete"), None)
     samples = [event for event in events if event.get("event") == "profile-baseline-sample"]
     valid = (
@@ -1796,17 +1884,7 @@ def parse_profile_baseline_events(events_text: str) -> dict[str, object]:
 
 def parse_profile_performance_events(events_text: str) -> dict[str, object]:
     """Validate the profileable Phase 4 event contract without using debug diagnostics."""
-    events: list[dict[str, object]] = []
-    for line in events_text.splitlines():
-        start = line.find("{")
-        if start < 0:
-            continue
-        try:
-            event = json.loads(line[start:])
-        except json.JSONDecodeError:
-            continue
-        if isinstance(event, dict) and event.get("step") == "profile-performance":
-            events.append(event)
+    events = _structured_events(events_text, "profile-performance")
     complete = next((event for event in reversed(events) if event.get("event") == "profile-performance-complete"), None)
     scenarios = [event for event in events if event.get("event") == "scenario-result"]
     expected = {
@@ -1829,6 +1907,312 @@ def parse_profile_performance_events(events_text: str) -> dict[str, object]:
         and len([event for event in scenarios if event.get("scenario") == "pdf-pane-resident"]) == 3
     )
     return {"valid": valid, "scenarioCount": len(scenarios), "complete": complete, "events": events}
+
+
+CANVAS_SCENARIO_CARDINALITY = {
+    "canvas-strokes": ("strokeCount", frozenset((1_000, 10_000, 50_000))),
+    "canvas-pdf": ("pageCount", frozenset((100, 300, 1_000))),
+    "canvas-panes": ("paneCount", frozenset((1, 2, 3))),
+}
+CANVAS_SINGLE_SCENARIOS = frozenset((
+    "history-handoff",
+    "canvas-mixed",
+    "canvas-reading-idle",
+    "canvas-hidden-idle",
+    "canvas-background-idle",
+))
+CANVAS_COUNTER_FIELDS = frozenset((
+    "workspaceRouteEntries",
+    "canvasScreenEntries",
+    "persistentLayerHostCreations",
+    "sceneFullBuilds",
+    "sceneFastPaths",
+    "contentSorts",
+    "mathRendererEntries",
+    "mathOffscreenSkips",
+    "imageRendererEntries",
+    "pdfSourceRevisions",
+    "pdfDrawSourceRevisions",
+    "pdfTilePlans",
+    "pdfDrawTilePlans",
+    "pdfDraws",
+    "pdfRasterCompletions",
+    "historyFullCaptures",
+    "historyDeltaCaptures",
+    "historyRenderFallbacks",
+    "suspendedQueueEvents",
+    "suspendedRasterEvents",
+    "suspendedRetryEvents",
+))
+CANVAS_REQUIRED_POSITIVE_COUNTERS = CANVAS_COUNTER_FIELDS - frozenset((
+    "mathOffscreenSkips",
+    "suspendedQueueEvents",
+    "suspendedRasterEvents",
+    "suspendedRetryEvents",
+))
+CANVAS_PROCESS_FIELDS = frozenset((
+    "elapsedMs",
+    "processCpuTimeMs",
+    "processCpuPercent",
+    "wakeups",
+    "energyCounterNwh",
+    "chargeCounterUah",
+    "thermalStatusStart",
+    "thermalStatusEnd",
+))
+
+
+def _canvas_scenario_key(event: dict[str, object]) -> tuple[object, ...]:
+    return tuple(event.get(field) for field in ("scenario", "strokeCount", "pageCount", "paneCount"))
+
+
+def _numeric_distribution(values: list[float]) -> dict[str, object]:
+    return {
+        "count": len(values),
+        "values": [_rounded(value) for value in values],
+        "min": _rounded(min(values)) if values else None,
+        "p25": _percentile(values, 0.25),
+        "median": _rounded(statistics.median(values)) if values else None,
+        "p75": _percentile(values, 0.75),
+        "max": _rounded(max(values)) if values else None,
+    }
+
+
+def _flatten_numeric_fields(value: object, prefix: str = "") -> dict[str, float]:
+    flattened: dict[str, float] = {}
+    if isinstance(value, dict):
+        for key, child in value.items():
+            child_prefix = f"{prefix}.{key}" if prefix else str(key)
+            flattened.update(_flatten_numeric_fields(child, child_prefix))
+    else:
+        number = _json_number(value)
+        if number is not None:
+            flattened[prefix] = number
+    return flattened
+
+
+def _canvas_distributions(
+    runs: list[dict[str, object]],
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    scenarios_by_key: dict[tuple[object, ...], list[dict[str, object]]] = {}
+    for run in runs:
+        for scenario in run.get("scenarios", []):
+            if isinstance(scenario, dict):
+                scenarios_by_key.setdefault(_canvas_scenario_key(scenario), []).append(scenario)
+    distributions: list[dict[str, object]] = []
+    medians: list[dict[str, object]] = []
+    identity_fields = ("scenario", "strokeCount", "pageCount", "paneCount")
+    ignored_numeric = {"iteration", "elapsedRealtimeMs", *identity_fields[1:]}
+    for key, samples in sorted(scenarios_by_key.items(), key=lambda item: str(item[0])):
+        metrics: dict[str, list[float]] = {}
+        top_level_metrics: dict[str, list[float]] = {}
+        for sample in samples:
+            for name, number in _flatten_numeric_fields(sample).items():
+                if name not in ignored_numeric:
+                    metrics.setdefault(name, []).append(number)
+            for name, value in sample.items():
+                number = _json_number(value)
+                if name not in ignored_numeric and number is not None:
+                    top_level_metrics.setdefault(name, []).append(number)
+        identity = {
+            field: samples[0].get(field)
+            for field in identity_fields
+            if samples[0].get(field) is not None
+        }
+        distributions.append({
+            **identity,
+            "sampleCount": len(samples),
+            "metrics": {name: _numeric_distribution(values) for name, values in sorted(metrics.items())},
+        })
+        medians.append({
+            **identity,
+            **{
+                name: _rounded(statistics.median(values))
+                for name, values in sorted(top_level_metrics.items())
+                if values
+            },
+        })
+    return distributions, medians
+
+
+def parse_profile_canvas_performance_events(
+    events_text: str,
+    minimum_iterations: int = 5,
+) -> dict[str, object]:
+    """Validate and summarize repeated real-Canvas profile runs."""
+    events = _structured_events(events_text, "profile-canvas-performance")
+    grouped: dict[int, list[dict[str, object]]] = {}
+    reasons: list[str] = []
+    for event in events:
+        iteration_number = _json_number(event.get("iteration"))
+        if iteration_number is None or int(iteration_number) != iteration_number or iteration_number < 1:
+            reasons.append("invalid_iteration")
+            continue
+        grouped.setdefault(int(iteration_number), []).append(event)
+
+    runs: list[dict[str, object]] = []
+    starts: list[dict[str, object]] = []
+    for iteration, iteration_events in sorted(grouped.items()):
+        start = next((event for event in iteration_events if event.get("event") == "profile-canvas-performance-start"), None)
+        complete = next((event for event in reversed(iteration_events) if event.get("event") == "profile-canvas-performance-complete"), None)
+        scenarios = [event for event in iteration_events if event.get("event") == "scenario-result"]
+        failed = [event for event in iteration_events if event.get("event") == "profile-canvas-performance-failed"]
+        run_reasons: list[str] = []
+        if not isinstance(start, dict) or start.get("buildType") != "profile" or start.get("profileable") is not True:
+            run_reasons.append("invalid_start_event")
+        else:
+            starts.append(start)
+        if not isinstance(complete, dict) or complete.get("buildType") != "profile" or complete.get("profileable") is not True:
+            run_reasons.append("invalid_complete_event")
+        if failed:
+            run_reasons.append("failure_event")
+        if len(scenarios) != 14 or (isinstance(complete, dict) and complete.get("scenarioCount") != 14):
+            run_reasons.append("scenario_count_mismatch")
+
+        for scenario_name, (field, expected_values) in CANVAS_SCENARIO_CARDINALITY.items():
+            matching = [scenario for scenario in scenarios if scenario.get("scenario") == scenario_name]
+            observed_values = {
+                int(value) for scenario in matching
+                if (value := _json_number(scenario.get(field))) is not None and int(value) == value
+            }
+            if len(matching) != len(expected_values) or observed_values != set(expected_values):
+                run_reasons.append(f"{scenario_name}_cardinality_mismatch")
+        for scenario_name in CANVAS_SINGLE_SCENARIOS:
+            if sum(scenario.get("scenario") == scenario_name for scenario in scenarios) != 1:
+                run_reasons.append(f"{scenario_name}_cardinality_mismatch")
+
+        pdf_scenarios = [scenario for scenario in scenarios if scenario.get("scenario") == "canvas-pdf"]
+        if any(scenario.get("exactHighConverged") is not True for scenario in pdf_scenarios):
+            run_reasons.append("pdf_exact_high_not_converged")
+        stroke_scenarios = [scenario for scenario in scenarios if scenario.get("scenario") == "canvas-strokes"]
+        if any(
+            _json_number(scenario.get("persistedStrokeCount")) != _json_number(scenario.get("strokeCount"))
+            or (_json_number(scenario.get("documentPageCount")) or 0) < 1
+            for scenario in stroke_scenarios
+        ):
+            run_reasons.append("stroke_fixture_cardinality_invalid")
+        if any(_json_number(scenario.get("handoffMissingStrokeCount")) != 0 for scenario in stroke_scenarios):
+            run_reasons.append("stroke_handoff_missing")
+        handoff = next((scenario for scenario in scenarios if scenario.get("scenario") == "history-handoff"), None)
+        if (
+            not isinstance(handoff, dict)
+            or _json_number(handoff.get("handoffMissingStrokeCount")) != 0
+            or _json_number(handoff.get("blankFrameCount")) != 0
+        ):
+            run_reasons.append("history_handoff_invalid")
+        mixed = next((scenario for scenario in scenarios if scenario.get("scenario") == "canvas-mixed"), None)
+        if not isinstance(mixed, dict) or mixed.get("pdfImageMathHistoryPathHit") is not True:
+            run_reasons.append("mixed_production_path_not_hit")
+        background = next((scenario for scenario in scenarios if scenario.get("scenario") == "canvas-background-idle"), None)
+        hidden = next((scenario for scenario in scenarios if scenario.get("scenario") == "canvas-hidden-idle"), None)
+        if (
+            not isinstance(background, dict)
+            or background.get("resumed") is not True
+            or background.get("activityResumed") is not True
+            or background.get("canvasRuntimeResumed") is not True
+        ):
+            run_reasons.append("background_resume_failed")
+        if isinstance(background, dict) and (
+            background.get("suspended") is not True
+            or background.get("activityStopped") is not True
+        ):
+            run_reasons.append("background_suspend_failed")
+        if not isinstance(hidden, dict) or hidden.get("resumed") is not True:
+            run_reasons.append("hidden_resume_failed")
+        if isinstance(hidden, dict) and hidden.get("suspended") is not True:
+            run_reasons.append("hidden_suspend_failed")
+        pane_scenarios = [scenario for scenario in scenarios if scenario.get("scenario") == "canvas-panes"]
+        if any(
+            _json_number(scenario.get("runtimeActiveSessionCount")) != _json_number(scenario.get("paneCount"))
+            for scenario in pane_scenarios
+        ):
+            run_reasons.append("pane_runtime_count_mismatch")
+        idle_scenarios = [
+            scenario for scenario in scenarios
+            if scenario.get("scenario") in {"canvas-reading-idle", "canvas-hidden-idle", "canvas-background-idle"}
+        ]
+        if any(
+            not isinstance(scenario.get("process"), dict)
+            or not CANVAS_PROCESS_FIELDS.issubset(scenario["process"])
+            for scenario in idle_scenarios
+        ):
+            run_reasons.append("idle_process_metrics_missing")
+
+        counters = complete.get("counters") if isinstance(complete, dict) else None
+        if not isinstance(counters, dict) or not CANVAS_COUNTER_FIELDS.issubset(counters):
+            run_reasons.append("counter_contract_missing")
+        elif any((_json_number(counters.get(field)) or 0) <= 0 for field in CANVAS_REQUIRED_POSITIVE_COUNTERS):
+            run_reasons.append("required_production_counter_not_hit")
+        if not isinstance(complete, dict) or complete.get("productionPathHit") is not True:
+            run_reasons.append("workspace_canvas_host_path_not_hit")
+        runs.append({
+            "iteration": iteration,
+            "valid": not run_reasons,
+            "reasons": list(dict.fromkeys(run_reasons)),
+            "start": start,
+            "complete": complete,
+            "scenarios": scenarios,
+        })
+
+    expected_iterations = list(range(1, len(runs) + 1))
+    if len(runs) < minimum_iterations:
+        reasons.append("insufficient_iterations")
+    if sorted(grouped) != expected_iterations:
+        reasons.append("non_contiguous_iterations")
+    if any(not run["valid"] for run in runs):
+        reasons.append("invalid_iteration_run")
+    refresh_rates = [_json_number(start.get("refreshRateHz")) for start in starts]
+    valid_refresh_rates = [value for value in refresh_rates if value is not None]
+    thermal_statuses = [_json_number(start.get("thermalStatus")) for start in starts]
+    valid_thermal_statuses = [value for value in thermal_statuses if value is not None]
+    environment_consistent = (
+        len(starts) == len(runs)
+        and len(valid_refresh_rates) == len(starts)
+        and max(valid_refresh_rates, default=0.0) - min(valid_refresh_rates, default=0.0) <= 0.2
+        and len(valid_thermal_statuses) == len(starts)
+        and len(set(valid_thermal_statuses)) <= 1
+    )
+    if not environment_consistent:
+        reasons.append("profile_environment_changed")
+
+    distributions, median_scenarios = _canvas_distributions(runs)
+    counter_distributions: dict[str, dict[str, object]] = {}
+    for field in sorted(CANVAS_COUNTER_FIELDS):
+        values = [
+            number for run in runs
+            if isinstance(run.get("complete"), dict)
+            and isinstance(run["complete"].get("counters"), dict)
+            and (number := _json_number(run["complete"]["counters"].get(field))) is not None
+        ]
+        counter_distributions[field] = _numeric_distribution(values)
+    measurement_availability = {
+        field: sum(
+            1
+            for run in runs
+            for scenario in run.get("scenarios", [])
+            if isinstance(scenario, dict)
+            and scenario.get("scenario") in {"canvas-reading-idle", "canvas-hidden-idle", "canvas-background-idle"}
+            and isinstance(scenario.get("process"), dict)
+            and _json_number(scenario["process"].get(field)) is not None
+        )
+        for field in ("wakeups", "energyCounterNwh", "chargeCounterUah")
+    }
+    reasons = list(dict.fromkeys(reasons))
+    return {
+        "valid": not reasons,
+        "reasons": reasons,
+        "iterationCount": len(runs),
+        "scenarioCount": sum(len(run["scenarios"]) for run in runs),
+        "productionPathHit": bool(runs) and all(run["valid"] for run in runs),
+        "environmentConsistent": environment_consistent,
+        "structurallyStable": len(runs) >= minimum_iterations and all(run["valid"] for run in runs),
+        "runs": runs,
+        "scenarioDistributions": distributions,
+        "medianScenarios": median_scenarios,
+        "counterDistributions": counter_distributions,
+        "measurementAvailability": measurement_availability,
+        "events": events,
+    }
 
 
 def run_cold_start_suite(
@@ -1961,11 +2345,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--suite", default="smoke")
     parser.add_argument("--orientation", choices=ORIENTATION_CHOICES)
     parser.add_argument("--refresh-rate", type=float)
+    parser.add_argument("--iterations", type=int)
     parser.add_argument("--artifacts")
     parser.add_argument("--guided-stylus", action="store_true")
     parser.add_argument("--screenshot-on-failure", action="store_true")
     parser.add_argument("--adb", default=os.environ.get("ADB", "adb"))
     args = parser.parse_args()
+    if args.iterations is not None and args.iterations < 1:
+        parser.error("--iterations must be at least 1")
     args.orientation = orientation_for_suite(args.suite, args.orientation)
     return args
 
@@ -1976,6 +2363,7 @@ def main() -> int:
     profile_workload = args.suite in PROFILE_SUITES
     profile_baseline = args.suite == "profile-baseline"
     profile_performance = args.suite == "profile-performance"
+    profile_canvas_performance = args.suite == "profile-canvas-performance"
     if profile_workload:
         APP_PACKAGE = PROFILE_APP_PACKAGE
         APP_APK = PROFILE_APP_APK
@@ -2092,6 +2480,7 @@ def main() -> int:
                 artifacts / f"{args.suite}.txt",
                 args.suite,
                 str(args.refresh_rate) if args.refresh_rate is not None else None,
+                getattr(args, "iterations", None) or (5 if profile_canvas_performance else 1),
             )
             if profile_workload else
             run_cold_start_suite(args.adb, serial, run_id, artifacts, *cold_start_suites[args.suite])
@@ -2240,6 +2629,17 @@ def main() -> int:
         if (artifacts / "profile-performance.jsonl").is_file() else ""
     )
     profile_performance_result = parse_profile_performance_events(profile_performance_events_text) if profile_performance else None
+    profile_canvas_performance_events_text = (
+        (artifacts / "profile-canvas-performance.jsonl").read_text(encoding="utf-8", errors="replace")
+        if (artifacts / "profile-canvas-performance.jsonl").is_file() else ""
+    )
+    profile_canvas_performance_result = (
+        parse_profile_canvas_performance_events(
+            profile_canvas_performance_events_text,
+            minimum_iterations=getattr(args, "iterations", None) or 5,
+        )
+        if profile_canvas_performance else None
+    )
     if args.suite == "pdf-performance" and run_error is not None and benchmark_validity is not None:
         benchmark_validity["benchmarkValid"] = False
         reasons = list(benchmark_validity.get("reasons") or [])
@@ -2301,7 +2701,11 @@ def main() -> int:
         benchmark_valid = bool(benchmark_validity and benchmark_validity.get("benchmarkValid"))
         final_passed = instrumentation_passed and benchmark_valid and not has_crash and anr_count == 0
     elif profile_workload:
-        profile_result = profile_baseline_result if profile_baseline else profile_performance_result
+        profile_result = (
+            profile_baseline_result if profile_baseline
+            else profile_canvas_performance_result if profile_canvas_performance
+            else profile_performance_result
+        )
         benchmark_valid = bool(profile_result and profile_result.get("valid"))
         final_passed = (
             instrumentation_passed
@@ -2351,6 +2755,7 @@ def main() -> int:
         "benchmark": benchmark if args.suite == "pdf-performance" else None,
         "profileBaseline": profile_baseline_result,
         "profilePerformance": profile_performance_result,
+        "profileCanvasPerformance": profile_canvas_performance_result,
         "environment": {
             "variant": "profile" if profile_workload else "debug",
             "deviceModel": device.get("model"),
@@ -2362,10 +2767,13 @@ def main() -> int:
                 (
                     event.get("refreshRateHz")
                     for event in (
-                        (profile_performance_result or profile_baseline_result or {}).get("events", [])
+                        (profile_canvas_performance_result or profile_performance_result or profile_baseline_result or {}).get("events", [])
                     )
                     if isinstance(event, dict)
-                    and event.get("scenario") == "frame-pacing"
+                    and (
+                        event.get("scenario") == "frame-pacing"
+                        or event.get("event") == "profile-canvas-performance-start"
+                    )
                     and event.get("refreshRateHz") is not None
                 ),
                 next(
@@ -2389,6 +2797,7 @@ def main() -> int:
             "pdfPerformanceEvents": "pdf-performance.jsonl",
             "profileBaselineEvents": "profile-baseline.jsonl",
             "profilePerformanceEvents": "profile-performance.jsonl",
+            "profileCanvasPerformanceEvents": "profile-canvas-performance.jsonl",
             "gfxinfo": "dumpsys/gfxinfo.txt",
             "meminfo": "dumpsys/meminfo.txt",
             "cpuinfo": "dumpsys/cpuinfo.txt",
