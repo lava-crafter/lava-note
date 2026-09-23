@@ -313,9 +313,20 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val bounds = withContext(Dispatchers.Main) { session.surfaceBoundsInRoot() }
         val sourceRect = bounds?.centerCrop(360)
         val baselineDarkPixels = sourceRect?.let { captureDarkPixels(it) }
+        // The preceding 50k scenario pans and zooms. The surface may now include paper margins
+        // and page gaps, so synthetic pen strokes must be placed on the actual visible page.
+        val writablePage = requireNotNull(withContext(Dispatchers.Main) { session.writablePageBoundsInRoot() }) {
+            "No writable page visible for history handoff"
+        }
+        val outsidePageAttempts = (300..305).count { index ->
+            val (start, end) = strokeEndpoints(writablePage, index, erase = false)
+            !writablePage.contains(start.first, start.second) ||
+                !writablePage.contains(end.first, end.second)
+        }
+        check(outsidePageAttempts == 0) { "History handoff input leaves the visible page" }
         val probe = FrameProbe()
         withContext(Dispatchers.Main) { probe.start() }
-        repeat(6) { dispatchStylusStroke(session, 300 + it, erase = false) }
+        repeat(6) { dispatchStylusStroke(session, 300 + it, erase = false, boundsOverride = writablePage) }
         val sampledDarkPixels = mutableListOf<Int>()
         repeat(10) {
             sourceRect?.let { rect -> captureDarkPixels(rect)?.let(sampledDarkPixels::add) }
@@ -332,6 +343,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 "scenario" to "history-handoff",
                 "appendedStrokeCount" to 6,
                 "handoffMissingStrokeCount" to (beforeCount + 6 - afterCount).coerceAtLeast(0),
+                "outsideWritablePageAttempts" to outsidePageAttempts,
                 "baselineDarkPixelCount" to baselineDarkPixels,
                 "minimumDarkPixelCount" to sampledDarkPixels.minOrNull(),
                 "blankFrameCount" to blankFrames,
@@ -641,13 +653,13 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         session: ProfileCanvasAutomationSession,
         index: Int,
         erase: Boolean,
+        boundsOverride: RectF? = null,
     ) {
-        val bounds = withContext(Dispatchers.Main) { session.surfaceBoundsInRoot() }
+        val bounds = boundsOverride ?: withContext(Dispatchers.Main) { session.surfaceBoundsInRoot() }
             ?: error("Canvas surface bounds unavailable")
-        val startX = if (erase) bounds.left + bounds.width() * 0.25f else bounds.left + bounds.width() * (0.30f + (index % 5) * 0.06f)
-        val startY = bounds.top + bounds.height() * (0.36f + (index % 7) * 0.035f)
-        val endX = if (erase) bounds.right - bounds.width() * 0.25f else startX + bounds.width() * 0.12f
-        val endY = if (erase) startY else startY + bounds.height() * 0.025f
+        val (start, end) = strokeEndpoints(bounds, index, erase)
+        val (startX, startY) = start
+        val (endX, endY) = end
         withContext(Dispatchers.Main) {
             val downTime = SystemClock.uptimeMillis()
             for (step in 0..5) {
@@ -673,6 +685,14 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             }
         }
         delay(18L)
+    }
+
+    private fun strokeEndpoints(bounds: RectF, index: Int, erase: Boolean): Pair<Pair<Float, Float>, Pair<Float, Float>> {
+        val startX = if (erase) bounds.left + bounds.width() * 0.25f else bounds.left + bounds.width() * (0.30f + (index % 5) * 0.06f)
+        val startY = bounds.top + bounds.height() * (0.36f + (index % 7) * 0.035f)
+        val endX = if (erase) bounds.right - bounds.width() * 0.25f else startX + bounds.width() * 0.12f
+        val endY = if (erase) startY else startY + bounds.height() * 0.025f
+        return (startX to startY) to (endX to endY)
     }
 
     private fun stylusEvent(

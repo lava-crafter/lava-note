@@ -164,6 +164,7 @@ import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge
 import com.lavacrafter.notes.automation.ProfileCanvasAutomationSession
+import com.lavacrafter.notes.automation.visibleWritablePageBoundsInRoot
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
@@ -1429,6 +1430,24 @@ internal fun CanvasScreen(
                     surfaceBoundsInRoot = {
                         canvasLayerBoundsInRoot?.let { bounds ->
                             RectF(bounds.left, bounds.top, bounds.right, bounds.bottom)
+                        }
+                    },
+                    writablePageBoundsInRoot = {
+                        val layout = viewportController.currentPageLayout()
+                        val bounds = canvasLayerBoundsInRoot
+                        if (layout == null || bounds == null) null else {
+                            val position = viewportController.currentPreciseViewportPosition()
+                            visibleWritablePageBoundsInRoot(
+                                layout,
+                                CanvasViewportTransform(
+                                    scale = position.scale,
+                                    offsetX = 0f,
+                                    offsetY = 0f,
+                                    screenOriginDocumentX = position.screenOriginDocumentX,
+                                    screenOriginDocumentY = position.screenOriginDocumentY,
+                                ),
+                                RectF(bounds.left, bounds.top, bounds.right, bounds.bottom),
+                            )
                         }
                     },
                     selectTool = ::selectCanvasTool,
