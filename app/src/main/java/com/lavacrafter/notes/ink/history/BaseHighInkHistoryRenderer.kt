@@ -354,7 +354,7 @@ internal class BaseHighInkHistoryRenderer(
                             }
                         }
                     }
-                    val pageDemandHigh = currentDemand.visibleHighKeysByPageId[page.identity.pageId].orEmpty()
+                    val pageDemandHigh = currentDemand.visiblePresentationHighKeysByPageId[page.identity.pageId].orEmpty()
                     val baseContributesVisiblePixels = pageDemandHigh.isEmpty() ||
                         !pageDemandHigh.all { it in committedKeys }
                     if (baseContributesVisiblePixels && displayedBaseSnapshot != null) {
@@ -420,14 +420,22 @@ internal class BaseHighInkHistoryRenderer(
         }
         state.confirmRenderedStrokes(renderedStrokeIds)
 
-        val visibleHighKeys = currentDemand.visibleHighKeys
+        // Frame coverage is a presentation question. FAST_MOVE may have no raster requests while
+        // every visible HIGH tile is already in the cache.
+        val visibleHighKeys = currentDemand.visiblePresentationHighKeys
         val committedCurrentCount = visibleHighKeys.count { it in committedKeys && coordinator.getHigh(it) != null }
         val coordinatorSnapshot = coordinator.snapshot()
         val exactMissCount = (visibleHighKeys.size - committedCurrentCount).coerceAtLeast(0)
-        val visibleInkTileCount = currentDemand.visibleHigh.count { request ->
-            request.page.strokeSequence().any { stroke ->
-                stroke.documentBounds?.intersects(request.renderDocumentRect) != false
+        val visibleInkTileCount = if (currentDemand.visibleHigh.isNotEmpty()) {
+            currentDemand.visibleHigh.count { request ->
+                request.page.strokeSequence().any { stroke ->
+                    stroke.documentBounds?.intersects(request.renderDocumentRect) != false
+                }
             }
+        } else {
+            // During FAST_MOVE only already-presented tiles have known ink contents. Never scan
+            // the whole scene per frame merely to label unrequested raster work.
+            visibleHighKeys.count { key -> coordinator.getHigh(key)?.renderedStrokeIds?.isNotEmpty() == true }
         }
         val visibleEmptyTileCount = visibleHighKeys.count { key ->
             key in committedKeys && coordinator.getHigh(key)?.bitmap == null

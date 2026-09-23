@@ -40,6 +40,28 @@ class HistoryTilePlannerTest {
     }
 
     @Test
+    fun fastMovePlansCacheReadCoverageWithoutEnqueuingHighRaster() {
+        val scene = scene(pageCount = 1)
+        val viewport = HistoryRect(500f, 0f, 600f, 100f)
+        val fast = HistoryTilePlanner.plan(
+            scene = scene,
+            viewport = viewport,
+            targetHighBucket = HistoryScaleBucketId(1_000),
+            includeVisibleHigh = false,
+            guardPolicy = HistoryHighGuardPolicy.NONE,
+            includeAdjacentBase = false,
+            completionStamp = stamp,
+            demandRevision = 2L,
+        )
+        val pan = plan(scene, viewport)
+
+        assertTrue(fast.visibleHigh.isEmpty())
+        assertTrue(fast.requiredRequests.none { it.key is HistoryHighKey })
+        assertEquals(pan.visibleHighKeys, fast.visiblePresentationHighKeys)
+        assertEquals(setOf(0, 1), fast.visiblePresentationHighKeys.mapTo(linkedSetOf()) { it.tileX })
+    }
+
+    @Test
     fun settledDemandContainsVisibleBaseHighGuardAndAdjacentBase() {
         val scene = scene(pageCount = 3)
         val viewport = HistoryRect(100f, 1_100f, 400f, 1_400f)

@@ -32,9 +32,13 @@ class PdfPageBackgroundRendererTest {
             ),
         )
         assertTrue(plan.matchesViewport(viewportId = 8L, viewportGeneration = 12L, visiblePageRect = visible))
+        assertTrue(plan.canPresentHighIn(viewportId = 8L))
 
         assertFalse(plan.matchesViewport(viewportId = 8L, viewportGeneration = 13L, visiblePageRect = visible))
+        // Plan freshness and the validity of the cached page tiles are different contracts.
+        assertTrue(plan.canPresentHighIn(viewportId = 8L))
         assertFalse(plan.matchesViewport(viewportId = 9L, viewportGeneration = 12L, visiblePageRect = visible))
+        assertFalse(plan.canPresentHighIn(viewportId = 9L))
         assertFalse(
             plan.matchesViewport(
                 viewportId = 8L,
@@ -53,6 +57,34 @@ class PdfPageBackgroundRendererTest {
                 sourcePageIndex = 3,
                 layoutRenderSignature = 99,
                 pageRectDocument = PdfPageTileRect(25f, 2_000f, 1_025f, 3_400f),
+                pageRectLocal = page,
+            ),
+        )
+        assertFalse(
+            plan.matchesSourceAndLayout(
+                noteId = 7L,
+                branchId = "other",
+                documentPageIndex = 4,
+                pageId = 44L,
+                pageContentUpdatedAt = 123L,
+                sourcePath = "pdf/document.pdf",
+                sourcePageIndex = 3,
+                layoutRenderSignature = 99,
+                pageRectDocument = PdfPageTileRect(25f, 2_000f, 1_025f, 3_400f),
+                pageRectLocal = page,
+            ),
+        )
+        assertFalse(
+            plan.matchesSourceAndLayout(
+                noteId = 7L,
+                branchId = "main",
+                documentPageIndex = 4,
+                pageId = 44L,
+                pageContentUpdatedAt = 123L,
+                sourcePath = "pdf/document.pdf",
+                sourcePageIndex = 3,
+                layoutRenderSignature = 99,
+                pageRectDocument = PdfPageTileRect(25f, 2_001f, 1_025f, 3_401f),
                 pageRectLocal = page,
             ),
         )
@@ -98,6 +130,27 @@ class PdfPageBackgroundRendererTest {
         assertTrue(plan.fallbackTiles.all { it.pageLocalRect.width > 0f && it.pageLocalRect.height > 0f })
         assertTrue(plan.targetTiles.all { it.key.sourceRevision == revision })
         assertTrue(plan.fallbackTiles.all { it.key.sourceRevision == revision })
+    }
+
+    @Test
+    fun oldViewportPlanKeepsOverlappingHighButLeavesNewlyEnteredAreaForBase() {
+        val plan = plan()
+        val moved = visible.copy(left = 600f, right = 950f)
+
+        assertFalse(plan.matchesViewport(8L, 13L, moved))
+        assertTrue(plan.canPresentHighIn(8L))
+        val overlapping = plan.targetTiles.filter { it.intersects(moved) }
+        assertTrue(overlapping.isNotEmpty())
+        assertTrue(overlapping.all { it.pageLocalRect.left < visible.right })
+        val newlyEntered = PdfTilePlanner.plan(
+            pageRect = page,
+            visiblePageRect = moved,
+            identity = identity,
+            sourceRevision = revision,
+            scaleBucketId = targetBucket,
+        ).visibleTileKeys.toSet() - plan.targetVisibleTileKeys.toSet()
+        assertTrue(newlyEntered.isNotEmpty())
+        assertTrue(newlyEntered.none { key -> key in overlapping.map { it.key } })
     }
 
     private fun plan(): PdfDrawPlan {

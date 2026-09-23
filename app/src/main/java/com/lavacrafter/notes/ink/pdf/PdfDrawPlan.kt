@@ -4,7 +4,12 @@ package com.lavacrafter.notes.ink.pdf
 internal data class PdfDrawTile(
     val key: PdfHighTileKey,
     val pageLocalRect: PdfPageTileRect,
-)
+) {
+    /** The plan may be older than the viewport; read only tiles still visible now. */
+    fun intersects(visiblePageRect: PdfPageTileRect): Boolean =
+        pageLocalRect.left < visiblePageRect.right && pageLocalRect.right > visiblePageRect.left &&
+            pageLocalRect.top < visiblePageRect.bottom && pageLocalRect.bottom > visiblePageRect.top
+}
 
 /**
  * Event-produced, immutable input for drawing one visible PDF page.
@@ -83,7 +88,10 @@ internal data class PdfDrawPlan(
         this.pageRectDocument == pageRectDocument &&
         this.pageRectLocal == pageRectLocal
 
-    /** HIGH tiles additionally require the exact viewport version and visible geometry. */
+    /** Only the owning viewport may reuse this plan; movement does not invalidate its tile bitmaps. */
+    fun canPresentHighIn(viewportId: Long): Boolean = this.viewportId == viewportId
+
+    /** Exact match is for demand/draw diagnostics, not the validity of cached HIGH pixels. */
     fun matchesViewport(
         viewportId: Long,
         viewportGeneration: Long,

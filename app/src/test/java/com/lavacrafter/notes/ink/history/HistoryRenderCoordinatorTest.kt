@@ -193,6 +193,56 @@ class HistoryRenderCoordinatorTest {
     }
 
     @Test
+    fun fastMovePresentsCachedCurrentViewportWithoutSchedulingHighRaster() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = coordinator(rasterizer)
+        val first = highRequest(content, 0)
+        val second = highRequest(content, 1)
+        try {
+            coordinator.publishDemand(demand(1L, listOf(first, second)))
+            assertTrue(eventually { coordinator.committedHighKeys().size == 2 })
+            coordinator.publishDemand(demand(2L, listOf(first)))
+
+            val fast = HistoryTileDemand.empty(3L, content).copy(
+                visiblePresentationHighKeys = setOf(second.key as HistoryHighKey),
+            )
+            coordinator.publishDemand(fast)
+
+            assertEquals(setOf(second.key), coordinator.committedHighKeys())
+            assertTrue(coordinator.highPresentation().currentKeysFor(1L).contains(second.key))
+            assertEquals(0, coordinator.snapshot().missingVisibleHighCount)
+            assertEquals(2, rasterizer.callCount.get())
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun fastMoveUncachedViewportDoesNotRasterUntilPanResumes() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = coordinator(rasterizer)
+        val first = highRequest(content, 0)
+        val second = highRequest(content, 1)
+        try {
+            coordinator.publishDemand(demand(1L, listOf(first)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(first.key) })
+
+            coordinator.publishDemand(HistoryTileDemand.empty(2L, content).copy(
+                visiblePresentationHighKeys = setOf(second.key as HistoryHighKey),
+            ))
+            assertTrue(coordinator.committedHighKeys().isEmpty())
+            assertTrue(coordinator.highPresentation().fallbackKeys.isEmpty())
+            assertEquals(1, rasterizer.callCount.get())
+
+            coordinator.publishDemand(demand(3L, listOf(second)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(second.key) })
+            assertEquals(2, rasterizer.callCount.get())
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun missingVisibleCoverageCancelsAnOffscreenInFlightRaster() {
         val rasterizer = FakeRasterizer(blockCall = 1, honorCancellation = true)
         val coordinator = coordinator(rasterizer)

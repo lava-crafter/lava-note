@@ -767,18 +767,21 @@ internal class HistoryRenderCoordinator(
     }
 
     private fun updateSameContentPresentationLocked(demand: HistoryTileDemand) {
-        if (demand.visibleHighKeys.isEmpty()) return
         val previousCurrent = committedHighKeys
         val previousFallback = fallbackHighKeys
         val previouslyPresented = (committedHighKeys + fallbackHighKeys)
             .filterTo(linkedSetOf(), highCache::contains)
-        committedHighKeys = demand.visibleHighKeys.filterTo(linkedSetOf(), highCache::contains)
-        fallbackHighKeys = if (committedHighKeys.containsAll(demand.visibleHighKeys)) {
+        committedHighKeys = demand.visiblePresentationHighKeys.filterTo(linkedSetOf(), highCache::contains)
+        fallbackHighKeys = if (committedHighKeys.containsAll(demand.visiblePresentationHighKeys)) {
             emptySet()
         } else {
             previouslyPresented.filterTo(linkedSetOf()) { key ->
                 key.scaleBucket != demand.targetHighBucket &&
-                    key.pageIdentity.content == demand.contentIdentity && highCache.contains(key)
+                    key.pageIdentity.content == demand.contentIdentity && highCache.contains(key) &&
+                    demand.visiblePresentationHighKeys.any { target ->
+                        key.pageIdentity.sameStablePage(target.pageIdentity) &&
+                            key.coreDocumentRectOrNull()?.intersects(target.coreDocumentRectOrNull() ?: return@any false) == true
+                    }
             }
         }
         if (previousCurrent != committedHighKeys || previousFallback != fallbackHighKeys) {
@@ -925,6 +928,7 @@ internal class HistoryRenderCoordinator(
         val activeKeys = buildSet<HistoryRasterKey> {
             addAll(demand?.visibleHighKeys.orEmpty())
             addAll(demand?.visibleBaseKeys.orEmpty())
+            addAll(committedHighKeys)
             addAll(fallbackHighKeys)
             addAll(continuityBaseKeys)
             addAll(demand?.guardHighKeys.orEmpty())
@@ -934,7 +938,8 @@ internal class HistoryRenderCoordinator(
         affectedKeys.forEach { key ->
             val lease = residentLeases[key] ?: return@forEach
             val priority = when {
-                key in demand?.visibleHighKeys.orEmpty() -> RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH
+                key in demand?.visibleHighKeys.orEmpty() || key in committedHighKeys ->
+                    RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH
                 key in demand?.visibleBaseKeys.orEmpty() -> RenderMemoryAllocator.Priority.VISIBLE_FALLBACK_BASE
                 key in fallbackHighKeys || key in continuityBaseKeys -> RenderMemoryAllocator.Priority.TRANSITION_HEADROOM
                 key in demand?.guardHighKeys.orEmpty() -> RenderMemoryAllocator.Priority.GUARD

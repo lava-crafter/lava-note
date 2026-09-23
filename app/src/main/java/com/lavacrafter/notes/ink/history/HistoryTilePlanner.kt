@@ -47,6 +47,13 @@ internal object HistoryTilePlanner {
         } else {
             emptyList()
         }
+        val presentationHighKeys = if (includeVisibleHigh) {
+            visibleHigh.mapTo(linkedSetOf()) { it.key as HistoryHighKey }
+        } else {
+            visiblePages.flatMapTo(linkedSetOf()) { page ->
+                highKeys(page, viewport, targetHighBucket)
+            }
+        }
         val guardHigh = if (includeVisibleHigh && guardPolicy == HistoryHighGuardPolicy.ONE_RING) {
             visiblePages.flatMap { page ->
                 highGuardRequests(
@@ -85,6 +92,7 @@ internal object HistoryTilePlanner {
             appendStrokeIds = appendStrokeIds,
             visibleBase = visibleBase,
             visibleHigh = visibleHigh,
+            visiblePresentationHighKeys = presentationHighKeys,
             guardHigh = guardHigh,
             nearPageBase = nearPageBase,
         )
@@ -154,6 +162,21 @@ internal object HistoryTilePlanner {
         val clipped = page.identity.documentRect.intersection(viewport) ?: return emptyList()
         val range = tileRange(page.identity.documentRect, clipped, bucket) ?: return emptyList()
         return requestsForRange(page, bucket, range, priority, completionStamp, invertYAxis)
+    }
+
+    /** Fixed-grid keys are cheap to look up on a fast move; no raster requests are created. */
+    private fun highKeys(
+        page: HistoryPageSnapshot,
+        viewport: HistoryRect,
+        bucket: HistoryScaleBucketId,
+    ): List<HistoryHighKey> {
+        val clipped = page.identity.documentRect.intersection(viewport) ?: return emptyList()
+        val range = tileRange(page.identity.documentRect, clipped, bucket) ?: return emptyList()
+        return buildList {
+            for (tileY in range.firstY..range.lastY) for (tileX in range.firstX..range.lastX) {
+                add(HistoryHighKey(page.identity, bucket, tileX, tileY))
+            }
+        }
     }
 
     private fun highGuardRequests(

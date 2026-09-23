@@ -283,6 +283,8 @@ internal data class HistoryTileDemand(
     val guardHigh: List<HistoryRasterRequest> = emptyList(),
     val nearPageBase: List<HistoryRasterRequest> = emptyList(),
     val budgetBlockedVisibleHighCount: Int = 0,
+    /** Current viewport HIGH keys to read from cache, even when motion suppresses new raster. */
+    val visiblePresentationHighKeys: Set<HistoryHighKey> = visibleHigh.mapTo(linkedSetOf()) { it.key as HistoryHighKey },
 ) {
     val requiredRequests: List<HistoryRasterRequest> = visibleBase + visibleHigh + guardHigh + nearPageBase
     val requestsByKey: Map<HistoryRasterKey, HistoryRasterRequest> = requiredRequests.associateBy { it.key }
@@ -294,6 +296,9 @@ internal data class HistoryTileDemand(
     val visibleHighKeysByPageId: Map<Long, Set<HistoryHighKey>> = visibleHigh
         .groupBy { it.page.identity.pageId }
         .mapValues { (_, requests) -> requests.mapTo(linkedSetOf()) { it.key as HistoryHighKey } }
+    val visiblePresentationHighKeysByPageId: Map<Long, Set<HistoryHighKey>> = visiblePresentationHighKeys
+        .groupBy { it.pageIdentity.pageId }
+        .mapValues { (_, keys) -> keys.toSet() }
     val mutationDirtyVisibleHighKeys: Set<HistoryHighKey> = visibleHigh.asSequence()
         .filter { request ->
             mutationDirtyBoundsByPageId[request.page.identity.pageId].orEmpty()

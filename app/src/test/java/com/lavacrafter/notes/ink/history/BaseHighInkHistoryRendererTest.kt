@@ -369,6 +369,65 @@ class BaseHighInkHistoryRendererTest {
     }
 
     @Test
+    fun fastMoveReusesCachedHighAcrossViewportWithoutRasterAndLeavesUncachedAreaAtBase() {
+        val rasterizer = ColorRasterizer(blockCall = null)
+        val renderer = renderer(rasterizer)
+        val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val first = state(DrawingData(), backgroundRenderer).copy(
+            canvasDimensions = Size(2_000, 100),
+        )
+        try {
+            renderer.prepare(first)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            val warmCalls = rasterizer.callCount.get()
+            var diagnostics: HistoryTileFrameDiagnostics? = null
+
+            val uncached = first.copy(
+                viewportRect = RectF(1_600f, 0f, 1_700f, 100f),
+                viewportTransform = CanvasViewportTransform(1f, -1_600f, 0f),
+                viewportInteraction = HistoryViewportInteraction.FastPanOrFling,
+                isFastScrolling = true,
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            )
+            renderer.prepare(uncached)
+            val baseFrame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            try {
+                renderer.render(Canvas(baseFrame), uncached)
+                assertEquals(128, Color.alpha(baseFrame.getPixel(50, 50)))
+                assertTrue(Color.red(baseFrame.getPixel(50, 50)) > 240)
+                val missingDiagnostics = requireNotNull(diagnostics)
+                assertTrue(missingDiagnostics.visibleTileCount > 0)
+                assertEquals(0, missingDiagnostics.exactHitCount)
+                assertTrue(missingDiagnostics.cacheMissSkipCount > 0)
+            } finally {
+                baseFrame.recycle()
+            }
+
+            val cached = first.copy(
+                viewportInteraction = HistoryViewportInteraction.FastPanOrFling,
+                isFastScrolling = true,
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            )
+            renderer.prepare(cached)
+            val highFrame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            try {
+                renderer.render(Canvas(highFrame), cached)
+                assertEquals(128, Color.alpha(highFrame.getPixel(50, 50)))
+                assertTrue(Color.blue(highFrame.getPixel(50, 50)) > 240)
+                val cachedDiagnostics = requireNotNull(diagnostics)
+                assertEquals(cachedDiagnostics.visibleTileCount, cachedDiagnostics.exactHitCount)
+                assertEquals(0, cachedDiagnostics.cacheMissSkipCount)
+            } finally {
+                highFrame.recycle()
+            }
+            assertEquals(warmCalls, rasterizer.callCount.get())
+        } finally {
+            renderer.close()
+            backgroundRenderer.close()
+        }
+    }
+
+    @Test
     fun drawnCurrentSnapshotConfirmsFinishedStrokeHandoffIdentity() {
         val rasterizer = ColorRasterizer(blockCall = null, renderedStrokeIds = setOf(42))
         val renderer = renderer(rasterizer)

@@ -82,8 +82,8 @@ class PageBackgroundRenderer(context: Context) {
         val visibleHighWorkingSetBytes: Long,
     )
 
-    /** Identical viewport notifications are redraws, not a new PDF demand revision. */
-    private data class PdfDemandSignature(
+    /** Raster work is keyed by resources and motion, not by each sub-tile viewport sample. */
+    internal data class PdfDemandSignature(
         val viewportId: Long,
         val viewportGeneration: Long,
         val motionState: PdfViewportMotionState,
@@ -92,7 +92,10 @@ class PageBackgroundRenderer(context: Context) {
         val visibleHigh: List<PdfRasterRequest>,
         val guardHigh: List<PdfRasterRequest>,
         val nearPageBase: List<PdfRasterRequest>,
-    )
+    ) {
+        fun sameRasterWorkAs(other: PdfDemandSignature): Boolean =
+            copy(viewportGeneration = other.viewportGeneration) == other
+    }
 
     private data class PublishedPdfDrawPlans(
         val plans: Map<Int, PdfDrawPlan>,
@@ -222,6 +225,8 @@ class PageBackgroundRenderer(context: Context) {
         pdfCoordinator?.trimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             invalidatePdfDrawPlans()
+            lastPdfDemandSignature = null
+            pdfDemandRevision = maxOf(pdfDemandRevision, pdfCoordinator?.snapshot()?.demandRevision ?: 0L)
         }
     }
 
@@ -479,18 +484,20 @@ class PageBackgroundRenderer(context: Context) {
                 }
         }
 
-        val demandRevision = nextPdfDemandRevision(
-            PdfDemandSignature(
-                viewportId = state.pdfViewportId,
-                viewportGeneration = state.viewportGeneration,
-                motionState = state.pdfMotion.state,
-                selectedBucket = selectedBucket,
-                visibleBase = visibleBase,
-                visibleHigh = visibleHigh,
-                guardHigh = guardHigh,
-                nearPageBase = nearPageBase,
-            ),
+        val signature = PdfDemandSignature(
+            viewportId = state.pdfViewportId,
+            viewportGeneration = state.viewportGeneration,
+            motionState = state.pdfMotion.state,
+            selectedBucket = selectedBucket,
+            visibleBase = visibleBase,
+            visibleHigh = visibleHigh,
+            guardHigh = guardHigh,
+            nearPageBase = nearPageBase,
         )
+        val demandChanged = lastPdfDemandSignature?.sameRasterWorkAs(signature) != true
+        lastPdfDemandSignature = signature
+        if (demandChanged) pdfDemandRevision += 1L
+        val demandRevision = pdfDemandRevision
         val drawPlans = scheduledPages.associate { page ->
             page.documentPageIndex to PdfDrawPlan(
                 noteId = noteId,
@@ -519,17 +526,19 @@ class PageBackgroundRenderer(context: Context) {
             )
         }
         publishedPdfDrawPlans = PublishedPdfDrawPlans(drawPlans, highEnabled = true)
-        coordinator.publishDemand(
-            PdfTileDemand(
-                revision = demandRevision,
-                visibleBase = visibleBase,
-                visibleHigh = visibleHigh,
-                guardHigh = guardHigh,
-                nearPageBase = nearPageBase,
-            ),
-        )
-        // A fully warm demand has no ResourceReady callback. Request a draw through the existing
-        // UI bridge so the draw-only path and its diagnostics reflect the newly published plan.
+        if (demandChanged) {
+            coordinator.publishDemand(
+                PdfTileDemand(
+                    revision = demandRevision,
+                    visibleBase = visibleBase,
+                    visibleHigh = visibleHigh,
+                    guardHigh = guardHigh,
+                    nearPageBase = nearPageBase,
+                ),
+            )
+        }
+        // A fully warm demand has no ResourceReady callback. Keep diagnostics at the latest
+        // viewport generation even when its raster work set was unchanged.
         if (pdfDiagnosticsEnabled) {
             scheduledPages.forEach { page ->
                 publishPdfDrawDiagnostics(
@@ -549,14 +558,9 @@ class PageBackgroundRenderer(context: Context) {
                 )
             }
         }
+        // Draw-plan publication still invalidates even if raster work is unchanged: a content or
+        // layout event can change what is drawn without moving the viewport.
         onPdfDemandPublished?.invoke()
-    }
-
-    private fun nextPdfDemandRevision(signature: PdfDemandSignature): Long {
-        if (signature == lastPdfDemandSignature) return pdfDemandRevision
-        lastPdfDemandSignature = signature
-        pdfDemandRevision += 1L
-        return pdfDemandRevision
     }
 
     private fun pdfGuardDirection(scrollDirection: ScrollDirection): PdfTileGuardDirection = when (scrollDirection) {
@@ -726,17 +730,18 @@ class PageBackgroundRenderer(context: Context) {
             }
             if (!publishedPlans.highEnabled ||
                 publishedPdfDrawPlans !== publishedPlans ||
-                !plan.matchesViewport(
-                    state.pdfViewportId,
-                    state.viewportGeneration,
-                    canonicalVisibleLocal,
-                )
+                !plan.canPresentHighIn(state.pdfViewportId)
             ) {
                 recordPdfPlanPending(noteId, pageIndex, plan)
                 return
             }
 
-            if (pdfDiagnosticsEnabled) {
+            val exactPlan = plan.matchesViewport(
+                state.pdfViewportId,
+                state.viewportGeneration,
+                canonicalVisibleLocal,
+            )
+            if (pdfDiagnosticsEnabled && exactPlan) {
                 val targetKeys = plan.targetTiles.map { it.key }
                 logPdfDemandDrawMismatchIfNeeded(
                     coordinator = coordinator,
@@ -752,11 +757,13 @@ class PageBackgroundRenderer(context: Context) {
 
             plan.fallbackTiles.forEach { tile ->
                 if (publishedPdfDrawPlans !== publishedPlans) return@forEach
+                if (!tile.intersects(visibleLocal)) return@forEach
                 val snapshot = coordinator.getHigh(tile.key) ?: return@forEach
                 drawHighTileBitmap(canvas, snapshot, pageRect, visibleRect, tile.pageLocalRect)
             }
             plan.targetTiles.forEach { tile ->
                 if (publishedPdfDrawPlans !== publishedPlans) return@forEach
+                if (!tile.intersects(visibleLocal)) return@forEach
                 val snapshot = coordinator.getHigh(tile.key) ?: return@forEach
                 if (drawHighTileBitmap(canvas, snapshot, pageRect, visibleRect, tile.pageLocalRect)) {
                     highDrawCount += 1
@@ -766,7 +773,7 @@ class PageBackgroundRenderer(context: Context) {
                 recordPdfPlanPending(noteId, pageIndex, plan)
                 return
             }
-            if (pdfDiagnosticsEnabled) {
+            if (pdfDiagnosticsEnabled && exactPlan) {
                 publishPdfDrawDiagnostics(
                     noteId = noteId,
                     sourcePath = sourcePath,
@@ -783,14 +790,16 @@ class PageBackgroundRenderer(context: Context) {
                     visibleExactWorkingSetBytes = plan.targetVisibleWorkingSetBytes,
                 )
             }
-            CanvasPerformanceMetrics.recordPdfQuality(
-                noteId = noteId,
-                pageIndex = pageIndex,
-                targetBucket = plan.desiredTargetBucket.scalePermille,
-                drawnBucket = plan.targetBucket.scalePermille.takeIf { highDrawCount > 0 },
-                visibleTiles = plan.targetTiles.size,
-                drawnTiles = highDrawCount,
-            )
+            if (exactPlan) {
+                CanvasPerformanceMetrics.recordPdfQuality(
+                    noteId = noteId,
+                    pageIndex = pageIndex,
+                    targetBucket = plan.desiredTargetBucket.scalePermille,
+                    drawnBucket = plan.targetBucket.scalePermille.takeIf { highDrawCount > 0 },
+                    visibleTiles = plan.targetTiles.size,
+                    drawnTiles = highDrawCount,
+                )
+            }
         } finally {
             drawPass?.close()
             if (recordDrawTiming && pageContent?.type == PageContentType.PDF) {
