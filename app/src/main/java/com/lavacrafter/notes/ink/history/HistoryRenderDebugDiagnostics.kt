@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.ink.history
 
+import android.graphics.RectF
 import android.os.SystemClock
 import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.ink.HistoryTileFrameDiagnostics
@@ -34,11 +35,164 @@ data class HistoryRenderDebugSnapshot(
     val observedUptimeMs: Long,
 )
 
+/** Opt-in, note-scoped short trace. Only transitions and relevant cache removals are retained. */
+data class HistoryRenderTraceTile(
+    val pageId: Long,
+    val tileX: Int,
+    val tileY: Int,
+    val bucketPermille: Int,
+    val contentIdentity: HistoryContentIdentity,
+    val cachePresent: Boolean,
+    val inCurrent: Boolean,
+    val inFallback: Boolean,
+    val drawnSource: String,
+)
+
+data class HistoryRenderTraceEvent(
+    val kind: String,
+    val observedUptimeMs: Long,
+    val noteId: Long?,
+    val branchId: String?,
+    val frameId: Long,
+    val viewportGeneration: Long,
+    val sceneGeneration: Long,
+    val actualViewport: RectF?,
+    val plannedViewport: RectF?,
+    val demandRevision: Long,
+    val motion: String,
+    val velocityX: Float,
+    val velocityY: Float,
+    val velocitySampleAgeMs: Long,
+    val tiles: List<HistoryRenderTraceTile>,
+)
+
 object HistoryRenderDebugDiagnostics {
     private const val MAX_SNAPSHOTS = 64
     private const val MAX_SNAPSHOT_HISTORY = 512
     private val snapshots = LinkedHashMap<String, HistoryRenderDebugSnapshot>()
     private val history = ArrayDeque<HistoryRenderDebugSnapshot>()
+    private const val MAX_TRACE_DURATION_MS = 20_000L
+    private const val MAX_TRACE_EVENTS = 128
+    private const val MAX_TRACE_TILES = 16
+
+    private class ShortTrace(val noteId: Long, val deadlineMs: Long) {
+        val events = ArrayDeque<HistoryRenderTraceEvent>()
+        var lastSignature: Pair<String, List<HistoryRenderTraceTile>>? = null
+        val recentVisibleKeys = linkedSetOf<HistoryHighKey>()
+    }
+
+    @Volatile private var shortTrace: ShortTrace? = null
+
+    /** Arm immediately before the warm → cross-tile → far-hold → UP gesture (and screen recording). */
+    @Synchronized
+    fun startShortTraceForNote(noteId: Long, durationMs: Long = MAX_TRACE_DURATION_MS) {
+        if (!BuildConfig.DEBUG) return
+        shortTrace = ShortTrace(noteId, SystemClock.uptimeMillis() + durationMs.coerceIn(1L, MAX_TRACE_DURATION_MS))
+    }
+
+    @Synchronized
+    fun shortTraceForNote(noteId: Long): List<HistoryRenderTraceEvent> =
+        shortTrace?.takeIf { it.noteId == noteId }?.events?.toList().orEmpty()
+
+    internal fun isTracing(noteId: Long?): Boolean = BuildConfig.DEBUG &&
+        shortTrace?.let { it.noteId == noteId && SystemClock.uptimeMillis() <= it.deadlineMs } == true
+
+    internal fun recordFrame(
+        state: InkHistoryRenderState,
+        plannedViewport: HistoryRect?,
+        demandRevision: Long,
+        presentation: HistoryHighPresentation,
+        visibleKeys: Set<HistoryHighKey>,
+        drawnSources: Map<HistoryHighKey, String>,
+        baseSources: Map<Long, String>,
+        getHigh: (HistoryHighKey) -> HistoryBitmapSnapshot<HistoryHighKey>?,
+    ) {
+        if (!isTracing(state.noteId)) return
+        val tiles = visibleKeys.take(MAX_TRACE_TILES).map { key ->
+            val fallback = drawnSources.entries.firstOrNull { (drawnKey, source) ->
+                source == "FALLBACK_HIGH" && drawnKey.pageIdentity.pageId == key.pageIdentity.pageId &&
+                    drawnKey.coreDocumentRectOrNull()?.intersects(key.coreDocumentRectOrNull() ?: return@firstOrNull false) == true
+            }
+            HistoryRenderTraceTile(
+                pageId = key.pageIdentity.pageId,
+                tileX = key.tileX,
+                tileY = key.tileY,
+                bucketPermille = key.scaleBucket.permille,
+                contentIdentity = key.pageIdentity.content,
+                cachePresent = getHigh(key)?.isDrawable == true,
+                inCurrent = key in presentation.currentKeys,
+                inFallback = key in presentation.fallbackKeys,
+                drawnSource = drawnSources[key] ?: fallback?.value ?: baseSources[key.pageIdentity.pageId] ?: "VECTOR",
+            )
+        }
+        val signature = "${state.viewportInteraction}:${plannedViewport != state.viewportRect?.let(HistoryRect::from)}" to tiles
+        synchronized(this) {
+            val trace = shortTrace?.takeIf { it.noteId == state.noteId && SystemClock.uptimeMillis() <= it.deadlineMs }
+                ?: return
+            trace.recentVisibleKeys += visibleKeys.take(MAX_TRACE_TILES)
+            while (trace.recentVisibleKeys.size > MAX_TRACE_TILES * 4) {
+                trace.recentVisibleKeys.remove(trace.recentVisibleKeys.first())
+            }
+            if (trace.lastSignature == signature) return
+            trace.lastSignature = signature
+            trace.add(
+                HistoryRenderTraceEvent(
+                    kind = "FRAME_CHANGE",
+                    observedUptimeMs = SystemClock.uptimeMillis(),
+                    noteId = state.noteId,
+                    branchId = state.activeBranchId,
+                    frameId = state.historyFrameId,
+                    viewportGeneration = state.viewportGeneration,
+                    sceneGeneration = state.sceneGeneration,
+                    actualViewport = state.viewportRect?.let(::RectF),
+                    plannedViewport = plannedViewport?.toRectF(),
+                    demandRevision = demandRevision,
+                    motion = state.viewportInteraction.name,
+                    velocityX = state.viewportMotion.velocityX,
+                    velocityY = state.viewportMotion.velocityY,
+                    velocitySampleAgeMs = state.viewportMotion.sampleAgeMs,
+                    tiles = tiles,
+                ),
+            )
+        }
+    }
+
+    @Synchronized
+    internal fun recordHighRemoval(key: HistoryHighKey) {
+        if (!BuildConfig.DEBUG) return
+        val trace = shortTrace?.takeIf { it.noteId == key.pageIdentity.content.noteId &&
+            SystemClock.uptimeMillis() <= it.deadlineMs && key in it.recentVisibleKeys } ?: return
+        val previous = trace.events.lastOrNull()
+        trace.add(
+            HistoryRenderTraceEvent(
+                kind = "VISIBLE_HIGH_REMOVED",
+                observedUptimeMs = SystemClock.uptimeMillis(),
+                noteId = key.pageIdentity.content.noteId,
+                branchId = key.pageIdentity.content.branchId,
+                frameId = previous?.frameId ?: 0L,
+                viewportGeneration = previous?.viewportGeneration ?: 0L,
+                sceneGeneration = previous?.sceneGeneration ?: 0L,
+                actualViewport = previous?.actualViewport,
+                plannedViewport = previous?.plannedViewport,
+                demandRevision = previous?.demandRevision ?: 0L,
+                motion = previous?.motion.orEmpty(),
+                velocityX = previous?.velocityX ?: 0f,
+                velocityY = previous?.velocityY ?: 0f,
+                velocitySampleAgeMs = previous?.velocitySampleAgeMs ?: Long.MAX_VALUE,
+                tiles = listOf(HistoryRenderTraceTile(
+                    key.pageIdentity.pageId, key.tileX, key.tileY, key.scaleBucket.permille,
+                    key.pageIdentity.content, false, false, false, "EVICTED",
+                )),
+            ),
+        )
+    }
+
+    private fun HistoryHighKey.coreDocumentRectOrNull(): HistoryRect? = HistoryTilePlanner.coreRectFor(this)
+
+    private fun ShortTrace.add(event: HistoryRenderTraceEvent) {
+        events.addLast(event)
+        while (events.size > MAX_TRACE_EVENTS) events.removeFirst()
+    }
 
     internal fun publish(
         state: InkHistoryRenderState,
@@ -99,5 +253,6 @@ object HistoryRenderDebugDiagnostics {
     fun clear() {
         snapshots.clear()
         history.clear()
+        shortTrace = null
     }
 }

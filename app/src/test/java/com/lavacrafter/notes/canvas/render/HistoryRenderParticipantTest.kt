@@ -7,6 +7,7 @@ import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -78,6 +79,59 @@ class HistoryRenderParticipantTest {
 
         assertEquals(1, coverageRequests)
         assertEquals(setOf(CanvasRenderResourceKind.InkHistory), update.invalidateResources)
+    }
+
+    @Test
+    fun cacheHitCoverageInvalidationIsForwardedWithoutResourceReadyAndOnlyOncePerBatch() {
+        var requests = 0
+        val motion = CanvasViewportMotionTracker().resolve(
+            CanvasViewportMotionInput(RectF(0f, 0f, 100f, 100f), 1f, 1f, true, false, false, false),
+        )
+        val context = CanvasRenderContext(testScene(), motion, motion.anchorGeneration, true, 1L)
+        val participant = HistoryRenderParticipant(onCoveragePlanRequested = { _, _ ->
+            requests += 1
+            CanvasRenderUiUpdate(invalidateResources = setOf(CanvasRenderResourceKind.InkHistory))
+        })
+
+        val update = participant.onRenderEvent(context, CanvasRenderEvent.Batch(listOf(
+            CanvasRenderEvent.ViewportChanged(context.sceneSnapshot), CanvasRenderEvent.InteractionEnded,
+        )))
+
+        assertEquals(1, requests)
+        assertEquals(setOf(CanvasRenderResourceKind.InkHistory), update.invalidateResources)
+        assertTrue(update.requestPlanCycle.not())
+    }
+
+    @Test
+    fun cacheOnlyPlanChangePostsSingleBatchedFrameWithoutFurtherInput() {
+        val uiTasks = ArrayDeque<Runnable>()
+        val frameTasks = ArrayDeque<Runnable>()
+        val delivered = mutableListOf<Set<CanvasRenderResourceKind>>()
+        val coordinator = CanvasRenderCoordinator(
+            postToUi = uiTasks::addLast,
+            postToFrame = frameTasks::addLast,
+            postFrameInvalidate = { delivered += it },
+        )
+        var presentationChanged = false
+        coordinator.register(HistoryRenderParticipant(onCoveragePlanRequested = { _, _ ->
+            CanvasRenderUiUpdate(invalidateResources = if (presentationChanged) {
+                setOf(CanvasRenderResourceKind.InkHistory)
+            } else emptySet())
+        }))
+        val scene = testScene()
+        val motion = CanvasViewportMotionInput(RectF(0f, 0f, 100f, 100f), 1f, 1f, true, false, false, false)
+        coordinator.dispatch(CanvasRenderEvent.ScenePublished(scene), motion)
+        uiTasks.removeFirst().run()
+        assertTrue(frameTasks.isEmpty())
+
+        presentationChanged = true // Existing HIGH was admitted by the next viewport plan, not rasterized.
+        coordinator.dispatch(CanvasRenderEvent.ViewportChanged(scene), motion)
+        uiTasks.removeFirst().run()
+        assertEquals(1, frameTasks.size)
+        frameTasks.removeFirst().run()
+        assertEquals(listOf(setOf(CanvasRenderResourceKind.InkHistory)), delivered)
+        assertTrue(uiTasks.isEmpty())
+        coordinator.detach()
     }
 
     @Test

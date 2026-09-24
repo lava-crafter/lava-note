@@ -21,6 +21,7 @@ import com.lavacrafter.notes.ink.HistoryTileFrameDiagnostics
 import com.lavacrafter.notes.ink.HistoryTileQualityContract
 import com.lavacrafter.notes.ink.HistoryPrefetchEnvironment
 import com.lavacrafter.notes.ink.HistoryPrefetchThermalLevel
+import com.lavacrafter.notes.ink.HistoryViewportInteraction
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.InkHistoryRenderer
 import com.lavacrafter.notes.ink.RenderMemoryCoordinator
@@ -57,6 +58,7 @@ internal class BaseHighInkHistoryRenderer(
 
     companion object {
         private const val BASE_CACHE_RATIO = 0.45f
+        private const val MAX_DRAW_LOOKUP_KEYS = 64
         private val OWNER_SEQUENCE = AtomicLong(0L)
 
         fun create(context: Context): BaseHighInkHistoryRenderer {
@@ -92,6 +94,8 @@ internal class BaseHighInkHistoryRenderer(
     private var sourceMutationKind: HistoryMutationKind = HistoryMutationKind.NONE
     private var sourceMutationAnalysis: MutationAnalysis? = null
     private var demand: HistoryTileDemand? = null
+    private var preparedViewport: HistoryRect? = null
+    private var preparedStableScale: Float? = null
     @Volatile private var readyCallback: ((HistoryTileCachedEvent) -> Unit)? = null
 
     override fun usesEventDrivenDemand(): Boolean = true
@@ -102,6 +106,8 @@ internal class BaseHighInkHistoryRenderer(
         val identity = HistorySceneSnapshotFactory.identityFor(state)
         if (viewport == null || identity == null) {
             demand = null
+            preparedViewport = null
+            preparedStableScale = null
             coordinator.clearDemand()
             return
         }
@@ -122,6 +128,8 @@ internal class BaseHighInkHistoryRenderer(
             // state arrives; render() can bridge an append-safe handoff from that scene.
             if (currentScene == null) {
                 demand = null
+                preparedViewport = null
+                preparedStableScale = null
                 coordinator.clearDemand()
             }
             return
@@ -217,6 +225,8 @@ internal class BaseHighInkHistoryRenderer(
             appendStrokeIds = mutationAnalysis?.appendStrokeIds.orEmpty(),
         )
         demand = coordinator.publishDemand(planned)
+        preparedViewport = viewport
+        preparedStableScale = state.stableRenderScale
         if (!coordinator.mutationTransitionKind().isBoundedTransition) clearMutationSource()
         state.onHistoryInvalidationConsumed?.invoke(state.contentRevision)
     }
@@ -241,7 +251,36 @@ internal class BaseHighInkHistoryRenderer(
         val presentation = coordinator.highPresentation()
         val committedKeys = presentation.currentKeys
         val fallbackKeys = presentation.fallbackKeys
+        val viewportAheadOfPlan = viewport != preparedViewport
+        // A stale viewport may already have a resident guard or previously visible HIGH tile.
+        // Enumerate only the actual visible fixed-grid keys, never scan the cache or raster here.
+        val actualVisibleKeys: Set<HistoryHighKey>? = if (viewportAheadOfPlan) {
+            val keys = linkedSetOf<HistoryHighKey>()
+            var overflow = false
+            for (page in visiblePages) {
+                val pageKeys = HistoryTilePlanner.visibleHighKeys(
+                    page, viewport, currentDemand.targetHighBucket, MAX_DRAW_LOOKUP_KEYS - keys.size,
+                )
+                if (pageKeys == null) {
+                    overflow = true
+                    break
+                }
+                keys += pageKeys
+            }
+            keys.takeUnless { overflow }
+        } else null
+        val allowUnplannedHigh = viewportAheadOfPlan && actualVisibleKeys != null &&
+            presentation.mutationKind == HistoryMutationKind.NONE &&
+            currentDemand.mutationKind == HistoryMutationKind.NONE &&
+            !state.deferCacheMisses && state.viewportInteraction != HistoryViewportInteraction.Zoom &&
+            !state.viewportScaleUnsettled && !state.pdfZoomingOutActive &&
+            state.stableRenderScale == preparedStableScale
         val renderedStrokeIds = linkedSetOf<Int>()
+        val drawnSources = if (BuildConfig.DEBUG && HistoryRenderDebugDiagnostics.isTracing(state.noteId)) {
+            linkedMapOf<HistoryHighKey, String>()
+        } else null
+        val baseSources = if (drawnSources != null) linkedMapOf<Long, String>() else null
+        val drawnAheadOfPlanKeys = if (viewportAheadOfPlan) linkedSetOf<HistoryHighKey>() else null
         var drawnHighCount = 0
         var baseFallbackCount = 0
         var continuityBaseCount = 0
@@ -254,13 +293,21 @@ internal class BaseHighInkHistoryRenderer(
                 canvas.concat(state.viewportTransform.documentToScreenMatrix())
                 canvas.clipRect(viewport.toRectF())
                 visiblePages.forEach { page ->
-                    val highSnapshots = presentation.currentKeysFor(page.identity.pageId).asSequence()
+                    val plannedHighSnapshots = presentation.currentKeysFor(page.identity.pageId).asSequence()
                         .filter { key ->
                             key.pageIdentity.sameStablePage(page.identity) &&
                                 key.coreDocumentRectOrNull()?.intersects(viewport) == true
                         }
                         .mapNotNull(coordinator::getHigh)
                         .toList()
+                    val unplannedHighSnapshots = if (allowUnplannedHigh) {
+                        actualVisibleKeys.orEmpty().asSequence()
+                            .filter { it.pageIdentity == page.identity && it !in committedKeys }
+                            .mapNotNull(coordinator::getHigh)
+                            .filter { it.isDrawable }
+                            .toList()
+                    } else emptyList()
+                    val highSnapshots = plannedHighSnapshots + unplannedHighSnapshots
                     val fallbackSnapshots = presentation.fallbackKeysFor(page.identity.pageId).asSequence()
                         .filter { key ->
                             key.pageIdentity.sameStablePage(page.identity) &&
@@ -354,9 +401,14 @@ internal class BaseHighInkHistoryRenderer(
                             }
                         }
                     }
-                    val pageDemandHigh = currentDemand.visiblePresentationHighKeysByPageId[page.identity.pageId].orEmpty()
-                    val baseContributesVisiblePixels = pageDemandHigh.isEmpty() ||
-                        !pageDemandHigh.all { it in committedKeys }
+                    val pageDemandHigh = if (viewportAheadOfPlan) {
+                        actualVisibleKeys?.filterTo(linkedSetOf()) { it.pageIdentity == page.identity }.orEmpty()
+                    } else currentDemand.visiblePresentationHighKeysByPageId[page.identity.pageId].orEmpty()
+                    baseSources?.set(page.identity.pageId, if (displayedBaseSnapshot == null) "VECTOR" else "BASE")
+                    val baseContributesVisiblePixels = (viewportAheadOfPlan && actualVisibleKeys == null) ||
+                        pageDemandHigh.isEmpty() || !pageDemandHigh.all { key ->
+                            key in committedKeys || (allowUnplannedHigh && highSnapshots.any { it.key == key && it.isDrawable })
+                        }
                     if (baseContributesVisiblePixels && displayedBaseSnapshot != null) {
                         val density = displayedBaseSnapshot.renderScale / state.viewportTransform.safeScale
                         minimumVisibleEffectiveDensity = minOf(minimumVisibleEffectiveDensity ?: density, density)
@@ -373,6 +425,7 @@ internal class BaseHighInkHistoryRenderer(
                         }
                         if (drawHigh(canvas, snapshot, claimedFallbackRects + mutationExclusions)) {
                             drawnHighCount += 1
+                            drawnSources?.set(snapshot.key, "FALLBACK_HIGH")
                             val density = snapshot.renderScale / state.viewportTransform.safeScale
                             minimumVisibleEffectiveDensity = minOf(minimumVisibleEffectiveDensity ?: density, density)
                             if (density + HistoryTileQualityContract.DENSITY_EPSILON <
@@ -385,6 +438,8 @@ internal class BaseHighInkHistoryRenderer(
                     highSnapshots.forEach { snapshot ->
                         if (drawHigh(canvas, snapshot)) {
                             drawnHighCount += 1
+                            drawnAheadOfPlanKeys?.add(snapshot.key)
+                            drawnSources?.set(snapshot.key, if (snapshot in unplannedHighSnapshots) "CACHE_HIGH" else "CURRENT_HIGH")
                             val density = snapshot.renderScale / state.viewportTransform.safeScale
                             minimumVisibleEffectiveDensity = minOf(minimumVisibleEffectiveDensity ?: density, density)
                             if (density + HistoryTileQualityContract.DENSITY_EPSILON <
@@ -414,6 +469,18 @@ internal class BaseHighInkHistoryRenderer(
                         )
                     }
                 }
+                if (drawnSources != null && baseSources != null) {
+                    HistoryRenderDebugDiagnostics.recordFrame(
+                        state = state,
+                        plannedViewport = preparedViewport,
+                        demandRevision = currentDemand.revision,
+                        presentation = presentation,
+                        visibleKeys = if (viewportAheadOfPlan) actualVisibleKeys.orEmpty() else currentDemand.visiblePresentationHighKeys,
+                        drawnSources = drawnSources,
+                        baseSources = baseSources,
+                        getHigh = coordinator::getHigh,
+                    )
+                }
             } finally {
                 canvas.restoreToCount(rootSave)
             }
@@ -422,11 +489,16 @@ internal class BaseHighInkHistoryRenderer(
 
         // Frame coverage is a presentation question. FAST_MOVE may have no raster requests while
         // every visible HIGH tile is already in the cache.
-        val visibleHighKeys = currentDemand.visiblePresentationHighKeys
-        val committedCurrentCount = visibleHighKeys.count { it in committedKeys && coordinator.getHigh(it) != null }
+        val visibleHighKeys = if (viewportAheadOfPlan) actualVisibleKeys.orEmpty() else currentDemand.visiblePresentationHighKeys
+        val committedCurrentCount = visibleHighKeys.count { key ->
+            if (viewportAheadOfPlan) key in drawnAheadOfPlanKeys.orEmpty() ||
+                (key in committedKeys && coordinator.getHigh(key)?.let { it.bitmap == null } == true)
+            else key in committedKeys && coordinator.getHigh(key) != null
+        }
         val coordinatorSnapshot = coordinator.snapshot()
-        val exactMissCount = (visibleHighKeys.size - committedCurrentCount).coerceAtLeast(0)
-        val visibleInkTileCount = if (currentDemand.visibleHigh.isNotEmpty()) {
+        val exactMissCount = if (viewportAheadOfPlan && actualVisibleKeys == null) 1 else
+            (visibleHighKeys.size - committedCurrentCount).coerceAtLeast(0)
+        val visibleInkTileCount = if (!viewportAheadOfPlan && currentDemand.visibleHigh.isNotEmpty()) {
             currentDemand.visibleHigh.count { request ->
                 request.page.strokeSequence().any { stroke ->
                     stroke.documentBounds?.intersects(request.renderDocumentRect) != false
@@ -438,11 +510,11 @@ internal class BaseHighInkHistoryRenderer(
             visibleHighKeys.count { key -> coordinator.getHigh(key)?.renderedStrokeIds?.isNotEmpty() == true }
         }
         val visibleEmptyTileCount = visibleHighKeys.count { key ->
-            key in committedKeys && coordinator.getHigh(key)?.bitmap == null
+            (key in committedKeys || allowUnplannedHigh) && coordinator.getHigh(key)?.bitmap == null
         }
         val frameDiagnostics = HistoryTileFrameDiagnostics(
                 frameId = state.historyFrameId,
-                visibleTileCount = visibleHighKeys.size,
+                visibleTileCount = visibleHighKeys.size + if (viewportAheadOfPlan && actualVisibleKeys == null) 1 else 0,
                 visibleTileRange = visibleHighKeys.boundsLabel(),
                 // Draw-only BASE/HIGH never performs a synchronous current-frame raster.
                 renderedCurrentCount = 0,
@@ -475,7 +547,7 @@ internal class BaseHighInkHistoryRenderer(
                     key != null && (coordinator.getBase(key) != null || coordinator.getContinuityBase(page.identity) != null)
                 },
                 pendingExactComplete = exactMissCount == 0,
-                targetRequiredTileCount = visibleHighKeys.size,
+                targetRequiredTileCount = visibleHighKeys.size + if (viewportAheadOfPlan && actualVisibleKeys == null) 1 else 0,
                 targetExactCandidateCount = committedCurrentCount,
                 replacementCommitted = visibleHighKeys.isNotEmpty() && exactMissCount == 0,
                 minimumReachableViewportScale = state.minimumReachableViewportScale,
@@ -499,16 +571,23 @@ internal class BaseHighInkHistoryRenderer(
 
     override fun prefetch(state: InkHistoryRenderState) = Unit
     override fun hasPendingPrefetchWork(): Boolean = coordinator.hasPendingWork()
-    override fun cacheRevision(): Long = coordinator.snapshot().presentationGeneration
+    override fun cacheRevision(): Long = coordinator.presentationGeneration()
 
     override fun cancelPrefetch(reason: String) = Unit
 
-    override fun clearDemand() = coordinator.clearDemand()
+    override fun clearDemand() {
+        demand = null
+        preparedViewport = null
+        preparedStableScale = null
+        coordinator.clearDemand()
+    }
 
     override fun clearCache() {
         scene = null
         clearMutationSource()
         demand = null
+        preparedViewport = null
+        preparedStableScale = null
         stableScaleBucket.reset()
         coordinator.clear()
     }
@@ -523,6 +602,8 @@ internal class BaseHighInkHistoryRenderer(
             scene = null
             clearMutationSource()
             demand = null
+            preparedViewport = null
+            preparedStableScale = null
             stableScaleBucket.reset()
         }
         coordinator.trimMemory(level)

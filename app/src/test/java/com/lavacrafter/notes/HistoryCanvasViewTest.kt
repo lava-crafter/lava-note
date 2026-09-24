@@ -20,6 +20,7 @@ import com.lavacrafter.notes.ink.InkHistoryRenderer
 import com.lavacrafter.notes.ink.shouldSuppressNewHistoryTileRenders
 import com.lavacrafter.notes.canvas.render.CanvasRenderContext
 import com.lavacrafter.notes.canvas.render.CanvasRenderEvent
+import com.lavacrafter.notes.canvas.render.CanvasRenderResourceKind
 import com.lavacrafter.notes.canvas.render.CanvasViewportMotionSnapshot
 import com.lavacrafter.notes.canvas.render.CanvasViewportMotionState
 import com.lavacrafter.notes.canvas.scene.CanvasSceneCoordinator
@@ -892,6 +893,29 @@ class HistoryCanvasViewTest {
     }
 
     @Test
+    fun cachedPresentationChangeRequestsHistoryRedrawWithoutRasterCompletion() {
+        val renderer = RecordingDemandHistoryRenderer()
+        val view = testHistoryCanvasView(historyRenderer = renderer)
+        view.applyRenderInputs(renderInputs(DrawingData()))
+        view.layout(0, 0, 100, 100)
+        val context = coordinatorRenderContext()
+        view.applyCanvasRenderContext(context)
+
+        renderer.changePresentationOnPrepare = true // A cache-hit-only viewport plan.
+        val changed = view.requestHistoryCoveragePlanFromCoordinator(
+            context, CanvasRenderEvent.ViewportChanged(context.sceneSnapshot),
+        )
+        assertEquals(setOf(CanvasRenderResourceKind.InkHistory), changed.invalidateResources)
+
+        renderer.changePresentationOnPrepare = false
+        val unchanged = view.requestHistoryCoveragePlanFromCoordinator(
+            context, CanvasRenderEvent.ViewportChanged(context.sceneSnapshot),
+        )
+        assertTrue(unchanged.invalidateResources.isEmpty())
+        assertEquals(2, renderer.preparedStates.size)
+    }
+
+    @Test
     fun standaloneEventDrivenDemandKeepsCompletionWakeupWhenPreparedFromDraw() {
         val historyRenderer = RecordingDemandHistoryRenderer()
         val view = testHistoryCanvasView(historyRenderer = historyRenderer)
@@ -1395,12 +1419,17 @@ class HistoryCanvasViewTest {
     private class RecordingDemandHistoryRenderer : InkHistoryRenderer {
         val preparedStates = mutableListOf<InkHistoryRenderState>()
         val prefetchStates = mutableListOf<InkHistoryRenderState>()
+        var changePresentationOnPrepare = false
+        private var presentationGeneration = 0L
 
         override fun usesEventDrivenDemand(): Boolean = true
 
         override fun prepare(state: InkHistoryRenderState) {
             preparedStates += state
+            if (changePresentationOnPrepare) presentationGeneration += 1L
         }
+
+        override fun cacheRevision(): Long = presentationGeneration
 
         override fun render(
             canvas: Canvas,

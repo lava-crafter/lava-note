@@ -63,6 +63,7 @@ import com.lavacrafter.notes.ink.history.HistoryContentIdentity
 import com.lavacrafter.notes.ink.history.HistorySceneSnapshotFactory
 import com.lavacrafter.notes.canvas.render.CanvasRenderContext
 import com.lavacrafter.notes.canvas.render.CanvasRenderEvent
+import com.lavacrafter.notes.canvas.render.CanvasRenderResourceKind
 import com.lavacrafter.notes.canvas.render.CanvasRenderUiUpdate
 import com.lavacrafter.notes.canvas.render.CanvasViewportMotionSnapshot
 import com.lavacrafter.notes.canvas.render.CanvasViewportMotionState
@@ -1326,6 +1327,7 @@ class HistoryCanvasView : View {
         if (!context.renderingActive || !renderingActive) return CanvasRenderUiUpdate()
         val state = snapshotRenderState() ?: return CanvasRenderUiUpdate()
         if (historyRenderer.usesEventDrivenDemand()) {
+            val previousPresentation = historyRenderer.cacheRevision()
             val interaction = when (context.motion.state) {
                 CanvasViewportMotionState.Settled -> HistoryViewportInteraction.Settled
                 CanvasViewportMotionState.SmallMove,
@@ -1346,7 +1348,11 @@ class HistoryCanvasView : View {
                     deferCacheMisses = context.motion.state == CanvasViewportMotionState.RealtimeInk,
                 ),
             )
-            return CanvasRenderUiUpdate()
+            return CanvasRenderUiUpdate(
+                invalidateResources = if (historyRenderer.cacheRevision() != previousPresentation) {
+                    setOf(CanvasRenderResourceKind.InkHistory)
+                } else emptySet(),
+            )
         }
         val prefetchEnvironment = resolveHistoryPrefetchEnvironment()
         val triggerPlan = HistoryCoverageTriggerPolicy.resolve(

@@ -428,6 +428,209 @@ class BaseHighInkHistoryRendererTest {
     }
 
     @Test
+    fun cachedAdjacentHighIsDrawnBeforeViewportPlanCatchesUpWithoutDoubleAlphaOrRaster() {
+        val rasterizer = ColorRasterizer(blockCall = null, renderedStrokeIds = setOf(42))
+        val renderer = renderer(rasterizer)
+        val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val drawingData = DrawingData().apply { strokes.add(testStroke(42, RectF(610f, 10f, 630f, 30f))) }
+        val first = state(drawingData, backgroundRenderer).copy(
+            canvasDimensions = Size(2_000, 100),
+            viewportRect = RectF(0f, 0f, 100f, 100f),
+        )
+        try {
+            renderer.prepare(first)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            assertEquals(3, rasterizer.callCount.get()) // BASE, current HIGH, adjacent HIGH.
+
+            val seam = first.copy(
+                viewportRect = RectF(500f, 0f, 600f, 100f),
+                viewportTransform = CanvasViewportTransform(1f, -500f, 0f),
+                viewportInteraction = HistoryViewportInteraction.Pan,
+                isInteracting = true,
+            )
+            val seamFrame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            renderer.render(Canvas(seamFrame), seam) // Still no prepare for the crossing viewport.
+            for (x in listOf(10, 20)) { // Document x=510 and x=520 lie on opposite sides of the tile seam.
+                assertEquals(128, Color.alpha(seamFrame.getPixel(x, 50)))
+                assertTrue(Color.blue(seamFrame.getPixel(x, 50)) > 240)
+            }
+            seamFrame.recycle()
+
+            var diagnostics: HistoryTileFrameDiagnostics? = null
+            val adjacent = first.copy(
+                viewportRect = RectF(600f, 0f, 700f, 100f),
+                viewportTransform = CanvasViewportTransform(1f, -600f, 0f),
+                viewportInteraction = HistoryViewportInteraction.Pan,
+                isInteracting = true,
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            )
+            // No prepare(adjacent): the presentation index still names the previous viewport.
+            val highFrame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            renderer.render(Canvas(highFrame), adjacent)
+            assertEquals(128, Color.alpha(highFrame.getPixel(50, 50)))
+            assertTrue(Color.blue(highFrame.getPixel(50, 50)) > 240)
+            assertEquals("BASE+HIGH", diagnostics?.presentationMode)
+            assertEquals(0, diagnostics?.visibleExactMissTileCount)
+            assertTrue(requireNotNull(diagnostics).visibleInkTileCount > 0)
+            highFrame.recycle()
+            assertEquals(3, rasterizer.callCount.get())
+
+            val cold = adjacent.copy(
+                viewportRect = RectF(1_600f, 0f, 1_700f, 100f),
+                viewportTransform = CanvasViewportTransform(1f, -1_600f, 0f),
+            )
+            val baseFrame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            renderer.render(Canvas(baseFrame), cold)
+            assertEquals(128, Color.alpha(baseFrame.getPixel(50, 50)))
+            assertTrue(Color.red(baseFrame.getPixel(50, 50)) > 240)
+            assertTrue(requireNotNull(diagnostics).visibleExactMissTileCount > 0)
+            baseFrame.recycle()
+
+            val returnFrame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            renderer.render(Canvas(returnFrame), adjacent)
+            assertEquals(128, Color.alpha(returnFrame.getPixel(50, 50)))
+            assertTrue(Color.blue(returnFrame.getPixel(50, 50)) > 240)
+            returnFrame.recycle()
+            assertEquals(3, rasterizer.callCount.get())
+
+            val differentBranch = adjacent.copy(activeBranchId = "another-branch")
+            val branchFrame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            renderer.render(Canvas(branchFrame), differentBranch)
+            assertEquals(Color.TRANSPARENT, branchFrame.getPixel(50, 50))
+            branchFrame.recycle()
+
+            val changingScale = adjacent.copy(stableRenderScale = 1.25f)
+            val scaleFrame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            renderer.render(Canvas(scaleFrame), changingScale)
+            assertEquals(128, Color.alpha(scaleFrame.getPixel(50, 50)))
+            assertTrue(Color.red(scaleFrame.getPixel(50, 50)) > 240)
+            scaleFrame.recycle()
+
+            val zoomFrame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            renderer.render(Canvas(zoomFrame), adjacent.copy(
+                viewportInteraction = HistoryViewportInteraction.Zoom,
+                viewportScaleUnsettled = true,
+            ))
+            assertTrue(Color.red(zoomFrame.getPixel(50, 50)) > 240)
+            zoomFrame.recycle()
+        } finally {
+            renderer.close()
+            backgroundRenderer.close()
+        }
+    }
+
+    @Test
+    fun debugShortTraceRecordsOnlyChangedDrawSourcesAndRelevantHighRemoval() {
+        HistoryRenderDebugDiagnostics.clear()
+        val rasterizer = ColorRasterizer(blockCall = null, renderedStrokeIds = setOf(42))
+        val renderer = renderer(rasterizer)
+        val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val drawingData = DrawingData().apply { strokes.add(testStroke(42, RectF(610f, 10f, 630f, 30f))) }
+        val first = state(drawingData, backgroundRenderer).copy(canvasDimensions = Size(2_000, 100))
+        try {
+            renderer.prepare(first)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            HistoryRenderDebugDiagnostics.startShortTraceForNote(1L)
+            val adjacent = first.copy(
+                viewportRect = RectF(600f, 0f, 700f, 100f),
+                viewportTransform = CanvasViewportTransform(1f, -600f, 0f),
+                viewportInteraction = HistoryViewportInteraction.Pan,
+                isInteracting = true,
+            )
+            render(renderer, adjacent)
+            render(renderer, adjacent.copy(historyFrameId = 2L))
+            val trace = HistoryRenderDebugDiagnostics.shortTraceForNote(1L)
+            assertEquals(1, trace.size)
+            val event = trace.single()
+            assertEquals("FRAME_CHANGE", event.kind)
+            assertEquals(first.viewportRect, event.plannedViewport)
+            assertEquals(adjacent.viewportRect, event.actualViewport)
+            assertTrue(event.tiles.any { tile ->
+                tile.cachePresent && !tile.inCurrent && !tile.inFallback &&
+                    tile.drawnSource == "CACHE_HIGH" && tile.contentIdentity.contentRevision == adjacent.contentRevision
+            })
+
+            renderer.clearCache()
+            assertTrue(HistoryRenderDebugDiagnostics.shortTraceForNote(1L).any {
+                it.kind == "VISIBLE_HIGH_REMOVED"
+            })
+            assertTrue(HistoryRenderDebugDiagnostics.shortTraceForNote(2L).isEmpty())
+        } finally {
+            renderer.close()
+            backgroundRenderer.close()
+            HistoryRenderDebugDiagnostics.clear()
+        }
+    }
+
+    @Test
+    fun debugShortTraceKeepsAtMost128ChangesForOneNote() {
+        HistoryRenderDebugDiagnostics.clear()
+        val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val original = state(DrawingData(), backgroundRenderer)
+        try {
+            HistoryRenderDebugDiagnostics.startShortTraceForNote(1L)
+            repeat(200) { index ->
+                HistoryRenderDebugDiagnostics.recordFrame(
+                    state = original.copy(
+                        historyFrameId = index.toLong(),
+                        viewportInteraction = if (index % 2 == 0) HistoryViewportInteraction.Pan
+                        else HistoryViewportInteraction.Settled,
+                    ),
+                    plannedViewport = HistoryRect(0f, 0f, 100f, 100f),
+                    demandRevision = 1L,
+                    presentation = HistoryHighPresentation(emptySet(), emptySet(), HistoryMutationKind.NONE),
+                    visibleKeys = emptySet(),
+                    drawnSources = emptyMap(),
+                    baseSources = emptyMap(),
+                    getHigh = { null },
+                )
+            }
+            assertEquals(128, HistoryRenderDebugDiagnostics.shortTraceForNote(1L).size)
+            assertEquals(72L, HistoryRenderDebugDiagnostics.shortTraceForNote(1L).first().frameId)
+            assertTrue(HistoryRenderDebugDiagnostics.shortTraceForNote(2L).isEmpty())
+        } finally {
+            backgroundRenderer.close()
+            HistoryRenderDebugDiagnostics.clear()
+        }
+    }
+
+    @Test
+    fun removalOnEnteringCachedGuardTileNeverPaintsRemovedInkBeforeReplacement() {
+        val rasterizer = ColorRasterizer(blockCall = 4)
+        val renderer = renderer(rasterizer)
+        val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val removedStroke = testStroke(42, RectF(610f, 10f, 630f, 30f))
+        val drawingData = DrawingData().apply { strokes.add(removedStroke) }
+        val first = state(drawingData, backgroundRenderer).copy(canvasDimensions = Size(2_000, 100))
+        try {
+            renderer.prepare(first)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            drawingData.strokes.remove(removedStroke)
+            val removed = first.copy(
+                sceneGeneration = 2L,
+                contentRevision = drawingData.contentRevision,
+                historyInvalidationScope = HistoryInvalidationScope.strokesRemoved(listOf(removedStroke)),
+                viewportRect = RectF(600f, 0f, 700f, 100f),
+                viewportTransform = CanvasViewportTransform(1f, -600f, 0f),
+                viewportInteraction = HistoryViewportInteraction.Pan,
+                isInteracting = true,
+            )
+            renderer.prepare(removed)
+            assertTrue(rasterizer.blockedCallStarted.await(2, TimeUnit.SECONDS))
+            val beforeDraw = rasterizer.callCount.get()
+            val frame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            renderer.render(Canvas(frame), removed) { }
+            assertTrue("Removed ink must not be drawn from cached guard HIGH", Color.blue(frame.getPixel(20, 20)) < 50)
+            assertEquals(beforeDraw, rasterizer.callCount.get())
+            frame.recycle()
+        } finally {
+            rasterizer.releaseBlockedCall.countDown()
+            renderer.close()
+            backgroundRenderer.close()
+        }
+    }
+
+    @Test
     fun drawnCurrentSnapshotConfirmsFinishedStrokeHandoffIdentity() {
         val rasterizer = ColorRasterizer(blockCall = null, renderedStrokeIds = setOf(42))
         val renderer = renderer(rasterizer)
@@ -689,14 +892,14 @@ class BaseHighInkHistoryRendererTest {
         return condition()
     }
 
-    private fun testStroke(id: Int): Stroke = Stroke(
+    private fun testStroke(id: Int, bounds: RectF = RectF(10f, 10f, 30f, 30f)): Stroke = Stroke(
         id = id,
         brush = Brush(type = ToolType.PEN, color = Color.BLACK, size = 4f),
         inkStroke = allocateWithoutConstructor(InkStroke::class.java),
-        bounds = RectF(10f, 10f, 30f, 30f),
+        bounds = bounds,
         points = listOf(
-            StrokePoint(10f, 10f, 1f, 0L),
-            StrokePoint(30f, 30f, 1f, 8L),
+            StrokePoint(bounds.left, bounds.top, 1f, 0L),
+            StrokePoint(bounds.right, bounds.bottom, 1f, 8L),
         ),
         pageIndex = 0,
         coordinateSpace = StrokeCoordinateSpace.DocumentGlobal,

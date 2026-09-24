@@ -101,6 +101,24 @@ internal object HistoryTilePlanner {
     fun visiblePages(scene: HistoryInkSceneSnapshot, viewport: HistoryRect): List<HistoryPageSnapshot> =
         scene.pages.filter { it.identity.documentRect.intersects(viewport) }
 
+    /** Draw-time key lookup only: never create raster requests or enumerate an unbounded grid. */
+    fun visibleHighKeys(
+        page: HistoryPageSnapshot,
+        viewport: HistoryRect,
+        bucket: HistoryScaleBucketId,
+        maxKeys: Int,
+    ): List<HistoryHighKey>? {
+        val clipped = page.identity.documentRect.intersection(viewport) ?: return emptyList()
+        val range = tileRange(page.identity.documentRect, clipped, bucket) ?: return emptyList()
+        val count = (range.lastX - range.firstX + 1).toLong() * (range.lastY - range.firstY + 1)
+        if (count > maxKeys) return null
+        return buildList {
+            for (y in range.firstY..range.lastY) for (x in range.firstX..range.lastX) {
+                add(HistoryHighKey(page.identity, bucket, x, y))
+            }
+        }
+    }
+
     fun coreRectFor(key: HistoryHighKey): HistoryRect? {
         val page = key.pageIdentity.documentRect
         val scale = key.scaleBucket.rasterScale

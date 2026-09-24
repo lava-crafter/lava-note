@@ -202,6 +202,7 @@ class HistoryRenderCoordinatorTest {
             coordinator.publishDemand(demand(1L, listOf(first, second)))
             assertTrue(eventually { coordinator.committedHighKeys().size == 2 })
             coordinator.publishDemand(demand(2L, listOf(first)))
+            val beforeCachedPlan = coordinator.presentationGeneration()
 
             val fast = HistoryTileDemand.empty(3L, content).copy(
                 visiblePresentationHighKeys = setOf(second.key as HistoryHighKey),
@@ -209,6 +210,7 @@ class HistoryRenderCoordinatorTest {
             coordinator.publishDemand(fast)
 
             assertEquals(setOf(second.key), coordinator.committedHighKeys())
+            assertTrue(coordinator.presentationGeneration() > beforeCachedPlan)
             assertTrue(coordinator.highPresentation().currentKeysFor(1L).contains(second.key))
             assertEquals(0, coordinator.snapshot().missingVisibleHighCount)
             assertEquals(2, rasterizer.callCount.get())

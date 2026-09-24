@@ -40,6 +40,24 @@ class HistoryTilePlannerTest {
     }
 
     @Test
+    fun drawTimeHighLookupDoesNotEnumerateOversizedViewportOrChangeBuckets() {
+        val scene = scene(pageCount = 1)
+        val page = scene.pages.single()
+        val bucket = HistoryScaleBucketId(1_000)
+
+        assertEquals(
+            listOf(HistoryHighKey(page.identity, bucket, 1, 0)),
+            HistoryTilePlanner.visibleHighKeys(page, HistoryRect(600f, 0f, 700f, 100f), bucket, 1),
+        )
+        assertEquals(null, HistoryTilePlanner.visibleHighKeys(
+            page, HistoryRect(400f, 0f, 600f, 100f), bucket, 1,
+        ))
+        assertEquals(emptyList<HistoryHighKey>(), HistoryTilePlanner.visibleHighKeys(
+            page, HistoryRect(2_000f, 0f, 2_100f, 100f), bucket, 1,
+        ))
+    }
+
+    @Test
     fun fastMovePlansCacheReadCoverageWithoutEnqueuingHighRaster() {
         val scene = scene(pageCount = 1)
         val viewport = HistoryRect(500f, 0f, 600f, 100f)

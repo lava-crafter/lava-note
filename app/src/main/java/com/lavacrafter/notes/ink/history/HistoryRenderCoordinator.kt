@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.ink.history
 
 import android.content.ComponentCallbacks2
+import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.ink.RenderMemoryAllocator
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
@@ -198,6 +199,8 @@ internal class HistoryRenderCoordinator(
     fun highPresentation(): HistoryHighPresentation = synchronized(lock) {
         indexedHighPresentation
     }
+
+    fun presentationGeneration(): Long = synchronized(lock) { presentationGeneration }
 
     fun mutationTransitionKind(): HistoryMutationKind = synchronized(lock) { mutationTransitionKind }
 
@@ -901,8 +904,10 @@ internal class HistoryRenderCoordinator(
     private fun onBaseCacheEntryRemoved(snapshot: HistoryBitmapSnapshot<HistoryBaseKey>) =
         releaseResidentLease(snapshot.key)
 
-    private fun onHighCacheEntryRemoved(snapshot: HistoryBitmapSnapshot<HistoryHighKey>) =
+    private fun onHighCacheEntryRemoved(snapshot: HistoryBitmapSnapshot<HistoryHighKey>) {
+        if (BuildConfig.DEBUG) HistoryRenderDebugDiagnostics.recordHighRemoval(snapshot.key)
         releaseResidentLease(snapshot.key)
+    }
 
     private fun releaseResidentLease(key: HistoryRasterKey) {
         val lease = synchronized(lock) { residentLeases.remove(key) } ?: return
