@@ -13,6 +13,8 @@ import com.lavacrafter.notes.ink.image.ImageRenderDebugSnapshot
 import com.lavacrafter.notes.ink.history.HistoryRenderDebugDiagnostics
 import com.lavacrafter.notes.ink.history.HistoryRenderDebugSnapshot
 import com.lavacrafter.notes.ink.history.HistoryRenderTraceEvent
+import com.lavacrafter.notes.data.DocumentPageDemandDebugDiagnostics
+import com.lavacrafter.notes.data.DocumentPageDemandDebugSnapshot
 import org.json.JSONObject
 import java.io.File
 
@@ -76,6 +78,7 @@ object DebugTestDiagnostics {
     )
 
     fun reset() {
+        DocumentPageDemandDebugDiagnostics.clear()
         PdfRenderDebugDiagnostics.clear()
         CanvasFastScrollDebugDiagnostics.clear()
         ImageRenderDebugDiagnostics.clear()
@@ -112,6 +115,9 @@ object DebugTestDiagnostics {
 
     fun historyRenderSnapshotHistory(noteId: Long): List<HistoryRenderDebugSnapshot> =
         HistoryRenderDebugDiagnostics.snapshotHistoryForNote(noteId)
+
+    fun documentPageDemandHistory(noteId: Long): List<DocumentPageDemandDebugSnapshot> =
+        DocumentPageDemandDebugDiagnostics.snapshotsForNote(noteId)
 
     /** Opt-in for a single note; record a 10–20 second gesture/video before exporting. */
     fun armHistoryShortTrace(noteId: Long, durationMs: Long = 20_000L) =

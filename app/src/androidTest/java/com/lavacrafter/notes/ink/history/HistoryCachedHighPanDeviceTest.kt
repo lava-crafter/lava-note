@@ -29,6 +29,7 @@ import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.PointData
 import com.lavacrafter.notes.data.StrokeBranchStore
 import com.lavacrafter.notes.data.StrokeData
+import com.lavacrafter.notes.data.DocumentViewportMotion
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
@@ -182,6 +183,95 @@ class HistoryCachedHighPanDeviceTest {
     fun restoreStylusOnlyPreference() {
         originalStylusOnly?.let { previous ->
             runBlocking { AppPreferences(composeRule.activity).setStylusOnly(previous) }
+        }
+    }
+
+    /** Phase C: a page absent from the initial ready set must gain ink HIGH before finger UP. */
+    @Test
+    fun slowCrossPagePanMaterializesColdPageBeforeUpAndReturnsToExactHigh() {
+        val fixture = DeviceTestFixture()
+        val testId = "HISTORY-CROSS-PAGE-C-01"
+        fixture.reset(TestRun.runId, testId)
+        val preferences = AppPreferences(fixture.context)
+        originalStylusOnly = runBlocking { preferences.isStylusOnly.first() }
+        runBlocking { preferences.setStylusOnly(true) }
+        val noteId = seedCrossPageInkNote(fixture, testId)
+        composeRule.waitUntil(15_000L) {
+            composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
+        composeRule.waitUntil(30_000L) {
+            composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty()
+        }
+        val surface = composeRule.onAllNodesWithTag("canvas-surface")[0]
+        surface.assertIsDisplayed()
+        val initial = awaitExactHigh(noteId)
+        val pageIds = BranchPageContentStore(
+            fixture.context, fixture.fileStore, PageMetadataStore(fixture.fileStore, ProtoBuf), ProtoBuf,
+        ).loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).map { it.pageId }
+        val baseline = DebugTestDiagnostics.documentPageDemandHistory(noteId).lastOrNull {
+            it.motion == DocumentViewportMotion.Settled && it.visiblePageIds.isNotEmpty()
+        } ?: error("No initial settled page demand")
+        val initiallyCold = pageIds.toSet() - baseline.readyPageIds
+        assertTrue("Fixture does not include an unloaded page: $baseline", initiallyCold.isNotEmpty())
+
+        val rootLocation = IntArray(2)
+        composeRule.runOnUiThread {
+            composeRule.activity.findViewById<View>(android.R.id.content).getLocationOnScreen(rootLocation)
+        }
+        val bounds = surface.fetchSemanticsNode().boundsInRoot
+        val x = rootLocation[0] + bounds.left + bounds.width / 2f
+        val y = rootLocation[1] + bounds.top + bounds.height * 0.78f
+        val step = minOf(165f, bounds.height * 0.08f)
+        try {
+            DebugTestDiagnostics.armHistoryShortTrace(noteId)
+            var coldVisible: Set<Long> = emptySet()
+            repeat(3) { attempt ->
+                if (coldVisible.isNotEmpty()) return@repeat
+                injectSlowPagePan(x, y, step) {
+                    val current = DebugTestDiagnostics.documentPageDemandHistory(noteId).lastOrNull()?.takeIf {
+                        it.observedUptimeMs > baseline.observedUptimeMs &&
+                            it.motion == DocumentViewportMotion.SlowPan &&
+                            (it.visiblePageIds intersect initiallyCold).isNotEmpty() &&
+                            it.readyPageIds.containsAll(it.visiblePageIds)
+                    }
+                    if (current == null) return@injectSlowPagePan
+                    coldVisible = current.visiblePageIds intersect initiallyCold
+                    composeRule.waitUntil(10_000L) {
+                        val present = DebugTestDiagnostics.latestHistoryRenderSnapshot(noteId) ?: return@waitUntil false
+                        if (present.visibleInkTileCount <= 0 ||
+                            present.budgetBlockedVisibleHighCount != 0 || present.presentationBarrierActive
+                        ) return@waitUntil false
+                        DebugTestDiagnostics.historyShortTrace(noteId).any { frame ->
+                            frame.kind == "FRAME_CHANGE" && frame.tiles.any { tile ->
+                                tile.pageId in coldVisible && tile.cachePresent && tile.renderedInkStrokeCount > 0 &&
+                                    (tile.drawnSource == "CURRENT_HIGH" || tile.drawnSource == "CACHE_HIGH")
+                            }
+                        }
+                    }
+                }
+                if (coldVisible.isEmpty()) {
+                    DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "history-c", "approach", mapOf(
+                        "attempt" to attempt, "viewport" to actualViewport()?.toShortString(),
+                    ))
+                }
+            }
+            assertTrue("No previously unloaded page became visible before UP: " +
+                DebugTestDiagnostics.documentPageDemandHistory(noteId).takeLast(8), coldVisible.isNotEmpty())
+            DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "history-c", "cold-high-before-up", mapOf(
+                "coldPageIds" to coldVisible.joinToString(),
+                "initialReadyPageIds" to baseline.readyPageIds.joinToString(),
+            ))
+            injectSlowPagePan(x, rootLocation[1] + bounds.top + bounds.height * 0.16f, -step) {
+                // Previously materialized pages remain visible after a reverse pan.
+                assertTrue(DebugTestDiagnostics.documentPageDemandHistory(noteId).lastOrNull()?.readyPageIds?.isNotEmpty() == true)
+            }
+            val returned = awaitExactHigh(noteId, afterRevision = initial.demandRevision)
+            assertTrue("Return did not publish new exact HIGH: $returned", returned.demandRevision > initial.demandRevision)
+            assertEquals(0, returned.budgetBlockedVisibleHighCount)
+        } finally {
+            DebugTestDiagnostics.exportHistoryShortTrace(fixture.context, TestRun.runId, testId, noteId)
+            fixture.writeStateSnapshot(TestRun.runId, testId, "history-cross-page")
         }
     }
 
@@ -441,6 +531,31 @@ class HistoryCachedHighPanDeviceTest {
         }
     }
 
+    private fun injectSlowPagePan(x: Float, y: Float, step: Float, onHolding: () -> Unit) {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val downTime = SystemClock.uptimeMillis()
+        var released = false
+        fun send(action: Int, screenY: Float) {
+            val props = MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER }
+            val coords = MotionEvent.PointerCoords().apply { this.x = x; this.y = screenY; pressure = 1f; size = 0.1f }
+            val event = MotionEvent.obtain(
+                downTime, SystemClock.uptimeMillis(), action, 1, arrayOf(props), arrayOf(coords),
+                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
+            )
+            try { assertTrue("Cross-page pan input $action rejected", automation.injectInputEvent(event, true)) }
+            finally { event.recycle() }
+        }
+        try {
+            send(MotionEvent.ACTION_DOWN, y)
+            for (i in 1..8) { SystemClock.sleep(240L); send(MotionEvent.ACTION_MOVE, y - i * step) }
+            onHolding()
+            send(MotionEvent.ACTION_UP, y - 8 * step)
+            released = true
+        } finally {
+            if (!released) runCatching { send(MotionEvent.ACTION_CANCEL, y - 8 * step) }
+        }
+    }
+
     private fun seedLongInkNote(fixture: DeviceTestFixture, testId: String): Long {
         val noteId = fixture.seedMultiPageNote(TestRun.runId, testId, "History A cached HIGH trace", 12)
         val pages = BranchPageContentStore(
@@ -461,6 +576,32 @@ class HistoryCachedHighPanDeviceTest {
         StrokeBranchStore(fixture.fileStore, StrokeManager(), ProtoBuf)
             .writeSnapshot(noteId, DEFAULT_NOTE_BRANCH_ID, strokes)
         assertEquals(36, fixture.strokeCount(noteId))
+        return noteId
+    }
+
+    private fun seedCrossPageInkNote(fixture: DeviceTestFixture, testId: String): Long {
+        val noteId = fixture.seedMultiPageNote(TestRun.runId, testId, "History C cross-page ink", 16)
+        val pages = BranchPageContentStore(
+            fixture.context, fixture.fileStore, PageMetadataStore(fixture.fileStore, ProtoBuf), ProtoBuf,
+        )
+        val pageContents = pages.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
+            .map { it.copy(pageSize = it.pageSize.copy(height = 400f)) }
+        pages.savePageContents(noteId, DEFAULT_NOTE_BRANCH_ID, pageContents)
+        val strokes = pageContents.flatMap { page ->
+            (0 until 4).map { row ->
+                val y = 25f + row * 95f
+                StrokeData(
+                    id = page.pageIndex * 4 + row + 1,
+                    points = listOf(PointData(120f, y, 1f, 0L), PointData(680f, y + 35f, 1f, 120L)),
+                    color = 0x880000C0.toInt(), width = 9f, toolType = 0,
+                    pageIndex = page.pageIndex, pageId = page.pageId,
+                    coordinateSpace = StrokeCoordinateSpace.PageLocal,
+                )
+            }
+        }
+        StrokeBranchStore(fixture.fileStore, StrokeManager(), ProtoBuf)
+            .writeSnapshot(noteId, DEFAULT_NOTE_BRANCH_ID, strokes)
+        assertEquals(64, fixture.strokeCount(noteId))
         return noteId
     }
 

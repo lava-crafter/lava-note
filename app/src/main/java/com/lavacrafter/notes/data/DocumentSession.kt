@@ -40,6 +40,7 @@ enum class DocumentPagePinReason {
 
 enum class DocumentViewportMotion {
     Settled,
+    SlowPan,
     FastFling,
     Pinch,
     PowerSaver,
@@ -225,7 +226,7 @@ internal class PageBackedDocumentSession(
         demands.values.forEach { demand ->
             val visible = demand.visiblePageIds.filterTo(linkedSetOf(), indexById::containsKey)
             when (demand.motion) {
-                DocumentViewportMotion.Settled -> {
+                DocumentViewportMotion.Settled, DocumentViewportMotion.SlowPan -> {
                     result += visible
                     visible.forEach { pageId ->
                         val index = indexById.getValue(pageId)

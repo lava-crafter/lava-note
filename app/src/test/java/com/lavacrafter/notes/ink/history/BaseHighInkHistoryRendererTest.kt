@@ -14,8 +14,12 @@ import com.lavacrafter.notes.ink.HistoryTileFrameDiagnostics
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.ink.RenderedStrokeConfirmation
+import com.lavacrafter.notes.ink.RenderMemoryAllocator
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
+import com.lavacrafter.notes.model.PageLayout
+import com.lavacrafter.notes.model.PageSpec
+import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokePoint
@@ -38,6 +42,114 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class BaseHighInkHistoryRendererTest {
+    @Test
+    fun crossPageMaterializationRetainsOnlyVerifiedHighAndNeverPresentsChangedPageInk() {
+        val allocator = RenderMemoryAllocator(capBytes = 1_048_576L)
+        val rasterizer = MaterializationRasterizer()
+        val renderer = BaseHighInkHistoryRenderer(
+            baseCacheBytes = allocator.capBytes,
+            highCacheBytes = allocator.capBytes,
+            rasterizer = rasterizer,
+            memoryAllocator = allocator,
+        )
+        val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val firstInk = testStroke(42).copy(pageId = 1L)
+        val oldSecondInk = testStroke(43).copy(pageId = 2L, pageIndex = 1)
+        val data = DrawingData().apply { strokes.addAll(listOf(firstInk, oldSecondInk)) }
+        val pages = (1L..2L).mapIndexed { index, pageId ->
+            PageSpec(index, pageId, index * 110f, index * 110f + 100f, 100f, 100f,
+                PageContentData(pageId = pageId, pageIndex = index))
+        }
+        val layout = PageLayout(pages, 10f)
+        val first = state(data, backgroundRenderer).copy(pageLayout = layout)
+        val second = first.copy(
+            viewportRect = RectF(0f, 110f, 100f, 210f),
+            viewportTransform = CanvasViewportTransform(1f, 0f, -110f),
+        )
+        fun pixel(state: InkHistoryRenderState): Int {
+            val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            return try {
+                renderer.render(Canvas(bitmap), state) { /* Vector fallback is not under test. */ }
+                bitmap.getPixel(50, 50)
+            } finally {
+                bitmap.recycle()
+            }
+        }
+        try {
+            renderer.prepare(first)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            renderer.prepare(second) // Prewarm both pages before returning to the first.
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            renderer.prepare(first)
+            assertTrue(Color.blue(pixel(first)) > 240)
+            assertTrue(Color.blue(pixel(second)) > 240)
+            val firstPageCalls = rasterizer.rasteredPageIds.count { it == 1L }
+
+            val newSecondInk = testStroke(44).copy(pageId = 2L, pageIndex = 1)
+            synchronized(data.lock) { data.strokes.replaceAll(listOf(firstInk, newSecondInk)) }
+            val changed = first.copy(
+                sceneGeneration = 2L,
+                contentRevision = data.contentRevision,
+                historyInvalidationScope = HistoryInvalidationScope.PageMaterialization,
+            )
+            renderer.prepare(changed)
+            assertTrue(rasterizer.newPageStarted.await(2, TimeUnit.SECONDS))
+            val retained = pixel(changed)
+            assertEquals(128, Color.alpha(retained))
+            assertTrue("unchanged first page must keep HIGH", Color.blue(retained) > 240)
+            assertEquals(firstPageCalls, rasterizer.rasteredPageIds.count { it == 1L })
+            assertEquals(renderer.residentBitmapBytes(), allocator.snapshot().residentBytes)
+
+            val changedSecond = changed.copy(
+                viewportRect = second.viewportRect,
+                viewportTransform = second.viewportTransform,
+            )
+            // The old second-page bitmap was blue. No unchanged-page rekey may include it.
+            assertTrue("changed second page must not show stale HIGH", Color.blue(pixel(changedSecond)) < 240)
+            rasterizer.releaseNewPage.countDown()
+            renderer.prepare(changedSecond)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            val newPixel = pixel(changedSecond)
+            assertEquals(128, Color.alpha(newPixel))
+            assertTrue(Color.green(newPixel) > 240)
+            renderer.prepare(changed)
+            assertTrue(Color.blue(pixel(changed)) > 240)
+            assertEquals(firstPageCalls, rasterizer.rasteredPageIds.count { it == 1L })
+            assertTrue(allocator.snapshot().grantedBytes <= allocator.capBytes)
+            assertEquals(renderer.residentBitmapBytes(), allocator.snapshot().residentBytes)
+
+            // The same unchanged first page must NOT survive an ordinary Full invalidation.
+            val otherSecondInk = testStroke(45).copy(pageId = 2L, pageIndex = 1)
+            synchronized(data.lock) { data.strokes.replaceAll(listOf(firstInk, otherSecondInk)) }
+            renderer.prepare(changed.copy(
+                sceneGeneration = 3L,
+                contentRevision = data.contentRevision,
+                historyInvalidationScope = HistoryInvalidationScope.Full,
+            ))
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            assertTrue(rasterizer.rasteredPageIds.count { it == 1L } > firstPageCalls)
+
+            val callsAfterFull = rasterizer.rasteredPageIds.count { it == 1L }
+            val changedGeometry = PageLayout(
+                listOf(pages[0].copy(bottomPx = 120f, heightPx = 120f), pages[1].copy(topPx = 130f, bottomPx = 230f)),
+                10f,
+            )
+            renderer.prepare(changed.copy(
+                sceneGeneration = 4L,
+                contentRevision = data.contentRevision,
+                pageLayout = changedGeometry,
+                historyInvalidationScope = HistoryInvalidationScope.PageMaterialization,
+            ))
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            assertTrue("Geometry changes must fail closed", rasterizer.rasteredPageIds.count { it == 1L } > callsAfterFull)
+        } finally {
+            rasterizer.releaseNewPage.countDown()
+            renderer.close()
+            backgroundRenderer.close()
+            assertEquals(0L, allocator.snapshot().grantedBytes)
+        }
+    }
+
     @Test
     fun baseRemainsVisibleUntilHighCommitsWithoutDuplicateAlpha() {
         val rasterizer = ColorRasterizer(blockCall = 2)
@@ -1018,6 +1130,28 @@ class BaseHighInkHistoryRendererTest {
             val bitmap = Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(color)
             return HistoryRasterResult.Success(bitmap, renderedStrokeIds)
+        }
+    }
+
+    private class MaterializationRasterizer : HistoryRasterizer {
+        val rasteredPageIds = java.util.Collections.synchronizedList(mutableListOf<Long>())
+        val newPageStarted = CountDownLatch(1)
+        val releaseNewPage = CountDownLatch(1)
+
+        override fun rasterize(request: HistoryRasterRequest, isCanceled: () -> Boolean): HistoryRasterResult {
+            val pageId = request.page.identity.pageId
+            rasteredPageIds += pageId
+            val strokeIds = request.page.strokes.mapTo(linkedSetOf()) { it.stroke.id }
+            if (44 in strokeIds) {
+                newPageStarted.countDown()
+                releaseNewPage.await(2, TimeUnit.SECONDS)
+            }
+            if (isCanceled()) return HistoryRasterResult.StaleOrCanceled
+            val color = if (44 in strokeIds) Color.argb(128, 0, 255, 0)
+                else Color.argb(128, 0, 0, 255)
+            val bitmap = Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(color)
+            return HistoryRasterResult.Success(bitmap, strokeIds)
         }
     }
 

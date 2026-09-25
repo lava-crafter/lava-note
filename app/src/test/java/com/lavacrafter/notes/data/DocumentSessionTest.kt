@@ -33,6 +33,27 @@ class DocumentSessionTest {
     }
 
     @Test
+    fun `slow cross-page pan loads visible and one neighbor while fast fling skips intermediate pages`() = runBlocking {
+        val loads = mutableListOf<Long>()
+        val session = session(loads)
+        session.updateDemand(DocumentPageDemand("pane", setOf(1L), motion = DocumentViewportMotion.FastFling))
+        assertEquals(setOf(1L), readyIds(session))
+
+        val crossing = session.updateDemand(
+            DocumentPageDemand("pane", setOf(2L), motion = DocumentViewportMotion.SlowPan),
+        )
+        assertEquals(setOf(1L, 2L, 3L), crossing.readyPages.mapTo(hashSetOf()) { it.pageId })
+        assertEquals(listOf(1L, 2L, 3L), loads)
+        session.updateDemand(DocumentPageDemand(
+            "pane", setOf(4L), predictedLandingPageIds = setOf(4L),
+            motion = DocumentViewportMotion.FastFling,
+        ))
+        assertEquals(setOf(4L), readyIds(session))
+        session.updateDemand(DocumentPageDemand("pane", setOf(2L), motion = DocumentViewportMotion.SlowPan))
+        assertEquals(setOf(1L, 2L, 3L), readyIds(session))
+    }
+
+    @Test
     fun `pinned page survives eviction and reloads after unpin`() = runBlocking {
         val loads = mutableListOf<Long>()
         val session = session(loads)

@@ -34,6 +34,7 @@ import com.lavacrafter.notes.data.NoteBranchMeta
 import com.lavacrafter.notes.data.NoteLoadResult
 import com.lavacrafter.notes.data.DocumentMaterialization
 import com.lavacrafter.notes.data.DocumentPageSnapshot
+import com.lavacrafter.notes.data.NoteManifest
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.isRenderableOnMainNote
@@ -66,6 +67,13 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
     var layoutRevision by mutableIntStateOf(0)
         private set
     private val loadedPageIds = linkedSetOf<Long>()
+    private var lastMaterializedManifest: NoteManifest? = null
+    private var lastMaterializedSnapshots: List<DocumentPageSnapshot> = emptyList()
+
+    private fun invalidateMaterializationFingerprint() {
+        lastMaterializedManifest = null
+        lastMaterializedSnapshots = emptyList()
+    }
 
     fun bumpLayoutRevision() {
         layoutRevision += 1
@@ -77,6 +85,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
     }
 
     fun clearForReload() {
+        invalidateMaterializationFingerprint()
         synchronized(drawingData.lock) {
             drawingData.strokes.clear()
         }
@@ -90,6 +99,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
     }
 
     fun applyLoadResult(result: NoteLoadResult) {
+        invalidateMaterializationFingerprint()
         synchronized(drawingData.lock) {
             drawingData.strokes.replaceAll(result.strokes)
         }
@@ -111,6 +121,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         content: NoteBranchContent,
         branches: List<NoteBranchMeta>,
     ) {
+        invalidateMaterializationFingerprint()
         synchronized(drawingData.lock) {
             drawingData.strokes.replaceAll(content.strokes)
         }
@@ -140,30 +151,54 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         noteBranches.addAll(branches)
     }
 
-    fun applyMaterialization(materialization: DocumentMaterialization) {
+    /** Returns false when the same page demand produced no document change. */
+    fun applyMaterialization(materialization: DocumentMaterialization): Boolean {
         val manifest = materialization.manifest
+        if (lastMaterializedManifest == manifest &&
+            lastMaterializedSnapshots.size == materialization.readyPages.size &&
+            lastMaterializedSnapshots.indices.all { index ->
+                lastMaterializedSnapshots[index] === materialization.readyPages[index]
+            }
+        ) return false
+        val nextStrokes = materialization.readyPages.flatMap { it.strokes }.distinctBy(Stroke::id)
+        val nextMath = materialization.readyPages.flatMap { it.mathWidgets }.distinctBy(MathWidget::id)
+        val nextImages = materialization.readyPages.flatMap { it.imageObjects }.distinctBy(ImageObjectData::id)
+        val nextLoadedIds = materialization.readyPages.mapTo(linkedSetOf(), DocumentPageSnapshot::pageId)
+        val strokesChanged = synchronized(drawingData.lock) {
+            drawingData.strokes != nextStrokes
+        }
+        if (!strokesChanged && mathWidgets == nextMath && imageObjects == nextImages &&
+            pageContents == manifest.pages && noteBranches.toList() == manifest.noteBranches &&
+            activeNoteBranchId == manifest.branchId && loadedPageIds == nextLoadedIds
+        ) {
+            lastMaterializedManifest = manifest
+            lastMaterializedSnapshots = materialization.readyPages.toList()
+            return false
+        }
         synchronized(drawingData.lock) {
-            drawingData.strokes.replaceAll(
-                materialization.readyPages.flatMap { it.strokes }.distinctBy(Stroke::id),
-            )
+            drawingData.strokes.replaceAll(nextStrokes)
         }
         mathWidgets.clear()
-        mathWidgets.addAll(materialization.readyPages.flatMap { it.mathWidgets }.distinctBy(MathWidget::id))
+        mathWidgets.addAll(nextMath)
         imageObjects.clear()
-        imageObjects.addAll(materialization.readyPages.flatMap { it.imageObjects }.distinctBy(ImageObjectData::id))
+        imageObjects.addAll(nextImages)
         pageContents.clear()
         pageContents.addAll(manifest.pages)
         noteBranches.clear()
         noteBranches.addAll(manifest.noteBranches)
         activeNoteBranchId = manifest.branchId
         loadedPageIds.clear()
-        loadedPageIds.addAll(materialization.readyPages.map(DocumentPageSnapshot::pageId))
+        loadedPageIds.addAll(nextLoadedIds)
         bumpLayoutRevision()
+        lastMaterializedManifest = manifest
+        lastMaterializedSnapshots = materialization.readyPages.toList()
+        return true
     }
 
     fun materializedPageIds(): Set<Long> = loadedPageIds.toSet()
 
     fun clearHeavyweightState() {
+        invalidateMaterializationFingerprint()
         synchronized(drawingData.lock) { drawingData.strokes.clear() }
         mathWidgets.clear()
         imageObjects.clear()

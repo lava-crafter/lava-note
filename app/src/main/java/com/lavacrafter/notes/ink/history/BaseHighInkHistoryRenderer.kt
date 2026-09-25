@@ -136,6 +136,12 @@ internal class BaseHighInkHistoryRenderer(
         }
         scene = captured
         var stepMutationKind = mutationKind(currentScene, captured, state.historyInvalidationScope)
+        val reusablePages = if (currentScene != null && currentScene.identity != captured.identity &&
+            state.historyInvalidationScope == HistoryInvalidationScope.PageMaterialization &&
+            stepMutationKind == HistoryMutationKind.DESTRUCTIVE
+        ) {
+            verifiedUnchangedPages(currentScene, captured)
+        } else emptyMap()
         val stepMutationAnalysis = when (stepMutationKind) {
             HistoryMutationKind.APPEND -> analyzeAppendStep(currentScene, captured)
             HistoryMutationKind.REMOVE -> analyzeRemovalStep(currentScene, captured)
@@ -224,7 +230,7 @@ internal class BaseHighInkHistoryRenderer(
             mutationDirtyBoundsByPageId = mutationAnalysis?.dirtyBoundsByPageId.orEmpty(),
             appendStrokeIds = mutationAnalysis?.appendStrokeIds.orEmpty(),
         )
-        demand = coordinator.publishDemand(planned)
+        demand = coordinator.publishDemand(planned, reusablePages)
         preparedViewport = viewport
         preparedStableScale = state.stableRenderScale
         if (!coordinator.mutationTransitionKind().isBoundedTransition) clearMutationSource()
@@ -974,6 +980,34 @@ internal class BaseHighInkHistoryRenderer(
             return if (actualIds == declaredIds) HistoryMutationKind.REMOVE else HistoryMutationKind.DESTRUCTIVE
         }
         return HistoryMutationKind.DESTRUCTIVE
+    }
+
+    /** A Full/unknown mutation never enters here. Compare complete page-local ink, not IDs alone. */
+    private fun verifiedUnchangedPages(
+        previous: HistoryInkSceneSnapshot,
+        current: HistoryInkSceneSnapshot,
+    ): Map<HistoryPageIdentity, HistoryPageIdentity> {
+        if (previous.identity.copy(contentRevision = current.identity.contentRevision) != current.identity ||
+            previous.invertYAxis != current.invertYAxis
+        ) return emptyMap()
+        return previous.pages.mapNotNull { oldPage ->
+            val newPage = current.pagesById[oldPage.identity.pageId] ?: return@mapNotNull null
+            if (oldPage.identity.pageIndex != newPage.identity.pageIndex ||
+                oldPage.identity.documentRect != newPage.identity.documentRect ||
+                oldPage.strokes.size != newPage.strokes.size
+            ) return@mapNotNull null
+            val oldStrokes = oldPage.strokeSequence().iterator()
+            val newStrokes = newPage.strokeSequence().iterator()
+            while (oldStrokes.hasNext()) {
+                val old = oldStrokes.next()
+                val next = newStrokes.next()
+                if (old.sourceInstanceId != next.sourceInstanceId ||
+                    old.stroke.inkStroke !== next.stroke.inkStroke || old.stroke != next.stroke ||
+                    old.documentBounds != next.documentBounds
+                ) return@mapNotNull null
+            }
+            oldPage.identity to newPage.identity
+        }.toMap()
     }
 
     private fun analyzeAppendStep(

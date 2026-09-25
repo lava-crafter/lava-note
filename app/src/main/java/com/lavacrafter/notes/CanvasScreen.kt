@@ -63,6 +63,8 @@ import androidx.ink.authoring.InProgressStrokesView
 import com.lavacrafter.notes.*
 import com.lavacrafter.notes.canvas.logCanvasDebug
 import com.lavacrafter.notes.canvas.CanvasLifecyclePersistenceBridge
+import com.lavacrafter.notes.canvas.DocumentPageMotionTracker
+import com.lavacrafter.notes.data.DocumentPageDemandDebugDiagnostics
 import com.lavacrafter.notes.canvas.CanvasLoadUiResetController
 import com.lavacrafter.notes.canvas.CanvasDocumentLoadEffect
 import com.lavacrafter.notes.canvas.CanvasHistoryRuntimeEffect
@@ -1699,12 +1701,23 @@ internal fun CanvasScreen(
         }
         val historyPinnedPageIds = historyController.referencedPageIds()
         val materializedPageIds = documentState.materializedPageIds()
+        val pageMotionTracker = remember(noteId, documentDemandOwnerId) { DocumentPageMotionTracker() }
         val documentMotion = when {
-            !runtimeActive -> DocumentViewportMotion.Background
-            readingPowerEnvironment.powerSaveMode -> DocumentViewportMotion.PowerSaver
-            isTransforming && inputState.touchNavigationPointerCount >= 2 -> DocumentViewportMotion.Pinch
-            isTransforming || viewportFlingJob != null || fastScrollState.dragging -> DocumentViewportMotion.FastFling
-            else -> DocumentViewportMotion.Settled
+            !runtimeActive -> {
+                pageMotionTracker.reset()
+                DocumentViewportMotion.Background
+            }
+            readingPowerEnvironment.powerSaveMode -> {
+                pageMotionTracker.reset()
+                DocumentViewportMotion.PowerSaver
+            }
+            else -> pageMotionTracker.resolve(
+                viewport = viewportRect,
+                nowMs = SystemClock.uptimeMillis(),
+                transforming = isTransforming,
+                pinch = isTransforming && inputState.touchNavigationPointerCount >= 2,
+                flingOrFastScroll = viewportFlingJob != null || fastScrollState.dragging,
+            )
         }
         LaunchedEffect(
             retainedDocumentSession,
@@ -1748,12 +1761,22 @@ internal fun CanvasScreen(
                 // Session eviction can win the frame against disposal of this LaunchedEffect.
                 return@LaunchedEffect
             }
-            documentState.applyMaterialization(materialization)
-            sceneCoordinator.invalidateContent()
-            session.historyRedrawScheduler.requestRedraw(
-                reason = "document-page-demand",
-                invalidationScope = HistoryInvalidationScope.Full,
-            )
+            if (BuildConfig.DEBUG) {
+                DocumentPageDemandDebugDiagnostics.publish(
+                    noteId, visibleDemandPageIds,
+                    materialization.readyPages.mapTo(linkedSetOf()) { it.pageId }, documentMotion,
+                )
+            }
+            if (documentState.applyMaterialization(materialization)) {
+                // The scene can publish on the next frame, before a coalesced redraw callback.
+                // Record the narrow scope now; any pending Full still wins the merge.
+                session.historyRedrawScheduler.recordInvalidation(HistoryInvalidationScope.PageMaterialization)
+                sceneCoordinator.invalidateContent()
+                session.historyRedrawScheduler.requestRedraw(
+                    reason = "document-page-demand",
+                    invalidationScope = HistoryInvalidationScope.PageMaterialization,
+                )
+            }
         }
         DisposableEffect(retainedDocumentSession, documentDemandOwnerId) {
             onDispose {

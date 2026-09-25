@@ -23,6 +23,7 @@ data class HistoryRenderDebugSnapshot(
     val viewportInteraction: String,
     val interacting: Boolean,
     val visibleHighDemandCount: Int,
+    val visibleInkTileCount: Int,
     val missingVisibleHighCount: Int,
     val committedVisibleHighCount: Int,
     val completedHighCount: Int,
@@ -46,6 +47,7 @@ data class HistoryRenderTraceTile(
     val inCurrent: Boolean,
     val inFallback: Boolean,
     val drawnSource: String,
+    val renderedInkStrokeCount: Int = 0,
 )
 
 data class HistoryRenderTraceEvent(
@@ -109,6 +111,7 @@ object HistoryRenderDebugDiagnostics {
     ) {
         if (!isTracing(state.noteId)) return
         val tiles = visibleKeys.take(MAX_TRACE_TILES).map { key ->
+            val cached = getHigh(key)
             val fallback = drawnSources.entries.firstOrNull { (drawnKey, source) ->
                 source == "FALLBACK_HIGH" && drawnKey.pageIdentity.pageId == key.pageIdentity.pageId &&
                     drawnKey.coreDocumentRectOrNull()?.intersects(key.coreDocumentRectOrNull() ?: return@firstOrNull false) == true
@@ -119,10 +122,11 @@ object HistoryRenderDebugDiagnostics {
                 tileY = key.tileY,
                 bucketPermille = key.scaleBucket.permille,
                 contentIdentity = key.pageIdentity.content,
-                cachePresent = getHigh(key)?.isDrawable == true,
+                cachePresent = cached?.isDrawable == true,
                 inCurrent = key in presentation.currentKeys,
                 inFallback = key in presentation.fallbackKeys,
                 drawnSource = drawnSources[key] ?: fallback?.value ?: baseSources[key.pageIdentity.pageId] ?: "VECTOR",
+                renderedInkStrokeCount = cached?.renderedStrokeIds?.size ?: 0,
             )
         }
         val signature = "${state.viewportInteraction}:${plannedViewport != state.viewportRect?.let(HistoryRect::from)}" to tiles
@@ -212,6 +216,7 @@ object HistoryRenderDebugDiagnostics {
                 viewportInteraction = state.viewportInteraction.name,
                 interacting = frame.interacting,
                 visibleHighDemandCount = frame.targetRequiredTileCount,
+                visibleInkTileCount = frame.visibleInkTileCount,
                 missingVisibleHighCount = frame.visibleExactMissTileCount,
                 committedVisibleHighCount = frame.exactHitCount,
                 completedHighCount = coordinator.completedHighCount,

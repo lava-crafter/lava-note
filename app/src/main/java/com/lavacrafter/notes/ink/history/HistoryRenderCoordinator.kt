@@ -96,13 +96,24 @@ internal class HistoryRenderCoordinator(
     private var degradedState: HistoryDegradedState? = null
     private var closed = false
 
-    fun publishDemand(requestedDemand: HistoryTileDemand): HistoryTileDemand {
+    fun publishDemand(
+        requestedDemand: HistoryTileDemand,
+        reusablePages: Map<HistoryPageIdentity, HistoryPageIdentity> = emptyMap(),
+    ): HistoryTileDemand {
         val demand = fitDemandToBudget(requestedDemand)
         synchronized(lock) {
             if (closed || demand.revision < minimumDemandRevision) return demand
+            val previousIdentity = currentDemand?.contentIdentity
+            val retainedPageKeys = if (previousIdentity != null && previousIdentity != demand.contentIdentity &&
+                demand.mutationKind == HistoryMutationKind.DESTRUCTIVE &&
+                reusablePages.isNotEmpty() && reusablePages.keys.all { it.content == previousIdentity } &&
+                reusablePages.values.all { it.content == demand.contentIdentity }
+            ) {
+                rekeyVerifiedPagesLocked(reusablePages)
+                true
+            } else false
             val admissionPlan = publishWorkingSet(demand)
             val previousDemand = currentDemand
-            val previousIdentity = currentDemand?.contentIdentity
             val previousTransitionKind = mutationTransitionKind
             val previouslyPresentedHigh = (committedHighKeys + fallbackHighKeys)
                 .filterTo(linkedSetOf(), highCache::contains)
@@ -144,7 +155,11 @@ internal class HistoryRenderCoordinator(
                     mutationTransitionKind = demand.mutationKind
                 } else {
                     committedHighKeys = emptySet()
-                    fallbackHighKeys = emptySet()
+                    fallbackHighKeys = if (retainedPageKeys) {
+                        previouslyPresentedHigh.filterTo(linkedSetOf()) {
+                            it.pageIdentity.content == demand.contentIdentity
+                        }
+                    } else emptySet()
                     mutationDirtyTargetKeys = emptySet()
                     mutationTransitionKind = HistoryMutationKind.NONE
                 }
@@ -184,6 +199,37 @@ internal class HistoryRenderCoordinator(
             pumpLocked()
         }
         return demand
+    }
+
+    /** Only keys of page snapshots already verified by the render adapter may cross a revision. */
+    private fun rekeyVerifiedPagesLocked(pages: Map<HistoryPageIdentity, HistoryPageIdentity>) {
+        baseCache.keys().forEach { source ->
+            val targetPage = pages[source.pageIdentity] ?: return@forEach
+            val target = source.copy(pageIdentity = targetPage)
+            if (baseCache.rekey(source, target) { it.copy(key = target) }) {
+                moveResidentLeaseLocked(source, target)
+            }
+        }
+        highCache.keys().forEach { source ->
+            val targetPage = pages[source.pageIdentity] ?: return@forEach
+            val target = source.copy(pageIdentity = targetPage)
+            if (highCache.rekey(source, target) { it.copy(key = target) }) {
+                moveResidentLeaseLocked(source, target)
+            }
+        }
+        committedHighKeys = committedHighKeys.mapTo(linkedSetOf()) { source ->
+            pages[source.pageIdentity]?.let { source.copy(pageIdentity = it) } ?: source
+        }
+        fallbackHighKeys = fallbackHighKeys.mapTo(linkedSetOf()) { source ->
+            pages[source.pageIdentity]?.let { source.copy(pageIdentity = it) } ?: source
+        }
+    }
+
+    private fun moveResidentLeaseLocked(source: HistoryRasterKey, target: HistoryRasterKey) {
+        residentLeases.remove(source)?.let { lease ->
+            residentLeases[target] = lease
+            residentKeysByLeaseId[lease.id] = target
+        }
     }
 
     fun getBase(key: HistoryBaseKey): HistoryBitmapSnapshot<HistoryBaseKey>? = baseCache.get(key)

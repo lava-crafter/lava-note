@@ -7,6 +7,9 @@ sealed class HistoryInvalidationScope {
 
     object Full : HistoryInvalidationScope()
 
+    /** Only the page-demand path may request reuse; History verifies each page against both scenes. */
+    object PageMaterialization : HistoryInvalidationScope()
+
     data class StrokeMutation(
         val addedStrokes: List<Stroke> = emptyList(),
         val removedStrokes: List<Stroke> = emptyList(),
@@ -19,6 +22,7 @@ sealed class HistoryInvalidationScope {
             this is None -> other
             other is None -> this
             this is Full || other is Full -> Full
+            this is PageMaterialization && other is PageMaterialization -> PageMaterialization
             this is StrokeMutation && other is StrokeMutation -> StrokeMutation(
                 addedStrokes = this.addedStrokes + other.addedStrokes,
                 removedStrokes = this.removedStrokes + other.removedStrokes,
