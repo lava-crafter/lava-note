@@ -103,6 +103,31 @@ class HistoryTilePlannerTest {
     }
 
     @Test
+    fun smallVisibleSetPlansOnlyTheSurroundingRingWithUnchangedRequestGeometry() {
+        val scene = scene(pageCount = 1)
+        val page = scene.pages.single()
+        val bucket = HistoryScaleBucketId(1_000)
+        val demand = HistoryTilePlanner.plan(
+            scene = scene,
+            viewport = HistoryRect(600f, 600f, 650f, 650f),
+            targetHighBucket = bucket,
+            includeVisibleHigh = true,
+            guardPolicy = HistoryHighGuardPolicy.ONE_RING,
+            includeAdjacentBase = false,
+            completionStamp = stamp,
+            demandRevision = 1L,
+        )
+
+        assertEquals(setOf(HistoryHighKey(page.identity, bucket, 1, 1)), demand.visibleHighKeys)
+        assertEquals(
+            setOf(0 to 0, 1 to 0, 0 to 1),
+            demand.guardHigh.map { (it.key as HistoryHighKey).let { key -> key.tileX to key.tileY } }.toSet(),
+        )
+        assertEquals(demand.guardHighKeys.size, demand.guardHigh.size)
+        assertTrue(demand.guardHigh.all { it.priority == HistoryRasterPriority.GUARD_HIGH && it.widthPx > 0 })
+    }
+
+    @Test
     fun baseRasterIsFixedAndCappedForHugePage() {
         val page = page(pageId = 1L, index = 0, top = 0f, width = 10_000f, height = 20_000f)
         val scene = HistoryInkSceneSnapshot(identity, 1L, false, listOf(page))

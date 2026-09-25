@@ -33,6 +33,11 @@ object CanvasPerformanceMetrics {
     private val historyFullCaptures = AtomicLong()
     private val historyDeltaCaptures = AtomicLong()
     private val historyRenderFallbacks = AtomicLong()
+    private val historyDemandPublications = AtomicLong()
+    private val historyVisibleHighRequests = AtomicLong()
+    private val historyGuardHighRequests = AtomicLong()
+    private val historyHighRasterStarts = AtomicLong()
+    private val historyHighRasterCompletions = AtomicLong()
     private val suspendedQueueEvents = AtomicLong()
     private val suspendedRasterEvents = AtomicLong()
     private val suspendedRetryEvents = AtomicLong()
@@ -81,6 +86,11 @@ object CanvasPerformanceMetrics {
             historyFullCaptures = historyFullCaptures.get(),
             historyDeltaCaptures = historyDeltaCaptures.get(),
             historyRenderFallbacks = historyRenderFallbacks.get(),
+            historyDemandPublications = historyDemandPublications.get(),
+            historyVisibleHighRequests = historyVisibleHighRequests.get(),
+            historyGuardHighRequests = historyGuardHighRequests.get(),
+            historyHighRasterStarts = historyHighRasterStarts.get(),
+            historyHighRasterCompletions = historyHighRasterCompletions.get(),
             suspendedQueueEvents = suspendedQueueEvents.get(),
             suspendedRasterEvents = suspendedRasterEvents.get(),
             suspendedRetryEvents = suspendedRetryEvents.get(),
@@ -129,6 +139,16 @@ object CanvasPerformanceMetrics {
     fun recordHistoryFullCapture() = increment(historyFullCaptures)
     fun recordHistoryDeltaCapture() = increment(historyDeltaCaptures)
     fun recordHistoryRenderFallback() = increment(historyRenderFallbacks)
+    /** Counts accepted plans (including cache hits) and their requested HIGH tile slots. */
+    fun recordHistoryDemand(visibleHigh: Int, guardHigh: Int) {
+        if (!enabled) return
+        historyDemandPublications.incrementAndGet()
+        historyVisibleHighRequests.addAndGet(visibleHigh.toLong())
+        historyGuardHighRequests.addAndGet(guardHigh.toLong())
+    }
+    fun recordHistoryHighRasterStart() = increment(historyHighRasterStarts)
+    /** Includes empty HIGH tiles and stale successful results, before cache admission. */
+    fun recordHistoryHighRasterCompletion() = increment(historyHighRasterCompletions)
     fun recordSuspendedQueue() = increment(suspendedQueueEvents)
     fun recordSuspendedRetry() = increment(suspendedRetryEvents)
 
@@ -178,6 +198,11 @@ object CanvasPerformanceMetrics {
         historyFullCaptures,
         historyDeltaCaptures,
         historyRenderFallbacks,
+        historyDemandPublications,
+        historyVisibleHighRequests,
+        historyGuardHighRequests,
+        historyHighRasterStarts,
+        historyHighRasterCompletions,
         suspendedQueueEvents,
         suspendedRasterEvents,
         suspendedRetryEvents,
@@ -208,6 +233,11 @@ data class CanvasPerformanceSnapshot(
     val historyFullCaptures: Long = 0L,
     val historyDeltaCaptures: Long = 0L,
     val historyRenderFallbacks: Long = 0L,
+    val historyDemandPublications: Long = 0L,
+    val historyVisibleHighRequests: Long = 0L,
+    val historyGuardHighRequests: Long = 0L,
+    val historyHighRasterStarts: Long = 0L,
+    val historyHighRasterCompletions: Long = 0L,
     val suspendedQueueEvents: Long = 0L,
     val suspendedRasterEvents: Long = 0L,
     val suspendedRetryEvents: Long = 0L,
@@ -246,6 +276,11 @@ data class CanvasPerformanceSnapshot(
         "historyFullCaptures" to historyFullCaptures,
         "historyDeltaCaptures" to historyDeltaCaptures,
         "historyRenderFallbacks" to historyRenderFallbacks,
+        "historyDemandPublications" to historyDemandPublications,
+        "historyVisibleHighRequests" to historyVisibleHighRequests,
+        "historyGuardHighRequests" to historyGuardHighRequests,
+        "historyHighRasterStarts" to historyHighRasterStarts,
+        "historyHighRasterCompletions" to historyHighRasterCompletions,
         "suspendedQueueEvents" to suspendedQueueEvents,
         "suspendedRasterEvents" to suspendedRasterEvents,
         "suspendedRetryEvents" to suspendedRetryEvents,

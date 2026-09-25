@@ -243,10 +243,18 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val appendMs = elapsedMs(appendAt)
         val afterAppend = session.strokeCountOnMain()
 
+        val beforeUndoMetrics = CanvasPerformanceMetrics.snapshot()
         val undoAt = SystemClock.elapsedRealtimeNanos()
-        withContext(Dispatchers.Main) { session.undo() }
+        var undoOnMainMs = 0.0
+        withContext(Dispatchers.Main) {
+            val mainAt = SystemClock.elapsedRealtimeNanos()
+            session.undo()
+            undoOnMainMs = elapsedMs(mainAt)
+        }
+        val undoDispatchMs = elapsedMs(undoAt)
         awaitCondition(STROKE_COMMIT_TIMEOUT_MS) { session.strokeCountOnMain() < afterAppend }
         val undoMs = elapsedMs(undoAt)
+        val undoHistoryCounters = metricsDelta(beforeUndoMetrics, CanvasPerformanceMetrics.snapshot())
         val afterUndo = session.strokeCountOnMain()
 
         val eraseAt = SystemClock.elapsedRealtimeNanos()
@@ -288,6 +296,10 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 "openMs" to openMs,
                 "appendMs" to appendMs,
                 "undoMs" to undoMs,
+                "undoDispatchMs" to undoDispatchMs,
+                "undoOnMainMs" to undoOnMainMs,
+                "undoWaitMs" to (undoMs - undoDispatchMs),
+                "undoHistoryCounters" to undoHistoryCounters,
                 "eraseMs" to eraseMs,
                 "panMs" to panMs,
                 "zoomMs" to zoomMs,
@@ -306,6 +318,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     }
 
     private suspend fun runHistoryHandoffScenario(noteId: Long) {
+        val beforeMetrics = CanvasPerformanceMetrics.snapshot()
         // This immediately follows the 50k scenario. Reuse its live session rather than closing
         // and reopening the same note, which could briefly expose the disposing bridge entry.
         val session = awaitReadySessions(noteId, 1).first()
@@ -334,6 +347,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         }
         awaitStrokeCount(session, beforeCount + 6, STROKE_COMMIT_TIMEOUT_MS)
         val frames = withContext(Dispatchers.Main) { probe.stop() }
+        val afterMetrics = CanvasPerformanceMetrics.snapshot()
         val afterCount = session.strokeCountOnMain()
         val reference = baselineDarkPixels?.coerceAtLeast(1)
         val blankFrames = if (reference == null) null else sampledDarkPixels.count { it < reference * 0.6 }
@@ -350,6 +364,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 "flashDetected" to blankFrames?.let { it > 0 },
                 "frameP95Ms" to percentile(frames, 0.95),
                 "mainThreadStallMaxMs" to frames.maxOrNull(),
+                "counters" to metricsDelta(beforeMetrics, afterMetrics),
             ),
         )
     }

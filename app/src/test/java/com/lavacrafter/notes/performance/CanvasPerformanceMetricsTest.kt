@@ -25,6 +25,9 @@ class CanvasPerformanceMetricsTest {
         CanvasPerformanceMetrics.recordHistoryFullCapture()
         CanvasPerformanceMetrics.recordHistoryDeltaCapture()
         CanvasPerformanceMetrics.recordHistoryRenderFallback()
+        CanvasPerformanceMetrics.recordHistoryDemand(visibleHigh = 2, guardHigh = 3)
+        CanvasPerformanceMetrics.recordHistoryHighRasterStart()
+        CanvasPerformanceMetrics.recordHistoryHighRasterCompletion()
         CanvasPerformanceMetrics.recordSuspendedQueue()
         CanvasPerformanceMetrics.recordSuspendedRetry()
         CanvasPerformanceMetrics.recordPdfQuality(

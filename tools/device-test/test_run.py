@@ -837,6 +837,23 @@ class ProfileCanvasPerformanceParserTest(unittest.TestCase):
         self.assertEqual(15, parsed["measurementAvailability"]["chargeCounterUah"])
         self.assertEqual(0, parsed["measurementAvailability"]["energyCounterNwh"])
 
+    def test_optional_history_worker_counters_do_not_turn_absent_samples_into_zero_work(self):
+        legacy = run.parse_profile_canvas_performance_events(self.events())
+        self.assertTrue(legacy["valid"])
+        self.assertEqual(0, legacy["counterDistributions"]["historyHighRasterStarts"]["count"])
+
+        events = [json.loads(line) for line in self.events().splitlines()]
+        for event in events:
+            if event.get("event") == "profile-canvas-performance-complete":
+                event["counters"].update({field: 8 for field in run.CANVAS_OPTIONAL_COUNTER_FIELDS})
+            if event.get("scenario") == "history-handoff":
+                event["counters"] = {"historyHighRasterStarts": event["iteration"]}
+        parsed = run.parse_profile_canvas_performance_events("\n".join(json.dumps(event) for event in events))
+        self.assertTrue(parsed["valid"])
+        self.assertEqual(5, parsed["counterDistributions"]["historyHighRasterStarts"]["count"])
+        handoff = next(s for s in parsed["scenarioDistributions"] if s["scenario"] == "history-handoff")
+        self.assertEqual(3, handoff["metrics"]["counters.historyHighRasterStarts"]["median"])
+
     def test_rejects_insufficient_runs_and_missing_exact_high(self):
         insufficient = run.parse_profile_canvas_performance_events(self.events(iterations=4))
         self.assertFalse(insufficient["valid"])

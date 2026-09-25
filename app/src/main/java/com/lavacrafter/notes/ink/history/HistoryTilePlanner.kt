@@ -60,7 +60,7 @@ internal object HistoryTilePlanner {
                     page,
                     viewport,
                     targetHighBucket,
-                    visibleHigh,
+                    presentationHighKeys,
                     completionStamp,
                     scene.invertYAxis,
                 )
@@ -201,7 +201,7 @@ internal object HistoryTilePlanner {
         page: HistoryPageSnapshot,
         viewport: HistoryRect,
         bucket: HistoryScaleBucketId,
-        visibleRequests: List<HistoryRasterRequest>,
+        visibleKeys: Set<HistoryHighKey>,
         completionStamp: HistoryCompletionStamp,
         invertYAxis: Boolean,
     ): List<HistoryRasterRequest> {
@@ -214,7 +214,6 @@ internal object HistoryTilePlanner {
             firstY = max(0, visibleRange.firstY - 1),
             lastY = min(grid.second - 1, visibleRange.lastY + 1),
         )
-        val visibleKeys = visibleRequests.mapTo(HashSet()) { it.key }
         return requestsForRange(
             page,
             bucket,
@@ -222,8 +221,8 @@ internal object HistoryTilePlanner {
             HistoryRasterPriority.GUARD_HIGH,
             completionStamp,
             invertYAxis,
+            excludedKeys = visibleKeys,
         )
-            .filterNot { it.key in visibleKeys }
     }
 
     private fun requestsForRange(
@@ -233,6 +232,7 @@ internal object HistoryTilePlanner {
         priority: HistoryRasterPriority,
         completionStamp: HistoryCompletionStamp,
         invertYAxis: Boolean,
+        excludedKeys: Set<HistoryHighKey> = emptySet(),
     ): List<HistoryRasterRequest> = buildList {
         val pageRect = page.identity.documentRect
         val scale = bucket.rasterScale
@@ -240,6 +240,9 @@ internal object HistoryTilePlanner {
         val pageHeightPx = pixelDimension(pageRect.height, scale)
         for (tileY in range.firstY..range.lastY) for (tileX in range.firstX..range.lastX) {
             val key = HistoryHighKey(page.identity, bucket, tileX, tileY)
+            // ONE_RING surrounds visible HIGH. Do not allocate padded raster requests for
+            // visible keys only to discard them after planning the expanded grid.
+            if (key in excludedKeys) continue
             val coreLeftPx = tileX * HISTORY_HIGH_TILE_EDGE_PX
             val coreTopPx = tileY * HISTORY_HIGH_TILE_EDGE_PX
             val coreRightPx = min(

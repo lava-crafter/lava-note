@@ -1946,6 +1946,11 @@ CANVAS_COUNTER_FIELDS = frozenset((
     "suspendedRasterEvents",
     "suspendedRetryEvents",
 ))
+# Optional for older Stage A reports; new profiles expose actual History plan and worker counts.
+CANVAS_OPTIONAL_COUNTER_FIELDS = frozenset((
+    "historyDemandPublications", "historyVisibleHighRequests", "historyGuardHighRequests",
+    "historyHighRasterStarts", "historyHighRasterCompletions",
+))
 CANVAS_REQUIRED_ZERO_COUNTERS = frozenset((
     "pdfDrawSourceFileChecks",
     "pdfDrawSourceRevisions",
@@ -2187,7 +2192,7 @@ def parse_profile_canvas_performance_events(
 
     distributions, median_scenarios = _canvas_distributions(runs)
     counter_distributions: dict[str, dict[str, object]] = {}
-    for field in sorted(CANVAS_COUNTER_FIELDS):
+    for field in sorted(CANVAS_COUNTER_FIELDS | CANVAS_OPTIONAL_COUNTER_FIELDS):
         values = [
             number for run in runs
             if isinstance(run.get("complete"), dict)

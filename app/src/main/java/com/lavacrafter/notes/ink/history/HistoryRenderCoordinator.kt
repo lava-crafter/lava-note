@@ -3,6 +3,7 @@ package com.lavacrafter.notes.ink.history
 import android.content.ComponentCallbacks2
 import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.ink.RenderMemoryAllocator
+import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
@@ -106,6 +107,7 @@ internal class HistoryRenderCoordinator(
             val previouslyPresentedHigh = (committedHighKeys + fallbackHighKeys)
                 .filterTo(linkedSetOf(), highCache::contains)
             currentDemand = demand
+            CanvasPerformanceMetrics.recordHistoryDemand(demand.visibleHigh.size, demand.guardHigh.size)
             minimumDemandRevision = demand.revision
             allocatorPlanGeneration = admissionPlan?.generation ?: allocatorPlanGeneration
             if (previousDemand?.revision != demand.revision) allocatorBlockedKeys.clear()
@@ -431,6 +433,7 @@ internal class HistoryRenderCoordinator(
     }
 
     private fun render(job: HistoryRasterQueueJob, generation: Long) {
+        if (job.key is HistoryHighKey) CanvasPerformanceMetrics.recordHistoryHighRasterStart()
         val result = try {
             rasterizer.rasterize(job.request) {
                 synchronized(lock) {
@@ -441,6 +444,9 @@ internal class HistoryRenderCoordinator(
             HistoryRasterResult.Failure
         } catch (_: Exception) {
             HistoryRasterResult.Failure
+        }
+        if (job.key is HistoryHighKey && result is HistoryRasterResult.Success) {
+            CanvasPerformanceMetrics.recordHistoryHighRasterCompletion()
         }
         complete(job, result, generation)
     }
