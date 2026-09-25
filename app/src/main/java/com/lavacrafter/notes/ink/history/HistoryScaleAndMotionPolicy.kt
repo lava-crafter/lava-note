@@ -1,6 +1,10 @@
 package com.lavacrafter.notes.ink.history
 
 import com.lavacrafter.notes.ink.HistoryViewportInteraction
+import com.lavacrafter.notes.ink.HistoryViewportMotion
+import com.lavacrafter.notes.canvas.render.CanvasViewportMotionSnapshot
+import com.lavacrafter.notes.canvas.render.CanvasViewportMotionState
+import kotlin.math.hypot
 
 internal object HistoryScaleBucketPolicy {
     private const val MAX_LINEAR_OVERSAMPLING = 1.25f
@@ -47,16 +51,59 @@ internal object HistoryMotionPolicy {
         else -> HistoryMotionState.SETTLED
     }
 
-    fun planFor(state: HistoryMotionState): HistoryMotionPlan = when (state) {
+    fun planFor(state: HistoryMotionState, smallPan: Boolean = false): HistoryMotionPlan = when (state) {
         HistoryMotionState.SETTLED -> HistoryMotionPlan(true, true, true, false)
-        // Like PDF small/medium motion, ordinary pan keeps visible HIGH demand live. The settled
-        // one-ring normally covers short moves; newly exposed tiles during longer local moves are
-        // still promoted without waiting for the pointer to stop.
-        HistoryMotionState.PAN -> HistoryMotionPlan(true, false, false, true)
+        // Small, reliably slow pans may prefetch one bounded ring; medium and far-slow pans
+        // promote only visible tiles without waiting for UP.
+        HistoryMotionState.PAN -> HistoryMotionPlan(true, smallPan, false, true)
         HistoryMotionState.FAST_MOVE,
         HistoryMotionState.ZOOM_UNSETTLED,
         HistoryMotionState.REALTIME_INK,
         -> HistoryMotionPlan(false, false, false, true)
+    }
+}
+
+/** History's moving quality decision; the resource-neutral tracker and PDF mapping are unchanged. */
+internal data class HistoryMovingQuality(val interaction: HistoryViewportInteraction, val smallPan: Boolean = false)
+
+internal object HistoryMovingQualityPolicy {
+    private const val FAST_SCREENFULS_PER_SECOND = 3f
+    private const val SMALL_SCREENFULS_PER_SECOND = 0.8f
+    private const val SMALL_SCREENFUL_DISTANCE = 0.45f
+
+    fun resolve(
+        shared: CanvasViewportMotionSnapshot,
+        latestMotion: HistoryViewportMotion,
+        rawFastScrolling: Boolean,
+        heldWithoutMove: Boolean = false,
+    ): HistoryMovingQuality {
+        return when (shared.state) {
+            CanvasViewportMotionState.Settled -> HistoryMovingQuality(HistoryViewportInteraction.Settled)
+            CanvasViewportMotionState.ZoomUnsettled -> HistoryMovingQuality(HistoryViewportInteraction.Zoom)
+            CanvasViewportMotionState.RealtimeInk -> HistoryMovingQuality(HistoryViewportInteraction.FastPanOrFling)
+            else -> {
+                // A one-shot hold may promote only the current visible set, never the stable anchor
+                // or speculative guard. Never reuse a fast sample whose age has expired.
+                if (heldWithoutMove) return HistoryMovingQuality(HistoryViewportInteraction.Pan)
+                val rect = shared.currentViewportRect
+                if (rawFastScrolling || rect == null || !latestMotion.isReliable ||
+                    rect.width() <= 0f || rect.height() <= 0f
+                ) return HistoryMovingQuality(HistoryViewportInteraction.FastPanOrFling)
+                val speed = hypot(
+                    latestMotion.velocityX / rect.width(),
+                    latestMotion.velocityY / rect.height(),
+                )
+                if (!speed.isFinite() || speed >= FAST_SCREENFULS_PER_SECOND) {
+                    HistoryMovingQuality(HistoryViewportInteraction.FastPanOrFling)
+                } else {
+                    HistoryMovingQuality(
+                        HistoryViewportInteraction.Pan,
+                        smallPan = shared.screenfulDistance <= SMALL_SCREENFUL_DISTANCE &&
+                            speed <= SMALL_SCREENFULS_PER_SECOND,
+                    )
+                }
+            }
+        }
     }
 }
 

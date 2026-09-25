@@ -171,7 +171,7 @@ internal class BaseHighInkHistoryRenderer(
         val mutationKind = if (mutationAnalysis != null) sourceMutationKind else stepMutationKind
 
         val motionState = HistoryMotionPolicy.stateFor(state.viewportInteraction, state.deferCacheMisses)
-        val motionPlan = HistoryMotionPolicy.planFor(motionState)
+        val motionPlan = HistoryMotionPolicy.planFor(motionState, state.historySmallPan)
         val requestedHighBucket = stableScaleBucket.select(
             requiredScale = state.stableRenderScale,
             holdStable = motionPlan.holdStableHighBucket,

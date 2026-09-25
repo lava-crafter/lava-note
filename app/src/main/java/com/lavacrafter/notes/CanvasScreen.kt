@@ -1519,6 +1519,7 @@ internal fun CanvasScreen(
             val wasAccepted = canvasFastScrollInteraction.admission() == FastScrollAdmission.Accepted
             if (!canvasFastScrollInteraction.finish(pointerId)) return false
             if (wasAccepted) {
+                historyCanvasViewRef.value?.setHistoryFastScrollContactActive(false)
                 fastScrollState.onDragStateChange(
                     dragging = false,
                     cancelViewportFling = viewportController::cancelFling,
@@ -2324,6 +2325,7 @@ internal fun CanvasScreen(
                                                         cancelViewportFling = viewportController::cancelFling,
                                                         setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
                                                     )
+                                                    historyCanvasViewRef.value?.setHistoryFastScrollContactActive(true)
                                                 }
                                                 updateFastScrollProgress(progress)
                                             }

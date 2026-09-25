@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pinch
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
@@ -28,6 +29,7 @@ import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.PointData
 import com.lavacrafter.notes.data.StrokeBranchStore
 import com.lavacrafter.notes.data.StrokeData
+import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import kotlinx.coroutines.flow.first
@@ -40,14 +42,141 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlin.math.abs
 
-/** Real Canvas/ink scene, cached-HIGH draw and recorded touch gestures; no B/C quality promise. */
+/** Real Canvas/ink scene, cached-HIGH draw and single-page moving-quality assertions. */
 @LargeTest
 @RunWith(AndroidJUnit4::class)
 @OptIn(ExperimentalSerializationApi::class)
 class HistoryCachedHighPanDeviceTest {
     @get:Rule val composeRule = createFreshMainActivityComposeRule()
     private var originalStylusOnly: Boolean? = null
+
+    @Test
+    fun farHoldDrawsNonemptyVisibleHighBeforeFingerUpOnSinglePage() {
+        val fixture = DeviceTestFixture()
+        val testId = "HISTORY-FAR-HOLD-B-01"
+        fixture.reset(TestRun.runId, testId)
+        val preferences = AppPreferences(fixture.context)
+        originalStylusOnly = runBlocking { preferences.isStylusOnly.first() }
+        runBlocking { preferences.setStylusOnly(true) }
+        val noteId = seedSingleLongInkPage(fixture, testId)
+        composeRule.waitUntil(15_000L) {
+            composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
+        composeRule.waitUntil(30_000L) {
+            composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty()
+        }
+        val surface = composeRule.onAllNodesWithTag("canvas-surface")[0]
+        surface.assertIsDisplayed()
+        // A single tall page opens fit-to-page: at that scale the thumb fills its track and
+        // cannot travel. Zoom with two real pointers so this stays a single-page motion test.
+        surface.performTouchInput {
+            pinch(
+                start0 = center + Offset(-80f, 0f), start1 = center + Offset(80f, 0f),
+                end0 = center + Offset(-600f, 0f), end1 = center + Offset(600f, 0f),
+                durationMillis = 550L,
+            )
+        }
+        surface.performTouchInput {
+            pinch(
+                start0 = center + Offset(-190f, 0f), start1 = center + Offset(190f, 0f),
+                end0 = center + Offset(-540f, 0f), end1 = center + Offset(540f, 0f),
+                durationMillis = 450L,
+            )
+        }
+        composeRule.waitForIdle()
+        if (DebugTestDiagnostics.latestHistoryRenderSnapshot(noteId)?.viewportInteraction != "Settled") {
+            surface.performTouchInput { down(center); moveBy(Offset(0f, -110f), delayMillis = 180L); up() }
+        }
+        val initial = awaitExactHigh(noteId)
+        val initialViewport = requireNotNull(actualViewport())
+        assertTrue("Pinch did not expose a scrollable single-page viewport: $initialViewport",
+            initialViewport.height() < 1_800f)
+        val rootLocation = IntArray(2)
+        composeRule.runOnUiThread {
+            composeRule.activity.findViewById<View>(android.R.id.content).getLocationOnScreen(rootLocation)
+        }
+        val bounds = surface.fetchSemanticsNode().boundsInRoot
+        val screenLeft = rootLocation[0] + bounds.left
+        val screenTop = rootLocation[1] + bounds.top
+        try {
+            composeRule.waitUntil(5_000L) { DebugTestDiagnostics.latestCanvasFastScrollSnapshot(noteId) != null }
+            val thumb = requireNotNull(DebugTestDiagnostics.latestCanvasFastScrollSnapshot(noteId))
+            val travel = thumb.trackBottom - thumb.trackTop - thumb.thumbHeight
+            assertTrue("Single-page thumb cannot move far: $thumb", travel > 200f)
+            // Travel toward the top: the pinch starts near the document midpoint, while a
+            // bottom-edge target would run into system gesture insets on this tablet.
+            val targetY = screenTop + thumb.trackTop + travel * 0.02f + thumb.thumbHeight / 2f
+            var heldRevision = Long.MIN_VALUE
+            DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "history-b", "trace-ready", mapOf(
+                "noteId" to noteId, "initialViewport" to initialViewport.toShortString(),
+                "pageCount" to fixture.pageCount(noteId),
+            ))
+            SystemClock.sleep(2_000L) // Lead-in for an external 10–20s screen recording.
+            DebugTestDiagnostics.armHistoryShortTrace(noteId)
+            injectFarThumbDragAndHold(screenLeft + thumb.thumbCenterX, screenTop + thumb.thumbCenterY, targetY) {
+                composeRule.waitUntil(5_000L) {
+                    actualViewport()?.top?.let { abs(it - initialViewport.top) > initialViewport.height() * 3f } == true
+                }
+                val farViewport = requireNotNull(actualViewport())
+                assertTrue("Hold did not move >3 screens: $farViewport", abs(farViewport.top - initialViewport.top) >
+                    initialViewport.height() * 3f)
+                // This is one materialized page with ink throughout its height; no page-loading
+                // or empty-HIGH-marker result can satisfy the draw assertion below.
+                assertEquals(1, fixture.pageCount(noteId))
+                val strokeY = (0 until 36).map { 200f + it * 310f }
+                assertTrue("Far viewport has no seeded ink: $farViewport", strokeY.any {
+                    it + 70f >= farViewport.top && it <= farViewport.bottom
+                })
+                historyState()?.let { state ->
+                    DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "history-b", "held-state", mapOf(
+                        "rawInteracting" to state.rawInteracting,
+                        "viewportInteraction" to state.viewportInteraction.name,
+                        "fastScrolling" to state.isFastScrolling,
+                        "sceneGeneration" to state.sceneGeneration,
+                        "viewportGeneration" to state.viewportGeneration,
+                        "viewport" to state.viewportRect?.toShortString(),
+                    ))
+                }
+                var held: HistoryRenderDebugSnapshot? = null
+                try {
+                    composeRule.waitUntil(15_000L) {
+                        held = DebugTestDiagnostics.latestHistoryRenderSnapshot(noteId)
+                        val snapshot = held ?: return@waitUntil false
+                        if (snapshot.demandRevision <= initial.demandRevision || !snapshot.interacting ||
+                            snapshot.viewportInteraction != "Pan" || snapshot.visibleHighDemandCount <= 0 ||
+                            snapshot.missingVisibleHighCount != 0 || snapshot.budgetBlockedVisibleHighCount != 0 ||
+                            snapshot.committedVisibleHighCount != snapshot.visibleHighDemandCount ||
+                            snapshot.presentationMode != "BASE+HIGH" || snapshot.presentationBarrierActive
+                        ) return@waitUntil false
+                        DebugTestDiagnostics.historyShortTrace(noteId).any { frame ->
+                            frame.kind == "FRAME_CHANGE" && frame.demandRevision == snapshot.demandRevision &&
+                                frame.actualViewport?.top?.let { abs(it - initialViewport.top) > initialViewport.height() * 3f } == true &&
+                                frame.tiles.any { it.cachePresent && it.drawnSource.endsWith("HIGH") }
+                        }
+                    }
+                } catch (error: androidx.compose.ui.test.ComposeTimeoutException) {
+                    val state = historyState()
+                    throw AssertionError("No HIGH during hold. latest=$held, rawInteracting=${state?.rawInteracting}, " +
+                        "fast=${state?.isFastScrolling}, interaction=${state?.viewportInteraction}, " +
+                        "viewport=${state?.viewportRect}, scene=${state?.sceneGeneration}, " +
+                        "history=${DebugTestDiagnostics.historyRenderSnapshotHistory(noteId).takeLast(4)}", error)
+                }
+                heldRevision = requireNotNull(held).demandRevision
+                DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "history-b", "high-before-up", mapOf(
+                    "demandRevision" to heldRevision, "viewport" to farViewport.toShortString(),
+                    "visibleHigh" to held?.visibleHighDemandCount,
+                ))
+            }
+            val final = awaitExactHigh(noteId, afterRevision = heldRevision)
+            assertTrue("UP did not settle after held HIGH: $final", final.demandRevision > heldRevision)
+        } finally {
+            DebugTestDiagnostics.exportHistoryShortTrace(fixture.context, TestRun.runId, testId, noteId)
+            fixture.writeStateSnapshot(TestRun.runId, testId, "history-far-hold-single-page")
+        }
+    }
 
     @After
     fun restoreStylusOnlyPreference() {
@@ -151,6 +280,7 @@ class HistoryCachedHighPanDeviceTest {
             assertTrue("Current cached HIGH fell back to BASE: $slowFrames", slowFrames.none { frame ->
                 frame.tiles.any { it.cachePresent && it.inCurrent && it.drawnSource != "CURRENT_HIGH" }
             })
+            val afterSlowRevision = requireNotNull(DebugTestDiagnostics.latestHistoryRenderSnapshot(noteId)).demandRevision
 
             // The scrollbar jumps >3 screenfuls while DOWN remains pressed; the last MOVE is
             // deliberately followed by a hold without UP, then the genuine terminal release.
@@ -170,9 +300,16 @@ class HistoryCachedHighPanDeviceTest {
             assertTrue("Far gesture did not cross three screenfuls: $initialViewport → $farViewport",
                 requireNotNull(farViewport).top - initialViewport.top > initialViewport.height() * 3f)
 
-            val final = awaitExactHigh(noteId, afterRevision = initial.demandRevision)
+            // Do not accept the already-settled snapshot from the return leg of the slow pan.
+            // A far STOP must publish a fresh demand before the frame/trace assertion.
+            val final = awaitExactHigh(noteId, afterRevision = afterSlowRevision)
             assertTrue("STOP did not publish fresh History demand: $initial → $final",
                 final.demandRevision > initial.demandRevision && final.viewportGeneration > initial.viewportGeneration)
+            composeRule.waitUntil(5_000L) {
+                DebugTestDiagnostics.historyShortTrace(noteId).any { frame ->
+                    frame.actualViewport?.top?.let { it - initialViewport.top > initialViewport.height() * 3f } == true
+                }
+            }
             val trace = DebugTestDiagnostics.historyShortTrace(noteId)
             assertTrue("Short trace has no real-frame evidence", trace.any { it.tiles.isNotEmpty() })
             assertTrue("Missing far viewport state from trace", trace.any { event ->
@@ -222,20 +359,23 @@ class HistoryCachedHighPanDeviceTest {
     }
 
     private fun actualViewport(): RectF? {
-        var result: RectF? = null
+        return historyState()?.viewportRect?.let(::RectF)
+    }
+
+    private fun historyState(): InkHistoryRenderState? {
+        var result: InkHistoryRenderState? = null
         composeRule.runOnUiThread {
             fun find(view: View): HistoryCanvasView? = when (view) {
                 is HistoryCanvasView -> view
                 is ViewGroup -> (view.childCount - 1 downTo 0).firstNotNullOfOrNull { find(view.getChildAt(it)) }
                 else -> null
             }
-            result = find(composeRule.activity.findViewById(android.R.id.content))
-                ?.snapshotRenderState()?.viewportRect?.let(::RectF)
+            result = find(composeRule.activity.findViewById(android.R.id.content))?.snapshotRenderState()
         }
         return result
     }
 
-    private fun injectFarThumbDragAndHold(downX: Float, downY: Float, targetY: Float) {
+    private fun injectFarThumbDragAndHold(downX: Float, downY: Float, targetY: Float, onHolding: () -> Unit = {}) {
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         val downTime = SystemClock.uptimeMillis()
         var released = false
@@ -252,10 +392,11 @@ class HistoryCachedHighPanDeviceTest {
         try {
             send(MotionEvent.ACTION_DOWN, downX, downY)
             val slop = ViewConfiguration.get(composeRule.activity).scaledTouchSlop.toFloat()
+            val direction = if (targetY < downY) -1f else 1f
             SystemClock.sleep(95L)
-            send(MotionEvent.ACTION_MOVE, downX, downY + 2f * slop)
+            send(MotionEvent.ACTION_MOVE, downX, downY + direction * 2f * slop)
             SystemClock.sleep(95L)
-            send(MotionEvent.ACTION_MOVE, downX, downY + 4f * slop)
+            send(MotionEvent.ACTION_MOVE, downX, downY + direction * 4f * slop)
             SystemClock.sleep(95L)
             send(MotionEvent.ACTION_MOVE, downX, targetY)
             SystemClock.sleep(115L)
@@ -263,6 +404,7 @@ class HistoryCachedHighPanDeviceTest {
             SystemClock.sleep(115L)
             send(MotionEvent.ACTION_MOVE, downX, targetY)
             SystemClock.sleep(650L)
+            onHolding()
             send(MotionEvent.ACTION_UP, downX, targetY)
             released = true
         } finally {
@@ -313,6 +455,31 @@ class HistoryCachedHighPanDeviceTest {
                 points = listOf(PointData(120f, y, 1f, 0L), PointData(680f, y + 50f, 1f, 120L)),
                 color = 0x880000C0.toInt(), width = 9f, toolType = 0,
                 pageIndex = page.pageIndex, pageId = page.pageId,
+                coordinateSpace = StrokeCoordinateSpace.PageLocal,
+            )
+        }
+        StrokeBranchStore(fixture.fileStore, StrokeManager(), ProtoBuf)
+            .writeSnapshot(noteId, DEFAULT_NOTE_BRANCH_ID, strokes)
+        assertEquals(36, fixture.strokeCount(noteId))
+        return noteId
+    }
+
+    private fun seedSingleLongInkPage(fixture: DeviceTestFixture, testId: String): Long {
+        val noteId = fixture.seedNote(TestRun.runId, testId, "History B single long ink page")
+        val pages = BranchPageContentStore(
+            fixture.context, fixture.fileStore, PageMetadataStore(fixture.fileStore, ProtoBuf), ProtoBuf,
+        )
+        val first = pages.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).single()
+        pages.savePageContents(noteId, DEFAULT_NOTE_BRANCH_ID, listOf(
+            first.copy(pageSize = first.pageSize.copy(height = 12_000f)),
+        ))
+        val strokes = (0 until 36).map { index ->
+            val y = 200f + index * 310f
+            StrokeData(
+                id = index + 1,
+                points = listOf(PointData(120f, y, 1f, 0L), PointData(680f, y + 70f, 1f, 120L)),
+                color = 0x880000C0.toInt(), width = 9f, toolType = 0,
+                pageIndex = first.pageIndex, pageId = first.pageId,
                 coordinateSpace = StrokeCoordinateSpace.PageLocal,
             )
         }

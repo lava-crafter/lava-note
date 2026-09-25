@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,16 @@ def load_report(path: str | Path) -> dict[str, Any]:
 def _environment(report: dict[str, Any]) -> dict[str, Any]:
     value = report.get("environment")
     return value if isinstance(value, dict) else {}
+
+
+def _provenance_value(report: dict[str, Any], field: str) -> Any:
+    value = _environment(report).get(field)
+    if field == "thermalStatus" and isinstance(value, str):
+        # The host stores the full `dumpsys thermalservice` output. Temperatures and listener
+        # counts change between runs; only the actual throttling status defines this gate.
+        match = re.search(r"^Thermal Status:\s*(\d+)\s*$", value, flags=re.MULTILINE)
+        return int(match.group(1)) if match else value
+    return value
 
 
 def _scenarios(report: dict[str, Any]) -> list[dict[str, Any]]:
@@ -75,9 +86,9 @@ def compare_reports(baseline: dict[str, Any], candidate: dict[str, Any], toleran
             "comparisons": [],
         }
     provenance_mismatches = {
-        field: {"baseline": _environment(baseline).get(field), "candidate": _environment(candidate).get(field)}
+        field: {"baseline": _provenance_value(baseline, field), "candidate": _provenance_value(candidate, field)}
         for field in PROVENANCE_FIELDS
-        if _environment(baseline).get(field) != _environment(candidate).get(field)
+        if _provenance_value(baseline, field) != _provenance_value(candidate, field)
     }
     if provenance_mismatches:
         return {"passed": False, "reason": "environment_mismatch", "mismatches": provenance_mismatches, "comparisons": []}

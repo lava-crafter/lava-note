@@ -61,6 +61,8 @@ data class InkHistoryRenderState(
         isInteracting -> HistoryViewportInteraction.Pan
         else -> HistoryViewportInteraction.Settled
     },
+    /** History-only ONE_RING during a reliably slow, short pan; never applies to PDF. */
+    val historySmallPan: Boolean = false,
     val stableRenderScale: Float = viewportTransform.safeScale,
     /** Callers without a route-level limit cannot zoom out beyond their current viewport scale. */
     val minimumReachableViewportScale: Float = viewportTransform.safeScale,

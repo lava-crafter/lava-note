@@ -369,6 +369,89 @@ class BaseHighInkHistoryRendererTest {
     }
 
     @Test
+    fun smallPanGuardIsBoundedAndPowerSaveDisablesOnlySpeculativeWork() {
+        listOf(false, true).forEach { powerSave ->
+            val rasterizer = ColorRasterizer(blockCall = null)
+            val renderer = renderer(rasterizer)
+            val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+            val settled = state(DrawingData(), backgroundRenderer).copy(
+                canvasDimensions = Size(2_000, 100),
+                viewportRect = RectF(0f, 0f, 100f, 100f),
+            )
+            try {
+                renderer.prepare(settled)
+                assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+                assertEquals(3, rasterizer.callCount.get()) // BASE, visible HIGH, ONE_RING.
+                val small = settled.copy(
+                    viewportRect = RectF(600f, 0f, 700f, 100f),
+                    viewportInteraction = HistoryViewportInteraction.Pan,
+                    historySmallPan = true,
+                    isInteracting = true,
+                    prefetchEnvironment = HistoryPrefetchEnvironment(powerSaveMode = powerSave),
+                )
+                renderer.prepare(small)
+                assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+                assertEquals(if (powerSave) 3 else 4, rasterizer.callCount.get())
+                // A return across the resident tile must be a cache hit, not another raster.
+                renderer.prepare(settled.copy(viewportInteraction = HistoryViewportInteraction.Pan))
+                assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+                assertEquals(if (powerSave) 3 else 4, rasterizer.callCount.get())
+            } finally {
+                renderer.close()
+                backgroundRenderer.close()
+            }
+        }
+    }
+
+    @Test
+    fun farFastToFarSlowBuildsAndDrawsVisibleHighWhileStillInteracting() {
+        HistoryRenderDebugDiagnostics.clear()
+        val rasterizer = ColorRasterizer(blockCall = null, renderedStrokeIds = setOf(42))
+        val renderer = renderer(rasterizer)
+        val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val drawingData = DrawingData().apply { strokes.add(testStroke(42, RectF(1_620f, 10f, 1_650f, 30f))) }
+        val settled = state(drawingData, backgroundRenderer).copy(canvasDimensions = Size(2_000, 100))
+        try {
+            renderer.prepare(settled)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            val fast = settled.copy(
+                viewportRect = RectF(1_600f, 0f, 1_700f, 100f),
+                viewportTransform = CanvasViewportTransform(1f, -1_600f, 0f),
+                viewportInteraction = HistoryViewportInteraction.FastPanOrFling,
+                isInteracting = true,
+                isFastScrolling = true,
+            )
+            renderer.prepare(fast)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            val fastRasterCount = rasterizer.callCount.get()
+            val slow = fast.copy(viewportInteraction = HistoryViewportInteraction.Pan, isFastScrolling = false)
+            renderer.prepare(slow)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            assertTrue(rasterizer.callCount.get() > fastRasterCount)
+
+            val frame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            try {
+                renderer.render(Canvas(frame), slow)
+                assertEquals(128, Color.alpha(frame.getPixel(50, 50)))
+                assertTrue(Color.blue(frame.getPixel(50, 50)) > 240)
+                val snapshot = requireNotNull(HistoryRenderDebugDiagnostics.latestForNote(1L))
+                assertTrue(snapshot.interacting)
+                assertTrue(snapshot.visibleHighDemandCount > 0)
+                assertEquals(0, snapshot.missingVisibleHighCount)
+                assertEquals(snapshot.visibleHighDemandCount, snapshot.committedVisibleHighCount)
+                assertEquals(0, snapshot.budgetBlockedVisibleHighCount)
+                assertEquals("BASE+HIGH", snapshot.presentationMode)
+            } finally {
+                frame.recycle()
+            }
+        } finally {
+            renderer.close()
+            backgroundRenderer.close()
+            HistoryRenderDebugDiagnostics.clear()
+        }
+    }
+
+    @Test
     fun fastMoveReusesCachedHighAcrossViewportWithoutRasterAndLeavesUncachedAreaAtBase() {
         val rasterizer = ColorRasterizer(blockCall = null)
         val renderer = renderer(rasterizer)

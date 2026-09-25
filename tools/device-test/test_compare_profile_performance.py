@@ -39,6 +39,25 @@ class ProfilePerformanceComparisonTest(unittest.TestCase):
         self.assertFalse(result["passed"])
         self.assertEqual("environment_mismatch", result["reason"])
 
+    def test_dumpsys_thermal_status_ignores_volatile_temperatures_but_not_throttling(self):
+        baseline = report()
+        candidate = report()
+        baseline["environment"]["thermalStatus"] = "ThermalEventListeners: callbacks: 3\nThermal Status: 0\nTemperature: 25.7"
+        candidate["environment"]["thermalStatus"] = "ThermalEventListeners: callbacks: 6\nThermal Status: 0\nTemperature: 33.1"
+        self.assertTrue(compare.compare_reports(baseline, candidate)["passed"])
+
+        candidate["environment"]["thermalStatus"] = "Thermal Status: 2\nTemperature: 33.1"
+        mismatch = compare.compare_reports(baseline, candidate)
+        self.assertEqual("environment_mismatch", mismatch["reason"])
+        self.assertEqual({"baseline": 0, "candidate": 2}, mismatch["mismatches"]["thermalStatus"])
+
+    def test_unparseable_thermal_status_does_not_match_a_known_status(self):
+        baseline = report()
+        candidate = report()
+        baseline["environment"]["thermalStatus"] = "Thermal Status: 0"
+        candidate["environment"]["thermalStatus"] = "status unavailable"
+        self.assertEqual("environment_mismatch", compare.compare_reports(baseline, candidate)["reason"])
+
     def test_allows_matching_environment_within_tolerance(self):
         result = compare.compare_reports(report(value=10.0), report(value=10.4), tolerance=0.05)
         self.assertTrue(result["passed"])
