@@ -214,6 +214,7 @@ class HistoryCachedHighPanDeviceTest {
         } ?: error("No initial settled page demand")
         val initiallyCold = pageIds.toSet() - baseline.readyPageIds
         assertTrue("Fixture does not include an unloaded page: $baseline", initiallyCold.isNotEmpty())
+        val initialViewport = requireNotNull(actualViewport())
 
         val rootLocation = IntArray(2)
         composeRule.runOnUiThread {
@@ -224,11 +225,22 @@ class HistoryCachedHighPanDeviceTest {
         val y = rootLocation[1] + bounds.top + bounds.height * 0.78f
         val step = minOf(165f, bounds.height * 0.08f)
         try {
+            DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "history-c", "trace-ready", mapOf(
+                "noteId" to noteId, "initialViewport" to initialViewport.toShortString(),
+                "initialReadyPageIds" to baseline.readyPageIds.joinToString(),
+                "screenX" to x, "screenY" to y, "stepPx" to step,
+            ))
+            SystemClock.sleep(2_000L) // Let the Activity settle and allow an external screen recording.
             DebugTestDiagnostics.armHistoryShortTrace(noteId)
             var coldVisible: Set<Long> = emptySet()
             repeat(3) { attempt ->
                 if (coldVisible.isNotEmpty()) return@repeat
                 injectSlowPagePan(x, y, step) {
+                    DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "history-c", "held-pan", mapOf(
+                        "attempt" to attempt, "viewport" to actualViewport()?.toShortString(),
+                        "motion" to DebugTestDiagnostics.documentPageDemandHistory(noteId).lastOrNull()?.motion?.name,
+                        "interaction" to historyState()?.viewportInteraction?.name,
+                    ))
                     val current = DebugTestDiagnostics.documentPageDemandHistory(noteId).lastOrNull()?.takeIf {
                         it.observedUptimeMs > baseline.observedUptimeMs &&
                             it.motion == DocumentViewportMotion.SlowPan &&
@@ -243,9 +255,11 @@ class HistoryCachedHighPanDeviceTest {
                             present.budgetBlockedVisibleHighCount != 0 || present.presentationBarrierActive
                         ) return@waitUntil false
                         DebugTestDiagnostics.historyShortTrace(noteId).any { frame ->
-                            frame.kind == "FRAME_CHANGE" && frame.tiles.any { tile ->
-                                tile.pageId in coldVisible && tile.cachePresent && tile.renderedInkStrokeCount > 0 &&
-                                    (tile.drawnSource == "CURRENT_HIGH" || tile.drawnSource == "CACHE_HIGH")
+                            frame.kind == "FRAME_CHANGE" && frame.motion == "Pan" && coldVisible.all { pageId ->
+                                frame.tiles.any { tile ->
+                                    tile.pageId == pageId && tile.cachePresent && tile.renderedInkStrokeCount > 0 &&
+                                        (tile.drawnSource == "CURRENT_HIGH" || tile.drawnSource == "CACHE_HIGH")
+                                }
                             }
                         }
                     }
@@ -262,13 +276,28 @@ class HistoryCachedHighPanDeviceTest {
                 "coldPageIds" to coldVisible.joinToString(),
                 "initialReadyPageIds" to baseline.readyPageIds.joinToString(),
             ))
-            injectSlowPagePan(x, rootLocation[1] + bounds.top + bounds.height * 0.16f, -step) {
-                // Previously materialized pages remain visible after a reverse pan.
-                assertTrue(DebugTestDiagnostics.documentPageDemandHistory(noteId).lastOrNull()?.readyPageIds?.isNotEmpty() == true)
+            repeat(2) {
+                injectSlowPagePan(x, rootLocation[1] + bounds.top + bounds.height * 0.16f, -step) {
+                    assertTrue(DebugTestDiagnostics.documentPageDemandHistory(noteId).lastOrNull()?.readyPageIds?.isNotEmpty() == true)
+                }
             }
+            assertTrue("Reverse pan did not return to the initial pages: ${actualViewport()}",
+                abs(requireNotNull(actualViewport()).top - initialViewport.top) < 100f)
             val returned = awaitExactHigh(noteId, afterRevision = initial.demandRevision)
             assertTrue("Return did not publish new exact HIGH: $returned", returned.demandRevision > initial.demandRevision)
             assertEquals(0, returned.budgetBlockedVisibleHighCount)
+            val panFrames = DebugTestDiagnostics.historyShortTrace(noteId).filter {
+                it.kind == "FRAME_CHANGE" && it.motion == "Pan"
+            }
+            assertTrue("Cached unchanged HIGH fell back to BASE on cross-page pan", panFrames.none { frame ->
+                frame.tiles.any { it.cachePresent && it.inCurrent && it.drawnSource != "CURRENT_HIGH" }
+            })
+            assertEquals("Finger pan changed note ink", 64, fixture.strokeCount(noteId))
+            DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "history-c", "return-exact-high", mapOf(
+                "viewport" to actualViewport()?.toShortString(), "demandRevision" to returned.demandRevision,
+                "visibleHigh" to returned.visibleHighDemandCount,
+                "committedHigh" to returned.committedVisibleHighCount,
+            ))
         } finally {
             DebugTestDiagnostics.exportHistoryShortTrace(fixture.context, TestRun.runId, testId, noteId)
             fixture.writeStateSnapshot(TestRun.runId, testId, "history-cross-page")
@@ -547,7 +576,15 @@ class HistoryCachedHighPanDeviceTest {
         }
         try {
             send(MotionEvent.ACTION_DOWN, y)
-            for (i in 1..8) { SystemClock.sleep(240L); send(MotionEvent.ACTION_MOVE, y - i * step) }
+            for (i in 1..8) {
+                SystemClock.sleep(240L)
+                send(MotionEvent.ACTION_MOVE, y - i * step)
+                // Input delivery can be ahead of Compose's frame on the test device. Let each
+                // MOVE publish its viewport before sending the next sampled slow-pan position.
+                composeRule.waitForIdle()
+            }
+            SystemClock.sleep(130L)
+            composeRule.waitForIdle()
             onHolding()
             send(MotionEvent.ACTION_UP, y - 8 * step)
             released = true

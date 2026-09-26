@@ -1098,6 +1098,46 @@ class HistoryCanvasViewTest {
     }
 
     @Test
+    fun coordinatedHistoryDrawPreparesNewContentBeforePresentingButDoesNotReplanPan() {
+        val renderer = RevisionGatedDemandRenderer()
+        val view = testHistoryCanvasView(renderer)
+        val drawingData = DrawingData().apply {
+            strokes += testStroke(id = 80, bounds = RectF(10f, 10f, 20f, 20f))
+        }
+        view.onCoordinatedPdfViewportTrigger = {}
+        view.applyRenderInputs(renderInputs(drawingData).copy(renderPageBackgrounds = false))
+        view.layout(0, 0, 100, 100)
+        val context = coordinatorRenderContext()
+        view.applyCanvasRenderContext(context)
+        view.requestHistoryCoveragePlanFromCoordinator(context, CanvasRenderEvent.ViewportChanged(context.sceneSnapshot))
+        assertEquals(1, renderer.preparedRevisions.size)
+
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        fun draw(): Boolean {
+            invokePrivate(view, "onDraw", Canvas::class.java, Canvas(bitmap))
+            return renderer.renderedAfterPrepare.last()
+        }
+        try {
+            assertTrue(draw())
+            assertEquals(1, renderer.preparedRevisions.size)
+
+            // Page materialization mutates the same DrawingData before the posted plan runs.
+            drawingData.strokes += testStroke(id = 81, bounds = RectF(30f, 30f, 40f, 40f))
+            view.recordHistoryInvalidation(HistoryInvalidationScope.PageMaterialization)
+            assertTrue(draw()) // No single unprepared frame before coordinator catch-up.
+            assertEquals(2, renderer.preparedRevisions.size)
+            assertEquals(drawingData.contentRevision, renderer.preparedRevisions.last())
+
+            view.setViewportTransform(CanvasViewportTransform(1f, -5f, 0f))
+            view.viewportRect = RectF(5f, 0f, 105f, 100f)
+            assertTrue(draw())
+            assertEquals(2, renderer.preparedRevisions.size) // Viewport-only demand is event-driven.
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    @Test
     fun visibleExactMissDoesNotPreventCoverageSessionCreation() {
         val historyRenderer = RecordingPrefetchHistoryRenderer()
         val view = testHistoryCanvasView(historyRenderer = historyRenderer)
@@ -1583,6 +1623,28 @@ class HistoryCanvasViewTest {
 
         override fun prefetch(state: InkHistoryRenderState) {
             prefetchStates += state
+        }
+    }
+
+    private class RevisionGatedDemandRenderer : InkHistoryRenderer {
+        val preparedRevisions = mutableListOf<Long>()
+        val renderedAfterPrepare = mutableListOf<Boolean>()
+
+        override fun usesEventDrivenDemand(): Boolean = true
+
+        override fun needsSynchronousContentPreparation(state: InkHistoryRenderState): Boolean =
+            preparedRevisions.lastOrNull() != state.contentRevision
+
+        override fun prepare(state: InkHistoryRenderState) {
+            preparedRevisions += state.contentRevision
+        }
+
+        override fun render(
+            canvas: Canvas,
+            state: InkHistoryRenderState,
+            strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
+        ) {
+            renderedAfterPrepare += preparedRevisions.lastOrNull() == state.contentRevision
         }
     }
 

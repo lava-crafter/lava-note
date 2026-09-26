@@ -110,7 +110,20 @@ object HistoryRenderDebugDiagnostics {
         getHigh: (HistoryHighKey) -> HistoryBitmapSnapshot<HistoryHighKey>?,
     ) {
         if (!isTracing(state.noteId)) return
-        val tiles = visibleKeys.take(MAX_TRACE_TILES).map { key ->
+        // A cross-page viewport can contain more than 16 keys from its first page alone.
+        // Include a representative key from each visible page before filling the bounded
+        // sample; otherwise a newly materialized page at the bottom is never observable.
+        val sampledKeys = linkedSetOf<HistoryHighKey>()
+        val sampledPages = hashSetOf<Long>()
+        visibleKeys.forEach { key ->
+            if (sampledKeys.size < MAX_TRACE_TILES && sampledPages.add(key.pageIdentity.pageId)) {
+                sampledKeys += key
+            }
+        }
+        visibleKeys.forEach { key ->
+            if (sampledKeys.size < MAX_TRACE_TILES) sampledKeys += key
+        }
+        val tiles = sampledKeys.map { key ->
             val cached = getHigh(key)
             val fallback = drawnSources.entries.firstOrNull { (drawnKey, source) ->
                 source == "FALLBACK_HIGH" && drawnKey.pageIdentity.pageId == key.pageIdentity.pageId &&

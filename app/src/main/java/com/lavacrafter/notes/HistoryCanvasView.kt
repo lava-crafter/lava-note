@@ -1327,7 +1327,13 @@ class HistoryCanvasView : View {
         logHistoryFrame(
             "historyFrameStart: frame=$historyFrameId revision=$currentRevision interacting=$effectiveInteracting interaction=$viewportInteraction cacheOnly=$effectiveCacheOnlyComposition fastScroll=$isFastScrolling zoomOut=$pdfZoomingOutActive scaleUnsettled=$viewportScaleUnsettled renderScaleBucket=$renderScaleBucket historyRenderScaleBucket=$effectiveHistoryRenderScaleBucket viewportRect=$viewportRect"
         )
-        if (historyRenderer.usesEventDrivenDemand() && onCoordinatedPdfViewportTrigger == null) {
+        if (historyRenderer.usesEventDrivenDemand() &&
+            (onCoordinatedPdfViewportTrigger == null ||
+                historyRenderer.needsSynchronousContentPreparation(historyRenderState))
+        ) {
+            // Content can change after the View was invalidated but before the posted coordinator
+            // plan runs. Do not present a frame against an older scene: non-append changes have no
+            // safe retained-scene fallback and would otherwise make the entire ink layer vanish.
             historyRenderer.prepare(historyRenderState)
         }
         historyRenderer.render(canvas, historyRenderState)

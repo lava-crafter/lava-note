@@ -30,6 +30,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -78,6 +79,8 @@ class BaseHighInkHistoryRendererTest {
         try {
             renderer.prepare(first)
             assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            assertFalse(renderer.needsSynchronousContentPreparation(first))
+            assertFalse(renderer.needsSynchronousContentPreparation(second)) // viewport-only move
             renderer.prepare(second) // Prewarm both pages before returning to the first.
             assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
             renderer.prepare(first)
@@ -92,7 +95,10 @@ class BaseHighInkHistoryRendererTest {
                 contentRevision = data.contentRevision,
                 historyInvalidationScope = HistoryInvalidationScope.PageMaterialization,
             )
+            assertTrue(renderer.needsSynchronousContentPreparation(changed))
+            assertEquals(0, Color.alpha(pixel(changed))) // Draw-only cannot present the old identity.
             renderer.prepare(changed)
+            assertFalse(renderer.needsSynchronousContentPreparation(changed))
             assertTrue(rasterizer.newPageStarted.await(2, TimeUnit.SECONDS))
             val retained = pixel(changed)
             assertEquals(128, Color.alpha(retained))

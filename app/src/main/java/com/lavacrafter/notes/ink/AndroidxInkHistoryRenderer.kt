@@ -262,6 +262,9 @@ interface InkHistoryRenderer {
         return false
     }
 
+    /** Only content handoffs need a draw-time catch-up; viewport-only demand stays event-driven. */
+    fun needsSynchronousContentPreparation(state: InkHistoryRenderState): Boolean = false
+
     /** Publishes immutable scene/viewport demand before the draw-only composition pass. */
     fun prepare(state: InkHistoryRenderState) {
     }

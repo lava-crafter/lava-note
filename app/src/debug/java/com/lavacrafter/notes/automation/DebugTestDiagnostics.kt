@@ -151,6 +151,7 @@ object DebugTestDiagnostics {
                     "inCurrent" to tile.inCurrent,
                     "inFallback" to tile.inFallback,
                     "drawnSource" to tile.drawnSource,
+                    "renderedInkStrokeCount" to tile.renderedInkStrokeCount,
                 ) },
             ))
         }

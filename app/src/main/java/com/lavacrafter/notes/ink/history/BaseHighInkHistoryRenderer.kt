@@ -100,6 +100,14 @@ internal class BaseHighInkHistoryRenderer(
 
     override fun usesEventDrivenDemand(): Boolean = true
 
+    override fun needsSynchronousContentPreparation(state: InkHistoryRenderState): Boolean {
+        if (state.viewportRect == null) return false
+        val identity = HistorySceneSnapshotFactory.identityFor(state) ?: return false
+        // A viewport change can draw from the existing BASE/HIGH scene. A different content
+        // identity cannot: the non-append render fallback deliberately fails closed.
+        return scene?.identity != identity || demand?.contentIdentity != identity
+    }
+
     override fun prepare(state: InkHistoryRenderState) {
         readyCallback = state.onHistoryTileCached
         val viewport = state.viewportRect?.let(HistoryRect::from)
