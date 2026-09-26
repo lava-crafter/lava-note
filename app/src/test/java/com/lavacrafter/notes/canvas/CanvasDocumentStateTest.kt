@@ -1,20 +1,70 @@
 package com.lavacrafter.notes.canvas
 
 import android.graphics.RectF
-import com.lavacrafter.notes.data.ImageObjectData
+import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.data.DocumentMaterialization
 import com.lavacrafter.notes.data.DocumentPageSnapshot
 import com.lavacrafter.notes.data.DocumentPageState
+import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteManifest
 import com.lavacrafter.notes.data.NoteBranchContent
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.math.MathWidget
-import org.junit.Assert.assertTrue
-import org.junit.Assert.assertFalse
+import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.ToolType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CanvasDocumentStateTest {
+    @Test
+    fun stalePageDemandCannotOverwriteStrokeCommittedDuringPageLoad() {
+        val state = CanvasDocumentState()
+        val page = PageContentData(pageId = 1L, pageIndex = 0)
+        val manifest = NoteManifest(1L, "main", 1L, listOf(page), emptyList(), 0)
+        val emptyPage = DocumentPageSnapshot(pageId = 1L, pageIndex = 0, pageContent = page)
+        fun materialization(revision: Long, snapshot: DocumentPageSnapshot) = DocumentMaterialization(
+            manifest.copy(revision = revision),
+            listOf(snapshot),
+            mapOf(1L to DocumentPageState.Ready(snapshot, 0L, revision)),
+        )
+        assertTrue(state.applyMaterialization(materialization(1L, emptyPage)))
+
+        val revisionAtLoadStart = state.sceneContentRevision
+        val stroke = Stroke(
+            id = 7,
+            brush = Brush(type = ToolType.PEN, color = 0xff000000.toInt(), size = 4f),
+            inkStroke = allocateWithoutConstructor(InkStroke::class.java),
+            pageIndex = 0,
+            pageId = 1L,
+        )
+        synchronized(state.drawingData.lock) { state.drawingData.strokes.add(stroke) }
+
+        // The old read finishes after the commit. A no-op return would lose the retry signal.
+        assertNull(state.applyMaterializationIfCurrent(materialization(2L, emptyPage), revisionAtLoadStart))
+        assertEquals(listOf(stroke), state.drawingData.strokes.toList())
+        assertEquals(setOf(1L), state.materializedPageIds())
+
+        val refreshed = materialization(2L, emptyPage.copy(strokes = listOf(stroke)))
+        assertFalse(state.applyMaterializationIfCurrent(refreshed, state.sceneContentRevision)!!)
+        assertSame(stroke, state.drawingData.strokes.single())
+
+        // A later, genuinely current page change must still be applied normally.
+        assertTrue(state.applyMaterializationIfCurrent(materialization(3L, emptyPage), state.sceneContentRevision)!!)
+        assertTrue(state.drawingData.strokes.isEmpty())
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> allocateWithoutConstructor(clazz: Class<T>): T {
+        val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
+        unsafeField.isAccessible = true
+        return (unsafeField.get(null) as sun.misc.Unsafe).allocateInstance(clazz) as T
+    }
+
     @Test
     fun repeatedDemandForSamePagesDoesNotInvalidateContentOrHistory() {
         val state = CanvasDocumentState()

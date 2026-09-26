@@ -1736,46 +1736,54 @@ internal fun CanvasScreen(
                 // page that merely passes through the viewport.
                 delay(120L)
             }
-            persistenceController.flush().join()
-            val pins = buildMap<DocumentPagePinReason, Set<Long>> {
-                if (canvasUiState.inProgressStrokeId != null) put(DocumentPagePinReason.Editing, visibleDemandPageIds)
-                if (selectedPageIds.isNotEmpty()) put(DocumentPagePinReason.Selection, selectedPageIds)
-                if (historyPinnedPageIds.isNotEmpty()) put(DocumentPagePinReason.UndoRedo, historyPinnedPageIds)
-                if (persistenceController.pendingOperationCount.get() > 0) {
-                    put(DocumentPagePinReason.DirtyJournal, materializedPageIds)
+            while (true) {
+                // A stroke can be committed during either suspension. If so, flush and read
+                // again before replacing the live scene; panning need not be required to repair it.
+                val revisionAtStart = documentState.sceneContentRevision
+                persistenceController.flush().join()
+                val pins = buildMap<DocumentPagePinReason, Set<Long>> {
+                    if (canvasUiState.inProgressStrokeId != null) put(DocumentPagePinReason.Editing, visibleDemandPageIds)
+                    if (selectedPageIds.isNotEmpty()) put(DocumentPagePinReason.Selection, selectedPageIds)
+                    if (historyPinnedPageIds.isNotEmpty()) put(DocumentPagePinReason.UndoRedo, historyPinnedPageIds)
+                    if (persistenceController.pendingOperationCount.get() > 0) {
+                        put(DocumentPagePinReason.DirtyJournal, materializedPageIds)
+                    }
+                    if (pdfExport.inFlight) put(DocumentPagePinReason.Export, materializedPageIds)
                 }
-                if (pdfExport.inFlight) put(DocumentPagePinReason.Export, materializedPageIds)
-            }
-            val materialization = try {
-                pageSession.updateDemand(
-                    DocumentPageDemand(
-                        ownerId = documentDemandOwnerId,
-                        visiblePageIds = visibleDemandPageIds,
-                        predictedLandingPageIds = visibleDemandPageIds,
-                        motion = documentMotion,
-                        pins = pins,
-                        adjacentPageCount = 1,
-                    ),
-                )
-            } catch (_: DocumentSessionClosedException) {
-                // Session eviction can win the frame against disposal of this LaunchedEffect.
-                return@LaunchedEffect
-            }
-            if (BuildConfig.DEBUG) {
-                DocumentPageDemandDebugDiagnostics.publish(
-                    noteId, visibleDemandPageIds,
-                    materialization.readyPages.mapTo(linkedSetOf()) { it.pageId }, documentMotion,
-                )
-            }
-            if (documentState.applyMaterialization(materialization)) {
-                // The scene can publish on the next frame, before a coalesced redraw callback.
-                // Record the narrow scope now; any pending Full still wins the merge.
-                session.historyRedrawScheduler.recordInvalidation(HistoryInvalidationScope.PageMaterialization)
-                sceneCoordinator.invalidateContent()
-                session.historyRedrawScheduler.requestRedraw(
-                    reason = "document-page-demand",
-                    invalidationScope = HistoryInvalidationScope.PageMaterialization,
-                )
+                val materialization = try {
+                    pageSession.updateDemand(
+                        DocumentPageDemand(
+                            ownerId = documentDemandOwnerId,
+                            visiblePageIds = visibleDemandPageIds,
+                            predictedLandingPageIds = visibleDemandPageIds,
+                            motion = documentMotion,
+                            pins = pins,
+                            adjacentPageCount = 1,
+                        ),
+                    )
+                } catch (_: DocumentSessionClosedException) {
+                    // Session eviction can win the frame against disposal of this LaunchedEffect.
+                    return@LaunchedEffect
+                }
+                val changed = documentState.applyMaterializationIfCurrent(materialization, revisionAtStart)
+                    ?: continue
+                if (BuildConfig.DEBUG) {
+                    DocumentPageDemandDebugDiagnostics.publish(
+                        noteId, visibleDemandPageIds,
+                        materialization.readyPages.mapTo(linkedSetOf()) { it.pageId }, documentMotion,
+                    )
+                }
+                if (changed) {
+                    // The scene can publish on the next frame, before a coalesced redraw callback.
+                    // Record the narrow scope now; any pending Full still wins the merge.
+                    session.historyRedrawScheduler.recordInvalidation(HistoryInvalidationScope.PageMaterialization)
+                    sceneCoordinator.invalidateContent()
+                    session.historyRedrawScheduler.requestRedraw(
+                        reason = "document-page-demand",
+                        invalidationScope = HistoryInvalidationScope.PageMaterialization,
+                    )
+                }
+                break
             }
         }
         DisposableEffect(retainedDocumentSession, documentDemandOwnerId) {

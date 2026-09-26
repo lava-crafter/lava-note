@@ -286,7 +286,9 @@ internal class BaseHighInkHistoryRenderer(
         val allowUnplannedHigh = viewportAheadOfPlan && actualVisibleKeys != null &&
             presentation.mutationKind == HistoryMutationKind.NONE &&
             currentDemand.mutationKind == HistoryMutationKind.NONE &&
-            !state.deferCacheMisses && state.viewportInteraction != HistoryViewportInteraction.Zoom &&
+            // Input defers *new raster work*, not safe draws from resident tiles. A realtime
+            // stroke can start while the viewport has moved ahead of its event-driven plan.
+            state.viewportInteraction != HistoryViewportInteraction.Zoom &&
             !state.viewportScaleUnsettled && !state.pdfZoomingOutActive &&
             state.stableRenderScale == preparedStableScale
         val renderedStrokeIds = linkedSetOf<Int>()

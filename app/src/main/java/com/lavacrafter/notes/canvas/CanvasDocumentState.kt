@@ -195,6 +195,15 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         return true
     }
 
+    /** A page load started before a local edit must never replace that edit with older disk data. */
+    fun applyMaterializationIfCurrent(
+        materialization: DocumentMaterialization,
+        expectedSceneContentRevision: Long,
+    ): Boolean? = synchronized(drawingData.lock) {
+        if (sceneContentRevision != expectedSceneContentRevision) null
+        else applyMaterialization(materialization)
+    }
+
     fun materializedPageIds(): Set<Long> = loadedPageIds.toSet()
 
     fun clearHeavyweightState() {

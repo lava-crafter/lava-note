@@ -721,6 +721,53 @@ class BaseHighInkHistoryRendererTest {
     }
 
     @Test
+    fun realtimeInputCanDrawCachedHighAheadOfViewportPlanWithoutNewRaster() {
+        val rasterizer = ColorRasterizer(blockCall = null)
+        val renderer = renderer(rasterizer)
+        val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val first = state(DrawingData(), backgroundRenderer).copy(
+            canvasDimensions = Size(2_000, 100),
+            viewportRect = RectF(600f, 0f, 700f, 100f),
+            viewportTransform = CanvasViewportTransform(1f, -600f, 0f),
+        )
+        try {
+            renderer.prepare(first)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            val warmCalls = rasterizer.callCount.get()
+
+            // A pan plans the old viewport while the ink View has already moved back onto a
+            // resident HIGH tile. Input activity must defer raster misses, not cached draws.
+            val planned = first.copy(
+                viewportRect = RectF(0f, 0f, 100f, 100f),
+                viewportTransform = CanvasViewportTransform(1f, 0f, 0f),
+                viewportInteraction = HistoryViewportInteraction.FastPanOrFling,
+                deferCacheMisses = true,
+            )
+            renderer.prepare(planned)
+            var diagnostics: HistoryTileFrameDiagnostics? = null
+            val live = first.copy(
+                viewportInteraction = HistoryViewportInteraction.FastPanOrFling,
+                deferCacheMisses = true,
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            )
+            val frame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            try {
+                renderer.render(Canvas(frame), live)
+                assertEquals(128, Color.alpha(frame.getPixel(50, 50)))
+                assertTrue(Color.blue(frame.getPixel(50, 50)) > 240)
+                assertEquals("BASE+HIGH", diagnostics?.presentationMode)
+                assertEquals(0, diagnostics?.visibleExactMissTileCount)
+            } finally {
+                frame.recycle()
+            }
+            assertEquals(warmCalls, rasterizer.callCount.get())
+        } finally {
+            renderer.close()
+            backgroundRenderer.close()
+        }
+    }
+
+    @Test
     fun debugShortTraceRecordsOnlyChangedDrawSourcesAndRelevantHighRemoval() {
         HistoryRenderDebugDiagnostics.clear()
         val rasterizer = ColorRasterizer(blockCall = null, renderedStrokeIds = setOf(42))
