@@ -205,7 +205,9 @@ internal fun CanvasMathRefreshEffect(
             ?.id
         val refreshedMathWidgets = try {
             if (documentSession != null) {
-                documentSession.loadPagesForAggregate(documentState.materializedPageIds())
+                val pageIds = documentState.materializedPageIds()
+                if (pageIds.isEmpty()) return@LaunchedEffect
+                documentSession.refreshMathWidgets(pageIds)
                     .flatMap { it.mathWidgets }
                     .distinctBy { it.id }
             } else {

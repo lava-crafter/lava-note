@@ -131,6 +131,12 @@ visible/adjacent or explicitly pinned pages. `loadNote()` remains an explicit
 aggregate compatibility adapter. Preview reads the first page shard, PDF export
 loads one selected page at a time, and page-store compaction processes one shard
 at a time.
+Page snapshots contain embeds resolved against the note-owned math workspace;
+they do not carry workspace source widgets. Presentation must not re-resolve a
+page's embeds as if those absent source widgets meant that the source was deleted.
+On return from the math workspace, resolved embeds are refreshed in retained
+page snapshots without replacing their ink or image data. Confirming an embed
+selection waits for workspace content persistence before returning to Canvas.
 
 `NoteBranchService` coordinates complete branch creation, duplication, loading,
 renaming, deletion, active selection, page-ID remapping, and branch-directory

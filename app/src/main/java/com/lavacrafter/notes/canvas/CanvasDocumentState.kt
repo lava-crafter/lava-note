@@ -224,7 +224,16 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
     }
 
     fun currentMainNoteMathWidgets(): List<MathWidget> {
-        return resolveMathEmbedWidgets(mathWidgets.toList()).filter { it.isRenderableOnMainNote() }
+        val widgets = mathWidgets.toList()
+        // Page-backed loads already resolve embeds against the note-owned workspace before
+        // materializing them. Their page snapshots intentionally contain no workspace widgets;
+        // resolving that partial list again would mark every embed as missing and erase its points.
+        val resolved = if (widgets.any { !it.isRenderableOnMainNote() }) {
+            resolveMathEmbedWidgets(widgets)
+        } else {
+            widgets
+        }
+        return resolved.filter { it.isRenderableOnMainNote() }
     }
 
     fun updateMathWidget(index: Int, updater: (MathWidget) -> MathWidget) {

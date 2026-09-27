@@ -10,6 +10,10 @@ import com.lavacrafter.notes.data.NoteManifest
 import com.lavacrafter.notes.data.NoteBranchContent
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.GeoObject
+import com.lavacrafter.notes.math.MathWidgetInteractionMode
+import com.lavacrafter.notes.math.MathWidgetStorageRole
+import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.ToolType
@@ -88,6 +92,48 @@ class CanvasDocumentStateTest {
         assertTrue(state.sceneContentRevision > revision)
         assertEquals(setOf(1L, 2L), state.materializedPageIds())
     }
+
+    @Test
+    fun materializedEmbedsAddedAfterInkKeepResolvedWorkspacePointsWithoutWorkspaceWidgetsInPageShard() {
+        val state = CanvasDocumentState()
+        val page = PageContentData(pageId = 7L, pageIndex = 0)
+        val stroke = Stroke(
+            id = 8,
+            brush = Brush(type = ToolType.PEN, color = 0xff000000.toInt(), size = 4f),
+            inkStroke = allocateWithoutConstructor(InkStroke::class.java),
+            pageIndex = 0,
+            pageId = page.pageId,
+        )
+        val manifest = NoteManifest(1L, "main", 1L, listOf(page), emptyList(), 0)
+        fun materialization(snapshot: DocumentPageSnapshot) = DocumentMaterialization(
+            manifest,
+            listOf(snapshot),
+            mapOf(page.pageId to DocumentPageState.Ready(snapshot, 0L, 1L)),
+        )
+        val withInk = DocumentPageSnapshot(pageId = page.pageId, pageIndex = 0, pageContent = page, strokes = listOf(stroke))
+        state.applyMaterialization(materialization(withInk))
+        val sourcePoints = listOf(GeoObject.Point(1.0, 2.0), GeoObject.Point(5.0, 6.0))
+        val embeds = listOf(11L, 12L).map { id ->
+            MathWidget(
+                id = id,
+                bounds = RectF((id - 11) * 200f, 0f, (id - 11) * 200f + 100f, 100f),
+                geoObjects = sourcePoints,
+                storageRole = MathWidgetStorageRole.EMBED,
+                interactionMode = MathWidgetInteractionMode.EMBED,
+                workspaceId = 1L,
+                workspacePageId = 1L,
+                notePageId = page.pageId,
+                pageIndex = notePageIndexToStoredMathPageIndex(page.pageIndex),
+            )
+        }
+        state.applyMaterialization(materialization(withInk.copy(mathWidgets = embeds)))
+
+        assertEquals(listOf(stroke), state.snapshotCurrentStrokes())
+        assertEquals(listOf(11L, 12L), state.currentMathPageWidgets(page.pageIndex).map { it.id })
+        assertEquals(listOf(11L, 12L), state.currentMainNoteMathWidgets().map { it.id })
+        assertTrue(state.currentMainNoteMathWidgets().all { it.geoObjects == sourcePoints && !it.embedSourceMissing })
+    }
+
     @Test
     fun sceneContentRevisionAdvancesForPageImageMathLayoutAndBranchMutations() {
         val state = CanvasDocumentState()

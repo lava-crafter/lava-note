@@ -68,6 +68,8 @@ interface DocumentSession : Closeable {
     suspend fun updateDemand(demand: DocumentPageDemand): DocumentMaterialization
     suspend fun removeDemand(ownerId: String): DocumentMaterialization
     suspend fun loadPagesForAggregate(pageIds: Set<Long>): List<DocumentPageSnapshot>
+    /** Reloads resolved math from storage without replacing cached ink or images. */
+    suspend fun refreshMathWidgets(pageIds: Set<Long>): List<DocumentPageSnapshot>
     suspend fun evictUnpinned(): Set<Long>
     fun pageStates(): Map<Long, DocumentPageState>
     fun estimatedMaterializedBytes(): Long
@@ -120,6 +122,30 @@ internal class PageBackedDocumentSession(
         validIds.map { pageId ->
             val ready = states[pageId] as? DocumentPageState.Ready
             ready?.snapshot ?: pageLoader(manifest, pageId)
+        }
+    }
+
+    override suspend fun refreshMathWidgets(pageIds: Set<Long>): List<DocumentPageSnapshot> = mutex.withLock {
+        checkOpen()
+        val manifest = loadManifestLocked(refresh = false)
+        val validIds = manifest.pages.map(PageContentData::pageId).filter(pageIds::contains)
+        val reloadedPages = validIds.map { pageId ->
+            pageLoader(manifest, pageId).also { reloaded ->
+                if (reloaded.pageId != pageId) {
+                    throw IOException("Page loader returned ${reloaded.pageId} for requested page $pageId")
+                }
+            }
+        }
+        reloadedPages.map { reloaded ->
+            val ready = states[reloaded.pageId] as? DocumentPageState.Ready
+            if (ready == null) {
+                reloaded
+            } else {
+                // A math-only refresh must not discard ink/images from the retained page snapshot.
+                val refreshed = ready.snapshot.copy(mathWidgets = reloaded.mathWidgets)
+                states[reloaded.pageId] = ready.copy(snapshot = refreshed, estimatedBytes = estimatePageBytes(refreshed))
+                refreshed
+            }
         }
     }
 

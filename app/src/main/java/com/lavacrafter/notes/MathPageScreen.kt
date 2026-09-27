@@ -495,25 +495,11 @@ internal fun MathPageScreen(
         }
     }
 
-    fun handleMathBack() {
-        val hasFloatingMathUi = showMathEditor ||
-            pointSettingsVisible ||
-            lineSettingsVisible ||
-            circleSettingsVisible ||
-            functionSettingsVisible ||
-            embedSelectionModeEnabled ||
-            axisMenuExpanded
-        if (hasFloatingMathUi) {
-            hideMathFloat()
-            return
-        }
+    fun saveMathAndNavigate(onSaved: () -> Unit) {
         if (mathDraftState.returnInFlight) {
             return
         }
         if (!mathWidgetsLoaded) {
-            if (mathWidgetsLoadFailed) {
-                onNavigateBack()
-            }
             return
         }
         mathDraftState.returnInFlight = true
@@ -526,17 +512,36 @@ internal fun MathPageScreen(
                 persistConfirmedMathContent(snapshot)
                 // Navigation waits for content only; preview is a latest-wins derivative.
                 persistenceScope.launch { refreshMathPreviewLatest() }
-                onNavigateBack()
+                onSaved()
             } catch (t: Throwable) {
                 if (t is java.util.concurrent.CancellationException) {
                     throw t
                 }
-                android.util.Log.e("MathPageScreen", "returnFromMathPage failed noteId=$noteId", t)
+                android.util.Log.e("MathPageScreen", "saveMathBeforeNavigation failed noteId=$noteId", t)
                 mathDraftState.saveErrorMessage = mathSaveFailedMessage
             } finally {
                 mathDraftState.returnInFlight = false
             }
         }
+    }
+
+    fun handleMathBack() {
+        val hasFloatingMathUi = showMathEditor ||
+            pointSettingsVisible ||
+            lineSettingsVisible ||
+            circleSettingsVisible ||
+            functionSettingsVisible ||
+            embedSelectionModeEnabled ||
+            axisMenuExpanded
+        if (hasFloatingMathUi) {
+            hideMathFloat()
+            return
+        }
+        if (!mathWidgetsLoaded && mathWidgetsLoadFailed) {
+            onNavigateBack()
+            return
+        }
+        saveMathAndNavigate(onNavigateBack)
     }
 
     BackHandler(enabled = focused) {
@@ -1657,26 +1662,33 @@ internal fun MathPageScreen(
                                     val selectionRect = currentEmbedSelectionRect()
                                     val target = returnTarget
                                     if (selectionRect != null && target != null) {
-                                        onConfirmEmbedSelection(
-                                            MathEmbedInsertPayload(
-                                                returnTarget = target,
-                                                selectedRectLeft = selectionRect.left,
-                                                selectedRectTop = selectionRect.top,
-                                                selectedRectRight = selectionRect.right,
-                                                selectedRectBottom = selectionRect.bottom,
-                                            ),
+                                        val payload = MathEmbedInsertPayload(
+                                            returnTarget = target,
+                                            selectedRectLeft = selectionRect.left,
+                                            selectedRectTop = selectionRect.top,
+                                            selectedRectRight = selectionRect.right,
+                                            selectedRectBottom = selectionRect.bottom,
                                         )
-                                        resetEmbedSelectionState()
+                                        saveMathAndNavigate {
+                                            onConfirmEmbedSelection(payload)
+                                            resetEmbedSelectionState()
+                                        }
                                     }
                                 },
-                                enabled = currentEmbedSelectionRect() != null && returnTarget != null,
+                                enabled = currentEmbedSelectionRect() != null && returnTarget != null && !mathDraftState.returnInFlight,
                             ) {
                                 Text(stringResource(R.string.math_confirm))
                             }
-                            FilledTonalButton(onClick = { resetEmbedSelectionState(keepMode = true) }) {
+                            FilledTonalButton(
+                                onClick = { resetEmbedSelectionState(keepMode = true) },
+                                enabled = !mathDraftState.returnInFlight,
+                            ) {
                                 Text(stringResource(R.string.math_reselect))
                             }
-                            FilledTonalButton(onClick = { resetEmbedSelectionState() }) {
+                            FilledTonalButton(
+                                onClick = { resetEmbedSelectionState() },
+                                enabled = !mathDraftState.returnInFlight,
+                            ) {
                                 Text(stringResource(R.string.math_cancel))
                             }
                         }

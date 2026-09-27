@@ -1,7 +1,14 @@
 package com.lavacrafter.notes.data
 
+import androidx.ink.strokes.Stroke as InkStroke
+import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.math.GeoObject
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.ToolType
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -111,6 +118,60 @@ class DocumentSessionTest {
                 session.updateDemand(DocumentPageDemand("stale-pane", setOf(1L)))
             }
         }
+    }
+
+    @Test
+    fun `math refresh updates cached embed points without replacing unrelated page data`() = runBlocking {
+        val ink = Stroke(
+            id = 5,
+            brush = Brush(type = ToolType.PEN, color = 0xff000000.toInt(), size = 4f),
+            inkStroke = allocateWithoutConstructor(InkStroke::class.java),
+            pageIndex = 0,
+            pageId = 1L,
+        )
+        var diskStrokes = listOf(ink)
+        val image = ImageObjectData(
+            id = 99L, pageId = 1L, pageIndex = 0, sourcePath = "image.png",
+            xOnPage = 1f, yOnPage = 1f, width = 2f, height = 2f,
+        )
+        var diskImage = image
+        val oldPoint = GeoObject.Point(1.0, 1.0)
+        val newPoint = GeoObject.Point(2.0, 2.0)
+        var points = listOf(oldPoint)
+        val session = PageBackedDocumentSession(
+            noteId = 9L,
+            branchId = "main",
+            manifestLoader = { NoteManifest(9L, "main", 1L, pages, emptyList(), 0) },
+            pageLoader = { _, pageId ->
+                DocumentPageSnapshot(
+                    pageId = pageId,
+                    pageIndex = pages.single { it.pageId == pageId }.pageIndex,
+                    strokes = diskStrokes,
+                    imageObjects = listOf(diskImage),
+                    mathWidgets = listOf(MathWidget(id = 1L, geoObjects = points)),
+                )
+            },
+        )
+        session.updateDemand(DocumentPageDemand("pane", setOf(1L), adjacentPageCount = 0))
+        diskStrokes = emptyList()
+        points = listOf(oldPoint, newPoint)
+        diskImage = image.copy(sourcePath = "changed.png")
+
+        assertEquals(listOf(oldPoint), session.loadPagesForAggregate(setOf(1L)).single().mathWidgets.single().geoObjects)
+        val refreshed = session.refreshMathWidgets(setOf(1L)).single()
+        assertEquals(points, refreshed.mathWidgets.single().geoObjects)
+        assertSame(image, refreshed.imageObjects.single())
+        assertSame(ink, refreshed.strokes.single())
+        assertEquals(points, session.updateDemand(DocumentPageDemand("pane", setOf(1L), adjacentPageCount = 0))
+            .readyPages.single().mathWidgets.single().geoObjects)
+        session.close()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> allocateWithoutConstructor(clazz: Class<T>): T {
+        val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
+        unsafeField.isAccessible = true
+        return (unsafeField.get(null) as sun.misc.Unsafe).allocateInstance(clazz) as T
     }
 
     private fun session(loads: MutableList<Long>) = PageBackedDocumentSession(

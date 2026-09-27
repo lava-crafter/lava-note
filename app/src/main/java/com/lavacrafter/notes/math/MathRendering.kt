@@ -108,7 +108,9 @@ class MathWidgetRenderer(
                 widget.bounds
             }
             canvas.clipRect(documentClip)
-            canvas.concat(widget.contentToDocumentMatrix())
+            val contentToDocument = widget.contentToDocumentMatrix()
+            val documentToContent = Matrix().takeIf { contentToDocument.invert(it) }
+            canvas.concat(contentToDocument)
             val renderViewport = resolveRenderViewport(
                 widget = widget,
                 visibleDocumentRect = visibleDocumentRect,
@@ -127,9 +129,12 @@ class MathWidgetRenderer(
                 drawEmbedSourceMissingPlaceholder(canvas, widget, renderZoom, renderViewport)
                 return
             }
+            val pointCenter = FloatArray(2)
             widget.geoObjects.forEach { geoObject ->
                 when (geoObject) {
-                    is GeoObject.Point -> drawPoint(canvas, geoObject, renderZoom)
+                    is GeoObject.Point -> drawPoint(
+                        canvas, geoObject, zoom, renderZoom, contentToDocument, documentToContent, pointCenter,
+                    )
                     is GeoObject.LineSegment -> drawLine(canvas, geoObject, renderZoom, renderViewport)
                     is GeoObject.Circle -> drawCircle(canvas, geoObject, renderZoom)
                     is GeoObject.FunctionGraph -> drawFunctionGraph(
@@ -329,10 +334,36 @@ class MathWidgetRenderer(
         }
     }
 
-    private fun drawPoint(canvas: Canvas, point: GeoObject.Point, zoom: Float) {
-        val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
-        configurePaint(pointPaint, point.color, point.alpha, Paint.Style.FILL, point.radius * strokeScale)
-        canvas.drawCircle(point.x.toFloat(), point.y.toFloat(), point.radius.coerceAtLeast(1f) * strokeScale, pointPaint)
+    private fun drawPoint(
+        canvas: Canvas,
+        point: GeoObject.Point,
+        zoom: Float,
+        fallbackZoom: Float,
+        contentToDocument: Matrix,
+        documentToContent: Matrix?,
+        center: FloatArray,
+    ) {
+        if (documentToContent == null) {
+            val strokeScale = 1f / fallbackZoom.coerceAtLeast(0.001f)
+            configurePaint(pointPaint, point.color, point.alpha, Paint.Style.FILL, point.radius * strokeScale)
+            canvas.drawCircle(point.x.toFloat(), point.y.toFloat(), point.radius.coerceAtLeast(1f) * strokeScale, pointPaint)
+            return
+        }
+        // The content viewport can be stretched differently in X and Y (especially when an
+        // embed's minimum height is clamped). Draw the point in document space so its radius
+        // stays circular and fixed in screen pixels instead of becoming a full-height blob.
+        center[0] = point.x.toFloat()
+        center[1] = point.y.toFloat()
+        contentToDocument.mapPoints(center)
+        val saved = canvas.save()
+        try {
+            canvas.concat(documentToContent)
+            val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
+            configurePaint(pointPaint, point.color, point.alpha, Paint.Style.FILL, point.radius * strokeScale)
+            canvas.drawCircle(center[0], center[1], point.radius.coerceAtLeast(1f) * strokeScale, pointPaint)
+        } finally {
+            canvas.restoreToCount(saved)
+        }
     }
 
     private fun drawLine(canvas: Canvas, line: GeoObject.LineSegment, zoom: Float, viewport: RectF) {

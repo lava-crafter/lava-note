@@ -677,7 +677,9 @@ class WorkspaceViewModel(
         publish()
     }
     fun showCanvas(paneId: PaneId, noteId: Long) {
-        controller.updateViewState(paneId, noteId) { it.copy(destination = PaneDestination.Canvas) }
+        controller.updateViewState(paneId, noteId) {
+            it.copy(destination = PaneDestination.Canvas, mathRefreshToken = it.mathRefreshToken + 1)
+        }
         publish()
     }
     fun confirmMathEmbed(paneId: PaneId, noteId: Long, payload: MathEmbedInsertPayload) {
