@@ -219,6 +219,27 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         drawingData.strokes.toList()
     }
 
+    /** Capture edited, currently materialized pages before export leaves the UI thread. */
+    fun materializedPagesForExport(): Map<Long, DocumentPageSnapshot> {
+        val pages = pageContents.filter { it.pageId in loadedPageIds }
+        val strokes = snapshotCurrentStrokes()
+        val widgets = currentMainNoteMathWidgets()
+        val images = imageObjects.toList()
+        return pages.associate { page ->
+            val matchesPage: (Long, Int) -> Boolean = { id, index ->
+                if (id > 0L) id == page.pageId else index == page.pageIndex
+            }
+            page.pageId to DocumentPageSnapshot(
+                pageId = page.pageId,
+                pageIndex = page.pageIndex,
+                pageContent = page,
+                strokes = strokes.filter { matchesPage(it.pageId, it.pageIndex) },
+                mathWidgets = widgets.filter { it.matchesCanvasNotePage(page.pageId, page.pageIndex) },
+                imageObjects = images.filter { matchesPage(it.pageId, it.pageIndex) },
+            )
+        }
+    }
+
     fun currentMathPageWidgets(pageIndex: Int): List<MathWidget> {
         return mathWidgets.filter { it.matchesCanvasNotePage(pageIndex) }
     }

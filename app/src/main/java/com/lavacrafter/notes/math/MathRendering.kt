@@ -68,7 +68,7 @@ class MathWidgetRenderer(
         showWidgetChrome: Boolean = true,
         showPointCoordinates: Boolean = false
     ) {
-        if (!widget.rendersFunctionOutsideBounds() && !RectF.intersects(widget.bounds, viewport)) {
+        if (!widget.rendersFunctionOutsideBounds() && !RectF.intersects(widget.documentBounds(), viewport)) {
             CanvasPerformanceMetrics.recordMathOffscreenSkip()
             return
         }
@@ -102,12 +102,17 @@ class MathWidgetRenderer(
         try {
             val renderZoom = (zoom * widget.contentToDocumentScale()).coerceAtLeast(0.001f)
             val renderOutsideBounds = widget.rendersFunctionOutsideBounds()
-            val documentClip = if (renderOutsideBounds && visibleDocumentRect != null) {
-                visibleDocumentRect
+            if (renderOutsideBounds && visibleDocumentRect != null) {
+                canvas.clipRect(visibleDocumentRect)
+            } else if (widget.rotationDegrees == 0f) {
+                canvas.clipRect(widget.bounds)
             } else {
-                widget.bounds
+                val clipPath = Path().apply { addRect(widget.bounds, Path.Direction.CW) }
+                clipPath.transform(Matrix().apply {
+                    postRotate(widget.rotationDegrees, widget.bounds.centerX(), widget.bounds.centerY())
+                })
+                canvas.clipPath(clipPath)
             }
-            canvas.clipRect(documentClip)
             val contentToDocument = widget.contentToDocumentMatrix()
             val documentToContent = Matrix().takeIf { contentToDocument.invert(it) }
             canvas.concat(contentToDocument)

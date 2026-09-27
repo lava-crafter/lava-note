@@ -62,6 +62,41 @@ class CanvasDocumentStateTest {
         assertTrue(state.drawingData.strokes.isEmpty())
     }
 
+    @Test
+    fun exportUsesLiveMaterializedPageInsteadOfCachedReadySnapshot() {
+        val state = CanvasDocumentState()
+        val pages = listOf(PageContentData(pageId = 1L, pageIndex = 0), PageContentData(pageId = 2L, pageIndex = 1))
+        val oldStroke = Stroke(
+            id = 1,
+            brush = Brush(type = ToolType.PEN, color = 0xff000000.toInt(), size = 4f),
+            inkStroke = allocateWithoutConstructor(InkStroke::class.java),
+            pageIndex = 0,
+            pageId = 1L,
+        )
+        val ready = DocumentPageSnapshot(pageId = 1L, pageIndex = 0, pageContent = pages[0], strokes = listOf(oldStroke))
+        state.applyMaterialization(DocumentMaterialization(
+            NoteManifest(1L, "main", 1L, pages, emptyList(), 0),
+            listOf(ready),
+            mapOf(1L to DocumentPageState.Ready(ready, 0L, 1L)),
+        ))
+        val editedStroke = oldStroke.copy(id = 9)
+        synchronized(state.drawingData.lock) { state.drawingData.strokes.replaceAll(listOf(editedStroke)) }
+        val widget = MathWidget(
+            id = 11L, pageIndex = notePageIndexToStoredMathPageIndex(0), notePageId = 1L,
+            storageRole = MathWidgetStorageRole.NOTE_PAGE,
+        )
+        val image = image(12L).copy(pageId = 1L)
+        state.mathWidgets.add(widget)
+        state.imageObjects.add(image)
+
+        val snapshots = state.materializedPagesForExport()
+        assertEquals(setOf(1L), snapshots.keys)
+        assertEquals(listOf(9), snapshots.getValue(1L).strokes.map { it.id })
+        assertEquals(listOf(11L), snapshots.getValue(1L).mathWidgets.map { it.id })
+        assertEquals(listOf(image), snapshots.getValue(1L).imageObjects)
+        assertEquals(listOf(1), ready.strokes.map { it.id })
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun <T> allocateWithoutConstructor(clazz: Class<T>): T {
         val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")

@@ -6,9 +6,34 @@ import kotlin.math.ceil
 import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.ln
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+internal data class VisibleGraphAxisRange(val start: Float, val end: Float)
+
+internal fun resolveVisibleGraphAxisRange(
+    graph: GeoObject.FunctionGraph,
+    visibleStart: Float,
+    visibleEnd: Float,
+    ignoreDomain: Boolean = false,
+): VisibleGraphAxisRange? {
+    if (!visibleStart.isFinite() || !visibleEnd.isFinite()) {
+        return null
+    }
+    val viewportStart = minOf(visibleStart, visibleEnd).toDouble()
+    val viewportEnd = maxOf(visibleStart, visibleEnd).toDouble()
+    val domainStart = if (ignoreDomain) viewportStart else graph.domainStart ?: viewportStart
+    val domainEnd = if (ignoreDomain) viewportEnd else graph.domainEnd ?: viewportEnd
+    if (domainStart.isNaN() || domainEnd.isNaN()) {
+        return null
+    }
+    val start = maxOf(viewportStart, minOf(domainStart, domainEnd))
+    val end = minOf(viewportEnd, maxOf(domainStart, domainEnd))
+    if (end <= start) {
+        return null
+    }
+    return VisibleGraphAxisRange(start.toFloat(), end.toFloat())
+}
 
 internal const val MAX_FUNCTION_SAMPLE_POINTS = 16_384
 private const val GRAPH_SAMPLE_SPACING_SCREEN_PX = 2f
@@ -98,13 +123,12 @@ internal fun sampleFunctionGraphPolyline(
     val expansion = GRAPH_VIEWPORT_EXPANSION_SCREEN_PX / quantizedZoom
     val expandedStart = independentViewportStart - expansion
     val expandedEnd = independentViewportEnd + expansion
-    val domainStart = if (ignoreDomain) expandedStart.toDouble() else graph.domainStart ?: expandedStart.toDouble()
-    val domainEnd = if (ignoreDomain) expandedEnd.toDouble() else graph.domainEnd ?: expandedEnd.toDouble()
-    val start = max(min(domainStart, domainEnd), expandedStart.toDouble())
-    val end = min(max(domainStart, domainEnd), expandedEnd.toDouble())
-    if (!start.isFinite() || !end.isFinite() || end <= start) {
+    val axisRange = resolveVisibleGraphAxisRange(graph, expandedStart, expandedEnd, ignoreDomain)
+    if (axisRange == null) {
         return FunctionGraphPolylineCache.putIfAbsent(FunctionGraphPolyline(key, emptyList()))
     }
+    val start = axisRange.start.toDouble()
+    val end = axisRange.end.toDouble()
 
     val requestedSpacing = (min(graph.sampleSpacingPx, GRAPH_SAMPLE_SPACING_SCREEN_PX) / quantizedZoom)
         .coerceIn(0.001f, 24f)

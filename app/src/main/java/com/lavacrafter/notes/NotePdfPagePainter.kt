@@ -522,7 +522,14 @@ internal fun resolveRenderableMathWidgetsForPage(
     pageIndex: Int,
     pageRect: RectF,
 ): List<MathWidget> {
-    return resolveMathEmbedWidgets(mathWidgets).filter { widget ->
+    // Page-backed snapshots already contain resolved embeds but not their source workspace.
+    // Re-resolving that partial list would replace the live points with a missing-source stub.
+    val resolved = if (mathWidgets.any { !it.isRenderableOnMainNote() }) {
+        resolveMathEmbedWidgets(mathWidgets)
+    } else {
+        mathWidgets
+    }
+    return resolved.filter { widget ->
         widget.isRenderableOnMainNote() && (
             if (widget.isEmbedWidget()) {
                 rectsIntersect(widget.bounds, pageRect)

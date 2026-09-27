@@ -2331,6 +2331,7 @@ internal fun CanvasScreen(
                                         track = track,
                                         currentProgress = scrollProgress,
                                     )?.let {
+                                        persistentLayerHostRef.value?.dispatchFastScrollInteractionStarted()
                                         cancelCanvasLongPress()
                                         Log.d("CanvasInput", "route=fast-scroll note=$noteId")
                                         Unit

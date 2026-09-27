@@ -185,6 +185,16 @@ internal class CanvasPersistentLayerHost(
         // flags would immediately replace the stopped demand, cancel its visible HIGH work, and
         // leave the stopped viewport with only a cache-hit draw. A real new gesture still sets
         // [isTransforming], which releases this short terminal-motion latch.
+        // A new accepted thumb contact does not set isTransforming. Release the terminal latch
+        // when the live viewport itself moves as well, so a fast-scroll drag cannot keep
+        // replaying the previous stopped sample indefinitely.
+        lastStoppedMotionSignature?.takeUnless {
+            it.matches(
+                viewport = liveViewport.documentRect,
+                stableScale = snapshot.viewport.transform.safeScale,
+                liveScale = liveViewport.transform.safeScale,
+            )
+        }?.let { lastStoppedMotionSignature = null }
         val stoppedMotion = lastMotionInput?.takeIf {
             lastStoppedMotionSignature != null &&
                 !isTransforming &&
@@ -203,6 +213,11 @@ internal class CanvasPersistentLayerHost(
             renderCoordinator.dispatch(CanvasRenderEvent.InteractionEnded, motionInput)
         }
         lastDispatchedInteracting = isTransforming
+    }
+
+    /** Releases the terminal-motion protection for a genuinely new fast-scroll thumb contact. */
+    internal fun dispatchFastScrollInteractionStarted() {
+        lastStoppedMotionSignature = null
     }
 
     /** Publishes history-only mutable View inputs through the common render control plane. */
@@ -516,7 +531,7 @@ internal class CanvasPersistentLayerHost(
         )
     }
 
-    private data class StoppedMotionSignature(
+    internal data class StoppedMotionSignature(
         val viewport: RectF,
         val stableScale: Float,
         val liveScale: Float,
@@ -541,6 +556,14 @@ internal class CanvasPersistentLayerHost(
             result = 31 * result + liveScale.toBits()
             return result
         }
+
+        fun matches(viewport: RectF, stableScale: Float, liveScale: Float): Boolean =
+            this.viewport.left == viewport.left &&
+                this.viewport.top == viewport.top &&
+                this.viewport.right == viewport.right &&
+                this.viewport.bottom == viewport.bottom &&
+                this.stableScale == stableScale &&
+                this.liveScale == liveScale
     }
 
     private data class ImagePlanStamp(

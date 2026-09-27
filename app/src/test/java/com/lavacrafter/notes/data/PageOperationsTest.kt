@@ -112,6 +112,45 @@ class PageOperationsTest {
     }
 
     @Test
+    fun legacyStrokeHandoffRecoversBeforePageSessionReadAndNextMutation() = runBlocking {
+        val branchId = DEFAULT_NOTE_BRANCH_ID
+        val page = repository.loadPage(noteId, branchId, 0)
+        val marker = fileStore.branchPageLegacySyncFile(noteId, branchId)
+        marker.writeText("1") // Process died after the legacy append, before page-store publication.
+        StrokeBranchStore(fileStore, StrokeManager(), ProtoBuf).appendOperations(
+            noteId,
+            branchId,
+            listOf(NoteOperation(OpType.ADD, stroke = StrokeData(
+                id = 51,
+                points = listOf(PointData(1f, 2f, 1f, 1L), PointData(3f, 4f, 1f, 2L)),
+                color = 0xff000000.toInt(),
+                width = 4f,
+                toolType = 0,
+                pageIndex = 0,
+                pageId = page.pageId,
+            ))),
+        )
+
+        // A new repository/session must not return the previously published (empty) page.
+        val reopened = NoteContentRepository(RuntimeEnvironment.getApplication(), StrokeManager())
+        val session = requireNotNull(reopened.openDocumentSession(noteId, branchId))
+        try {
+            assertEquals(page.pageId, session.manifest(refresh = true).pages.single().pageId)
+            val stored = BranchPageStore(fileStore, StrokeManager(), ProtoBuf)
+            assertEquals(listOf(51), stored.readPageStrokeData(noteId, branchId, page.pageId).map { it.id })
+            assertFalse(marker.exists())
+            reopened.appendRemoveMany(noteId, branchId, listOf(51))
+            assertTrue(stored.readPageStrokeData(noteId, branchId, page.pageId).isEmpty())
+            marker.writeText("1") // A second crash after both stores committed, before clearing the marker.
+            assertEquals(2, session.manifest(refresh = true).pendingOperationCount)
+            assertFalse(marker.exists())
+            assertTrue(stored.readPageStrokeData(noteId, branchId, page.pageId).isEmpty())
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
     fun stalePositivePageIdIsDroppedInsteadOfBeingReboundByIndex() = runBlocking {
         val deletedPage = repository.loadPageContents(noteId).single()
         val remainingPage = requireNotNull(repository.addStandardPage(noteId)).pageContents.last()

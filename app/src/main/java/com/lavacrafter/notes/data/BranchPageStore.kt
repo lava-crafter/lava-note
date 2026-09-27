@@ -92,6 +92,7 @@ internal class BranchPageStore(
     private val proto: ProtoBuf,
     private val onFileRead: ((File) -> Unit)? = null,
     private val afterTransactionCommitted: (() -> Unit)? = null,
+    private val afterGenerationPublished: (() -> Unit)? = null,
 ) {
     private companion object {
         const val TAG = "BranchPageStore"
@@ -174,10 +175,15 @@ internal class BranchPageStore(
                 }
             },
             pendingOperationCount = pendingOperationCount.coerceAtLeast(0),
+            // Old transaction files can survive a crash after publishing the manifest but
+            // before pruning them. Keep their sequences below the new generation's watermark.
+            nextTransactionSequence = previous?.nextTransactionSequence ?: 1L,
+            lastAppliedTransactionSequence = previous?.lastAppliedTransactionSequence ?: 0L,
         )
 
         verifyGeneration(noteId, branchId, manifest, normalizedStrokes, images, mathWidgets)
         writeManifest(noteId, branchId, manifest)
+        afterGenerationPublished?.invoke()
         fileStore.branchPageTransactionsDir(noteId, branchId).deleteRecursively()
         cleanupOldGenerations(noteId, branchId, generation)
         Log.d(TAG, "published noteId=$noteId branchId=$branchId generation=$generation pages=${pages.size}")

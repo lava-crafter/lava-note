@@ -86,6 +86,10 @@ class NoteContentFileStore(
     fun branchPageTransactionsDir(noteId: Long, branchId: String): File =
         File(branchDir(noteId, branchId), "page_transactions")
 
+    /** Durable handoff from legacy stroke writes to the page-store mirror. */
+    fun branchPageLegacySyncFile(noteId: Long, branchId: String): File =
+        File(branchDir(noteId, branchId), "page_legacy_sync.pending")
+
     fun previewFile(noteId: Long): File = File(noteDir(noteId), "preview.png")
 
     fun pdfAssetsDir(noteId: Long): File = File(noteDir(noteId), "pdf")

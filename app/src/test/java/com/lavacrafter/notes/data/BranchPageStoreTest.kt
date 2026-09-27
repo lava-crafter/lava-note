@@ -132,6 +132,31 @@ class BranchPageStoreTest {
     }
 
     @Test
+    fun `published generation ignores old committed transactions after interrupted pruning`() {
+        val pages = pages()
+        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
+        store.replaceFromLegacy(noteId, branchId, pages, listOf(strokeData(1, pages[0])), emptyList(), emptyList(), 0)
+        store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.CLEAR)))
+        val previous = store.readManifest(noteId, branchId)
+        assertEquals(1L, previous.lastAppliedTransactionSequence)
+        try {
+            BranchPageStore(fileStore, strokeManager, ProtoBuf, afterGenerationPublished = {
+                throw IOException("simulated crash before transaction pruning")
+            }).replaceFromLegacy(noteId, branchId, pages, listOf(strokeData(3, pages[0])), emptyList(), emptyList(), 0)
+            throw AssertionError("Expected simulated interruption")
+        } catch (_: IOException) {
+        }
+
+        val recovered = BranchPageStore(fileStore, strokeManager, ProtoBuf)
+        assertTrue(fileStore.branchPageTransactionsDir(noteId, branchId).listFiles().orEmpty().isNotEmpty())
+        assertEquals(listOf(3), recovered.readPageStrokeData(noteId, branchId, pages[0].pageId).map { it.id })
+        assertEquals(1L, recovered.readManifest(noteId, branchId).lastAppliedTransactionSequence)
+        recovered.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.ADD, testStroke(4, pages[0]))))
+        assertEquals(listOf(3, 4), recovered.readPageStrokeData(noteId, branchId, pages[0].pageId).map { it.id })
+        assertEquals(2L, recovered.readManifest(noteId, branchId).lastAppliedTransactionSequence)
+    }
+
+    @Test
     fun `migration does not rebind stale positive page id by legacy page index`() {
         val pages = pages()
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)

@@ -57,6 +57,24 @@ class CanvasDocumentContentViewTest {
     }
 
     @Test
+    fun rotatedPointWidgetIsVisibleWhenOnlyRotatedProtrusionIntersectsViewport() {
+        val widget = MathWidget(
+            id = 3L,
+            bounds = RectF(100f, 100f, 200f, 200f),
+            contentViewport = RectF(0f, 0f, 100f, 100f),
+            rotationDegrees = 45f,
+            gridVisible = false,
+            axisVisible = false,
+            backgroundColor = Color.TRANSPARENT,
+            geoObjects = listOf(GeoObject.Point(x = 50.0, y = 50.0)),
+        )
+        val viewport = RectF(80f, 145f, 90f, 155f)
+
+        assertTrue(!RectF.intersects(widget.bounds, viewport))
+        assertTrue(shouldEnterMathRenderer(widget, viewport))
+    }
+
+    @Test
     fun movedImageSceneRendersAtNewPosition() {
         val context = RuntimeEnvironment.getApplication()
         val noteId = 91_001L

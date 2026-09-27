@@ -36,6 +36,30 @@ class MathEmbedRenderingTest {
     }
 
     @Test
+    fun rotatedWidgetDrawsPointOutsideItsUnrotatedBounds() {
+        val widget = MathWidget(
+            id = 4L,
+            bounds = RectF(100f, 100f, 200f, 200f),
+            contentViewport = RectF(0f, 0f, 100f, 100f),
+            rotationDegrees = 45f,
+            geoObjects = listOf(GeoObject.Point(5.0, 5.0, radius = 8f)),
+            gridVisible = false,
+            axisVisible = false,
+            backgroundColor = Color.TRANSPARENT,
+        )
+        val bitmap = Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.eraseColor(Color.WHITE)
+            MathWidgetRenderer().drawBody(Canvas(bitmap), widget, zoom = 1f)
+
+            assertEquals(Color.BLACK, bitmap.getPixel(150, 86))
+            assertEquals(Color.WHITE, bitmap.getPixel(150, 70))
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    @Test
     fun twoRegionsFromSameWorkspacePageKeepPointSizeWhenOneViewportIsVeryWide() {
         val points = listOf(
             GeoObject.Point(5.0, 5.0, radius = 12f),

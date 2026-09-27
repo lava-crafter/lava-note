@@ -246,5 +246,5 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
 }
 
 internal fun shouldEnterMathRenderer(widget: MathWidget, viewportRect: RectF): Boolean {
-    return widget.rendersContentOutsideBounds() || RectF.intersects(widget.bounds, viewportRect)
+    return widget.rendersContentOutsideBounds() || RectF.intersects(widget.documentBounds(), viewportRect)
 }

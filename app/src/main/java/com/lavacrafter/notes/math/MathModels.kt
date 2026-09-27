@@ -397,6 +397,15 @@ data class MathWidgetFramePositions(
     val center: Offset
 )
 
+data class MathEmbedDisplaySource(
+    val widgetId: Long,
+    val geoObjects: List<GeoObject>,
+    val measurementDisplayMode: MathMeasurementDisplayMode,
+    val showMeasurements: Boolean,
+    val label: String? = null,
+    val dependency: MathWidgetDependencySpec? = null,
+)
+
 data class MathWidget(
     val id: Long = 0L,
     val geoObjects: List<GeoObject> = emptyList(),
@@ -426,6 +435,8 @@ data class MathWidget(
     val embedSourceWorkspacePageIndex: Int? = null,
     val embedSourceWidgetIds: List<Long> = emptyList(),
     val embedSourceMissing: Boolean = false,
+    val rotationDegrees: Float = 0f,
+    val embedDisplaySources: List<MathEmbedDisplaySource> = emptyList(),
 ) {
     fun isEmbedWidget(): Boolean {
         return storageRole == MathWidgetStorageRole.EMBED || interactionMode == MathWidgetInteractionMode.EMBED
@@ -505,7 +516,20 @@ data class MathWidget(
         if (!transform.isIdentity) {
             matrix.postConcat(Matrix(transform))
         }
+        if (rotationDegrees != 0f) {
+            matrix.postRotate(rotationDegrees, currentBounds.centerX(), currentBounds.centerY())
+        }
         return matrix
+    }
+
+    fun documentBounds(): RectF {
+        val result = RectF(bounds)
+        if (rotationDegrees != 0f) {
+            Matrix().apply {
+                postRotate(rotationDegrees, bounds.centerX(), bounds.centerY())
+            }.mapRect(result)
+        }
+        return result
     }
 
     fun contentToDocumentScale(): Float {

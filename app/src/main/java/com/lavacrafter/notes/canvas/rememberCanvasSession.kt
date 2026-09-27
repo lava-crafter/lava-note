@@ -329,9 +329,12 @@ internal fun rememberCanvasSession(
                         imageObjects = documentState.imageObjects.toList(),
                         noteContentFileStore = noteContentFileStore,
                         mathRenderConfig = mathRenderConfigProvider(),
-                        pageSnapshotLoader = documentSession?.let { pageSession ->
+                        pageSnapshotLoader = documentSession?.let {
+                            val livePages = documentState.materializedPagesForExport()
+                            val exportBranchId = documentState.activeNoteBranchId
                             { pageSpec ->
-                                pageSession.loadPagesForAggregate(setOf(pageSpec.pageId)).singleOrNull()
+                                livePages[pageSpec.pageId]
+                                    ?: contentRepository.loadPage(noteId, exportBranchId, pageSpec.index)
                             }
                         },
                     )
