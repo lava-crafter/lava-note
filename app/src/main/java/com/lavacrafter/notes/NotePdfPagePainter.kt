@@ -532,7 +532,7 @@ internal fun resolveRenderableMathWidgetsForPage(
     return resolved.filter { widget ->
         widget.isRenderableOnMainNote() && (
             if (widget.isEmbedWidget()) {
-                rectsIntersect(widget.bounds, pageRect)
+                rectsIntersect(widget.documentBounds(), pageRect)
             } else {
                 widget.matchesCanvasNotePage(pageIndex)
             }

@@ -199,7 +199,7 @@ internal class SelectionSessionController(
                 right = elementPayload.sourceBounds.right + dx,
                 bottom = elementPayload.sourceBounds.bottom + dy,
             )
-            selectionController.setSelection(bounds)
+            selectionController.setSelection(bounds, edgeResizeEnabled = pastedMath.isEmpty())
             return PastedSelectionResult(
                 pastedStrokes = pastedStrokes,
                 pastedImageObject = pastedImages.singleOrNull()
@@ -294,7 +294,7 @@ internal class SelectionSessionController(
     }
 
     fun commitStrokeTransform(
-        transformStroke: (Stroke, SelectionTransform) -> Stroke?,
+        transformStroke: (Stroke) -> Stroke?,
         selectionBoundsFromStrokes: (List<Stroke>) -> SelectionBounds?,
         recordHistory: Boolean = true,
     ): StrokeTransformCommitResult? {
@@ -311,8 +311,7 @@ internal class SelectionSessionController(
             return null
         }
 
-        val selectionTransform = selectionController.transform
-        val transformedStrokes = sourceStrokes.mapNotNull { stroke -> transformStroke(stroke, selectionTransform) }
+        val transformedStrokes = sourceStrokes.mapNotNull(transformStroke)
         if (transformedStrokes.isEmpty()) {
             return null
         }
@@ -573,7 +572,7 @@ internal class SelectionSessionController(
         } ?: return null
         val elements = CanvasElementSelection(selectedIds, imageIds, mathIds)
         strokeSelectionState.setElementSelection(elements)
-        selectionController.setSelection(bounds)
+        selectionController.setSelection(bounds, edgeResizeEnabled = mathIds.isEmpty())
         return FinalizedLassoSelection(
             elements = elements,
             bounds = bounds,

@@ -101,6 +101,7 @@ data class MathWidgetData(
     val workspacePageId: Long? = null,
     val preciseGeoObjects: List<PreciseMathGeoObjectData> = emptyList(),
     val preciseDependency: MathWidgetDependencySpec? = null,
+    val rotationDegrees: Float = 0f,
 )
 
 /** Version-7 wire shape. Do not reorder or change these Float fields. */
@@ -244,6 +245,7 @@ fun MathWidget.toSnapshot(): MathWidgetData {
         bounds = bounds.toSnapshot(),
         contentViewport = contentViewport?.toSnapshot(),
         transform = transform.toSnapshot(),
+        rotationDegrees = rotationDegrees,
         geoObjects = geoObjects.map { it.toLegacySnapshot() },
         preciseGeoObjects = geoObjects.map { it.toPreciseSnapshot() },
         gridVisible = gridVisible,
@@ -284,6 +286,7 @@ fun MathWidgetData.toMathWidget(): MathWidget {
         bounds = bounds.toRectF(),
         contentViewport = contentViewport?.toRectF(),
         transform = transform.toMatrix(),
+        rotationDegrees = rotationDegrees.takeIf(Float::isFinite) ?: 0f,
         gridVisible = gridVisible,
         axisVisible = axisVisible,
         gridSpacingPx = gridSpacingPx,

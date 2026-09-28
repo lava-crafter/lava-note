@@ -87,7 +87,15 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
 
         val settled = awaitSettledDemand(opened.noteId, tapStopAt, fastRevision)
         recordSettled(fixture, testId, settled, fastRevision, tapStopAt)
-        val complete = awaitHighComplete(opened.noteId, settled)
+        // A completion redraw can publish later revisions/generations of the same stopped
+        // viewport. The newer exact-HIGH draw may reuse tiles rasterized by the stop demand.
+        val complete = awaitHighComplete(
+            opened.noteId,
+            settled,
+            notBeforeUptimeMs = tapStopAt,
+            completionNotBeforeUptimeMs = tapStopAt,
+            completionPolicy = HighCompletionPolicy.POST_STOP_GENERATION_REVISION_RANGE,
+        )
         assertExactHighConvergence(complete)
         record(
             fixture,
@@ -274,7 +282,13 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
             settledPublishedAt - flingReleasedAt in 0L..STOP_CONVERGENCE_TIMEOUT_MS,
         )
         recordSettled(fixture, testId, settled, fastRevision, flingReleasedAt)
-        val complete = awaitHighComplete(opened.noteId, settled)
+        val complete = awaitHighComplete(
+            opened.noteId,
+            settled,
+            notBeforeUptimeMs = flingReleasedAt,
+            completionNotBeforeUptimeMs = flingReleasedAt,
+            completionPolicy = HighCompletionPolicy.POST_STOP_GENERATION_REVISION_RANGE,
+        )
         assertExactHighConvergence(complete)
         record(
             fixture,
@@ -493,6 +507,7 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         var result = emptyList<PdfRenderDebugSnapshot>()
         require(settled.isNotEmpty()) { "A non-empty stop snapshot is required for HIGH convergence" }
         val stopRevision = requireNotNull(settled.mapNotNull(PdfRenderDebugSnapshot::demandRevision).minOrNull())
+        val stopGeneration = requireNotNull(settled.mapNotNull(PdfRenderDebugSnapshot::viewportGeneration).minOrNull())
         val completionRevisionFloor = minimumCompletionRevision ?: stopRevision
         require(settled.mapNotNull(PdfRenderDebugSnapshot::pageIndex).isNotEmpty()) {
             "Stop snapshot must describe at least one visible PDF page"
@@ -539,7 +554,11 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
                                 snapshotRevision = revision,
                             ) &&
                                 completion.viewportId == snapshots.first().viewportId &&
-                                completion.viewportGeneration == generation &&
+                                completionPolicy.matchesGeneration(
+                                    completion.viewportGeneration,
+                                    stopGeneration,
+                                    generation,
+                                ) &&
                                 completion.pageIndex in expectedPages
                         }
                 }
@@ -774,7 +793,8 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
 
     private enum class HighCompletionPolicy {
         SAME_REVISION,
-        SAME_GENERATION_REVISION_RANGE;
+        SAME_GENERATION_REVISION_RANGE,
+        POST_STOP_GENERATION_REVISION_RANGE;
 
         fun matches(
             completionRevision: Long,
@@ -782,7 +802,13 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
             snapshotRevision: Long,
         ): Boolean = when (this) {
             SAME_REVISION -> completionRevision == snapshotRevision
-            SAME_GENERATION_REVISION_RANGE -> completionRevision in minimumRevision..snapshotRevision
+            SAME_GENERATION_REVISION_RANGE,
+            POST_STOP_GENERATION_REVISION_RANGE -> completionRevision in minimumRevision..snapshotRevision
+        }
+
+        fun matchesGeneration(completion: Long, stop: Long, snapshot: Long): Boolean = when (this) {
+            POST_STOP_GENERATION_REVISION_RANGE -> completion in stop..snapshot
+            SAME_REVISION, SAME_GENERATION_REVISION_RANGE -> completion == snapshot
         }
     }
 

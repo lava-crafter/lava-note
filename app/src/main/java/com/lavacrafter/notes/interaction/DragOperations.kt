@@ -58,8 +58,9 @@ fun resizeMathWidgetFrame(
     if (handle == MathWidgetFrameHandle.NONE || handle == MathWidgetFrameHandle.MOVE || handle == MathWidgetFrameHandle.ROTATE) {
         return widget
     }
+    val framePointer = currentPointer.toMathWidgetFrame(widget, startBounds)
     if (widget.isEmbedWidget()) {
-        return resizeMathEmbedFrame(widget, handle, startBounds, currentPointer, minSizePx)
+        return resizeMathEmbedFrame(widget, handle, startBounds, framePointer, minSizePx)
     }
 
     val left = startBounds.left
@@ -73,25 +74,25 @@ fun resizeMathWidgetFrame(
 
     when (handle) {
         MathWidgetFrameHandle.TOP_LEFT -> {
-            newLeft = currentPointer.x
-            newTop = currentPointer.y
+            newLeft = framePointer.x
+            newTop = framePointer.y
         }
-        MathWidgetFrameHandle.TOP_CENTER -> newTop = currentPointer.y
+        MathWidgetFrameHandle.TOP_CENTER -> newTop = framePointer.y
         MathWidgetFrameHandle.TOP_RIGHT -> {
-            newRight = currentPointer.x
-            newTop = currentPointer.y
+            newRight = framePointer.x
+            newTop = framePointer.y
         }
-        MathWidgetFrameHandle.RIGHT_CENTER -> newRight = currentPointer.x
+        MathWidgetFrameHandle.RIGHT_CENTER -> newRight = framePointer.x
         MathWidgetFrameHandle.BOTTOM_RIGHT -> {
-            newRight = currentPointer.x
-            newBottom = currentPointer.y
+            newRight = framePointer.x
+            newBottom = framePointer.y
         }
-        MathWidgetFrameHandle.BOTTOM_CENTER -> newBottom = currentPointer.y
+        MathWidgetFrameHandle.BOTTOM_CENTER -> newBottom = framePointer.y
         MathWidgetFrameHandle.BOTTOM_LEFT -> {
-            newLeft = currentPointer.x
-            newBottom = currentPointer.y
+            newLeft = framePointer.x
+            newBottom = framePointer.y
         }
-        MathWidgetFrameHandle.LEFT_CENTER -> newLeft = currentPointer.x
+        MathWidgetFrameHandle.LEFT_CENTER -> newLeft = framePointer.x
     }
 
     if (newRight - newLeft < minSizePx) {
@@ -106,6 +107,15 @@ fun resizeMathWidgetFrame(
     }
 
     return widget.resizeTo(RectF(newLeft, newTop, newRight, newBottom))
+}
+
+private fun Offset.toMathWidgetFrame(widget: MathWidget, frame: RectF): Offset {
+    if (widget.rotationDegrees == 0f) return this
+    val point = floatArrayOf(x, y)
+    Matrix().apply {
+        postRotate(-widget.rotationDegrees, frame.centerX(), frame.centerY())
+    }.mapPoints(point)
+    return Offset(point[0], point[1])
 }
 
 private fun resizeMathEmbedFrame(

@@ -292,6 +292,7 @@ internal class CanvasSelectionOverlayController(
                     edgeRadius = edgeRadius,
                     rotationRadius = rotationRadius,
                     rotationHandleOffset = rotationOffset,
+                    edgeResizeEnabled = selectionController.edgeResizeEnabled,
                 )
             },
             hitImageObject = ::hitImageObject,
@@ -352,6 +353,7 @@ internal class CanvasSelectionOverlayController(
                     edgeRadius = (input.selectionHandleTouchRadiusPx * 0.58f) / input.currentScale,
                     rotationRadius = (input.selectionHandleTouchRadiusPx * 0.48f) / input.currentScale,
                     rotationHandleOffset = SELECTION_ROTATION_HANDLE_OFFSET_PX / input.currentScale,
+                    edgeResizeEnabled = selectionController.edgeResizeEnabled,
                 )
                 if (handle == SelectionHandle.NONE) return false
                 activePointerId = event.getPointerId(pointerIndex)

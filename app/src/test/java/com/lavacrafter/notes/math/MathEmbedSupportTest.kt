@@ -248,6 +248,42 @@ class MathEmbedSupportTest {
     }
 
     @Test
+    fun resolveMathEmbedWidgets_preservesDisplayModePerSourceWidget() {
+        val alwaysPoint = GeoObject.Point(1.0, 2.0)
+        val hiddenFunction = GeoObject.FunctionGraph("x", "x")
+        val alwaysSource = MathWidget(
+            id = 61L,
+            geoObjects = listOf(alwaysPoint),
+            measurementDisplayMode = MathMeasurementDisplayMode.ALWAYS_ON,
+            storageRole = MathWidgetStorageRole.WORKSPACE,
+            pageIndex = 0,
+        )
+        val hiddenSource = MathWidget(
+            id = 62L,
+            geoObjects = listOf(hiddenFunction),
+            measurementDisplayMode = MathMeasurementDisplayMode.OFF,
+            storageRole = MathWidgetStorageRole.WORKSPACE,
+            pageIndex = 0,
+        )
+        val embed = MathWidget(
+            id = 63L,
+            storageRole = MathWidgetStorageRole.EMBED,
+            interactionMode = MathWidgetInteractionMode.EMBED,
+            embedSourceWorkspacePageIndex = 0,
+        )
+
+        val resolved = resolveMathEmbedWidgets(listOf(alwaysSource, hiddenSource, embed)).single { it.id == embed.id }
+        val displayWidgets = resolved.measurementDisplayWidgets()
+
+        assertEquals(listOf(61L, 62L), resolved.embedSourceWidgetIds)
+        assertEquals(2, displayWidgets.size)
+        assertEquals(MathMeasurementDisplayMode.ALWAYS_ON, displayWidgets[0].measurementDisplayMode)
+        assertSame(alwaysPoint, displayWidgets[0].geoObjects.single())
+        assertEquals(MathMeasurementDisplayMode.OFF, displayWidgets[1].measurementDisplayMode)
+        assertSame(hiddenFunction, displayWidgets[1].geoObjects.single())
+    }
+
+    @Test
     fun resolveMathEmbedWidgets_marksExplicitEmbedMissingWhenWorkspaceIsGone() {
         val embed = MathWidget(
             id = 41L,
@@ -282,7 +318,7 @@ class MathEmbedSupportTest {
 
         val embed = result.widgets.single { it.id == result.selectedWidgetId }
         assertEquals(0, embed.embedSourceWorkspacePageIndex)
-        assertTrue(embed.embedSourceWidgetIds.isEmpty())
+        assertEquals(listOf(workspaceWidget.id), embed.embedSourceWidgetIds)
         assertFalse(embed.embedSourceMissing)
         assertTrue(embed.gridVisible)
         assertTrue(embed.axisVisible)

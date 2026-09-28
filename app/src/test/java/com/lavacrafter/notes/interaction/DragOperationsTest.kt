@@ -8,8 +8,32 @@ import com.lavacrafter.notes.math.MathWidgetInteractionMode
 import com.lavacrafter.notes.math.MathWidgetStorageRole
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class DragOperationsTest {
+
+    @Test
+    fun mathEmbedFrameOnlyAcceptsCornerResizeHandles() {
+        val widget = MathWidget(
+            bounds = RectF(100f, 200f, 300f, 320f),
+            interactionMode = MathWidgetInteractionMode.EMBED,
+            storageRole = MathWidgetStorageRole.EMBED,
+        )
+        val positions = widget.frameHandlePositions(rotationHandleOffset = 40f)
+
+        assertEquals(
+            MathWidgetFrameHandle.NONE,
+            widget.hitTestFrameHandle(positions.rightCenter, handleRadiusPx = 10f, rotationHandleOffset = 40f),
+        )
+        assertEquals(
+            MathWidgetFrameHandle.BOTTOM_RIGHT,
+            widget.hitTestFrameHandle(positions.bottomRight, handleRadiusPx = 10f, rotationHandleOffset = 40f),
+        )
+    }
 
     @Test
     fun resizeMathWidgetFrame_keepsEmbedAspectRatioWhenDraggingCorner() {
@@ -44,5 +68,29 @@ class DragOperationsTest {
         assertEquals(startBounds.top, resized.bounds.top, 0.001f)
         assertEquals(460f, resized.bounds.right, 0.001f)
         assertEquals(380f, resized.bounds.bottom, 0.001f)
+    }
+
+    @Test
+    fun resizeMathWidgetFrame_usesRotatedEmbedLocalAxes() {
+        val startBounds = RectF(100f, 200f, 300f, 300f)
+        val widget = MathWidget(
+            bounds = RectF(startBounds),
+            interactionMode = MathWidgetInteractionMode.EMBED,
+            storageRole = MathWidgetStorageRole.EMBED,
+            rotationDegrees = 90f,
+        )
+
+        val resized = resizeMathWidgetFrame(
+            widget = widget,
+            handle = MathWidgetFrameHandle.BOTTOM_RIGHT,
+            startBounds = startBounds,
+            currentPointer = Offset(70f, 470f),
+        )
+
+        assertEquals(100f, resized.bounds.left, 0.001f)
+        assertEquals(200f, resized.bounds.top, 0.001f)
+        assertEquals(460f, resized.bounds.right, 0.001f)
+        assertEquals(380f, resized.bounds.bottom, 0.001f)
+        assertEquals(90f, resized.rotationDegrees, 0.001f)
     }
 }

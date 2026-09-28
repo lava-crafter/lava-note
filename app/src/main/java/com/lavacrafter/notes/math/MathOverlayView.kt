@@ -30,6 +30,99 @@ import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import kotlin.math.abs
 
+internal fun MathWidget.functionLabelSearchDocumentRect(visibleDocumentRect: RectF): RectF? {
+    val widgetBounds = if (rotationDegrees == 0f) bounds else documentBounds()
+    val left = maxOf(widgetBounds.left, visibleDocumentRect.left)
+    val top = maxOf(widgetBounds.top, visibleDocumentRect.top)
+    val right = minOf(widgetBounds.right, visibleDocumentRect.right)
+    val bottom = minOf(widgetBounds.bottom, visibleDocumentRect.bottom)
+    return if (right > left && bottom > top) {
+        RectF().apply {
+            this.left = left
+            this.top = top
+            this.right = right
+            this.bottom = bottom
+        }
+    } else {
+        null
+    }
+}
+internal fun GeoObject.LineSegment.labelLength(): Double {
+    return kotlin.math.hypot(endX - startX, endY - startY)
+}
+
+internal fun GeoObject.Circle.labelRadius(): Double = radius
+
+internal fun visibleLineLabelAnchor(line: GeoObject.LineSegment, visibleContentRect: RectF): Offset? {
+    val startX = line.startX
+    val startY = line.startY
+    val deltaX = line.endX - startX
+    val deltaY = line.endY - startY
+    if (!startX.isFinite() || !startY.isFinite() || !deltaX.isFinite() || !deltaY.isFinite()) {
+        return null
+    }
+    if (kotlin.math.abs(deltaX) <= 1e-9 && kotlin.math.abs(deltaY) <= 1e-9) {
+        return Offset(startX.toFloat(), startY.toFloat()).takeIf { visibleContentRect.containsInclusive(it) }
+    }
+
+    var minimumT = when (line.representation) {
+        LineRepresentation.SEGMENT, LineRepresentation.RAY -> 0.0
+        LineRepresentation.LINE -> Double.NEGATIVE_INFINITY
+    }
+    var maximumT = when (line.representation) {
+        LineRepresentation.SEGMENT -> 1.0
+        LineRepresentation.RAY, LineRepresentation.LINE -> Double.POSITIVE_INFINITY
+    }
+
+    fun clipAxis(origin: Double, direction: Double, minimum: Float, maximum: Float): Boolean {
+        if (kotlin.math.abs(direction) <= 1e-9) {
+            return origin >= minimum && origin <= maximum
+        }
+        val firstT = (minimum - origin) / direction
+        val secondT = (maximum - origin) / direction
+        minimumT = maxOf(minimumT, minOf(firstT, secondT))
+        maximumT = minOf(maximumT, maxOf(firstT, secondT))
+        return minimumT <= maximumT
+    }
+
+    if (!clipAxis(startX, deltaX, visibleContentRect.left, visibleContentRect.right) ||
+        !clipAxis(startY, deltaY, visibleContentRect.top, visibleContentRect.bottom) ||
+        !minimumT.isFinite() || !maximumT.isFinite()
+    ) {
+        return null
+    }
+    val anchorT = (minimumT + maximumT) * 0.5
+    return Offset(
+        (startX + deltaX * anchorT).toFloat(),
+        (startY + deltaY * anchorT).toFloat(),
+    )
+}
+
+internal fun visibleCircleLabelAnchor(circle: GeoObject.Circle, visibleContentRect: RectF): Offset? {
+    val radius = kotlin.math.abs(circle.radius)
+    if (!circle.centerX.isFinite() || !circle.centerY.isFinite() || !radius.isFinite()) {
+        return null
+    }
+    val closestX = circle.centerX.coerceIn(visibleContentRect.left.toDouble(), visibleContentRect.right.toDouble())
+    val closestY = circle.centerY.coerceIn(visibleContentRect.top.toDouble(), visibleContentRect.bottom.toDouble())
+    if (kotlin.math.hypot(closestX - circle.centerX, closestY - circle.centerY) > radius) {
+        return null
+    }
+    if (circle.centerX in visibleContentRect.left.toDouble()..visibleContentRect.right.toDouble() &&
+        circle.centerY in visibleContentRect.top.toDouble()..visibleContentRect.bottom.toDouble()
+    ) {
+        return Offset(
+            (circle.centerX + radius).coerceAtMost(visibleContentRect.right.toDouble()).toFloat(),
+            circle.centerY.toFloat(),
+        )
+    }
+    return Offset(closestX.toFloat(), closestY.toFloat())
+}
+
+private fun RectF.containsInclusive(point: Offset): Boolean {
+    return point.x >= left && point.x <= right && point.y >= top && point.y <= bottom
+}
+
 class MathOverlayView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
@@ -230,29 +323,15 @@ class MathOverlayView @JvmOverloads constructor(
                 }
                 val isSelected = index == selectedWidgetIndex
                 val isPreview = index == previewWidgetIndex
-                val showMeasurements = widget.measurementDisplayMode.shouldShowMeasurements(isSelected || isPreview)
-                val showPointCoordinates = widget.measurementDisplayMode.shouldShowPointCoordinates(isSelected || isPreview)
                 drawWidget(canvas, widget, visibleRect, viewportTransform.safeScale, isSelected || isPreview, showAnchors || isSelected || isPreview, showWidgetChrome, false)
-                if (showPointCoordinates) {
-                    collectScreenPointCoordinateLabels(widget, visibleRect, screenPointLabels)
-                }
-                if (showMeasurements) {
-                    collectScreenLineLengthLabels(widget, visibleRect, screenPointLabels)
-                    collectScreenCircleRadiusLabels(widget, visibleRect, screenPointLabels)
-                    collectScreenFunctionEquationLabels(widget, visibleRect, screenPointLabels)
+                widget.measurementDisplayWidgets().forEach { displayWidget ->
+                    collectScreenLabels(displayWidget, visibleRect, isSelected || isPreview, screenPointLabels)
                 }
             }
             preview.forEach { widget ->
-                val showMeasurements = widget.measurementDisplayMode.shouldShowMeasurements(true)
-                val showPointCoordinates = widget.measurementDisplayMode.shouldShowPointCoordinates(true)
                 drawWidget(canvas, widget, visibleRect, viewportTransform.safeScale, true, false, showWidgetChrome, false)
-                if (showPointCoordinates) {
-                    collectScreenPointCoordinateLabels(widget, visibleRect, screenPointLabels)
-                }
-                if (showMeasurements) {
-                    collectScreenLineLengthLabels(widget, visibleRect, screenPointLabels)
-                    collectScreenCircleRadiusLabels(widget, visibleRect, screenPointLabels)
-                    collectScreenFunctionEquationLabels(widget, visibleRect, screenPointLabels)
+                widget.measurementDisplayWidgets().forEach { displayWidget ->
+                    collectScreenLabels(displayWidget, visibleRect, true, screenPointLabels)
                 }
             }
         } finally {
@@ -262,18 +341,37 @@ class MathOverlayView @JvmOverloads constructor(
         drawScreenPointCoordinateLabels(canvas, screenPointLabels)
     }
 
+    private fun collectScreenLabels(
+        widget: MathWidget,
+        visibleDocumentRect: RectF,
+        selected: Boolean,
+        outLabels: MutableList<ScreenPointCoordinateLabel>,
+    ) {
+        val allowTransientLabels = selected && !widget.isEmbedWidget()
+        if (widget.measurementDisplayMode.shouldShowPointCoordinates(allowTransientLabels)) {
+            collectScreenPointCoordinateLabels(widget, visibleDocumentRect, outLabels)
+        }
+        if (widget.measurementDisplayMode.shouldShowMeasurements(allowTransientLabels)) {
+            collectScreenLineLengthLabels(widget, visibleDocumentRect, outLabels)
+            collectScreenCircleRadiusLabels(widget, visibleDocumentRect, outLabels)
+            collectScreenFunctionEquationLabels(widget, visibleDocumentRect, outLabels)
+        }
+    }
+
     private fun collectScreenPointCoordinateLabels(
         widget: MathWidget,
         visibleDocumentRect: RectF,
         outLabels: MutableList<ScreenPointCoordinateLabel>
     ) {
-        if (!RectF.intersects(widget.bounds, visibleDocumentRect)) {
-            return
-        }
+        val contentViewport = widget.contentViewportOrDefault()
 
         widget.geoObjects.forEach { geoObject ->
             val point = geoObject as? GeoObject.Point ?: return@forEach
-            val documentPoint = widget.contentToDocument(MathPoint(point.x, point.y).toOffset())
+            val contentPoint = MathPoint(point.x, point.y).toOffset()
+            if (!contentViewport.containsInclusive(contentPoint)) {
+                return@forEach
+            }
+            val documentPoint = widget.contentToDocument(contentPoint)
             if (!documentPoint.x.isFinite() || !documentPoint.y.isFinite()) {
                 return@forEach
             }
@@ -298,20 +396,19 @@ class MathOverlayView @JvmOverloads constructor(
         visibleDocumentRect: RectF,
         outLabels: MutableList<ScreenPointCoordinateLabel>
     ) {
-        if (!RectF.intersects(widget.bounds, visibleDocumentRect)) {
-            return
-        }
+        val visibleContentRect = widget.visibleLabelContentRect(visibleDocumentRect) ?: return
 
         widget.geoObjects.forEach { geoObject ->
             val line = geoObject as? GeoObject.LineSegment ?: return@forEach
-            val lineStart = widget.contentToDocument(MathPoint(line.startX, line.startY).toOffset())
-            val lineEnd = widget.contentToDocument(MathPoint(line.endX, line.endY).toOffset())
-            if (!lineStart.x.isFinite() || !lineStart.y.isFinite() || !lineEnd.x.isFinite() || !lineEnd.y.isFinite()) {
+            val contentAnchor = visibleLineLabelAnchor(line, visibleContentRect) ?: return@forEach
+            val documentAnchor = widget.contentToDocument(contentAnchor)
+            if (!documentAnchor.x.isFinite() || !documentAnchor.y.isFinite() ||
+                !visibleDocumentRect.contains(documentAnchor.x, documentAnchor.y)
+            ) {
                 return@forEach
             }
 
-            val midpoint = Offset((lineStart.x + lineEnd.x) * 0.5f, (lineStart.y + lineEnd.y) * 0.5f)
-            val screenPoint = viewportTransform.documentToScreen(midpoint)
+            val screenPoint = viewportTransform.documentToScreen(documentAnchor)
             if (!screenPoint.x.isFinite() || !screenPoint.y.isFinite()) {
                 return@forEach
             }
@@ -321,7 +418,7 @@ class MathOverlayView @JvmOverloads constructor(
                 ?: "Line"
             outLabels += ScreenPointCoordinateLabel(
                 screenPoint = screenPoint,
-                text = "($label, ${formatCoordinate(distance(lineStart, lineEnd))})"
+                text = "($label, ${formatCoordinate(line.labelLength())})"
             )
         }
     }
@@ -331,26 +428,26 @@ class MathOverlayView @JvmOverloads constructor(
         visibleDocumentRect: RectF,
         outLabels: MutableList<ScreenPointCoordinateLabel>
     ) {
-        if (!RectF.intersects(widget.bounds, visibleDocumentRect)) {
-            return
-        }
+        val visibleContentRect = widget.visibleLabelContentRect(visibleDocumentRect) ?: return
 
         widget.geoObjects.forEach { geoObject ->
             val circle = geoObject as? GeoObject.Circle ?: return@forEach
-            val center = widget.contentToDocument(MathPoint(circle.centerX, circle.centerY).toOffset())
-            val radiusPoint = widget.contentToDocument(MathPoint(circle.centerX + circle.radius, circle.centerY).toOffset())
-            if (!center.x.isFinite() || !center.y.isFinite() || !radiusPoint.x.isFinite() || !radiusPoint.y.isFinite()) {
+            val contentAnchor = visibleCircleLabelAnchor(circle, visibleContentRect) ?: return@forEach
+            val documentAnchor = widget.contentToDocument(contentAnchor)
+            if (!documentAnchor.x.isFinite() || !documentAnchor.y.isFinite() ||
+                !visibleDocumentRect.contains(documentAnchor.x, documentAnchor.y)
+            ) {
                 return@forEach
             }
 
-            val screenPoint = viewportTransform.documentToScreen(radiusPoint)
+            val screenPoint = viewportTransform.documentToScreen(documentAnchor)
             if (!screenPoint.x.isFinite() || !screenPoint.y.isFinite()) {
                 return@forEach
             }
 
             outLabels += ScreenPointCoordinateLabel(
                 screenPoint = screenPoint,
-                text = "(r=${formatCoordinate(distance(center, radiusPoint))})"
+                text = "(r=${formatCoordinate(circle.labelRadius())})"
             )
         }
     }
@@ -360,10 +457,18 @@ class MathOverlayView @JvmOverloads constructor(
         visibleDocumentRect: RectF,
         outLabels: MutableList<ScreenPointCoordinateLabel>
     ) {
-        val visibleContentRect = widget.visibleContentRect(visibleDocumentRect) ?: return
+        val labelDocumentRect = if (widget.rendersFunctionOutsideBounds()) {
+            visibleDocumentRect
+        } else {
+            widget.functionLabelSearchDocumentRect(visibleDocumentRect) ?: return
+        }
+        val visibleContentRect = widget.visibleLabelContentRect(visibleDocumentRect) ?: return
         widget.geoObjects.forEach { geoObject ->
             val graph = geoObject as? GeoObject.FunctionGraph ?: return@forEach
             val documentPoint = widget.functionLabelDocumentPoint(graph, visibleContentRect) ?: return@forEach
+            if (!labelDocumentRect.contains(documentPoint.x, documentPoint.y)) {
+                return@forEach
+            }
             val screenPoint = viewportTransform.documentToScreen(documentPoint)
             if (!screenPoint.x.isFinite() || !screenPoint.y.isFinite()) {
                 return@forEach
@@ -413,7 +518,7 @@ class MathOverlayView @JvmOverloads constructor(
         showWidgetChrome: Boolean,
         showPointCoordinates: Boolean
     ) {
-        if (!widget.rendersFunctionOutsideBounds() && !RectF.intersects(widget.bounds, viewport)) {
+        if (!widget.rendersFunctionOutsideBounds() && !RectF.intersects(widget.documentBounds(), viewport)) {
             return
         }
 
@@ -451,22 +556,45 @@ class MathOverlayView @JvmOverloads constructor(
         return "$left=$expressionText"
     }
 
-    private fun MathWidget.visibleContentRect(visibleDocumentRect: RectF): RectF? {
+    private fun MathWidget.visibleLabelContentRect(visibleDocumentRect: RectF): RectF? {
+        val renderOutsideBounds = rendersFunctionOutsideBounds()
+        val labelDocumentRect = if (renderOutsideBounds) {
+            visibleDocumentRect
+        } else {
+            functionLabelSearchDocumentRect(visibleDocumentRect) ?: return null
+        }
         val mappedPoints = listOf(
-            Offset(visibleDocumentRect.left, visibleDocumentRect.top),
-            Offset(visibleDocumentRect.right, visibleDocumentRect.top),
-            Offset(visibleDocumentRect.left, visibleDocumentRect.bottom),
-            Offset(visibleDocumentRect.right, visibleDocumentRect.bottom)
+            Offset(labelDocumentRect.left, labelDocumentRect.top),
+            Offset(labelDocumentRect.right, labelDocumentRect.top),
+            Offset(labelDocumentRect.left, labelDocumentRect.bottom),
+            Offset(labelDocumentRect.right, labelDocumentRect.bottom)
         ).mapNotNull { point -> documentToContent(point) }
         if (mappedPoints.isEmpty()) {
             return null
         }
-        return RectF(
-            mappedPoints.minOf { it.x },
-            mappedPoints.minOf { it.y },
-            mappedPoints.maxOf { it.x },
-            mappedPoints.maxOf { it.y }
-        )
+        val mappedRect = RectF().apply {
+            left = mappedPoints.minOf { it.x }
+            top = mappedPoints.minOf { it.y }
+            right = mappedPoints.maxOf { it.x }
+            bottom = mappedPoints.maxOf { it.y }
+        }
+        if (renderOutsideBounds) {
+            return mappedRect
+        }
+        val contentViewport = contentViewportOrDefault()
+        val left = maxOf(mappedRect.left, contentViewport.left)
+        val top = maxOf(mappedRect.top, contentViewport.top)
+        val right = minOf(mappedRect.right, contentViewport.right)
+        val bottom = minOf(mappedRect.bottom, contentViewport.bottom)
+        if (right <= left || bottom <= top) {
+            return null
+        }
+        return RectF().apply {
+            this.left = left
+            this.top = top
+            this.right = right
+            this.bottom = bottom
+        }
     }
 
     private fun MathWidget.functionLabelDocumentPoint(
@@ -478,22 +606,37 @@ class MathOverlayView @JvmOverloads constructor(
         }
         val normalized = normalizeMathExpression(graph.expression, graph.variableName)
         val expression = buildExpression(normalized, graph.variableName) ?: return null
+        val ignoreDomain = rendersFunctionOutsideBounds()
         val contentPoint = when (graph.orientation) {
-            GraphOrientation.Y_OF_X -> findVisibleFunctionPoint(
-                start = visibleContentRect.left,
-                end = visibleContentRect.right,
-                dependentMin = visibleContentRect.top,
-                dependentMax = visibleContentRect.bottom
-            ) { axisValue ->
-                evaluateExpression(expression, graph.variableName, axisValue.toDouble())?.toFloat()
+            GraphOrientation.Y_OF_X -> resolveVisibleGraphAxisRange(
+                graph = graph,
+                visibleStart = visibleContentRect.left,
+                visibleEnd = visibleContentRect.right,
+                ignoreDomain = ignoreDomain,
+            )?.let { axisRange ->
+                findVisibleFunctionPoint(
+                    start = axisRange.start,
+                    end = axisRange.end,
+                    dependentMin = visibleContentRect.top,
+                    dependentMax = visibleContentRect.bottom,
+                ) { axisValue ->
+                    evaluateExpression(expression, graph.variableName, axisValue.toDouble())?.toFloat()
+                }
             }?.let { (x, y) -> Offset(x, y) }
-            GraphOrientation.X_OF_Y -> findVisibleFunctionPoint(
-                start = visibleContentRect.top,
-                end = visibleContentRect.bottom,
-                dependentMin = visibleContentRect.left,
-                dependentMax = visibleContentRect.right
-            ) { axisValue ->
-                evaluateExpression(expression, graph.variableName, axisValue.toDouble())?.toFloat()
+            GraphOrientation.X_OF_Y -> resolveVisibleGraphAxisRange(
+                graph = graph,
+                visibleStart = visibleContentRect.top,
+                visibleEnd = visibleContentRect.bottom,
+                ignoreDomain = ignoreDomain,
+            )?.let { axisRange ->
+                findVisibleFunctionPoint(
+                    start = axisRange.start,
+                    end = axisRange.end,
+                    dependentMin = visibleContentRect.left,
+                    dependentMax = visibleContentRect.right,
+                ) { axisValue ->
+                    evaluateExpression(expression, graph.variableName, axisValue.toDouble())?.toFloat()
+                }
             }?.let { (y, x) -> Offset(x, y) }
         } ?: return null
         return contentToDocument(contentPoint)
@@ -529,15 +672,4 @@ class MathOverlayView @JvmOverloads constructor(
         return bestPoint
     }
 
-}
-
-private fun MathWidget.rendersFunctionOutsideBounds(): Boolean {
-    val rendersBeyondStoredBounds = geoObjects.any { geoObject ->
-        geoObject is GeoObject.FunctionGraph ||
-            (geoObject is GeoObject.LineSegment && geoObject.representation != LineRepresentation.SEGMENT)
-    }
-    return rendersBeyondStoredBounds &&
-        backgroundColor == Color.TRANSPARENT &&
-        !gridVisible &&
-        !axisVisible
 }

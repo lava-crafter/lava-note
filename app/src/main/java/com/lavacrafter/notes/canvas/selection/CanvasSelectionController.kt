@@ -33,7 +33,12 @@ import com.lavacrafter.notes.imageObjectSelectionBounds
 import com.lavacrafter.notes.imageObjectFrameBounds
 import com.lavacrafter.notes.imageObjectDocumentPolygon
 import com.lavacrafter.notes.lassoIntersectsPolygon
-import com.lavacrafter.notes.lassoIntersectsRect
+import com.lavacrafter.notes.mathWidgetDocumentPolygon
+import com.lavacrafter.notes.mathWidgetFrameBounds
+import com.lavacrafter.notes.mathWidgetSelectionBounds
+import com.lavacrafter.notes.normalizeRotationDegrees
+import com.lavacrafter.notes.selectionContentTransform
+import com.lavacrafter.notes.selectionFrameAfterTransform
 import com.lavacrafter.notes.selectionMenuAnchorForBounds
 import com.lavacrafter.notes.data.HistoryAction
 import com.lavacrafter.notes.data.ImageObjectData
@@ -51,6 +56,7 @@ import com.lavacrafter.notes.math.matchesCanvasNotePage
 import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import com.lavacrafter.notes.transformStroke
 import com.lavacrafter.notes.buildSelectionMatrix
+import com.lavacrafter.notes.buildSelectionDeltaMatrix
 import com.lavacrafter.notes.transformImageObject
 
 internal class CanvasSelectionController(
@@ -228,6 +234,22 @@ internal class CanvasSelectionController(
             selectImageObject(pastedImage, showMenu = true)
             return true
         }
+        val pastedMathEmbed = pastedSelection.pastedMathWidgets.singleOrNull()
+            ?.takeIf {
+                pastedSelection.pastedStrokes.isEmpty() && pastedSelection.pastedImageObjects.isEmpty()
+            }
+        if (pastedMathEmbed != null) {
+            persistMathWidgets()
+            selectionController.setSelection(
+                mathWidgetFrameBounds(pastedMathEmbed),
+                SelectionTransform(rotationDegrees = pastedMathEmbed.rotationDegrees),
+                edgeResizeEnabled = false,
+            )
+            historyRedrawScheduler.requestRedraw("selection-mutated")
+            refreshSelectionOverlay(false, selectedToolTypeProvider() == ToolType.LASSO)
+            openSelectionMenu()
+            return true
+        }
         if (pastedSelection.pastedImageObjects.isNotEmpty()) persistImageObjects()
         if (pastedSelection.pastedMathWidgets.isNotEmpty()) persistMathWidgets()
         persistSelectionMutation(emptyList(), pastedSelection.pastedStrokes)
@@ -280,7 +302,10 @@ internal class CanvasSelectionController(
                     } else {
                         widget.matchesCanvasNotePage(pageIndex)
                     }
-                    belongsToPage && widget.isEmbedWidget() && lassoIntersectsRect(lasso, widget.bounds)
+                    belongsToPage && widget.isEmbedWidget() && lassoIntersectsPolygon(
+                        lasso,
+                        mathWidgetDocumentPolygon(widget),
+                    )
                 }.map(MathWidget::id)
             },
             additionalBounds = { imageIds, mathIds ->
@@ -289,7 +314,7 @@ internal class CanvasSelectionController(
                         imageObjectSelectionBounds(it, currentPageLayoutProvider())
                     }
                     mathWidgetsProvider().filter { it.id in mathIds }.forEach { widget ->
-                        add(SelectionBounds(widget.bounds.left, widget.bounds.top, widget.bounds.right, widget.bounds.bottom))
+                        mathWidgetSelectionBounds(widget)?.let(::add)
                     }
                 }
             },
@@ -302,6 +327,20 @@ internal class CanvasSelectionController(
                 selectionController.setSelection(
                     imageObjectFrameBounds(image, currentPageLayoutProvider()),
                     SelectionTransform(rotationDegrees = image.rotationDegrees),
+                )
+            }
+        }
+        val onlyMathId = finalizedSelection.elements.mathWidgetIds.singleOrNull()
+            ?.takeIf {
+                finalizedSelection.elements.strokeIds.isEmpty() &&
+                    finalizedSelection.elements.imageObjectIds.isEmpty()
+            }
+        onlyMathId?.let { mathId ->
+            mathWidgetsProvider().firstOrNull { it.id == mathId }?.let { widget ->
+                selectionController.setSelection(
+                    mathWidgetFrameBounds(widget),
+                    SelectionTransform(rotationDegrees = widget.rotationDegrees),
+                    edgeResizeEnabled = false,
                 )
             }
         }
@@ -490,6 +529,13 @@ internal class CanvasSelectionController(
         imageTransformStartObjectSetter: (ImageObjectData?) -> Unit,
     ) {
         val committedTransform = selectionController.transform
+        val gestureStartTransform = selectionController.gestureStart?.transform ?: SelectionTransform()
+        val contentTransform = selectionContentTransform(committedTransform, gestureStartTransform)
+        val strokeContentMatrix = buildSelectionDeltaMatrix(
+            currentBounds,
+            gestureStartTransform,
+            committedTransform,
+        ) ?: Matrix()
         val beforeImages = transformStartImages
         val afterImages = imageObjectsProvider().filter { image -> beforeImages.any { it.id == image.id } }
         val beforeMath = transformStartMathWidgets
@@ -498,20 +544,14 @@ internal class CanvasSelectionController(
                 transformMathWidgetForCanvasSelection(
                     source = source,
                     startBounds = currentBounds,
-                    transform = committedTransform,
+                    transform = contentTransform,
                     pageLayout = currentPageLayoutProvider(),
                 )
             }
         }
         val afterMath = mathWidgetsProvider().filter { widget -> beforeMath.any { it.id == widget.id } }
         val transformResult = selectionSessionController.commitStrokeTransform(
-            transformStroke = { stroke, transform ->
-                val matrix = Matrix().apply {
-                    val selectionMatrix = com.lavacrafter.notes.buildSelectionMatrix(currentBounds, transform)
-                    set(selectionMatrix)
-                }
-                transformStroke(stroke, matrix)
-            },
+            transformStroke = { stroke -> transformStroke(stroke, strokeContentMatrix) },
             selectionBoundsFromStrokes = selectionBoundsFromStrokesProvider,
             recordHistory = false,
         )
@@ -545,17 +585,25 @@ internal class CanvasSelectionController(
         val committedImage = selectedImageObjectId?.let { imageId ->
             afterImages.singleOrNull { it.id == imageId }
         }
+        val committedMath = singleSelectedMathEmbedId(strokeSelectionState.elementSelection(), afterMath)
+            ?.let { mathId -> afterMath.singleOrNull { it.id == mathId } }
         if (committedImage != null) {
             selectionController.setSelection(
                 imageObjectFrameBounds(committedImage, currentPageLayoutProvider()),
                 SelectionTransform(rotationDegrees = committedImage.rotationDegrees),
             )
-        } else {
-            val transformedBounds = RectF(currentBounds.left, currentBounds.top, currentBounds.right, currentBounds.bottom).also {
-                buildSelectionMatrix(currentBounds, committedTransform).mapRect(it)
-            }
+        } else if (committedMath != null) {
             selectionController.setSelection(
-                SelectionBounds(transformedBounds.left, transformedBounds.top, transformedBounds.right, transformedBounds.bottom)
+                mathWidgetFrameBounds(committedMath),
+                SelectionTransform(rotationDegrees = committedMath.rotationDegrees),
+                edgeResizeEnabled = false,
+            )
+        } else {
+            val (transformedBounds, transformedFrame) = selectionFrameAfterTransform(currentBounds, committedTransform)
+            selectionController.setSelection(
+                transformedBounds,
+                transformedFrame,
+                edgeResizeEnabled = afterMath.isEmpty(),
             )
         }
         setHistoryHiddenStrokeIds(emptySet())
@@ -578,15 +626,20 @@ internal fun transformMathWidgetForCanvasSelection(
     pageLayout: PageLayout?,
 ): MathWidget {
     val matrix = buildSelectionMatrix(startBounds, transform)
-    val mappedBounds = RectF(source.bounds).also(matrix::mapRect)
-    val contentPivot = source.contentViewportOrDefault()
-    val mappedTransform = Matrix(source.transform).apply {
-        postRotate(transform.rotationDegrees, contentPivot.centerX(), contentPivot.centerY())
-    }
+    val center = floatArrayOf(source.bounds.centerX(), source.bounds.centerY()).also(matrix::mapPoints)
+    val scale = maxOf(kotlin.math.abs(transform.scaleX), kotlin.math.abs(transform.scaleY))
+    val width = (source.bounds.width() * scale).coerceAtLeast(16f)
+    val height = (source.bounds.height() * scale).coerceAtLeast(16f)
+    val mappedBounds = RectF(
+        center[0] - width * 0.5f,
+        center[1] - height * 0.5f,
+        center[0] + width * 0.5f,
+        center[1] + height * 0.5f,
+    )
     val targetPage = pageLayout?.pageSpecForCanvasPoint(mappedBounds.centerX(), mappedBounds.centerY())
     return source.copy(
         bounds = mappedBounds,
-        transform = mappedTransform,
+        rotationDegrees = normalizeRotationDegrees(source.rotationDegrees + transform.rotationDegrees),
         pageIndex = targetPage?.let { notePageIndexToStoredMathPageIndex(it.index) } ?: source.pageIndex,
         notePageId = targetPage?.pageId ?: source.notePageId,
     )
