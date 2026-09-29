@@ -47,6 +47,8 @@ data class SettingsUiState(
     val toolbarDockPolicy: ToolbarDockPolicy = ToolbarDockPolicy.DISABLED,
     val homeLanding: HomeLanding = HomeLanding.HOME_FOLDER,
     val mathDecimalPlaces: Int = com.lavacrafter.notes.math.DEFAULT_MATH_DECIMAL_PLACES,
+    val readingKeepScreenOnEnabled: Boolean = true,
+    val readingScreenOnTimeoutMinutes: Int = com.lavacrafter.notes.data.DEFAULT_READING_SCREEN_ON_TIMEOUT_MINUTES,
 )
 
 class SettingsViewModel(
@@ -65,6 +67,8 @@ class SettingsViewModel(
         appPreferences.toolbarDockPolicy,
         appPreferences.homeLanding,
         appPreferences.mathDecimalPlaces,
+        appPreferences.readingKeepScreenOnEnabled,
+        appPreferences.readingScreenOnTimeoutMinutes,
     ) { args ->
         SettingsUiState(
             isStylusOnly = args[0] as Boolean,
@@ -79,6 +83,8 @@ class SettingsViewModel(
             toolbarDockPolicy = args[9] as ToolbarDockPolicy,
             homeLanding = args[10] as HomeLanding,
             mathDecimalPlaces = args[11] as Int,
+            readingKeepScreenOnEnabled = args[12] as Boolean,
+            readingScreenOnTimeoutMinutes = args[13] as Int,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -188,6 +194,14 @@ class SettingsViewModel(
         viewModelScope.launch {
             appPreferences.setMathDecimalPlaces(decimalPlaces)
         }
+    }
+
+    fun setReadingKeepScreenOnEnabled(enabled: Boolean) {
+        viewModelScope.launch { appPreferences.setReadingKeepScreenOnEnabled(enabled) }
+    }
+
+    fun setReadingScreenOnTimeoutMinutes(minutes: Int) {
+        viewModelScope.launch { appPreferences.setReadingScreenOnTimeoutMinutes(minutes) }
     }
 
     fun setUiShapeProfile(profile: UiShapeProfile) {

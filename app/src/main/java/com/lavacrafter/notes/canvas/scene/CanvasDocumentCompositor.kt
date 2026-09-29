@@ -9,16 +9,14 @@ internal class CanvasDocumentCompositor {
         snapshot: CanvasSceneSnapshot,
         renderer: (CanvasSceneLayerDescriptor) -> Unit,
     ) {
-        CanvasSceneLayerOrder.ordered(snapshot.layers).forEach(renderer)
+        snapshot.layers.forEach(renderer)
     }
 
     fun contentNodes(snapshot: CanvasSceneSnapshot): List<CanvasSceneLayerDescriptor> {
-        return CanvasSceneLayerOrder.ordered(snapshot.layers)
-            .filter { it.band == CanvasSceneLayerBand.Content }
+        return snapshot.contentNodes
     }
 
     fun hitTestNodes(snapshot: CanvasSceneSnapshot): List<CanvasSceneLayerDescriptor> {
-        return CanvasSceneLayerOrder.hitTestOrder(snapshot.layers)
-            .filter { it.band == CanvasSceneLayerBand.Content }
+        return snapshot.hitTestNodes
     }
 }

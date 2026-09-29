@@ -47,13 +47,20 @@ internal object HistoryTilePlanner {
         } else {
             emptyList()
         }
+        val presentationHighKeys = if (includeVisibleHigh) {
+            visibleHigh.mapTo(linkedSetOf()) { it.key as HistoryHighKey }
+        } else {
+            visiblePages.flatMapTo(linkedSetOf()) { page ->
+                highKeys(page, viewport, targetHighBucket)
+            }
+        }
         val guardHigh = if (includeVisibleHigh && guardPolicy == HistoryHighGuardPolicy.ONE_RING) {
             visiblePages.flatMap { page ->
                 highGuardRequests(
                     page,
                     viewport,
                     targetHighBucket,
-                    visibleHigh,
+                    presentationHighKeys,
                     completionStamp,
                     scene.invertYAxis,
                 )
@@ -85,6 +92,7 @@ internal object HistoryTilePlanner {
             appendStrokeIds = appendStrokeIds,
             visibleBase = visibleBase,
             visibleHigh = visibleHigh,
+            visiblePresentationHighKeys = presentationHighKeys,
             guardHigh = guardHigh,
             nearPageBase = nearPageBase,
         )
@@ -92,6 +100,24 @@ internal object HistoryTilePlanner {
 
     fun visiblePages(scene: HistoryInkSceneSnapshot, viewport: HistoryRect): List<HistoryPageSnapshot> =
         scene.pages.filter { it.identity.documentRect.intersects(viewport) }
+
+    /** Draw-time key lookup only: never create raster requests or enumerate an unbounded grid. */
+    fun visibleHighKeys(
+        page: HistoryPageSnapshot,
+        viewport: HistoryRect,
+        bucket: HistoryScaleBucketId,
+        maxKeys: Int,
+    ): List<HistoryHighKey>? {
+        val clipped = page.identity.documentRect.intersection(viewport) ?: return emptyList()
+        val range = tileRange(page.identity.documentRect, clipped, bucket) ?: return emptyList()
+        val count = (range.lastX - range.firstX + 1).toLong() * (range.lastY - range.firstY + 1)
+        if (count > maxKeys) return null
+        return buildList {
+            for (y in range.firstY..range.lastY) for (x in range.firstX..range.lastX) {
+                add(HistoryHighKey(page.identity, bucket, x, y))
+            }
+        }
+    }
 
     fun coreRectFor(key: HistoryHighKey): HistoryRect? {
         val page = key.pageIdentity.documentRect
@@ -156,11 +182,26 @@ internal object HistoryTilePlanner {
         return requestsForRange(page, bucket, range, priority, completionStamp, invertYAxis)
     }
 
+    /** Fixed-grid keys are cheap to look up on a fast move; no raster requests are created. */
+    private fun highKeys(
+        page: HistoryPageSnapshot,
+        viewport: HistoryRect,
+        bucket: HistoryScaleBucketId,
+    ): List<HistoryHighKey> {
+        val clipped = page.identity.documentRect.intersection(viewport) ?: return emptyList()
+        val range = tileRange(page.identity.documentRect, clipped, bucket) ?: return emptyList()
+        return buildList {
+            for (tileY in range.firstY..range.lastY) for (tileX in range.firstX..range.lastX) {
+                add(HistoryHighKey(page.identity, bucket, tileX, tileY))
+            }
+        }
+    }
+
     private fun highGuardRequests(
         page: HistoryPageSnapshot,
         viewport: HistoryRect,
         bucket: HistoryScaleBucketId,
-        visibleRequests: List<HistoryRasterRequest>,
+        visibleKeys: Set<HistoryHighKey>,
         completionStamp: HistoryCompletionStamp,
         invertYAxis: Boolean,
     ): List<HistoryRasterRequest> {
@@ -173,7 +214,6 @@ internal object HistoryTilePlanner {
             firstY = max(0, visibleRange.firstY - 1),
             lastY = min(grid.second - 1, visibleRange.lastY + 1),
         )
-        val visibleKeys = visibleRequests.mapTo(HashSet()) { it.key }
         return requestsForRange(
             page,
             bucket,
@@ -181,8 +221,8 @@ internal object HistoryTilePlanner {
             HistoryRasterPriority.GUARD_HIGH,
             completionStamp,
             invertYAxis,
+            excludedKeys = visibleKeys,
         )
-            .filterNot { it.key in visibleKeys }
     }
 
     private fun requestsForRange(
@@ -192,6 +232,7 @@ internal object HistoryTilePlanner {
         priority: HistoryRasterPriority,
         completionStamp: HistoryCompletionStamp,
         invertYAxis: Boolean,
+        excludedKeys: Set<HistoryHighKey> = emptySet(),
     ): List<HistoryRasterRequest> = buildList {
         val pageRect = page.identity.documentRect
         val scale = bucket.rasterScale
@@ -199,6 +240,9 @@ internal object HistoryTilePlanner {
         val pageHeightPx = pixelDimension(pageRect.height, scale)
         for (tileY in range.firstY..range.lastY) for (tileX in range.firstX..range.lastX) {
             val key = HistoryHighKey(page.identity, bucket, tileX, tileY)
+            // ONE_RING surrounds visible HIGH. Do not allocate padded raster requests for
+            // visible keys only to discard them after planning the expanded grid.
+            if (key in excludedKeys) continue
             val coreLeftPx = tileX * HISTORY_HIGH_TILE_EDGE_PX
             val coreTopPx = tileY * HISTORY_HIGH_TILE_EDGE_PX
             val coreRightPx = min(

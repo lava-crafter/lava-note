@@ -19,11 +19,15 @@ limitations under the License.
 import android.net.Uri
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.matchesCanvasNotePage
 
 data class DocumentPageSnapshot(
     val pageIndex: Int,
+    val pageId: Long = 0L,
+    val pageContent: PageContentData? = null,
     val strokes: List<Stroke> = emptyList(),
     val mathWidgets: List<MathWidget> = emptyList(),
+    val imageObjects: List<ImageObjectData> = emptyList(),
 )
 
 interface NoteDocumentReader {
@@ -41,6 +45,13 @@ interface NoteDocumentReader {
 
     suspend fun loadPages(noteId: Long, branchId: String, pageIndices: IntRange): List<DocumentPageSnapshot> =
         pageIndices.map { pageIndex -> loadPage(noteId, branchId, pageIndex) }
+
+    /**
+     * Opens the page-demand path used by Canvas. Legacy implementations may return null and keep
+     * using the aggregate adapter; the production repository always returns a shared-capable
+     * page-backed session.
+     */
+    fun openDocumentSession(noteId: Long, branchId: String): DocumentSession? = null
 }
 
 interface StrokeMutationStore {
@@ -74,6 +85,9 @@ interface StrokeMutationStore {
 }
 
 interface NotePreviewOperations {
+    suspend fun refreshPreview(noteId: Long): NotePreviewGenerationResult =
+        NotePreviewGenerationResult.Failed(UnsupportedOperationException("Preview refresh is not supported"))
+
     suspend fun refreshPreview(noteId: Long, branchId: String): NotePreviewGenerationResult =
         NotePreviewGenerationResult.Failed(UnsupportedOperationException("Preview refresh is not supported"))
 }
@@ -163,6 +177,26 @@ interface MathWorkspaceStore : NoteDocumentReader {
     suspend fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): NotePreviewGenerationResult =
         saveMathWidgets(noteId, widgets)
 
+    /** Updates only the pages present in a page-backed Canvas; other pages remain untouched. */
+    suspend fun saveMathWidgetsForPages(
+        noteId: Long,
+        branchId: String,
+        pageIds: Set<Long>,
+        widgets: List<MathWidget>,
+    ): NotePreviewGenerationResult {
+        if (pageIds.isEmpty()) return NotePreviewGenerationResult.Empty
+        val pagesById = loadNote(noteId, branchId).pageContents.associateBy(PageContentData::pageId)
+        require(pageIds.all(pagesById::containsKey)) { "Cannot save math widgets for unknown pages" }
+        var result: NotePreviewGenerationResult = NotePreviewGenerationResult.Empty
+        pageIds.forEach { pageId ->
+            val page = pagesById.getValue(pageId)
+            result = saveMathWidgets(noteId, branchId, page.pageIndex, widgets.filter {
+                it.matchesCanvasNotePage(pageId, page.pageIndex)
+            })
+        }
+        return result
+    }
+
     suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): NotePreviewGenerationResult
 
     suspend fun saveMathWidgets(noteId: Long, branchId: String, pageIndex: Int, widgets: List<MathWidget>): NotePreviewGenerationResult =
@@ -191,6 +225,16 @@ interface MathWorkspaceStore : NoteDocumentReader {
         workspacePageId: Long,
         widgets: List<MathWidget>,
     ): NotePreviewGenerationResult = NotePreviewGenerationResult.Empty
+
+    /** Persists workspace content without forcing synchronous preview generation. */
+    suspend fun saveMathWorkspaceContent(
+        noteId: Long,
+        workspaceId: Long,
+        workspacePageId: Long,
+        widgets: List<MathWidget>,
+    ) {
+        saveMathWorkspaceWidgets(noteId, workspaceId, workspacePageId, widgets)
+    }
 
     suspend fun deleteMathWorkspace(
         noteId: Long,
@@ -226,6 +270,14 @@ interface AssetImportService {
     ): ImageImportResult? = null
 
     suspend fun saveImageObjects(noteId: Long, branchId: String, imageObjects: List<ImageObjectData>) = Unit
+
+    /** Replaces image state only for the supplied materialized pages. */
+    suspend fun saveImageObjectsForPages(
+        noteId: Long,
+        branchId: String,
+        pageIds: Set<Long>,
+        imageObjects: List<ImageObjectData>,
+    ) = saveImageObjects(noteId, branchId, imageObjects)
 }
 
 enum class ImageImportAssetPolicy {

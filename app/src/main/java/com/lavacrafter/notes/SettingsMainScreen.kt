@@ -367,6 +367,10 @@ private fun DisplaySettingsSection(uiState: SettingsUiState, viewModel: Settings
         mutableFloatStateOf(uiState.mathDecimalPlaces.toFloat())
     }
     val pendingMathDecimalPlaces = mathDecimalPlacesSlider.roundToInt()
+    var readingTimeoutSlider by remember(uiState.readingScreenOnTimeoutMinutes) {
+        mutableFloatStateOf(uiState.readingScreenOnTimeoutMinutes.toFloat())
+    }
+    val pendingReadingTimeout = readingTimeoutSlider.roundToInt()
     SettingsGroup(stringResource(R.string.settings_display)) {
         SettingsSwitchItem(
             title = stringResource(R.string.settings_dark_mode),
@@ -376,6 +380,35 @@ private fun DisplaySettingsSection(uiState: SettingsUiState, viewModel: Settings
             checked = uiState.isDarkMode,
             onCheckedChange = viewModel::toggleDarkMode,
         )
+        SettingsSwitchItem(
+            title = stringResource(R.string.settings_reading_keep_screen_on),
+            description = stringResource(R.string.settings_reading_keep_screen_on_description),
+            icon = Icons.Default.AspectRatio,
+            checked = uiState.readingKeepScreenOnEnabled,
+            onCheckedChange = viewModel::setReadingKeepScreenOnEnabled,
+        )
+        if (uiState.readingKeepScreenOnEnabled) {
+            SettingsChoiceItem(
+                title = stringResource(R.string.settings_reading_screen_timeout),
+                description = stringResource(R.string.settings_reading_screen_timeout_description, pendingReadingTimeout),
+                icon = Icons.Default.Tune,
+            ) {
+                Slider(
+                    value = readingTimeoutSlider,
+                    onValueChange = { readingTimeoutSlider = it },
+                    onValueChangeFinished = {
+                        if (pendingReadingTimeout != uiState.readingScreenOnTimeoutMinutes) {
+                            viewModel.setReadingScreenOnTimeoutMinutes(pendingReadingTimeout)
+                        }
+                    },
+                    valueRange = com.lavacrafter.notes.data.MIN_READING_SCREEN_ON_TIMEOUT_MINUTES.toFloat()..
+                        com.lavacrafter.notes.data.MAX_READING_SCREEN_ON_TIMEOUT_MINUTES.toFloat(),
+                    steps = com.lavacrafter.notes.data.MAX_READING_SCREEN_ON_TIMEOUT_MINUTES -
+                        com.lavacrafter.notes.data.MIN_READING_SCREEN_ON_TIMEOUT_MINUTES - 1,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
         SettingsChoiceItem(
             title = stringResource(R.string.settings_math_decimal_places),
             description = stringResource(

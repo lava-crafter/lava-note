@@ -50,6 +50,7 @@ import com.lavacrafter.notes.workspace.TabId
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
 import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
+import com.lavacrafter.notes.canvas.render.CanvasRuntimeState
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import kotlinx.coroutines.launch
@@ -60,6 +61,7 @@ import com.lavacrafter.notes.automation.automationTag
 internal fun WorkspacePaneHost(
     paneId: PaneId,
     state: WorkspaceState,
+    workspaceVisible: Boolean,
     workspaceViewModel: WorkspaceViewModel,
     strokeManager: StrokeManager,
     contentRepository: DocumentSource,
@@ -171,6 +173,11 @@ internal fun WorkspacePaneHost(
                 }
                 if (viewState.branchInitialized) {
                     val retainedDocument = workspaceViewModel.documentSession(noteId)
+                    val canvasDestinationVisible = viewState.destination is PaneDestination.Canvas
+                    val canvasRuntimeState = CanvasRuntimeState.resolve(
+                        visible = workspaceVisible && canvasDestinationVisible,
+                        focused = focused,
+                    )
                     CanvasScreen(
                         noteId = noteId,
                         strokeManager = strokeManager,
@@ -223,6 +230,16 @@ internal fun WorkspacePaneHost(
                             )
                         },
                         retainedLoadCoordinator = retainedDocument.loadCoordinator(viewState.activeBranchId),
+                        retainedDocumentSession = retainedDocument.documentSession(
+                            noteId,
+                            viewState.activeBranchId,
+                            contentRepository,
+                        ),
+                        documentDemandOwnerId = "${state.workspaceId.value}:${tabId.value}:${viewState.activeBranchId}",
+                        retainedWorkspaceDocumentState = retainedDocument,
+                        branchDocumentSessionProvider = { branchId ->
+                            retainedDocument.documentSession(noteId, branchId, contentRepository)
+                        },
                         retainedHistoryStateProvider = { branchId ->
                             retainedDocument.historyState(branchId)
                         },
@@ -233,8 +250,8 @@ internal fun WorkspacePaneHost(
                             workspaceViewModel.handleBranchDeleted(noteId, deletedBranchId, fallbackBranchId)
                         },
                         onBranchMetadataChanged = retainedDocument::updateBranchMetadata,
-                        runtimeActive = viewState.destination is PaneDestination.Canvas,
-                        showWorkspaceChrome = focused && viewState.destination is PaneDestination.Canvas,
+                        runtimeState = canvasRuntimeState,
+                        showWorkspaceChrome = focused && canvasDestinationVisible,
                         applySystemBarsInsets = false,
                         manageWindowExperience = false,
                         hostWorkspaceChrome = true,

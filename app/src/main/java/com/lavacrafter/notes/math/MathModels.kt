@@ -728,7 +728,11 @@ data class MathWidget(
 
                 is GeoObject.FunctionGraph -> {
                     val viewport = contentViewportOrDefault()
-                    val sampledPoints = sampleGeoObject(geoObject, viewport = viewport, sampleCount = 128)
+                    val sampledPoints = sampleFunctionGraph(
+                        graph = geoObject,
+                        viewport = viewport,
+                        zoom = contentToDocumentScale(),
+                    )
                     var previousPoint: Offset? = null
                     for (samplePoint in sampledPoints) {
                         val documentPoint = contentToDocument(samplePoint)

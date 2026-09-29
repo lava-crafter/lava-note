@@ -37,6 +37,10 @@ import com.lavacrafter.notes.math.DEFAULT_MATH_DECIMAL_PLACES
 import com.lavacrafter.notes.math.MAX_MATH_DECIMAL_PLACES
 import com.lavacrafter.notes.math.MIN_MATH_DECIMAL_PLACES
 
+const val DEFAULT_READING_SCREEN_ON_TIMEOUT_MINUTES = 10
+const val MIN_READING_SCREEN_ON_TIMEOUT_MINUTES = 1
+const val MAX_READING_SCREEN_ON_TIMEOUT_MINUTES = 60
+
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
 enum class WorkspaceBackAction { CloseFocusedTab, CloseWorkspace }
@@ -160,6 +164,8 @@ class AppPreferences(private val context: Context) {
         val HOME_LANDING = stringPreferencesKey("home_landing")
         val MATH_DECIMAL_PLACES = intPreferencesKey("math_decimal_places")
         val LAST_MATH_ELEMENT_COLOR = intPreferencesKey("last_math_element_color")
+        val READING_KEEP_SCREEN_ON_ENABLED = booleanPreferencesKey("reading_keep_screen_on_enabled")
+        val READING_SCREEN_ON_TIMEOUT_MINUTES = intPreferencesKey("reading_screen_on_timeout_minutes")
         private const val LIBRARY_VIEW_MODE_PREFIX = "library_view_mode:"
     }
 
@@ -231,6 +237,14 @@ class AppPreferences(private val context: Context) {
 
     val lastMathElementColor: Flow<Int> = context.dataStore.data.map { preferences ->
         (preferences[LAST_MATH_ELEMENT_COLOR] ?: QuickColorSettingsSnapshot.DefaultPenColors.first()) or 0xFF000000.toInt()
+    }
+
+    val readingKeepScreenOnEnabled: Flow<Boolean> = context.dataStore.data
+        .map { preferences -> preferences[READING_KEEP_SCREEN_ON_ENABLED] ?: true }
+
+    val readingScreenOnTimeoutMinutes: Flow<Int> = context.dataStore.data.map { preferences ->
+        (preferences[READING_SCREEN_ON_TIMEOUT_MINUTES] ?: DEFAULT_READING_SCREEN_ON_TIMEOUT_MINUTES)
+            .coerceIn(MIN_READING_SCREEN_ON_TIMEOUT_MINUTES, MAX_READING_SCREEN_ON_TIMEOUT_MINUTES)
     }
 
     fun libraryContentMode(location: LibraryLocationKey): Flow<LibraryContentMode> = context.dataStore.data
@@ -314,6 +328,19 @@ class AppPreferences(private val context: Context) {
     suspend fun setLastMathElementColor(colorArgb: Int) {
         context.dataStore.edit { preferences ->
             preferences[LAST_MATH_ELEMENT_COLOR] = colorArgb or 0xFF000000.toInt()
+        }
+    }
+
+    suspend fun setReadingKeepScreenOnEnabled(enabled: Boolean) {
+        context.dataStore.edit { preferences -> preferences[READING_KEEP_SCREEN_ON_ENABLED] = enabled }
+    }
+
+    suspend fun setReadingScreenOnTimeoutMinutes(minutes: Int) {
+        context.dataStore.edit { preferences ->
+            preferences[READING_SCREEN_ON_TIMEOUT_MINUTES] = minutes.coerceIn(
+                MIN_READING_SCREEN_ON_TIMEOUT_MINUTES,
+                MAX_READING_SCREEN_ON_TIMEOUT_MINUTES,
+            )
         }
     }
 

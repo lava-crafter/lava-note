@@ -19,8 +19,14 @@ object ShapeDebugRecorder {
         BuildConfig.DEBUG && BuildConfig.ENABLE_SHAPE_DEBUG_RECORDING
 
     fun log(event: String, details: String = "") {
-        if (BuildConfig.DEBUG) {
+        if (BuildConfig.DEBUG && BuildConfig.ENABLE_SHAPE_DEBUG_RECORDING) {
             Log.d(LOG_TAG, "event=$event${if (details.isBlank()) "" else " $details"}")
+        }
+    }
+
+    inline fun log(event: String, details: () -> String) {
+        if (BuildConfig.DEBUG && BuildConfig.ENABLE_SHAPE_DEBUG_RECORDING) {
+            log(event, details())
         }
     }
 

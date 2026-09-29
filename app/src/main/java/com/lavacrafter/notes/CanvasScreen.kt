@@ -63,6 +63,8 @@ import androidx.ink.authoring.InProgressStrokesView
 import com.lavacrafter.notes.*
 import com.lavacrafter.notes.canvas.logCanvasDebug
 import com.lavacrafter.notes.canvas.CanvasLifecyclePersistenceBridge
+import com.lavacrafter.notes.canvas.DocumentPageMotionTracker
+import com.lavacrafter.notes.data.DocumentPageDemandDebugDiagnostics
 import com.lavacrafter.notes.canvas.CanvasLoadUiResetController
 import com.lavacrafter.notes.canvas.CanvasDocumentLoadEffect
 import com.lavacrafter.notes.canvas.CanvasHistoryRuntimeEffect
@@ -119,8 +121,13 @@ import com.lavacrafter.notes.canvas.ui.CanvasSurfaceCallbacks
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceContentState
 import com.lavacrafter.notes.canvas.ui.CanvasOverlayLayer
 import com.lavacrafter.notes.canvas.ui.ReadingModeControls
+import com.lavacrafter.notes.canvas.ui.ReadingScreenOnPolicy
+import com.lavacrafter.notes.canvas.ui.ReadingScreenOnStatus
+import com.lavacrafter.notes.canvas.ui.rememberReadingPowerEnvironment
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceLayer
 import com.lavacrafter.notes.canvas.ui.CanvasFastScrollInteraction
+import com.lavacrafter.notes.canvas.ui.CanvasFastScrollDebugDiagnostics
+import com.lavacrafter.notes.canvas.ui.CanvasFastScrollDebugSnapshot
 import com.lavacrafter.notes.canvas.ui.FastScrollAdmission
 import com.lavacrafter.notes.canvas.ui.canvasFastScrollTrack
 import com.lavacrafter.notes.canvas.ui.CanvasInputOwnership
@@ -147,12 +154,19 @@ import com.lavacrafter.notes.manager.*
 import com.lavacrafter.notes.math.*
 import com.lavacrafter.notes.canvas.eraseStrokesAt
 import com.lavacrafter.notes.canvas.resolveDisplayRefreshRate
+import com.lavacrafter.notes.canvas.render.CanvasRuntimeState
 import com.lavacrafter.notes.model.*
 import com.lavacrafter.notes.workspace.ReadingPageViewportState
 import com.lavacrafter.notes.workspace.ReadingPageBounds
 import com.lavacrafter.notes.workspace.ReadingViewportPolicy
+import com.lavacrafter.notes.workspace.WorkspaceDocumentPinReason
+import com.lavacrafter.notes.workspace.WorkspaceDocumentRuntimeHooks
+import com.lavacrafter.notes.workspace.WorkspaceRetainedDocumentState
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.automation.AutomationTags
+import com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge
+import com.lavacrafter.notes.automation.ProfileCanvasAutomationSession
+import com.lavacrafter.notes.automation.visibleWritablePageBoundsInRoot
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
@@ -160,6 +174,7 @@ import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlin.math.roundToInt
+import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -182,9 +197,13 @@ internal fun CanvasScreen(
     initialCanvasViewport: com.lavacrafter.notes.workspace.CanvasViewportSnapshot? = null,
     onCanvasViewportPersisted: suspend (com.lavacrafter.notes.workspace.CanvasViewportSnapshot) -> Unit = {},
     retainedLoadCoordinator: com.lavacrafter.notes.canvas.session.CanvasDocumentLoadCoordinator? = null,
+    retainedDocumentSession: DocumentSession? = null,
+    documentDemandOwnerId: String = "canvas-$noteId",
+    retainedWorkspaceDocumentState: WorkspaceRetainedDocumentState? = null,
+    branchDocumentSessionProvider: ((String) -> DocumentSession?)? = null,
     retainedHistoryStateProvider: ((String) -> com.lavacrafter.notes.canvas.history.CanvasHistoryState)? = null,
     retainedHistoryCoordinator: com.lavacrafter.notes.canvas.history.CanvasHistoryCoordinator? = null,
-    runtimeActive: Boolean = true,
+    runtimeState: CanvasRuntimeState = CanvasRuntimeState.VisibleFocused,
     showWorkspaceChrome: Boolean = true,
     branchDocumentStateProvider: ((String) -> com.lavacrafter.notes.canvas.CanvasDocumentState)? = null,
     onBranchActivated: (String) -> Unit = {},
@@ -209,6 +228,11 @@ internal fun CanvasScreen(
     initialReadingEntryViewport: PreciseViewportPosition? = null,
     onReadingEntryViewportChanged: (PreciseViewportPosition?) -> Unit = {},
 ) {
+    val runtimeActive = runtimeState.renderingActive
+    DisposableEffect(noteId, documentDemandOwnerId) {
+        CanvasPerformanceMetrics.recordCanvasScreenEntry()
+        onDispose { }
+    }
     // --- State Management ---
     // drawingData holds the current set of strokes and history (undo/redo) for the active note.
     val scope = rememberCoroutineScope()
@@ -268,6 +292,11 @@ internal fun CanvasScreen(
     )
     val isStylusOnlyFlow by appPreferences.isStylusOnly.collectAsState(initial = true)
     val strokePredictionEnabled by appPreferences.strokePredictionEnabled.collectAsState(initial = true)
+    val readingKeepScreenOnEnabled by appPreferences.readingKeepScreenOnEnabled.collectAsState(initial = true)
+    val readingScreenOnTimeoutMinutes by appPreferences.readingScreenOnTimeoutMinutes.collectAsState(
+        initial = DEFAULT_READING_SCREEN_ON_TIMEOUT_MINUTES,
+    )
+    val readingPowerEnvironment = rememberReadingPowerEnvironment(context)
     val latestStrokePredictionEnabled = rememberUpdatedState(strokePredictionEnabled)
     val rememberedCanvasUiState = rememberCanvasUiState(
         noteId = noteId,
@@ -361,6 +390,9 @@ internal fun CanvasScreen(
         onHistoryContentInvalidated = {
             persistentLayerHostRef.value?.dispatchHistoryContentInvalidated()
         },
+        documentSession = retainedDocumentSession,
+        documentDemandOwnerId = documentDemandOwnerId,
+        branchDocumentSessionProvider = branchDocumentSessionProvider,
     )
     CanvasHistoryRuntimeEffect(
         retainedHistoryCoordinator = retainedHistoryCoordinator,
@@ -405,8 +437,8 @@ internal fun CanvasScreen(
     var scale by routeViewportState::scale
     var offsetX by routeViewportState::offsetX
     var offsetY by routeViewportState::offsetY
-    val preciseScreenOriginDocumentX by routeViewportState::preciseScreenOriginDocumentX
-    val preciseScreenOriginDocumentY by routeViewportState::preciseScreenOriginDocumentY
+    var preciseScreenOriginDocumentX by routeViewportState::preciseScreenOriginDocumentX
+    var preciseScreenOriginDocumentY by routeViewportState::preciseScreenOriginDocumentY
     var isTransforming by routeViewportState::isTransforming
 
     val toolbarRouteBindings = CanvasToolbarRouteBindings.from(toolState, brushState)
@@ -497,6 +529,37 @@ internal fun CanvasScreen(
     val imageImport = dialogState.imageImport
     val pdfExport = dialogState.pdfExport
     val activeBranchId = documentState.activeNoteBranchId
+    val workspaceRuntimeHooks = remember(
+        retainedWorkspaceDocumentState,
+        session,
+        retainedLoadCoordinator,
+        historyRuntimeId,
+    ) {
+        WorkspaceDocumentRuntimeHooks(
+            flushJournalBarrier = { session.persistenceController.flush().join() },
+            cancelLoadsAndPrefetch = { retainedLoadCoordinator?.reset() },
+            pinReasons = {
+                buildSet {
+                    if (canvasUiState.inProgressStrokeId != null) add(WorkspaceDocumentPinReason.Writing)
+                    if (session.strokeSelectionState.elementSelection().let { selection ->
+                            selection.strokeIds.isNotEmpty() || selection.imageObjectIds.isNotEmpty() || selection.mathWidgetIds.isNotEmpty()
+                        }) add(WorkspaceDocumentPinReason.Selection)
+                    if (session.persistenceController.hasUnflushedChanges()) add(WorkspaceDocumentPinReason.DirtyJournal)
+                    if (session.historyController.referencedPageIds().isNotEmpty()) add(WorkspaceDocumentPinReason.UndoRedo)
+                    if (session.dialogState.pdfExport.inFlight) add(WorkspaceDocumentPinReason.ExportJob)
+                    if (retainedLoadCoordinator?.state is com.lavacrafter.notes.canvas.session.DocumentLoadState.Loading) {
+                        add(WorkspaceDocumentPinReason.LoadJob)
+                    }
+                }
+            },
+        )
+    }
+    DisposableEffect(retainedWorkspaceDocumentState, historyRuntimeId, workspaceRuntimeHooks) {
+        retainedWorkspaceDocumentState?.registerRuntime(historyRuntimeId, workspaceRuntimeHooks)
+        onDispose {
+            retainedWorkspaceDocumentState?.detachRuntime(historyRuntimeId, workspaceRuntimeHooks)
+        }
+    }
     var noteLoading by remember(noteId, activeBranchId) { mutableStateOf(true) }
     val documentMutationBlocked = noteLoading || pdfImport.inFlight
     val documentMutationBlockedMessage = when {
@@ -807,8 +870,9 @@ internal fun CanvasScreen(
     fun persistImageObjects() {
         val branchId = documentState.activeNoteBranchId
         val snapshot = imageObjects.toList()
+        val pageIds = documentState.materializedPageIds()
         persistChanges("saveImageObjects noteId=$noteId") {
-            contentRepository.saveImageObjects(noteId, branchId, snapshot)
+            contentRepository.saveImageObjectsForPages(noteId, branchId, pageIds, snapshot)
         }
     }
 
@@ -861,6 +925,7 @@ internal fun CanvasScreen(
         setSelectedMathWidgetIndex = { selectedMathWidgetIndex = it },
         onPageBackgroundInvalidated = { pageBackgroundCanvasViewRef.value?.invalidate() },
         mathOverlayBridge = mathOverlayBridge,
+        documentSession = retainedDocumentSession,
     )
 
     var palmRejectionEnabled by remember(isStylusOnlyFlow) { mutableStateOf(isStylusOnlyFlow) }
@@ -1186,6 +1251,7 @@ internal fun CanvasScreen(
         exitNavigationInProgress = exitNavigationInProgress,
         persistenceScope = persistenceScope,
         compactNow = ::compactNow,
+        flushJournal = persistenceController::flush,
         flushViewport = viewportPersistenceCoordinator::flush,
         flushPendingShapeStrokes = { reason -> strokeSession.flushPendingShapeStrokes(reason) },
         onNavigateBack = onNavigateBack,
@@ -1217,6 +1283,8 @@ internal fun CanvasScreen(
     var readingPageIndex by remember(noteId) { mutableIntStateOf(0) }
     var readingControlsVisible by remember(noteId) { mutableStateOf(true) }
     var readingEdgeDragPx by remember(noteId) { mutableFloatStateOf(0f) }
+    var readingInteractionGeneration by remember(noteId) { mutableLongStateOf(0L) }
+    var readingInteractionTimedOut by remember(noteId) { mutableStateOf(false) }
     var readingEntryViewport by remember(noteId) { mutableStateOf(initialReadingEntryViewport) }
     val readingViewports = remember(noteId) {
         mutableStateMapOf<Long, ReadingPageViewportState>().apply { putAll(initialReadingViewports) }
@@ -1226,6 +1294,29 @@ internal fun CanvasScreen(
         if (readingModeActive && !readingMode) pendingReadingFit = true
         readingMode = readingModeActive
     }
+
+    fun recordReadingInteraction() {
+        readingInteractionTimedOut = false
+        readingInteractionGeneration += 1L
+    }
+
+    LaunchedEffect(
+        readingMode,
+        readingKeepScreenOnEnabled,
+        readingScreenOnTimeoutMinutes,
+        readingInteractionGeneration,
+    ) {
+        readingInteractionTimedOut = false
+        if (readingMode && readingKeepScreenOnEnabled) {
+            delay(readingScreenOnTimeoutMinutes.coerceAtLeast(1) * 60_000L)
+            readingInteractionTimedOut = true
+        }
+    }
+    val readingScreenOnStatus = ReadingScreenOnPolicy.resolve(
+        enabledByUser = readingKeepScreenOnEnabled,
+        environment = readingPowerEnvironment,
+        interactionTimedOut = readingInteractionTimedOut,
+    )
 
     fun setReadingMode(enabled: Boolean) {
         if (enabled && !readingMode) {
@@ -1240,14 +1331,16 @@ internal fun CanvasScreen(
             onReadingEntryViewportChanged(null)
         }
         readingMode = enabled
+        if (enabled) recordReadingInteraction()
         if (!enabled) viewportPersistenceCoordinator.onSettled()
         onReadingModeChanged(enabled)
     }
 
-    DisposableEffect(readingMode, activity) {
-        if (readingMode) activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    DisposableEffect(readingMode, activity, readingScreenOnStatus) {
+        val keepScreenOn = readingMode && readingScreenOnStatus == ReadingScreenOnStatus.Active
+        if (keepScreenOn) activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose {
-            if (readingMode) activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (keepScreenOn) activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
     BackHandler(enabled = readingMode) { setReadingMode(false) }
@@ -1313,6 +1406,106 @@ internal fun CanvasScreen(
             )
         }
 
+        if (ProfileCanvasAutomationBridge.enabled) {
+            DisposableEffect(
+                noteId,
+                documentDemandOwnerId,
+                pageLayout?.renderSignature,
+                noteLoading,
+                runtimeActive,
+            ) {
+                val profileSession = ProfileCanvasAutomationSession(
+                    sessionId = documentDemandOwnerId,
+                    noteId = noteId,
+                    isReady = {
+                        !noteLoading && pageLayout != null && persistentLayerHostRef.value != null
+                    },
+                    isRuntimeActive = { runtimeActive },
+                    strokeCount = { drawingData.lock.readLock().let { lock ->
+                        lock.lock()
+                        try {
+                            drawingData.strokes.size
+                        } finally {
+                            lock.unlock()
+                        }
+                    } },
+                    surfaceBoundsInRoot = {
+                        canvasLayerBoundsInRoot?.let { bounds ->
+                            RectF(bounds.left, bounds.top, bounds.right, bounds.bottom)
+                        }
+                    },
+                    writablePageBoundsInRoot = {
+                        val layout = viewportController.currentPageLayout()
+                        val bounds = canvasLayerBoundsInRoot
+                        if (layout == null || bounds == null) null else {
+                            val position = viewportController.currentPreciseViewportPosition()
+                            visibleWritablePageBoundsInRoot(
+                                layout,
+                                CanvasViewportTransform(
+                                    scale = position.scale,
+                                    offsetX = 0f,
+                                    offsetY = 0f,
+                                    screenOriginDocumentX = position.screenOriginDocumentX,
+                                    screenOriginDocumentY = position.screenOriginDocumentY,
+                                ),
+                                RectF(bounds.left, bounds.top, bounds.right, bounds.bottom),
+                            )
+                        }
+                    },
+                    selectTool = ::selectCanvasTool,
+                    undo = historyActions::performUndo,
+                    beginViewportInteraction = ::beginViewportTouchInteraction,
+                    panBy = { dx, dy ->
+                        val current = viewportController.currentPreciseViewportPosition()
+                        viewportController.markUserViewportInteraction()
+                        canvasUiState.updateViewport(
+                            PreciseViewportPosition(
+                                scale = current.scale,
+                                screenOriginDocumentX = current.screenOriginDocumentX + dx,
+                                screenOriginDocumentY = current.screenOriginDocumentY + dy,
+                            )
+                        )
+                    },
+                    jumpToPage = { requestedIndex ->
+                        val layout = viewportController.currentPageLayout()
+                        val spec = layout?.pageSpec(
+                            requestedIndex.coerceIn(0, (layout.pageCount - 1).coerceAtLeast(0))
+                        )
+                        if (layout != null && spec != null) {
+                            val current = viewportController.currentPreciseViewportPosition()
+                            viewportController.markUserViewportInteraction()
+                            canvasUiState.updateViewport(
+                                PreciseViewportPosition(
+                                    scale = current.scale,
+                                    screenOriginDocumentX = layout.pageLeft(spec).toDouble(),
+                                    screenOriginDocumentY = spec.topPx.toDouble(),
+                                )
+                            )
+                        }
+                    },
+                    zoomBy = { factor ->
+                        val current = viewportController.currentPreciseViewportPosition()
+                        markHistoryZoomObserved()
+                        viewportController.markUserViewportInteraction()
+                        canvasUiState.updateViewport(
+                            current.copy(scale = (current.scale * factor).coerceIn(minCanvasScale, 8f))
+                        )
+                    },
+                    endViewportInteraction = ::endViewportTouchInteraction,
+                    setReadingMode = ::setReadingMode,
+                    requestDraw = {
+                        pageBackgroundCanvasViewRef.value?.postInvalidateOnAnimation()
+                        documentContentViewRef.value?.postInvalidateOnAnimation()
+                        historyCanvasViewRef.value?.postInvalidateOnAnimation()
+                    },
+                )
+                ProfileCanvasAutomationBridge.attach(profileSession)
+                onDispose {
+                    ProfileCanvasAutomationBridge.detach(documentDemandOwnerId, profileSession)
+                }
+            }
+        }
+
         LaunchedEffect(readingMode, pageLayout?.renderSignature, maxWidth, maxHeight) {
             if (readingMode && pendingReadingFit && pageLayout != null) {
                 showReadingPage(readingPageIndex)
@@ -1328,6 +1521,7 @@ internal fun CanvasScreen(
             val wasAccepted = canvasFastScrollInteraction.admission() == FastScrollAdmission.Accepted
             if (!canvasFastScrollInteraction.finish(pointerId)) return false
             if (wasAccepted) {
+                historyCanvasViewRef.value?.setHistoryFastScrollContactActive(false)
                 fastScrollState.onDragStateChange(
                     dragging = false,
                     cancelViewportFling = viewportController::cancelFling,
@@ -1361,6 +1555,20 @@ internal fun CanvasScreen(
             viewportHeight = maxHeight,
             topAnchorY = fastScrollTopAnchorPx,
         )
+        if (BuildConfig.DEBUG) {
+            val thumbBounds = fastScrollTrack.thumbBounds(scrollProgress)
+            CanvasFastScrollDebugDiagnostics.publish(
+                CanvasFastScrollDebugSnapshot(
+                    noteId = noteId,
+                    trackTop = fastScrollTrack.top,
+                    trackBottom = fastScrollTrack.bottom,
+                    thumbCenterX = thumbBounds.center.x,
+                    thumbCenterY = thumbBounds.center.y,
+                    thumbHeight = thumbBounds.height,
+                    observedUptimeMs = SystemClock.elapsedRealtime(),
+                ),
+            )
+        }
 
         LaunchedEffect(offsetY, isTransforming, viewportFlingJob != null, twoFingerScrollOnlyEnabled) {
             fun updateFastScrollVisibility() {
@@ -1459,6 +1667,135 @@ internal fun CanvasScreen(
         }
         
         val viewportRect = routeMetrics.viewportRect
+        val selectedElementsForPagePins = strokeSelectionState.observableElementSelection()
+        val selectedPageIds = buildSet {
+            if (selectedElementsForPagePins.strokeIds.isNotEmpty()) {
+                synchronized(drawingData.lock) {
+                    drawingData.strokes.asSequence()
+                        .filter { it.id in selectedElementsForPagePins.strokeIds }
+                        .map { it.pageId }
+                        .filter { it > 0L }
+                        .forEach(::add)
+                }
+            }
+            imageObjects.asSequence()
+                .filter { it.id in selectedElementsForPagePins.imageObjectIds }
+                .map(ImageObjectData::pageId)
+                .filter { it > 0L }
+                .forEach(::add)
+            mathWidgets.asSequence()
+                .filter { it.id in selectedElementsForPagePins.mathWidgetIds }
+                .mapNotNull(MathWidget::notePageId)
+                .filter { it > 0L }
+                .forEach(::add)
+        }
+        val visibleDemandPageIds = if (pageLayout == null) {
+            emptySet()
+        } else {
+            pageLayout.orderedPageSpecs().asSequence()
+                .filter { spec ->
+                    RectF.intersects(pageLayout.pageRect(spec), viewportRect)
+                }
+                .map { it.pageId }
+                .toSet()
+        }
+        val historyPinnedPageIds = historyController.referencedPageIds()
+        val materializedPageIds = documentState.materializedPageIds()
+        val pageMotionTracker = remember(noteId, documentDemandOwnerId) { DocumentPageMotionTracker() }
+        val documentMotion = when {
+            !runtimeActive -> {
+                pageMotionTracker.reset()
+                DocumentViewportMotion.Background
+            }
+            readingPowerEnvironment.powerSaveMode -> {
+                pageMotionTracker.reset()
+                DocumentViewportMotion.PowerSaver
+            }
+            else -> pageMotionTracker.resolve(
+                viewport = viewportRect,
+                nowMs = SystemClock.uptimeMillis(),
+                transforming = isTransforming,
+                pinch = isTransforming && inputState.touchNavigationPointerCount >= 2,
+                flingOrFastScroll = viewportFlingJob != null || fastScrollState.dragging,
+            )
+        }
+        LaunchedEffect(
+            retainedDocumentSession,
+            documentDemandOwnerId,
+            visibleDemandPageIds,
+            selectedPageIds,
+            historyPinnedPageIds,
+            materializedPageIds,
+            documentMotion,
+            noteLoading,
+        ) {
+            val pageSession = retainedDocumentSession ?: return@LaunchedEffect
+            if (noteLoading) return@LaunchedEffect
+            if (documentMotion == DocumentViewportMotion.FastFling) {
+                // Changing landing pages cancels this delay, so a fling does not materialize every
+                // page that merely passes through the viewport.
+                delay(120L)
+            }
+            while (true) {
+                // A stroke can be committed during either suspension. If so, flush and read
+                // again before replacing the live scene; panning need not be required to repair it.
+                val revisionAtStart = documentState.sceneContentRevision
+                persistenceController.flush().join()
+                val pins = buildMap<DocumentPagePinReason, Set<Long>> {
+                    if (canvasUiState.inProgressStrokeId != null) put(DocumentPagePinReason.Editing, visibleDemandPageIds)
+                    if (selectedPageIds.isNotEmpty()) put(DocumentPagePinReason.Selection, selectedPageIds)
+                    if (historyPinnedPageIds.isNotEmpty()) put(DocumentPagePinReason.UndoRedo, historyPinnedPageIds)
+                    if (persistenceController.pendingOperationCount.get() > 0) {
+                        put(DocumentPagePinReason.DirtyJournal, materializedPageIds)
+                    }
+                    if (pdfExport.inFlight) put(DocumentPagePinReason.Export, materializedPageIds)
+                }
+                val materialization = try {
+                    pageSession.updateDemand(
+                        DocumentPageDemand(
+                            ownerId = documentDemandOwnerId,
+                            visiblePageIds = visibleDemandPageIds,
+                            predictedLandingPageIds = visibleDemandPageIds,
+                            motion = documentMotion,
+                            pins = pins,
+                            adjacentPageCount = 1,
+                        ),
+                    )
+                } catch (_: DocumentSessionClosedException) {
+                    // Session eviction can win the frame against disposal of this LaunchedEffect.
+                    return@LaunchedEffect
+                }
+                val changed = documentState.applyMaterializationIfCurrent(materialization, revisionAtStart)
+                    ?: continue
+                if (BuildConfig.DEBUG) {
+                    DocumentPageDemandDebugDiagnostics.publish(
+                        noteId, visibleDemandPageIds,
+                        materialization.readyPages.mapTo(linkedSetOf()) { it.pageId }, documentMotion,
+                    )
+                }
+                if (changed) {
+                    // The scene can publish on the next frame, before a coalesced redraw callback.
+                    // Record the narrow scope now; any pending Full still wins the merge.
+                    session.historyRedrawScheduler.recordInvalidation(HistoryInvalidationScope.PageMaterialization)
+                    sceneCoordinator.invalidateContent()
+                    session.historyRedrawScheduler.requestRedraw(
+                        reason = "document-page-demand",
+                        invalidationScope = HistoryInvalidationScope.PageMaterialization,
+                    )
+                }
+                break
+            }
+        }
+        DisposableEffect(retainedDocumentSession, documentDemandOwnerId) {
+            onDispose {
+                retainedDocumentSession?.let { pageSession ->
+                    persistenceScope.launch {
+                        runCatching { persistenceController.flush().join() }
+                        runCatching { pageSession.removeDemand(documentDemandOwnerId) }
+                    }
+                }
+            }
+        }
         val currentMathPageWidgets = mathController.currentMainNoteWidgets()
         val selectedMathEmbedIdForMenu = singleSelectedMathEmbedId(
             selection = strokeSelectionState.observableElementSelection(),
@@ -1715,6 +2052,7 @@ internal fun CanvasScreen(
                     noteId = noteId,
                     branchId = documentState.activeNoteBranchId,
                     drawingData = drawingData,
+                    sceneContentRevision = documentState.sceneContentRevision,
                     layoutRevision = documentState.layoutRevision.toLong(),
                     canvasConfig = canvasConfig,
                     canvasDimensions = canvasDimensions,
@@ -1738,7 +2076,7 @@ internal fun CanvasScreen(
                 useAndroidxInkBackend = useAndroidxInkBackend,
                 inputRouteState = inputRouteState,
                 selectedToolType = selectedToolTypeState.value,
-                runtimeActive = runtimeActive,
+                runtimeState = runtimeState,
                 minimumReachableViewportScale = minCanvasScale,
                 historyZoomGestureActive = historyZoomPresentationActive,
                 toolbarBoundsPx = toolbarBoundsPx,
@@ -1993,6 +2331,7 @@ internal fun CanvasScreen(
                                         track = track,
                                         currentProgress = scrollProgress,
                                     )?.let {
+                                        persistentLayerHostRef.value?.dispatchFastScrollInteractionStarted()
                                         cancelCanvasLongPress()
                                         Log.d("CanvasInput", "route=fast-scroll note=$noteId")
                                         Unit
@@ -2018,6 +2357,7 @@ internal fun CanvasScreen(
                                                         cancelViewportFling = viewportController::cancelFling,
                                                         setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
                                                     )
+                                                    historyCanvasViewRef.value?.setHistoryFastScrollContactActive(true)
                                                 }
                                                 updateFastScrollProgress(progress)
                                             }
@@ -2451,6 +2791,7 @@ internal fun CanvasScreen(
                         .automationTag(AutomationTags.readingSurface)
                         .pointerInput(readingPageIndex, pageCount, pageLayout?.renderSignature) {
                             detectTransformGestures { centroid, pan, zoom, _ ->
+                                recordReadingInteraction()
                                 val layout = pageLayout ?: return@detectTransformGestures
                                 val spec = layout.pageSpec(readingPageIndex) ?: return@detectTransformGestures
                                 val rect = layout.pageRect(spec)
@@ -2496,9 +2837,16 @@ internal fun CanvasScreen(
                         }
                         .pointerInput(readingPageIndex, pageCount) {
                             detectTapGestures(
-                                onLongPress = { readingControlsVisible = !readingControlsVisible },
-                                onDoubleTap = { showReadingPage(readingPageIndex, forceFit = true) },
+                                onLongPress = {
+                                    recordReadingInteraction()
+                                    readingControlsVisible = !readingControlsVisible
+                                },
+                                onDoubleTap = {
+                                    recordReadingInteraction()
+                                    showReadingPage(readingPageIndex, forceFit = true)
+                                },
                                 onTap = { position ->
+                                    recordReadingInteraction()
                                     val next = if (position.x < size.width / 2f) readingPageIndex - 1 else readingPageIndex + 1
                                     if (next !in 0 until pageCount) {
                                         Toast.makeText(
@@ -2515,10 +2863,23 @@ internal fun CanvasScreen(
                         visible = readingControlsVisible,
                         pageIndex = readingPageIndex,
                         pageCount = pageCount,
-                        onExit = { setReadingMode(false) },
-                        onPrevious = { if (readingPageIndex > 0) showReadingPage(readingPageIndex - 1) },
-                        onNext = { if (readingPageIndex + 1 < pageCount) showReadingPage(readingPageIndex + 1) },
-                        onFit = { showReadingPage(readingPageIndex, forceFit = true) },
+                        screenOnStatus = readingScreenOnStatus,
+                        onExit = {
+                            recordReadingInteraction()
+                            setReadingMode(false)
+                        },
+                        onPrevious = {
+                            recordReadingInteraction()
+                            if (readingPageIndex > 0) showReadingPage(readingPageIndex - 1)
+                        },
+                        onNext = {
+                            recordReadingInteraction()
+                            if (readingPageIndex + 1 < pageCount) showReadingPage(readingPageIndex + 1)
+                        },
+                        onFit = {
+                            recordReadingInteraction()
+                            showReadingPage(readingPageIndex, forceFit = true)
+                        },
                     )
                 }
             }

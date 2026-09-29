@@ -32,13 +32,9 @@ val releaseKeystoreFile = File(System.getProperty("user.home"), ".android/my-rel
 
 val releaseSigningProperties = Properties()
 val enableShapeDebugRecording = providers.gradleProperty("enableShapeDebugRecording")
-    .orNull
-    ?.toBooleanStrictOrNull()
-    ?: false
+    .orNull?.toBooleanStrictOrNull() ?: false
 val enablePdfDebugDiagnostics = providers.gradleProperty("enablePdfDebugDiagnostics")
-    .orNull
-    ?.toBooleanStrictOrNull()
-    ?: false
+    .orNull?.toBooleanStrictOrNull() ?: true
 
 val hasReleaseSigning =
     releaseSigningPropertiesFile.exists() && releaseKeystoreFile.exists()
@@ -111,6 +107,7 @@ extensions.configure<ApplicationExtension> {
             buildConfigField("boolean", "ENABLE_HISTORY_TILE_APPEND_CACHE", "true")
             buildConfigField("boolean", "ENABLE_SHAPE_DEBUG_RECORDING", enableShapeDebugRecording.toString())
             buildConfigField("boolean", "ENABLE_PDF_DEBUG_DIAGNOSTICS", enablePdfDebugDiagnostics.toString())
+            buildConfigField("boolean", "ENABLE_CANVAS_PERFORMANCE_METRICS", "false")
         }
 
         release {
@@ -124,8 +121,19 @@ extensions.configure<ApplicationExtension> {
             buildConfigField("boolean", "ENABLE_HISTORY_TILE_APPEND_CACHE", "true")
             buildConfigField("boolean", "ENABLE_SHAPE_DEBUG_RECORDING", "false")
             buildConfigField("boolean", "ENABLE_PDF_DEBUG_DIAGNOSTICS", "false")
+            // Small numeric counters only: no debug snapshots, strings, or test automation.
+            buildConfigField("boolean", "ENABLE_CANVAS_PERFORMANCE_METRICS", "true")
+        }
+
+        create("profile") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".profile"
+            isDebuggable = false
+            // Profileable builds must be locally installable even when release signing is absent.
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
+
 }
 
 kotlin {
@@ -231,14 +239,83 @@ tasks.register<Exec>("deviceAcceptance") {
     commandLine(arguments)
 }
 
+tasks.register<Exec>("profileBaseline") {
+    group = "verification"
+    description = "Runs the profileable release-like PDF raster baseline with device artifacts."
+    dependsOn("assembleProfile")
+    val serial = providers.gradleProperty("serial")
+    val orientation = providers.gradleProperty("orientation")
+    val arguments = mutableListOf(
+        "python3",
+        rootProject.file("tools/device-test/run.py").absolutePath,
+        "--suite",
+        "profile-baseline",
+    )
+    serial.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--serial", it) }
+    orientation.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--orientation", it) }
+    commandLine(arguments)
+}
+
+tasks.register<Exec>("profilePerformance") {
+    group = "verification"
+    description = "Runs the Phase 4 profileable performance workload with device artifacts."
+    dependsOn("assembleProfile")
+    val serial = providers.gradleProperty("serial")
+    val orientation = providers.gradleProperty("orientation")
+    val refreshRate = providers.gradleProperty("refreshRate")
+    val arguments = mutableListOf(
+        "python3",
+        rootProject.file("tools/device-test/run.py").absolutePath,
+        "--suite",
+        "profile-performance",
+    )
+    serial.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--serial", it) }
+    orientation.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--orientation", it) }
+    refreshRate.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--refresh-rate", it) }
+    commandLine(arguments)
+}
+
+tasks.register<Exec>("profileCanvasPerformance") {
+    group = "verification"
+    description = "Runs five repeated real-Canvas profileable workloads and summarizes their distributions."
+    dependsOn("assembleProfile")
+    val serial = providers.gradleProperty("serial")
+    val orientation = providers.gradleProperty("orientation")
+    val refreshRate = providers.gradleProperty("refreshRate")
+    val iterations = providers.gradleProperty("iterations").orElse("5")
+    val arguments = mutableListOf(
+        "python3",
+        rootProject.file("tools/device-test/run.py").absolutePath,
+        "--suite",
+        "profile-canvas-performance",
+        "--iterations",
+        iterations.get(),
+    )
+    serial.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--serial", it) }
+    orientation.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--orientation", it) }
+    refreshRate.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--refresh-rate", it) }
+    commandLine(arguments)
+}
+
 tasks.register<Exec>("verifyReleaseIsolation") {
     group = "verification"
     description = "Verifies that debug automation code and semantic markers are absent from release."
-    dependsOn("assembleRelease")
+    dependsOn("assembleRelease", "verifyProfileIsolation")
     commandLine(
         "python3",
         rootProject.file("tools/device-test/verify_release_isolation.py").absolutePath,
         layout.buildDirectory.file("outputs/apk/release/app-release.apk").get().asFile.absolutePath,
+    )
+}
+
+tasks.register<Exec>("verifyProfileIsolation") {
+    group = "verification"
+    description = "Verifies that the profileable release-like APK excludes debug automation code."
+    dependsOn("assembleProfile")
+    commandLine(
+        "python3",
+        rootProject.file("tools/device-test/verify_release_isolation.py").absolutePath,
+        layout.buildDirectory.file("outputs/apk/profile/app-profile.apk").get().asFile.absolutePath,
     )
 }
 

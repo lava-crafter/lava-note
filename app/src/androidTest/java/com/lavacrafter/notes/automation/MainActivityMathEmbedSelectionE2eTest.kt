@@ -275,6 +275,11 @@ class MainActivityMathEmbedSelectionE2eTest {
                     kotlin.math.abs(fixture.imageObjects(noteId).single { it.id == image.id }.rotationDegrees) > 110f
             }.getOrDefault(false)
         }
+        composeRule.waitUntil(15_000L) {
+            runCatching {
+                fixture.strokeData(noteId).single { it.id == stroke.id }.points != initialStroke.points
+            }.getOrDefault(false)
+        }
         val rotatedImage = fixture.imageObjects(noteId).single { it.id == image.id }
         val rotatedMath = fixture.mathWidgets(noteId).single()
         val rotatedStroke = fixture.strokeData(noteId).single { it.id == stroke.id }
@@ -311,6 +316,12 @@ class MainActivityMathEmbedSelectionE2eTest {
                 fixture.imageObjects(noteId).single { it.id == image.id }.width > rotatedImage.width * 1.15f
             }.getOrDefault(false)
         }
+        composeRule.waitUntil(15_000L) {
+            runCatching {
+                strokeLength(fixture.strokeData(noteId).single { it.id == stroke.id }.points) >
+                    strokeLength(rotatedStroke.points) * 1.15f
+            }.getOrDefault(false)
+        }
         val scaledImage = fixture.imageObjects(noteId).single { it.id == image.id }
         val scaledMath = fixture.mathWidgets(noteId).single()
         val scaledStroke = fixture.strokeData(noteId).single { it.id == stroke.id }
@@ -319,9 +330,11 @@ class MainActivityMathEmbedSelectionE2eTest {
             scaledImage.yOnPage + scaledImage.height * 0.5f,
         )
         val scale = scaledImage.width / rotatedImage.width
+        // Corner scaling anchors the opposite handle, so the frame center moves too.
+        // The image and embed must undergo the same translation and uniform scale.
         val expectedScaledImageCenter = Offset(
-            selectionCenter.x + (rotatedImageCenter.x - selectionCenter.x) * scale,
-            selectionCenter.y + (rotatedImageCenter.y - selectionCenter.y) * scale,
+            scaledMath.bounds.centerX() + (rotatedImageCenter.x - rotatedMath.bounds.centerX()) * scale,
+            scaledMath.bounds.centerY() + (rotatedImageCenter.y - rotatedMath.bounds.centerY()) * scale,
         )
         assertTrue(scaledImage.height > rotatedImage.height * 1.15f)
         assertOffsetNear(expectedScaledImageCenter, scaledImageCenter, 8f)

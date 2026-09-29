@@ -62,6 +62,7 @@ import kotlinx.coroutines.launch
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
+import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 
 private const val WORKSPACE_DRAG_LOG_TAG = "WorkspaceDrag"
 
@@ -81,6 +82,10 @@ internal fun WorkspaceRoute(
     @Suppress("UNUSED_PARAMETER")
     windowClass: LavaWindowClass,
 ) {
+    DisposableEffect(Unit) {
+        CanvasPerformanceMetrics.recordWorkspaceRouteEntry()
+        onDispose { }
+    }
     val state by workspaceViewModel.state.collectAsState()
     val managerState by workspaceViewModel.managerState.collectAsState()
     val rememberedBackAction by workspaceViewModel.rememberedBackAction.collectAsState()
@@ -102,6 +107,9 @@ internal fun WorkspaceRoute(
     val context = LocalContext.current
     val activity = context as? ComponentActivity
     val lifecycleOwner = LocalLifecycleOwner.current
+    var workspaceVisible by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
     val cancelHeightPx = with(density) { 72.dp.toPx() }
     val focusedPane = state.panes[state.focusedPaneId]
     val focusedTabId = focusedPane?.activeTabId
@@ -140,8 +148,14 @@ internal fun WorkspaceRoute(
     DisposableEffect(lifecycleOwner, workspaceViewModel) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> workspaceViewModel.onForeground()
-                Lifecycle.Event.ON_STOP -> workspaceViewModel.flushForBackground()
+                Lifecycle.Event.ON_START -> {
+                    workspaceVisible = true
+                    workspaceViewModel.onForeground()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    workspaceVisible = false
+                    workspaceViewModel.flushForBackground()
+                }
                 else -> Unit
             }
         }
@@ -314,6 +328,7 @@ internal fun WorkspaceRoute(
             node = if (readingTabId != null) WorkspaceLayoutNode.Pane(state.focusedPaneId) else state.layout,
             path = WorkspaceLayoutPath(),
             state = state,
+            workspaceVisible = workspaceVisible,
             workspaceViewModel = workspaceViewModel,
             strokeManager = strokeManager,
             contentRepository = contentRepository,

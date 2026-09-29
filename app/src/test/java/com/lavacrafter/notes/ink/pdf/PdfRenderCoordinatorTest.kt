@@ -2,6 +2,7 @@ package com.lavacrafter.notes.ink.pdf
 
 import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
+import com.lavacrafter.notes.ink.RenderMemoryAllocator
 import java.io.File
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
@@ -77,6 +78,39 @@ class PdfRenderCoordinatorTest {
     }
 
     @Test
+    fun staleDemandDoesNotReplaceAllocatorWorkingSet() {
+        val allocator = RenderMemoryAllocator(capBytes = 1L * 1024L * 1024L)
+        val rasterizer = FakeRasterizer(blockFirst = true)
+        val coordinator = PdfRenderCoordinator(
+            rasterizer = rasterizer,
+            baseCacheBytes = allocator.capBytes,
+            highCacheBytes = allocator.capBytes,
+            memoryAllocator = allocator,
+            memoryOwnerId = "pdf-working-set-test",
+        )
+        val first = highRequest(0)
+        val second = highRequest(1)
+        try {
+            coordinator.publishDemand(PdfTileDemand(2L, visibleHigh = listOf(first, second)))
+            assertTrue(rasterizer.firstStarted.await(2, TimeUnit.SECONDS))
+            val beforeStale = allocator.snapshot()
+
+            coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(first)))
+
+            val afterStale = allocator.snapshot()
+            assertEquals(beforeStale.generation, afterStale.generation)
+            assertEquals(
+                first.estimatedBytes + second.estimatedBytes,
+                afterStale.totalVisibleExactWorkingSetBytes,
+            )
+            assertEquals(2L, coordinator.snapshot().demandRevision)
+        } finally {
+            rasterizer.releaseFirst.countDown()
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun staleQueuedGuardDropsBeforeNativeCall() {
         val rasterizer = FakeRasterizer(blockFirst = true)
         val coordinator = coordinator(rasterizer)
@@ -128,6 +162,37 @@ class PdfRenderCoordinatorTest {
             assertTrue(eventually { coordinator.state(guard.key) == PdfRasterState.CACHED })
             assertEquals(listOf(PdfResourceReady(visible.key, 42L)), events.toList())
         } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun snapshotRecordsCurrentRevisionHighCompletionAndQueueState() {
+        val rasterizer = FakeRasterizer(blockFirst = true)
+        val coordinator = coordinator(rasterizer)
+        val first = highRequest(0)
+        val second = highRequest(1)
+        try {
+            coordinator.publishDemand(PdfTileDemand(7L, visibleHigh = listOf(first, second)))
+            assertTrue(rasterizer.firstStarted.await(2, TimeUnit.SECONDS))
+            val rendering = coordinator.snapshot()
+            assertEquals(2, rendering.visibleHighRequiredCount)
+            assertEquals(1, rendering.renderingHighCount)
+            assertEquals(1, rendering.queuedHighCount)
+            assertEquals(0, rendering.completedHighCount)
+            assertEquals(0, rendering.completedVisibleHighCount)
+
+            rasterizer.releaseFirst.countDown()
+
+            assertTrue(eventually { coordinator.snapshot().completedHighCount == 2 })
+            val complete = coordinator.snapshot()
+            assertEquals(7L, complete.demandRevision)
+            assertEquals(2, complete.completedVisibleHighCount)
+            assertEquals(0, complete.queuedHighCount)
+            assertEquals(0, complete.renderingHighCount)
+            assertEquals(0L, complete.staleHighCompletionCount)
+        } finally {
+            rasterizer.releaseFirst.countDown()
             coordinator.close()
         }
     }
@@ -212,6 +277,56 @@ class PdfRenderCoordinatorTest {
 
             assertEquals(1, rasterizer.callCount.get())
             assertEquals(PdfRasterState.ABSENT, coordinator.state(high.key))
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun clearDemandInvalidatesInflightAndQueuedWorkWithoutReadyCompletion() {
+        val rasterizer = FakeRasterizer(blockFirst = true, honorCancellation = false)
+        val coordinator = coordinator(rasterizer)
+        val first = highRequest(0)
+        val second = highRequest(1)
+        val events = Collections.synchronizedList(mutableListOf<PdfResourceReady>())
+        coordinator.addOnResourceReadyListener(events::add)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(first, second)))
+            assertTrue(rasterizer.firstStarted.await(2, TimeUnit.SECONDS))
+
+            coordinator.clearDemand()
+            val suspended = coordinator.snapshot()
+            assertEquals(0, suspended.visibleRequiredCount)
+            assertEquals(0, suspended.queuedCount)
+            rasterizer.releaseFirst.countDown()
+
+            assertTrue(eventually { coordinator.snapshot().renderingKey == null })
+            assertTrue(events.isEmpty())
+            assertNull(coordinator.getHigh(first.key as PdfHighTileKey))
+            assertEquals(1, rasterizer.callCount.get())
+        } finally {
+            rasterizer.releaseFirst.countDown()
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun clearDemandPreservesReusableResidentCache() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = coordinator(rasterizer)
+        val high = highRequest(0)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(high)))
+            assertTrue(eventually { coordinator.state(high.key) == PdfRasterState.CACHED })
+            val residentEntries = coordinator.snapshot().highCacheEntries
+
+            coordinator.clearDemand()
+
+            val suspended = coordinator.snapshot()
+            assertEquals(0, suspended.visibleRequiredCount)
+            assertEquals(0, suspended.queuedCount)
+            assertEquals(residentEntries, suspended.highCacheEntries)
+            assertNotNull(coordinator.getHigh(high.key as PdfHighTileKey))
         } finally {
             coordinator.close()
         }
@@ -306,7 +421,9 @@ class PdfRenderCoordinatorTest {
             assertEquals(1, rasterizer.callCount.get())
             assertEquals(1, events.size)
             assertEquals(PdfScaleBucketId(1_952), events.single().suggestedScaleBucket)
+            assertEquals(PdfPressureReplanReason.OUT_OF_MEMORY, events.single().reason)
             assertEquals(1, coordinator.snapshot().pressureReplanCount)
+            assertEquals(PdfPressureReplanReason.OUT_OF_MEMORY, coordinator.snapshot().pressureReplanReason)
         } finally {
             coordinator.close()
         }
@@ -374,7 +491,13 @@ class PdfRenderCoordinatorTest {
             assertTrue(eventually { events.size == 1 })
             assertEquals(second.key, events.single().failedKey)
             assertEquals(PdfScaleBucketId(1_952), events.single().suggestedScaleBucket)
+            assertEquals(PdfPressureReplanReason.PROTECTED_NO_SPACE, events.single().reason)
             assertEquals(1, coordinator.snapshot().pressureReplanCount)
+            assertEquals(1L, coordinator.snapshot().admissionFailureCount)
+            assertEquals("PROTECTED_NO_SPACE", coordinator.snapshot().lastAdmissionFailureReason)
+            assertEquals(PdfPressureReplanReason.PROTECTED_NO_SPACE, coordinator.snapshot().pressureReplanReason)
+            assertEquals(PdfScaleBucketId(2_440), coordinator.snapshot().pressureFailedBucket)
+            assertEquals(PdfScaleBucketId(1_952), coordinator.snapshot().pressureSuggestedBucket)
         } finally {
             coordinator.close()
         }
@@ -470,6 +593,54 @@ class PdfRenderCoordinatorTest {
             rasterizer.releaseFirst.countDown()
             coordinator.close()
         }
+    }
+
+    @Test
+    fun globalBudgetDenialKeepsDesiredHighAndRecoversAfterLeaseRelease() {
+        val allocator = RenderMemoryAllocator(capBytes = 1_024L)
+        val blocker = allocator.registerConsumer("blocker")
+        val held = (blocker.reserve(
+            RenderMemoryAllocator.Request(
+                ownerId = "blocker",
+                paneId = "blocker",
+                documentId = "other",
+                resourceKind = RenderMemoryAllocator.ResourceKind.HIGH,
+                priority = RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH,
+                bucket = "1000",
+                demandRevision = 1L,
+                bytes = 1_024L,
+                residency = RenderMemoryAllocator.Residency.RESIDENT,
+                tag = "held",
+            ),
+        ) as RenderMemoryAllocator.Reservation.Granted).lease
+        val rasterizer = FakeRasterizer()
+        val coordinator = PdfRenderCoordinator(
+            rasterizer = rasterizer,
+            baseCacheBytes = 8L * 1_024L,
+            highCacheBytes = 8L * 1_024L,
+            memoryAllocator = allocator,
+            memoryOwnerId = "pdf-under-test",
+        )
+        val high = highRequest(0)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(high)))
+
+            assertTrue(eventually {
+                coordinator.snapshot().degradedState?.reason == PdfDegradedReason.GLOBAL_BUDGET
+            })
+            assertEquals(0, rasterizer.callCount.get())
+            assertEquals(1, coordinator.snapshot().visibleHighRequiredCount)
+
+            blocker.release(held)
+
+            assertTrue(eventually { coordinator.state(high.key) == PdfRasterState.CACHED })
+            assertEquals(null, coordinator.snapshot().degradedState)
+            assertTrue(allocator.snapshot().grantedBytes <= allocator.capBytes)
+        } finally {
+            coordinator.close()
+            blocker.close()
+        }
+        assertEquals(0L, allocator.snapshot().grantedBytes)
     }
 
     private fun coordinator(

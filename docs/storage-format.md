@@ -30,11 +30,24 @@ notes/<noteId>/
     page_content.bin
     image_objects.bin
     note_math_embeds.bin
+    manifest.bin
+    pages/<pageId>/g<generation>/
+      strokes.snapshot
+      strokes.ops
+      objects.bin
+      math.bin
+    global/g<generation>/
+      strokes.snapshot
+      strokes.ops
+    page_transactions/<sequence>.bin
 ```
 
 Rules:
 
-- `branches/<branchId>/page_content.bin` is the source of truth for that branch's ordered page metadata.
+- Before migration, `branches/<branchId>/page_content.bin` is the legacy source of truth.
+- Once `manifest.bin` has been atomically published, it is the page-demand read authority. The
+  legacy aggregate files remain compatibility mirrors for operations that still require aggregate
+  branch semantics.
 - `pdf/` holds imported PDF assets.
 - `images/` is a shared asset pool for imported images.
 - strokes, page ordering, image placement, and note-page math embeds are branch-local.
@@ -77,6 +90,24 @@ Current payloads:
 - `image_objects.bin` → branch-local image placements
 - `note_math_embeds.bin` → branch-local note-page math embeds
 
+The page-demand format adds:
+
+- `manifest.bin` → stable page IDs, current order, generation, clear epoch, stroke-to-page index,
+  pending operation count, and transaction sequence.
+- `pages/<pageId>/g<generation>/` → independently readable ink, image, and math state.
+- `global/g<generation>/` → legacy document-global strokes.
+- `page_transactions/` → committed cross-page stroke operations and crash-recovery metadata.
+
+The generation is published only after every new shard has been written and aggregate equivalence
+has been checked. If migration fails before manifest publication, readers continue using the
+legacy aggregate files and never mix the incomplete generation with legacy data. Cross-page moves
+write a staged transaction, append every routed operation, atomically mark the transaction
+committed, and finally update the manifest/index. Opening the manifest repairs a committed
+transaction whose final manifest write was interrupted.
+
+Page-store compaction consumes one shard at a time. Snapshot publication precedes operation-log
+truncation, so replay after interruption remains idempotent.
+
 ## Current Room metadata
 
 The app currently uses note/folder tables rather than a dedicated PDF document table.
@@ -109,3 +140,9 @@ Storage should:
 - separate transient overlays from committed content
 
 Large PDFs and large stroke collections should remain navigable without full memory residency.
+
+`DocumentSession` implements the runtime L0–L3 boundary: the manifest stays resident, serialized
+shards remain on disk, only demanded/pinned pages are materialized, and renderer resources remain
+owned by viewport render coordinators. Settled demand includes one adjacent page; fast motion is
+latest-wins for the predicted landing page; pinch retains existing materialization; power saver
+requests visible pages only.

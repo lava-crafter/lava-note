@@ -155,7 +155,10 @@ internal class ImageBitmapLease private constructor(
 }
 
 /** Byte-accounted LRU cache with lease-aware recycling on eviction. */
-internal class ImageBitmapCache(val budgetBytes: Long) {
+internal class ImageBitmapCache(
+    val budgetBytes: Long,
+    private val onResidentEntryReleased: (ImageBitmapSnapshot) -> Unit = {},
+) {
     init {
         require(budgetBytes > 0L) { "Image cache budget must be positive" }
     }
@@ -265,6 +268,27 @@ internal class ImageBitmapCache(val budgetBytes: Long) {
         true
     }
 
+    fun isResident(key: ImageRasterKey, bitmap: Bitmap): Boolean = synchronized(lock) {
+        entries[key]?.takeIf { it.resident }?.snapshot?.bitmap === bitmap
+    }
+
+    fun evictKeys(keys: Set<ImageRasterKey>): Int = synchronized(lock) {
+        val victims = keys.mapNotNull(entries::remove)
+        victims.forEach(::retire)
+        victims.size
+    }
+
+    fun evictBitmaps(bitmaps: Collection<Bitmap>): Int = synchronized(lock) {
+        val victims = entries.entries.filter { (_, entry) ->
+            bitmaps.any { candidate -> candidate === entry.snapshot.bitmap }
+        }
+        victims.forEach { (key, entry) ->
+            entries.remove(key)
+            retire(entry)
+        }
+        victims.size
+    }
+
     fun trimToBytes(
         targetBytes: Long,
         protectedSourceKeys: Set<ImageSourceKey> = emptySet(),
@@ -303,14 +327,19 @@ internal class ImageBitmapCache(val budgetBytes: Long) {
     private fun release(entry: Entry) = synchronized(lock) {
         check(entry.leaseCount > 0) { "Image bitmap lease released too many times" }
         entry.leaseCount -= 1
-        if (!entry.resident && entry.leaseCount == 0) recycle(entry.snapshot)
+        if (!entry.resident && entry.leaseCount == 0) recycleResident(entry.snapshot)
     }
 
     private fun retire(entry: Entry) {
         if (!entry.resident) return
         entry.resident = false
         residentBytes = (residentBytes - entry.snapshot.allocationBytes).coerceAtLeast(0L)
-        if (entry.leaseCount == 0) recycle(entry.snapshot)
+        if (entry.leaseCount == 0) recycleResident(entry.snapshot)
+    }
+
+    private fun recycleResident(snapshot: ImageBitmapSnapshot) {
+        onResidentEntryReleased(snapshot)
+        recycle(snapshot)
     }
 
     private fun recycle(snapshot: ImageBitmapSnapshot) {
@@ -332,4 +361,8 @@ internal data class ImageCoordinatorSnapshot(
     val cacheBytes: Long,
     val cacheHits: Long,
     val cacheMisses: Long,
+    val allocatorPlanGeneration: Long = 0L,
+    val allocatorGrantedBytes: Long = 0L,
+    val allocatorCapBytes: Long = 0L,
+    val budgetBlockedVisibleCount: Int = 0,
 )

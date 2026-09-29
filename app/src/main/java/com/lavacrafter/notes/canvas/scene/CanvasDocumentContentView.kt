@@ -17,7 +17,10 @@ import com.lavacrafter.notes.ink.image.ImageRenderDebugDiagnostics
 import com.lavacrafter.notes.ink.image.ImageRenderDebugSnapshot
 import com.lavacrafter.notes.math.MathWidgetRenderer
 import com.lavacrafter.notes.math.MathRenderConfig
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.rendersContentOutsideBounds
 import com.lavacrafter.notes.model.CanvasViewportTransform
+import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 
 /**
  * Draws instance-level image and math content in scene order. Interaction chrome intentionally
@@ -63,12 +66,6 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
 
     fun applyScene(snapshot: CanvasSceneSnapshot): Boolean {
         if (this.snapshot === snapshot) return false
-        if (this.snapshot?.generation == snapshot.generation) {
-            // Gesture snapshots only change the presentation transform. That transform is applied
-            // separately, so replacing the reference must not schedule another document redraw.
-            this.snapshot = snapshot
-            return false
-        }
         this.snapshot = snapshot
         postInvalidateOnAnimation()
         return true
@@ -210,6 +207,7 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
 
         val saveCount = canvas.save()
         val observation = try {
+            CanvasPerformanceMetrics.recordImageRendererEntry()
             pageSpec?.let { canvas.clipRect(scene.pageLayout.pageRect(it)) }
             imageRenderer?.renderImage(
                 canvas = canvas,
@@ -234,6 +232,10 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
     ) {
         val widget = node.sourceIndex?.let(scene.mathWidgets::getOrNull) ?: return
         if (widget.id in hiddenMathWidgetIds) return
+        if (!shouldEnterMathRenderer(widget, viewportRect)) {
+            CanvasPerformanceMetrics.recordMathOffscreenSkip()
+            return
+        }
         mathRenderer.drawBody(
             canvas = canvas,
             widget = widget,
@@ -241,4 +243,8 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
             visibleDocumentRect = viewportRect,
         )
     }
+}
+
+internal fun shouldEnterMathRenderer(widget: MathWidget, viewportRect: RectF): Boolean {
+    return widget.rendersContentOutsideBounds() || RectF.intersects(widget.documentBounds(), viewportRect)
 }

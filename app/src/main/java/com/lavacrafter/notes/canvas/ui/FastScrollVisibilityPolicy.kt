@@ -32,10 +32,7 @@ internal object FastScrollVisibilityPolicy {
         val fastActivity = velocity >= input.showVelocityThresholdPxPerSecond &&
             (input.directDragActive || input.flingActive)
         if (fastActivity) {
-            return if (input.directDragActive) {
-                FastScrollVisibilityState.VisibleInteractive
-            } else if (input.state == FastScrollVisibilityState.VisibleInteractive) {
-                // A fast direct drag may transition into fling before the user can grab the thumb.
+            return if (input.directDragActive || input.flingActive) {
                 FastScrollVisibilityState.VisibleInteractive
             } else {
                 FastScrollVisibilityState.VisiblePassive

@@ -73,7 +73,7 @@ internal object PdfMotionPolicy {
         )
         PdfViewportMotionState.FAR_OR_FAST_MOVE -> PdfMotionPlan(
             enqueueNewVisibleHigh = false,
-            retainPendingVisibleHigh = true,
+            retainPendingVisibleHigh = false,
             guardPolicy = PdfTileGuardPolicy.NONE,
             holdStableScaleBucket = false,
             prefetchAdjacentBase = false,
@@ -93,14 +93,10 @@ internal object PdfMotionPolicy {
             prefetchAdjacentBase = false,
         )
         }
-        return if (speculativeWorkAllowed) {
-            plan
-        } else {
-            plan.copy(
-                guardPolicy = PdfTileGuardPolicy.NONE,
-                prefetchAdjacentBase = false,
-            )
-        }
+        return if (speculativeWorkAllowed) plan else plan.copy(
+            guardPolicy = PdfTileGuardPolicy.NONE,
+            prefetchAdjacentBase = false,
+        )
     }
 
     /** Preserves only already queued/rendering visible work; cache hits remain draw-path only. */

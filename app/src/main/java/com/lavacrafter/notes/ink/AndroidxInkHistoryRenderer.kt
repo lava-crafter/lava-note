@@ -34,6 +34,7 @@ import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.ink.pdf.PdfViewportMotionSnapshot
+import com.lavacrafter.notes.ink.history.HistoryContentIdentity
 
 data class InkHistoryRenderState(
     val drawingData: DrawingData?,
@@ -60,6 +61,8 @@ data class InkHistoryRenderState(
         isInteracting -> HistoryViewportInteraction.Pan
         else -> HistoryViewportInteraction.Settled
     },
+    /** History-only ONE_RING during a reliably slow, short pan; never applies to PDF. */
+    val historySmallPan: Boolean = false,
     val stableRenderScale: Float = viewportTransform.safeScale,
     /** Callers without a route-level limit cannot zoom out beyond their current viewport scale. */
     val minimumReachableViewportScale: Float = viewportTransform.safeScale,
@@ -70,6 +73,8 @@ data class InkHistoryRenderState(
     val historyCoverageAnchorScale: Float = stableRenderScale,
     val sceneGeneration: Long = 0L,
     val contentRevision: Long,
+    /** Owner-prepared O(1) identity; viewport-only copies must carry it unchanged. */
+    val preparedHistoryContentIdentity: HistoryContentIdentity? = null,
     /** Mutation semantics captured before this content revision is published to the renderer. */
     val historyInvalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.Full,
     /** Clears the captured mutation only if the View still represents this content revision. */
@@ -256,6 +261,9 @@ interface InkHistoryRenderer {
     fun usesEventDrivenDemand(): Boolean {
         return false
     }
+
+    /** Only content handoffs need a draw-time catch-up; viewport-only demand stays event-driven. */
+    fun needsSynchronousContentPreparation(state: InkHistoryRenderState): Boolean = false
 
     /** Publishes immutable scene/viewport demand before the draw-only composition pass. */
     fun prepare(state: InkHistoryRenderState) {

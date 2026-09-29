@@ -14,6 +14,12 @@ interface WorkspaceDao {
     @Query("SELECT * FROM workspaces WHERE workspaceId = :workspaceId")
     suspend fun getWorkspace(workspaceId: String): WorkspaceEntity?
 
+    @Query("SELECT EXISTS(SELECT 1 FROM workspaces WHERE workspaceId = :workspaceId)")
+    suspend fun workspaceExists(workspaceId: String): Boolean
+
+    @Query("SELECT workspaceId FROM workspaces")
+    suspend fun getWorkspaceIdsSnapshot(): List<String>
+
     @Query("SELECT * FROM workspaces ORDER BY updatedAtUtcMillis DESC")
     fun observeWorkspaces(): Flow<List<WorkspaceEntity>>
 

@@ -10,6 +10,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Region
 import android.os.Build
+import com.lavacrafter.notes.BuildConfig
 import androidx.ink.brush.ExperimentalInkCustomBrushApi
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
@@ -20,11 +21,14 @@ import com.lavacrafter.notes.ink.HistoryTileFrameDiagnostics
 import com.lavacrafter.notes.ink.HistoryTileQualityContract
 import com.lavacrafter.notes.ink.HistoryPrefetchEnvironment
 import com.lavacrafter.notes.ink.HistoryPrefetchThermalLevel
+import com.lavacrafter.notes.ink.HistoryViewportInteraction
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.InkHistoryRenderer
 import com.lavacrafter.notes.ink.RenderMemoryCoordinator
+import com.lavacrafter.notes.ink.RenderMemoryAllocator
 import com.lavacrafter.notes.ink.confirmRenderedStrokes
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 import java.util.concurrent.atomic.AtomicLong
 
 /** BASE continuity plus atomically committed HIGH detail; [render] never starts raster work. */
@@ -34,6 +38,8 @@ internal class BaseHighInkHistoryRenderer(
     highCacheBytes: Long,
     transitionHeadroomBytes: Long = highCacheBytes,
     rasterizer: HistoryRasterizer = AndroidHistoryRasterizer(),
+    memoryAllocator: RenderMemoryAllocator? = null,
+    memoryOwnerId: String = "history-test-${OWNER_SEQUENCE.incrementAndGet()}",
 ) : InkHistoryRenderer {
     private data class MutationAnalysis(
         val dirtyBoundsByPageId: Map<Long, List<HistoryRect>>,
@@ -52,15 +58,19 @@ internal class BaseHighInkHistoryRenderer(
 
     companion object {
         private const val BASE_CACHE_RATIO = 0.45f
+        private const val MAX_DRAW_LOOKUP_KEYS = 64
+        private val OWNER_SEQUENCE = AtomicLong(0L)
 
         fun create(context: Context): BaseHighInkHistoryRenderer {
             val memoryBudget = RenderMemoryCoordinator.resolveBudget(context)
-            val budget = memoryBudget.historyCacheBytes.toLong()
-            val baseBytes = (budget * BASE_CACHE_RATIO).toLong().coerceAtLeast(1L)
+            val sharedCap = memoryBudget.totalBytes.toLong()
             return BaseHighInkHistoryRenderer(
-                baseCacheBytes = baseBytes,
-                highCacheBytes = (budget - baseBytes).coerceAtLeast(1L),
+                // BASE/HIGH ratios remain planning hints only; the shared broker owns admission.
+                baseCacheBytes = sharedCap,
+                highCacheBytes = sharedCap,
                 transitionHeadroomBytes = memoryBudget.historyScratchBytes.toLong(),
+                memoryAllocator = RenderMemoryCoordinator.allocator(context),
+                memoryOwnerId = "history-${OWNER_SEQUENCE.incrementAndGet()}",
             )
         }
     }
@@ -75,15 +85,28 @@ internal class BaseHighInkHistoryRenderer(
         highCacheBytes = highCacheBytes,
         transitionHeadroomBytes = transitionHeadroomBytes,
         onResourceReady = ::onResourceReady,
+        memoryAllocator = memoryAllocator,
+        memoryOwnerId = memoryOwnerId,
     )
 
     private var scene: HistoryInkSceneSnapshot? = null
     private var mutationSourceScene: HistoryInkSceneSnapshot? = null
     private var sourceMutationKind: HistoryMutationKind = HistoryMutationKind.NONE
+    private var sourceMutationAnalysis: MutationAnalysis? = null
     private var demand: HistoryTileDemand? = null
+    private var preparedViewport: HistoryRect? = null
+    private var preparedStableScale: Float? = null
     @Volatile private var readyCallback: ((HistoryTileCachedEvent) -> Unit)? = null
 
     override fun usesEventDrivenDemand(): Boolean = true
+
+    override fun needsSynchronousContentPreparation(state: InkHistoryRenderState): Boolean {
+        if (state.viewportRect == null) return false
+        val identity = HistorySceneSnapshotFactory.identityFor(state) ?: return false
+        // A viewport change can draw from the existing BASE/HIGH scene. A different content
+        // identity cannot: the non-append render fallback deliberately fails closed.
+        return scene?.identity != identity || demand?.contentIdentity != identity
+    }
 
     override fun prepare(state: InkHistoryRenderState) {
         readyCallback = state.onHistoryTileCached
@@ -91,6 +114,8 @@ internal class BaseHighInkHistoryRenderer(
         val identity = HistorySceneSnapshotFactory.identityFor(state)
         if (viewport == null || identity == null) {
             demand = null
+            preparedViewport = null
+            preparedStableScale = null
             coordinator.clearDemand()
             return
         }
@@ -106,37 +131,61 @@ internal class BaseHighInkHistoryRenderer(
         } else {
             HistorySceneSnapshotFactory.capture(state, previous = currentScene)
         } ?: run {
-            demand = null
-            coordinator.clearDemand()
+            // A content write can win the small gap between state publication and snapshot lock
+            // acquisition. Keep the last committed presentation available until the matching
+            // state arrives; render() can bridge an append-safe handoff from that scene.
+            if (currentScene == null) {
+                demand = null
+                preparedViewport = null
+                preparedStableScale = null
+                coordinator.clearDemand()
+            }
             return
         }
         scene = captured
         var stepMutationKind = mutationKind(currentScene, captured, state.historyInvalidationScope)
+        val reusablePages = if (currentScene != null && currentScene.identity != captured.identity &&
+            state.historyInvalidationScope == HistoryInvalidationScope.PageMaterialization &&
+            stepMutationKind == HistoryMutationKind.DESTRUCTIVE
+        ) {
+            verifiedUnchangedPages(currentScene, captured)
+        } else emptyMap()
+        val stepMutationAnalysis = when (stepMutationKind) {
+            HistoryMutationKind.APPEND -> analyzeAppendStep(currentScene, captured)
+            HistoryMutationKind.REMOVE -> analyzeRemovalStep(currentScene, captured)
+            else -> null
+        }
         when (stepMutationKind) {
             HistoryMutationKind.APPEND,
             HistoryMutationKind.REMOVE,
             -> if (mutationSourceScene == null) {
-                mutationSourceScene = currentScene
-                sourceMutationKind = stepMutationKind
+                if (currentScene != null && stepMutationAnalysis != null) {
+                    mutationSourceScene = currentScene
+                    sourceMutationKind = stepMutationKind
+                    sourceMutationAnalysis = stepMutationAnalysis
+                } else {
+                    clearMutationSource()
+                    stepMutationKind = HistoryMutationKind.DESTRUCTIVE
+                }
             } else if (sourceMutationKind != stepMutationKind) {
+                clearMutationSource()
+                stepMutationKind = HistoryMutationKind.DESTRUCTIVE
+            } else if (stepMutationAnalysis != null) {
+                sourceMutationAnalysis = sourceMutationAnalysis?.merge(stepMutationAnalysis)
+                    ?: stepMutationAnalysis
+            } else {
                 clearMutationSource()
                 stepMutationKind = HistoryMutationKind.DESTRUCTIVE
             }
             HistoryMutationKind.DESTRUCTIVE -> clearMutationSource()
             HistoryMutationKind.NONE -> Unit
         }
-        val mutationAnalysis = mutationSourceScene?.let { source ->
-            when (sourceMutationKind) {
-                HistoryMutationKind.APPEND -> analyzeAppend(source, captured)
-                HistoryMutationKind.REMOVE -> analyzeRemoval(source, captured)
-                else -> null
-            }
-        }
+        val mutationAnalysis = sourceMutationAnalysis
         if (mutationSourceScene != null && mutationAnalysis == null) clearMutationSource()
         val mutationKind = if (mutationAnalysis != null) sourceMutationKind else stepMutationKind
 
         val motionState = HistoryMotionPolicy.stateFor(state.viewportInteraction, state.deferCacheMisses)
-        val motionPlan = HistoryMotionPolicy.planFor(motionState)
+        val motionPlan = HistoryMotionPolicy.planFor(motionState, state.historySmallPan)
         val requestedHighBucket = stableScaleBucket.select(
             requiredScale = state.stableRenderScale,
             holdStable = motionPlan.holdStableHighBucket,
@@ -189,7 +238,9 @@ internal class BaseHighInkHistoryRenderer(
             mutationDirtyBoundsByPageId = mutationAnalysis?.dirtyBoundsByPageId.orEmpty(),
             appendStrokeIds = mutationAnalysis?.appendStrokeIds.orEmpty(),
         )
-        demand = coordinator.publishDemand(planned)
+        demand = coordinator.publishDemand(planned, reusablePages)
+        preparedViewport = viewport
+        preparedStableScale = state.stableRenderScale
         if (!coordinator.mutationTransitionKind().isBoundedTransition) clearMutationSource()
         state.onHistoryInvalidationConsumed?.invoke(state.contentRevision)
     }
@@ -201,9 +252,9 @@ internal class BaseHighInkHistoryRenderer(
     ) {
         val viewport = state.viewportRect?.let(HistoryRect::from) ?: return
         val stateIdentity = HistorySceneSnapshotFactory.identityFor(state) ?: return
-        val currentScene = scene?.takeIf { it.identity == stateIdentity } ?: run {
-            val currentFallbackScene = HistorySceneSnapshotFactory.capture(state) ?: return
-            drawCurrentVectorFallback(canvas, state, currentFallbackScene, viewport, strokeDrawer)
+        val preparedScene = scene ?: return
+        val currentScene = preparedScene.takeIf { it.identity == stateIdentity } ?: run {
+            drawRetainedAppendFallback(canvas, state, preparedScene, viewport, strokeDrawer)
             return
         }
         val currentDemand = demand?.takeIf { it.contentIdentity == currentScene.identity } ?: run {
@@ -214,7 +265,38 @@ internal class BaseHighInkHistoryRenderer(
         val presentation = coordinator.highPresentation()
         val committedKeys = presentation.currentKeys
         val fallbackKeys = presentation.fallbackKeys
+        val viewportAheadOfPlan = viewport != preparedViewport
+        // A stale viewport may already have a resident guard or previously visible HIGH tile.
+        // Enumerate only the actual visible fixed-grid keys, never scan the cache or raster here.
+        val actualVisibleKeys: Set<HistoryHighKey>? = if (viewportAheadOfPlan) {
+            val keys = linkedSetOf<HistoryHighKey>()
+            var overflow = false
+            for (page in visiblePages) {
+                val pageKeys = HistoryTilePlanner.visibleHighKeys(
+                    page, viewport, currentDemand.targetHighBucket, MAX_DRAW_LOOKUP_KEYS - keys.size,
+                )
+                if (pageKeys == null) {
+                    overflow = true
+                    break
+                }
+                keys += pageKeys
+            }
+            keys.takeUnless { overflow }
+        } else null
+        val allowUnplannedHigh = viewportAheadOfPlan && actualVisibleKeys != null &&
+            presentation.mutationKind == HistoryMutationKind.NONE &&
+            currentDemand.mutationKind == HistoryMutationKind.NONE &&
+            // Input defers *new raster work*, not safe draws from resident tiles. A realtime
+            // stroke can start while the viewport has moved ahead of its event-driven plan.
+            state.viewportInteraction != HistoryViewportInteraction.Zoom &&
+            !state.viewportScaleUnsettled && !state.pdfZoomingOutActive &&
+            state.stableRenderScale == preparedStableScale
         val renderedStrokeIds = linkedSetOf<Int>()
+        val drawnSources = if (BuildConfig.DEBUG && HistoryRenderDebugDiagnostics.isTracing(state.noteId)) {
+            linkedMapOf<HistoryHighKey, String>()
+        } else null
+        val baseSources = if (drawnSources != null) linkedMapOf<Long, String>() else null
+        val drawnAheadOfPlanKeys = if (viewportAheadOfPlan) linkedSetOf<HistoryHighKey>() else null
         var drawnHighCount = 0
         var baseFallbackCount = 0
         var continuityBaseCount = 0
@@ -227,14 +309,22 @@ internal class BaseHighInkHistoryRenderer(
                 canvas.concat(state.viewportTransform.documentToScreenMatrix())
                 canvas.clipRect(viewport.toRectF())
                 visiblePages.forEach { page ->
-                    val highSnapshots = committedKeys.asSequence()
+                    val plannedHighSnapshots = presentation.currentKeysFor(page.identity.pageId).asSequence()
                         .filter { key ->
                             key.pageIdentity.sameStablePage(page.identity) &&
                                 key.coreDocumentRectOrNull()?.intersects(viewport) == true
                         }
                         .mapNotNull(coordinator::getHigh)
                         .toList()
-                    val fallbackSnapshots = fallbackKeys.asSequence()
+                    val unplannedHighSnapshots = if (allowUnplannedHigh) {
+                        actualVisibleKeys.orEmpty().asSequence()
+                            .filter { it.pageIdentity == page.identity && it !in committedKeys }
+                            .mapNotNull(coordinator::getHigh)
+                            .filter { it.isDrawable }
+                            .toList()
+                    } else emptyList()
+                    val highSnapshots = plannedHighSnapshots + unplannedHighSnapshots
+                    val fallbackSnapshots = presentation.fallbackKeysFor(page.identity.pageId).asSequence()
                         .filter { key ->
                             key.pageIdentity.sameStablePage(page.identity) &&
                                 key.coreDocumentRectOrNull()?.intersects(viewport) == true
@@ -245,7 +335,8 @@ internal class BaseHighInkHistoryRenderer(
                         .toList()
                     val currentHighCoreRects = highSnapshots.filter { it.isDrawable }.map { it.coreDocumentRect }
                     val highCoreRects = currentHighCoreRects + fallbackSnapshots.map { it.coreDocumentRect }
-                    val baseRequest = currentDemand.visibleBase.firstOrNull { it.key.pageIdentity == page.identity }
+                    val baseRequest = currentDemand.visibleBaseByPageId[page.identity.pageId]
+                        ?.takeIf { it.key.pageIdentity == page.identity }
                     val currentBaseSnapshot = (baseRequest?.key as? HistoryBaseKey)?.let(coordinator::getBase)
                     val continuityBaseSnapshot = coordinator.getContinuityBase(page.identity)
                     val mutationDirtyRects = currentDemand.mutationDirtyBoundsByPageId[page.identity.pageId].orEmpty()
@@ -326,9 +417,14 @@ internal class BaseHighInkHistoryRenderer(
                             }
                         }
                     }
-                    val pageDemandHigh = currentDemand.visibleHighKeys.filter { it.pageIdentity == page.identity }
-                    val baseContributesVisiblePixels = pageDemandHigh.isEmpty() ||
-                        !pageDemandHigh.all { it in committedKeys }
+                    val pageDemandHigh = if (viewportAheadOfPlan) {
+                        actualVisibleKeys?.filterTo(linkedSetOf()) { it.pageIdentity == page.identity }.orEmpty()
+                    } else currentDemand.visiblePresentationHighKeysByPageId[page.identity.pageId].orEmpty()
+                    baseSources?.set(page.identity.pageId, if (displayedBaseSnapshot == null) "VECTOR" else "BASE")
+                    val baseContributesVisiblePixels = (viewportAheadOfPlan && actualVisibleKeys == null) ||
+                        pageDemandHigh.isEmpty() || !pageDemandHigh.all { key ->
+                            key in committedKeys || (allowUnplannedHigh && highSnapshots.any { it.key == key && it.isDrawable })
+                        }
                     if (baseContributesVisiblePixels && displayedBaseSnapshot != null) {
                         val density = displayedBaseSnapshot.renderScale / state.viewportTransform.safeScale
                         minimumVisibleEffectiveDensity = minOf(minimumVisibleEffectiveDensity ?: density, density)
@@ -345,6 +441,7 @@ internal class BaseHighInkHistoryRenderer(
                         }
                         if (drawHigh(canvas, snapshot, claimedFallbackRects + mutationExclusions)) {
                             drawnHighCount += 1
+                            drawnSources?.set(snapshot.key, "FALLBACK_HIGH")
                             val density = snapshot.renderScale / state.viewportTransform.safeScale
                             minimumVisibleEffectiveDensity = minOf(minimumVisibleEffectiveDensity ?: density, density)
                             if (density + HistoryTileQualityContract.DENSITY_EPSILON <
@@ -357,6 +454,8 @@ internal class BaseHighInkHistoryRenderer(
                     highSnapshots.forEach { snapshot ->
                         if (drawHigh(canvas, snapshot)) {
                             drawnHighCount += 1
+                            drawnAheadOfPlanKeys?.add(snapshot.key)
+                            drawnSources?.set(snapshot.key, if (snapshot in unplannedHighSnapshots) "CACHE_HIGH" else "CURRENT_HIGH")
                             val density = snapshot.renderScale / state.viewportTransform.safeScale
                             minimumVisibleEffectiveDensity = minOf(minimumVisibleEffectiveDensity ?: density, density)
                             if (density + HistoryTileQualityContract.DENSITY_EPSILON <
@@ -386,29 +485,52 @@ internal class BaseHighInkHistoryRenderer(
                         )
                     }
                 }
+                if (drawnSources != null && baseSources != null) {
+                    HistoryRenderDebugDiagnostics.recordFrame(
+                        state = state,
+                        plannedViewport = preparedViewport,
+                        demandRevision = currentDemand.revision,
+                        presentation = presentation,
+                        visibleKeys = if (viewportAheadOfPlan) actualVisibleKeys.orEmpty() else currentDemand.visiblePresentationHighKeys,
+                        drawnSources = drawnSources,
+                        baseSources = baseSources,
+                        getHigh = coordinator::getHigh,
+                    )
+                }
             } finally {
                 canvas.restoreToCount(rootSave)
             }
         }
         state.confirmRenderedStrokes(renderedStrokeIds)
 
-        val visibleHighKeys = currentDemand.visibleHighKeys
-        val committedCurrentCount = visibleHighKeys.count { it in committedKeys && coordinator.getHigh(it) != null }
+        // Frame coverage is a presentation question. FAST_MOVE may have no raster requests while
+        // every visible HIGH tile is already in the cache.
+        val visibleHighKeys = if (viewportAheadOfPlan) actualVisibleKeys.orEmpty() else currentDemand.visiblePresentationHighKeys
+        val committedCurrentCount = visibleHighKeys.count { key ->
+            if (viewportAheadOfPlan) key in drawnAheadOfPlanKeys.orEmpty() ||
+                (key in committedKeys && coordinator.getHigh(key)?.let { it.bitmap == null } == true)
+            else key in committedKeys && coordinator.getHigh(key) != null
+        }
         val coordinatorSnapshot = coordinator.snapshot()
-        val exactMissCount = (visibleHighKeys.size - committedCurrentCount).coerceAtLeast(0) +
-            coordinatorSnapshot.budgetBlockedVisibleHighCount
-        val visibleInkTileCount = currentDemand.visibleHigh.count { request ->
-            request.page.strokes.any { stroke ->
-                stroke.documentBounds?.intersects(request.renderDocumentRect) != false
+        val exactMissCount = if (viewportAheadOfPlan && actualVisibleKeys == null) 1 else
+            (visibleHighKeys.size - committedCurrentCount).coerceAtLeast(0)
+        val visibleInkTileCount = if (!viewportAheadOfPlan && currentDemand.visibleHigh.isNotEmpty()) {
+            currentDemand.visibleHigh.count { request ->
+                request.page.strokeSequence().any { stroke ->
+                    stroke.documentBounds?.intersects(request.renderDocumentRect) != false
+                }
             }
+        } else {
+            // During FAST_MOVE only already-presented tiles have known ink contents. Never scan
+            // the whole scene per frame merely to label unrequested raster work.
+            visibleHighKeys.count { key -> coordinator.getHigh(key)?.renderedStrokeIds?.isNotEmpty() == true }
         }
         val visibleEmptyTileCount = visibleHighKeys.count { key ->
-            key in committedKeys && coordinator.getHigh(key)?.bitmap == null
+            (key in committedKeys || allowUnplannedHigh) && coordinator.getHigh(key)?.bitmap == null
         }
-        state.onHistoryTileFrameDiagnostics?.invoke(
-            HistoryTileFrameDiagnostics(
+        val frameDiagnostics = HistoryTileFrameDiagnostics(
                 frameId = state.historyFrameId,
-                visibleTileCount = visibleHighKeys.size + coordinatorSnapshot.budgetBlockedVisibleHighCount,
+                visibleTileCount = visibleHighKeys.size + if (viewportAheadOfPlan && actualVisibleKeys == null) 1 else 0,
                 visibleTileRange = visibleHighKeys.boundsLabel(),
                 // Draw-only BASE/HIGH never performs a synchronous current-frame raster.
                 renderedCurrentCount = 0,
@@ -435,12 +557,13 @@ internal class BaseHighInkHistoryRenderer(
                 presentationGeneration = coordinatorSnapshot.presentationGeneration,
                 presentationBarrierActive = exactMissCount > 0,
                 currentCoverageComplete = visiblePages.all { page ->
-                    val request = currentDemand.visibleBase.firstOrNull { it.key.pageIdentity == page.identity }
+                    val request = currentDemand.visibleBaseByPageId[page.identity.pageId]
+                        ?.takeIf { it.key.pageIdentity == page.identity }
                     val key = request?.key as? HistoryBaseKey
                     key != null && (coordinator.getBase(key) != null || coordinator.getContinuityBase(page.identity) != null)
                 },
                 pendingExactComplete = exactMissCount == 0,
-                targetRequiredTileCount = visibleHighKeys.size + coordinatorSnapshot.budgetBlockedVisibleHighCount,
+                targetRequiredTileCount = visibleHighKeys.size + if (viewportAheadOfPlan && actualVisibleKeys == null) 1 else 0,
                 targetExactCandidateCount = committedCurrentCount,
                 replacementCommitted = visibleHighKeys.isNotEmpty() && exactMissCount == 0,
                 minimumReachableViewportScale = state.minimumReachableViewportScale,
@@ -455,22 +578,32 @@ internal class BaseHighInkHistoryRenderer(
                     .coerceAtLeast(0L) / 1024L).toInt(),
                 cacheTrimBlockedByProtection = coordinatorSnapshot.budgetBlockedVisibleHighCount > 0,
                 nonVisiblePrefetchSuppressedByOverflow = coordinatorSnapshot.budgetBlockedVisibleHighCount > 0,
-            ),
         )
+        if (BuildConfig.DEBUG) {
+            HistoryRenderDebugDiagnostics.publish(state, frameDiagnostics, coordinatorSnapshot)
+        }
+        state.onHistoryTileFrameDiagnostics?.invoke(frameDiagnostics)
     }
 
     override fun prefetch(state: InkHistoryRenderState) = Unit
     override fun hasPendingPrefetchWork(): Boolean = coordinator.hasPendingWork()
-    override fun cacheRevision(): Long = coordinator.snapshot().presentationGeneration
+    override fun cacheRevision(): Long = coordinator.presentationGeneration()
 
     override fun cancelPrefetch(reason: String) = Unit
 
-    override fun clearDemand() = coordinator.clearDemand()
+    override fun clearDemand() {
+        demand = null
+        preparedViewport = null
+        preparedStableScale = null
+        coordinator.clearDemand()
+    }
 
     override fun clearCache() {
         scene = null
         clearMutationSource()
         demand = null
+        preparedViewport = null
+        preparedStableScale = null
         stableScaleBucket.reset()
         coordinator.clear()
     }
@@ -485,6 +618,8 @@ internal class BaseHighInkHistoryRenderer(
             scene = null
             clearMutationSource()
             demand = null
+            preparedViewport = null
+            preparedStableScale = null
             stableScaleBucket.reset()
         }
         coordinator.trimMemory(level)
@@ -493,6 +628,7 @@ internal class BaseHighInkHistoryRenderer(
     override fun close() {
         readyCallback = null
         coordinator.close()
+        RenderMemoryCoordinator.unregisterHistoryRenderer(this)
     }
 
     private fun drawBase(
@@ -539,6 +675,7 @@ internal class BaseHighInkHistoryRenderer(
         strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
         renderedStrokeIds: MutableSet<Int>,
     ) {
+        CanvasPerformanceMetrics.recordHistoryRenderFallback()
         drawPageVectorStrokes(
             canvas = canvas,
             state = state,
@@ -588,6 +725,7 @@ internal class BaseHighInkHistoryRenderer(
         renderedStrokeIds: MutableSet<Int>,
     ) {
         if (dirtyRects.isEmpty()) return
+        CanvasPerformanceMetrics.recordHistoryRenderFallback()
         drawPageVectorStrokes(
             canvas = canvas,
             state = state,
@@ -618,7 +756,7 @@ internal class BaseHighInkHistoryRenderer(
                 canvas.clipHistoryRects(includedClipRects)
             }
             excludedCoreRects.forEach { canvas.clipOutHistoryRect(it.toRectF()) }
-            page.strokes.asSequence()
+            page.strokeSequence()
                 .filter { includedStrokeIds == null || it.stroke.id in includedStrokeIds }
                 .filter { snapshot ->
                     includedClipRects == null || snapshot.documentBounds?.let { bounds ->
@@ -668,8 +806,7 @@ internal class BaseHighInkHistoryRenderer(
             canvas.restoreToCount(save)
         }
         state.confirmRenderedStrokes(renderedStrokeIds)
-        state.onHistoryTileFrameDiagnostics?.invoke(
-            HistoryTileFrameDiagnostics(
+        val frameDiagnostics = HistoryTileFrameDiagnostics(
                 frameId = state.historyFrameId,
                 visibleTileCount = 0,
                 visibleTileRange = "vector",
@@ -690,8 +827,66 @@ internal class BaseHighInkHistoryRenderer(
                 presentationMode = "VectorFallback",
                 currentCoverageComplete = false,
                 minimumReachableViewportScale = state.minimumReachableViewportScale,
-            ),
         )
+        if (BuildConfig.DEBUG) {
+            HistoryRenderDebugDiagnostics.publish(state, frameDiagnostics, coordinator.snapshot())
+        }
+        state.onHistoryTileFrameDiagnostics?.invoke(frameDiagnostics)
+    }
+
+    /**
+     * A coordinated draw can race the content event that prepares its next immutable scene. Keep
+     * the last committed append-safe scene visible and bridge only the declared handoff strokes;
+     * destructive/removal changes fail closed rather than showing stale pixels.
+     */
+    private fun drawRetainedAppendFallback(
+        canvas: Canvas,
+        state: InkHistoryRenderState,
+        retainedScene: HistoryInkSceneSnapshot,
+        viewport: HistoryRect,
+        strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
+    ) {
+        val mutation = state.historyInvalidationScope as? HistoryInvalidationScope.StrokeMutation ?: return
+        val stateIdentity = HistorySceneSnapshotFactory.identityFor(state) ?: return
+        if (!mutation.appendSafeBaseAllowed || mutation.addedStrokes.isEmpty() || mutation.removedStrokes.isNotEmpty() ||
+            retainedScene.identity.copy(contentRevision = stateIdentity.contentRevision) != stateIdentity
+        ) return
+
+        drawCurrentVectorFallback(canvas, state, retainedScene, viewport, strokeDrawer)
+        val renderedStrokeIds = linkedSetOf<Int>()
+        val save = canvas.save()
+        try {
+            canvas.concat(state.viewportTransform.documentToScreenMatrix())
+            canvas.clipRect(viewport.toRectF())
+            mutation.addedStrokes.forEach { stroke ->
+                if (stroke.id in state.hiddenStrokeIds) return@forEach
+                val page = if (stroke.pageId != 0L) {
+                    retainedScene.pagesById[stroke.pageId]
+                } else {
+                    retainedScene.pages.firstOrNull { it.identity.pageIndex == stroke.pageIndex }
+                } ?: return@forEach
+                val pageRect = page.identity.documentRect.toRectF()
+                val matrix = StrokeSpaceHelper.strokeToScreenMatrix(stroke, pageRect, state.viewportTransform)
+                    ?: return@forEach
+                val strokeSave = canvas.save()
+                try {
+                    canvas.clipRect(pageRect)
+                    if (stroke.coordinateSpace == StrokeCoordinateSpace.PageLocal) {
+                        canvas.translate(pageRect.left, pageRect.top)
+                    }
+                    if (strokeDrawer != null) strokeDrawer(stroke.inkStroke)
+                    else vectorRenderer.draw(canvas, stroke.inkStroke, matrix)
+                    renderedStrokeIds += stroke.id
+                } catch (_: RuntimeException) {
+                    // The retained committed scene remains valid when one handoff stroke is malformed.
+                } finally {
+                    canvas.restoreToCount(strokeSave)
+                }
+            }
+        } finally {
+            canvas.restoreToCount(save)
+        }
+        state.confirmRenderedStrokes(renderedStrokeIds)
     }
 
     private fun onResourceReady(event: HistoryResourceReady) {
@@ -761,8 +956,29 @@ internal class BaseHighInkHistoryRenderer(
         if (previous.identity.copy(contentRevision = current.identity.contentRevision) != current.identity) {
             return HistoryMutationKind.DESTRUCTIVE
         }
+        current.mutationFromPrevious?.let { capturedMutation ->
+            val actualAdded = capturedMutation.added.mapTo(hashSetOf()) {
+                it.stroke.stroke.id to it.stroke.sourceInstanceId
+            }
+            val actualRemoved = capturedMutation.removed.mapTo(hashSetOf()) {
+                it.stroke.stroke.id to it.stroke.sourceInstanceId
+            }
+            val declaredAdded = mutation.addedStrokes.mapTo(hashSetOf()) {
+                it.id to System.identityHashCode(it)
+            }
+            val declaredRemoved = mutation.removedStrokes.mapTo(hashSetOf()) {
+                it.id to System.identityHashCode(it)
+            }
+            return when {
+                mutation.appendSafeBaseAllowed && actualRemoved.isEmpty() && actualAdded.isNotEmpty() &&
+                    actualAdded == declaredAdded && declaredRemoved.isEmpty() -> HistoryMutationKind.APPEND
+                actualAdded.isEmpty() && actualRemoved.isNotEmpty() &&
+                    actualRemoved == declaredRemoved && declaredAdded.isEmpty() -> HistoryMutationKind.REMOVE
+                else -> HistoryMutationKind.DESTRUCTIVE
+            }
+        }
         if (mutation.appendSafeBaseAllowed && mutation.removedStrokes.isEmpty() && mutation.addedStrokes.isNotEmpty()) {
-            val appended = appendedStrokes(previous, current) ?: return HistoryMutationKind.DESTRUCTIVE
+            val appended = strictAppendedStrokes(previous, current) ?: return HistoryMutationKind.DESTRUCTIVE
             val actualIds = appended.mapTo(hashSetOf()) { it.stroke.stroke.id }
             val declaredIds = mutation.addedStrokes.mapTo(hashSetOf()) { it.id }
             return if (actualIds == declaredIds) HistoryMutationKind.APPEND else HistoryMutationKind.DESTRUCTIVE
@@ -776,12 +992,89 @@ internal class BaseHighInkHistoryRenderer(
         return HistoryMutationKind.DESTRUCTIVE
     }
 
+    /** A Full/unknown mutation never enters here. Compare complete page-local ink, not IDs alone. */
+    private fun verifiedUnchangedPages(
+        previous: HistoryInkSceneSnapshot,
+        current: HistoryInkSceneSnapshot,
+    ): Map<HistoryPageIdentity, HistoryPageIdentity> {
+        if (previous.identity.copy(contentRevision = current.identity.contentRevision) != current.identity ||
+            previous.invertYAxis != current.invertYAxis
+        ) return emptyMap()
+        return previous.pages.mapNotNull { oldPage ->
+            val newPage = current.pagesById[oldPage.identity.pageId] ?: return@mapNotNull null
+            if (oldPage.identity.pageIndex != newPage.identity.pageIndex ||
+                oldPage.identity.documentRect != newPage.identity.documentRect ||
+                oldPage.strokes.size != newPage.strokes.size
+            ) return@mapNotNull null
+            val oldStrokes = oldPage.strokeSequence().iterator()
+            val newStrokes = newPage.strokeSequence().iterator()
+            while (oldStrokes.hasNext()) {
+                val old = oldStrokes.next()
+                val next = newStrokes.next()
+                if (old.sourceInstanceId != next.sourceInstanceId ||
+                    old.stroke.inkStroke !== next.stroke.inkStroke || old.stroke != next.stroke ||
+                    old.documentBounds != next.documentBounds
+                ) return@mapNotNull null
+            }
+            oldPage.identity to newPage.identity
+        }.toMap()
+    }
+
+    private fun analyzeAppendStep(
+        previous: HistoryInkSceneSnapshot?,
+        current: HistoryInkSceneSnapshot,
+    ): MutationAnalysis? = current.mutationFromPrevious?.let(::analyzeAppendMutation)
+        ?: previous?.let { analyzeAppend(it, current) }
+
+    private fun analyzeRemovalStep(
+        previous: HistoryInkSceneSnapshot?,
+        current: HistoryInkSceneSnapshot,
+    ): MutationAnalysis? = current.mutationFromPrevious?.let(::analyzeRemovalMutation)
+        ?: previous?.let { analyzeRemoval(it, current) }
+
+    private fun analyzeAppendMutation(mutation: HistorySceneMutation): MutationAnalysis? {
+        if (mutation.added.isEmpty() || mutation.removed.isNotEmpty()) return null
+        val dirtyBounds = linkedMapOf<Long, MutableList<HistoryRect>>()
+        mutation.added.forEach { added ->
+            dirtyBounds.getOrPut(added.pageId, ::mutableListOf) +=
+                dirtyBoundsFor(added.stroke, added.pageDocumentRect)
+        }
+        return MutationAnalysis(
+            dirtyBoundsByPageId = dirtyBounds.mapValues { it.value.toList() },
+            appendStrokeIds = mutation.added.mapTo(linkedSetOf()) { it.stroke.stroke.id },
+        )
+    }
+
+    private fun analyzeRemovalMutation(mutation: HistorySceneMutation): MutationAnalysis? {
+        if (mutation.removed.isEmpty() || mutation.added.isNotEmpty()) return null
+        val dirtyBounds = linkedMapOf<Long, MutableList<HistoryRect>>()
+        mutation.removed.forEach { removed ->
+            dirtyBounds.getOrPut(removed.pageId, ::mutableListOf) +=
+                dirtyBoundsFor(removed.stroke, removed.pageDocumentRect)
+        }
+        return MutationAnalysis(dirtyBoundsByPageId = dirtyBounds.mapValues { it.value.toList() })
+    }
+
+    private fun MutationAnalysis.merge(other: MutationAnalysis): MutationAnalysis {
+        val mergedBounds = linkedMapOf<Long, MutableList<HistoryRect>>()
+        dirtyBoundsByPageId.forEach { (pageId, bounds) ->
+            mergedBounds.getOrPut(pageId, ::mutableListOf).addAll(bounds)
+        }
+        other.dirtyBoundsByPageId.forEach { (pageId, bounds) ->
+            mergedBounds.getOrPut(pageId, ::mutableListOf).addAll(bounds)
+        }
+        return MutationAnalysis(
+            dirtyBoundsByPageId = mergedBounds.mapValues { it.value.toList() },
+            appendStrokeIds = appendStrokeIds + other.appendStrokeIds,
+        )
+    }
+
     private fun analyzeAppend(
         source: HistoryInkSceneSnapshot,
         current: HistoryInkSceneSnapshot,
     ): MutationAnalysis? {
         if (source.identity.copy(contentRevision = current.identity.contentRevision) != current.identity) return null
-        val appended = appendedStrokes(source, current) ?: return null
+        val appended = strictAppendedStrokes(source, current) ?: return null
         val dirtyBounds = linkedMapOf<Long, MutableList<HistoryRect>>()
         appended.forEach { appendedStroke ->
             val page = appendedStroke.page
@@ -795,21 +1088,6 @@ internal class BaseHighInkHistoryRenderer(
             dirtyBoundsByPageId = dirtyBounds.mapValues { it.value.toList() },
             appendStrokeIds = appended.mapTo(linkedSetOf()) { it.stroke.stroke.id },
         )
-    }
-
-    private fun appendedStrokes(
-        source: HistoryInkSceneSnapshot,
-        current: HistoryInkSceneSnapshot,
-    ): List<AppendedStroke>? {
-        val delta = current.appendDelta
-        if (delta != null && delta.sourceIdentity == source.identity) {
-            val pagesById = current.pagesById
-            return delta.appendedStrokes.mapNotNull { appended ->
-                val page = pagesById[appended.pageId] ?: return null
-                AppendedStroke(page, appended.stroke)
-            }.takeIf { it.size == delta.appendedStrokes.size && it.isNotEmpty() }
-        }
-        return strictAppendedStrokes(source, current)
     }
 
     private fun analyzeRemoval(
@@ -913,7 +1191,7 @@ internal class BaseHighInkHistoryRenderer(
 
     private fun HistoryBitmapSnapshot<HistoryHighKey>.confirmableStrokeIds(
         page: HistoryPageSnapshot,
-    ): Set<Int> = page.strokes.asSequence()
+    ): Set<Int> = page.strokeSequence()
         .filter { stroke ->
             stroke.stroke.id in renderedStrokeIds && stroke.documentBounds?.let { bounds ->
                 val radius = (stroke.stroke.brush.size.takeIf { it.isFinite() && it > 0f } ?: 0f) * 0.5f + 2f
@@ -925,16 +1203,26 @@ internal class BaseHighInkHistoryRenderer(
     private fun HistoryBitmapSnapshot<HistoryBaseKey>.confirmableBaseStrokeIds(
         page: HistoryPageSnapshot,
     ): Set<Int> {
-        val currentStrokeIds = page.strokes.mapTo(hashSetOf()) { it.stroke.id }
+        val currentStrokeIds = page.strokeSequence().mapTo(hashSetOf()) { it.stroke.id }
         return renderedStrokeIds.filterTo(linkedSetOf()) { it in currentStrokeIds }
     }
 
     private fun clearMutationSource() {
         mutationSourceScene = null
         sourceMutationKind = HistoryMutationKind.NONE
+        sourceMutationAnalysis = null
+    }
+
+    private fun dirtyBoundsFor(stroke: HistoryStrokeSnapshot, pageDocumentRect: HistoryRect): HistoryRect {
+        val brushRadius = (stroke.stroke.brush.size.takeIf { it.isFinite() && it > 0f } ?: 0f) * 0.5f + 2f
+        return stroke.documentBounds?.takeIf(HistoryRect::isValid)?.expanded(brushRadius)
+            ?.takeIf(HistoryRect::isValid)
+            ?: pageDocumentRect
     }
 
     private val HistoryMutationKind.isBoundedTransition: Boolean
         get() = this == HistoryMutationKind.APPEND || this == HistoryMutationKind.REMOVE
 
+    private val HistoryPrefetchEnvironment.allowsSpeculativeWork: Boolean
+        get() = runtimeActive && !powerSaveMode && thermalLevel == HistoryPrefetchThermalLevel.Normal
 }

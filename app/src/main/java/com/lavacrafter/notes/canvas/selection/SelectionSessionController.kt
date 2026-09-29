@@ -78,7 +78,7 @@ internal class SelectionSessionController(
             return emptyList()
         }
         return synchronized(drawingData.lock) {
-            drawingData.strokes.strokesByIds(selectedIds)
+            drawingData.strokes.filter { it.id in selectedIds }
         }
     }
 
@@ -305,7 +305,7 @@ internal class SelectionSessionController(
         }
 
         val sourceStrokes = synchronized(drawingData.lock) {
-            drawingData.strokes.strokesByIds(selectedIds)
+            drawingData.strokes.filter { it.id in selectedIds }
         }
         if (sourceStrokes.isEmpty()) {
             return null
@@ -537,7 +537,6 @@ internal class SelectionSessionController(
         selectedImageIds: (Int, List<Offset>) -> List<Long> = { _, _ -> emptyList() },
         selectedMathWidgetIds: (Int, List<Offset>) -> List<Long> = { _, _ -> emptyList() },
         additionalBounds: (Set<Long>, Set<Long>) -> List<SelectionBounds> = { _, _ -> emptyList() },
-        pageRectForIndex: (Int) -> RectF? = { null },
     ): FinalizedLassoSelection? {
         val lassoPoints = selectionController.lassoPoints.toList()
         selectionController.finishLasso()
@@ -549,17 +548,7 @@ internal class SelectionSessionController(
             if (activeLassoPageIndex == null) {
                 emptyList()
             } else {
-                val queryRect = RectF(
-                    lassoPoints.minOf { it.x },
-                    lassoPoints.minOf { it.y },
-                    lassoPoints.maxOf { it.x },
-                    lassoPoints.maxOf { it.y },
-                )
-                drawingData.strokesInPage(
-                    pageIndex = activeLassoPageIndex,
-                    viewportRect = queryRect,
-                    pageRect = pageRectForIndex(activeLassoPageIndex),
-                ).filter { strokeIntersectsLasso(it, lassoPoints) }
+                drawingData.strokesInPage(activeLassoPageIndex).filter { strokeIntersectsLasso(it, lassoPoints) }
             }
         }
         val imageIds = activeLassoPageIndex?.let { selectedImageIds(it, lassoPoints) }.orEmpty().toSet()

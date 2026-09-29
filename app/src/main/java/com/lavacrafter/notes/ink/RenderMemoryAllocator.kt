@@ -1,0 +1,538 @@
+package com.lavacrafter.notes.ink
+
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Process-level render-memory broker.
+ *
+ * The broker owns admission and byte accounting only. Consumers continue to own cache eviction,
+ * raster scheduling, and bitmap lifetime. No consumer callback is invoked while [lock] is held.
+ */
+internal class RenderMemoryAllocator(
+    val capBytes: Long,
+    private val transitionHeadroomBytes: Long = 0L,
+) {
+    init {
+        require(capBytes > 0L) { "Render memory cap must be positive" }
+        require(transitionHeadroomBytes in 0L..capBytes) { "Transition headroom must fit inside the cap" }
+    }
+
+    enum class ResourceKind {
+        BASE,
+        HIGH,
+        SCRATCH,
+        WORKING_SET,
+    }
+
+    /** Lower order is more important and may reclaim leases with a larger order. */
+    enum class Priority(val order: Int) {
+        VISIBLE_EXACT_HIGH(0),
+        VISIBLE_FALLBACK_BASE(1),
+        TRANSITION_HEADROOM(2),
+        GUARD(3),
+        ADJACENT_BASE(4),
+        SPECULATIVE(5),
+        OLD_BUCKET(6),
+    }
+
+    enum class Residency {
+        TRANSIENT,
+        RESIDENT,
+    }
+
+    enum class DeniedReason {
+        REQUEST_EXCEEDS_CAP,
+        HEADROOM_RESERVED,
+        LOWER_PRIORITY_MEMORY_PENDING_RECLAIM,
+        CAP_EXHAUSTED,
+        CONSUMER_UNREGISTERED,
+    }
+
+    data class Request(
+        val ownerId: String,
+        val paneId: String,
+        val documentId: String?,
+        val resourceKind: ResourceKind,
+        val priority: Priority,
+        val bucket: String?,
+        val demandRevision: Long,
+        val bytes: Long,
+        val residency: Residency = Residency.TRANSIENT,
+        val tag: String,
+        /** In-flight native allocations are deliberately not reclaimable. */
+        val reclaimable: Boolean = residency == Residency.RESIDENT,
+    ) {
+        init {
+            require(ownerId.isNotBlank()) { "ownerId must not be blank" }
+            require(paneId.isNotBlank()) { "paneId must not be blank" }
+            require(bytes >= 0L) { "Render memory request bytes must be non-negative" }
+            require(tag.isNotBlank()) { "Render memory request tag must not be blank" }
+        }
+    }
+
+    data class ReclaimRequest(
+        val generation: Long,
+        val leaseIds: Set<Long>,
+        val targetBytes: Long,
+        val incomingPriority: Priority,
+    )
+
+    data class ConsumerCallbacks(
+        val onReclaim: (ReclaimRequest) -> Unit = {},
+        val onBudgetAvailable: (generation: Long) -> Unit = {},
+        /** Used only by shadow-accounting diagnostics; never while allocator state is locked. */
+        val currentResidentBytes: () -> Long = { 0L },
+    )
+
+    sealed interface Reservation {
+        data class Granted(val lease: Lease) : Reservation
+        data class Denied(
+            val reason: DeniedReason,
+            val generation: Long,
+            val requestedBytes: Long,
+            val availableBytes: Long,
+        ) : Reservation
+    }
+
+    data class AdmissionPlan(
+        val generation: Long,
+        val totalVisibleExactBytes: Long,
+        val ownerVisibleExactBytes: Long,
+        val fitsProcessCap: Boolean,
+    )
+
+    data class Snapshot(
+        val generation: Long,
+        val capBytes: Long,
+        val grantedBytes: Long,
+        val transientBytes: Long,
+        val residentBytes: Long,
+        val leaseCount: Int,
+        val consumerCount: Int,
+        val totalVisibleExactWorkingSetBytes: Long,
+        val deniedCount: Long,
+        val shadowReportedResidentBytes: Long,
+        val shadowResidentDeltaBytes: Long,
+    )
+
+    class Lease internal constructor(
+        val id: Long,
+        val ownerId: String,
+        private val allocator: RenderMemoryAllocator,
+    ) {
+        fun snapshot(): Request? = allocator.requestFor(this)
+    }
+
+    inner class ConsumerHandle internal constructor(
+        val ownerId: String,
+        private val consumerId: Long,
+    ) : AutoCloseable {
+        private val closed = AtomicBoolean(false)
+
+        fun reserve(request: Request): Reservation {
+            require(request.ownerId == ownerId) { "Request owner does not match consumer handle" }
+            return if (closed.get()) {
+                deniedForClosed(request.bytes)
+            } else {
+                reserveInternal(consumerId, request)
+            }
+        }
+
+        /** Returns false when growing the lease could not be admitted. Shrinks always succeed. */
+        fun resize(lease: Lease, actualBytes: Long): Boolean {
+            require(actualBytes >= 0L) { "actualBytes must be non-negative" }
+            return !closed.get() && resizeInternal(consumerId, lease, actualBytes)
+        }
+
+        fun transfer(lease: Lease, residency: Residency): Boolean =
+            !closed.get() && transferInternal(consumerId, lease, residency)
+
+        /** Updates priority/identity metadata without changing the granted byte count. */
+        fun retag(lease: Lease, request: Request): Boolean {
+            require(request.ownerId == ownerId) { "Request owner does not match consumer handle" }
+            return !closed.get() && retagInternal(consumerId, lease, request)
+        }
+
+        fun release(lease: Lease) {
+            releaseInternal(consumerId, lease)
+        }
+
+        /** Publishes desired viewport memory without reserving it. This forms the global plan generation. */
+        fun publishWorkingSet(requests: Collection<Request>): AdmissionPlan {
+            requests.forEach { request ->
+                require(request.ownerId == ownerId) { "Working-set owner does not match consumer handle" }
+                require(request.resourceKind == ResourceKind.WORKING_SET) {
+                    "Working-set publication requires WORKING_SET requests"
+                }
+            }
+            return if (closed.get()) emptyAdmissionPlan() else publishWorkingSetInternal(consumerId, requests)
+        }
+
+        fun clearWorkingSet(): AdmissionPlan = publishWorkingSet(emptyList())
+
+        fun unregisterConsumer() = close()
+
+        override fun close() {
+            if (closed.compareAndSet(false, true)) unregisterInternal(consumerId)
+        }
+    }
+
+    private data class ConsumerRecord(
+        val id: Long,
+        val ownerId: String,
+        val callbacks: ConsumerCallbacks,
+        var workingSet: List<Request> = emptyList(),
+    )
+
+    private data class LeaseRecord(
+        val lease: Lease,
+        val consumerId: Long,
+        var request: Request,
+        val sequence: Long,
+    )
+
+    private data class WaitingRequest(
+        val priority: Priority,
+        val bytes: Long,
+    )
+
+    private data class CallbackBatch(
+        val reclaim: List<Pair<ConsumerCallbacks, ReclaimRequest>> = emptyList(),
+        val budgetAvailable: List<Pair<ConsumerCallbacks, Long>> = emptyList(),
+    )
+
+    private val lock = Any()
+    private val nextConsumerId = AtomicLong(0L)
+    private val nextLeaseId = AtomicLong(0L)
+    private val nextSequence = AtomicLong(0L)
+    private val consumers = LinkedHashMap<Long, ConsumerRecord>()
+    private val leases = LinkedHashMap<Long, LeaseRecord>()
+    private val waitingConsumers = LinkedHashMap<Long, WaitingRequest>()
+    private val pendingReclaimLeaseIds = LinkedHashSet<Long>()
+    private var generation = 0L
+    private var grantedBytes = 0L
+    private var deniedCount = 0L
+
+    fun registerConsumer(ownerId: String, callbacks: ConsumerCallbacks = ConsumerCallbacks()): ConsumerHandle {
+        require(ownerId.isNotBlank()) { "ownerId must not be blank" }
+        val id = nextConsumerId.incrementAndGet()
+        synchronized(lock) {
+            require(consumers.values.none { it.ownerId == ownerId }) { "Duplicate render-memory ownerId: $ownerId" }
+            consumers[id] = ConsumerRecord(id, ownerId, callbacks)
+            generation += 1L
+        }
+        return ConsumerHandle(ownerId, id)
+    }
+
+    fun snapshot(includeShadowAccounting: Boolean = true): Snapshot {
+        val base = synchronized(lock) {
+            val resident = leases.values.sumBytes { it.request.residency == Residency.RESIDENT }
+            val transient = (grantedBytes - resident).coerceAtLeast(0L)
+            Snapshot(
+                generation = generation,
+                capBytes = capBytes,
+                grantedBytes = grantedBytes,
+                transientBytes = transient,
+                residentBytes = resident,
+                leaseCount = leases.size,
+                consumerCount = consumers.size,
+                totalVisibleExactWorkingSetBytes = visibleExactWorkingSetBytesLocked(),
+                deniedCount = deniedCount,
+                shadowReportedResidentBytes = 0L,
+                shadowResidentDeltaBytes = 0L,
+            ) to consumers.values.map { it.callbacks }
+        }
+        val reported = if (includeShadowAccounting) {
+            base.second.fold(0L) { total, callbacks ->
+                saturatedAdd(total, runCatching(callbacks.currentResidentBytes).getOrDefault(0L).coerceAtLeast(0L))
+            }
+        } else {
+            base.first.residentBytes
+        }
+        return base.first.copy(
+            shadowReportedResidentBytes = reported,
+            shadowResidentDeltaBytes = reported - base.first.residentBytes,
+        )
+    }
+
+    private fun reserveInternal(consumerId: Long, request: Request): Reservation {
+        if (request.bytes > capBytes) return deny(consumerId, request.bytes, DeniedReason.REQUEST_EXCEEDS_CAP, 0L)
+        attemptReserve(consumerId, request)?.let { return it }
+
+        val callbacks = synchronized(lock) { reclaimCallbacksLocked(consumerId, request) }
+        invokeCallbacks(callbacks)
+        attemptReserve(consumerId, request)?.let { return it }
+        return finalReserveOrDeny(consumerId, request)
+    }
+
+    private fun attemptReserve(consumerId: Long, request: Request): Reservation.Granted? = synchronized(lock) {
+        if (consumerId !in consumers) return@synchronized null
+        val effectiveCap = effectiveCapFor(request.priority)
+        if (request.bytes > effectiveCap - grantedBytes) return@synchronized null
+        grantLocked(consumerId, request)
+    }
+
+    private fun finalReserveOrDeny(consumerId: Long, request: Request): Reservation = synchronized(lock) {
+        if (consumerId !in consumers) {
+            deniedCount += 1L
+            return@synchronized Reservation.Denied(
+                DeniedReason.CONSUMER_UNREGISTERED,
+                generation,
+                request.bytes,
+                0L,
+            )
+        }
+        val effectiveCap = effectiveCapFor(request.priority)
+        val available = (effectiveCap - grantedBytes).coerceAtLeast(0L)
+        if (request.bytes <= available) return@synchronized grantLocked(consumerId, request)
+        val reason = when {
+            effectiveCap < capBytes -> DeniedReason.HEADROOM_RESERVED
+            leases.values.any {
+                it.request.reclaimable && it.request.priority.order > request.priority.order
+            } -> DeniedReason.LOWER_PRIORITY_MEMORY_PENDING_RECLAIM
+            else -> DeniedReason.CAP_EXHAUSTED
+        }
+        waitingConsumers[consumerId] = WaitingRequest(request.priority, request.bytes)
+        deniedCount += 1L
+        Reservation.Denied(reason, generation, request.bytes, available)
+    }
+
+    private fun grantLocked(consumerId: Long, request: Request): Reservation.Granted {
+        val lease = Lease(nextLeaseId.incrementAndGet(), request.ownerId, this)
+        leases[lease.id] = LeaseRecord(lease, consumerId, request, nextSequence.incrementAndGet())
+        grantedBytes += request.bytes
+        waitingConsumers.remove(consumerId)
+        generation += 1L
+        return Reservation.Granted(lease)
+    }
+
+    private fun resizeInternal(consumerId: Long, lease: Lease, actualBytes: Long): Boolean {
+        val current = synchronized(lock) {
+            leases[lease.id]?.takeIf { it.consumerId == consumerId && it.lease === lease }?.request
+        } ?: return false
+        if (actualBytes <= current.bytes) {
+            val callbacks = synchronized(lock) {
+                val record = leases[lease.id] ?: return@synchronized CallbackBatch()
+                val released = record.request.bytes - actualBytes
+                record.request = record.request.copy(bytes = actualBytes)
+                grantedBytes = (grantedBytes - released).coerceAtLeast(0L)
+                generation += 1L
+                budgetCallbacksLocked()
+            }
+            invokeCallbacks(callbacks)
+            return true
+        }
+
+        val growth = actualBytes - current.bytes
+        val growthRequest = current.copy(bytes = growth, tag = "${current.tag}#resize")
+        val callbacks = synchronized(lock) { reclaimCallbacksLocked(consumerId, growthRequest) }
+        invokeCallbacks(callbacks)
+        return synchronized(lock) {
+            val record = leases[lease.id] ?: return@synchronized false
+            if (record.consumerId != consumerId || record.lease !== lease) return@synchronized false
+            val effectiveCap = effectiveCapFor(record.request.priority)
+            if (growth > effectiveCap - grantedBytes) {
+                waitingConsumers[consumerId] = WaitingRequest(record.request.priority, growth)
+                deniedCount += 1L
+                false
+            } else {
+                record.request = record.request.copy(bytes = actualBytes)
+                grantedBytes += growth
+                waitingConsumers.remove(consumerId)
+                generation += 1L
+                true
+            }
+        }
+    }
+
+    private fun transferInternal(consumerId: Long, lease: Lease, residency: Residency): Boolean = synchronized(lock) {
+        val record = leases[lease.id] ?: return@synchronized false
+        if (record.consumerId != consumerId || record.lease !== lease) return@synchronized false
+        record.request = record.request.copy(
+            residency = residency,
+            reclaimable = residency == Residency.RESIDENT,
+        )
+        generation += 1L
+        true
+    }
+
+    private fun retagInternal(consumerId: Long, lease: Lease, request: Request): Boolean = synchronized(lock) {
+        val record = leases[lease.id] ?: return@synchronized false
+        if (record.consumerId != consumerId || record.lease !== lease) return@synchronized false
+        require(request.bytes == record.request.bytes) { "Retag cannot change lease bytes; use resize first" }
+        record.request = request
+        generation += 1L
+        true
+    }
+
+    private fun releaseInternal(consumerId: Long, lease: Lease) {
+        val callbacks = synchronized(lock) {
+            val record = leases[lease.id] ?: return@synchronized CallbackBatch()
+            if (record.consumerId != consumerId || record.lease !== lease) return@synchronized CallbackBatch()
+            leases.remove(lease.id)
+            pendingReclaimLeaseIds.remove(lease.id)
+            grantedBytes = (grantedBytes - record.request.bytes).coerceAtLeast(0L)
+            generation += 1L
+            budgetCallbacksLocked()
+        }
+        invokeCallbacks(callbacks)
+    }
+
+    private fun publishWorkingSetInternal(consumerId: Long, requests: Collection<Request>): AdmissionPlan =
+        synchronized(lock) {
+            val consumer = consumers[consumerId] ?: return@synchronized emptyAdmissionPlanLocked()
+            consumer.workingSet = requests.toList()
+            generation += 1L
+            admissionPlanLocked(consumer)
+        }
+
+    private fun unregisterInternal(consumerId: Long) {
+        val callbacks = synchronized(lock) {
+            val removed = consumers.remove(consumerId) ?: return@synchronized CallbackBatch()
+            val owned = leases.values.filter { it.consumerId == removed.id }
+            owned.forEach { record -> leases.remove(record.lease.id) }
+            pendingReclaimLeaseIds.removeAll(owned.mapTo(linkedSetOf()) { it.lease.id })
+            grantedBytes = (grantedBytes - owned.sumOf { it.request.bytes }).coerceAtLeast(0L)
+            waitingConsumers.remove(consumerId)
+            generation += 1L
+            budgetCallbacksLocked()
+        }
+        invokeCallbacks(callbacks)
+    }
+
+    private fun reclaimCallbacksLocked(consumerId: Long, incoming: Request): CallbackBatch {
+        if (consumerId !in consumers) return CallbackBatch()
+        val effectiveCap = effectiveCapFor(incoming.priority)
+        val available = (effectiveCap - grantedBytes).coerceAtLeast(0L)
+        val required = (incoming.bytes - available).coerceAtLeast(0L)
+        if (required == 0L) return CallbackBatch()
+        var selectedBytes = 0L
+        val selected = leases.values.asSequence()
+            .filter { record ->
+                record.lease.id !in pendingReclaimLeaseIds && record.request.reclaimable &&
+                    record.request.priority.order > incoming.priority.order
+            }
+            .sortedWith(
+                compareByDescending<LeaseRecord> { it.request.priority.order }
+                    .thenBy { it.sequence },
+            )
+            .takeWhileInclusive { selectedBytes < required }
+            .onEach { selectedBytes = saturatedAdd(selectedBytes, it.request.bytes) }
+            .toList()
+        if (selected.isEmpty()) return CallbackBatch()
+        pendingReclaimLeaseIds += selected.map { it.lease.id }
+        val nextGeneration = generation + 1L
+        val reclaim = selected.groupBy { it.consumerId }.mapNotNull { (ownerConsumerId, records) ->
+            val callback = consumers[ownerConsumerId]?.callbacks ?: return@mapNotNull null
+            callback to ReclaimRequest(
+                generation = nextGeneration,
+                leaseIds = records.mapTo(linkedSetOf()) { it.lease.id },
+                targetBytes = records.sumOf { it.request.bytes },
+                incomingPriority = incoming.priority,
+            )
+        }
+        return CallbackBatch(reclaim = reclaim)
+    }
+
+    private fun budgetCallbacksLocked(): CallbackBatch {
+        if (waitingConsumers.isEmpty()) return CallbackBatch()
+        val callbackGeneration = generation
+        val callbacks = waitingConsumers.asSequence()
+            .filter { (_, request) ->
+                request.bytes <= (effectiveCapFor(request.priority) - grantedBytes).coerceAtLeast(0L)
+            }
+            .mapNotNull { (consumerId, _) -> consumers[consumerId]?.callbacks }
+            .map { it to callbackGeneration }
+            .toList()
+        return CallbackBatch(budgetAvailable = callbacks)
+    }
+
+    private fun invokeCallbacks(batch: CallbackBatch) {
+        batch.reclaim.forEach { (callbacks, request) ->
+            try {
+                runCatching { callbacks.onReclaim(request) }
+            } finally {
+                synchronized(lock) { pendingReclaimLeaseIds.removeAll(request.leaseIds) }
+            }
+        }
+        batch.budgetAvailable.forEach { (callbacks, callbackGeneration) ->
+            runCatching { callbacks.onBudgetAvailable(callbackGeneration) }
+        }
+    }
+
+    private fun deny(
+        @Suppress("UNUSED_PARAMETER") consumerId: Long,
+        bytes: Long,
+        reason: DeniedReason,
+        availableBytes: Long,
+    ): Reservation.Denied = synchronized(lock) {
+        deniedCount += 1L
+        Reservation.Denied(reason, generation, bytes, availableBytes.coerceAtLeast(0L))
+    }
+
+    private fun deniedForClosed(bytes: Long): Reservation.Denied = synchronized(lock) {
+        deniedCount += 1L
+        Reservation.Denied(DeniedReason.CONSUMER_UNREGISTERED, generation, bytes, 0L)
+    }
+
+    private fun requestFor(lease: Lease): Request? = synchronized(lock) {
+        leases[lease.id]?.takeIf { it.lease === lease }?.request
+    }
+
+    private fun effectiveCapFor(priority: Priority): Long =
+        if (priority.order > Priority.TRANSITION_HEADROOM.order) {
+            (capBytes - transitionHeadroomBytes).coerceAtLeast(0L)
+        } else {
+            capBytes
+        }
+
+    private fun visibleExactWorkingSetBytesLocked(): Long = consumers.values.fold(0L) { total, consumer ->
+        saturatedAdd(total, visibleExactBytes(consumer.workingSet))
+    }
+
+    private fun admissionPlanLocked(consumer: ConsumerRecord): AdmissionPlan {
+        val total = visibleExactWorkingSetBytesLocked()
+        val owner = visibleExactBytes(consumer.workingSet)
+        return AdmissionPlan(generation, total, owner, visibleExactWorkingSetFitsCapLocked())
+    }
+
+    private fun emptyAdmissionPlan(): AdmissionPlan = synchronized(lock) { emptyAdmissionPlanLocked() }
+    private fun emptyAdmissionPlanLocked(): AdmissionPlan = AdmissionPlan(
+        generation = generation,
+        totalVisibleExactBytes = visibleExactWorkingSetBytesLocked(),
+        ownerVisibleExactBytes = 0L,
+        fitsProcessCap = visibleExactWorkingSetFitsCapLocked(),
+    )
+
+    private fun visibleExactBytes(requests: Collection<Request>): Long = requests.fold(0L) { total, request ->
+        if (request.priority == Priority.VISIBLE_EXACT_HIGH) saturatedAdd(total, request.bytes) else total
+    }
+
+    private fun visibleExactWorkingSetFitsCapLocked(): Boolean {
+        var remaining = capBytes
+        consumers.values.forEach { consumer ->
+            consumer.workingSet.forEach { request ->
+                if (request.priority != Priority.VISIBLE_EXACT_HIGH) return@forEach
+                if (request.bytes > remaining) return false
+                remaining -= request.bytes
+            }
+        }
+        return true
+    }
+
+    private inline fun Collection<LeaseRecord>.sumBytes(predicate: (LeaseRecord) -> Boolean): Long =
+        fold(0L) { total, record ->
+            if (predicate(record)) saturatedAdd(total, record.request.bytes) else total
+        }
+
+    private fun <T> Sequence<T>.takeWhileInclusive(predicate: (T) -> Boolean): Sequence<T> = sequence {
+        for (element in this@takeWhileInclusive) {
+            if (!predicate(element)) break
+            yield(element)
+        }
+    }
+
+    private fun saturatedAdd(first: Long, second: Long): Long =
+        if (first > Long.MAX_VALUE - second) Long.MAX_VALUE else first + second
+}

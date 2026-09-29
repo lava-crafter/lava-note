@@ -7,6 +7,7 @@ import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.math.CanvasMathState
 import com.lavacrafter.notes.canvas.scene.CanvasSceneCoordinator
 import com.lavacrafter.notes.canvas.scene.CanvasSceneInput
+import com.lavacrafter.notes.canvas.render.CanvasRuntimeState
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.math.MathEditorOperation
 import com.lavacrafter.notes.math.MathEditorRequest
@@ -26,6 +27,7 @@ class CanvasRouteLayerStateFactoryTest {
                 noteId = 1L,
                 branchId = "main",
                 drawingData = DrawingData(),
+                sceneContentRevision = 0L,
                 layoutRevision = 0L,
                 canvasConfig = CanvasConfig(),
                 canvasDimensions = null,
@@ -56,7 +58,7 @@ class CanvasRouteLayerStateFactoryTest {
                 transientState = CanvasTransientState(uiState),
             ),
             selectedToolType = ToolType.PEN,
-            runtimeActive = true,
+            runtimeState = CanvasRuntimeState.VisibleFocused,
             minimumReachableViewportScale = 0.28f,
         )
 

@@ -6,6 +6,7 @@ import com.lavacrafter.notes.ink.pdf.PdfViewportMotionState
 internal class PdfRenderParticipant(
     private val onEvent: (CanvasRenderContext, CanvasRenderEvent) -> CanvasRenderUiUpdate = { _, _ -> CanvasRenderUiUpdate() },
     private val onTrimMemory: (Int) -> Unit = {},
+    private val onInactiveCallback: () -> Unit = {},
     private val onDetachedCallback: () -> Unit = {},
 ) : CanvasRenderParticipant {
     override val resourceKind = CanvasRenderResourceKind.Pdf
@@ -14,6 +15,10 @@ internal class PdfRenderParticipant(
         onEvent(context, event)
 
     override fun onDetached() = onDetachedCallback()
+
+    override fun onRenderingActiveChanged(active: Boolean) {
+        if (!active) onInactiveCallback()
+    }
 
     override fun trimMemory(level: Int) = onTrimMemory(level)
 

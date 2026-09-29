@@ -51,6 +51,7 @@ import com.lavacrafter.notes.canvas.viewport.AndroidViewportFlingScroller
 import com.lavacrafter.notes.canvas.viewport.CanvasViewportController
 import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.DocumentSource
+import com.lavacrafter.notes.data.DocumentSession
 import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.data.NoteBranchMeta
@@ -94,6 +95,9 @@ internal fun rememberCanvasSession(
     onViewportSettled: () -> Unit = {},
     onViewportMotionStopped: (String) -> Unit = {},
     onHistoryContentInvalidated: () -> Unit = {},
+    documentSession: DocumentSession? = null,
+    documentDemandOwnerId: String = historyRuntimeId.toString(),
+    branchDocumentSessionProvider: ((String) -> DocumentSession?)? = null,
 ): CanvasSession {
     val rememberedDocumentState = rememberCanvasDocumentState(noteId)
     val documentState = retainedDocumentState ?: rememberedDocumentState
@@ -198,7 +202,7 @@ internal fun rememberCanvasSession(
             scope = scope,
         )
     }
-    val loadController = remember(noteId, noteDao, contentRepository, documentState, historyController, selectionController, strokeSelectionState, persistenceController) {
+    val loadController = remember(noteId, noteDao, contentRepository, documentState, historyController, selectionController, strokeSelectionState, persistenceController, documentSession, documentDemandOwnerId) {
         CanvasLoadController(
             noteId = noteId,
             noteDao = noteDao,
@@ -211,6 +215,8 @@ internal fun rememberCanvasSession(
             persistenceController = persistenceController,
             currentBranchId = { documentState.activeNoteBranchId },
             historyCanvasViewProvider = historyCanvasViewProvider,
+            documentSession = documentSession,
+            documentDemandOwnerId = documentDemandOwnerId,
         )
     }
     val viewportController = remember(noteId, canvasUiState, scope, viewportScroller, noteDao, canvasConfig, canvasPageGapPx, historyCanvasViewProvider, persistenceController) {
@@ -255,7 +261,7 @@ internal fun rememberCanvasSession(
             refreshPreview = persistenceController::refreshPreviewForCurrentBranch,
         )
     }
-    val noteBranchController = remember(noteId, contentRepository, documentState, historyController, historyRedrawScheduler, selectionController, strokeSelectionState, persistenceController, historyCanvasViewProvider) {
+    val noteBranchController = remember(noteId, contentRepository, documentState, historyController, historyRedrawScheduler, selectionController, strokeSelectionState, persistenceController, historyCanvasViewProvider, branchDocumentSessionProvider, documentDemandOwnerId) {
         NoteBranchController(
             noteId = noteId,
             contentRepository = contentRepository,
@@ -267,6 +273,8 @@ internal fun rememberCanvasSession(
             persistenceController = persistenceController,
             historyCanvasViewProvider = historyCanvasViewProvider,
             branchDocumentStateProvider = branchDocumentStateProvider ?: { documentState },
+            branchDocumentSessionProvider = branchDocumentSessionProvider ?: { null },
+            documentDemandOwnerId = documentDemandOwnerId,
             onBranchActivated = onBranchActivated,
             onBranchDeleted = onBranchDeleted,
             onBranchMetadataChanged = onBranchMetadataChanged,
@@ -300,7 +308,7 @@ internal fun rememberCanvasSession(
     val canvasInputRouter = remember(noteId, canvasUiState, selectionSessionController) {
         CanvasInputRouter(selectionSessionController)
     }
-    val pdfExportController = remember(noteId, scope, noteDao, notePdfExporter, viewportController, canvasConfig, noteContentFileStore, persistenceController) {
+    val pdfExportController = remember(noteId, scope, noteDao, notePdfExporter, viewportController, canvasConfig, noteContentFileStore, persistenceController, documentSession) {
         CanvasPdfExportController(
             noteId = noteId,
             scope = scope,
@@ -321,6 +329,14 @@ internal fun rememberCanvasSession(
                         imageObjects = documentState.imageObjects.toList(),
                         noteContentFileStore = noteContentFileStore,
                         mathRenderConfig = mathRenderConfigProvider(),
+                        pageSnapshotLoader = documentSession?.let {
+                            val livePages = documentState.materializedPagesForExport()
+                            val exportBranchId = documentState.activeNoteBranchId
+                            { pageSpec ->
+                                livePages[pageSpec.pageId]
+                                    ?: contentRepository.loadPage(noteId, exportBranchId, pageSpec.index)
+                            }
+                        },
                     )
                 }
             },

@@ -8,6 +8,11 @@ import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.data.NoteLoadResult
+import com.lavacrafter.notes.data.DocumentPageDemand
+import com.lavacrafter.notes.data.DocumentPagePinReason
+import com.lavacrafter.notes.data.DocumentSession
+import com.lavacrafter.notes.data.DocumentSessionClosedException
+import com.lavacrafter.notes.data.DocumentViewportMotion
 
 internal data class CanvasLoadResult(
     val savedCanvasWidth: Float?,
@@ -30,6 +35,8 @@ internal class CanvasLoadController(
     private val persistenceController: CanvasPersistenceController,
     private val currentBranchId: () -> String,
     private val historyCanvasViewProvider: () -> com.lavacrafter.notes.HistoryCanvasView?,
+    private val documentSession: DocumentSession? = null,
+    private val documentDemandOwnerId: String = "canvas-load-$noteId",
 ) {
     suspend fun loadNote(): CanvasLoadResult {
         val noteEntity = noteDao.getNoteById(noteId)
@@ -37,17 +44,57 @@ internal class CanvasLoadController(
         val savedCanvasHeight = noteEntity?.canvasHeight
         val savedCanvasPageHeight = noteEntity?.canvasPageHeight
 
-        val (loadResult, contentLoaded) = try {
-            contentRepository.loadNote(noteId, currentBranchId()) to true
+        val (loadResult, materialization, contentLoaded) = try {
+            try {
+                val pageSession = documentSession
+                if (pageSession == null) {
+                    Triple(contentRepository.loadNote(noteId, currentBranchId()), null, true)
+                } else {
+                    val manifest = pageSession.manifest(refresh = true)
+                    val firstPageId = manifest.pages.minByOrNull { it.pageIndex }?.pageId
+                    val loaded = pageSession.updateDemand(
+                        DocumentPageDemand(
+                            ownerId = documentDemandOwnerId,
+                            visiblePageIds = setOfNotNull(firstPageId),
+                            motion = DocumentViewportMotion.PowerSaver,
+                            pins = mapOf(DocumentPagePinReason.LoadJob to setOfNotNull(firstPageId)),
+                            adjacentPageCount = 0,
+                        ),
+                    )
+                    Triple(
+                        NoteLoadResult(
+                            strokes = emptyList(),
+                            pageContents = manifest.pages,
+                            noteBranches = manifest.noteBranches,
+                            activeNoteBranchId = manifest.branchId,
+                            pendingOperationCount = manifest.pendingOperationCount,
+                        ),
+                        loaded,
+                        true,
+                    )
+                }
+            } catch (_: DocumentSessionClosedException) {
+                // Retained-document eviction can finish while a replacement Canvas is entering
+                // composition. Do not publish an empty document from that stale session: the
+                // aggregate source remains authoritative and keeps this load complete until the
+                // next composition acquires a fresh page-backed session.
+                Log.w("CanvasScreen", "page session closed during load noteId=$noteId; using aggregate source")
+                Triple(contentRepository.loadNote(noteId, currentBranchId()), null, true)
+            }
         } catch (t: Throwable) {
             if (t is java.util.concurrent.CancellationException) {
                 throw t
             }
             Log.e("CanvasScreen", "loadNote failed noteId=$noteId", t)
-            NoteLoadResult(strokes = emptyList(), mathWidgets = emptyList(), pageContents = emptyList(), imageObjects = emptyList(), pendingOperationCount = 0) to false
+            Triple(
+                NoteLoadResult(strokes = emptyList(), mathWidgets = emptyList(), pageContents = emptyList(), imageObjects = emptyList(), pendingOperationCount = 0),
+                null,
+                false,
+            )
         }
 
-        documentState.applyLoadResult(loadResult)
+        if (materialization != null) documentState.applyMaterialization(materialization)
+        else documentState.applyLoadResult(loadResult)
         historyController.clearHistory()
         selectionController.clearSelection()
         strokeSelectionState.clearSelectedStrokes()

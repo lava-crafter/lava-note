@@ -6,7 +6,6 @@ import com.lavacrafter.notes.ink.HistoryRenderRequestClass
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import kotlin.math.max
-import kotlin.math.floor
 
 internal const val HISTORY_BASE_RASTER_SCALE: Float = 0.75f
 internal const val HISTORY_HIGH_TILE_EDGE_PX: Int = 512
@@ -62,7 +61,7 @@ internal data class HistoryPixelRect(
 }
 
 /** Viewport-independent identity for one immutable committed-ink appearance. */
-internal data class HistoryContentIdentity(
+data class HistoryContentIdentity(
     val noteId: Long?,
     val branchId: String?,
     val sourceInstanceId: Int,
@@ -83,90 +82,113 @@ internal data class HistoryStrokeSnapshot(
     val stroke: Stroke,
     val documentBounds: HistoryRect?,
     val sourceInstanceId: Int = System.identityHashCode(stroke),
+    val sourceOrder: Long = Long.MAX_VALUE,
 )
 
 internal data class HistoryPageSnapshot(
     val identity: HistoryPageIdentity,
     val strokes: List<HistoryStrokeSnapshot>,
 ) {
-    private val spatialIndex by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        HistoryStrokeSpatialIndex(strokes)
-    }
+    internal fun strokeSequence(): Sequence<HistoryStrokeSnapshot> =
+        (strokes as? HistoryChunkedStrokeList)?.strokeSequence() ?: strokes.asSequence()
 
-    fun strokesIntersecting(rect: HistoryRect): List<HistoryStrokeSnapshot> = spatialIndex.query(rect)
+    internal fun chunkedStrokes(): HistoryChunkedStrokeList =
+        strokes as? HistoryChunkedStrokeList ?: HistoryChunkedStrokeList.from(strokes)
 }
 
-internal data class HistoryAppendedStroke(
+/** Immutable fixed-size chunks let a content revision share every untouched stroke block. */
+internal class HistoryChunkedStrokeList private constructor(
+    internal val chunks: List<List<HistoryStrokeSnapshot>>,
+) : AbstractList<HistoryStrokeSnapshot>() {
+    private val nonEmptyChunkIndices: IntArray
+    private val nonEmptyChunkStarts: IntArray
+
+    override val size: Int
+
+    init {
+        val indices = ArrayList<Int>(chunks.size)
+        val starts = ArrayList<Int>(chunks.size)
+        var total = 0
+        chunks.forEachIndexed { index, chunk ->
+            if (chunk.isNotEmpty()) {
+                indices += index
+                starts += total
+                total += chunk.size
+            }
+        }
+        size = total
+        nonEmptyChunkIndices = indices.toIntArray()
+        nonEmptyChunkStarts = starts.toIntArray()
+    }
+
+    override fun get(index: Int): HistoryStrokeSnapshot {
+        if (index !in 0 until size) throw IndexOutOfBoundsException("index=$index size=$size")
+        var low = 0
+        var high = nonEmptyChunkStarts.lastIndex
+        while (low <= high) {
+            val middle = (low + high).ushr(1)
+            if (nonEmptyChunkStarts[middle] <= index) low = middle + 1 else high = middle - 1
+        }
+        val slot = high.coerceAtLeast(0)
+        val chunk = chunks[nonEmptyChunkIndices[slot]]
+        return chunk[index - nonEmptyChunkStarts[slot]]
+    }
+
+    internal fun strokeSequence(): Sequence<HistoryStrokeSnapshot> =
+        chunks.asSequence().flatMap { it.asSequence() }
+
+    internal fun findBySourceOrder(sourceOrder: Long): Pair<Int, HistoryStrokeSnapshot>? {
+        var low = 0
+        var high = chunks.lastIndex
+        while (low <= high) {
+            val middle = (low + high).ushr(1)
+            val chunk = chunks[middle]
+            val first = chunk.first().sourceOrder
+            val last = chunk.last().sourceOrder
+            when {
+                sourceOrder < first -> high = middle - 1
+                sourceOrder > last -> low = middle + 1
+                else -> return chunk.firstOrNull { it.sourceOrder == sourceOrder }?.let { middle to it }
+            }
+        }
+        return null
+    }
+
+    companion object {
+        internal const val CHUNK_SIZE = 128
+
+        internal fun from(strokes: List<HistoryStrokeSnapshot>): HistoryChunkedStrokeList {
+            if (strokes is HistoryChunkedStrokeList) return strokes
+            return HistoryChunkedStrokeList(
+                strokes.chunked(CHUNK_SIZE).map { it.toList() },
+            )
+        }
+
+        internal fun fromChunks(chunks: List<List<HistoryStrokeSnapshot>>): HistoryChunkedStrokeList =
+            HistoryChunkedStrokeList(chunks.filter { it.isNotEmpty() })
+    }
+}
+
+internal data class HistorySceneStrokeMutation(
     val pageId: Long,
+    val pageDocumentRect: HistoryRect,
     val stroke: HistoryStrokeSnapshot,
 )
 
-internal data class HistorySceneAppendDelta(
-    val sourceIdentity: HistoryContentIdentity,
-    val appendedStrokes: List<HistoryAppendedStroke>,
+internal data class HistorySceneMutation(
+    val added: List<HistorySceneStrokeMutation> = emptyList(),
+    val removed: List<HistorySceneStrokeMutation> = emptyList(),
 )
 
-/** Immutable per-scene candidate index shared by every raster request for a page. */
-private class HistoryStrokeSpatialIndex(
-    private val strokes: List<HistoryStrokeSnapshot>,
-) {
-    private val cells = HashMap<Long, MutableList<Int>>()
-    private val unindexed = ArrayList<Int>()
-
-    init {
-        strokes.forEachIndexed { index, stroke ->
-            val bounds = stroke.documentBounds
-            val keys = bounds?.takeIf(HistoryRect::isValid)?.let { cellKeys(it, MAX_CELLS_PER_STROKE) }
-            if (keys == null || keys.isEmpty()) {
-                unindexed += index
-            } else {
-                keys.forEach { key -> cells.getOrPut(key, ::mutableListOf) += index }
-            }
-        }
-    }
-
-    fun query(rect: HistoryRect): List<HistoryStrokeSnapshot> {
-        if (!rect.isValid) return strokes
-        val keys = cellKeys(rect, MAX_QUERY_CELLS) ?: return strokes
-        val indices = HashSet<Int>(unindexed.size + keys.size * 2)
-        indices.addAll(unindexed)
-        keys.forEach { key -> cells[key]?.let(indices::addAll) }
-        if (indices.isEmpty()) return emptyList()
-        return indices.sorted().map(strokes::get)
-    }
-
-    private fun cellKeys(bounds: HistoryRect, maximumCells: Int): List<Long>? {
-        val left = floor(bounds.left / CELL_SIZE).toInt()
-        val top = floor(bounds.top / CELL_SIZE).toInt()
-        val right = floor((bounds.right - EDGE_EPSILON) / CELL_SIZE).toInt()
-        val bottom = floor((bounds.bottom - EDGE_EPSILON) / CELL_SIZE).toInt()
-        if (right < left || bottom < top) return emptyList()
-        val width = right.toLong() - left.toLong() + 1L
-        val height = bottom.toLong() - top.toLong() + 1L
-        if (width <= 0L || height <= 0L || width * height > maximumCells.toLong()) return null
-        return buildList((width * height).toInt()) {
-            for (cellX in left..right) {
-                for (cellY in top..bottom) {
-                    add((cellX.toLong() shl 32) xor (cellY.toLong() and 0xffffffffL))
-                }
-            }
-        }
-    }
-
-    private companion object {
-        const val CELL_SIZE = 256f
-        const val EDGE_EPSILON = 0.0001f
-        const val MAX_CELLS_PER_STROKE = 256
-        const val MAX_QUERY_CELLS = 4096
-    }
-}
-
+/** Immutable page/chunk scene plus the exact source mutation position used for the next delta. */
 internal data class HistoryInkSceneSnapshot(
     val identity: HistoryContentIdentity,
     val sceneGeneration: Long,
     val invertYAxis: Boolean,
     val pages: List<HistoryPageSnapshot>,
-    val appendDelta: HistorySceneAppendDelta? = null,
+    val sourceMutationVersion: Long = 0L,
+    val sourceStrokeCount: Int = 0,
+    val mutationFromPrevious: HistorySceneMutation? = null,
 ) {
     val pagesById: Map<Long, HistoryPageSnapshot> = pages.associateBy { it.identity.pageId }
 }
@@ -261,6 +283,8 @@ internal data class HistoryTileDemand(
     val guardHigh: List<HistoryRasterRequest> = emptyList(),
     val nearPageBase: List<HistoryRasterRequest> = emptyList(),
     val budgetBlockedVisibleHighCount: Int = 0,
+    /** Current viewport HIGH keys to read from cache, even when motion suppresses new raster. */
+    val visiblePresentationHighKeys: Set<HistoryHighKey> = visibleHigh.mapTo(linkedSetOf()) { it.key as HistoryHighKey },
 ) {
     val requiredRequests: List<HistoryRasterRequest> = visibleBase + visibleHigh + guardHigh + nearPageBase
     val requestsByKey: Map<HistoryRasterKey, HistoryRasterRequest> = requiredRequests.associateBy { it.key }
@@ -268,6 +292,13 @@ internal data class HistoryTileDemand(
     val visibleBaseKeys: Set<HistoryBaseKey> = visibleBase.mapTo(LinkedHashSet()) { it.key as HistoryBaseKey }
     val visibleHighKeys: Set<HistoryHighKey> = visibleHigh.mapTo(LinkedHashSet()) { it.key as HistoryHighKey }
     val guardHighKeys: Set<HistoryHighKey> = guardHigh.mapTo(LinkedHashSet()) { it.key as HistoryHighKey }
+    val visibleBaseByPageId: Map<Long, HistoryRasterRequest> = visibleBase.associateBy { it.page.identity.pageId }
+    val visibleHighKeysByPageId: Map<Long, Set<HistoryHighKey>> = visibleHigh
+        .groupBy { it.page.identity.pageId }
+        .mapValues { (_, requests) -> requests.mapTo(linkedSetOf()) { it.key as HistoryHighKey } }
+    val visiblePresentationHighKeysByPageId: Map<Long, Set<HistoryHighKey>> = visiblePresentationHighKeys
+        .groupBy { it.pageIdentity.pageId }
+        .mapValues { (_, keys) -> keys.toSet() }
     val mutationDirtyVisibleHighKeys: Set<HistoryHighKey> = visibleHigh.asSequence()
         .filter { request ->
             mutationDirtyBoundsByPageId[request.page.identity.pageId].orEmpty()
@@ -320,6 +351,23 @@ internal data class HistoryResourceReady(
     val requestClass: HistoryRenderRequestClass = HistoryRenderRequestClass.VisibleExact
 }
 
+internal enum class HistoryDegradedReason {
+    GLOBAL_BUDGET,
+    WORKING_SET_EXCEEDS_PROCESS_CAP,
+    LOCAL_CACHE_LIMIT,
+    CACHE_ADMISSION,
+    RASTER_FAILURE,
+}
+
+internal data class HistoryDegradedState(
+    val demandRevision: Long,
+    val desiredHighBucket: HistoryScaleBucketId,
+    val desiredVisibleHighCount: Int,
+    val reason: HistoryDegradedReason,
+    val recoveryTrigger: String,
+    val allocatorGeneration: Long,
+)
+
 internal data class HistoryCoordinatorSnapshot(
     val demandRevision: Long,
     val queuedCount: Int,
@@ -337,17 +385,28 @@ internal data class HistoryCoordinatorSnapshot(
     val admissionFailureCount: Long,
     val continuityBaseCount: Int,
     val budgetBlockedVisibleHighCount: Int,
+    /** HIGH rasters admitted for [demandRevision], excluding cache hits from prior revisions. */
+    val completedHighCount: Int = 0,
     val fallbackHighCount: Int = 0,
     val mutationDirtyPendingCount: Int = 0,
     val mutationTransitionKind: HistoryMutationKind = HistoryMutationKind.NONE,
+    val allocatorPlanGeneration: Long = 0L,
+    val allocatorGrantedBytes: Long = 0L,
+    val allocatorCapBytes: Long = 0L,
+    val degradedState: HistoryDegradedState? = null,
 )
 
 internal data class HistoryHighPresentation(
     val currentKeys: Set<HistoryHighKey>,
     val fallbackKeys: Set<HistoryHighKey>,
     val mutationKind: HistoryMutationKind,
+    val currentKeysByPageId: Map<Long, List<HistoryHighKey>> = currentKeys.groupBy { it.pageIdentity.pageId },
+    val fallbackKeysByPageId: Map<Long, List<HistoryHighKey>> = fallbackKeys.groupBy { it.pageIdentity.pageId },
 ) {
     val mutationTransitionActive: Boolean get() = mutationKind != HistoryMutationKind.NONE
+
+    fun currentKeysFor(pageId: Long): List<HistoryHighKey> = currentKeysByPageId[pageId].orEmpty()
+    fun fallbackKeysFor(pageId: Long): List<HistoryHighKey> = fallbackKeysByPageId[pageId].orEmpty()
 }
 
 internal data class HistoryDisplayPlan(

@@ -1,0 +1,202 @@
+package com.lavacrafter.notes.canvas
+
+import android.graphics.RectF
+import androidx.ink.strokes.Stroke as InkStroke
+import com.lavacrafter.notes.data.DocumentMaterialization
+import com.lavacrafter.notes.data.DocumentPageSnapshot
+import com.lavacrafter.notes.data.DocumentPageState
+import com.lavacrafter.notes.data.ImageObjectData
+import com.lavacrafter.notes.data.NoteManifest
+import com.lavacrafter.notes.data.NoteBranchContent
+import com.lavacrafter.notes.data.PageContentData
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.GeoObject
+import com.lavacrafter.notes.math.MathWidgetInteractionMode
+import com.lavacrafter.notes.math.MathWidgetStorageRole
+import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
+import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.ToolType
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CanvasDocumentStateTest {
+    @Test
+    fun stalePageDemandCannotOverwriteStrokeCommittedDuringPageLoad() {
+        val state = CanvasDocumentState()
+        val page = PageContentData(pageId = 1L, pageIndex = 0)
+        val manifest = NoteManifest(1L, "main", 1L, listOf(page), emptyList(), 0)
+        val emptyPage = DocumentPageSnapshot(pageId = 1L, pageIndex = 0, pageContent = page)
+        fun materialization(revision: Long, snapshot: DocumentPageSnapshot) = DocumentMaterialization(
+            manifest.copy(revision = revision),
+            listOf(snapshot),
+            mapOf(1L to DocumentPageState.Ready(snapshot, 0L, revision)),
+        )
+        assertTrue(state.applyMaterialization(materialization(1L, emptyPage)))
+
+        val revisionAtLoadStart = state.sceneContentRevision
+        val stroke = Stroke(
+            id = 7,
+            brush = Brush(type = ToolType.PEN, color = 0xff000000.toInt(), size = 4f),
+            inkStroke = allocateWithoutConstructor(InkStroke::class.java),
+            pageIndex = 0,
+            pageId = 1L,
+        )
+        synchronized(state.drawingData.lock) { state.drawingData.strokes.add(stroke) }
+
+        // The old read finishes after the commit. A no-op return would lose the retry signal.
+        assertNull(state.applyMaterializationIfCurrent(materialization(2L, emptyPage), revisionAtLoadStart))
+        assertEquals(listOf(stroke), state.drawingData.strokes.toList())
+        assertEquals(setOf(1L), state.materializedPageIds())
+
+        val refreshed = materialization(2L, emptyPage.copy(strokes = listOf(stroke)))
+        assertFalse(state.applyMaterializationIfCurrent(refreshed, state.sceneContentRevision)!!)
+        assertSame(stroke, state.drawingData.strokes.single())
+
+        // A later, genuinely current page change must still be applied normally.
+        assertTrue(state.applyMaterializationIfCurrent(materialization(3L, emptyPage), state.sceneContentRevision)!!)
+        assertTrue(state.drawingData.strokes.isEmpty())
+    }
+
+    @Test
+    fun exportUsesLiveMaterializedPageInsteadOfCachedReadySnapshot() {
+        val state = CanvasDocumentState()
+        val pages = listOf(PageContentData(pageId = 1L, pageIndex = 0), PageContentData(pageId = 2L, pageIndex = 1))
+        val oldStroke = Stroke(
+            id = 1,
+            brush = Brush(type = ToolType.PEN, color = 0xff000000.toInt(), size = 4f),
+            inkStroke = allocateWithoutConstructor(InkStroke::class.java),
+            pageIndex = 0,
+            pageId = 1L,
+        )
+        val ready = DocumentPageSnapshot(pageId = 1L, pageIndex = 0, pageContent = pages[0], strokes = listOf(oldStroke))
+        state.applyMaterialization(DocumentMaterialization(
+            NoteManifest(1L, "main", 1L, pages, emptyList(), 0),
+            listOf(ready),
+            mapOf(1L to DocumentPageState.Ready(ready, 0L, 1L)),
+        ))
+        val editedStroke = oldStroke.copy(id = 9)
+        synchronized(state.drawingData.lock) { state.drawingData.strokes.replaceAll(listOf(editedStroke)) }
+        val widget = MathWidget(
+            id = 11L, pageIndex = notePageIndexToStoredMathPageIndex(0), notePageId = 1L,
+            storageRole = MathWidgetStorageRole.NOTE_PAGE,
+        )
+        val image = image(12L).copy(pageId = 1L)
+        state.mathWidgets.add(widget)
+        state.imageObjects.add(image)
+
+        val snapshots = state.materializedPagesForExport()
+        assertEquals(setOf(1L), snapshots.keys)
+        assertEquals(listOf(9), snapshots.getValue(1L).strokes.map { it.id })
+        assertEquals(listOf(11L), snapshots.getValue(1L).mathWidgets.map { it.id })
+        assertEquals(listOf(image), snapshots.getValue(1L).imageObjects)
+        assertEquals(listOf(1), ready.strokes.map { it.id })
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> allocateWithoutConstructor(clazz: Class<T>): T {
+        val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
+        unsafeField.isAccessible = true
+        return (unsafeField.get(null) as sun.misc.Unsafe).allocateInstance(clazz) as T
+    }
+
+    @Test
+    fun repeatedDemandForSamePagesDoesNotInvalidateContentOrHistory() {
+        val state = CanvasDocumentState()
+        val pages = listOf(PageContentData(pageId = 1L, pageIndex = 0), PageContentData(pageId = 2L, pageIndex = 1))
+        val manifest = NoteManifest(1L, "main", 1L, pages, emptyList(), 0)
+        val first = DocumentPageSnapshot(pageId = 1L, pageIndex = 0, pageContent = pages[0])
+        val second = DocumentPageSnapshot(pageId = 2L, pageIndex = 1, pageContent = pages[1])
+        fun materialization(ready: List<DocumentPageSnapshot>) = DocumentMaterialization(
+            manifest, ready, ready.associate { it.pageId to DocumentPageState.Ready(it, 0L, 1L) },
+        )
+
+        assertTrue(state.applyMaterialization(materialization(listOf(first))))
+        val revision = state.sceneContentRevision
+        assertEquals(pages, state.pageContents.toList())
+        assertEquals(emptyList<Any>(), state.drawingData.strokes.toList())
+        assertEquals(setOf(1L), state.materializedPageIds())
+        assertFalse(state.applyMaterialization(materialization(listOf(first))))
+        assertEquals(revision, state.sceneContentRevision)
+        repeat(50) { assertFalse(state.applyMaterialization(materialization(listOf(first)))) }
+        assertTrue(state.applyMaterialization(materialization(listOf(first, second))))
+        assertTrue(state.sceneContentRevision > revision)
+        assertEquals(setOf(1L, 2L), state.materializedPageIds())
+    }
+
+    @Test
+    fun materializedEmbedsAddedAfterInkKeepResolvedWorkspacePointsWithoutWorkspaceWidgetsInPageShard() {
+        val state = CanvasDocumentState()
+        val page = PageContentData(pageId = 7L, pageIndex = 0)
+        val stroke = Stroke(
+            id = 8,
+            brush = Brush(type = ToolType.PEN, color = 0xff000000.toInt(), size = 4f),
+            inkStroke = allocateWithoutConstructor(InkStroke::class.java),
+            pageIndex = 0,
+            pageId = page.pageId,
+        )
+        val manifest = NoteManifest(1L, "main", 1L, listOf(page), emptyList(), 0)
+        fun materialization(snapshot: DocumentPageSnapshot) = DocumentMaterialization(
+            manifest,
+            listOf(snapshot),
+            mapOf(page.pageId to DocumentPageState.Ready(snapshot, 0L, 1L)),
+        )
+        val withInk = DocumentPageSnapshot(pageId = page.pageId, pageIndex = 0, pageContent = page, strokes = listOf(stroke))
+        state.applyMaterialization(materialization(withInk))
+        val sourcePoints = listOf(GeoObject.Point(1.0, 2.0), GeoObject.Point(5.0, 6.0))
+        val embeds = listOf(11L, 12L).map { id ->
+            MathWidget(
+                id = id,
+                bounds = RectF((id - 11) * 200f, 0f, (id - 11) * 200f + 100f, 100f),
+                geoObjects = sourcePoints,
+                storageRole = MathWidgetStorageRole.EMBED,
+                interactionMode = MathWidgetInteractionMode.EMBED,
+                workspaceId = 1L,
+                workspacePageId = 1L,
+                notePageId = page.pageId,
+                pageIndex = notePageIndexToStoredMathPageIndex(page.pageIndex),
+            )
+        }
+        state.applyMaterialization(materialization(withInk.copy(mathWidgets = embeds)))
+
+        assertEquals(listOf(stroke), state.snapshotCurrentStrokes())
+        assertEquals(listOf(11L, 12L), state.currentMathPageWidgets(page.pageIndex).map { it.id })
+        assertEquals(listOf(11L, 12L), state.currentMainNoteMathWidgets().map { it.id })
+        assertTrue(state.currentMainNoteMathWidgets().all { it.geoObjects == sourcePoints && !it.embedSourceMissing })
+    }
+
+    @Test
+    fun sceneContentRevisionAdvancesForPageImageMathLayoutAndBranchMutations() {
+        val state = CanvasDocumentState()
+
+        assertRevisionAdvances(state) { state.pageContents.add(PageContentData(pageId = 1L)) }
+        assertRevisionAdvances(state) { state.pageContents[0] = PageContentData(pageId = 1L, updatedAt = 2L) }
+        assertRevisionAdvances(state) { state.imageObjects.add(image(1L)) }
+        assertRevisionAdvances(state) { state.imageObjects.removeAll { it.id == 1L } }
+        assertRevisionAdvances(state) { state.mathWidgets.add(MathWidget(id = 1L, bounds = RectF(0f, 0f, 10f, 10f))) }
+        assertRevisionAdvances(state) { state.bumpLayoutRevision() }
+        assertRevisionAdvances(state) {
+            state.applyNoteBranchContent(NoteBranchContent(branchId = "branch-2"), branches = emptyList())
+        }
+    }
+
+    private fun assertRevisionAdvances(state: CanvasDocumentState, mutation: () -> Unit) {
+        val before = state.sceneContentRevision
+        mutation()
+        assertTrue("revision did not advance from $before", state.sceneContentRevision > before)
+    }
+
+    private fun image(id: Long) = ImageObjectData(
+        id = id,
+        pageIndex = 0,
+        sourcePath = "images/$id.png",
+        xOnPage = 0f,
+        yOnPage = 0f,
+        width = 10f,
+        height = 10f,
+    )
+}

@@ -1,13 +1,48 @@
 package com.lavacrafter.notes.ink
 
+import com.lavacrafter.notes.ink.pdf.PdfBaseKey
+import com.lavacrafter.notes.ink.pdf.PdfPageIdentity
+import com.lavacrafter.notes.ink.pdf.PdfRasterRequest
 import com.lavacrafter.notes.ink.pdf.PdfScaleBucketId
 import com.lavacrafter.notes.ink.pdf.PdfScaleBucketPolicy
+import com.lavacrafter.notes.ink.pdf.PdfSourceRevision
 import com.lavacrafter.notes.ink.pdf.PdfStableScaleBucket
+import com.lavacrafter.notes.ink.pdf.PdfViewportMotionState
+import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PageBackgroundRendererTest {
+    @Test
+    fun subTileViewportSamplesDoNotChangePdfRasterWork() {
+        val source = File("/notes/7/pdf/document.pdf")
+        val revision = PdfSourceRevision(source.absolutePath, 1_024L, 200L)
+        val request = PdfRasterRequest.base(
+            PdfBaseKey(PdfPageIdentity(7L, "pdf/document.pdf", 3), revision),
+            source,
+            1_000f,
+            1_400f,
+        )
+        val signature = PageBackgroundRenderer.PdfDemandSignature(
+            viewportId = 8L,
+            viewportGeneration = 12L,
+            motionState = PdfViewportMotionState.SETTLED,
+            selectedBucket = PdfScaleBucketId(2_000),
+            visibleBase = listOf(request),
+            visibleHigh = emptyList(),
+            guardHigh = emptyList(),
+            nearPageBase = emptyList(),
+        )
+
+        assertTrue(signature.sameRasterWorkAs(signature.copy(viewportGeneration = 13L)))
+        assertFalse(signature.sameRasterWorkAs(signature.copy(viewportId = 9L)))
+        assertFalse(signature.sameRasterWorkAs(signature.copy(selectedBucket = PdfScaleBucketId(1_600))))
+        assertFalse(signature.sameRasterWorkAs(signature.copy(visibleBase = emptyList())))
+    }
+
     @Test
     fun pressureOverridePersistsAcrossOrdinarySchedulesAtSameNormalBucket() {
         val requiredScale = 2.1f

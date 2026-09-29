@@ -1,7 +1,6 @@
 package com.lavacrafter.notes.data
 
 import android.util.Log
-import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import java.io.BufferedInputStream
@@ -13,6 +12,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.SyncFailedException
 import java.util.LinkedHashMap
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
@@ -73,9 +73,10 @@ class StrokeBranchStore(
                 }
             }
         }
-        debugLog {
+        Log.d(
+            TAG,
             "readOperations noteId=$noteId branchId=$branchId fileBytes=${operationFile.length()} ops=${operations.size} (${operationSummary(operations)}) stop=$breakReason"
-        }
+        )
         return operations
     }
 
@@ -89,9 +90,10 @@ class StrokeBranchStore(
             applyOperation(strokeMap, operation)
         }
 
-        debugLog {
+        Log.d(
+            TAG,
             "readMergedStrokeData noteId=$noteId branchId=$branchId snapshotStrokes=${snapshot?.strokes?.size ?: 0} ops=${operations.size} (${operationSummary(operations)}) merged=${strokeMap.size} pages=${strokeDataPageSummary(strokeMap.values)}"
-        }
+        )
         return strokeMap
     }
 
@@ -106,7 +108,7 @@ class StrokeBranchStore(
             return false
         }
         appendOperations(noteId, branchId, listOf(NoteOperation(type = OpType.ADD, stroke = strokeData)))
-        debugLog { "appendAdd noteId=$noteId branchId=$branchId strokeId=${stroke.id} points=${strokeData.points.size} pageIndex=${strokeData.pageIndex}" }
+        Log.d(TAG, "appendAdd noteId=$noteId branchId=$branchId strokeId=${stroke.id} points=${strokeData.points.size} pageIndex=${strokeData.pageIndex}")
         return true
     }
 
@@ -115,12 +117,12 @@ class StrokeBranchStore(
             return
         }
         appendOperations(noteId, branchId, listOf(NoteOperation(type = OpType.REMOVE_MANY, targetIds = targetIds)))
-        debugLog { "appendRemoveMany noteId=$noteId branchId=$branchId ids=${targetIds.size}" }
+        Log.d(TAG, "appendRemoveMany noteId=$noteId branchId=$branchId ids=${targetIds.size}")
     }
 
     fun appendClear(noteId: Long, branchId: String) {
         appendOperations(noteId, branchId, listOf(NoteOperation(type = OpType.CLEAR)))
-        debugLog { "appendClear noteId=$noteId branchId=$branchId" }
+        Log.d(TAG, "appendClear noteId=$noteId branchId=$branchId")
     }
 
     fun appendOperations(noteId: Long, branchId: String, operations: List<NoteOperation>) {
@@ -138,9 +140,10 @@ class StrokeBranchStore(
                 output.write(payload)
             }
         }
-        debugLog {
+        Log.d(
+            TAG,
             "appendOperations noteId=$noteId branchId=$branchId count=${operations.size} payloadBytes=$payloadBytes opsBytesAfter=${operationFile.length()}"
-        }
+        )
     }
 
     fun compact(noteId: Long, branchId: String, strokes: List<Stroke>): List<Stroke> {
@@ -155,10 +158,17 @@ class StrokeBranchStore(
 
         val mergedStrokes = mergedStrokeMap.values.toList()
         writeSnapshot(noteId, branchId, mergedStrokes)
-        debugLog {
+        Log.d(
+            TAG,
             "compact noteId=$noteId branchId=$branchId snapshotStrokes=${mergedStrokes.size} pages=${strokeDataPageSummary(mergedStrokes)}"
-        }
+        )
         return rebuildStrokes(noteId, branchId, mergedStrokes)
+    }
+
+    /** The page store owns the live strokes; fold the mirrored legacy log without UI materialization. */
+    fun compactPersistedOperations(noteId: Long, branchId: String) {
+        val merged = readMergedStrokeData(noteId, branchId).values.toList()
+        writeSnapshot(noteId, branchId, merged)
     }
 
     fun writeSnapshot(noteId: Long, branchId: String, strokes: List<StrokeData>) {
@@ -173,7 +183,7 @@ class StrokeBranchStore(
 
     fun initializeEmptyBranch(noteId: Long, branchId: String) {
         writeSnapshot(noteId, branchId, emptyList())
-        debugLog { "initializeEmptyBranch noteId=$noteId branchId=$branchId" }
+        Log.d(TAG, "initializeEmptyBranch noteId=$noteId branchId=$branchId")
     }
 
     fun deletePageElements(noteId: Long, branchId: String, pageId: Long) {
@@ -237,9 +247,10 @@ class StrokeBranchStore(
         if (droppedCount > 3) {
             Log.w(TAG, "rebuildStrokes noteId=$noteId branchId=$branchId droppedAdditional=${droppedCount - 3}")
         }
-        debugLog {
+        Log.d(
+            TAG,
             "rebuildStrokes noteId=$noteId branchId=$branchId mergedData=${strokeDataList.size} rebuilt=${rebuilt.size} dropped=$droppedCount pages=${strokePageSummary(rebuilt)}"
-        }
+        )
         if (rebuilt.isEmpty() && strokeDataList.isNotEmpty()) {
             Log.w(TAG, "rebuildStrokes rebuilt empty noteId=$noteId branchId=$branchId while mergedData=${strokeDataList.size}")
         }
@@ -277,8 +288,11 @@ class StrokeBranchStore(
 
     private fun writeSnapshotAtomically(snapshotFile: File, operationFile: File, snapshot: NoteSnapshot) {
         snapshots.write(snapshotFile, NoteSnapshot.serializer(), snapshot)
-        // Snapshot install precedes log truncation: replaying an old log over a new snapshot is idempotent.
-        FileOutputStream(operationFile, false).use { }
+        // Snapshot install precedes log truncation. A CLEAR in the old log is not idempotent
+        // over the new snapshot; the caller's recovery marker must outlive a durable truncation.
+        FileOutputStream(operationFile, false).use { output ->
+            try { output.fd.sync() } catch (_: SyncFailedException) { /* Robolectric FD */ }
+        }
     }
 
     private fun operationSummary(operations: List<NoteOperation>): String {
@@ -321,11 +335,5 @@ class StrokeBranchStore(
             .toSortedMap()
             .entries
             .joinToString(prefix = "[", postfix = "]") { entry -> "p${entry.key}:${entry.value}" }
-    }
-
-    private inline fun debugLog(message: () -> String) {
-        if (BuildConfig.DEBUG && Log.isLoggable(TAG, Log.DEBUG)) {
-            Log.d(TAG, message())
-        }
     }
 }

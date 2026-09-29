@@ -5,6 +5,10 @@ import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -15,6 +19,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
+import androidx.test.platform.app.InstrumentationRegistry
 import com.lavacrafter.notes.MainActivity
 import com.lavacrafter.notes.automation.DebugTestDiagnostics
 import com.lavacrafter.notes.automation.DeviceTestFixture
@@ -69,12 +74,7 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
             ),
         )
 
-        val tapStopAt = SystemClock.elapsedRealtime()
-        opened.surface.performTouchInput {
-            down(center)
-            advanceEventTime(32L)
-            up()
-        }
+        val tapStopAt = injectTapStop(opened)
         // No MOVE, pinch, or second tap is permitted after this stop gesture.
         record(
             fixture,
@@ -87,16 +87,24 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
 
         val settled = awaitSettledDemand(opened.noteId, tapStopAt, fastRevision)
         recordSettled(fixture, testId, settled, fastRevision, tapStopAt)
-        val complete = awaitHighComplete(opened.noteId, fastRevision)
+        // A completion redraw can publish later revisions/generations of the same stopped
+        // viewport. The newer exact-HIGH draw may reuse tiles rasterized by the stop demand.
+        val complete = awaitHighComplete(
+            opened.noteId,
+            settled,
+            notBeforeUptimeMs = tapStopAt,
+            completionNotBeforeUptimeMs = tapStopAt,
+            completionPolicy = HighCompletionPolicy.POST_STOP_GENERATION_REVISION_RANGE,
+        )
+        assertExactHighConvergence(complete)
         record(
             fixture,
             testId,
             "high-complete",
             mapOf(
-                "finalMissing" to finalMissing(opened.noteId, complete),
+                "finalMissing" to complete.sumOf(PdfRenderDebugSnapshot::missingVisibleTileCount),
             ),
         )
-        assertEquals(0, finalMissing(opened.noteId, complete))
         fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-fast-tap-stop-convergence")
     }
 
@@ -126,53 +134,48 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
             ),
         )
 
-        val thumb = awaitVisibleFastScrollThumb()
-        val surfaceBounds = opened.surface.fetchSemanticsNode().boundsInRoot
-        val thumbBounds = thumb.fetchSemanticsNode().boundsInRoot
-        val thumbCenterRoot = thumbBounds.center
-        val thumbCenterLocal = Offset(
-            x = thumbCenterRoot.x - surfaceBounds.left,
-            y = thumbCenterRoot.y - surfaceBounds.top,
-        )
-        val targetRoot = Offset(
-            x = thumbCenterRoot.x,
-            y = surfaceBounds.top + surfaceBounds.height * THUMB_RELEASE_TARGET_PROGRESS,
-        )
-        val targetLocal = Offset(
-            x = targetRoot.x - surfaceBounds.left,
-            y = targetRoot.y - surfaceBounds.top,
-        )
-        assertTrue("Thumb center must be inside canvas surface", surfaceBounds.contains(thumbCenterRoot))
-        assertTrue("Thumb release target must be inside canvas surface", surfaceBounds.contains(targetRoot))
-
-        var thumbReleasedAt = 0L
-        opened.surface.performTouchInput {
-            down(thumbCenterLocal)
-            advanceEventTime(48L)
-            moveTo(targetLocal)
-            advanceEventTime(120L)
-            up()
-            thumbReleasedAt = SystemClock.elapsedRealtime()
+        // Use the current input-space thumb geometry. A semantics query waits for the fling to
+        // idle, which can consume the fast-scroll interaction window.
+        val firstVisibleFastPage = DebugTestDiagnostics.pdfRenderSnapshotHistory(opened.noteId)
+            .asSequence()
+            .filter { it.viewportId == fast.viewportId }
+            .filter { it.viewportGeneration == fast.viewportGeneration }
+            .filter { it.demandRevision == fast.demandRevision }
+            .mapNotNull(PdfRenderDebugSnapshot::pageIndex)
+            .minOrNull() ?: requireNotNull(fast.pageIndex)
+        var thumbSnapshot = DebugTestDiagnostics.latestCanvasFastScrollSnapshot(opened.noteId)
+        composeRule.waitUntil(1_000L) {
+            thumbSnapshot = DebugTestDiagnostics.latestCanvasFastScrollSnapshot(opened.noteId)
+            thumbSnapshot?.observedUptimeMs?.let { it >= fast.observedUptimeMs } == true
         }
+        val currentThumb = requireNotNull(thumbSnapshot)
+        val downScreenX = opened.screenLeft + currentThumb.thumbCenterX
+        val downScreenY = opened.screenTop + currentThumb.thumbCenterY
+        val targetScreenX = downScreenX
+        val targetScreenY = opened.screenTop + currentThumb.trackTop +
+            (currentThumb.trackBottom - currentThumb.trackTop - currentThumb.thumbHeight) *
+            THUMB_RELEASE_TARGET_PROGRESS + currentThumb.thumbHeight / 2f
+        assertTrue("Estimated thumb DOWN must be inside canvas surface", downScreenY in opened.screenTop..opened.screenBottom)
+        assertTrue("Thumb release target must be inside canvas surface", targetScreenY in opened.screenTop..opened.screenBottom)
+        val thumbDragStartedAt = SystemClock.elapsedRealtime()
+        injectTouchGesture(downScreenX, downScreenY, targetScreenX, targetScreenY, 168L)
+        val thumbReleasedAt = SystemClock.elapsedRealtime()
         record(
             fixture,
             testId,
             "thumb-release",
             mapOf(
                 "fastDemandRevision" to fastRevision,
-                "thumbBoundsRootLeft" to thumbBounds.left,
-                "thumbBoundsRootTop" to thumbBounds.top,
-                "thumbBoundsRootRight" to thumbBounds.right,
-                "thumbBoundsRootBottom" to thumbBounds.bottom,
-                "surfaceBoundsRootLeft" to surfaceBounds.left,
-                "surfaceBoundsRootTop" to surfaceBounds.top,
-                "surfaceBoundsRootRight" to surfaceBounds.right,
-                "surfaceBoundsRootBottom" to surfaceBounds.bottom,
-                "downLocalX" to thumbCenterLocal.x,
-                "downLocalY" to thumbCenterLocal.y,
-                "targetLocalX" to targetLocal.x,
-                "targetLocalY" to targetLocal.y,
+                "fastPageIndex" to fast.pageIndex,
+                "firstVisibleFastPage" to firstVisibleFastPage,
+                "thumbCenterX" to downScreenX,
+                "thumbCenterY" to downScreenY,
+                "downScreenX" to downScreenX,
+                "downScreenY" to downScreenY,
+                "targetScreenX" to targetScreenX,
+                "targetScreenY" to targetScreenY,
                 "targetProgress" to THUMB_RELEASE_TARGET_PROGRESS,
+                "thumbDragStartedAt" to thumbDragStartedAt,
                 "thumbReleasedAt" to thumbReleasedAt,
             ),
         )
@@ -195,20 +198,27 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         assertTrue(
             "Expected a fresh visible SETTLED demand revision",
             settled.all { snapshot ->
-                snapshot.motionState == PdfViewportMotionState.SETTLED.name &&
+                snapshot.demandMotionState == PdfViewportMotionState.SETTLED.name &&
                     (snapshot.demandRevision ?: Long.MIN_VALUE) > fastRevision &&
                     (snapshot.coordinatorVisibleRequiredCount ?: 0) > 0
             },
+        )
+        assertTrue(
+            "Thumb drag did not reach the target document region; pages=${settled.mapNotNull { it.pageIndex }}",
+            settled.all { (it.pageIndex ?: -1) >= THUMB_RELEASE_MIN_PAGE_INDEX },
         )
         recordSettled(fixture, testId, settled, fastRevision, thumbReleasedAt)
 
         val completionDeadline = thumbReleasedAt + HIGH_COMPLETION_TIMEOUT_MS
         val complete = awaitHighComplete(
             noteId = opened.noteId,
-            fastRevision = fastRevision,
+            settled = settled,
             notBeforeUptimeMs = thumbReleasedAt,
             timeoutMillis = (completionDeadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L),
             noLaterThanUptimeMs = completionDeadline,
+            completionPolicy = HighCompletionPolicy.SAME_GENERATION_REVISION_RANGE,
+            completionNotBeforeUptimeMs = thumbDragStartedAt,
+            minimumCompletionRevision = fastRevision + 1L,
         )
         val highCompletePublishedAt = complete.maxOf(PdfRenderDebugSnapshot::observedUptimeMs)
         val completionMs = highCompletePublishedAt - thumbReleasedAt
@@ -218,8 +228,7 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         )
         val finalMissingVisible = complete.sumOf { it.missingVisibleTileCount }
         val finalMissingCoordinator = complete.sumOf { it.coordinatorMissingVisibleCount ?: 0 }
-        assertEquals(0, finalMissingVisible)
-        assertEquals(0, finalMissingCoordinator)
+        assertExactHighConvergence(complete)
         record(
             fixture,
             testId,
@@ -261,23 +270,34 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         )
 
         // Deliberately do not send any event after fling release.
-        val settled = awaitSettledDemand(opened.noteId, flingReleasedAt, fastRevision)
+        val settled = awaitSettledDemand(
+            noteId = opened.noteId,
+            notBeforeUptimeMs = flingReleasedAt,
+            fastRevision = fastRevision,
+            stableForMillis = NATURAL_STOP_STABILITY_MS,
+        )
         val settledPublishedAt = settled.maxOf(PdfRenderDebugSnapshot::observedUptimeMs)
         assertTrue(
             "Natural stop SETTLED publication exceeded 10s: ${settledPublishedAt - flingReleasedAt}ms",
             settledPublishedAt - flingReleasedAt in 0L..STOP_CONVERGENCE_TIMEOUT_MS,
         )
         recordSettled(fixture, testId, settled, fastRevision, flingReleasedAt)
-        val complete = awaitHighComplete(opened.noteId, fastRevision)
+        val complete = awaitHighComplete(
+            opened.noteId,
+            settled,
+            notBeforeUptimeMs = flingReleasedAt,
+            completionNotBeforeUptimeMs = flingReleasedAt,
+            completionPolicy = HighCompletionPolicy.POST_STOP_GENERATION_REVISION_RANGE,
+        )
+        assertExactHighConvergence(complete)
         record(
             fixture,
             testId,
             "high-complete",
             mapOf(
-                "finalMissing" to finalMissing(opened.noteId, complete),
+                "finalMissing" to complete.sumOf(PdfRenderDebugSnapshot::missingVisibleTileCount),
             ),
         )
-        assertEquals(0, finalMissing(opened.noteId, complete))
         fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-fast-natural-stop-convergence")
     }
 
@@ -309,15 +329,26 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         val surface = composeRule.onAllNodesWithTag("canvas-surface")[0]
         surface.assertIsDisplayed()
         awaitInitialRenderBaseline(noteId)
-        return OpenFixture(noteId, surface)
+        val rootLocation = IntArray(2)
+        composeRule.activity.findViewById<View>(android.R.id.content).getLocationOnScreen(rootLocation)
+        val surfaceBounds = surface.fetchSemanticsNode().boundsInRoot
+        return OpenFixture(
+            noteId = noteId,
+            surface = surface,
+            screenLeft = rootLocation[0] + surfaceBounds.left,
+            screenTop = rootLocation[1] + surfaceBounds.top,
+            screenRight = rootLocation[0] + surfaceBounds.right,
+            screenBottom = rootLocation[1] + surfaceBounds.bottom,
+        )
     }
 
     private fun performFastFling(surface: SemanticsNodeInteraction) {
         surface.performTouchInput {
             down(center)
             moveBy(Offset(0f, -120f), delayMillis = 16L)
-            moveBy(Offset(0f, -520f), delayMillis = 16L)
-            moveBy(Offset(0f, -520f), delayMillis = 16L)
+            repeat(FAST_FLING_SEGMENT_COUNT) {
+                moveBy(Offset(0f, -520f), delayMillis = 16L)
+            }
             up()
         }
     }
@@ -338,18 +369,6 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         }
         assertNotNull("Expected PDF motion snapshot for note=$noteId", result)
         return requireNotNull(result)
-    }
-
-    private fun awaitVisibleFastScrollThumb(): SemanticsNodeInteraction {
-        val thumb = composeRule.onNodeWithTag(FAST_SCROLL_THUMB_TAG)
-        composeRule.waitUntil(5_000L) {
-            composeRule.onAllNodesWithTag(FAST_SCROLL_THUMB_TAG).fetchSemanticsNodes().size == 1 &&
-                runCatching {
-                    thumb.assertIsDisplayed()
-                }.isSuccess
-        }
-        thumb.assertIsDisplayed()
-        return thumb
     }
 
     /**
@@ -374,10 +393,14 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
                 .mapNotNull { pageSnapshots ->
                     pageSnapshots.maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs)
                 }
-            val generations = latestByPage.mapNotNull { it.viewportGeneration }.toSet()
-            val ready = latestByPage.isNotEmpty() &&
-                generations.size == 1 &&
-                latestByPage.all { snapshot ->
+            // The debug bridge intentionally retains one snapshot for pages which have left the
+            // viewport. Only the newest generation represents the current viewport baseline;
+            // older retained pages must not make a complete current demand look incomplete.
+            val currentGeneration = latestByPage.maxOfOrNull { it.viewportGeneration ?: Long.MIN_VALUE }
+            val currentGenerationSnapshots = latestByPage.filter { it.viewportGeneration == currentGeneration }
+            val ready = currentGeneration != null &&
+                currentGenerationSnapshots.isNotEmpty() &&
+                currentGenerationSnapshots.all { snapshot ->
                     snapshot.visibleTileCount > 0 &&
                     snapshot.missingVisibleTileCount == 0 &&
                     (snapshot.coordinatorVisibleRequiredCount ?: 0) > 0 &&
@@ -390,7 +413,7 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
                 stableSinceUptimeMs = 0L
                 return@waitUntil false
             }
-            val signature = latestByPage
+            val signature = currentGenerationSnapshots
                 .sortedBy { it.pageIndex }
                 .joinToString("|") { snapshot ->
                     listOf(
@@ -420,22 +443,51 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         fastRevision: Long,
         timeoutMillis: Long = STOP_CONVERGENCE_TIMEOUT_MS,
         noLaterThanUptimeMs: Long? = null,
+        stableForMillis: Long = 0L,
     ): List<PdfRenderDebugSnapshot> {
         var result = emptyList<PdfRenderDebugSnapshot>()
         // A real fling can remain active for more than two seconds on the acceptance tablet;
         // this bound covers its natural stop as well as the post-stop PDF demand publication.
         composeRule.waitUntil(timeoutMillis) {
-            result = DebugTestDiagnostics.pdfRenderSnapshotHistory(noteId)
+            val history = DebugTestDiagnostics.pdfRenderSnapshotHistory(noteId)
+            val candidates = history
                 .filter { it.observedUptimeMs >= notBeforeUptimeMs }
                 .filter { noLaterThanUptimeMs == null || it.observedUptimeMs <= noLaterThanUptimeMs }
-                .filter { it.motionState == PdfViewportMotionState.SETTLED.name }
+                .filter { it.demandMotionState == PdfViewportMotionState.SETTLED.name }
+                .filter(::isCurrentDemandSnapshot)
                 .filter { (it.demandRevision ?: Long.MIN_VALUE) > fastRevision }
-            val settledGeneration = result.mapNotNull { it.viewportGeneration }.maxOrNull()
-            result = result.filter { settledGeneration == null || it.viewportGeneration == settledGeneration }
-                .groupBy { it.pageIndex }
+            val candidateGeneration = candidates.mapNotNull(PdfRenderDebugSnapshot::viewportGeneration).maxOrNull()
+            val currentGeneration = candidates.filter { it.viewportGeneration == candidateGeneration }
+            // Completion redraws can publish several revisions for the same stopped viewport.
+            // The first SETTLED revision is the stop demand; selecting the latest one would turn
+            // a genuine completion into a later warm-cache revision with zero new raster events.
+            result = currentGeneration
+                .groupBy { requireNotNull(it.demandRevision) }
+                .toSortedMap()
                 .values
-                .mapNotNull { snapshots -> snapshots.maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs) }
-            result.isNotEmpty() && result.all { (it.coordinatorVisibleRequiredCount ?: 0) > 0 }
+                .map { revisionSnapshots ->
+                    revisionSnapshots
+                        .groupBy(PdfRenderDebugSnapshot::pageIndex)
+                        .values
+                        .mapNotNull { pageSnapshots ->
+                            pageSnapshots.maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs)
+                        }
+                }
+                .firstOrNull { snapshots ->
+                    snapshots.isNotEmpty() && snapshots.all {
+                        it.visibleTileCount > 0 && (it.coordinatorVisibleRequiredCount ?: 0) > 0
+                    }
+                }
+                .orEmpty()
+            val settledGeneration = result.firstOrNull()?.viewportGeneration
+            val newestGeneration = history
+                .filter { it.observedUptimeMs >= notBeforeUptimeMs }
+                .maxOfOrNull { it.viewportGeneration ?: Long.MIN_VALUE }
+            val settledPublishedAt = result.maxOfOrNull(PdfRenderDebugSnapshot::observedUptimeMs) ?: Long.MAX_VALUE
+            result.isNotEmpty() &&
+                result.all { (it.coordinatorVisibleRequiredCount ?: 0) > 0 } &&
+                settledGeneration == newestGeneration &&
+                SystemClock.elapsedRealtime() - settledPublishedAt >= stableForMillis
         }
         assertTrue("Expected FAST -> SETTLED transition; snapshots=$result", result.isNotEmpty())
         assertTrue(result.all { (it.coordinatorVisibleRequiredCount ?: 0) > 0 })
@@ -444,39 +496,213 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
 
     private fun awaitHighComplete(
         noteId: Long,
-        fastRevision: Long,
+        settled: List<PdfRenderDebugSnapshot>,
         notBeforeUptimeMs: Long = Long.MIN_VALUE,
         timeoutMillis: Long = HIGH_COMPLETION_TIMEOUT_MS,
         noLaterThanUptimeMs: Long? = null,
+        completionPolicy: HighCompletionPolicy = HighCompletionPolicy.SAME_REVISION,
+        completionNotBeforeUptimeMs: Long = notBeforeUptimeMs,
+        minimumCompletionRevision: Long? = null,
     ): List<PdfRenderDebugSnapshot> {
         var result = emptyList<PdfRenderDebugSnapshot>()
-        composeRule.waitUntil(timeoutMillis) {
+        require(settled.isNotEmpty()) { "A non-empty stop snapshot is required for HIGH convergence" }
+        val stopRevision = requireNotNull(settled.mapNotNull(PdfRenderDebugSnapshot::demandRevision).minOrNull())
+        val stopGeneration = requireNotNull(settled.mapNotNull(PdfRenderDebugSnapshot::viewportGeneration).minOrNull())
+        val completionRevisionFloor = minimumCompletionRevision ?: stopRevision
+        require(settled.mapNotNull(PdfRenderDebugSnapshot::pageIndex).isNotEmpty()) {
+            "Stop snapshot must describe at least one visible PDF page"
+        }
+        try {
+            composeRule.waitUntil(timeoutMillis) {
+            val visibleHighCompletions = DebugTestDiagnostics.pdfVisibleHighCompletionHistory(noteId)
+                .filter { it.observedUptimeMs >= completionNotBeforeUptimeMs }
+                .filter { noLaterThanUptimeMs == null || it.observedUptimeMs <= noLaterThanUptimeMs }
             result = DebugTestDiagnostics.pdfRenderSnapshotHistory(noteId)
                 .filter { it.observedUptimeMs >= notBeforeUptimeMs }
                 .filter { noLaterThanUptimeMs == null || it.observedUptimeMs <= noLaterThanUptimeMs }
-                .filter { it.motionState == PdfViewportMotionState.SETTLED.name }
-                .filter { (it.demandRevision ?: Long.MIN_VALUE) > fastRevision }
-                .groupBy { it.pageIndex }
+                .filter { it.demandMotionState == PdfViewportMotionState.SETTLED.name }
+                .filter(::isCurrentDemandSnapshot)
+                .filter { (it.demandRevision ?: Long.MIN_VALUE) >= stopRevision }
+                // Viewport snapshots can be republished while the stopped canvas settles its
+                // transform. Completion must be from the current post-stop generation, not the
+                // generation that happened to publish the first SETTLED demand.
+                .let { snapshots ->
+                    val currentGeneration = snapshots.maxOfOrNull { it.viewportGeneration ?: Long.MIN_VALUE }
+                    snapshots.filter { it.viewportGeneration == currentGeneration }
+                }
+                .groupBy { requireNotNull(it.demandRevision) }
+                .toSortedMap()
                 .values
-                .mapNotNull { snapshots -> snapshots.maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs) }
-            result.isNotEmpty() && result.all { snapshot ->
-                snapshot.visibleTileCount > 0 &&
-                snapshot.missingVisibleTileCount == 0 &&
-                snapshot.coordinatorMissingVisibleCount == 0 &&
-                (snapshot.coordinatorVisibleRequiredCount ?: 0) > 0
+                .map { revisionSnapshots ->
+                    revisionSnapshots
+                        .groupBy(PdfRenderDebugSnapshot::pageIndex)
+                        .values
+                        .mapNotNull { pageSnapshots ->
+                            pageSnapshots.maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs)
+                        }
+                }
+                .firstOrNull { snapshots ->
+                    val revision = requireNotNull(snapshots.firstOrNull()?.demandRevision)
+                    val generation = requireNotNull(snapshots.firstOrNull()?.viewportGeneration)
+                    val expectedPages = snapshots.mapNotNull(PdfRenderDebugSnapshot::pageIndex).toSet()
+                    expectedPages.isNotEmpty() &&
+                        snapshots.all(::isExactHighConverged) &&
+                        visibleHighCompletions.any { completion ->
+                            completionPolicy.matches(
+                                completionRevision = completion.demandRevision,
+                                minimumRevision = completionRevisionFloor,
+                                snapshotRevision = revision,
+                            ) &&
+                                completion.viewportId == snapshots.first().viewportId &&
+                                completionPolicy.matchesGeneration(
+                                    completion.viewportGeneration,
+                                    stopGeneration,
+                                    generation,
+                                ) &&
+                                completion.pageIndex in expectedPages
+                        }
+                }
+                .orEmpty()
+                result.isNotEmpty()
             }
+        } catch (error: androidx.compose.ui.test.ComposeTimeoutException) {
+            throw AssertionError(
+                "No current exact-HIGH completion; settled=$settled " +
+                    "completions=${DebugTestDiagnostics.pdfVisibleHighCompletionHistory(noteId)} " +
+                    "snapshots=${DebugTestDiagnostics.pdfRenderSnapshots(noteId)}",
+                error,
+            )
         }
+        assertTrue(
+            "Expected non-empty exact HIGH snapshots with current-revision raster completion; settled=$settled",
+            result.isNotEmpty(),
+        )
         return result
     }
 
-    private fun finalMissing(noteId: Long, settled: List<PdfRenderDebugSnapshot>): Int {
-        val generation = settled.mapNotNull { it.viewportGeneration }.maxOrNull()
-        return DebugTestDiagnostics.pdfRenderSnapshotHistory(noteId)
-            .filter { generation == null || it.viewportGeneration == generation }
-            .groupBy { it.pageIndex }
-            .values
-            .mapNotNull { snapshots -> snapshots.maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs) }
-            .sumOf { it.missingVisibleTileCount }
+    private fun isCurrentDemandSnapshot(snapshot: PdfRenderDebugSnapshot): Boolean =
+        snapshot.demandRevision != null &&
+            snapshot.coordinatorDemandRevision == snapshot.demandRevision &&
+            snapshot.demandViewportGeneration == snapshot.viewportGeneration
+
+    private fun isExactHighConverged(snapshot: PdfRenderDebugSnapshot): Boolean =
+        snapshot.visibleTileCount > 0 &&
+            snapshot.cachedVisibleTileCount == snapshot.visibleTileCount &&
+            snapshot.missingVisibleTileCount == 0 &&
+            (snapshot.coordinatorVisibleRequiredCount ?: 0) > 0 &&
+            snapshot.coordinatorMissingVisibleCount == 0 &&
+            (snapshot.highCacheEntries ?: 0) > 0 &&
+            snapshot.drawnExactHighTileCount == snapshot.visibleTileCount &&
+            snapshot.drawnHighBucketPermille == snapshot.targetHighBucketPermille &&
+            (snapshot.terminalVisibleFailureCount ?: 0) == 0 &&
+            snapshot.pressureReplanAwaitingRepublish == false &&
+            snapshot.qualityDegraded == false &&
+            (snapshot.allocatorCapBytes ?: 0L) > 0L &&
+            (snapshot.allocatorGrantedBytes ?: Long.MAX_VALUE) <= (snapshot.allocatorCapBytes ?: -1L)
+
+    private fun assertExactHighConvergence(snapshots: List<PdfRenderDebugSnapshot>) {
+        assertTrue("Final PDF snapshots must not be empty", snapshots.isNotEmpty())
+        assertTrue("Final PDF snapshots must describe the current demand", snapshots.all(::isCurrentDemandSnapshot))
+        assertTrue("Final PDF snapshots must be exact HIGH: $snapshots", snapshots.all(::isExactHighConverged))
+    }
+
+    /** Injects without Compose idling, so DOWN reaches the canvas while the fling is still active. */
+    private fun injectTapStop(opened: OpenFixture): Long {
+        val x = (opened.screenLeft + opened.screenRight) / 2f
+        val y = (opened.screenTop + opened.screenBottom) / 2f
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val downTime = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0).apply {
+            source = InputDevice.SOURCE_TOUCHSCREEN
+        }
+        try {
+            assertTrue("Failed to inject tap DOWN", automation.injectInputEvent(down, true))
+        } finally {
+            down.recycle()
+        }
+        SystemClock.sleep(32L)
+        val upTime = SystemClock.uptimeMillis()
+        val up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, x, y, 0).apply {
+            source = InputDevice.SOURCE_TOUCHSCREEN
+        }
+        try {
+            assertTrue("Failed to inject tap UP", automation.injectInputEvent(up, true))
+        } finally {
+            up.recycle()
+        }
+        return SystemClock.elapsedRealtime()
+    }
+
+    private fun injectTouchGesture(
+        downX: Float,
+        downY: Float,
+        upX: Float,
+        upY: Float,
+        moveDurationMs: Long,
+    ) {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val downTime = SystemClock.uptimeMillis()
+        fun inject(action: Int, eventTime: Long, x: Float, y: Float) {
+            val properties = MotionEvent.PointerProperties().apply {
+                id = 0
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            }
+            val coordinates = MotionEvent.PointerCoords().apply {
+                this.x = x
+                this.y = y
+                pressure = 1f
+                // The SM-X730 palm gate treats size >= 0.8 as a palm. UiAutomation does not
+                // populate a physical finger ellipse, so use a normal small-contact value.
+                size = 0.1f
+            }
+            val event = MotionEvent.obtain(
+                downTime,
+                eventTime,
+                action,
+                1,
+                arrayOf(properties),
+                arrayOf(coordinates),
+                0,
+                0,
+                1f,
+                1f,
+                0,
+                0,
+                InputDevice.SOURCE_TOUCHSCREEN,
+                0,
+            )
+            try {
+                assertTrue("Failed to inject touch action=$action", automation.injectInputEvent(event, true))
+            } finally {
+                event.recycle()
+            }
+        }
+        inject(MotionEvent.ACTION_DOWN, downTime, downX, downY)
+        // Palm confirmation and the fast-scroll interaction each need an observed MOVE after
+        // their confirmation windows. Keep those confirmation MOVEs near the thumb. The move
+        // that admits the fast-scroll interaction deliberately returns the original progress,
+        // so a following target MOVE is required to apply the jump.
+        val moveIntervalMs = (moveDurationMs / 3L).coerceAtLeast(80L)
+        val touchSlop = ViewConfiguration.get(composeRule.activity).scaledTouchSlop.toFloat()
+        val firstConfirmationY = (downY + touchSlop * 2f)
+            .coerceAtMost(upY)
+        // Distinct coordinates prevent the input dispatcher from coalescing the two confirming
+        // MOVEs before CanvasFastScrollInteraction observes them.
+        val secondConfirmationY = (downY + touchSlop * 4f)
+            .coerceAtMost(upY)
+        SystemClock.sleep(moveIntervalMs)
+        inject(MotionEvent.ACTION_MOVE, SystemClock.uptimeMillis(), downX, firstConfirmationY)
+        SystemClock.sleep(moveIntervalMs)
+        inject(MotionEvent.ACTION_MOVE, SystemClock.uptimeMillis(), downX, secondConfirmationY)
+        SystemClock.sleep(moveIntervalMs)
+        inject(MotionEvent.ACTION_MOVE, SystemClock.uptimeMillis(), upX, upY)
+        SystemClock.sleep(moveIntervalMs)
+        // Keep this distinct from the admission MOVE: Android may coalesce an unchanged MOVE
+        // before the canvas input route receives it.
+        inject(MotionEvent.ACTION_MOVE, SystemClock.uptimeMillis(), upX, upY - 2f)
+        SystemClock.sleep(moveIntervalMs)
+        inject(MotionEvent.ACTION_MOVE, SystemClock.uptimeMillis(), upX, upY)
+        inject(MotionEvent.ACTION_UP, SystemClock.uptimeMillis(), upX, upY)
     }
 
     private fun recordSettled(
@@ -559,17 +785,46 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
     private data class OpenFixture(
         val noteId: Long,
         val surface: SemanticsNodeInteraction,
+        val screenLeft: Float,
+        val screenTop: Float,
+        val screenRight: Float,
+        val screenBottom: Float,
     )
+
+    private enum class HighCompletionPolicy {
+        SAME_REVISION,
+        SAME_GENERATION_REVISION_RANGE,
+        POST_STOP_GENERATION_REVISION_RANGE;
+
+        fun matches(
+            completionRevision: Long,
+            minimumRevision: Long,
+            snapshotRevision: Long,
+        ): Boolean = when (this) {
+            SAME_REVISION -> completionRevision == snapshotRevision
+            SAME_GENERATION_REVISION_RANGE,
+            POST_STOP_GENERATION_REVISION_RANGE -> completionRevision in minimumRevision..snapshotRevision
+        }
+
+        fun matchesGeneration(completion: Long, stop: Long, snapshot: Long): Boolean = when (this) {
+            POST_STOP_GENERATION_REVISION_RANGE -> completion in stop..snapshot
+            SAME_REVISION, SAME_GENERATION_REVISION_RANGE -> completion == snapshot
+        }
+    }
 
     private companion object {
         const val INITIAL_BASELINE_STABILITY_MS = 250L
         const val STOP_CONVERGENCE_TIMEOUT_MS = 10_000L
+        const val NATURAL_STOP_STABILITY_MS = 250L
         const val THUMB_RELEASE_STOP_CONVERGENCE_TIMEOUT_MS = 2_000L
         const val HIGH_COMPLETION_TIMEOUT_MS = 10_000L
-        const val THUMB_RELEASE_TARGET_PROGRESS = 0.75f
-        const val FAST_SCROLL_THUMB_TAG = "fast-scroll-thumb"
+        // Target a page beyond the preceding fling's warmed working set so this release proves
+        // visible HIGH raster completion rather than a warm-cache draw.
+        const val THUMB_RELEASE_TARGET_PROGRESS = 0.90f
+        const val THUMB_RELEASE_MIN_PAGE_INDEX = 24
         // Keep enough document beyond the initial viewport for the device's inertial fling to
         // settle on a PDF page rather than in the trailing canvas space.
-        const val PAGE_COUNT = 16
+        const val PAGE_COUNT = 32
+        const val FAST_FLING_SEGMENT_COUNT = 8
     }
 }

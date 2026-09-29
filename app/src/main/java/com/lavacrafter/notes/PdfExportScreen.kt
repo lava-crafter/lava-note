@@ -44,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +57,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -69,7 +71,11 @@ import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.PageSpec
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
 private const val MIN_CUSTOM_DPI = 72
@@ -202,7 +208,10 @@ fun PdfExportScreen(
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
-                        items(pageSelectionResult.getOrNull()?.pageIndices ?: emptyList()) { pageIndex ->
+                        items(
+                            items = pageSelectionResult.getOrNull()?.pageIndices ?: emptyList(),
+                            key = { pageIndex -> pageIndex },
+                        ) { pageIndex ->
                             pageLayout.pageSpec(pageIndex)?.let { pageSpec ->
                                 PdfExportPreviewPage(
                                     noteId = noteId,
@@ -411,7 +420,7 @@ private fun PdfExportPreviewList(
                 fontWeight = FontWeight.SemiBold,
             )
         }
-        items(pageIndices) { pageIndex ->
+        items(items = pageIndices, key = { pageIndex -> pageIndex }) { pageIndex ->
             pageLayout.pageSpec(pageIndex)?.let { pageSpec ->
                 PdfExportPreviewPage(
                     noteId = noteId,
@@ -447,8 +456,10 @@ private fun PdfExportPreviewPage(
     labelColor: Color = Color.White,
 ) {
     val context = LocalContext.current
+    val previewWidthPx = with(LocalDensity.current) { 310.dp.roundToPx().coerceAtLeast(1) }
     val bitmapState by produceState<Bitmap?>(
         initialValue = null,
+        previewWidthPx,
         pageSpec.index,
         drawingData.contentRevision,
         mathWidgets.hashCode(),
@@ -457,34 +468,54 @@ private fun PdfExportPreviewPage(
         colorMode,
         mathRenderConfig,
     ) {
-        value = withContext(Dispatchers.Default) {
-            val targetWidth = 620
-            val outputScale = targetWidth / pageSpec.widthPx.coerceAtLeast(1f)
-            val targetHeight = (pageSpec.heightPx * outputScale).roundToInt().coerceAtLeast(1)
-            val bitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
-            val handlesByPath = LinkedHashMap<String, PdfiumDocumentHandle>()
-            try {
-                NotePdfPagePainter(context.applicationContext).drawPage(
-                    canvas = canvas,
-                    noteId = noteId,
-                    drawingData = drawingData,
-                    mathWidgets = mathWidgets,
-                    pageLayout = pageLayout,
-                    pageSpec = pageSpec,
-                    canvasConfig = canvasConfig,
-                    pageContents = pageContents,
-                    imageObjects = imageObjects,
-                    noteContentFileStore = noteContentFileStore,
-                    handlesByPath = handlesByPath,
-                    outputScale = outputScale,
-                    colorMode = colorMode,
-                    mathRenderConfig = mathRenderConfig,
-                )
-            } finally {
-                handlesByPath.values.forEach { handle -> runCatching { handle.close() } }
+        val producerJob = currentCoroutineContext()[Job]
+        val allocatedBitmap = AtomicReference<Bitmap?>()
+        try {
+            val renderedBitmap = withContext(Dispatchers.Default) {
+                val targetWidth = previewWidthPx
+                val outputScale = targetWidth / pageSpec.widthPx.coerceAtLeast(1f)
+                val targetHeight = (pageSpec.heightPx * outputScale).roundToInt().coerceAtLeast(1)
+                val bitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+                allocatedBitmap.set(bitmap)
+                val canvas = Canvas(bitmap)
+                val handlesByPath = LinkedHashMap<String, PdfiumDocumentHandle>()
+                try {
+                    NotePdfPagePainter(context.applicationContext).drawPage(
+                        canvas = canvas,
+                        noteId = noteId,
+                        drawingData = drawingData,
+                        mathWidgets = mathWidgets,
+                        pageLayout = pageLayout,
+                        pageSpec = pageSpec,
+                        canvasConfig = canvasConfig,
+                        pageContents = pageContents,
+                        imageObjects = imageObjects,
+                        noteContentFileStore = noteContentFileStore,
+                        handlesByPath = handlesByPath,
+                        outputScale = outputScale,
+                        colorMode = colorMode,
+                        mathRenderConfig = mathRenderConfig,
+                        isCanceled = { producerJob?.isActive == false },
+                    )
+                } finally {
+                    handlesByPath.values.forEach { handle -> runCatching { handle.close() } }
+                }
+                bitmap
             }
-            bitmap
+            currentCoroutineContext().ensureActive()
+            value = renderedBitmap
+            allocatedBitmap.compareAndSet(renderedBitmap, null)
+        } finally {
+            allocatedBitmap.getAndSet(null)?.let { bitmap ->
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
+        }
+    }
+    DisposableEffect(bitmapState) {
+        onDispose {
+            bitmapState?.let { bitmap ->
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
         }
     }
 

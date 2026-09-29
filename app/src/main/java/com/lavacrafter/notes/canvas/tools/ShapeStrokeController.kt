@@ -40,9 +40,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
 import kotlin.math.hypot
 import kotlin.math.max
 
@@ -75,26 +75,26 @@ internal class ShapeStrokeController(
 
     private var nextRecognitionId = 1L
     private val activeRecognitions = mutableMapOf<Long, ActiveRecognition>()
-    private val recognitionGate = Semaphore(permits = 1)
+    private val recognitionPermit = Semaphore(1)
 
     fun flush(reason: String = "manual") {
-        debug("flush_requested", "reason=$reason pending=${pendingShapeStrokes.size} active=${activeRecognitions.size}")
+        debug("flush_requested") { "reason=$reason pending=${pendingShapeStrokes.size} active=${activeRecognitions.size}" }
         if (isSynchronousFlushReason(reason)) {
-            debug("flush_as_raw", "reason=$reason")
+            debug("flush_as_raw") { "reason=$reason" }
             commitAllCapturedInkAsRaw()
             return
         }
         if (pendingShapeStrokes.isEmpty()) {
             state.pendingShapeRecognitionJob?.cancel()
             state.pendingShapeRecognitionJob = null
-            debug("flush_empty", "reason=$reason")
+            debug("flush_empty") { "reason=$reason" }
             return
         }
 
         val strokesToRecognize = pendingShapeStrokes.toList()
         val branchId = pendingShapeBranchIds[strokesToRecognize.first().id]
         if (branchId == null) {
-            debug("flush_missing_branch", "reason=$reason firstStrokeId=${strokesToRecognize.first().id}")
+            debug("flush_missing_branch") { "reason=$reason firstStrokeId=${strokesToRecognize.first().id}" }
             return
         }
         val options = ShapeRecognitionOptions(
@@ -109,13 +109,13 @@ internal class ShapeStrokeController(
 
         val recognitionId = nextRecognitionId++
         val job = shapeRecognitionScope.launch(Dispatchers.Default, start = CoroutineStart.LAZY) {
-            val startedNanos = SystemClock.elapsedRealtimeNanos()
-            debug(
-                "recognition_started",
-                "recognitionId=$recognitionId reason=$reason mode=${options.mode} regular=${options.regularShapeEnabled} " +
-                    "strokes=${strokesToRecognize.size} points=${strokesToRecognize.sumOf { it.points.size }}",
-            )
-            val pipelineResult = recognitionGate.withPermit {
+            var startedNanos = 0L
+            val pipelineResult = recognitionPermit.withPermit {
+                startedNanos = SystemClock.elapsedRealtimeNanos()
+                debug("recognition_started") {
+                    "recognitionId=$recognitionId reason=$reason mode=${options.mode} regular=${options.regularShapeEnabled} " +
+                    "strokes=${strokesToRecognize.size} points=${strokesToRecognize.sumOf { it.points.size }}"
+                }
                 ShapeRecognitionPipeline.recognize(
                     strokes = strokesToRecognize.map { it.points },
                     options = options,
@@ -124,21 +124,20 @@ internal class ShapeStrokeController(
             val durationMs = (SystemClock.elapsedRealtimeNanos() - startedNanos) / 1_000_000f
             val acceptedResult = pipelineResult.outcome as? ShapeRecognitionOutcome.Accepted
             val rejectedResult = pipelineResult.outcome as? ShapeRecognitionOutcome.Rejected
-            debug(
-                "recognition_finished",
+            debug("recognition_finished") {
                 "recognitionId=$recognitionId durationMs=$durationMs result=${acceptedResult?.type ?: "rejected"} " +
                     "confidence=${acceptedResult?.confidence ?: 0f} rejection=${rejectedResult?.reason ?: "none"} " +
-                    "metrics=${acceptedResult?.metrics ?: rejectedResult?.metrics}",
-            )
+                    "metrics=${acceptedResult?.metrics ?: rejectedResult?.metrics}"
+            }
             withContext(Dispatchers.Main.immediate) {
                 if (activeRecognitions.remove(recognitionId) == null) {
-                    debug("recognition_stale", "recognitionId=$recognitionId")
+                    debug("recognition_stale") { "recognitionId=$recognitionId" }
                     return@withContext
                 }
                 val accepted = pipelineResult.outcome as? ShapeRecognitionOutcome.Accepted
                 val outputStroke = accepted?.let { buildRecognizedStroke(strokesToRecognize.first(), it) }
                 if (accepted != null && outputStroke == null) {
-                    debug("recognized_stroke_build_failed", "recognitionId=$recognitionId type=${accepted.type} outputPoints=${accepted.points.size}")
+                    debug("recognized_stroke_build_failed") { "recognitionId=$recognitionId type=${accepted.type} outputPoints=${accepted.points.size}" }
                 }
                 synchronized(drawingData.lock) {
                     historyController.removeStrokesById(strokesToRecognize)
@@ -147,14 +146,14 @@ internal class ShapeStrokeController(
 
                 if (outputStroke != null) {
                     recordShapeDebugSession(recognitionId, reason, options, strokesToRecognize, pipelineResult.outcome, outputStroke, durationMs)
-                    debug("commit_recognized", "recognitionId=$recognitionId strokeId=${outputStroke.id} type=${accepted.type} points=${outputStroke.points.size}")
+                    debug("commit_recognized") { "recognitionId=$recognitionId strokeId=${outputStroke.id} type=${accepted.type} points=${outputStroke.points.size}" }
                     commitFinishedStroke(outputStroke, branchId)
                     discardSupersededSourceStrokes(strokesToRecognize.mapTo(linkedSetOf(), Stroke::id))
-                    debug("source_realtime_released", "recognitionId=$recognitionId sourceIds=${strokesToRecognize.map(Stroke::id)}")
+                    debug("source_realtime_released") { "recognitionId=$recognitionId sourceIds=${strokesToRecognize.map(Stroke::id)}" }
                 } else {
                     recordShapeDebugSession(recognitionId, reason, options, strokesToRecognize, pipelineResult.outcome, null, durationMs)
                     // Recognition rejection is lossless: commit the captured ink as ordinary pen strokes.
-                    debug("commit_raw_fallback", "recognitionId=$recognitionId strokes=${strokesToRecognize.size}")
+                    debug("commit_raw_fallback") { "recognitionId=$recognitionId strokes=${strokesToRecognize.size}" }
                     commitFinishedStrokes(
                         strokesToRecognize.map { source -> source.copy(brush = source.brush.copy(type = ToolType.PEN)) },
                         branchId,
@@ -167,13 +166,13 @@ internal class ShapeStrokeController(
             }
         }
         activeRecognitions[recognitionId] = ActiveRecognition(strokesToRecognize, branchId, job)
-        debug("recognition_enqueued", "recognitionId=$recognitionId branch=$branchId mode=${options.mode} strokes=${strokesToRecognize.size}")
+        debug("recognition_enqueued") { "recognitionId=$recognitionId branch=$branchId mode=${options.mode} strokes=${strokesToRecognize.size}" }
         job.start()
     }
 
     fun scheduleRecognition(delayMillis: Long = MULTI_STROKE_IDLE_MS) {
         state.pendingShapeRecognitionJob?.cancel()
-        debug("recognition_scheduled", "delayMs=$delayMillis pending=${pendingShapeStrokes.size}")
+        debug("recognition_scheduled") { "delayMs=$delayMillis pending=${pendingShapeStrokes.size}" }
         state.pendingShapeRecognitionJob = shapeRecognitionScope.launch {
             delay(delayMillis)
             flush("idle")
@@ -181,12 +180,11 @@ internal class ShapeStrokeController(
     }
 
     fun queueStroke(stroke: Stroke, branchId: String) {
-        debug(
-            "stroke_received",
-            "strokeId=${stroke.id} brush=${stroke.brush.type} branch=$branchId page=${stroke.pageIndex} points=${stroke.points.size} bounds=${stroke.bounds}",
-        )
+        debug("stroke_received") {
+            "strokeId=${stroke.id} brush=${stroke.brush.type} branch=$branchId page=${stroke.pageIndex} points=${stroke.points.size} bounds=${stroke.bounds}"
+        }
         if (stroke.brush.type != ToolType.SHAPES) {
-            debug("stroke_bypassed", "strokeId=${stroke.id} brush=${stroke.brush.type}")
+            debug("stroke_bypassed") { "strokeId=${stroke.id} brush=${stroke.brush.type}" }
             commitFinishedStroke(stroke, branchId)
             return
         }
@@ -202,7 +200,7 @@ internal class ShapeStrokeController(
                 !isSpatiallyRelated(pendingShapeStrokes, stroke)
             )
         if (contextChanged) {
-            debug("context_changed", "strokeId=${stroke.id} oldMode=${state.pendingShapeMode} newMode=$currentMode")
+            debug("context_changed") { "strokeId=${stroke.id} oldMode=${state.pendingShapeMode} newMode=$currentMode" }
             flush("shape-context-changed")
         }
 
@@ -223,7 +221,7 @@ internal class ShapeStrokeController(
             ShapeToolMode.AUTO -> ShapeRecognizer.isClearlyClosed(stroke.points)
             else -> true
         }
-        debug("stroke_queued", "strokeId=${stroke.id} mode=$currentMode regular=$currentRegular immediate=$immediate pending=${pendingShapeStrokes.size}")
+        debug("stroke_queued") { "strokeId=${stroke.id} mode=$currentMode regular=$currentRegular immediate=$immediate pending=${pendingShapeStrokes.size}" }
         if (immediate) {
             flush("stroke-finished")
         } else {
@@ -297,7 +295,7 @@ internal class ShapeStrokeController(
 
         batches.groupBy { it.second }.forEach { (branchId, branchBatches) ->
             val strokes = branchBatches.flatMap { it.first }.distinctBy(Stroke::id)
-            debug("commit_all_raw", "branch=$branchId strokes=${strokes.size}")
+            debug("commit_all_raw") { "branch=$branchId strokes=${strokes.size}" }
             synchronized(drawingData.lock) { historyController.removeStrokesById(strokes) }
             historyRedrawScheduler.recordInvalidation(HistoryInvalidationScope.strokesRemoved(strokes))
             commitFinishedStrokes(
@@ -318,7 +316,7 @@ internal class ShapeStrokeController(
     ) {
         val fileStore = noteContentFileStoreProvider()
         if (fileStore == null) {
-            debug("debug_record_skipped", "recognitionId=$recognitionId reason=no_file_store")
+            debug("debug_record_skipped") { "recognitionId=$recognitionId reason=no_file_store" }
             return
         }
         if (!ShapeDebugRecorder.isEnabled(fileStore)) return
@@ -341,7 +339,7 @@ internal class ShapeStrokeController(
         }
     }
 
-    private fun debug(event: String, details: String = "") {
-        ShapeDebugRecorder.log(event, "noteId=$noteId $details")
+    private inline fun debug(event: String, crossinline details: () -> String = { "" }) {
+        ShapeDebugRecorder.log(event) { "noteId=$noteId ${details()}" }
     }
 }

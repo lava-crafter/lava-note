@@ -16,6 +16,11 @@
     <string name="canvas_reading_fit_page">Fit page</string>
     <string name="canvas_reading_previous_page">Previous page</string>
     <string name="canvas_reading_next_page">Next page</string>
+    <string name="canvas_reading_screen_on_active">Screen awake after recent activity</string>
+    <string name="canvas_reading_screen_on_disabled">Screen-awake option is off</string>
+    <string name="canvas_reading_screen_on_power_saver">Screen awake disabled by power saver</string>
+    <string name="canvas_reading_screen_on_low_battery">Screen awake disabled while battery is low</string>
+    <string name="canvas_reading_screen_on_timed_out">Reading activity timed out; interact to keep the screen awake again</string>
 
     <string name="canvas_pdf_import_already_in_progress">PDF import is already in progress.</string>
     <string name="canvas_pdf_import_still_in_progress">PDF import is still in progress.</string>

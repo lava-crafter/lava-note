@@ -8,6 +8,8 @@ import com.lavacrafter.notes.data.NoteLastSessionEntity
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.WorkspaceDao
 import com.lavacrafter.notes.data.WorkspaceEntity
+import com.lavacrafter.notes.math.MathEmbedInsertPayload
+import com.lavacrafter.notes.math.MathEmbedReturnTarget
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -58,6 +60,29 @@ class WorkspaceViewModelTest {
     @After
     fun tearDown() {
         database.close()
+    }
+
+    @Test
+    fun returningFromMathWithoutSelectionRefreshesCanvasAsDoesConfirmingAnEmbed() {
+        assertEquals(OpenNoteResult.Opened, viewModel.openNote(1L))
+        val target = MathEmbedReturnTarget(
+            noteId = 1L,
+            viewportCenterDocumentX = 250f,
+            viewportCenterDocumentY = 300f,
+        )
+        fun currentView() = viewModel.state.value.tabs.values.single().persistedViewState
+
+        viewModel.openMath(ROOT_PANE_ID, 1L, target)
+        viewModel.showCanvas(ROOT_PANE_ID, 1L)
+        assertEquals(PaneDestination.Canvas, currentView().destination)
+        assertEquals(1L, currentView().mathRefreshToken)
+
+        viewModel.openMath(ROOT_PANE_ID, 1L, target)
+        val embed = MathEmbedInsertPayload(target, 0f, 0f, 10f, 10f)
+        viewModel.confirmMathEmbed(ROOT_PANE_ID, 1L, embed)
+        assertEquals(PaneDestination.Canvas, currentView().destination)
+        assertEquals(embed, currentView().pendingMathEmbedInsert)
+        assertEquals(2L, currentView().mathRefreshToken)
     }
 
     @Test

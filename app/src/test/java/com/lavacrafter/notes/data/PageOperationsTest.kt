@@ -2,6 +2,17 @@ package com.lavacrafter.notes.data
 
 import android.content.Context
 import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.manager.StrokePoint
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathWidgetStorageRole
+import com.lavacrafter.notes.math.DEFAULT_MATH_WORKSPACE_ID
+import com.lavacrafter.notes.math.DEFAULT_MATH_WORKSPACE_PAGE_ID
+import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.ToolType
+import androidx.ink.strokes.Stroke as InkStroke
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
@@ -24,6 +35,7 @@ import org.robolectric.annotation.Config
 @OptIn(ExperimentalSerializationApi::class)
 class PageOperationsTest {
     private lateinit var repository: NoteContentRepository
+    private lateinit var strokeManager: StrokeManager
     private lateinit var fileStore: NoteContentFileStore
     private lateinit var pageStore: BranchPageContentStore
     private var noteId: Long = 0L
@@ -31,7 +43,8 @@ class PageOperationsTest {
     @Before
     fun setUp() {
         val context: Context = RuntimeEnvironment.getApplication()
-        repository = NoteContentRepository(context, StrokeManager())
+        strokeManager = StrokeManager()
+        repository = NoteContentRepository(context, strokeManager)
         fileStore = NoteContentFileStore(context)
         pageStore = BranchPageContentStore(context, fileStore, PageMetadataStore(fileStore), ProtoBuf)
         noteId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
@@ -72,6 +85,42 @@ class PageOperationsTest {
     }
 
     @Test
+    fun pageMetadataSaveAfterMigrationIsVisibleOnReopen() = runBlocking {
+        val branchId = DEFAULT_NOTE_BRANCH_ID
+        val original = repository.loadPage(noteId, branchId, 0).pageContent!!
+        val updated = original.copy(
+            background = PageBackgroundData(PageBackgroundKind.LINED),
+            updatedAt = original.updatedAt + 1,
+        )
+
+        repository.savePageContents(noteId, branchId, listOf(updated))
+
+        val reopened = NoteContentRepository(RuntimeEnvironment.getApplication(), StrokeManager())
+        assertEquals(updated, reopened.loadNote(noteId, branchId).pageContents.single())
+        assertEquals(updated, reopened.loadPage(noteId, branchId, 0).pageContent)
+        assertFalse(fileStore.branchPageLegacySyncFile(noteId, branchId).exists())
+    }
+
+    @Test
+    fun interruptedLegacyPageWriteIsReplayedBeforePageBackedRead() = runBlocking {
+        val branchId = DEFAULT_NOTE_BRANCH_ID
+        val original = repository.loadPage(noteId, branchId, 0).pageContent!!
+        val second = original.copy(
+            pageId = PageMetadataStore(fileStore).allocatePageIds(noteId, 1).single(),
+            pageIndex = 1,
+            updatedAt = original.updatedAt + 1,
+        )
+        // Simulate process death after the legacy page snapshot, before its page-store mirror.
+        fileStore.branchPageLegacySyncFile(noteId, branchId).writeText("1")
+        pageStore.savePageContents(noteId, branchId, listOf(original, second))
+
+        val reopened = NoteContentRepository(RuntimeEnvironment.getApplication(), StrokeManager())
+        assertEquals(listOf(original.pageId, second.pageId), reopened.loadNote(noteId, branchId).pageContents.map { it.pageId })
+        assertEquals(second.pageId, reopened.loadPage(noteId, branchId, 1).pageId)
+        assertFalse(fileStore.branchPageLegacySyncFile(noteId, branchId).exists())
+    }
+
+    @Test
     fun pageSnapshotRecoversVerifiedLegacyBackupBeforeLoading() = runBlocking {
         val original = repository.loadPageContents(noteId)
         val target = fileStore.branchPageContentFile(noteId, DEFAULT_NOTE_BRANCH_ID)
@@ -109,6 +158,180 @@ class PageOperationsTest {
         } finally {
             fileStore.deleteNoteFiles(freshNoteId)
         }
+    }
+
+    @Test
+    fun legacyStrokeHandoffRecoversBeforePageSessionReadAndNextMutation() = runBlocking {
+        val branchId = DEFAULT_NOTE_BRANCH_ID
+        val page = repository.loadPage(noteId, branchId, 0)
+        val marker = fileStore.branchPageLegacySyncFile(noteId, branchId)
+        marker.writeText("1") // Process died after the legacy append, before page-store publication.
+        StrokeBranchStore(fileStore, StrokeManager(), ProtoBuf).appendOperations(
+            noteId,
+            branchId,
+            listOf(NoteOperation(OpType.ADD, stroke = StrokeData(
+                id = 51,
+                points = listOf(PointData(1f, 2f, 1f, 1L), PointData(3f, 4f, 1f, 2L)),
+                color = 0xff000000.toInt(),
+                width = 4f,
+                toolType = 0,
+                pageIndex = 0,
+                pageId = page.pageId,
+            ))),
+        )
+
+        // A new repository/session must not return the previously published (empty) page.
+        val reopened = NoteContentRepository(RuntimeEnvironment.getApplication(), StrokeManager())
+        val session = requireNotNull(reopened.openDocumentSession(noteId, branchId))
+        try {
+            assertEquals(page.pageId, session.manifest(refresh = true).pages.single().pageId)
+            val stored = BranchPageStore(fileStore, StrokeManager(), ProtoBuf)
+            assertEquals(listOf(51), stored.readPageStrokeData(noteId, branchId, page.pageId).map { it.id })
+            assertFalse(marker.exists())
+            reopened.appendRemoveMany(noteId, branchId, listOf(51))
+            assertTrue(stored.readPageStrokeData(noteId, branchId, page.pageId).isEmpty())
+            marker.writeText("1") // A second crash after both stores committed, before clearing the marker.
+            assertEquals(2, session.manifest(refresh = true).pendingOperationCount)
+            assertFalse(marker.exists())
+            assertTrue(stored.readPageStrokeData(noteId, branchId, page.pageId).isEmpty())
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun pageSessionReservesStrokeIdsFromUnloadedPagesAndOtherBranches() = runBlocking {
+        val branchId = DEFAULT_NOTE_BRANCH_ID
+        val first = repository.loadPageContents(noteId).single()
+        repository.addStandardPage(noteId)
+        val third = repository.addStandardPage(noteId).pageContents.last()
+        val otherBranch = repository.createEmptyNoteBranch(noteId, "Other")
+        val otherPage = repository.loadPageContents(noteId, otherBranch.branchId).single()
+        val legacy = StrokeBranchStore(fileStore, strokeManager, ProtoBuf)
+        // Empty input points keep this metadata/routing test independent of the device-only Ink JNI.
+        legacy.writeSnapshot(noteId, branchId, listOf(
+            strokeData(2, first).copy(points = emptyList()),
+            strokeData(100, third).copy(points = emptyList()),
+        ))
+        legacy.writeSnapshot(noteId, otherBranch.branchId, listOf(strokeData(200, otherPage).copy(points = emptyList())))
+
+        val reopenedManager = StrokeManager()
+        val reopened = NoteContentRepository(RuntimeEnvironment.getApplication(), reopenedManager)
+        val session = reopened.openDocumentSession(noteId, branchId)
+        try {
+            session.updateDemand(DocumentPageDemand("pane", setOf(first.pageId), motion = DocumentViewportMotion.PowerSaver))
+            assertTrue(session.pageStates()[third.pageId] is DocumentPageState.Unloaded)
+            val newId = reopenedManager.allocateStrokeId()
+            assertTrue(newId > 200)
+            reopened.appendAdd(noteId, branchId, testStroke(newId, first))
+            val stored = BranchPageStore(fileStore, reopenedManager, ProtoBuf)
+            assertEquals(listOf(100), stored.readPageStrokeData(noteId, branchId, third.pageId).map { it.id })
+            assertEquals(setOf(2, newId), stored.readPageStrokeData(noteId, branchId, first.pageId).map { it.id }.toSet())
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun savingMaterializedMathPagesPreservesUnloadedPageWidgets() = runBlocking {
+        val branchId = DEFAULT_NOTE_BRANCH_ID
+        val first = repository.loadPageContents(noteId).single()
+        repository.addStandardPage(noteId)
+        val third = repository.addStandardPage(noteId).pageContents.last()
+        val firstWidget = MathWidget(
+            id = 10L, notePageId = first.pageId,
+            pageIndex = notePageIndexToStoredMathPageIndex(first.pageIndex),
+            storageRole = MathWidgetStorageRole.NOTE_PAGE, label = "before",
+        )
+        val thirdWidget = MathWidget(
+            id = 30L, notePageId = third.pageId,
+            pageIndex = notePageIndexToStoredMathPageIndex(third.pageIndex),
+            storageRole = MathWidgetStorageRole.NOTE_PAGE, label = "keep",
+        )
+        val workspaceWidget = MathWidget(
+            id = 40L, storageRole = MathWidgetStorageRole.WORKSPACE, label = "source",
+            workspaceId = DEFAULT_MATH_WORKSPACE_ID, workspacePageId = DEFAULT_MATH_WORKSPACE_PAGE_ID,
+        )
+        repository.saveMathWidgets(noteId, branchId, listOf(firstWidget, thirdWidget, workspaceWidget))
+        val session = repository.openDocumentSession(noteId, branchId)
+        try {
+            val loaded = session.updateDemand(DocumentPageDemand(
+                "pane", setOf(first.pageId), motion = DocumentViewportMotion.PowerSaver,
+            ))
+            assertEquals(setOf(first.pageId), loaded.readyPages.map { it.pageId }.toSet())
+            repository.saveMathWidgetsForPages(
+                noteId, branchId, setOf(first.pageId), listOf(firstWidget.copy(label = "after")),
+            )
+            assertEquals("after", repository.loadPage(noteId, branchId, 0).mathWidgets.single().label)
+            assertEquals("keep", repository.loadPage(noteId, branchId, third.pageIndex).mathWidgets.single().label)
+            repository.saveMathWidgetsForPages(noteId, branchId, setOf(first.pageId), emptyList())
+            assertTrue(repository.loadPage(noteId, branchId, 0).mathWidgets.isEmpty())
+            assertEquals(listOf(30L), repository.loadPage(noteId, branchId, third.pageIndex).mathWidgets.map { it.id })
+            assertEquals(listOf(30L), BranchMathEmbedStore(fileStore, ProtoBuf)
+                .readWidgets(noteId, branchId).map { it.id })
+            assertEquals(listOf(40L), repository.loadMathWorkspaceWidgets(
+                noteId, DEFAULT_MATH_WORKSPACE_ID, DEFAULT_MATH_WORKSPACE_PAGE_ID,
+            ).map { it.id })
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun pageStoreCompactionAlsoBoundsLegacyLogAndCanRecoverInterruptedLegacyRewrite() = runBlocking {
+        val branchId = DEFAULT_NOTE_BRANCH_ID
+        val first = repository.loadPageContents(noteId).single()
+        val legacy = StrokeBranchStore(fileStore, strokeManager, ProtoBuf)
+        legacy.appendOperations(noteId, branchId, listOf(
+            NoteOperation(OpType.CLEAR),
+            NoteOperation(OpType.ADD, stroke = strokeData(72, first).copy(points = emptyList())),
+        ))
+        repository.loadPage(noteId, branchId, 0) // Migrate to page storage.
+        assertTrue(fileStore.branchOperationFile(noteId, branchId).length() > 0L)
+
+        repository.compact(noteId, branchId, emptyList())
+
+        assertEquals(0L, fileStore.branchOperationFile(noteId, branchId).length())
+        assertEquals(listOf(72), legacy.readMergedStrokeData(noteId, branchId).keys.toList())
+        assertEquals(listOf(72), BranchPageStore(fileStore, strokeManager, ProtoBuf)
+            .readPageStrokeData(noteId, branchId, first.pageId).map { it.id })
+
+        // Simulate a crash after a legacy snapshot write but before its log was safely reset.
+        val marker = fileStore.branchLegacyCompactionFile(noteId, branchId)
+        marker.writeText("1")
+        legacy.writeSnapshot(noteId, branchId, emptyList())
+        val reopened = NoteContentRepository(RuntimeEnvironment.getApplication(), StrokeManager())
+        val copied = reopened.duplicateNoteBranch(noteId, branchId, "After crash")
+        assertFalse(marker.exists())
+        assertEquals(listOf(72), legacy.readMergedStrokeData(noteId, branchId).keys.toList())
+        assertEquals(listOf(72), legacy.readMergedStrokeData(noteId, copied.branchId).keys.toList())
+        assertEquals(listOf(72), BranchPageStore(fileStore, StrokeManager(), ProtoBuf)
+            .readPageStrokeData(noteId, branchId, first.pageId).map { it.id })
+    }
+
+    private fun strokeData(id: Int, page: PageContentData) = StrokeData(
+        id = id,
+        points = listOf(PointData(1f, 2f, 1f, 1L), PointData(3f, 4f, 1f, 2L)),
+        color = 0xff000000.toInt(), width = 4f, toolType = 0,
+        pageIndex = page.pageIndex, pageId = page.pageId,
+        coordinateSpace = StrokeCoordinateSpace.PageLocal,
+    )
+
+    private fun testStroke(id: Int, page: PageContentData): Stroke = Stroke(
+        id = id,
+        brush = Brush(type = ToolType.PEN, color = 0xff000000.toInt(), size = 4f),
+        inkStroke = allocateWithoutConstructor(InkStroke::class.java),
+        points = listOf(StrokePoint(1f, 2f, 1f, 1L), StrokePoint(3f, 4f, 1f, 2L)),
+        pageIndex = page.pageIndex,
+        pageId = page.pageId,
+        coordinateSpace = StrokeCoordinateSpace.PageLocal,
+    )
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> allocateWithoutConstructor(clazz: Class<T>): T {
+        val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
+        unsafeField.isAccessible = true
+        return (unsafeField.get(null) as sun.misc.Unsafe).allocateInstance(clazz) as T
     }
 
     @Test

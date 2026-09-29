@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.NoteDao
+import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.WorkspaceBackAction
 import com.lavacrafter.notes.math.MathEmbedInsertPayload
 import com.lavacrafter.notes.math.MathEmbedReturnTarget
@@ -17,6 +18,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+private const val NOTE_ID_QUERY_BATCH_SIZE = 900
 
 sealed interface WorkspaceEvent {
     data object MaxDocuments : WorkspaceEvent
@@ -73,26 +76,55 @@ class WorkspaceViewModel(
     private val latestViewportGenerationByNote = mutableMapOf<Long, Long>()
     private val viewportSessionByTab = mutableMapOf<TabId, ViewportSessionOwner>()
     private val persistedNoteViewports = mutableMapOf<Long, CanvasViewportSnapshot>()
+    private val memoryPressureOwner = Any()
 
     init {
+        WorkspaceSessionMemoryPressure.register(memoryPressureOwner) { level ->
+            sessionRegistry.handleMemoryPressure(level, viewModelScope)
+        }
         viewModelScope.launch { appPreferences.workspaceBackAction.collect { _rememberedBackAction.value = it } }
         viewModelScope.launch {
             workspaceRepository.cleanupLegacySingleTabWorkspaces()
             launch {
                 workspaceRepository.observeAll().collect { workspaces ->
-                    val reconciled = workspaces.map { reconcileNotes(it) }
+                    val noteIds = workspaces.flatMap { workspace ->
+                        workspace.tabs.values.map { it.noteId }
+                    }.distinct()
+                    val notesById = if (noteIds.isEmpty()) {
+                        emptyMap()
+                    } else {
+                        loadNotesByIds(noteIds)
+                    }
+                    val reconciled = workspaces.map { reconcileNotes(it, notesById) }
                     _catalogWorkspaces.value = reconciled
                     workspacePersistenceMutex.withLock {
-                        refreshPersistedWorkspaceIds()
+                        persistedWorkspaceIds.clear()
+                        persistedWorkspaceIds.addAll(workspaces.map { it.workspaceId })
                     }
                 }
             }
             launch {
                 val dirty = workspaceRepository.dirtyWorkspace()
-                _recoveryWorkspace.value = dirty?.let { reconcileNotes(it) }
+                _recoveryWorkspace.value = dirty?.let { workspace ->
+                    val noteIds = workspace.tabs.values.map { it.noteId }.distinct()
+                    val notesById = if (noteIds.isEmpty()) emptyMap() else {
+                        loadNotesByIds(noteIds)
+                    }
+                    reconcileNotes(workspace, notesById)
+                }
             }
         }
     }
+
+    override fun onCleared() {
+        WorkspaceSessionMemoryPressure.unregister(memoryPressureOwner)
+        super.onCleared()
+    }
+
+    private suspend fun loadNotesByIds(noteIds: List<Long>): Map<Long, NoteEntity> =
+        noteIds.chunked(NOTE_ID_QUERY_BATCH_SIZE)
+            .flatMap { batch -> noteDao.getNotesByIds(batch) }
+            .associateBy(NoteEntity::id)
 
     fun openNote(noteId: Long): OpenNoteResult {
         val existingInPane = controller.state.panes[controller.state.focusedPaneId]
@@ -195,7 +227,7 @@ class WorkspaceViewModel(
         controller = WorkspaceController(updatedTarget)
         _state.value = updatedTarget
         _managerState.value = WorkspaceManagerState(targetWorkspaceId, updatedWorkspaces)
-        sessionRegistry.prune(_managerState.value)
+        reconcileSessionRegistry()
         viewModelScope.launch {
             persistCapturedNoteSessions(sourceCapture.noteSessions)
             persistRuntimeWorkspaceIfEligible(updatedTarget, foregroundDirty)
@@ -485,7 +517,7 @@ class WorkspaceViewModel(
             workspaces = _managerState.value.workspaces + (workspaceId to workspace),
         )
         sessionRegistry.workspaceRuntime(workspaceId)
-        sessionRegistry.prune(_managerState.value)
+        reconcileSessionRegistry()
         return true
     }
     fun resolveRecovery(restore: Boolean) {
@@ -626,7 +658,7 @@ class WorkspaceViewModel(
                     persistRuntimeWorkspaceIfEligible(otherController.state, foregroundDirty)
                 }
             }
-            sessionRegistry.prune(_managerState.value)
+            reconcileSessionRegistry()
             return
         }
         controller.closeTab(tab)
@@ -645,7 +677,9 @@ class WorkspaceViewModel(
         publish()
     }
     fun showCanvas(paneId: PaneId, noteId: Long) {
-        controller.updateViewState(paneId, noteId) { it.copy(destination = PaneDestination.Canvas) }
+        controller.updateViewState(paneId, noteId) {
+            it.copy(destination = PaneDestination.Canvas, mathRefreshToken = it.mathRefreshToken + 1)
+        }
         publish()
     }
     fun confirmMathEmbed(paneId: PaneId, noteId: Long, payload: MathEmbedInsertPayload) {
@@ -668,6 +702,11 @@ class WorkspaceViewModel(
     internal fun paneSession(key: PaneDocumentKey): WorkspaceRetainedPaneState =
         sessionRegistry.paneState(key)
 
+    private fun reconcileSessionRegistry() {
+        sessionRegistry.prune(_managerState.value)
+        sessionRegistry.reconcileActivity(_managerState.value, viewModelScope)
+    }
+
     private fun publish(schedule: Boolean = true) {
         _state.value = controller.state
         val manager = _managerState.value
@@ -681,7 +720,7 @@ class WorkspaceViewModel(
             activeWorkspaceId = controller.state.workspaceId.takeIf { isRuntimeWorkspace },
             workspaces = workspaces,
         )
-        sessionRegistry.prune(_managerState.value)
+        reconcileSessionRegistry()
         if (schedule && isRuntimeWorkspace) scheduleSave(controller.state)
     }
 
@@ -703,7 +742,7 @@ class WorkspaceViewModel(
             ?.takeIf { it != workspaceId && it in remaining }
             ?: remaining.values.maxByOrNull { it.metadata.updatedAtUtcMillis }?.workspaceId
         _managerState.value = WorkspaceManagerState(nextId, remaining)
-        sessionRegistry.prune(_managerState.value)
+        reconcileSessionRegistry()
         if (controller.state.workspaceId == workspaceId) {
             val replacement = nextId?.let(remaining::get) ?: WorkspaceState()
             controller = WorkspaceController(replacement)
@@ -915,35 +954,32 @@ class WorkspaceViewModel(
         val currentRuntime = _managerState.value.workspaces[state.workspaceId] ?: return@withLock
         if (currentRuntime != state) return@withLock
         if (!isRetainableWorkspace(state) && state.workspaceId !in persistedWorkspaceIds) return@withLock
-        workspaceRepository.save(state, foregroundDirty)
-        refreshPersistedWorkspaceIds()
+        val persistedIds = workspaceRepository.save(state, foregroundDirty)
+        persistedWorkspaceIds.clear()
+        persistedWorkspaceIds.addAll(persistedIds)
     }
 
     private suspend fun persistWorkspaceExplicitly(
         state: WorkspaceState,
         foregroundDirty: Boolean?,
     ) = workspacePersistenceMutex.withLock {
-        workspaceRepository.save(state, foregroundDirty)
-        refreshPersistedWorkspaceIds()
+        val persistedIds = workspaceRepository.save(state, foregroundDirty)
+        persistedWorkspaceIds.clear()
+        persistedWorkspaceIds.addAll(persistedIds)
     }
 
     private suspend fun deletePersistedWorkspaceIfPresent(workspaceId: WorkspaceId) =
         workspacePersistenceMutex.withLock {
-            if (workspaceRepository.load(workspaceId) == null) return@withLock
+            if (!workspaceRepository.workspaceExists(workspaceId)) return@withLock
             workspaceRepository.delete(workspaceId)
-            refreshPersistedWorkspaceIds()
+            persistedWorkspaceIds.remove(workspaceId)
         }
 
     private suspend fun deleteWorkspacePersistently(workspaceId: WorkspaceId) =
         workspacePersistenceMutex.withLock {
             workspaceRepository.delete(workspaceId)
-            refreshPersistedWorkspaceIds()
+            persistedWorkspaceIds.remove(workspaceId)
         }
-
-    private suspend fun refreshPersistedWorkspaceIds() {
-        persistedWorkspaceIds.clear()
-        persistedWorkspaceIds.addAll(workspaceRepository.loadAll().map { it.workspaceId })
-    }
 
     private suspend fun persistCapturedNoteSessions(
         noteSessions: List<CapturedNoteSession>,
@@ -960,12 +996,11 @@ class WorkspaceViewModel(
         }
     }
 
-    private suspend fun reconcileNotes(restored: WorkspaceState): WorkspaceState {
+    private fun reconcileNotes(
+        restored: WorkspaceState,
+        notesById: Map<Long, com.lavacrafter.notes.data.NoteEntity>,
+    ): WorkspaceState {
         val restoredController = WorkspaceController(restored)
-        val notesById = mutableMapOf<Long, com.lavacrafter.notes.data.NoteEntity?>()
-        restored.tabs.values.map { it.noteId }.distinct().forEach { noteId ->
-            notesById[noteId] = noteDao.getNoteById(noteId)
-        }
         restored.tabs.values.toList().forEach { tab ->
             val note = notesById[tab.noteId]
             val paneId = restoredController.state.panes.values

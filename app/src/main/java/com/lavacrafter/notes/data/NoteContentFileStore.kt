@@ -74,6 +74,26 @@ class NoteContentFileStore(
         return File(branchDir(noteId, branchId), "note_math_embeds.bin")
     }
 
+    fun branchPageManifestFile(noteId: Long, branchId: String): File =
+        File(branchDir(noteId, branchId), "manifest.bin")
+
+    fun branchPageShardsDir(noteId: Long, branchId: String): File =
+        File(branchDir(noteId, branchId), "pages")
+
+    fun branchGlobalShardDir(noteId: Long, branchId: String): File =
+        File(branchDir(noteId, branchId), "global")
+
+    fun branchPageTransactionsDir(noteId: Long, branchId: String): File =
+        File(branchDir(noteId, branchId), "page_transactions")
+
+    /** Durable handoff from legacy stroke writes to the page-store mirror. */
+    fun branchPageLegacySyncFile(noteId: Long, branchId: String): File =
+        File(branchDir(noteId, branchId), "page_legacy_sync.pending")
+
+    /** Crash recovery for a legacy snapshot/log compaction interrupted between its two writes. */
+    fun branchLegacyCompactionFile(noteId: Long, branchId: String): File =
+        File(branchDir(noteId, branchId), "legacy_compaction.pending")
+
     fun previewFile(noteId: Long): File = File(noteDir(noteId), "preview.png")
 
     fun pdfAssetsDir(noteId: Long): File = File(noteDir(noteId), "pdf")

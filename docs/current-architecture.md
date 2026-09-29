@@ -43,6 +43,12 @@ focused layout, pane, tab, drag, and back-handler composables. Runtime document
 and pane sessions live in `WorkspaceSessionRegistry`, outside the pure
 `WorkspaceState`/`WorkspaceController` model.
 
+Retained documents have explicit `Active`, `Idle`, `Evicting`, and `Unloaded`
+states. Active panes, writing, selection, dirty journal work, undo/redo, export,
+and load jobs pin a document. Memory-class limits and Android memory pressure
+evict unpinned idle documents by LRU only after the journal barrier; viewport and
+branch identity remain in lightweight workspace state.
+
 ## Canvas runtime
 
 `CanvasScreen` is the Compose coordinator. It creates or connects these major
@@ -79,6 +85,10 @@ notes/<noteId>/
     page_content.bin
     image_objects.bin
     note_math_embeds.bin
+    manifest.bin
+    pages/<pageId>/g<generation>/...
+    global/g<generation>/...
+    page_transactions/<sequence>.bin
 ```
 
 Ownership rules:
@@ -91,6 +101,10 @@ Ownership rules:
 - Page IDs are stable within a note; page indexes are current visual order only.
 - `BranchContentMutationCoordinator` reconciles branch snapshots. Page metadata
   is the visibility commit point for multi-file page mutations.
+- `BranchPageStore` publishes the migrated page manifest and independently
+  readable stable-page-ID shards. A generation/manifest publication protocol and
+  committed transaction records cover migration, compaction, and cross-page
+  crash recovery.
 
 `NoteContentRepository` implements the broad compatibility-facing
 `DocumentSource` API and coordinates the smaller stores. New persistence work
@@ -109,6 +123,20 @@ request a new preview.
 resolution, pending-operation reporting, and runtime stroke-ID advancement.
 `NoteContentRepository` retains coroutine dispatching and per-note locking around
 that loader.
+
+The Canvas path uses a shared `DocumentSession` per note/branch instead of the
+aggregate loader. It merges 1/2/3-pane viewport demand, exposes explicit page
+states (`Unloaded`, `Loading`, `Ready`, `Failed`), and materializes only
+visible/adjacent or explicitly pinned pages. `loadNote()` remains an explicit
+aggregate compatibility adapter. Preview reads the first page shard, PDF export
+loads one selected page at a time, and page-store compaction processes one shard
+at a time.
+Page snapshots contain embeds resolved against the note-owned math workspace;
+they do not carry workspace source widgets. Presentation must not re-resolve a
+page's embeds as if those absent source widgets meant that the source was deleted.
+On return from the math workspace, resolved embeds are refreshed in retained
+page snapshots without replacing their ink or image data. Confirming an embed
+selection waits for workspace content persistence before returning to Canvas.
 
 `NoteBranchService` coordinates complete branch creation, duplication, loading,
 renaming, deletion, active selection, page-ID remapping, and branch-directory

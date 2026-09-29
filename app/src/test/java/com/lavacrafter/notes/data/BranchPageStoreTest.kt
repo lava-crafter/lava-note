@@ -1,0 +1,216 @@
+package com.lavacrafter.notes.data
+
+import android.content.Context
+import android.graphics.RectF
+import android.graphics.Color
+import androidx.ink.strokes.Stroke as InkStroke
+import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.manager.StrokePoint
+import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import com.lavacrafter.notes.model.ToolType
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.protobuf.ProtoBuf
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+@OptIn(ExperimentalSerializationApi::class)
+class BranchPageStoreTest {
+    private lateinit var root: File
+    private lateinit var fileStore: NoteContentFileStore
+    private lateinit var strokeManager: StrokeManager
+    private val noteId = 71L
+    private val branchId = DEFAULT_NOTE_BRANCH_ID
+
+    @Before
+    fun setUp() {
+        val context: Context = RuntimeEnvironment.getApplication()
+        root = Files.createTempDirectory("branch-page-store").toFile()
+        fileStore = NoteContentFileStore(context, root)
+        strokeManager = StrokeManager()
+    }
+
+    @After
+    fun tearDown() {
+        root.deleteRecursively()
+    }
+
+    @Test
+    fun `page-only read does not touch another page shard`() {
+        val reads = mutableListOf<String>()
+        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf, onFileRead = { reads += it.path })
+        val pages = pages()
+        store.replaceFromLegacy(
+            noteId,
+            branchId,
+            pages,
+            listOf(strokeData(1, pages[0]), strokeData(2, pages[1])),
+            emptyList(),
+            emptyList(),
+            pendingOperationCount = 0,
+        )
+        val manifest = store.readManifest(noteId, branchId)
+        val otherSnapshot = File(
+            File(File(fileStore.branchPageShardsDir(noteId, branchId), pages[1].pageId.toString()), "g${manifest.storageGeneration}"),
+            "strokes.snapshot",
+        )
+        otherSnapshot.writeText("corrupt-other-page")
+        reads.clear()
+
+        val loaded = store.readPageStrokeData(noteId, branchId, pages[0].pageId)
+
+        assertEquals(listOf(1), loaded.map { it.id })
+        assertFalse(reads.any { it.contains("/pages/${pages[1].pageId}/") })
+    }
+
+    @Test
+    fun `remove move clear and committed crash recovery preserve routing`() {
+        val pages = pages()
+        BranchPageStore(fileStore, strokeManager, ProtoBuf).replaceFromLegacy(
+            noteId,
+            branchId,
+            pages,
+            listOf(strokeData(1, pages[0]), strokeData(2, pages[0])),
+            emptyList(),
+            emptyList(),
+            pendingOperationCount = 0,
+        )
+        val moved = testStroke(1, pages[1])
+        var interrupt = true
+        val crashingStore = BranchPageStore(
+            fileStore,
+            strokeManager,
+            ProtoBuf,
+            afterTransactionCommitted = {
+                if (interrupt) {
+                    interrupt = false
+                    throw IOException("simulated process death")
+                }
+            },
+        )
+        try {
+            crashingStore.appendMutations(
+                noteId,
+                branchId,
+                listOf(BranchNoteMutation(branchId, OpType.ADD, moved)),
+            )
+            throw AssertionError("Expected simulated interruption")
+        } catch (_: IOException) {
+        }
+
+        val recovered = BranchPageStore(fileStore, strokeManager, ProtoBuf)
+        assertTrue(recovered.readPageStrokeData(noteId, branchId, pages[0].pageId).none { it.id == 1 })
+        assertEquals(listOf(1), recovered.readPageStrokeData(noteId, branchId, pages[1].pageId).map { it.id })
+
+        val afterClear = testStroke(3, pages[1])
+        recovered.appendMutations(
+            noteId,
+            branchId,
+            listOf(
+                BranchNoteMutation(branchId, OpType.CLEAR),
+                BranchNoteMutation(branchId, OpType.ADD, afterClear),
+                BranchNoteMutation(branchId, OpType.REMOVE_MANY, targetIds = listOf(999)),
+            ),
+        )
+
+        assertTrue(recovered.readPageStrokeData(noteId, branchId, pages[0].pageId).isEmpty())
+        assertEquals(listOf(3), recovered.readPageStrokeData(noteId, branchId, pages[1].pageId).map { it.id })
+    }
+
+    @Test
+    fun `published generation ignores old committed transactions after interrupted pruning`() {
+        val pages = pages()
+        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
+        store.replaceFromLegacy(noteId, branchId, pages, listOf(strokeData(1, pages[0])), emptyList(), emptyList(), 0)
+        store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.CLEAR)))
+        val previous = store.readManifest(noteId, branchId)
+        assertEquals(1L, previous.lastAppliedTransactionSequence)
+        try {
+            BranchPageStore(fileStore, strokeManager, ProtoBuf, afterGenerationPublished = {
+                throw IOException("simulated crash before transaction pruning")
+            }).replaceFromLegacy(noteId, branchId, pages, listOf(strokeData(3, pages[0])), emptyList(), emptyList(), 0)
+            throw AssertionError("Expected simulated interruption")
+        } catch (_: IOException) {
+        }
+
+        val recovered = BranchPageStore(fileStore, strokeManager, ProtoBuf)
+        assertTrue(fileStore.branchPageTransactionsDir(noteId, branchId).listFiles().orEmpty().isNotEmpty())
+        assertEquals(listOf(3), recovered.readPageStrokeData(noteId, branchId, pages[0].pageId).map { it.id })
+        assertEquals(1L, recovered.readManifest(noteId, branchId).lastAppliedTransactionSequence)
+        recovered.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.ADD, testStroke(4, pages[0]))))
+        assertEquals(listOf(3, 4), recovered.readPageStrokeData(noteId, branchId, pages[0].pageId).map { it.id })
+        assertEquals(2L, recovered.readManifest(noteId, branchId).lastAppliedTransactionSequence)
+    }
+
+    @Test
+    fun `migration does not rebind stale positive page id by legacy page index`() {
+        val pages = pages()
+        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
+        store.replaceFromLegacy(
+            noteId,
+            branchId,
+            pages,
+            listOf(strokeData(8, pages[1]).copy(pageId = 999_999L)),
+            emptyList(),
+            emptyList(),
+            pendingOperationCount = 0,
+        )
+
+        assertTrue(store.readPageStrokeData(noteId, branchId, pages[1].pageId).isEmpty())
+    }
+
+    private fun pages(): List<PageContentData> = listOf(
+        PageContentData(pageId = 101L, pageIndex = 0),
+        PageContentData(pageId = 202L, pageIndex = 1),
+    )
+
+    private fun strokeData(id: Int, page: PageContentData) = StrokeData(
+        id = id,
+        points = listOf(
+            PointData(id.toFloat(), 1f, 1f, 1L),
+            PointData(id.toFloat() + 2f, 3f, 1f, 2L),
+        ),
+        color = 0xFF000000.toInt(),
+        width = 4f,
+        toolType = 0,
+        pageIndex = page.pageIndex,
+        pageId = page.pageId,
+        coordinateSpace = StrokeCoordinateSpace.PageLocal,
+    )
+
+    private fun testStroke(id: Int, page: PageContentData): Stroke = Stroke(
+        id = id,
+        brush = Brush(type = ToolType.PEN, color = Color.BLACK, size = 4f),
+        inkStroke = allocateWithoutConstructor(InkStroke::class.java),
+        bounds = RectF(id.toFloat(), 1f, id.toFloat() + 2f, 3f),
+        points = listOf(
+            StrokePoint(id.toFloat(), 1f, 1f, 1L),
+            StrokePoint(id.toFloat() + 2f, 3f, 1f, 2L),
+        ),
+        pageIndex = page.pageIndex,
+        coordinateSpace = StrokeCoordinateSpace.PageLocal,
+        pageId = page.pageId,
+    )
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> allocateWithoutConstructor(clazz: Class<T>): T {
+        val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
+        unsafeField.isAccessible = true
+        val unsafe = unsafeField.get(null) as sun.misc.Unsafe
+        return unsafe.allocateInstance(clazz) as T
+    }
+}

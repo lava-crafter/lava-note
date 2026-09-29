@@ -17,6 +17,7 @@ import com.lavacrafter.notes.canvas.math.CanvasMathController
 import com.lavacrafter.notes.canvas.math.CanvasMathOverlayBridge
 import com.lavacrafter.notes.canvas.session.CanvasDocumentLoadCoordinator
 import com.lavacrafter.notes.data.DocumentSource
+import com.lavacrafter.notes.data.DocumentSession
 import com.lavacrafter.notes.data.NotePageDefaults
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.math.MathEmbedInsertPayload
@@ -193,6 +194,7 @@ internal fun CanvasMathRefreshEffect(
     setSelectedMathWidgetIndex: (Int?) -> Unit,
     onPageBackgroundInvalidated: () -> Unit,
     mathOverlayBridge: CanvasMathOverlayBridge,
+    documentSession: DocumentSession? = null,
 ) {
     LaunchedEffect(noteId, mathRefreshToken, noteLoading, pendingMathEmbedInsert) {
         if (mathRefreshToken == 0L || noteLoading || pendingMathEmbedInsert != null) {
@@ -202,7 +204,14 @@ internal fun CanvasMathRefreshEffect(
             ?.let { index -> mathController.currentMainNoteWidgets().getOrNull(index) }
             ?.id
         val refreshedMathWidgets = try {
-            contentRepository.loadMathWidgets(noteId, documentState.activeNoteBranchId)
+            if (documentSession != null) {
+                val pageIds = documentState.materializedPageIds()
+                if (pageIds.isEmpty()) return@LaunchedEffect
+                val refreshedPages = documentSession.refreshMathWidgets(pageIds)
+                refreshedPages.flatMap { it.mathWidgets }.distinctBy { it.id } to refreshedPages
+            } else {
+                contentRepository.loadMathWidgets(noteId, documentState.activeNoteBranchId) to null
+            }
         } catch (t: Throwable) {
             if (t is java.util.concurrent.CancellationException) {
                 throw t
@@ -211,7 +220,9 @@ internal fun CanvasMathRefreshEffect(
             null
         }
         if (refreshedMathWidgets != null) {
-            documentState.replaceMathWidgets(refreshedMathWidgets)
+            val (widgets, refreshedPages) = refreshedMathWidgets
+            if (refreshedPages != null) documentState.replaceMathWidgetsFromStorage(widgets, refreshedPages)
+            else documentState.replaceMathWidgets(widgets)
             setSelectedMathWidgetIndex(
                 selectedWidgetIdBeforeRefresh
                     ?.let { widgetId ->

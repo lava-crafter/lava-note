@@ -1,0 +1,88 @@
+package com.lavacrafter.notes.automation
+
+import androidx.compose.ui.Modifier
+
+/** Release builds intentionally expose no test-only semantics. */
+@Suppress("UNUSED_PARAMETER", "NOTHING_TO_INLINE")
+internal inline fun Modifier.automationTag(tag: String?): Modifier = this
+
+@Suppress("UNUSED_PARAMETER", "NOTHING_TO_INLINE")
+internal object AutomationTags {
+    inline val homeRoot: String? get() = null
+    inline val homeFolder: String? get() = null
+    inline val homeAllNotes: String? get() = null
+    inline val homeRecent: String? get() = null
+    inline val homeToggleSidebar: String? get() = null
+    inline val homeNewNote: String? get() = null
+    inline val homeSettings: String? get() = null
+    inline val homeNewFolder: String? get() = null
+    inline val homeFolderList: String? get() = null
+    inline val settingsRoot: String? get() = null
+    inline val settingsBack: String? get() = null
+    inline val settingsStylusOnly: String? get() = null
+    inline val settingsPostStrokeCorrection: String? get() = null
+    inline val settingsStrokePrediction: String? get() = null
+    inline val settingsDarkMode: String? get() = null
+    inline val settingsHomeLanding: String? get() = null
+    inline val settingsUiShape: String? get() = null
+    inline val settingsToolbarDocking: String? get() = null
+    inline val settingsToolbarReset: String? get() = null
+    inline val settingsToolbarPreview: String? get() = null
+    inline val settingsToolbarSize: String? get() = null
+    inline val settingsToolbarIconSize: String? get() = null
+    inline val settingsToolbarActiveTools: String? get() = null
+    inline val settingsToolbarAvailableTools: String? get() = null
+    inline val settingsLanguage: String? get() = null
+    inline val settingsPaperStyle: String? get() = null
+    inline val settingsAccentColor: String? get() = null
+    inline val settingsDefaultCanvas: String? get() = null
+    inline val settingsCustomizeToolbar: String? get() = null
+    inline val settingsExportBackup: String? get() = null
+    inline val settingsImportBackup: String? get() = null
+    inline val settingsCategoryInput: String? get() = null
+    inline val settingsCategoryDisplay: String? get() = null
+    inline val settingsCategoryCanvas: String? get() = null
+    inline val settingsCategoryToolbar: String? get() = null
+    inline val settingsCategoryBackup: String? get() = null
+    inline val canvasToolbar: String? get() = null
+    inline val canvasActionPen: String? get() = null
+    inline val canvasActionHighlighter: String? get() = null
+    inline val canvasActionPenIndicator: String? get() = null
+    inline val canvasActionHighlighterIndicator: String? get() = null
+    inline val canvasActionEraser: String? get() = null
+    inline val canvasActionAddPage: String? get() = null
+    inline val canvasActionImportPdf: String? get() = null
+    inline val canvasActionLasso: String? get() = null
+    inline val canvasActionMathPage: String? get() = null
+    inline val canvasActionMathEditor: String? get() = null
+    inline val canvasActionShapes: String? get() = null
+    inline val canvasActionUndo: String? get() = null
+    inline val canvasActionRedo: String? get() = null
+    inline val canvasActionTwoFingerScroll: String? get() = null
+    inline val canvasActionMore: String? get() = null
+    inline val workspaceActionCollapseTabs: String? get() = null
+    inline val workspaceActionExpandTabs: String? get() = null
+    inline val workspaceSaveExternalPdf: String? get() = null
+    inline val workspaceBackDialog: String? get() = null
+    inline val workspaceBackCloseTab: String? get() = null
+    inline val workspaceBackCloseWorkspace: String? get() = null
+    inline val workspaceBackCancel: String? get() = null
+    inline val readingSurface: String? get() = null
+    inline val readingExit: String? get() = null
+    inline val readingPageIndicator: String? get() = null
+    inline val readingFit: String? get() = null
+    inline val readingPrevious: String? get() = null
+    inline val readingNext: String? get() = null
+    inline val readingEnter: String? get() = null
+    inline val workspaceRoot: String? get() = null
+    inline val canvasSurface: String? get() = null
+    inline val fastScrollThumb: String? get() = null
+
+    inline fun workspaceTab(id: String): String? = null
+    inline fun workspaceTabClose(id: String): String? = null
+    inline fun folderItem(id: Long): String? = null
+    inline fun workspaceCard(id: String): String? = null
+    inline fun workspacePane(id: String): String? = null
+    inline fun workspaceTabDuplicate(id: String): String? = null
+    inline fun homeFolderCard(id: Long): String? = null
+}

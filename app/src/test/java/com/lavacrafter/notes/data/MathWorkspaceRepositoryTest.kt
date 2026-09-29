@@ -7,6 +7,11 @@ import com.lavacrafter.notes.math.GeoObject
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetInteractionMode
 import com.lavacrafter.notes.math.MathWidgetStorageRole
+import com.lavacrafter.notes.math.MathEmbedInsertPayload
+import com.lavacrafter.notes.math.MathEmbedReturnTarget
+import com.lavacrafter.notes.math.isRenderableOnMainNote
+import com.lavacrafter.notes.math.upsertMathEmbedWidget
+import com.lavacrafter.notes.canvas.CanvasDocumentState
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -83,6 +88,8 @@ class MathWorkspaceRepositoryTest {
         )
         repository.saveMathWidgets(noteId, listOf(embed))
         val duplicated = repository.duplicateNoteBranch(noteId, DEFAULT_NOTE_BRANCH_ID, "Copy")
+        repository.loadPage(noteId, DEFAULT_NOTE_BRANCH_ID, 0)
+        repository.loadPage(noteId, duplicated.branchId, 0)
 
         assertEquals(2, repository.loadMathWorkspacePages(noteId, workspace.workspaceId).size)
         assertEquals(1, repository.loadMathWorkspaceWidgets(noteId, workspace.workspaceId, firstWorkspacePage.workspacePageId).size)
@@ -106,6 +113,90 @@ class MathWorkspaceRepositoryTest {
         assertTrue(deleted.deleted)
         assertEquals(2, deleted.referenceCount)
         assertEquals(1, repository.loadMathWorkspacePages(noteId, workspace.workspaceId).size)
+        assertTrue(repository.loadPage(noteId, DEFAULT_NOTE_BRANCH_ID, 0).mathWidgets.none { it.id == embed.id })
+        assertTrue(repository.loadPage(noteId, duplicated.branchId, 0).mathWidgets.none { it.id == embed.id })
         assertTrue(repository.loadNoteBranchContent(noteId, duplicated.branchId).mathWidgets.none { it.id == embed.id })
+    }
+
+    @Test
+    fun importingTwoRegionsOfOneWorkspacePageSurvivesPageBackedLoadAndSourcePointEdit() = runBlocking {
+        val page = repository.loadPageContents(noteId).single()
+        // Activate the page shards before either import, as in a retained Canvas session.
+        repository.loadPage(noteId, DEFAULT_NOTE_BRANCH_ID, page.pageIndex)
+        val workspacePage = repository.ensureDefaultMathWorkspacePage(noteId)
+        val point = GeoObject.Point(2.0, 3.0)
+        repository.saveMathWorkspaceWidgets(
+            noteId, workspacePage.workspaceId, workspacePage.workspacePageId,
+            listOf(MathWidget(id = 101L, geoObjects = listOf(point), storageRole = MathWidgetStorageRole.WORKSPACE)),
+        )
+        val session = repository.openDocumentSession(noteId, DEFAULT_NOTE_BRANCH_ID)
+        try {
+            val demand = DocumentPageDemand("test", setOf(page.pageId))
+            session.updateDemand(demand) // The Canvas already has this page in memory before import.
+            val pageRect = RectF(0f, 0f, 1000f, 1000f)
+            val payload = MathEmbedInsertPayload(
+                MathEmbedReturnTarget(
+                    noteId = noteId,
+                    notePageId = page.pageId,
+                    notePageIndex = 0,
+                    workspaceId = workspacePage.workspaceId,
+                    workspacePageId = workspacePage.workspacePageId,
+                    viewportCenterDocumentX = 500f,
+                    viewportCenterDocumentY = 500f,
+                ),
+                selectedRectLeft = 0f, selectedRectTop = 0f, selectedRectRight = 10f, selectedRectBottom = 10f,
+            )
+            val firstPayload = payload.copy(returnTarget = payload.returnTarget.copy(
+                viewportCenterDocumentX = 250f,
+                viewportCenterDocumentY = 300f,
+            ))
+            val secondPayload = payload.copy(
+                returnTarget = payload.returnTarget.copy(
+                    viewportCenterDocumentX = 750f,
+                    viewportCenterDocumentY = 700f,
+                ),
+                selectedRectRight = 1000f,
+            )
+            listOf(firstPayload, secondPayload).forEach { placement ->
+                val latest = repository.loadMathWidgets(noteId)
+                val result = upsertMathEmbedWidget(latest, placement, pageRect, pageRect)
+                repository.saveMathWidgets(noteId, result.widgets)
+            }
+
+            // The same retained page was loaded before the imports. A plain aggregate read still
+            // sees the old cache; the math refresh must publish the newly imported embeds.
+            assertTrue(session.loadPagesForAggregate(setOf(page.pageId)).single().mathWidgets.isEmpty())
+            assertEquals(2, session.refreshMathWidgets(setOf(page.pageId)).single().mathWidgets.size)
+            assertEquals(2, session.loadPagesForAggregate(setOf(page.pageId)).single().mathWidgets.size)
+            val materialized = session.updateDemand(demand)
+            val loaded = materialized.readyPages.single().mathWidgets
+            assertEquals(2, loaded.size)
+            assertTrue(loaded.all { it.geoObjects == listOf(point) && !it.embedSourceMissing })
+            assertTrue(loaded[0].id != loaded[1].id)
+            assertTrue(loaded.all { it.isRenderableOnMainNote() })
+            assertFalse(RectF.intersects(loaded[0].bounds, loaded[1].bounds))
+            assertTrue(loaded[0].contentViewport != loaded[1].contentViewport)
+            val canvasState = CanvasDocumentState()
+            canvasState.applyMaterialization(materialized)
+            assertEquals(listOf(point), canvasState.currentMainNoteMathWidgets()[0].geoObjects)
+            assertEquals(listOf(point), canvasState.currentMainNoteMathWidgets()[1].geoObjects)
+            val addedPoint = GeoObject.Point(4.0, 5.0)
+            repository.saveMathWorkspaceWidgets(
+                noteId, workspacePage.workspaceId, workspacePage.workspacePageId,
+                listOf(MathWidget(id = 101L, geoObjects = listOf(point, addedPoint), storageRole = MathWidgetStorageRole.WORKSPACE)),
+            )
+            assertTrue(session.loadPagesForAggregate(setOf(page.pageId)).single().mathWidgets.all {
+                it.geoObjects == listOf(point)
+            })
+            val afterSourceEdit = session.refreshMathWidgets(setOf(page.pageId)).single().mathWidgets
+            assertEquals(2, afterSourceEdit.size)
+            assertTrue(afterSourceEdit.all { it.geoObjects == listOf(point, addedPoint) && !it.embedSourceMissing })
+            assertTrue(session.updateDemand(demand).readyPages.single().mathWidgets.all {
+                it.geoObjects == listOf(point, addedPoint)
+            })
+            assertEquals(1, repository.loadMathWorkspaceWidgets(noteId, workspacePage.workspaceId, workspacePage.workspacePageId).size)
+        } finally {
+            session.close()
+        }
     }
 }

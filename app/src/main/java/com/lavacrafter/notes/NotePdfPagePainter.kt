@@ -60,10 +60,6 @@ internal interface NotePreviewPagePainter {
 }
 
 internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
-    private companion object {
-        const val MIN_PDF_BACKGROUND_RENDER_SCALE = 2f
-    }
-
     private val applicationContext = context.applicationContext
     private val inkRenderer by lazy { AndroidxInkHistoryRenderer() }
     private val imageObjectRenderer = FileImageObjectRenderer()
@@ -90,7 +86,10 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
         outputScale: Float = 1f,
         colorMode: PdfExportColorMode = PdfExportColorMode.COLOR,
         mathRenderConfig: MathRenderConfig = MathRenderConfig.Default,
+        pdfStripBudgetBytes: Long = 16L * 1024L * 1024L,
+        isCanceled: () -> Boolean = { false },
     ) {
+        throwIfCanceled(isCanceled)
         mathWidgetRenderer.renderConfig = mathRenderConfig
         val safeScale = outputScale.coerceAtLeast(0.001f)
         val saveCount = canvas.save()
@@ -102,7 +101,7 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
                 -1
             }
             try {
-                drawPageBackground(
+                val pdfStatus = drawPageBackground(
                     canvas = canvas,
                     noteId = noteId,
                     pageIndex = pageSpec.index,
@@ -112,7 +111,12 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
                     noteContentFileStore = noteContentFileStore,
                     handlesByPath = handlesByPath,
                     outputScale = safeScale,
+                    pdfStripBudgetBytes = pdfStripBudgetBytes,
+                    isCanceled = isCanceled,
                 )
+                check(pdfStatus != PdfBackgroundRenderStatus.Failed) {
+                    "Unable to render PDF background for noteId=$noteId page=${pageSpec.index}"
+                }
                 drawMathWidgets(
                     canvas = canvas,
                     pageLayout = pageLayout,
@@ -130,6 +134,7 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
                     pageWidth = pageSpec.widthPx,
                     pageHeight = pageSpec.heightPx,
                     outputScale = safeScale,
+                    isCanceled = isCanceled,
                 )
                 drawInkPage(
                     canvas = canvas,
@@ -149,6 +154,7 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
                     mathWidgets = mathWidgets,
                     embedOnly = false,
                 )
+                throwIfCanceled(isCanceled)
             } finally {
                 if (layerSaveCount >= 0) {
                     canvas.restoreToCount(layerSaveCount)
@@ -187,7 +193,6 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
             noteContentFileStore = noteContentFileStore,
             handlesByPath = handlesByPath,
             outputScale = safeScale,
-            minimumRenderScale = safeScale,
         )
         drawInkPage(
             canvas = canvas,
@@ -220,12 +225,14 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
         noteContentFileStore: NoteContentFileStore?,
         handlesByPath: MutableMap<String, PdfiumDocumentHandle>,
         outputScale: Float,
-    ) {
+        pdfStripBudgetBytes: Long,
+        isCanceled: () -> Boolean,
+    ): PdfBackgroundRenderStatus {
         drawPaperBackground(canvas, pageWidth, pageHeight)
 
         val pageContent = pageContents.firstOrNull { it.pageIndex == pageIndex }
         pageContent?.background?.let { drawTemplateBackground(canvas, pageWidth, pageHeight, it) }
-        drawPdfBackground(
+        return drawPdfBackground(
             canvas = canvas,
             noteId = noteId,
             pageIndex = pageIndex,
@@ -235,7 +242,8 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
             noteContentFileStore = noteContentFileStore,
             handlesByPath = handlesByPath,
             outputScale = outputScale,
-            minimumRenderScale = MIN_PDF_BACKGROUND_RENDER_SCALE,
+            pdfStripBudgetBytes = pdfStripBudgetBytes,
+            isCanceled = isCanceled,
         )
     }
 
@@ -249,7 +257,8 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
         noteContentFileStore: NoteContentFileStore?,
         handlesByPath: MutableMap<String, PdfiumDocumentHandle>,
         outputScale: Float,
-        minimumRenderScale: Float,
+        pdfStripBudgetBytes: Long = 16L * 1024L * 1024L,
+        isCanceled: () -> Boolean = { false },
     ): PdfBackgroundRenderStatus {
         val pageContent = pageContents.firstOrNull { it.pageIndex == pageIndex }
         val sourcePath = pageContent?.sourcePath
@@ -271,22 +280,41 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
             pdfiumBackend.openDocument(sourceFile) ?: return PdfBackgroundRenderStatus.Failed
         }
 
-        val renderScale = max(minimumRenderScale, outputScale)
-        val renderResult = pdfiumBackend.renderPage(
-            handle = handle,
-            pageIndex = pageContent.sourcePageIndex,
-            widthPx = (pageWidth * renderScale).roundToInt().coerceAtLeast(1),
-            heightPx = (pageHeight * renderScale).roundToInt().coerceAtLeast(1),
-            renderScale = renderScale,
-        )
-        val bitmap = (renderResult as? com.lavacrafter.notes.ink.pdf.PdfBackendRenderResult.Success)?.bitmap
-            ?: return PdfBackgroundRenderStatus.Failed
-
-        try {
-            canvas.drawBitmap(bitmap, null, RectF(0f, 0f, pageWidth, pageHeight), bitmapPaint)
-        } finally {
-            bitmap.recycle()
+        val renderScale = outputScale.coerceAtLeast(0.001f)
+        val widthPx = (pageWidth * renderScale).roundToInt().coerceAtLeast(1)
+        val heightPx = (pageHeight * renderScale).roundToInt().coerceAtLeast(1)
+        var stripTopPx = 0
+        while (stripTopPx < heightPx) {
+            throwIfCanceled(isCanceled)
+            val stripHeightPx = PdfExportRasterPolicy.stripHeightPx(
+                widthPx = widthPx,
+                remainingHeightPx = heightPx - stripTopPx,
+                budgetBytes = pdfStripBudgetBytes,
+            )
+            val renderResult = pdfiumBackend.renderPage(
+                handle = handle,
+                pageIndex = pageContent.sourcePageIndex,
+                widthPx = widthPx,
+                heightPx = stripHeightPx,
+                renderScale = renderScale,
+                offsetY = -stripTopPx.toFloat(),
+                isCanceled = isCanceled,
+            )
+            val bitmap = (renderResult as? com.lavacrafter.notes.ink.pdf.PdfBackendRenderResult.Success)?.bitmap
+                ?: run {
+                    throwIfCanceled(isCanceled)
+                    return PdfBackgroundRenderStatus.Failed
+                }
+            try {
+                val destinationTop = stripTopPx / renderScale
+                val destinationBottom = minOf(pageHeight, (stripTopPx + stripHeightPx) / renderScale)
+                canvas.drawBitmap(bitmap, null, RectF(0f, destinationTop, pageWidth, destinationBottom), bitmapPaint)
+            } finally {
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
+            stripTopPx += stripHeightPx
         }
+        throwIfCanceled(isCanceled)
         return PdfBackgroundRenderStatus.Rendered
     }
 
@@ -305,29 +333,34 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
             return
         }
         val pageRect = pageLayout.pageRect(pageSpec)
-        inkRenderer.render(
-            canvas = canvas,
-            state = InkHistoryRenderState(
-                drawingData = drawingData,
-                hiddenStrokeIds = emptySet(),
-                canvasConfig = canvasConfig,
-                canvasDimensions = Size(pageSpec.widthPx.roundToInt().coerceAtLeast(1), pageSpec.heightPx.roundToInt().coerceAtLeast(1)),
-                pageLayout = pageLayout,
-                pageGapPx = pageLayout.pageGapPx,
-                viewportTransform = CanvasViewportTransform(
-                    scale = 1f,
-                    offsetX = -pageRect.left,
-                    offsetY = -pageRect.top,
-                ),
-                viewportRect = RectF(pageRect),
-                contentRevision = drawingData.contentRevision,
-                noteId = noteId,
-                pageContents = pageContents,
-                noteContentFileStore = noteContentFileStore,
-                pageBackgroundRenderer = PageBackgroundRenderer(applicationContext),
-                renderPageBackgrounds = false,
+        val unusedBackgroundRenderer = PageBackgroundRenderer(applicationContext)
+        try {
+            inkRenderer.render(
+                canvas = canvas,
+                state = InkHistoryRenderState(
+                    drawingData = drawingData,
+                    hiddenStrokeIds = emptySet(),
+                    canvasConfig = canvasConfig,
+                    canvasDimensions = Size(pageSpec.widthPx.roundToInt().coerceAtLeast(1), pageSpec.heightPx.roundToInt().coerceAtLeast(1)),
+                    pageLayout = pageLayout,
+                    pageGapPx = pageLayout.pageGapPx,
+                    viewportTransform = CanvasViewportTransform(
+                        scale = 1f,
+                        offsetX = -pageRect.left,
+                        offsetY = -pageRect.top,
+                    ),
+                    viewportRect = RectF(pageRect),
+                    contentRevision = drawingData.contentRevision,
+                    noteId = noteId,
+                    pageContents = pageContents,
+                    noteContentFileStore = noteContentFileStore,
+                    pageBackgroundRenderer = unusedBackgroundRenderer,
+                    renderPageBackgrounds = false,
+                )
             )
-        )
+        } finally {
+            unusedBackgroundRenderer.close()
+        }
     }
 
     private fun drawImageObjects(
@@ -340,6 +373,7 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
         pageWidth: Float,
         pageHeight: Float,
         outputScale: Float,
+        isCanceled: () -> Boolean,
     ) {
         val pageImages = imageObjects.filter { it.pageIndex == pageIndex }
         if (pageImages.isEmpty()) {
@@ -350,6 +384,7 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
             canvas.translate(0f, -pageTop)
             canvas.clipRect(RectF(0f, pageTop, pageWidth, pageTop + pageHeight))
             pageImages.forEach { imageObject ->
+                throwIfCanceled(isCanceled)
                 imageObjectRenderer.renderImage(
                     canvas = canvas,
                     imageObject = imageObject,
@@ -476,6 +511,10 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
             null
         }
     }
+
+    private fun throwIfCanceled(isCanceled: () -> Boolean) {
+        if (isCanceled()) throw java.util.concurrent.CancellationException("PDF rendering canceled")
+    }
 }
 
 internal fun resolveRenderableMathWidgetsForPage(
@@ -483,7 +522,14 @@ internal fun resolveRenderableMathWidgetsForPage(
     pageIndex: Int,
     pageRect: RectF,
 ): List<MathWidget> {
-    return resolveMathEmbedWidgets(mathWidgets).filter { widget ->
+    // Page-backed snapshots already contain resolved embeds but not their source workspace.
+    // Re-resolving that partial list would replace the live points with a missing-source stub.
+    val resolved = if (mathWidgets.any { !it.isRenderableOnMainNote() }) {
+        resolveMathEmbedWidgets(mathWidgets)
+    } else {
+        mathWidgets
+    }
+    return resolved.filter { widget ->
         widget.isRenderableOnMainNote() && (
             if (widget.isEmbedWidget()) {
                 rectsIntersect(widget.documentBounds(), pageRect)

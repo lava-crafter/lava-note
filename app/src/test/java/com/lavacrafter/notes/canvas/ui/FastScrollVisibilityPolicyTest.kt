@@ -11,8 +11,8 @@ class FastScrollVisibilityPolicyTest {
     }
 
     @Test
-    fun fastFlingIsPassiveAndDragForcesVisible() {
-        assertEquals(FastScrollVisibilityState.VisiblePassive, reduce(FastScrollVisibilityState.Hidden, velocity = 300f, fling = true))
+    fun fastFlingAndDragKeepThumbInteractive() {
+        assertEquals(FastScrollVisibilityState.VisibleInteractive, reduce(FastScrollVisibilityState.Hidden, velocity = 300f, fling = true))
         assertEquals(FastScrollVisibilityState.VisibleInteractive, reduce(FastScrollVisibilityState.VisibleInteractive, velocity = 300f, fling = true))
         assertEquals(FastScrollVisibilityState.Dragging, reduce(FastScrollVisibilityState.Hidden, dragging = true))
     }

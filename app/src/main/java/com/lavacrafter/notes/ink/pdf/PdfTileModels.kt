@@ -28,6 +28,22 @@ internal enum class PdfRasterFailureReason {
     CACHE_ADMISSION,
 }
 
+internal enum class PdfDegradedReason {
+    GLOBAL_BUDGET,
+    WORKING_SET_EXCEEDS_PROCESS_CAP,
+    OUT_OF_MEMORY,
+    CACHE_ENTRY_TOO_LARGE,
+    PROTECTED_NO_SPACE,
+}
+
+internal data class PdfDegradedState(
+    val demandRevision: Long,
+    val desiredBucket: PdfScaleBucketId?,
+    val reason: PdfDegradedReason,
+    val recoveryTrigger: String,
+    val allocatorGeneration: Long,
+)
+
 internal data class PdfRasterFailure(
     val reason: PdfRasterFailureReason,
     val failedAtUptimeMs: Long,
@@ -81,7 +97,7 @@ internal data class PdfRasterRequest(
             key: PdfHighTileKey,
             sourceFile: File,
             pageRect: PdfPageTileRect,
-            fixedTileEdgePx: Int = PdfTilePlanner.DEFAULT_HIGH_TILE_EDGE_PX,
+            fixedTileEdgePx: Int = key.fixedTileEdgePx,
         ): PdfRasterRequest {
             require(fixedTileEdgePx > 0) { "fixedTileEdgePx must be positive" }
             val grid = PdfTilePlanner.gridSize(pageRect, key.scaleBucketId, fixedTileEdgePx)
@@ -178,10 +194,20 @@ internal data class PdfResourceReady(
 internal data class PdfCoordinatorSnapshot(
     val demandRevision: Long,
     val visibleRequiredCount: Int,
+    val visibleHighRequiredCount: Int,
     val guardRequiredCount: Int,
     val missingVisibleCount: Int,
     val queuedCount: Int,
+    val queuedHighCount: Int,
     val renderingKey: PdfRasterKey?,
+    val renderingHighCount: Int,
+    /** HIGH rasters admitted for the current demand revision, not cache hits from an older plan. */
+    val completedHighCount: Int,
+    /** Subset of [completedHighCount] that was visible exact demand when admitted. */
+    val completedVisibleHighCount: Int,
+    val staleHighCompletionCount: Long,
+    val admissionFailureCount: Long,
+    val lastAdmissionFailureReason: String?,
     val baseCacheEntries: Int,
     val baseCacheBytes: Long,
     val baseCacheHitCount: Long,
@@ -189,11 +215,66 @@ internal data class PdfCoordinatorSnapshot(
     val baseCacheEvictionCount: Long,
     val highCacheEntries: Int,
     val highCacheBytes: Long,
+    val highCacheBudgetBytes: Long,
     val highCacheHitCount: Long,
     val highCacheMissCount: Long,
     val highCacheEvictionCount: Long,
     val pressureReplanCount: Int,
     val protectedEvictionAttemptCount: Long,
     val pressureReplanAwaitingRepublish: Boolean,
+    val pressureReplanReason: PdfPressureReplanReason?,
+    val pressureFailedBucket: PdfScaleBucketId?,
+    val pressureSuggestedBucket: PdfScaleBucketId?,
     val terminalVisibleFailureCount: Int,
+    val recommendedHighTileEdgePx: Int = PdfTilePlanner.DEFAULT_HIGH_TILE_EDGE_PX,
+    val completedHighLifetimeCount: Long = 0L,
+    val allocatorPlanGeneration: Long = 0L,
+    val allocatorGrantedBytes: Long = 0L,
+    val allocatorCapBytes: Long = 0L,
+    val degradedState: PdfDegradedState? = null,
 )
+
+/** Rolling stale-work policy. It changes only raster unit size, never visible quality or demand. */
+internal class PdfRasterWorkUnitPolicy(
+    private val defaultTileEdgePx: Int = PdfTilePlanner.DEFAULT_HIGH_TILE_EDGE_PX,
+    private val reducedTileEdgePx: Int = 256,
+    private val windowSize: Int = 8,
+) {
+    init {
+        require(defaultTileEdgePx > 0 && reducedTileEdgePx in 1..defaultTileEdgePx)
+        require(windowSize > 0)
+    }
+
+    var recommendedTileEdgePx: Int = defaultTileEdgePx
+        private set
+    private var windowCompleted = 0
+    private var windowStale = 0
+
+    fun recordHighCompletion(stale: Boolean) {
+        if (stale) windowStale += 1 else windowCompleted += 1
+        val total = windowCompleted + windowStale
+        if (total < windowSize) return
+        val staleRatio = windowStale.toFloat() / total
+        recommendedTileEdgePx = when {
+            staleRatio >= 0.35f -> reducedTileEdgePx
+            staleRatio <= 0.10f -> defaultTileEdgePx
+            else -> recommendedTileEdgePx
+        }
+        windowCompleted = 0
+        windowStale = 0
+    }
+}
+
+/** Keeps a settled demand's tile identity stable until the next viewport interaction. */
+internal fun pdfRasterTileEdgeForMotion(
+    currentTileEdgePx: Int,
+    recommendedTileEdgePx: Int,
+    motionState: PdfViewportMotionState,
+): Int {
+    require(currentTileEdgePx > 0 && recommendedTileEdgePx > 0)
+    return if (motionState == PdfViewportMotionState.SETTLED) {
+        currentTileEdgePx
+    } else {
+        recommendedTileEdgePx
+    }
+}

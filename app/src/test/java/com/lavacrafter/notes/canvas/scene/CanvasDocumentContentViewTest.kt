@@ -12,6 +12,9 @@ import com.lavacrafter.notes.ink.image.ImageBitmapLease
 import com.lavacrafter.notes.ink.image.ImageRasterBucket
 import com.lavacrafter.notes.ink.image.ImageRasterKey
 import com.lavacrafter.notes.ink.image.ImageSourceKey
+import com.lavacrafter.notes.math.GeoObject
+import com.lavacrafter.notes.math.LineRepresentation
+import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import org.junit.Assert.assertEquals
@@ -27,6 +30,50 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class CanvasDocumentContentViewTest {
+    @Test
+    fun ordinaryOffscreenMathIsCulledBeforeRendererButUnboundedFunctionContentIsPreserved() {
+        val viewport = RectF(0f, 0f, 100f, 100f)
+        val offscreenBounds = RectF(200f, 200f, 300f, 300f)
+        val ordinary = MathWidget(id = 1L, bounds = offscreenBounds)
+        val unboundedLine = MathWidget(
+            id = 2L,
+            bounds = offscreenBounds,
+            gridVisible = false,
+            axisVisible = false,
+            backgroundColor = Color.TRANSPARENT,
+            geoObjects = listOf(
+                GeoObject.LineSegment(
+                    startX = 0.0,
+                    startY = 0.0,
+                    endX = 1.0,
+                    endY = 1.0,
+                    representation = LineRepresentation.LINE,
+                )
+            ),
+        )
+
+        assertTrue(!shouldEnterMathRenderer(ordinary, viewport))
+        assertTrue(shouldEnterMathRenderer(unboundedLine, viewport))
+    }
+
+    @Test
+    fun rotatedPointWidgetIsVisibleWhenOnlyRotatedProtrusionIntersectsViewport() {
+        val widget = MathWidget(
+            id = 3L,
+            bounds = RectF(100f, 100f, 200f, 200f),
+            contentViewport = RectF(0f, 0f, 100f, 100f),
+            rotationDegrees = 45f,
+            gridVisible = false,
+            axisVisible = false,
+            backgroundColor = Color.TRANSPARENT,
+            geoObjects = listOf(GeoObject.Point(x = 50.0, y = 50.0)),
+        )
+        val viewport = RectF(80f, 145f, 90f, 155f)
+
+        assertTrue(!RectF.intersects(widget.bounds, viewport))
+        assertTrue(shouldEnterMathRenderer(widget, viewport))
+    }
+
     @Test
     fun movedImageSceneRendersAtNewPosition() {
         val context = RuntimeEnvironment.getApplication()
@@ -178,6 +225,7 @@ class CanvasDocumentContentViewTest {
                 noteId = noteId,
                 branchId = "main",
                 drawingData = DrawingData(),
+                sceneContentRevision = image.xOnPage.toLong(),
                 layoutRevision = 0L,
                 canvasConfig = CanvasConfig(),
                 canvasDimensions = null,

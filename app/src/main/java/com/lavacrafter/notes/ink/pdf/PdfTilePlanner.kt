@@ -72,7 +72,7 @@ internal object PdfTilePlanner {
         val firstY = topPx / fixedTileEdgePx
         val lastY = (bottomPx - 1) / fixedTileEdgePx
         val visibleKeys = keysForRange(
-            firstX, lastX, firstY, lastY, identity, sourceRevision, scaleBucketId,
+            firstX, lastX, firstY, lastY, identity, sourceRevision, scaleBucketId, fixedTileEdgePx,
         )
         if (guardPolicy == PdfTileGuardPolicy.NONE) return PdfTilePlannerResult(visibleKeys, emptyList())
 
@@ -83,7 +83,7 @@ internal object PdfTilePlanner {
                 for (tileY in max(0, firstY - 1)..min(grid.rows - 1, lastY + 1)) {
                     for (tileX in max(0, firstX - 1)..min(grid.columns - 1, lastX + 1)) {
                         if (tileX !in firstX..lastX || tileY !in firstY..lastY) {
-                            guards += PdfHighTileKey(identity, sourceRevision, scaleBucketId, tileX, tileY)
+                            guards += PdfHighTileKey(identity, sourceRevision, scaleBucketId, tileX, tileY, fixedTileEdgePx)
                         }
                     }
                 }
@@ -94,7 +94,7 @@ internal object PdfTilePlanner {
                     val tileY = firstY - 1
                     if (tileY >= 0) {
                         for (tileX in firstX..lastX) {
-                            guards += PdfHighTileKey(identity, sourceRevision, scaleBucketId, tileX, tileY)
+                            guards += PdfHighTileKey(identity, sourceRevision, scaleBucketId, tileX, tileY, fixedTileEdgePx)
                         }
                     }
                 }
@@ -102,7 +102,7 @@ internal object PdfTilePlanner {
                     val tileY = lastY + 1
                     if (tileY < grid.rows) {
                         for (tileX in firstX..lastX) {
-                            guards += PdfHighTileKey(identity, sourceRevision, scaleBucketId, tileX, tileY)
+                            guards += PdfHighTileKey(identity, sourceRevision, scaleBucketId, tileX, tileY, fixedTileEdgePx)
                         }
                     }
                 }
@@ -152,7 +152,7 @@ internal object PdfTilePlanner {
     fun tileRect(
         pageRect: PdfPageTileRect,
         key: PdfHighTileKey,
-        fixedTileEdgePx: Int = DEFAULT_HIGH_TILE_EDGE_PX,
+        fixedTileEdgePx: Int = key.fixedTileEdgePx,
     ): PdfPageTileRect? = tileRect(pageRect, key.scaleBucketId, key.tileX, key.tileY, fixedTileEdgePx)
 
     private fun keysForRange(
@@ -163,10 +163,11 @@ internal object PdfTilePlanner {
         identity: PdfPageIdentity,
         sourceRevision: PdfSourceRevision,
         scaleBucketId: PdfScaleBucketId,
+        fixedTileEdgePx: Int,
     ): List<PdfHighTileKey> = buildList {
         for (tileY in firstY..lastY) {
             for (tileX in firstX..lastX) {
-                add(PdfHighTileKey(identity, sourceRevision, scaleBucketId, tileX, tileY))
+                add(PdfHighTileKey(identity, sourceRevision, scaleBucketId, tileX, tileY, fixedTileEdgePx))
             }
         }
     }

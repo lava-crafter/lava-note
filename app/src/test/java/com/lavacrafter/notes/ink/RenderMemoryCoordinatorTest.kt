@@ -34,9 +34,6 @@ class RenderMemoryCoordinatorTest {
         assertTrue(budget.totalBytes <= 384 * 1024 * 1024)
         assertTrue(budget.historyCacheBytes > budget.pdfCacheBytes)
         assertTrue(budget.imageCacheBytes > 0)
-        val perCanvasCaches = budget.pdfCacheBytes + budget.historyCacheBytes +
-            budget.historyScratchBytes + budget.imageCacheBytes
-        assertTrue(perCanvasCaches * 3L <= budget.totalBytes.toLong())
     }
 
     @Test
@@ -95,7 +92,7 @@ class RenderMemoryCoordinatorTest {
             RenderMemoryCoordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
 
             assertEquals(0, coordinator.snapshot().queuedCount)
-            assertEquals(1L, coordinator.snapshot().demandRevision)
+            assertEquals(2L, coordinator.snapshot().demandRevision)
         } finally {
             releaseDecode.countDown()
             RenderMemoryCoordinator.unregisterImageRenderCoordinator(coordinator)

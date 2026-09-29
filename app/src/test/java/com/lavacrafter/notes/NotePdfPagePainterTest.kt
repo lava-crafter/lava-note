@@ -130,4 +130,25 @@ class NotePdfPagePainterTest {
 
         assertEquals(listOf(visibleEmbed.id), resolved.map { it.id })
     }
+
+    @Test
+    fun resolveRenderableMathWidgetsForPage_keepsAlreadyResolvedPageEmbed() {
+        val point = GeoObject.Point(x = 25.0, y = 30.0)
+        val resolvedEmbed = MathWidget(
+            id = 203L,
+            geoObjects = listOf(point),
+            bounds = RectF(10f, 10f, 90f, 90f),
+            interactionMode = MathWidgetInteractionMode.EMBED,
+            storageRole = MathWidgetStorageRole.EMBED,
+            pageIndex = notePageIndexToStoredMathPageIndex(0),
+            embedSourceWorkspacePageIndex = 0,
+            embedSourceWidgetIds = listOf(100L),
+        )
+
+        val result = resolveRenderableMathWidgetsForPage(
+            listOf(resolvedEmbed), 0, RectF(0f, 0f, 100f, 100f),
+        )
+
+        assertSame(point, result.single().geoObjects.single())
+    }
 }

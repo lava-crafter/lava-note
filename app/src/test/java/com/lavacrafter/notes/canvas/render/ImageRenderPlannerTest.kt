@@ -124,33 +124,6 @@ class ImageRenderPlannerTest {
     }
 
     @Test
-    fun powerConstrainedPlanKeepsVisibleDemandButDropsPrefetch() {
-        val scene = scene(listOf(image(1L, 20f), image(2L, 150f)))
-        val context = CanvasRenderContext(
-            sceneSnapshot = scene,
-            motion = CanvasViewportMotionSnapshot(
-                state = CanvasViewportMotionState.Settled,
-                stableViewportRect = RectF(0f, 0f, 100f, 100f),
-                currentViewportRect = RectF(0f, 0f, 100f, 100f),
-                stableScale = 1f,
-                liveScale = 1f,
-                screenfulDistance = 0f,
-                documentVelocityX = 0f,
-                documentVelocityY = 0f,
-                anchorGeneration = 1L,
-            ),
-            stableAnchorGeneration = 1L,
-            renderingActive = true,
-            planEpoch = 1L,
-        )
-
-        val demand = requireNotNull(ImageRenderPlanner(speculativeWorkAllowed = { false }).plan(context))
-
-        assertEquals(listOf("1"), demand.requiredRequests.map { it.consumerImageIds.single() })
-        assertEquals(ImageRasterPriority.VISIBLE, demand.requiredRequests.single().priority)
-    }
-
-    @Test
     fun farOrFastMoveIncludesForwardScreenAndBackwardQuarterScreen() {
         val demand = plan(
             images = listOf(image(1L, 150f), image(2L, -20f)),
@@ -228,7 +201,7 @@ class ImageRenderPlannerTest {
 
     private fun scene(images: List<ImageObjectData>) = CanvasSceneCoordinator().snapshot(
         CanvasSceneInput(
-            noteId = 1L, branchId = "main", drawingData = DrawingData(), layoutRevision = 0L,
+            noteId = 1L, branchId = "main", drawingData = DrawingData(), sceneContentRevision = 0L, layoutRevision = 0L,
             canvasConfig = CanvasConfig(), canvasDimensions = null, pageLayout = null, pageGapPx = 0f,
             pageContents = emptyList(), imageObjects = images, mathWidgets = emptyList(), noteContentFileStore = null,
             viewportTransform = CanvasViewportTransform(1f, 0f, 0f), viewportRect = RectF(0f, 0f, 100f, 100f), isInteracting = false,

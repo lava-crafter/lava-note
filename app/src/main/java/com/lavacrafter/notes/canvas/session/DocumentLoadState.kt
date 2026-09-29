@@ -85,6 +85,15 @@ internal class CanvasDocumentLoadCoordinator {
         return true
     }
 
+    @Synchronized
+    fun reset() {
+        completion?.complete(AwaitResult.Retry)
+        completion = null
+        activeLeaseId = null
+        lastLoadResult = null
+        state = DocumentLoadState.NotLoaded
+    }
+
     private fun matches(owner: Lease.Owner): Boolean =
         state is DocumentLoadState.Loading &&
             (state as DocumentLoadState.Loading).refreshToken == owner.refreshToken &&

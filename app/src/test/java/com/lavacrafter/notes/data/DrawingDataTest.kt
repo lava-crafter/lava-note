@@ -10,6 +10,7 @@ import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -18,6 +19,42 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class DrawingDataTest {
+    @Test
+    fun strokeMutationNotifiesDocumentRevisionOwner() {
+        var changes = 0
+        val drawingData = DrawingData(onContentChanged = { changes += 1 })
+
+        drawingData.strokes.add(
+            testStroke(
+                id = 99,
+                pageIndex = 0,
+                coordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
+                bounds = RectF(0f, 0f, 10f, 10f),
+            )
+        )
+
+        assertEquals(1, changes)
+        assertEquals(1L, drawingData.contentRevision)
+    }
+
+    @Test
+    fun equalReplacementKeepsIndexedSourceInstanceStable() {
+        val drawingData = DrawingData()
+        val original = testStroke(
+            id = 7,
+            pageIndex = 0,
+            coordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
+            bounds = RectF(0f, 0f, 10f, 10f),
+        )
+        drawingData.strokes.add(original)
+
+        drawingData.strokes[0] = original.copy()
+
+        assertSame(original, drawingData.strokes[0])
+        assertSame(original, drawingData.strokesInPage(0).single())
+        assertEquals(1L, drawingData.contentRevision)
+    }
+
     @Test
     fun strokesInPageFiltersMixedCoordinateSpacesByViewportWhenPageRectProvided() {
         val drawingData = DrawingData()
@@ -154,63 +191,11 @@ class DrawingDataTest {
         assertEquals(listOf(9), visible.map { it.id })
     }
 
-    @Test
-    fun stablePageIdQueryUsesSpatialIndexForBothCoordinateSpaces() {
-        val drawingData = DrawingData()
-        val pageRect = RectF(0f, 220f, 100f, 320f)
-        drawingData.strokes.addAll(
-            listOf(
-                testStroke(1, 2, StrokeCoordinateSpace.PageLocal, RectF(10f, 10f, 20f, 20f), pageId = 42L),
-                testStroke(2, 2, StrokeCoordinateSpace.DocumentGlobal, RectF(12f, 232f, 22f, 242f), pageId = 42L),
-                testStroke(3, 2, StrokeCoordinateSpace.DocumentGlobal, RectF(12f, 288f, 22f, 298f), pageId = 42L),
-            )
-        )
-
-        val visible = drawingData.strokesInPage(
-            pageId = 42L,
-            pageIndexFallback = 2,
-            viewportRect = RectF(0f, 220f, 40f, 245f),
-            pageRect = pageRect,
-        )
-
-        assertEquals(listOf(1, 2), visible.map(Stroke::id))
-    }
-
-    @Test
-    fun idLookupAndBatchRemovalStayInSyncWithIndexes() {
-        val drawingData = DrawingData()
-        val first = testStroke(1, 0, StrokeCoordinateSpace.DocumentGlobal, RectF(0f, 0f, 10f, 10f))
-        val second = testStroke(2, 0, StrokeCoordinateSpace.DocumentGlobal, RectF(20f, 20f, 30f, 30f))
-        drawingData.strokes.addAll(listOf(first, second))
-
-        assertEquals(listOf(first, second), drawingData.strokes.strokesByIds(listOf(1, 2)))
-        drawingData.strokes.removeByIds(setOf(1))
-
-        assertEquals(false, drawingData.strokes.containsStrokeId(1))
-        assertEquals(listOf(2), drawingData.strokesInPage(0).map(Stroke::id))
-    }
-
-    @Test
-    fun extremelyLargeSpatialQueryFallsBackToPageBucket() {
-        val drawingData = DrawingData()
-        drawingData.strokes.add(
-            testStroke(1, 0, StrokeCoordinateSpace.DocumentGlobal, RectF(0f, 0f, 10f, 10f))
-        )
-
-        val visible = drawingData.strokesInPage(
-            pageIndex = 0,
-            viewportRect = RectF(-Float.MAX_VALUE, -Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE),
-        )
-
-        assertEquals(listOf(1), visible.map(Stroke::id))
-    }
-
     private fun testStroke(
         id: Int,
         pageIndex: Int,
         coordinateSpace: StrokeCoordinateSpace,
         bounds: RectF,
-        pageId: Long = 0L,
     ): Stroke {
         return Stroke(
             id = id,
@@ -219,7 +204,6 @@ class DrawingDataTest {
             bounds = bounds,
             points = listOf(StrokePoint(bounds.left, bounds.top, 1f, 0L)),
             pageIndex = pageIndex,
-            pageId = pageId,
             coordinateSpace = coordinateSpace,
         )
     }

@@ -20,7 +20,7 @@ internal class CanvasRenderCoordinator(
     private var planPosted = false
     private var detached = false
     private var planEpoch = 0L
-    private var renderingActive = true
+    private var runtimeState = CanvasRuntimeState.VisibleFocused
     private var lastDiagnosticSignature: String? = null
 
     fun register(participant: CanvasRenderParticipant) {
@@ -38,13 +38,14 @@ internal class CanvasRenderCoordinator(
             is CanvasRenderEvent.ScenePublished -> latestScene = event.snapshot
             is CanvasRenderEvent.ContentInvalidated -> latestScene = event.snapshot
             is CanvasRenderEvent.ViewportChanged -> latestScene = event.snapshot
-            CanvasRenderEvent.Attached -> renderingActive = true
+            CanvasRenderEvent.Attached -> setRuntimeState(CanvasRuntimeState.VisibleFocused)
             CanvasRenderEvent.Detached -> {
                 detach()
                 return
             }
             else -> Unit
         }
+        if (!runtimeState.renderingActive) return
         motionInput?.let { latestMotion = motionTracker.resolve(it) }
         if (event is CanvasRenderEvent.ResourceReady && !isCurrentIdentity(event.identity)) {
             logDiagnostic("stale-ready:${event.identity.resourceKind}:${event.identity.sceneGeneration}:${event.identity.anchorGeneration}")
@@ -59,11 +60,18 @@ internal class CanvasRenderCoordinator(
         participants.values.forEach { it.trimMemory(level) }
     }
 
-    fun setRenderingActive(active: Boolean) {
-        if (detached || renderingActive == active) return
-        renderingActive = active
-        if (!active) pendingEvents.clear()
-        participants.values.forEach { it.onRenderingActiveChanged(active) }
+    fun setRuntimeState(state: CanvasRuntimeState) {
+        if (detached || runtimeState == state) return
+        val wasActive = runtimeState.renderingActive
+        runtimeState = state
+        val active = state.renderingActive
+        if (!active) {
+            pendingEvents.clear()
+            invalidationBatcher.clearPending()
+        }
+        if (wasActive != active) {
+            participants.values.forEach { it.onRenderingActiveChanged(active) }
+        }
     }
 
     fun currentAnchorGeneration(): Long = latestMotion?.anchorGeneration ?: 0L
@@ -99,7 +107,7 @@ internal class CanvasRenderCoordinator(
             sceneSnapshot = scene,
             motion = motion,
             stableAnchorGeneration = motion.anchorGeneration,
-            renderingActive = renderingActive,
+            renderingActive = runtimeState.renderingActive,
             planEpoch = ++planEpoch,
         )
         var update = CanvasRenderUiUpdate()
@@ -115,13 +123,15 @@ internal class CanvasRenderCoordinator(
             )
         }
         invalidationBatcher.request(update.invalidateResources)
-        val cycleSummary = "anchor=${context.stableAnchorGeneration} motion=${context.motion.state} " +
-            "events=${events.map { it::class.simpleName }} participants=${participants.keys} " +
-            "invalidate=${update.invalidateResources}"
-        logDiagnostic(
-            signature = cycleSummary,
-            message = "cycle=${context.planEpoch} $cycleSummary",
-        )
+        if (BuildConfig.DEBUG) {
+            val cycleSummary = "anchor=${context.stableAnchorGeneration} motion=${context.motion.state} " +
+                "events=${events.map { it::class.simpleName }} participants=${participants.keys} " +
+                "invalidate=${update.invalidateResources}"
+            logDiagnostic(
+                signature = cycleSummary,
+                message = "cycle=${context.planEpoch} $cycleSummary",
+            )
+        }
         if (update.requestPlanCycle && !detached) schedulePlanCycle()
     }
 

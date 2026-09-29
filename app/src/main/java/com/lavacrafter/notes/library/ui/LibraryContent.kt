@@ -34,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,7 +56,10 @@ import com.lavacrafter.notes.ui.design.LocalLavaMotion
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicReference
 
 internal enum class LibraryDetailsPresentation {
     COMPACT_LIST,
@@ -296,18 +300,37 @@ private fun EntryPreview(entry: LibraryEntryUiModel, modifier: Modifier) {
     val previewPath = entry.note?.previewPath
     val previewRevision = entry.note?.previewRevision
     val preview = produceState<android.graphics.Bitmap?>(null, previewPath, previewRevision) {
-        value = previewPath?.let { path ->
-            withContext(Dispatchers.IO) { BitmapFactory.decodeFile(path) }
+        val allocatedBitmap = AtomicReference<android.graphics.Bitmap?>()
+        try {
+            val bitmap = previewPath?.let { path ->
+                withContext(Dispatchers.IO) {
+                    BitmapFactory.decodeFile(path)?.also(allocatedBitmap::set)
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            value = bitmap
+            if (bitmap != null) allocatedBitmap.compareAndSet(bitmap, null)
+        } finally {
+            allocatedBitmap.getAndSet(null)?.let { bitmap ->
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
         }
     }
-    val previewBitmap = preview.value
+    val renderedPreview = preview.value
+    DisposableEffect(renderedPreview) {
+        onDispose {
+            renderedPreview?.let { bitmap ->
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
+        }
+    }
     Box(
         modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.medium),
         contentAlignment = Alignment.Center,
     ) {
-        if (previewBitmap != null) {
+        if (renderedPreview != null) {
             androidx.compose.foundation.Image(
-                bitmap = previewBitmap.asImageBitmap(),
+                bitmap = renderedPreview.asImageBitmap(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

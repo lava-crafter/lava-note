@@ -48,9 +48,7 @@ internal class ImageRenderPlanner(
             perVisibleSourceBudget,
         )
 
-        if (!speculativeWorkAllowed()) {
-            return ImageDemand(context.planEpoch, requests.values.toList())
-        }
+        if (!speculativeWorkAllowed()) return ImageDemand(context.planEpoch, requests.values.toList())
 
         when (context.motion.state) {
             CanvasViewportMotionState.RealtimeInk,

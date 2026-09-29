@@ -63,8 +63,40 @@ internal class CanvasHistoryController(
         }
     }
 
+    fun referencedPageIds(): Set<Long> {
+        val state = historyState()
+        return synchronized(state.mutationLock) {
+            buildSet {
+                state.undoStack.forEach { action -> addHistoryPageIds(action) }
+                state.redoStack.forEach { action -> addHistoryPageIds(action) }
+            }
+        }
+    }
+
+    private fun MutableSet<Long>.addHistoryPageIds(action: HistoryAction) {
+        fun addStroke(stroke: Stroke) { stroke.pageId.takeIf { it > 0L }?.let(::add) }
+        fun addImage(image: ImageObjectData) { image.pageId.takeIf { it > 0L }?.let(::add) }
+        fun addMath(widget: MathWidget) { widget.notePageId?.takeIf { it > 0L }?.let(::add) }
+        when (action) {
+            is HistoryAction.AddStroke -> addStroke(action.stroke)
+            is HistoryAction.RemoveStrokes -> action.strokes.forEach(::addStroke)
+            is HistoryAction.ReplaceStrokes -> (action.removed + action.added).forEach(::addStroke)
+            is HistoryAction.AddImageObject -> addImage(action.imageObject)
+            is HistoryAction.RemoveImageObjects -> action.imageObjects.forEach(::addImage)
+            is HistoryAction.ReplaceImageObject -> { addImage(action.before); addImage(action.after) }
+            is HistoryAction.ReplaceImageObjects -> (action.before + action.after).forEach(::addImage)
+            is HistoryAction.ReplaceMathWidgets -> (action.before + action.after).forEach(::addMath)
+            is HistoryAction.AddMathWidgets -> action.widgets.forEach(::addMath)
+            is HistoryAction.RemoveMathWidgets -> action.widgets.forEach(::addMath)
+            is HistoryAction.Composite -> action.actions.forEach { addHistoryPageIds(it) }
+        }
+    }
+
     fun removeStrokeById(id: Int) {
-        drawingData.strokes.removeById(id)
+        val idx = drawingData.strokes.indexOfFirst { it.id == id }
+        if (idx != -1) {
+            drawingData.strokes.removeAt(idx)
+        }
     }
 
     fun removeStrokesById(toRemove: List<Stroke>) {
@@ -72,7 +104,7 @@ internal class CanvasHistoryController(
             return
         }
         val ids = toRemove.map { it.id }.toHashSet()
-        drawingData.strokes.removeByIds(ids)
+        drawingData.strokes.removeAll { it.id in ids }
     }
 
     fun performUndo(): HistoryMutationResult? {
@@ -231,9 +263,9 @@ internal class CanvasHistoryController(
     }
 
     private fun canUndo(action: HistoryAction): Boolean = when (action) {
-        is HistoryAction.AddStroke -> drawingData.strokes.containsStrokeId(action.stroke.id)
-        is HistoryAction.RemoveStrokes -> action.strokes.none { drawingData.strokes.containsStrokeId(it.id) }
-        is HistoryAction.ReplaceStrokes -> action.added.all { drawingData.strokes.containsStrokeId(it.id) }
+        is HistoryAction.AddStroke -> drawingData.strokes.any { it.id == action.stroke.id }
+        is HistoryAction.RemoveStrokes -> action.strokes.none { removed -> drawingData.strokes.any { it.id == removed.id } }
+        is HistoryAction.ReplaceStrokes -> action.added.all { added -> drawingData.strokes.any { it.id == added.id } }
         is HistoryAction.AddImageObject -> imageObjects.any { it.id == action.imageObject.id }
         is HistoryAction.RemoveImageObjects -> action.imageObjects.none { removed -> imageObjects.any { it.id == removed.id } }
         is HistoryAction.ReplaceImageObject -> imageObjects.any { it.id == action.after.id }
@@ -245,9 +277,9 @@ internal class CanvasHistoryController(
     }
 
     private fun canRedo(action: HistoryAction): Boolean = when (action) {
-        is HistoryAction.AddStroke -> !drawingData.strokes.containsStrokeId(action.stroke.id)
-        is HistoryAction.RemoveStrokes -> action.strokes.any { drawingData.strokes.containsStrokeId(it.id) }
-        is HistoryAction.ReplaceStrokes -> action.removed.all { drawingData.strokes.containsStrokeId(it.id) }
+        is HistoryAction.AddStroke -> drawingData.strokes.none { it.id == action.stroke.id }
+        is HistoryAction.RemoveStrokes -> action.strokes.any { removed -> drawingData.strokes.any { it.id == removed.id } }
+        is HistoryAction.ReplaceStrokes -> action.removed.all { removed -> drawingData.strokes.any { it.id == removed.id } }
         is HistoryAction.AddImageObject -> imageObjects.none { it.id == action.imageObject.id }
         is HistoryAction.RemoveImageObjects -> action.imageObjects.any { removed -> imageObjects.any { it.id == removed.id } }
         is HistoryAction.ReplaceImageObject -> imageObjects.any { it.id == action.before.id }

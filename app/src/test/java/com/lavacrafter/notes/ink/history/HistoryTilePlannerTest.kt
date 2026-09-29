@@ -40,6 +40,46 @@ class HistoryTilePlannerTest {
     }
 
     @Test
+    fun drawTimeHighLookupDoesNotEnumerateOversizedViewportOrChangeBuckets() {
+        val scene = scene(pageCount = 1)
+        val page = scene.pages.single()
+        val bucket = HistoryScaleBucketId(1_000)
+
+        assertEquals(
+            listOf(HistoryHighKey(page.identity, bucket, 1, 0)),
+            HistoryTilePlanner.visibleHighKeys(page, HistoryRect(600f, 0f, 700f, 100f), bucket, 1),
+        )
+        assertEquals(null, HistoryTilePlanner.visibleHighKeys(
+            page, HistoryRect(400f, 0f, 600f, 100f), bucket, 1,
+        ))
+        assertEquals(emptyList<HistoryHighKey>(), HistoryTilePlanner.visibleHighKeys(
+            page, HistoryRect(2_000f, 0f, 2_100f, 100f), bucket, 1,
+        ))
+    }
+
+    @Test
+    fun fastMovePlansCacheReadCoverageWithoutEnqueuingHighRaster() {
+        val scene = scene(pageCount = 1)
+        val viewport = HistoryRect(500f, 0f, 600f, 100f)
+        val fast = HistoryTilePlanner.plan(
+            scene = scene,
+            viewport = viewport,
+            targetHighBucket = HistoryScaleBucketId(1_000),
+            includeVisibleHigh = false,
+            guardPolicy = HistoryHighGuardPolicy.NONE,
+            includeAdjacentBase = false,
+            completionStamp = stamp,
+            demandRevision = 2L,
+        )
+        val pan = plan(scene, viewport)
+
+        assertTrue(fast.visibleHigh.isEmpty())
+        assertTrue(fast.requiredRequests.none { it.key is HistoryHighKey })
+        assertEquals(pan.visibleHighKeys, fast.visiblePresentationHighKeys)
+        assertEquals(setOf(0, 1), fast.visiblePresentationHighKeys.mapTo(linkedSetOf()) { it.tileX })
+    }
+
+    @Test
     fun settledDemandContainsVisibleBaseHighGuardAndAdjacentBase() {
         val scene = scene(pageCount = 3)
         val viewport = HistoryRect(100f, 1_100f, 400f, 1_400f)
@@ -60,6 +100,31 @@ class HistoryTilePlannerTest {
         assertTrue(demand.guardHigh.isNotEmpty())
         assertEquals(setOf(0L, 2L), demand.nearPageBase.map { it.key.pageIdentity.pageId }.toSet())
         assertTrue(demand.guardHigh.none { it.key in demand.visibleHighKeys })
+    }
+
+    @Test
+    fun smallVisibleSetPlansOnlyTheSurroundingRingWithUnchangedRequestGeometry() {
+        val scene = scene(pageCount = 1)
+        val page = scene.pages.single()
+        val bucket = HistoryScaleBucketId(1_000)
+        val demand = HistoryTilePlanner.plan(
+            scene = scene,
+            viewport = HistoryRect(600f, 600f, 650f, 650f),
+            targetHighBucket = bucket,
+            includeVisibleHigh = true,
+            guardPolicy = HistoryHighGuardPolicy.ONE_RING,
+            includeAdjacentBase = false,
+            completionStamp = stamp,
+            demandRevision = 1L,
+        )
+
+        assertEquals(setOf(HistoryHighKey(page.identity, bucket, 1, 1)), demand.visibleHighKeys)
+        assertEquals(
+            setOf(0 to 0, 1 to 0, 0 to 1),
+            demand.guardHigh.map { (it.key as HistoryHighKey).let { key -> key.tileX to key.tileY } }.toSet(),
+        )
+        assertEquals(demand.guardHighKeys.size, demand.guardHigh.size)
+        assertTrue(demand.guardHigh.all { it.priority == HistoryRasterPriority.GUARD_HIGH && it.widthPx > 0 })
     }
 
     @Test

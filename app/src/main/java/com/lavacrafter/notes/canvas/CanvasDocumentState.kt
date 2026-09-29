@@ -20,16 +20,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteBranchContent
 import com.lavacrafter.notes.data.NoteBranchMeta
 import com.lavacrafter.notes.data.NoteLoadResult
+import com.lavacrafter.notes.data.DocumentMaterialization
+import com.lavacrafter.notes.data.DocumentPageSnapshot
+import com.lavacrafter.notes.data.NoteManifest
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.isRenderableOnMainNote
@@ -39,54 +44,75 @@ import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportSnapshot
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.manager.Stroke
+import java.util.RandomAccess
 
 @Stable
 internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_BRANCH_ID) {
-    val drawingData = DrawingData()
-    val mathWidgets = mutableStateListOf<MathWidget>()
-    private val mutablePageContents = mutableStateListOf<PageContentData>()
-    val pageContents: List<PageContentData>
-        get() = mutablePageContents
-    val imageObjects = mutableStateListOf<ImageObjectData>()
+    var sceneContentRevision by mutableLongStateOf(0L)
+        private set
+
+    val drawingData = DrawingData(onContentChanged = ::bumpSceneContentRevision)
+    val mathWidgets: MutableList<MathWidget> = sceneRevisionStateListOf(::bumpSceneContentRevision)
+    val pageContents: MutableList<PageContentData> = sceneRevisionStateListOf(::bumpSceneContentRevision)
+    val imageObjects: MutableList<ImageObjectData> = sceneRevisionStateListOf(::bumpSceneContentRevision)
     val noteBranches = mutableStateListOf<NoteBranchMeta>()
-    var activeNoteBranchId by mutableStateOf(initialActiveBranchId)
+    private var activeNoteBranchIdState by mutableStateOf(initialActiveBranchId)
+    var activeNoteBranchId: String
+        get() = activeNoteBranchIdState
+        private set(value) {
+            if (activeNoteBranchIdState == value) return
+            activeNoteBranchIdState = value
+            bumpSceneContentRevision()
+        }
     var layoutRevision by mutableIntStateOf(0)
         private set
+    private val loadedPageIds = linkedSetOf<Long>()
+    private var lastMaterializedManifest: NoteManifest? = null
+    private var lastMaterializedSnapshots: List<DocumentPageSnapshot> = emptyList()
+
+    private fun invalidateMaterializationFingerprint() {
+        lastMaterializedManifest = null
+        lastMaterializedSnapshots = emptyList()
+    }
 
     fun bumpLayoutRevision() {
         layoutRevision += 1
+        bumpSceneContentRevision()
     }
 
-    fun replacePageContents(newPageContents: List<PageContentData>) {
-        mutablePageContents.clear()
-        mutablePageContents.addAll(newPageContents)
-        bumpLayoutRevision()
+    private fun bumpSceneContentRevision() {
+        sceneContentRevision += 1L
     }
 
     fun clearForReload() {
+        invalidateMaterializationFingerprint()
         synchronized(drawingData.lock) {
             drawingData.strokes.clear()
         }
         mathWidgets.clear()
-        mutablePageContents.clear()
+        pageContents.clear()
         imageObjects.clear()
         noteBranches.clear()
+        loadedPageIds.clear()
         activeNoteBranchId = DEFAULT_NOTE_BRANCH_ID
         bumpLayoutRevision()
     }
 
     fun applyLoadResult(result: NoteLoadResult) {
+        invalidateMaterializationFingerprint()
         synchronized(drawingData.lock) {
             drawingData.strokes.replaceAll(result.strokes)
         }
         mathWidgets.clear()
         mathWidgets.addAll(result.mathWidgets)
-        mutablePageContents.clear()
-        mutablePageContents.addAll(result.pageContents)
+        pageContents.clear()
+        pageContents.addAll(result.pageContents)
         imageObjects.clear()
         imageObjects.addAll(result.imageObjects)
         noteBranches.clear()
         noteBranches.addAll(result.noteBranches)
+        loadedPageIds.clear()
+        loadedPageIds.addAll(result.pageContents.map(PageContentData::pageId))
         activeNoteBranchId = result.activeNoteBranchId
         bumpLayoutRevision()
     }
@@ -95,17 +121,20 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         content: NoteBranchContent,
         branches: List<NoteBranchMeta>,
     ) {
+        invalidateMaterializationFingerprint()
         synchronized(drawingData.lock) {
             drawingData.strokes.replaceAll(content.strokes)
         }
         mathWidgets.clear()
         mathWidgets.addAll(content.mathWidgets)
-        mutablePageContents.clear()
-        mutablePageContents.addAll(content.pageContents)
+        pageContents.clear()
+        pageContents.addAll(content.pageContents)
         imageObjects.clear()
         imageObjects.addAll(content.imageObjects)
         noteBranches.clear()
         noteBranches.addAll(branches)
+        loadedPageIds.clear()
+        loadedPageIds.addAll(content.pageContents.map(PageContentData::pageId))
         activeNoteBranchId = content.branchId
         bumpLayoutRevision()
     }
@@ -122,8 +151,106 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         noteBranches.addAll(branches)
     }
 
+    /** Returns false when the same page demand produced no document change. */
+    fun applyMaterialization(materialization: DocumentMaterialization): Boolean {
+        val manifest = materialization.manifest
+        if (lastMaterializedManifest == manifest &&
+            lastMaterializedSnapshots.size == materialization.readyPages.size &&
+            lastMaterializedSnapshots.indices.all { index ->
+                lastMaterializedSnapshots[index] === materialization.readyPages[index]
+            }
+        ) return false
+        val nextStrokes = materialization.readyPages.flatMap { it.strokes }.distinctBy(Stroke::id)
+        val nextMath = materialization.readyPages.flatMap { it.mathWidgets }.distinctBy(MathWidget::id)
+        val nextImages = materialization.readyPages.flatMap { it.imageObjects }.distinctBy(ImageObjectData::id)
+        val nextLoadedIds = materialization.readyPages.mapTo(linkedSetOf(), DocumentPageSnapshot::pageId)
+        val strokesChanged = synchronized(drawingData.lock) {
+            drawingData.strokes != nextStrokes
+        }
+        if (!strokesChanged && mathWidgets == nextMath && imageObjects == nextImages &&
+            pageContents == manifest.pages && noteBranches.toList() == manifest.noteBranches &&
+            activeNoteBranchId == manifest.branchId && loadedPageIds == nextLoadedIds
+        ) {
+            lastMaterializedManifest = manifest
+            lastMaterializedSnapshots = materialization.readyPages.toList()
+            return false
+        }
+        synchronized(drawingData.lock) {
+            drawingData.strokes.replaceAll(nextStrokes)
+        }
+        mathWidgets.clear()
+        mathWidgets.addAll(nextMath)
+        imageObjects.clear()
+        imageObjects.addAll(nextImages)
+        pageContents.clear()
+        pageContents.addAll(manifest.pages)
+        noteBranches.clear()
+        noteBranches.addAll(manifest.noteBranches)
+        activeNoteBranchId = manifest.branchId
+        loadedPageIds.clear()
+        loadedPageIds.addAll(nextLoadedIds)
+        bumpLayoutRevision()
+        lastMaterializedManifest = manifest
+        lastMaterializedSnapshots = materialization.readyPages.toList()
+        return true
+    }
+
+    /** A page load started before a local edit must never replace that edit with older disk data. */
+    fun applyMaterializationIfCurrent(
+        materialization: DocumentMaterialization,
+        expectedSceneContentRevision: Long,
+    ): Boolean? = synchronized(drawingData.lock) {
+        if (sceneContentRevision != expectedSceneContentRevision) null
+        else applyMaterialization(materialization)
+    }
+
+    fun materializedPageIds(): Set<Long> = loadedPageIds.toSet()
+
+    /** Do not write an untouched neighbor (possibly edited in another pane) with this pane's copy. */
+    fun changedMathPageIds(): Set<Long> {
+        if (lastMaterializedManifest == null) return materializedPageIds()
+        val snapshotsById = lastMaterializedSnapshots.associateBy(DocumentPageSnapshot::pageId)
+        return pageContents.asSequence()
+            .filter { it.pageId in loadedPageIds }
+            .filter { page ->
+                mathWidgets.filter { it.matchesCanvasNotePage(page.pageId, page.pageIndex) } !=
+                    snapshotsById[page.pageId]?.mathWidgets.orEmpty()
+            }
+            .mapTo(linkedSetOf(), PageContentData::pageId)
+    }
+
+    fun clearHeavyweightState() {
+        invalidateMaterializationFingerprint()
+        synchronized(drawingData.lock) { drawingData.strokes.clear() }
+        mathWidgets.clear()
+        imageObjects.clear()
+        loadedPageIds.clear()
+        bumpLayoutRevision()
+    }
+
     fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) {
         drawingData.strokes.toList()
+    }
+
+    /** Capture edited, currently materialized pages before export leaves the UI thread. */
+    fun materializedPagesForExport(): Map<Long, DocumentPageSnapshot> {
+        val pages = pageContents.filter { it.pageId in loadedPageIds }
+        val strokes = snapshotCurrentStrokes()
+        val widgets = currentMainNoteMathWidgets()
+        val images = imageObjects.toList()
+        return pages.associate { page ->
+            val matchesPage: (Long, Int) -> Boolean = { id, index ->
+                if (id > 0L) id == page.pageId else index == page.pageIndex
+            }
+            page.pageId to DocumentPageSnapshot(
+                pageId = page.pageId,
+                pageIndex = page.pageIndex,
+                pageContent = page,
+                strokes = strokes.filter { matchesPage(it.pageId, it.pageIndex) },
+                mathWidgets = widgets.filter { it.matchesCanvasNotePage(page.pageId, page.pageIndex) },
+                imageObjects = images.filter { matchesPage(it.pageId, it.pageIndex) },
+            )
+        }
     }
 
     fun currentMathPageWidgets(pageIndex: Int): List<MathWidget> {
@@ -131,7 +258,16 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
     }
 
     fun currentMainNoteMathWidgets(): List<MathWidget> {
-        return resolveMathEmbedWidgets(mathWidgets.toList()).filter { it.isRenderableOnMainNote() }
+        val widgets = mathWidgets.toList()
+        // Page-backed loads already resolve embeds against the note-owned workspace before
+        // materializing them. Their page snapshots intentionally contain no workspace widgets;
+        // resolving that partial list again would mark every embed as missing and erase its points.
+        val resolved = if (widgets.any { !it.isRenderableOnMainNote() }) {
+            resolveMathEmbedWidgets(widgets)
+        } else {
+            widgets
+        }
+        return resolved.filter { it.isRenderableOnMainNote() }
     }
 
     fun updateMathWidget(index: Int, updater: (MathWidget) -> MathWidget) {
@@ -173,6 +309,14 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         bumpLayoutRevision()
     }
 
+    fun replaceMathWidgetsFromStorage(newWidgets: List<MathWidget>, refreshedPages: List<DocumentPageSnapshot>) {
+        replaceMathWidgets(newWidgets)
+        if (lastMaterializedManifest != null) {
+            val refreshedById = refreshedPages.associateBy(DocumentPageSnapshot::pageId)
+            lastMaterializedSnapshots = lastMaterializedSnapshots.map { refreshedById[it.pageId] ?: it }
+        }
+    }
+
     fun snapshotForExport(
         pageLayout: PageLayout?,
         canvasConfig: CanvasConfig,
@@ -190,6 +334,50 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         )
     }
 }
+
+/** Snapshot-observable list that also advances the document-wide scene revision on mutation. */
+private class SceneRevisionStateList<T>(
+    private val values: SnapshotStateList<T>,
+    private val onChanged: () -> Unit,
+) : AbstractMutableList<T>(), RandomAccess {
+    override val size: Int
+        get() = values.size
+
+    override fun get(index: Int): T = values[index]
+
+    override fun add(index: Int, element: T) {
+        values.add(index, element)
+        onChanged()
+    }
+
+    override fun addAll(index: Int, elements: Collection<T>): Boolean {
+        if (elements.isEmpty()) return false
+        val changed = values.addAll(index, elements)
+        if (changed) onChanged()
+        return changed
+    }
+
+    override fun removeAt(index: Int): T {
+        return values.removeAt(index).also { onChanged() }
+    }
+
+    override fun set(index: Int, element: T): T {
+        val previous = values[index]
+        if (previous == element) return previous
+        values[index] = element
+        onChanged()
+        return previous
+    }
+
+    override fun clear() {
+        if (values.isEmpty()) return
+        values.clear()
+        onChanged()
+    }
+}
+
+private fun <T> sceneRevisionStateListOf(onChanged: () -> Unit): MutableList<T> =
+    SceneRevisionStateList(mutableStateListOf(), onChanged)
 
 @Composable
 internal fun rememberCanvasDocumentState(noteId: Long): CanvasDocumentState {

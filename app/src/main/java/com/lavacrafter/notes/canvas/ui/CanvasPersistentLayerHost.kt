@@ -21,6 +21,7 @@ import com.lavacrafter.notes.canvas.render.CanvasRenderParticipant
 import com.lavacrafter.notes.canvas.render.CanvasRenderResourceKind
 import com.lavacrafter.notes.canvas.render.CanvasRenderUiUpdate
 import com.lavacrafter.notes.canvas.render.CanvasRenderWorkClass
+import com.lavacrafter.notes.canvas.render.CanvasRuntimeState
 import com.lavacrafter.notes.canvas.render.CanvasViewportMotionInput
 import com.lavacrafter.notes.canvas.render.HistoryRenderParticipant
 import com.lavacrafter.notes.canvas.render.ImageRenderParticipant
@@ -37,6 +38,7 @@ import com.lavacrafter.notes.ink.pdf.PdfSnapshotUiUpdatePolicy
 import com.lavacrafter.notes.ink.HistorySnapshotUiUpdate
 import com.lavacrafter.notes.ink.HistorySnapshotUiUpdatePolicy
 import com.lavacrafter.notes.model.CanvasViewportTransform
+import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 
 /**
  * Owns the physical order of persistent document surfaces. All three children are dispatched by
@@ -54,7 +56,7 @@ internal class CanvasPersistentLayerHost(
         configurePassiveLayer()
     }
 
-    private val imageCacheBytes = RenderMemoryCoordinator.resolveBudget(context).imageCacheBytes.toLong()
+    private val imageCacheBytes = RenderMemoryCoordinator.resolveBudget(context).totalBytes.toLong()
     private val imageRenderCoordinator = ImageRenderCoordinator.create(
         context = context,
         onResourceReady = ::enqueueImageResourceReady,
@@ -78,6 +80,7 @@ internal class CanvasPersistentLayerHost(
     private var lastMotionInput: CanvasViewportMotionInput? = null
     private var lastStoppedMotionSignature: StoppedMotionSignature? = null
     private var latestImagePlanStamp: ImagePlanStamp? = null
+    private var runtimeState = CanvasRuntimeState.VisibleFocused
     private val pdfUpdateLock = Any()
     private var pendingPdfUpdate = PdfSnapshotUiUpdatePolicy.NONE
     private val historyUpdateLock = Any()
@@ -90,6 +93,7 @@ internal class CanvasPersistentLayerHost(
     private val pdfParticipant: CanvasRenderParticipant = PdfRenderParticipant(
         onEvent = ::applyPdfRenderContext,
         onTrimMemory = backgroundView::trimMemory,
+        onInactiveCallback = ::suspendPdfParticipant,
     )
     private val imageParticipant: CanvasRenderParticipant = ImageRenderParticipant(
         planner = ImageRenderPlanner(imageCacheBytes) { speculativeRenderWorkAllowed() },
@@ -114,8 +118,7 @@ internal class CanvasPersistentLayerHost(
         val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         if (powerManager?.isPowerSaveMode == true) return false
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
-            (powerManager?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE) <
-            PowerManager.THERMAL_STATUS_MODERATE
+            (powerManager?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE) < PowerManager.THERMAL_STATUS_MODERATE
     }
     internal val renderCoordinator = CanvasRenderCoordinator(
         postToUi = ::post,
@@ -124,6 +127,7 @@ internal class CanvasPersistentLayerHost(
     )
 
     init {
+        CanvasPerformanceMetrics.recordPersistentLayerHostCreation()
         clipChildren = true
         clipToPadding = true
         addFullSize(backgroundView)
@@ -149,10 +153,11 @@ internal class CanvasPersistentLayerHost(
         liveViewport: CanvasLiveViewport,
         isTransforming: Boolean,
         zoomUnsettled: Boolean,
-        renderingActive: Boolean,
+        runtimeState: CanvasRuntimeState,
     ) {
-        renderCoordinator.setRenderingActive(renderingActive)
-        if (!renderingActive) {
+        this.runtimeState = runtimeState
+        renderCoordinator.setRuntimeState(runtimeState)
+        if (!runtimeState.renderingActive) {
             lastDispatchedInteracting = isTransforming
             return
         }
@@ -163,7 +168,7 @@ internal class CanvasPersistentLayerHost(
         }
         lastDispatchedScene = snapshot
         val historyState = historyView.snapshotRenderState()
-        val motionInput = CanvasViewportMotionInput(
+        val liveMotionInput = CanvasViewportMotionInput(
             viewportRect = liveViewport.documentRect,
             stableScale = snapshot.viewport.transform.safeScale,
             liveScale = liveViewport.transform.safeScale,
@@ -175,7 +180,31 @@ internal class CanvasPersistentLayerHost(
             documentVelocityX = historyState?.viewportMotion?.velocityX ?: 0f,
             documentVelocityY = historyState?.viewportMotion?.velocityY ?: 0f,
         )
-        if (motionInput.isMoving || motionInput.isFastScrolling || motionInput.zoomUnsettled || motionInput.realtimeInk) {
+        // A fling's final callback publishes the viewport actually on screen. History's sampled
+        // interaction flags may lag that callback for one or more frames; accepting those stale
+        // flags would immediately replace the stopped demand, cancel its visible HIGH work, and
+        // leave the stopped viewport with only a cache-hit draw. A real new gesture still sets
+        // [isTransforming], which releases this short terminal-motion latch.
+        // A new accepted thumb contact does not set isTransforming. Release the terminal latch
+        // when the live viewport itself moves as well, so a fast-scroll drag cannot keep
+        // replaying the previous stopped sample indefinitely.
+        lastStoppedMotionSignature?.takeUnless {
+            it.matches(
+                viewport = liveViewport.documentRect,
+                stableScale = snapshot.viewport.transform.safeScale,
+                liveScale = liveViewport.transform.safeScale,
+            )
+        }?.let { lastStoppedMotionSignature = null }
+        val stoppedMotion = lastMotionInput?.takeIf {
+            lastStoppedMotionSignature != null &&
+                !isTransforming &&
+                !zoomUnsettled &&
+                !it.realtimeInk
+        }
+        val motionInput = stoppedMotion ?: liveMotionInput
+        if (stoppedMotion == null &&
+            (motionInput.isMoving || motionInput.isFastScrolling || motionInput.zoomUnsettled || motionInput.realtimeInk)
+        ) {
             lastStoppedMotionSignature = null
         }
         lastMotionInput = motionInput
@@ -184,6 +213,11 @@ internal class CanvasPersistentLayerHost(
             renderCoordinator.dispatch(CanvasRenderEvent.InteractionEnded, motionInput)
         }
         lastDispatchedInteracting = isTransforming
+    }
+
+    /** Releases the terminal-motion protection for a genuinely new fast-scroll thumb contact. */
+    internal fun dispatchFastScrollInteractionStarted() {
+        lastStoppedMotionSignature = null
     }
 
     /** Publishes history-only mutable View inputs through the common render control plane. */
@@ -279,6 +313,7 @@ internal class CanvasPersistentLayerHost(
     }
 
     private fun requestCoordinatedPdfViewportPlan() {
+        if (!runtimeState.renderingActive) return
         val scene = lastDispatchedScene ?: return
         val previousMotionInput = lastMotionInput ?: return
         // Delayed scale settling happens inside HistoryCanvasView, after Compose has supplied
@@ -288,7 +323,15 @@ internal class CanvasPersistentLayerHost(
         // update can lead the history-only view by a frame, so use it as the authoritative
         // motion sample for this PDF plan.
         val renderState = backgroundView.snapshotRenderState() ?: historyView.snapshotRenderState()
-        val motionInput = previousMotionInput.copy(
+        // This callback can be emitted by an invalidate after a HIGH admission. Do not let the
+        // renderer's one-frame-late interaction flags turn an already-published stop demand into
+        // a new moving revision; that would make its admitted HIGH work stale before it draws.
+        val motionInput = previousMotionInput.takeIf {
+            lastStoppedMotionSignature != null &&
+                !it.realtimeInk &&
+                renderState?.pdfZoomingOutActive != true &&
+                renderState?.viewportScaleUnsettled != true
+        } ?: previousMotionInput.copy(
             viewportRect = renderState?.viewportRect?.let(::RectF) ?: previousMotionInput.viewportRect,
             stableScale = renderState?.stableRenderScale ?: previousMotionInput.stableScale,
             liveScale = renderState?.viewportTransform?.safeScale ?: previousMotionInput.liveScale,
@@ -389,7 +432,7 @@ internal class CanvasPersistentLayerHost(
     }
 
     private fun enqueuePdfSnapshotUiUpdate(update: PdfSnapshotUiUpdate) {
-        if (!update.hasWork) return
+        if (!update.hasWork || !runtimeState.renderingActive) return
         val identity = currentPdfIdentity() ?: return
         synchronized(pdfUpdateLock) {
             pendingPdfUpdate = PdfSnapshotUiUpdate(
@@ -398,6 +441,13 @@ internal class CanvasPersistentLayerHost(
             )
         }
         renderCoordinator.dispatch(CanvasRenderEvent.ResourceReady(identity, CanvasRenderWorkClass.VisibleExact))
+    }
+
+    private fun suspendPdfParticipant() {
+        backgroundView.clearPdfDemandForInactive()
+        synchronized(pdfUpdateLock) {
+            pendingPdfUpdate = PdfSnapshotUiUpdatePolicy.NONE
+        }
     }
 
     private fun enqueueHistorySnapshotUiUpdate(update: HistorySnapshotUiUpdate) {
@@ -481,7 +531,7 @@ internal class CanvasPersistentLayerHost(
         )
     }
 
-    private data class StoppedMotionSignature(
+    internal data class StoppedMotionSignature(
         val viewport: RectF,
         val stableScale: Float,
         val liveScale: Float,
@@ -506,6 +556,14 @@ internal class CanvasPersistentLayerHost(
             result = 31 * result + liveScale.toBits()
             return result
         }
+
+        fun matches(viewport: RectF, stableScale: Float, liveScale: Float): Boolean =
+            this.viewport.left == viewport.left &&
+                this.viewport.top == viewport.top &&
+                this.viewport.right == viewport.right &&
+                this.viewport.bottom == viewport.bottom &&
+                this.stableScale == stableScale &&
+                this.liveScale == liveScale
     }
 
     private data class ImagePlanStamp(
