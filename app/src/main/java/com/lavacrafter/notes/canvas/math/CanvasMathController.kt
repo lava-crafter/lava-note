@@ -109,8 +109,11 @@ internal class CanvasMathController(
     }
 
     fun persistMathWidgets() {
+        val branchId = currentBranchId()
+        val pageIds = documentState.changedMathPageIds()
+        val widgets = documentState.mathWidgets.toList()
         persistChanges("saveMathWidgets noteId=$noteId") {
-            contentRepository.saveMathWidgets(noteId, currentBranchId(), documentState.mathWidgets.toList())
+            contentRepository.saveMathWidgetsForPages(noteId, branchId, pageIds, widgets)
         }
     }
 }

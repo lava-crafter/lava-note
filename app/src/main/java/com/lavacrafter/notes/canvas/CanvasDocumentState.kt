@@ -206,6 +206,19 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
 
     fun materializedPageIds(): Set<Long> = loadedPageIds.toSet()
 
+    /** Do not write an untouched neighbor (possibly edited in another pane) with this pane's copy. */
+    fun changedMathPageIds(): Set<Long> {
+        if (lastMaterializedManifest == null) return materializedPageIds()
+        val snapshotsById = lastMaterializedSnapshots.associateBy(DocumentPageSnapshot::pageId)
+        return pageContents.asSequence()
+            .filter { it.pageId in loadedPageIds }
+            .filter { page ->
+                mathWidgets.filter { it.matchesCanvasNotePage(page.pageId, page.pageIndex) } !=
+                    snapshotsById[page.pageId]?.mathWidgets.orEmpty()
+            }
+            .mapTo(linkedSetOf(), PageContentData::pageId)
+    }
+
     fun clearHeavyweightState() {
         invalidateMaterializationFingerprint()
         synchronized(drawingData.lock) { drawingData.strokes.clear() }
@@ -294,6 +307,14 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         mathWidgets.clear()
         mathWidgets.addAll(newWidgets)
         bumpLayoutRevision()
+    }
+
+    fun replaceMathWidgetsFromStorage(newWidgets: List<MathWidget>, refreshedPages: List<DocumentPageSnapshot>) {
+        replaceMathWidgets(newWidgets)
+        if (lastMaterializedManifest != null) {
+            val refreshedById = refreshedPages.associateBy(DocumentPageSnapshot::pageId)
+            lastMaterializedSnapshots = lastMaterializedSnapshots.map { refreshedById[it.pageId] ?: it }
+        }
     }
 
     fun snapshotForExport(

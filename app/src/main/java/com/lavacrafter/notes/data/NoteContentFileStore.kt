@@ -90,6 +90,10 @@ class NoteContentFileStore(
     fun branchPageLegacySyncFile(noteId: Long, branchId: String): File =
         File(branchDir(noteId, branchId), "page_legacy_sync.pending")
 
+    /** Crash recovery for a legacy snapshot/log compaction interrupted between its two writes. */
+    fun branchLegacyCompactionFile(noteId: Long, branchId: String): File =
+        File(branchDir(noteId, branchId), "legacy_compaction.pending")
+
     fun previewFile(noteId: Long): File = File(noteDir(noteId), "preview.png")
 
     fun pdfAssetsDir(noteId: Long): File = File(noteDir(noteId), "pdf")

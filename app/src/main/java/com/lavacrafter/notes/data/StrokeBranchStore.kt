@@ -12,6 +12,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.SyncFailedException
 import java.util.LinkedHashMap
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
@@ -164,6 +165,12 @@ class StrokeBranchStore(
         return rebuildStrokes(noteId, branchId, mergedStrokes)
     }
 
+    /** The page store owns the live strokes; fold the mirrored legacy log without UI materialization. */
+    fun compactPersistedOperations(noteId: Long, branchId: String) {
+        val merged = readMergedStrokeData(noteId, branchId).values.toList()
+        writeSnapshot(noteId, branchId, merged)
+    }
+
     fun writeSnapshot(noteId: Long, branchId: String, strokes: List<StrokeData>) {
         ensureBranchParent(noteId, branchId)
         val files = branchFiles(noteId, branchId)
@@ -281,8 +288,11 @@ class StrokeBranchStore(
 
     private fun writeSnapshotAtomically(snapshotFile: File, operationFile: File, snapshot: NoteSnapshot) {
         snapshots.write(snapshotFile, NoteSnapshot.serializer(), snapshot)
-        // Snapshot install precedes log truncation: replaying an old log over a new snapshot is idempotent.
-        FileOutputStream(operationFile, false).use { }
+        // Snapshot install precedes log truncation. A CLEAR in the old log is not idempotent
+        // over the new snapshot; the caller's recovery marker must outlive a durable truncation.
+        FileOutputStream(operationFile, false).use { output ->
+            try { output.fd.sync() } catch (_: SyncFailedException) { /* Robolectric FD */ }
+        }
     }
 
     private fun operationSummary(operations: List<NoteOperation>): String {

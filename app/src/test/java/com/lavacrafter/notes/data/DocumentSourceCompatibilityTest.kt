@@ -32,11 +32,27 @@ class DocumentSourceCompatibilityTest {
         assertTrue(aggregate is NoteFileOperations)
     }
 
+    @Test
+    fun pageScopedMathFallbackDoesNotReplaceOtherPages() = runBlocking {
+        val source = LegacyDocumentSource()
+        source.saveMathWidgetsForPages(
+            1L, DEFAULT_NOTE_BRANCH_ID, setOf(2L),
+            listOf(MathWidget(id = 5L, pageIndex = 0), MathWidget(id = 6L, pageIndex = 1)),
+        )
+        assertEquals(listOf(1 to listOf(6L)), source.savedMathPages)
+        source.saveMathWidgetsForPages(1L, DEFAULT_NOTE_BRANCH_ID, setOf(2L), emptyList())
+        assertEquals(1 to emptyList<Long>(), source.savedMathPages.last())
+    }
+
     private class LegacyDocumentSource : DocumentSource {
         val clearedBranches = mutableListOf<String>()
+        val savedMathPages = mutableListOf<Pair<Int, List<Long>>>()
 
         override suspend fun loadNote(noteId: Long): NoteLoadResult =
-            NoteLoadResult(strokes = emptyList(), pendingOperationCount = 0)
+            NoteLoadResult(
+                strokes = emptyList(), pendingOperationCount = 0,
+                pageContents = listOf(PageContentData(pageId = 1L, pageIndex = 0), PageContentData(pageId = 2L, pageIndex = 1)),
+            )
 
         override suspend fun loadPage(noteId: Long, pageIndex: Int): DocumentPageSnapshot =
             DocumentPageSnapshot(pageIndex = pageIndex)
@@ -45,7 +61,10 @@ class DocumentSourceCompatibilityTest {
             noteId: Long,
             pageIndex: Int,
             widgets: List<MathWidget>,
-        ): NotePreviewGenerationResult = NotePreviewGenerationResult.Generated("page-$pageIndex")
+        ): NotePreviewGenerationResult {
+            savedMathPages += pageIndex to widgets.map(MathWidget::id)
+            return NotePreviewGenerationResult.Generated("page-$pageIndex")
+        }
 
         override suspend fun appendAdd(noteId: Long, stroke: Stroke) = Unit
 

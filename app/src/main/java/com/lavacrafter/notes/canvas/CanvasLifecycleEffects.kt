@@ -207,11 +207,10 @@ internal fun CanvasMathRefreshEffect(
             if (documentSession != null) {
                 val pageIds = documentState.materializedPageIds()
                 if (pageIds.isEmpty()) return@LaunchedEffect
-                documentSession.refreshMathWidgets(pageIds)
-                    .flatMap { it.mathWidgets }
-                    .distinctBy { it.id }
+                val refreshedPages = documentSession.refreshMathWidgets(pageIds)
+                refreshedPages.flatMap { it.mathWidgets }.distinctBy { it.id } to refreshedPages
             } else {
-                contentRepository.loadMathWidgets(noteId, documentState.activeNoteBranchId)
+                contentRepository.loadMathWidgets(noteId, documentState.activeNoteBranchId) to null
             }
         } catch (t: Throwable) {
             if (t is java.util.concurrent.CancellationException) {
@@ -221,7 +220,9 @@ internal fun CanvasMathRefreshEffect(
             null
         }
         if (refreshedMathWidgets != null) {
-            documentState.replaceMathWidgets(refreshedMathWidgets)
+            val (widgets, refreshedPages) = refreshedMathWidgets
+            if (refreshedPages != null) documentState.replaceMathWidgetsFromStorage(widgets, refreshedPages)
+            else documentState.replaceMathWidgets(widgets)
             setSelectedMathWidgetIndex(
                 selectedWidgetIdBeforeRefresh
                     ?.let { widgetId ->

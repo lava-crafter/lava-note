@@ -2,6 +2,7 @@ package com.lavacrafter.notes.data
 
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.isRenderableOnMainNote
 import com.lavacrafter.notes.math.notePageIndexForCanvas
 import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import com.lavacrafter.notes.math.resolveMathEmbedWidgets
@@ -25,6 +26,23 @@ internal class MathWorkspaceService(
             pageContents = pages,
             mathWidgets = resolvedWidgets,
         )
+    }
+
+    fun saveMathWidgetsForPages(
+        noteId: Long,
+        branchId: String,
+        pageIds: Set<Long>,
+        widgets: List<MathWidget>,
+    ): NotePreviewContent {
+        val pages = branchPageContentStore.loadPageContents(noteId, branchId)
+        val validPageIds = pageIds.intersect(pages.mapTo(hashSetOf(), PageContentData::pageId))
+        val existing = branchMathEmbedStore.readWidgets(noteId, branchId)
+        val merged = existing.filterNot { it.withResolvedNotePageIdentity(pages).notePageId in validPageIds } +
+            widgets.map { it.withResolvedNotePageIdentity(pages) }
+                .filter { it.isRenderableOnMainNote() && it.notePageId in validPageIds }
+        // The Canvas has only a subset of the note in memory. Resolve embeds against the
+        // note-owned workspace, but never replace another page (or workspace) with that subset.
+        return saveMathWidgets(noteId, branchId, sharedContentStore.readMathWorkspaceWidgets(noteId) + merged)
     }
 
     fun loadMathWidgets(noteId: Long, branchId: String): List<MathWidget> =

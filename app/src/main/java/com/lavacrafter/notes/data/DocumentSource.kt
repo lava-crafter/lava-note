@@ -19,6 +19,7 @@ limitations under the License.
 import android.net.Uri
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.matchesCanvasNotePage
 
 data class DocumentPageSnapshot(
     val pageIndex: Int,
@@ -175,6 +176,26 @@ interface MathWorkspaceStore : NoteDocumentReader {
 
     suspend fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): NotePreviewGenerationResult =
         saveMathWidgets(noteId, widgets)
+
+    /** Updates only the pages present in a page-backed Canvas; other pages remain untouched. */
+    suspend fun saveMathWidgetsForPages(
+        noteId: Long,
+        branchId: String,
+        pageIds: Set<Long>,
+        widgets: List<MathWidget>,
+    ): NotePreviewGenerationResult {
+        if (pageIds.isEmpty()) return NotePreviewGenerationResult.Empty
+        val pagesById = loadNote(noteId, branchId).pageContents.associateBy(PageContentData::pageId)
+        require(pageIds.all(pagesById::containsKey)) { "Cannot save math widgets for unknown pages" }
+        var result: NotePreviewGenerationResult = NotePreviewGenerationResult.Empty
+        pageIds.forEach { pageId ->
+            val page = pagesById.getValue(pageId)
+            result = saveMathWidgets(noteId, branchId, page.pageIndex, widgets.filter {
+                it.matchesCanvasNotePage(pageId, page.pageIndex)
+            })
+        }
+        return result
+    }
 
     suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): NotePreviewGenerationResult
 
