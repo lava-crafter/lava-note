@@ -85,6 +85,42 @@ class PageOperationsTest {
     }
 
     @Test
+    fun pageMetadataSaveAfterMigrationIsVisibleOnReopen() = runBlocking {
+        val branchId = DEFAULT_NOTE_BRANCH_ID
+        val original = repository.loadPage(noteId, branchId, 0).pageContent!!
+        val updated = original.copy(
+            background = PageBackgroundData(PageBackgroundKind.LINED),
+            updatedAt = original.updatedAt + 1,
+        )
+
+        repository.savePageContents(noteId, branchId, listOf(updated))
+
+        val reopened = NoteContentRepository(RuntimeEnvironment.getApplication(), StrokeManager())
+        assertEquals(updated, reopened.loadNote(noteId, branchId).pageContents.single())
+        assertEquals(updated, reopened.loadPage(noteId, branchId, 0).pageContent)
+        assertFalse(fileStore.branchPageLegacySyncFile(noteId, branchId).exists())
+    }
+
+    @Test
+    fun interruptedLegacyPageWriteIsReplayedBeforePageBackedRead() = runBlocking {
+        val branchId = DEFAULT_NOTE_BRANCH_ID
+        val original = repository.loadPage(noteId, branchId, 0).pageContent!!
+        val second = original.copy(
+            pageId = PageMetadataStore(fileStore).allocatePageIds(noteId, 1).single(),
+            pageIndex = 1,
+            updatedAt = original.updatedAt + 1,
+        )
+        // Simulate process death after the legacy page snapshot, before its page-store mirror.
+        fileStore.branchPageLegacySyncFile(noteId, branchId).writeText("1")
+        pageStore.savePageContents(noteId, branchId, listOf(original, second))
+
+        val reopened = NoteContentRepository(RuntimeEnvironment.getApplication(), StrokeManager())
+        assertEquals(listOf(original.pageId, second.pageId), reopened.loadNote(noteId, branchId).pageContents.map { it.pageId })
+        assertEquals(second.pageId, reopened.loadPage(noteId, branchId, 1).pageId)
+        assertFalse(fileStore.branchPageLegacySyncFile(noteId, branchId).exists())
+    }
+
+    @Test
     fun pageSnapshotRecoversVerifiedLegacyBackupBeforeLoading() = runBlocking {
         val original = repository.loadPageContents(noteId)
         val target = fileStore.branchPageContentFile(noteId, DEFAULT_NOTE_BRANCH_ID)

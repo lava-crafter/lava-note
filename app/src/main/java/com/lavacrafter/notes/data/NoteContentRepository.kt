@@ -249,9 +249,9 @@ class NoteContentRepository(
 
     override suspend fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            pageStoreReadyLocked(noteId, branchId)
-            val previewContent = mathWorkspaceService.saveMathWidgets(noteId, branchId, widgets)
-            syncActivePageStoreFromLegacyLocked(noteId, branchId)
+            val previewContent = withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
+                mathWorkspaceService.saveMathWidgets(noteId, branchId, widgets)
+            }
             android.util.Log.d(
                 TAG,
                 "saveMathWidgets noteId=$noteId branchId=$branchId pagesForPreview=${previewContent.pageContents.size} strokesForPreview=${previewContent.strokes.size}"
@@ -268,9 +268,9 @@ class NoteContentRepository(
     ): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             if (pageIds.isEmpty()) return@withLock NotePreviewGenerationResult.Empty
-            pageStoreReadyLocked(noteId, branchId)
-            val previewContent = mathWorkspaceService.saveMathWidgetsForPages(noteId, branchId, pageIds, widgets)
-            syncActivePageStoreFromLegacyLocked(noteId, branchId)
+            val previewContent = withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
+                mathWorkspaceService.saveMathWidgetsForPages(noteId, branchId, pageIds, widgets)
+            }
             generatePreviewSafely(noteId, branchId, "materialized math pages save", previewContent)
         }
     }
@@ -356,7 +356,14 @@ class NoteContentRepository(
         workspaceId: Long,
         confirmReferencedEmbeds: Boolean,
     ): MathWorkspaceDeleteResult = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock { mathWorkspaceService.deleteMathWorkspace(noteId, workspaceId, confirmReferencedEmbeds) }
+        mutexFor(noteId).withLock {
+            withMirroredLegacyMutationLocked(
+                noteId, branchStore.ensureBranches(noteId).map(NoteBranchMeta::branchId),
+                shouldMirror = MathWorkspaceDeleteResult::deleted,
+            ) {
+                mathWorkspaceService.deleteMathWorkspace(noteId, workspaceId, confirmReferencedEmbeds)
+            }
+        }
     }
 
     override suspend fun deleteMathWorkspacePage(
@@ -366,7 +373,12 @@ class NoteContentRepository(
         confirmReferencedEmbeds: Boolean,
     ): MathWorkspaceDeleteResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            mathWorkspaceService.deleteMathWorkspacePage(noteId, workspaceId, workspacePageId, confirmReferencedEmbeds)
+            withMirroredLegacyMutationLocked(
+                noteId, branchStore.ensureBranches(noteId).map(NoteBranchMeta::branchId),
+                shouldMirror = MathWorkspaceDeleteResult::deleted,
+            ) {
+                mathWorkspaceService.deleteMathWorkspacePage(noteId, workspaceId, workspacePageId, confirmReferencedEmbeds)
+            }
         }
     }
 
@@ -388,7 +400,9 @@ class NoteContentRepository(
     override suspend fun savePageContents(noteId: Long, branchId: String, pageContents: List<PageContentData>) {
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
-                notePageService.savePageContents(noteId, branchId, pageContents)
+                withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
+                    notePageService.savePageContents(noteId, branchId, pageContents)
+                }
             }
         }
     }
@@ -408,9 +422,8 @@ class NoteContentRepository(
 
     override suspend fun addStandardPage(noteId: Long, branchId: String, insertAtPageIndex: Int?): PageOperationResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            pageStoreReadyLocked(noteId, branchId)
-            notePageService.addStandardPage(noteId, branchId, insertAtPageIndex).also {
-                syncActivePageStoreFromLegacyLocked(noteId, branchId)
+            withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
+                notePageService.addStandardPage(noteId, branchId, insertAtPageIndex)
             }
         }
     }
@@ -420,9 +433,8 @@ class NoteContentRepository(
 
     override suspend fun movePage(noteId: Long, branchId: String, pageId: Long, targetPageIndex: Int): PageOperationResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            pageStoreReadyLocked(noteId, branchId)
-            notePageService.movePage(noteId, branchId, pageId, targetPageIndex).also {
-                if (it != null) syncActivePageStoreFromLegacyLocked(noteId, branchId)
+            withMirroredLegacyMutationLocked(noteId, listOf(branchId), shouldMirror = { it != null }) {
+                notePageService.movePage(noteId, branchId, pageId, targetPageIndex)
             }
         }
     }
@@ -432,9 +444,8 @@ class NoteContentRepository(
 
     override suspend fun deletePage(noteId: Long, branchId: String, pageId: Long): PageOperationResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            pageStoreReadyLocked(noteId, branchId)
-            notePageService.deletePage(noteId, branchId, pageId).also {
-                if (it != null) syncActivePageStoreFromLegacyLocked(noteId, branchId)
+            withMirroredLegacyMutationLocked(noteId, listOf(branchId), shouldMirror = { it != null }) {
+                notePageService.deletePage(noteId, branchId, pageId)
             }
         }
     }
@@ -444,9 +455,8 @@ class NoteContentRepository(
 
     override suspend fun copyPage(noteId: Long, branchId: String, pageId: Long, insertAtPageIndex: Int?): PageOperationResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            pageStoreReadyLocked(noteId, branchId)
-            notePageService.copyPage(noteId, branchId, pageId, insertAtPageIndex).also {
-                if (it != null) syncActivePageStoreFromLegacyLocked(noteId, branchId)
+            withMirroredLegacyMutationLocked(noteId, listOf(branchId), shouldMirror = { it != null }) {
+                notePageService.copyPage(noteId, branchId, pageId, insertAtPageIndex)
             }
         }
     }
@@ -454,9 +464,9 @@ class NoteContentRepository(
     override suspend fun saveImageObjects(noteId: Long, branchId: String, imageObjects: List<ImageObjectData>) {
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
-                pageStoreReadyLocked(noteId, branchId)
-                notePageService.saveImageObjects(noteId, branchId, imageObjects)
-                syncActivePageStoreFromLegacyLocked(noteId, branchId)
+                withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
+                    notePageService.saveImageObjects(noteId, branchId, imageObjects)
+                }
             }
         }
     }
@@ -470,12 +480,13 @@ class NoteContentRepository(
         if (pageIds.isEmpty()) return
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
-                pageStoreReadyLocked(noteId, branchId)
-                val existing = imageBranchStore.readImageObjects(noteId, branchId)
-                val merged = existing.filterNot { it.pageId in pageIds } + imageObjects.filter { it.pageId in pageIds }
-                notePageService.saveImageObjects(noteId, branchId, merged)
-                if (pageStoreReadyLocked(noteId, branchId)) {
-                    branchPageStore.replaceImagePages(noteId, branchId, pageIds, imageObjects)
+                withMirroredLegacyMutationLocked(
+                    noteId, listOf(branchId),
+                    mirror = { branch -> branchPageStore.replaceImagePages(noteId, branch, pageIds, imageObjects) },
+                ) {
+                    val existing = imageBranchStore.readImageObjects(noteId, branchId)
+                    val merged = existing.filterNot { it.pageId in pageIds } + imageObjects.filter { it.pageId in pageIds }
+                    notePageService.saveImageObjects(noteId, branchId, merged)
                 }
             }
         }
@@ -559,20 +570,19 @@ class NoteContentRepository(
         assetPolicy: ImageImportAssetPolicy,
     ): ImageImportResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            pageStoreReadyLocked(noteId, branchId)
-            imageImportService.import(
-                noteId = noteId,
-                branchId = branchId,
-                sourceUri = sourceUri,
-                pageIndex = pageIndex,
-                pageWidthPx = pageWidthPx,
-                pageHeightPx = pageHeightPx,
-                pageId = pageId,
-                centerXOnPage = centerXOnPage,
-                centerYOnPage = centerYOnPage,
-                assetPolicy = assetPolicy,
-            ).also { result ->
-                if (result != null) syncActivePageStoreFromLegacyLocked(noteId, branchId)
+            withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
+                imageImportService.import(
+                    noteId = noteId,
+                    branchId = branchId,
+                    sourceUri = sourceUri,
+                    pageIndex = pageIndex,
+                    pageWidthPx = pageWidthPx,
+                    pageHeightPx = pageHeightPx,
+                    pageId = pageId,
+                    centerXOnPage = centerXOnPage,
+                    centerYOnPage = centerYOnPage,
+                    assetPolicy = assetPolicy,
+                )
             }
         }
     }
@@ -582,9 +592,8 @@ class NoteContentRepository(
 
     override suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            pageStoreReadyLocked(noteId, branchId)
-            pdfImportService.import(noteId, branchId, sourceUri, insertAtPageIndex).also { result ->
-                if (result != null) syncActivePageStoreFromLegacyLocked(noteId, branchId)
+            withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
+                pdfImportService.import(noteId, branchId, sourceUri, insertAtPageIndex)
             }
         }
     }
@@ -594,10 +603,11 @@ class NoteContentRepository(
 
     override suspend fun saveMathWidgets(noteId: Long, branchId: String, pageIndex: Int, widgets: List<MathWidget>): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            pageStoreReadyLocked(noteId, branchId)
-            val previewContent = mathWorkspaceService.saveMathWidgetsForPage(noteId, branchId, pageIndex, widgets)
-            if (pageStoreReadyLocked(noteId, branchId)) {
-                branchPageStore.replaceMathPage(noteId, branchId, pageIndex, widgets)
+            val previewContent = withMirroredLegacyMutationLocked(
+                noteId, listOf(branchId),
+                mirror = { branch -> branchPageStore.replaceMathPage(noteId, branch, pageIndex, widgets) },
+            ) {
+                mathWorkspaceService.saveMathWidgetsForPage(noteId, branchId, pageIndex, widgets)
             }
             android.util.Log.d(
                 TAG,
@@ -847,11 +857,22 @@ class NoteContentRepository(
         }
     }
 
-    private fun syncActivePageStoreFromLegacyLocked(noteId: Long, branchId: String) {
-        if (branchPageStore.isActive(noteId, branchId)) {
-            syncPageStoreFromLegacyLocked(noteId, branchId)
+    /** Mark all active mirrors before touching legacy files; interrupted writes are replayed on next open. */
+    private suspend fun <T> withMirroredLegacyMutationLocked(
+        noteId: Long,
+        branchIds: List<String>,
+        shouldMirror: (T) -> Boolean = { true },
+        mirror: (String) -> Unit = { branchId -> syncPageStoreFromLegacyLocked(noteId, branchId) },
+        mutation: suspend () -> T,
+    ): T {
+        val activeBranches = branchIds.distinct().filter { pageStoreReadyLocked(noteId, it) }
+        activeBranches.forEach { writeDurableMarker(fileStore.branchPageLegacySyncFile(noteId, it)) }
+        val result = mutation()
+        activeBranches.forEach { branchId ->
+            if (shouldMirror(result)) mirror(branchId)
             clearPendingPageSyncLocked(noteId, branchId)
         }
+        return result
     }
 
     private fun syncPageStoreFromLegacyLocked(noteId: Long, branchId: String) {

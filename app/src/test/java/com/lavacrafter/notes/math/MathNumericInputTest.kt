@@ -15,6 +15,14 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class MathNumericInputTest {
     @Test
+    fun pointNearThickLineIsNotRejectedByIntersectionBroadPhase() {
+        val point = GeoObject.Point(5.0, 1.0)
+        val line = GeoObject.LineSegment(0.0, 0.0, 10.0, 0.0)
+
+        assertEquals(MathPoint(5.0, 1.0), nearestIntersection(listOf(point, line), MathPoint(5.0, 1.0)))
+    }
+
+    @Test
     fun latexConstantsEvaluateAsDouble() {
         assertEquals(1.0 / 3.0, evaluateMathConstant("\\frac{1}{3}")!!, 1e-14)
         assertEquals(kotlin.math.sqrt(2.0), evaluateMathConstant("\\sqrt{2}")!!, 1e-14)

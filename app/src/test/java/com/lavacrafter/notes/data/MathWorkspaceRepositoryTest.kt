@@ -88,6 +88,8 @@ class MathWorkspaceRepositoryTest {
         )
         repository.saveMathWidgets(noteId, listOf(embed))
         val duplicated = repository.duplicateNoteBranch(noteId, DEFAULT_NOTE_BRANCH_ID, "Copy")
+        repository.loadPage(noteId, DEFAULT_NOTE_BRANCH_ID, 0)
+        repository.loadPage(noteId, duplicated.branchId, 0)
 
         assertEquals(2, repository.loadMathWorkspacePages(noteId, workspace.workspaceId).size)
         assertEquals(1, repository.loadMathWorkspaceWidgets(noteId, workspace.workspaceId, firstWorkspacePage.workspacePageId).size)
@@ -111,6 +113,8 @@ class MathWorkspaceRepositoryTest {
         assertTrue(deleted.deleted)
         assertEquals(2, deleted.referenceCount)
         assertEquals(1, repository.loadMathWorkspacePages(noteId, workspace.workspaceId).size)
+        assertTrue(repository.loadPage(noteId, DEFAULT_NOTE_BRANCH_ID, 0).mathWidgets.none { it.id == embed.id })
+        assertTrue(repository.loadPage(noteId, duplicated.branchId, 0).mathWidgets.none { it.id == embed.id })
         assertTrue(repository.loadNoteBranchContent(noteId, duplicated.branchId).mathWidgets.none { it.id == embed.id })
     }
 

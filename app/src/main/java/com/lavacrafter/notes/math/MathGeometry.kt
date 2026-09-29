@@ -304,12 +304,10 @@ fun nearestIntersection(
 
 /** Conservative broad-phase bounds; null means the pair must proceed to exact intersection. */
 private fun intersectionSearchBounds(geoObject: GeoObject, viewport: RectF?): RectF? = when (geoObject) {
-    is GeoObject.Point -> RectF(
-        geoObject.x.toFloat() - NUMERICAL_EPSILON,
-        geoObject.y.toFloat() - NUMERICAL_EPSILON,
-        geoObject.x.toFloat() + NUMERICAL_EPSILON,
-        geoObject.y.toFloat() + NUMERICAL_EPSILON,
-    )
+    // Point intersections accept distances up to the *other* object's stroke width. A point's
+    // bounds alone cannot conservatively cover that tolerance, so leave these pairs to the
+    // exact intersection check.
+    is GeoObject.Point -> null
     is GeoObject.Circle -> RectF(
         (geoObject.centerX - geoObject.radius).toFloat() - NUMERICAL_EPSILON,
         (geoObject.centerY - geoObject.radius).toFloat() - NUMERICAL_EPSILON,
