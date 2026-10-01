@@ -31,6 +31,8 @@ class MathNavigationPersistenceTest {
             assertEquals(canvas, reopened.canvasViewport)
             assertEquals(MathNavigationSnapshot(2, mapOf(1L to first, 2L to second)), reopened.mathNavigation)
             repository.saveMathNavigation(99, MathNavigationSnapshot(1, mapOf(1L to first.copy(centerY = -7.0))))
+            repository.saveMathNavigation(99, MathNavigationSnapshot(viewports = mapOf(2L to second)))
+            assertEquals(1L, repository.loadNoteLastSession(99)!!.mathNavigation.lastPageId)
             assertEquals(canvas, repository.loadNoteLastSession(99)!!.canvasViewport)
             assertEquals(second, repository.loadNoteLastSession(99)!!.mathNavigation.viewports[2])
             database.close()

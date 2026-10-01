@@ -90,10 +90,9 @@ internal fun MathPageScreen(
     suspend fun recordViewport(viewport: MathPageViewportSnapshot) {
         saveMutex.withLock {
             navigation = navigation.copy(
-                lastPageId = selectedPageId,
                 viewports = navigation.viewports + (viewport.pageId to viewport),
             )
-            latestSaver(MathNavigationSnapshot(selectedPageId, mapOf(viewport.pageId to viewport)))
+            latestSaver(MathNavigationSnapshot(viewports = mapOf(viewport.pageId to viewport)))
         }
     }
 

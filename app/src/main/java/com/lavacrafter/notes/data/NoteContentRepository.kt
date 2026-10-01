@@ -30,6 +30,9 @@ import java.io.IOException
 import java.io.SyncFailedException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import com.lavacrafter.notes.math.MathPageStateSnapshot
+import com.lavacrafter.notes.workspace.MathPageViewportSnapshot
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -71,6 +74,9 @@ class NoteContentRepository(
         scanner = NoteAssetReferenceScanner(branchPageContentStore, imageBranchStore),
     )
     private val appendMutexByNote = mutableMapOf<Long, Mutex>()
+    private val latestMathStateRevision = ConcurrentHashMap<Pair<Long, Long>, Long>()
+    private data class SavedMathPageState(val widgets: List<MathWidget>, val viewport: MathPageViewportSnapshot?)
+    private val savedMathStates = ConcurrentHashMap<Pair<Long, Long>, SavedMathPageState>()
     private val strokeIdsReservedForNotes = ConcurrentHashMap.newKeySet<Long>()
     private val previewGenerator = NotePreviewGenerator(context, fileStore)
     private val documentLoader = NoteDocumentLoader(
@@ -323,6 +329,7 @@ class NoteContentRepository(
         widgets: List<MathWidget>,
     ): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
+            savedMathStates.remove(noteId to workspacePageId)
             val activeBranchId = branchStore.activeBranchId(noteId)
             val previewContent = mathWorkspaceService.saveMathWorkspaceWidgets(
                 noteId,
@@ -340,6 +347,35 @@ class NoteContentRepository(
         }
     }
 
+    override suspend fun saveMathPageState(
+        noteId: Long,
+        workspaceId: Long,
+        workspacePageId: Long,
+        state: MathPageStateSnapshot,
+        saveViewport: suspend (MathPageViewportSnapshot) -> Unit,
+    ) {
+        val key = noteId to workspacePageId
+        latestMathStateRevision.merge(key, state.revision, ::maxOf)
+        withContext(Dispatchers.IO) {
+            mutexFor(noteId).withLock {
+                if (state.revision != latestMathStateRevision[key]) return@withLock
+                val previous = savedMathStates[key]
+                val contentChanged = state.widgets != previous?.widgets
+                val viewportChanged = state.viewport != null && state.viewport != previous?.viewport
+                if (!contentChanged && !viewportChanged) return@withLock
+                // Only an accepted, started save finishes across cancellation, under the note lock.
+                withContext(NonCancellable) {
+                    if (contentChanged) mathWorkspaceService.saveMathWorkspaceContent(noteId, workspaceId, workspacePageId, state.widgets)
+                    if (viewportChanged) saveViewport(checkNotNull(state.viewport))
+                    savedMathStates[key] = SavedMathPageState(
+                        state.widgets,
+                        state.viewport ?: previous?.viewport,
+                    )
+                }
+            }
+        }
+    }
+
     override suspend fun saveMathWorkspaceContent(
         noteId: Long,
         workspaceId: Long,
@@ -347,6 +383,7 @@ class NoteContentRepository(
         widgets: List<MathWidget>,
     ) = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
+            savedMathStates.remove(noteId to workspacePageId)
             mathWorkspaceService.saveMathWorkspaceContent(noteId, workspaceId, workspacePageId, widgets)
         }
     }

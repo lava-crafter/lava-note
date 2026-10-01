@@ -111,7 +111,7 @@ class WorkspaceRepository(
         noteSessionMutex.withLock {
             val existing = loadNoteLastSession(noteId) ?: PaneDocumentViewState()
             writeNoteLastSession(noteId, existing.copy(mathNavigation = MathNavigationSnapshot(
-                lastPageId = navigation.lastPageId,
+                lastPageId = navigation.lastPageId ?: existing.mathNavigation.lastPageId,
                 viewports = existing.mathNavigation.viewports + navigation.viewports,
             )))
         }

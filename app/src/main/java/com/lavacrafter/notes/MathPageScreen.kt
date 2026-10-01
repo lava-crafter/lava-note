@@ -162,9 +162,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.NonCancellable
+import com.lavacrafter.notes.math.MathPageStateSnapshot
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import com.lavacrafter.notes.workspace.MathPageViewportSnapshot
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -239,21 +240,6 @@ internal fun MathPaperEditor(
         ).takeIf(MathPageViewportSnapshot::isValid)
     }
     val latestViewportWriter by rememberUpdatedState(onViewportChanged)
-    val latestViewportSnapshot by rememberUpdatedState(::viewportSnapshot)
-    LaunchedEffect(viewportState) {
-        snapshotFlow { viewportSnapshot() }
-            .distinctUntilChanged()
-            .debounce(350L)
-            .collect { snapshot ->
-                if (snapshot != null) try {
-                    latestViewportWriter(snapshot)
-                } catch (t: Throwable) {
-                    if (t is java.util.concurrent.CancellationException) throw t
-                    Log.e("MathPageScreen", "Cannot save viewport for page=$workspacePageId", t)
-                    mathDraftState.saveErrorMessage = mathSaveFailedMessage
-                }
-            }
-    }
     var appliedReturnTargetFocus by remember(
         noteId,
         returnTarget?.editingEmbedId,
@@ -474,15 +460,26 @@ internal fun MathPaperEditor(
         )
     }
 
-    suspend fun persistConfirmedMathContent(snapshot: List<MathWidget>) {
-        pageSession.persistLatest(snapshot) { widgets ->
-            contentRepository.saveMathWorkspaceContent(
-                noteId = noteId,
-                workspaceId = workspaceId,
-                workspacePageId = workspacePageId,
-                widgets = widgets,
-            )
-        }
+    fun captureMathPageState() = MathPageStateSnapshot.capture(confirmedMathWidgetsSnapshot(), viewportSnapshot())
+
+    suspend fun persistMathPageState(snapshot: MathPageStateSnapshot) {
+        contentRepository.saveMathPageState(noteId, workspaceId, workspacePageId, snapshot, latestViewportWriter)
+    }
+
+    LaunchedEffect(viewportState) {
+        snapshotFlow { if (mathWidgetsLoaded) viewportSnapshot() else null }
+            .distinctUntilChanged()
+            .map { viewport -> viewport?.let { MathPageStateSnapshot.capture(confirmedMathWidgetsSnapshot(), it) } }
+            .debounce(350L)
+            .collect { snapshot ->
+                if (snapshot != null) try {
+                    persistMathPageState(snapshot)
+                } catch (t: Throwable) {
+                    if (t is java.util.concurrent.CancellationException) throw t
+                    Log.e("MathPageScreen", "Cannot save viewport for page=$workspacePageId", t)
+                    mathDraftState.saveErrorMessage = mathSaveFailedMessage
+                }
+            }
     }
 
     suspend fun refreshMathPreviewLatest() {
@@ -501,10 +498,10 @@ internal fun MathPaperEditor(
     fun persistMathWidgets() {
         mathSaveDebounceJob?.cancel()
         mathSaveDebounceJob = null
-        val workspaceWidgets = confirmedMathWidgetsSnapshot()
+        val snapshot = captureMathPageState()
         persistenceScope.launch {
             try {
-                persistConfirmedMathContent(workspaceWidgets)
+                persistMathPageState(snapshot)
                 mathDraftState.saveErrorMessage = null
                 refreshMathPreviewLatest()
             } catch (t: Throwable) {
@@ -521,9 +518,9 @@ internal fun MathPaperEditor(
         mathSaveDebounceJob?.cancel()
         mathSaveDebounceJob = persistenceScope.launch {
             delay(MATH_SAVE_IDLE_DEBOUNCE_MS)
-            val snapshot = confirmedMathWidgetsSnapshot()
+            val snapshot = captureMathPageState()
             try {
-                persistConfirmedMathContent(snapshot)
+                persistMathPageState(snapshot)
                 currentCoroutineContext().ensureActive()
                 mathDraftState.saveErrorMessage = null
                 refreshMathPreviewLatest()
@@ -546,12 +543,11 @@ internal fun MathPaperEditor(
         mathDraftState.saveErrorMessage = null
         mathSaveDebounceJob?.cancel()
         mathSaveDebounceJob = null
-        val snapshot = confirmedMathWidgetsSnapshot()
+        val snapshot = captureMathPageState()
         persistenceScope.launch {
             try {
-                persistConfirmedMathContent(snapshot)
-                viewportSnapshot()?.let { latestViewportWriter(it) }
-                // Navigation waits for content only; preview is a latest-wins derivative.
+                persistMathPageState(snapshot)
+                // Preview is a derivative; navigation waits for the saved page state.
                 persistenceScope.launch { refreshMathPreviewLatest() }
                 onSaved()
             } catch (t: Throwable) {
@@ -570,13 +566,14 @@ internal fun MathPaperEditor(
     DisposableEffect(pageSession, lifecycleOwner) {
         fun flush() {
             if (!mathWidgetsLoaded) return
-            val content = confirmedMathWidgetsSnapshot()
-            val viewport = latestViewportSnapshot()
-            persistenceScope.launch(NonCancellable) {
+            mathSaveDebounceJob?.cancel()
+            mathSaveDebounceJob = null
+            val snapshot = captureMathPageState()
+            persistenceScope.launch {
                 try {
-                    persistConfirmedMathContent(content)
-                    viewport?.let { latestViewportWriter(it) }
+                    persistMathPageState(snapshot)
                 } catch (t: Throwable) {
+                    if (t is java.util.concurrent.CancellationException) throw t
                     Log.e("MathPageScreen", "Cannot flush math page=$workspacePageId", t)
                 }
             }
@@ -952,7 +949,7 @@ internal fun MathPaperEditor(
             mathSaveDebounceJob?.cancel()
             mathSaveDebounceJob = null
             try {
-                persistConfirmedMathContent(confirmedMathWidgetsSnapshot())
+                persistMathPageState(captureMathPageState())
                 mathDraftState.saveErrorMessage = null
                 refreshMathPreviewLatest()
             } catch (t: Throwable) {
