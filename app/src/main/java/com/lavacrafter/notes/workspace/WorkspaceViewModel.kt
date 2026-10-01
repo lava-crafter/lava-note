@@ -676,6 +676,19 @@ class WorkspaceViewModel(
         }
         publish()
     }
+    suspend fun loadMathNavigation(noteId: Long): MathNavigationSnapshot =
+        workspaceRepository.loadNoteLastSession(noteId)?.mathNavigation ?: MathNavigationSnapshot()
+
+    suspend fun saveMathNavigation(noteId: Long, navigation: MathNavigationSnapshot) {
+        workspaceRepository.saveMathNavigation(noteId, navigation)
+    }
+
+    fun selectMathPage(paneId: PaneId, noteId: Long, workspaceId: Long, pageId: Long, target: MathEmbedReturnTarget?) {
+        controller.updateViewState(paneId, noteId) {
+            it.copy(destination = PaneDestination.MathPage(workspaceId, pageId, target))
+        }
+        publish()
+    }
     fun showCanvas(paneId: PaneId, noteId: Long) {
         controller.updateViewState(paneId, noteId) {
             it.copy(destination = PaneDestination.Canvas, mathRefreshToken = it.mathRefreshToken + 1)

@@ -287,9 +287,14 @@ internal fun WorkspacePaneHost(
                             onConfirmEmbedSelection = { workspaceViewModel.confirmMathEmbed(paneId, noteId, it) },
                             onNavigateBack = { workspaceViewModel.showCanvas(paneId, noteId) },
                             onPreviewPathUpdated = { onPreviewPathUpdated(noteId, it) },
-                            sharedSession = retainedDocument.mathWorkspaceSession(destination.workspaceId, destination.workspacePageId),
-                            retainedViewportState = retainedPane.mathViewport(noteId, destination.workspaceId, destination.workspacePageId),
-                            retainedMathDraftState = retainedPane.mathDraft(noteId, destination.workspaceId, destination.workspacePageId),
+                            pageSessionProvider = retainedDocument::mathWorkspaceSession,
+                            viewportStateProvider = { workspaceId, pageId -> retainedPane.mathViewport(noteId, workspaceId, pageId) },
+                            draftStateProvider = { workspaceId, pageId -> retainedPane.mathDraft(noteId, workspaceId, pageId) },
+                            loadNavigation = { workspaceViewModel.loadMathNavigation(noteId) },
+                            saveNavigation = { workspaceViewModel.saveMathNavigation(noteId, it) },
+                            onPageSelected = { page, target ->
+                                workspaceViewModel.selectMathPage(paneId, noteId, page.workspaceId, page.workspacePageId, target)
+                            },
                             focused = focused,
                             manageWindowExperience = false,
                         )

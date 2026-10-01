@@ -67,7 +67,26 @@ data class PaneDocumentViewState(
     val mathRefreshToken: Long = 0L,
     val readingViewports: Map<Long, ReadingPageViewportState> = emptyMap(),
     val canvasViewport: CanvasViewportSnapshot? = null,
+    val mathNavigation: MathNavigationSnapshot = MathNavigationSnapshot(),
 )
+
+data class MathNavigationSnapshot(
+    val lastPageId: Long? = null,
+    val viewports: Map<Long, MathPageViewportSnapshot> = emptyMap(),
+)
+
+data class MathPageViewportSnapshot(
+    val pageId: Long,
+    val scale: Float,
+    val centerX: Double,
+    val centerY: Double,
+    val width: Float,
+    val height: Float,
+) {
+    fun isValid(): Boolean = pageId > 0 && scale.isFinite() && scale > 0 &&
+        centerX.isFinite() && centerY.isFinite() && width.isFinite() && width > 0 &&
+        height.isFinite() && height > 0
+}
 
 data class CanvasViewportSnapshot(
     val scale: Float,

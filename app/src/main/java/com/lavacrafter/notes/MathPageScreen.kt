@@ -20,6 +20,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.view.MotionEvent
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
@@ -67,6 +68,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -80,6 +84,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -120,7 +125,6 @@ import com.lavacrafter.notes.math.buildMathWidgetsFromDependency
 import com.lavacrafter.notes.math.buildMathWidgetsFromRequest
 import com.lavacrafter.notes.math.createMathCircleWidget
 import com.lavacrafter.notes.math.createMathLineWidget
-import com.lavacrafter.notes.math.createMathPageWidget
 import com.lavacrafter.notes.math.createMathPointWidget
 import com.lavacrafter.notes.math.createMathPointWidgetAt
 import com.lavacrafter.notes.math.createMathFunctionWidget
@@ -148,6 +152,9 @@ import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.ui.system.WindowExperienceController
 import com.lavacrafter.notes.workspace.MathPaneDraftState
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -155,6 +162,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import com.lavacrafter.notes.workspace.MathPageViewportSnapshot
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.floor
@@ -165,9 +176,9 @@ import kotlin.math.roundToInt
 
 private const val MATH_SAVE_IDLE_DEBOUNCE_MS = 750L
 
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, kotlinx.coroutines.FlowPreview::class)
 @Composable
-internal fun MathPageScreen(
+internal fun MathPaperEditor(
     noteId: Long,
     workspaceId: Long,
     workspacePageId: Long,
@@ -182,6 +193,9 @@ internal fun MathPageScreen(
     retainedMathDraftState: MathPaneDraftState? = null,
     focused: Boolean = true,
     manageWindowExperience: Boolean = true,
+    initialViewport: MathPageViewportSnapshot? = null,
+    onViewportChanged: suspend (MathPageViewportSnapshot) -> Unit = {},
+    navigationActions: MathPaperNavigationActions,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -214,6 +228,32 @@ internal fun MathPageScreen(
     var scale by viewportState::scale
     var offsetX by viewportState::offsetX
     var offsetY by viewportState::offsetY
+    var canvasSize by remember { mutableStateOf(Size.Zero) }
+    fun viewportSnapshot(): MathPageViewportSnapshot? {
+        if (scale <= 0f || canvasSize.width <= 0f || canvasSize.height <= 0f) return null
+        return MathPageViewportSnapshot(
+            workspacePageId, scale,
+            ((canvasSize.width * 0.5 - offsetX) / scale),
+            ((offsetY - canvasSize.height * 0.5) / scale),
+            canvasSize.width, canvasSize.height,
+        ).takeIf(MathPageViewportSnapshot::isValid)
+    }
+    val latestViewportWriter by rememberUpdatedState(onViewportChanged)
+    val latestViewportSnapshot by rememberUpdatedState(::viewportSnapshot)
+    LaunchedEffect(viewportState) {
+        snapshotFlow { viewportSnapshot() }
+            .distinctUntilChanged()
+            .debounce(350L)
+            .collect { snapshot ->
+                if (snapshot != null) try {
+                    latestViewportWriter(snapshot)
+                } catch (t: Throwable) {
+                    if (t is java.util.concurrent.CancellationException) throw t
+                    Log.e("MathPageScreen", "Cannot save viewport for page=$workspacePageId", t)
+                    mathDraftState.saveErrorMessage = mathSaveFailedMessage
+                }
+            }
+    }
     var appliedReturnTargetFocus by remember(
         noteId,
         returnTarget?.editingEmbedId,
@@ -510,6 +550,7 @@ internal fun MathPageScreen(
         persistenceScope.launch {
             try {
                 persistConfirmedMathContent(snapshot)
+                viewportSnapshot()?.let { latestViewportWriter(it) }
                 // Navigation waits for content only; preview is a latest-wins derivative.
                 persistenceScope.launch { refreshMathPreviewLatest() }
                 onSaved()
@@ -523,6 +564,34 @@ internal fun MathPageScreen(
                 mathDraftState.returnInFlight = false
             }
         }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(pageSession, lifecycleOwner) {
+        fun flush() {
+            if (!mathWidgetsLoaded) return
+            val content = confirmedMathWidgetsSnapshot()
+            val viewport = latestViewportSnapshot()
+            persistenceScope.launch(NonCancellable) {
+                try {
+                    persistConfirmedMathContent(content)
+                    viewport?.let { latestViewportWriter(it) }
+                } catch (t: Throwable) {
+                    Log.e("MathPageScreen", "Cannot flush math page=$workspacePageId", t)
+                }
+            }
+        }
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) flush() }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            flush()
+        }
+    }
+
+    SideEffect {
+        navigationActions.navigateAfterSave = ::saveMathAndNavigate
+        navigationActions.ready = mathWidgetsLoaded && !mathDraftState.returnInFlight
     }
 
     fun handleMathBack() {
@@ -980,8 +1049,8 @@ internal fun MathPageScreen(
             .fillMaxSize()
             .background(ComposeColor(0xFFF5F2EA))
     ) {
-        val viewportWidth = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-        val viewportHeight = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val viewportWidth = canvasSize.width.coerceAtLeast(1f)
+        val viewportHeight = canvasSize.height.coerceAtLeast(1f)
         val contentTopInset = 0f
 
         fun setWorkspaceScale(targetScale: Float) {
@@ -992,14 +1061,6 @@ internal fun MathPageScreen(
             scale = clampedScale
             offsetX = anchorPoint.x - anchorDocumentPoint.x * clampedScale
             offsetY = anchorPoint.y + anchorDocumentPoint.y * clampedScale
-        }
-
-        LaunchedEffect(viewportWidth, viewportHeight) {
-            if (scale < 0f) {
-                scale = initialMathWorkspaceScale(viewportWidth, viewportHeight)
-                offsetX = viewportWidth * 0.5f
-                offsetY = viewportHeight * 0.5f
-            }
         }
 
         LaunchedEffect(
@@ -1013,7 +1074,7 @@ internal fun MathPageScreen(
             returnTarget?.targetContentViewportBottom,
             appliedReturnTargetFocus,
         ) {
-            if (appliedReturnTargetFocus || scale < 0f) {
+            if (appliedReturnTargetFocus || scale <= 0f || viewportWidth <= 1f || viewportHeight <= 1f) {
                 return@LaunchedEffect
             }
             val targetViewport = returnTarget?.targetContentViewport() ?: run {
@@ -1463,7 +1524,6 @@ internal fun MathPageScreen(
                         Text(message, color = ComposeColor(0xFFFFB4AB))
                     }
 
-                    mathToolbarAction(stringResource(R.string.math_toolbar_new_page), Icons.Default.Add) { openMathEditor(MathEditorOperation.NEW_PAGE) }
                     mathToolbarAction(stringResource(R.string.math_toolbar_point), Icons.Default.FiberManualRecord) { openMathEditor(MathEditorOperation.POINT) }
                     mathToolbarAction(stringResource(R.string.math_toolbar_line), Icons.Default.HorizontalRule) { openMathEditor(MathEditorOperation.LINE) }
                     mathToolbarAction(stringResource(R.string.math_toolbar_circle), Icons.Default.Circle) { openMathEditor(MathEditorOperation.CIRCLE) }
@@ -1526,6 +1586,25 @@ internal fun MathPageScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .testTag("math_paper_canvas")
+                    .onSizeChanged {
+                        val nextSize = Size(it.width.toFloat(), it.height.toFloat())
+                        if (nextSize.width <= 0f || nextSize.height <= 0f) return@onSizeChanged
+                        if (scale <= 0f) {
+                            scale = initialViewport?.scale ?: initialMathWorkspaceScale(nextSize.width, nextSize.height)
+                            offsetX = (nextSize.width * 0.5 - (initialViewport?.centerX ?: 0.0) * scale).toFloat()
+                            offsetY = (nextSize.height * 0.5 + (initialViewport?.centerY ?: 0.0) * scale).toFloat()
+                        } else {
+                            if (canvasSize != Size.Zero) {
+                                offsetX += (nextSize.width - canvasSize.width) * 0.5f
+                                offsetY += (nextSize.height - canvasSize.height) * 0.5f
+                            } else if (initialViewport != null) {
+                                offsetX = (nextSize.width * 0.5 - initialViewport.centerX * scale).toFloat()
+                                offsetY = (nextSize.height * 0.5 + initialViewport.centerY * scale).toFloat()
+                            }
+                        }
+                        canvasSize = nextSize
+                    }
                     .zIndex(0f)
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1760,17 +1839,11 @@ internal fun MathPageScreen(
                 },
                 onCreateWidgets = { newWidgets ->
                     if (newWidgets.isNotEmpty()) {
-                        val normalizedWidgets = if (mathEditorOperation == MathEditorOperation.NEW_PAGE) {
-                            newWidgets.map { it.copy(storageRole = MathWidgetStorageRole.WORKSPACE) }
-                        } else {
-                            newWidgets.map { widget ->
-                                widget.copy(
-                                    backgroundColor = Color.TRANSPARENT,
-                                    gridVisible = false,
-                                    axisVisible = false,
-                                    storageRole = MathWidgetStorageRole.WORKSPACE,
-                                )
-                            }
+                        val normalizedWidgets = newWidgets.map { widget ->
+                            normalizeMathWorkspaceWidget(widget).copy(
+                                workspaceId = workspaceId,
+                                workspacePageId = workspacePageId,
+                            )
                         }
                         mathWidgets.addAll(normalizedWidgets)
                         selectedWidgetIndex = mathWidgets.lastIndex

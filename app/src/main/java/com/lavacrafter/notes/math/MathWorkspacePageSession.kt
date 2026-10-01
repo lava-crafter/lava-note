@@ -20,6 +20,7 @@ internal class MathWorkspacePageSession {
     private val saveStateLock = Any()
     private val previewStateLock = Any()
     private var loaded = false
+    val isLoaded: Boolean get() = loaded
     private var nextSaveRevision = 0L
     private var saveWriterActive = false
     private var pendingSave: PendingSave? = null

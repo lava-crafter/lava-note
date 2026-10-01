@@ -11,6 +11,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MathEmbedSupportTest {
+    @Test
+    fun switchingPapersKeepsNotePlacementAndExitsExistingEmbedEditing() {
+        val target = MathEmbedReturnTarget(
+            noteId = 9, branchId = "branch-b", notePageId = 81,
+            workspaceId = 1, workspacePageId = 2, notePageIndex = 4,
+            viewportCenterDocumentX = 3f, viewportCenterDocumentY = 7f,
+            editingEmbedId = 55, targetContentViewportLeft = -1f,
+            targetContentViewportTop = -2f, targetContentViewportRight = 1f, targetContentViewportBottom = 2f,
+        )
+        val changed = target.forMathPage(1, 3)
+        assertEquals(3L, changed.workspacePageId)
+        assertNull(changed.editingEmbedId)
+        assertNull(changed.targetContentViewport())
+        assertEquals(target.notePageId, changed.notePageId)
+        assertEquals(target.branchId, changed.branchId)
+        assertEquals(target.viewportCenterInDocument(), changed.viewportCenterInDocument())
+    }
 
     @Test
     fun normalizeMathEmbedSelectionRect_sortsDraggedCorners() {
