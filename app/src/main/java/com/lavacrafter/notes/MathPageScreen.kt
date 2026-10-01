@@ -219,6 +219,9 @@ internal fun MathPaperEditor(
         com.lavacrafter.notes.math.MathWorkspaceEditorSession()
     }
     val mathWidgets = pageSession.widgets
+    val pageSaveSession = remember(pageSession, pageStateStore) {
+        pageSession.pageSaveSession(pageStateStore, noteId, workspaceId, workspacePageId)
+    }
     val mathDraftState = retainedMathDraftState ?: remember { MathPaneDraftState() }
     val mathOverlayViewRef = remember { mutableStateOf<MathOverlayView?>(null) }
     var selectedWidgetIndex by mathDraftState::selectedWidgetIndex
@@ -461,7 +464,7 @@ internal fun MathPaperEditor(
         )
     }
 
-    fun captureMathPageState() = pageStateStore.capture(noteId, workspaceId, workspacePageId, confirmedMathWidgetsSnapshot(), viewportSnapshot())
+    fun captureMathPageState() = pageSaveSession.capture(confirmedMathWidgetsSnapshot(), viewportSnapshot())
 
     suspend fun persistMathPageState(snapshot: MathPageStateSnapshot) {
         if (pageStateStore.saveMathPageState(snapshot)) snapshot.viewport?.let { latestViewportWriter(it) }
@@ -470,7 +473,7 @@ internal fun MathPaperEditor(
     LaunchedEffect(viewportState) {
         snapshotFlow { if (mathWidgetsLoaded) viewportSnapshot() else null }
             .distinctUntilChanged()
-            .map { viewport -> viewport?.let { pageStateStore.capture(noteId, workspaceId, workspacePageId, confirmedMathWidgetsSnapshot(), it) } }
+            .map { viewport -> viewport?.let { pageSaveSession.capture(confirmedMathWidgetsSnapshot(), it) } }
             .debounce(350L)
             .collect { snapshot ->
                 if (snapshot != null) try {

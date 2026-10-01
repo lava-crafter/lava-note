@@ -5,33 +5,45 @@ import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.workspace.MathNavigationSnapshot
 import com.lavacrafter.notes.workspace.MathPageViewportSnapshot
 import com.lavacrafter.notes.workspace.WorkspaceRepository
-import java.util.concurrent.ConcurrentHashMap
+import java.lang.ref.WeakReference
+import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+/** Saves are serialized, but the content file and navigation database are separate commits. */
 class MathPageStateStore(
     private val content: DocumentSource,
     private val navigation: WorkspaceRepository,
 ) {
-    private data class PageKey(val noteId: Long, val workspaceId: Long, val pageId: Long)
-    private class PageWrites {
-        val revision = AtomicLong()
-        val mutex = Mutex()
-        var persistedRevision = 0L
-    }
-    private val pages = ConcurrentHashMap<PageKey, PageWrites>()
+    internal data class PageKey(val noteId: Long, val workspaceId: Long, val pageId: Long)
+    private val pages = WeakHashMap<PageKey, WeakReference<PageSession>>()
+    private val owner = Any()
 
-    fun capture(noteId: Long, workspaceId: Long, pageId: Long, widgets: List<MathWidget>, viewport: MathPageViewportSnapshot?): MathPageStateSnapshot {
-        require(viewport == null || viewport.pageId == pageId)
-        val writes = pages.getOrPut(PageKey(noteId, workspaceId, pageId)) { PageWrites() }
-        return MathPageStateSnapshot(noteId, workspaceId, pageId, writes.revision.incrementAndGet(), widgets.toList(), viewport)
+    class PageSession internal constructor(internal val key: PageKey, internal val owner: Any) {
+        internal val revision = AtomicLong()
+        internal val mutex = Mutex()
+        internal var persistedRevision = 0L
+
+        fun capture(widgets: List<MathWidget>, viewport: MathPageViewportSnapshot?): MathPageStateSnapshot {
+            require(viewport == null || viewport.pageId == key.pageId)
+            return MathPageStateSnapshot(key.noteId, key.workspaceId, key.pageId, revision.incrementAndGet(), widgets.toList(), viewport, this)
+        }
+    }
+
+    fun pageSession(noteId: Long, workspaceId: Long, pageId: Long): PageSession = synchronized(pages) {
+        val key = PageKey(noteId, workspaceId, pageId)
+        pages[key]?.get() ?: PageSession(key, owner).also {
+            pages.remove(key)
+            pages[key] = WeakReference(it)
+        }
     }
 
     suspend fun saveMathPageState(snapshot: MathPageStateSnapshot): Boolean {
-        val writes = checkNotNull(pages[PageKey(snapshot.noteId, snapshot.workspaceId, snapshot.pageId)])
+        val writes = snapshot.session
+        require(writes.owner === owner)
         return writes.mutex.withLock {
             if (snapshot.revision != writes.revision.get() || snapshot.revision <= writes.persistedRevision) return@withLock false
             // Finish only the accepted save; cancellation still removes waiting callers.

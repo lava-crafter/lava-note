@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.lavacrafter.notes.data.NotePreviewGenerationResult
+import com.lavacrafter.notes.data.MathPageStateStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -20,6 +21,11 @@ internal class MathWorkspaceEditorSession {
     private val previewStateLock = Any()
     private var loaded = false
     val isLoaded: Boolean get() = loaded
+    private var saveSession: MathPageStateStore.PageSession? = null
+
+    fun pageSaveSession(store: MathPageStateStore, noteId: Long, workspaceId: Long, pageId: Long): MathPageStateStore.PageSession =
+        saveSession ?: store.pageSession(noteId, workspaceId, pageId).also { saveSession = it }
+
     private var nextPreviewRevision = 0L
     private var previewWriterActive = false
     private var pendingPreview: PendingPreview? = null

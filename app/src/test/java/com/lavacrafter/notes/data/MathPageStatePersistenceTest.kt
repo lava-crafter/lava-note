@@ -3,6 +3,9 @@ package com.lavacrafter.notes.data
 import androidx.room.Room
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathWorkspaceEditorSession
+import java.lang.ref.WeakReference
+import java.io.IOException
 import com.lavacrafter.notes.workspace.*
 import kotlinx.coroutines.*
 import org.junit.After
@@ -41,8 +44,8 @@ class MathPageStatePersistenceTest {
         NoteContentFileStore(RuntimeEnvironment.getApplication()).deleteNoteFiles(noteId)
     }
 
-    private fun snapshot(value: Long, source: MathWorkspacePageData = page) = store.capture(
-        noteId, source.workspaceId, source.workspacePageId, listOf(MathWidget(id = value)),
+    private fun snapshot(value: Long, source: MathWorkspacePageData = page) = store.pageSession(
+        noteId, source.workspaceId, source.workspacePageId).capture(listOf(MathWidget(id = value)),
         MathPageViewportSnapshot(source.workspacePageId, 64f, value.toDouble(), 0.0, 800f, 600f),
     )
 
@@ -77,6 +80,70 @@ class MathPageStatePersistenceTest {
         assertEquals(other.workspacePageId, saved.lastPageId)
         assertEquals(2.0, saved.viewports.getValue(page.workspacePageId).centerX, 0.0)
         assertEquals(3.0, saved.viewports.getValue(other.workspacePageId).centerX, 0.0)
+    }
+
+    @Test
+    fun aSnapshotCannotBeSavedByAnotherStore() = runBlocking {
+        val request = snapshot(1)
+        val other = MathPageStateStore(repository, navigation)
+        try {
+            other.saveMathPageState(request)
+            fail("Expected a foreign snapshot to be rejected")
+        } catch (_: IllegalArgumentException) { }
+        assertTrue(repository.loadMathWorkspaceWidgets(noteId, page.workspaceId, page.workspacePageId).isEmpty())
+        assertTrue(store.loadNavigation(noteId).viewports.isEmpty())
+    }
+
+    @Test
+    fun anUnfinishedSnapshotKeepsOrderingWhenTheEditorIsReopened() = runBlocking {
+        val pending = snapshot(1)
+        val reopened = MathWorkspaceEditorSession().pageSaveSession(store, noteId, page.workspaceId, page.workspacePageId)
+        assertSame(pending.session, reopened)
+        val latest = reopened.capture(listOf(MathWidget(id = 2)), pending.viewport!!.copy(centerX = 2.0))
+        assertEquals(2L, latest.revision)
+        assertFalse(store.saveMathPageState(pending))
+        assertTrue(store.saveMathPageState(latest))
+    }
+
+    private fun abandonedSession() = WeakReference(
+        MathWorkspaceEditorSession().pageSaveSession(store, noteId, page.workspaceId, page.workspacePageId))
+
+    @Test
+    fun closedEditorWithoutPendingSnapshotsCanBeCollectedWhileStoreLives() {
+        val reference = abandonedSession()
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (reference.get() != null && System.nanoTime() < deadline) {
+            System.gc()
+            Thread.sleep(10)
+        }
+        assertNull(reference.get())
+        assertEquals(1L, snapshot(1).revision)
+    }
+
+    @Test
+    fun navigationFailureLeavesContentCommittedAndTheSameRequestCanRetry() = runBlocking {
+        var failNext = true
+        val delegate = database.workspaceDao()
+        val failingDao = object : WorkspaceDao by delegate {
+            override suspend fun upsertNoteLastSession(entity: NoteLastSessionEntity) {
+                if (failNext) {
+                    failNext = false
+                    throw IOException("Navigation write failed")
+                }
+                delegate.upsertNoteLastSession(entity)
+            }
+        }
+        store = MathPageStateStore(repository, WorkspaceRepository(failingDao))
+        val request = snapshot(1)
+        try {
+            store.saveMathPageState(request)
+            fail("Expected navigation failure")
+        } catch (_: IOException) { }
+        assertEquals(listOf(1L), repository.loadMathWorkspaceWidgets(noteId, page.workspaceId, page.workspacePageId).map { it.id })
+        assertTrue(store.loadNavigation(noteId).viewports.isEmpty())
+        assertTrue(store.saveMathPageState(request))
+        assertEquals(1.0, store.loadNavigation(noteId).viewports.getValue(page.workspacePageId).centerX, 0.0)
+        assertFalse(store.saveMathPageState(request))
     }
 
     @Test

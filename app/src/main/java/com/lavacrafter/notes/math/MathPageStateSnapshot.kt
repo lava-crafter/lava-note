@@ -1,11 +1,14 @@
 package com.lavacrafter.notes.math
 
 import com.lavacrafter.notes.workspace.MathPageViewportSnapshot
+import com.lavacrafter.notes.data.MathPageStateStore
+
 class MathPageStateSnapshot internal constructor(
     val noteId: Long,
     val workspaceId: Long,
     val pageId: Long,
-    val revision: Long,
+    internal val revision: Long,
     val widgets: List<MathWidget>,
     val viewport: MathPageViewportSnapshot?,
+    internal val session: MathPageStateStore.PageSession,
 )
