@@ -38,6 +38,7 @@ class AppContainer(context: Context) {
 
     val strokeManager = StrokeManager()
     val noteContentRepository = NoteContentRepository(applicationContext, strokeManager)
+    val mathPageStateStore = com.lavacrafter.notes.data.MathPageStateStore(noteContentRepository, workspaceRepository)
     val libraryPdfImportCoordinator = LibraryPdfImportCoordinator(
         store = libraryRepository,
         gateway = DocumentLibraryPdfImportGateway(
@@ -72,6 +73,7 @@ class AppContainer(context: Context) {
         appPreferences = appPreferences,
         backupService = backupService,
         workspaceRepository = workspaceRepository,
+        mathPageStateStore = mathPageStateStore,
     )
 
     suspend fun publishPreview(noteId: Long, result: NotePreviewGenerationResult) {

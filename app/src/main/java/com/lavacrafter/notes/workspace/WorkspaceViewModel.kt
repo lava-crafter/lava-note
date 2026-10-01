@@ -29,6 +29,7 @@ class WorkspaceViewModel(
     private val noteDao: NoteDao,
     private val appPreferences: AppPreferences,
     private val workspaceRepository: WorkspaceRepository,
+    val mathPageStateStore: com.lavacrafter.notes.data.MathPageStateStore,
 ) : ViewModel() {
     private data class ViewportSessionOwner(
         val workspaceId: WorkspaceId?,
@@ -676,13 +677,6 @@ class WorkspaceViewModel(
         }
         publish()
     }
-    suspend fun loadMathNavigation(noteId: Long): MathNavigationSnapshot =
-        workspaceRepository.loadNoteLastSession(noteId)?.mathNavigation ?: MathNavigationSnapshot()
-
-    suspend fun saveMathNavigation(noteId: Long, navigation: MathNavigationSnapshot) {
-        workspaceRepository.saveMathNavigation(noteId, navigation)
-    }
-
     fun selectMathPage(paneId: PaneId, noteId: Long, workspaceId: Long, pageId: Long, target: MathEmbedReturnTarget?) {
         controller.updateViewState(paneId, noteId) {
             it.copy(destination = PaneDestination.MathPage(workspaceId, pageId, target))

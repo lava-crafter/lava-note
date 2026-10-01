@@ -49,16 +49,15 @@ internal fun MathPageScreen(
     workspaceId: Long,
     workspacePageId: Long,
     contentRepository: DocumentSource,
+    pageStateStore: MathPageStateStore,
     appPreferences: AppPreferences,
     returnTarget: MathEmbedReturnTarget?,
     onConfirmEmbedSelection: (MathEmbedInsertPayload) -> Unit,
     onNavigateBack: () -> Unit,
     onPreviewPathUpdated: (NotePreviewGenerationResult) -> Unit,
-    pageSessionProvider: ((Long, Long) -> MathWorkspacePageSession)? = null,
+    pageSessionProvider: ((Long, Long) -> MathWorkspaceEditorSession)? = null,
     viewportStateProvider: ((Long, Long) -> MathPaneViewportState)? = null,
     draftStateProvider: ((Long, Long) -> MathPaneDraftState)? = null,
-    loadNavigation: suspend () -> MathNavigationSnapshot = { MathNavigationSnapshot() },
-    saveNavigation: suspend (MathNavigationSnapshot) -> Unit = {},
     onPageSelected: (MathWorkspacePageData, MathEmbedReturnTarget?) -> Unit = { _, _ -> },
     focused: Boolean = true,
     manageWindowExperience: Boolean = true,
@@ -72,13 +71,12 @@ internal fun MathPageScreen(
     var busy by remember(noteId) { mutableStateOf(false) }
     var failed by remember(noteId) { mutableStateOf(false) }
     var showOverview by remember(noteId) { mutableStateOf(false) }
-    val sessions = remember(noteId) { mutableMapOf<Long, MathWorkspacePageSession>() }
+    val sessions = remember(noteId) { mutableMapOf<Long, MathWorkspaceEditorSession>() }
     val viewports = remember(noteId) { mutableMapOf<Long, MathPaneViewportState>() }
     val drafts = remember(noteId) { mutableMapOf<Long, MathPaneDraftState>() }
     val saveMutex = remember(noteId) { Mutex() }
     val pageActions = remember(noteId, selectedPageId) { MathPaperNavigationActions() }
     val tabScrollState = rememberLazyListState()
-    val latestSaver by rememberUpdatedState(saveNavigation)
     val decimalPlaces by appPreferences.mathDecimalPlaces.collectAsState(initial = DEFAULT_MATH_DECIMAL_PLACES)
 
     suspend fun loadPages(): List<MathWorkspacePageData> {
@@ -92,13 +90,12 @@ internal fun MathPageScreen(
             navigation = navigation.copy(
                 viewports = navigation.viewports + (viewport.pageId to viewport),
             )
-            latestSaver(MathNavigationSnapshot(viewports = mapOf(viewport.pageId to viewport)))
         }
     }
 
     suspend fun selectPage(page: MathWorkspacePageData, keepEmbedEditing: Boolean = false) {
         saveMutex.withLock {
-            latestSaver(MathNavigationSnapshot(page.workspacePageId))
+            pageStateStore.selectPage(noteId, page.workspacePageId)
             navigation = navigation.copy(lastPageId = page.workspacePageId)
             selectedPageId = page.workspacePageId
             embedTarget = if (keepEmbedEditing) embedTarget else embedTarget?.forMathPage(page.workspaceId, page.workspacePageId)
@@ -109,7 +106,7 @@ internal fun MathPageScreen(
     LaunchedEffect(noteId) {
         try {
             pages = loadPages()
-            navigation = loadNavigation()
+            navigation = pageStateStore.loadNavigation(noteId)
             val requestedId = if (returnTarget?.editingEmbedId != null) workspacePageId
                 else navigation.lastPageId ?: workspacePageId
             val page = pages.firstOrNull { it.workspacePageId == requestedId } ?: pages.firstOrNull()
@@ -151,13 +148,14 @@ internal fun MathPageScreen(
                     workspaceId = currentPage.workspaceId,
                     workspacePageId = pageId,
                     contentRepository = contentRepository,
+                    pageStateStore = pageStateStore,
                     appPreferences = appPreferences,
                     returnTarget = embedTarget,
                     onConfirmEmbedSelection = onConfirmEmbedSelection,
                     onNavigateBack = onNavigateBack,
                     onPreviewPathUpdated = onPreviewPathUpdated,
                     sharedSession = pageSessionProvider?.invoke(currentPage.workspaceId, pageId)
-                        ?: sessions.getOrPut(pageId) { MathWorkspacePageSession() },
+                        ?: sessions.getOrPut(pageId) { MathWorkspaceEditorSession() },
                     retainedViewportState = viewportStateProvider?.invoke(currentPage.workspaceId, pageId)
                         ?: viewports.getOrPut(pageId) { MathPaneViewportState() },
                     retainedMathDraftState = draftStateProvider?.invoke(currentPage.workspaceId, pageId)

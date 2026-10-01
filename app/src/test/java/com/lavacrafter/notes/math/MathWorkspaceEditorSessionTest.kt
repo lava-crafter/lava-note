@@ -9,10 +9,10 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-class MathWorkspacePageSessionTest {
+class MathWorkspaceEditorSessionTest {
     @Test
     fun previewRequestsPublishOnlyLatestQueuedGeneration() = runBlocking {
-        val session = MathWorkspacePageSession()
+        val session = MathWorkspaceEditorSession()
         val firstStarted = CompletableDeferred<Unit>()
         val releaseFirst = CompletableDeferred<Unit>()
         val calls = mutableListOf<Int>()

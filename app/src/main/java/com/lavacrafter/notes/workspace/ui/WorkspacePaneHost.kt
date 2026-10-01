@@ -290,8 +290,7 @@ internal fun WorkspacePaneHost(
                             pageSessionProvider = retainedDocument::mathWorkspaceSession,
                             viewportStateProvider = { workspaceId, pageId -> retainedPane.mathViewport(noteId, workspaceId, pageId) },
                             draftStateProvider = { workspaceId, pageId -> retainedPane.mathDraft(noteId, workspaceId, pageId) },
-                            loadNavigation = { workspaceViewModel.loadMathNavigation(noteId) },
-                            saveNavigation = { workspaceViewModel.saveMathNavigation(noteId, it) },
+                            pageStateStore = workspaceViewModel.mathPageStateStore,
                             onPageSelected = { page, target ->
                                 workspaceViewModel.selectMathPage(paneId, noteId, page.workspaceId, page.workspacePageId, target)
                             },

@@ -14,7 +14,7 @@ import kotlinx.coroutines.withContext
 
 /** Shared page content and latest-wins preview generation. */
 @Stable
-internal class MathWorkspacePageSession {
+internal class MathWorkspaceEditorSession {
     val widgets = mutableStateListOf<MathWidget>()
     private val loadMutex = Mutex()
     private val previewStateLock = Any()

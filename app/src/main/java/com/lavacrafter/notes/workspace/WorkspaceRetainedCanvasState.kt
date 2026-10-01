@@ -25,7 +25,7 @@ import com.lavacrafter.notes.math.MathLineSettingsDraft
 import com.lavacrafter.notes.math.MathPaneViewportState
 import com.lavacrafter.notes.math.MathPointSettingsDraft
 import com.lavacrafter.notes.math.MathWidget
-import com.lavacrafter.notes.math.MathWorkspacePageSession
+import com.lavacrafter.notes.math.MathWorkspaceEditorSession
 
 /** Logical state retained by the Activity ViewModel; it deliberately owns no View. */
 internal enum class WorkspaceDocumentSessionStatus { Active, Idle, Evicting, Unloaded }
@@ -51,7 +51,7 @@ internal class WorkspaceRetainedDocumentState {
     private val branchDocumentStates = mutableMapOf<String, CanvasDocumentState>()
     private val branchLoadCoordinators = mutableMapOf<String, CanvasDocumentLoadCoordinator>()
     private val branchHistories = mutableMapOf<String, CanvasHistoryState>()
-    private val mathWorkspaceSessions = mutableMapOf<Pair<Long, Long>, MathWorkspacePageSession>()
+    private val mathWorkspaceSessions = mutableMapOf<Pair<Long, Long>, MathWorkspaceEditorSession>()
     private val branchDocumentSessions = mutableMapOf<String, DocumentSession>()
     private val runtimeHooks = mutableMapOf<Any, WorkspaceDocumentRuntimeHooks>()
     private val evictionMutex = Mutex()
@@ -78,8 +78,8 @@ internal class WorkspaceRetainedDocumentState {
             historyCoordinator.register(branchId, CanvasHistoryState())
         }
 
-    fun mathWorkspaceSession(workspaceId: Long, pageId: Long): MathWorkspacePageSession =
-        mathWorkspaceSessions.getOrPut(workspaceId to pageId) { MathWorkspacePageSession() }
+    fun mathWorkspaceSession(workspaceId: Long, pageId: Long): MathWorkspaceEditorSession =
+        mathWorkspaceSessions.getOrPut(workspaceId to pageId) { MathWorkspaceEditorSession() }
 
     fun documentSession(noteId: Long, branchId: String, source: DocumentSource): DocumentSession? =
         branchDocumentSessions[branchId]

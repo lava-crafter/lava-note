@@ -184,12 +184,13 @@ internal fun MathPaperEditor(
     workspaceId: Long,
     workspacePageId: Long,
     contentRepository: DocumentSource,
+    pageStateStore: com.lavacrafter.notes.data.MathPageStateStore,
     appPreferences: AppPreferences,
     returnTarget: MathEmbedReturnTarget?,
     onConfirmEmbedSelection: (MathEmbedInsertPayload) -> Unit,
     onNavigateBack: () -> Unit,
     onPreviewPathUpdated: (NotePreviewGenerationResult) -> Unit,
-    sharedSession: com.lavacrafter.notes.math.MathWorkspacePageSession? = null,
+    sharedSession: com.lavacrafter.notes.math.MathWorkspaceEditorSession? = null,
     retainedViewportState: com.lavacrafter.notes.math.MathPaneViewportState? = null,
     retainedMathDraftState: MathPaneDraftState? = null,
     focused: Boolean = true,
@@ -215,7 +216,7 @@ internal fun MathPaperEditor(
     // The editor has one routed source page. pageIndex remains a local renderer convenience only.
     val mathPageIndex = 0
     val pageSession = sharedSession ?: remember(noteId, workspaceId, workspacePageId) {
-        com.lavacrafter.notes.math.MathWorkspacePageSession()
+        com.lavacrafter.notes.math.MathWorkspaceEditorSession()
     }
     val mathWidgets = pageSession.widgets
     val mathDraftState = retainedMathDraftState ?: remember { MathPaneDraftState() }
@@ -460,16 +461,16 @@ internal fun MathPaperEditor(
         )
     }
 
-    fun captureMathPageState() = MathPageStateSnapshot.capture(confirmedMathWidgetsSnapshot(), viewportSnapshot())
+    fun captureMathPageState() = pageStateStore.capture(noteId, workspaceId, workspacePageId, confirmedMathWidgetsSnapshot(), viewportSnapshot())
 
     suspend fun persistMathPageState(snapshot: MathPageStateSnapshot) {
-        contentRepository.saveMathPageState(noteId, workspaceId, workspacePageId, snapshot, latestViewportWriter)
+        if (pageStateStore.saveMathPageState(snapshot)) snapshot.viewport?.let { latestViewportWriter(it) }
     }
 
     LaunchedEffect(viewportState) {
         snapshotFlow { if (mathWidgetsLoaded) viewportSnapshot() else null }
             .distinctUntilChanged()
-            .map { viewport -> viewport?.let { MathPageStateSnapshot.capture(confirmedMathWidgetsSnapshot(), it) } }
+            .map { viewport -> viewport?.let { pageStateStore.capture(noteId, workspaceId, workspacePageId, confirmedMathWidgetsSnapshot(), it) } }
             .debounce(350L)
             .collect { snapshot ->
                 if (snapshot != null) try {

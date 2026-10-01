@@ -19,6 +19,7 @@ class AppViewModelFactory(
     private val appPreferences: AppPreferences,
     private val backupService: NoteLibraryBackupService,
     private val workspaceRepository: WorkspaceRepository,
+    private val mathPageStateStore: com.lavacrafter.notes.data.MathPageStateStore,
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T = when {
@@ -31,7 +32,7 @@ class AppViewModelFactory(
         modelClass.isAssignableFrom(BackupViewModel::class.java) ->
             BackupViewModel(backupService) as T
         modelClass.isAssignableFrom(WorkspaceViewModel::class.java) ->
-            WorkspaceViewModel(noteDao, appPreferences, workspaceRepository) as T
+            WorkspaceViewModel(noteDao, appPreferences, workspaceRepository, mathPageStateStore) as T
         else -> error("Unknown ViewModel class: ${modelClass.name}")
     }
 }

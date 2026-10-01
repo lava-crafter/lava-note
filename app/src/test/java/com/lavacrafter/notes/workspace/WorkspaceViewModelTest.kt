@@ -55,6 +55,8 @@ class WorkspaceViewModelTest {
             noteDao = database.noteDao(),
             appPreferences = AppPreferences(context),
             workspaceRepository = repository,
+            mathPageStateStore = com.lavacrafter.notes.data.MathPageStateStore(
+                com.lavacrafter.notes.data.NoteContentRepository(context, com.lavacrafter.notes.manager.StrokeManager()), repository),
         )
 
     @After

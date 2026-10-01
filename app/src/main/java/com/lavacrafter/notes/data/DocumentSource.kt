@@ -227,17 +227,6 @@ interface MathWorkspaceStore : NoteDocumentReader {
     ): NotePreviewGenerationResult = NotePreviewGenerationResult.Empty
 
     /** Persists workspace content without forcing synchronous preview generation. */
-    suspend fun saveMathPageState(
-        noteId: Long,
-        workspaceId: Long,
-        workspacePageId: Long,
-        state: com.lavacrafter.notes.math.MathPageStateSnapshot,
-        saveViewport: suspend (com.lavacrafter.notes.workspace.MathPageViewportSnapshot) -> Unit,
-    ) {
-        saveMathWorkspaceContent(noteId, workspaceId, workspacePageId, state.widgets)
-        state.viewport?.let { saveViewport(it) }
-    }
-
     suspend fun saveMathWorkspaceContent(
         noteId: Long,
         workspaceId: Long,

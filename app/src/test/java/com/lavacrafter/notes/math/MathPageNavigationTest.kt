@@ -11,6 +11,10 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import com.lavacrafter.notes.MathPageScreen
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.app.LavaNoteTheme
+import androidx.room.Room
+import com.lavacrafter.notes.data.AppDatabase
+import com.lavacrafter.notes.data.MathPageStateStore
+import com.lavacrafter.notes.workspace.WorkspaceRepository
 import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteContentRepository
@@ -35,17 +39,17 @@ class MathPageNavigationTest {
     fun savedViewportIsCenteredUsingTheActualCanvasSize() {
         val context = RuntimeEnvironment.getApplication()
         val repository = NoteContentRepository(context, StrokeManager())
+        val navigation = WorkspaceRepository(Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().workspaceDao())
+        val store = MathPageStateStore(repository, navigation)
         val noteId = 9_871_236L
         NoteContentFileStore(context).deleteNoteFiles(noteId)
         val first = runBlocking { repository.ensureDefaultMathWorkspacePage(noteId) }
         val saved = MathPageViewportSnapshot(first.workspacePageId, 64f, 5.0, 7.0, 800f, 600f)
-        var actual: MathPageViewportSnapshot? = null
+        runBlocking { navigation.saveMathNavigation(noteId, MathNavigationSnapshot(first.workspacePageId, mapOf(first.workspacePageId to saved))) }
         composeRule.setContent {
             LavaNoteTheme(com.lavacrafter.notes.SettingsUiState()) {
                 MathPageScreen(noteId, first.workspaceId, first.workspacePageId,
-                    repository, AppPreferences(context), null, {}, {}, {},
-                    loadNavigation = { MathNavigationSnapshot(first.workspacePageId, mapOf(first.workspacePageId to saved)) },
-                    saveNavigation = { it.viewports[first.workspacePageId]?.let { viewport -> actual = viewport } },
+                    repository, store, AppPreferences(context), null, {}, {}, {},
                     manageWindowExperience = false)
             }
         }
@@ -56,9 +60,10 @@ class MathPageNavigationTest {
         composeRule.onNodeWithText(context.getString(R.string.math_pages)).performClick()
         composeRule.waitUntil(20_000) {
             composeRule.waitForIdle()
-            actual != null
+            runBlocking { store.loadNavigation(noteId).viewports[first.workspacePageId]?.height?.let { it != 600f } == true }
         }
-        val viewport = checkNotNull(actual)
+        val viewport = runBlocking { store.loadNavigation(noteId).viewports.getValue(first.workspacePageId) }
+        assertEquals(first.workspacePageId, runBlocking { store.loadNavigation(noteId).lastPageId })
         assertEquals(64f, viewport.scale, 0f)
         assertEquals(5.0, viewport.centerX, 0.001)
         assertEquals(7.0, viewport.centerY, 0.001)
@@ -66,9 +71,34 @@ class MathPageNavigationTest {
     }
 
     @Test
+    fun openingASourcePageRecordsSelectionBeforeAnyEdit() {
+        val context = RuntimeEnvironment.getApplication()
+        val repository = NoteContentRepository(context, StrokeManager())
+        val navigation = WorkspaceRepository(Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().workspaceDao())
+        val store = MathPageStateStore(repository, navigation)
+        val noteId = 9_871_237L
+        NoteContentFileStore(context).deleteNoteFiles(noteId)
+        runBlocking { repository.ensureDefaultMathWorkspacePage(noteId) }
+        val second = runBlocking { repository.createMathWorkspacePage(noteId, DEFAULT_MATH_WORKSPACE_ID) }
+        composeRule.setContent {
+            LavaNoteTheme(com.lavacrafter.notes.SettingsUiState()) {
+                MathPageScreen(noteId, second.workspaceId, second.workspacePageId,
+                    repository, store, AppPreferences(context), null, {}, {}, {}, manageWindowExperience = false)
+            }
+        }
+        composeRule.waitUntil(20_000) {
+            composeRule.waitForIdle()
+            runBlocking { store.loadNavigation(noteId).lastPageId == second.workspacePageId }
+        }
+        composeRule.onNodeWithTag("math_page_tab_${second.workspacePageId}").assertIsSelected()
+    }
+
+    @Test
     fun legacySourcePagesRemainUsableWithoutTheFormerDefaultWorkspace() {
         val context = RuntimeEnvironment.getApplication()
         val repository = NoteContentRepository(context, StrokeManager())
+        val navigation = WorkspaceRepository(Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().workspaceDao())
+        val store = MathPageStateStore(repository, navigation)
         val noteId = 9_871_235L
         NoteContentFileStore(context).deleteNoteFiles(noteId)
         runBlocking { repository.loadPageContents(noteId) }
@@ -78,7 +108,7 @@ class MathPageNavigationTest {
         composeRule.setContent {
             LavaNoteTheme(com.lavacrafter.notes.SettingsUiState()) {
                 MathPageScreen(noteId, DEFAULT_MATH_WORKSPACE_ID, DEFAULT_MATH_WORKSPACE_PAGE_ID,
-                    repository, AppPreferences(context), null, {}, {}, {}, manageWindowExperience = false)
+                    repository, store, AppPreferences(context), null, {}, {}, {}, manageWindowExperience = false)
             }
         }
         composeRule.waitUntil(20_000) {
@@ -98,6 +128,8 @@ class MathPageNavigationTest {
     fun newPageCreatesAnIndependentPersistedPaper() {
         val context = RuntimeEnvironment.getApplication()
         val repository = NoteContentRepository(context, StrokeManager())
+        val navigation = WorkspaceRepository(Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().workspaceDao())
+        val store = MathPageStateStore(repository, navigation)
         val noteId = 9_871_234L
         NoteContentFileStore(context).deleteNoteFiles(noteId)
         val first = runBlocking { repository.ensureDefaultMathWorkspacePage(noteId) }
@@ -108,6 +140,7 @@ class MathPageNavigationTest {
                     workspaceId = first.workspaceId,
                     workspacePageId = first.workspacePageId,
                     contentRepository = repository,
+                    pageStateStore = store,
                     appPreferences = AppPreferences(context),
                     returnTarget = null,
                     onConfirmEmbedSelection = {},

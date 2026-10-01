@@ -43,9 +43,10 @@ class MathPageNavigationDeviceTest {
         val repository = NoteContentRepository(context, StrokeManager())
         val noteId = System.currentTimeMillis()
         val first = runBlocking { repository.ensureDefaultMathWorkspacePage(noteId) }
+        val store = MathPageStateStore(repository, WorkspaceRepository(Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().workspaceDao()))
         compose.setContent {
             LavaNoteTheme(SettingsUiState()) {
-                MathPageScreen(noteId, first.workspaceId, first.workspacePageId, repository, AppPreferences(context),
+                MathPageScreen(noteId, first.workspaceId, first.workspacePageId, repository, store, AppPreferences(context),
                     null, {}, {}, {}, manageWindowExperience = false)
             }
         }
@@ -91,7 +92,8 @@ class MathPageNavigationDeviceTest {
             ))
         }
         val database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
-        var sessionRepository = WorkspaceRepository(database.workspaceDao())
+        val sessionRepository = WorkspaceRepository(database.workspaceDao())
+        val store = MathPageStateStore(repository, sessionRepository)
         val saved = MathPageViewportSnapshot(second.workspacePageId, 64f, 5.0, 7.0, 800f, 600f)
         runBlocking { sessionRepository.saveMathNavigation(noteId, MathNavigationSnapshot(second.workspacePageId, mapOf(second.workspacePageId to saved))) }
         var shown by mutableStateOf(true)
@@ -100,11 +102,9 @@ class MathPageNavigationDeviceTest {
         compose.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 if (shown) MathPageScreen(
-                    noteId, first.workspaceId, first.workspacePageId, repository, AppPreferences(context),
+                    noteId, first.workspaceId, first.workspacePageId, repository, store, AppPreferences(context),
                     target, {}, {}, {},
                     viewportStateProvider = { _, id -> providers.getOrPut(id) { MathPaneViewportState() } },
-                    loadNavigation = { sessionRepository.loadNoteLastSession(noteId)!!.mathNavigation },
-                    saveNavigation = { sessionRepository.saveMathNavigation(noteId, it) },
                     manageWindowExperience = false,
                 )
             }
@@ -136,7 +136,6 @@ class MathPageNavigationDeviceTest {
         assertEquals(7.0, restored.viewports.getValue(second.workspacePageId).centerY, 0.001)
         compose.runOnIdle {
             providers = mutableMapOf()
-            sessionRepository = WorkspaceRepository(database.workspaceDao())
             shown = true
         }
         compose.waitUntil(20_000) { providers[second.workspacePageId]?.scale == 64f }
