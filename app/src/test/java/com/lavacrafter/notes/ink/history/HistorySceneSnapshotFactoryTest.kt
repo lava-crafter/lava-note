@@ -261,6 +261,57 @@ class HistorySceneSnapshotFactoryTest {
         }
     }
 
+    @Test
+    fun coalescedWriteEraseAndEraseWritePreserveCompleteJournalProofAndOrder() {
+        val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val survivor = testStroke(1, RectF(10f, 20f, 30f, 40f))
+        val erased = testStroke(2, RectF(40f, 20f, 60f, 40f))
+        val transient = testStroke(3, RectF(70f, 20f, 90f, 40f))
+        val data = DrawingData().apply { strokes.addAll(listOf(survivor, erased)) }
+        val initial = state(data, background)
+        try {
+            val source = checkNotNull(HistorySceneSnapshotFactory.capture(initial))
+            data.strokes.add(transient)
+            data.strokes.remove(transient)
+            data.strokes.remove(erased)
+            data.strokes.add(erased) // Re-add the same instance, with a new source order.
+            val scope = HistoryInvalidationScope.handoffStrokeAdded(transient)
+                .merge(HistoryInvalidationScope.strokesRemoved(listOf(transient, erased)))
+                .merge(HistoryInvalidationScope.strokesAdded(listOf(erased)))
+            val captured = checkNotNull(HistorySceneSnapshotFactory.capture(initial.copy(
+                contentRevision = data.contentRevision, historyInvalidationScope = scope), source))
+            assertEquals(listOf(1, 2), captured.pages.single().strokes.map { it.stroke.id })
+            assertSame(source.pages.single().strokes[0], captured.pages.single().strokes[0])
+            assertTrue(captured.pages.single().strokes[1].sourceOrder > source.pages.single().strokes[1].sourceOrder)
+            assertEquals(setOf(2, 3), captured.mutationFromPrevious?.added?.map { it.stroke.stroke.id }?.toSet())
+            assertEquals(setOf(2, 3), captured.mutationFromPrevious?.removed?.map { it.stroke.stroke.id }?.toSet())
+            val undeclared = checkNotNull(HistorySceneSnapshotFactory.capture(initial.copy(
+                contentRevision = data.contentRevision,
+                historyInvalidationScope = HistoryInvalidationScope.strokesAdded(listOf(erased))), source))
+            assertNull("Incomplete declarations cannot prove regional reuse", undeclared.mutationFromPrevious)
+        } finally { background.close() }
+    }
+
+    @Test
+    fun frozenRegionQueryPreservesOrderAndConservativelyIncludesInvalidAndExpandedBounds() {
+        val snapshots = (0 until 300).map { id ->
+            val bounds = when (id) {
+                140 -> HistoryRect(Float.NaN, 0f, 5f, 5f)
+                150 -> null
+                else -> HistoryRect(id * 10f, 20f, id * 10f + 1f, 21f)
+            }
+            HistoryStrokeSnapshot(testStroke(id, RectF()), bounds, sourceOrder = id.toLong())
+        }
+        val index = HistoryChunkedStrokeList.from(snapshots)
+        // Brush radius + AA pad extends x=2000's bounds to x=1996.
+        val query = listOf(HistoryRect(1996f, 20f, 1998f, 21f))
+        assertEquals(listOf(140, 150, 200), index.queryRegions(query).map { it.stroke.id })
+        assertEquals(listOf(150, 200), index.queryRegions(query, setOf(150, 200)).map { it.stroke.id })
+        val reused = HistoryChunkedStrokeList.fromChunks(index.chunks, index)
+        assertEquals(index.queryRegions(query), reused.queryRegions(query))
+        assertEquals(emptyList<HistoryStrokeSnapshot>(), reused.queryRegions(emptyList()))
+    }
+
     private fun state(drawingData: DrawingData, backgroundRenderer: PageBackgroundRenderer) = InkHistoryRenderState(
         drawingData = drawingData,
         hiddenStrokeIds = emptySet(),

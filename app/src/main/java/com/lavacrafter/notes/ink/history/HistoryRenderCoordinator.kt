@@ -60,6 +60,7 @@ internal class HistoryRenderCoordinator(
     private val residentKeysByLeaseId = LinkedHashMap<Long, HistoryRasterKey>()
     private var classifiedActiveResidentKeys = emptySet<HistoryRasterKey>()
     private val allocatorBlockedKeys = linkedSetOf<HistoryRasterKey>()
+    private var lastBudgetRetryGeneration = Long.MIN_VALUE
     private val baseCache = HistoryBitmapCache<HistoryBaseKey>(
         baseCacheBytes,
         recycleGuard,
@@ -151,7 +152,7 @@ internal class HistoryRenderCoordinator(
                     desiredHighBucket = demand.targetHighBucket,
                     desiredVisibleHighCount = demand.visibleHigh.size,
                     reason = HistoryDegradedReason.WORKING_SET_EXCEEDS_PROCESS_CAP,
-                    recoveryTrigger = "VIEWPORT_SHRINK_OR_PROCESS_CAP_INCREASE",
+                    recoveryTrigger = "VIEWPORT_OR_WORKING_SET_CHANGE",
                     allocatorGeneration = admissionPlan.generation,
                 )
                 degradedState?.demandRevision != demand.revision -> null
@@ -200,6 +201,22 @@ internal class HistoryRenderCoordinator(
                 configureMutationPresentationLocked(demand)
             } else if (!mutationTransitionKind.isBoundedTransition) {
                 updateSameContentPresentationLocked(demand)
+            }
+            if (mutationTransitionKind.isRemovalRepair && demand.budgetBlockedVisibleHighCount == 0) {
+                val retainedBytes = fallbackHighKeys.sumOf { highCache.get(it)?.allocationBytes ?: 0L }
+                val targetBytes = demand.visibleHigh.sumOf(HistoryRasterRequest::estimatedBytes)
+                val peakReason = when {
+                    retainedBytes + targetBytes > highCache.budgetBytes + transitionHeadroomBytes ->
+                        HistoryDegradedReason.REPAIR_PEAK_EXCEEDS_LOCAL_LIMIT
+                    memoryAllocator != null && retainedBytes + targetBytes > memoryAllocator.capBytes ->
+                        HistoryDegradedReason.REPAIR_PEAK_EXCEEDS_PROCESS_CAP
+                    else -> null
+                }
+                if (peakReason != null) {
+                    degradedState = HistoryDegradedState(demand.revision, demand.targetHighBucket,
+                        demand.visibleHigh.size, peakReason,
+                        "VIEWPORT_OR_PRESENTATION_CHANGE", allocatorPlanGeneration)
+                }
             }
             queue.removeIf { it.key !in demand.requestsByKey }
             probe.retain(demand.requestsByKey.keys + listOfNotNull(renderingKey), demand.revision)
@@ -445,8 +462,11 @@ internal class HistoryRenderCoordinator(
     private fun enqueueMissingLocked() {
         val demand = currentDemand ?: return
         demand.requiredRequests.forEach { request ->
-            if (request.key is HistoryHighKey && request.priority == HistoryRasterPriority.VISIBLE_HIGH &&
-                demand.budgetBlockedVisibleHighCount > 0
+            if (request.key is HistoryHighKey &&
+                (demand.budgetBlockedVisibleHighCount > 0 ||
+                    degradedState?.reason == HistoryDegradedReason.WORKING_SET_EXCEEDS_PROCESS_CAP ||
+                    degradedState?.reason == HistoryDegradedReason.REPAIR_PEAK_EXCEEDS_LOCAL_LIMIT ||
+                    degradedState?.reason == HistoryDegradedReason.REPAIR_PEAK_EXCEEDS_PROCESS_CAP)
             ) return@forEach
             if (request.key in allocatorBlockedKeys) return@forEach
             if (isCached(request.key) || queue.contains(request.key) || renderingKey == request.key ||
@@ -463,6 +483,12 @@ internal class HistoryRenderCoordinator(
             val job = queue.poll() ?: return
             val demand = currentDemand ?: return
             if (job.key !in demand.requestsByKey || isCached(job.key) || failures[job.key] == demand.revision) continue
+            // A viewport expansion may retain previously queued same-content keys. Capacity
+            // suspension applies to those jobs too, not just to newly enqueued requests.
+            if (job.key is HistoryHighKey && (demand.budgetBlockedVisibleHighCount > 0 ||
+                    degradedState?.reason == HistoryDegradedReason.WORKING_SET_EXCEEDS_PROCESS_CAP ||
+                    degradedState?.reason == HistoryDegradedReason.REPAIR_PEAK_EXCEEDS_LOCAL_LIMIT ||
+                    degradedState?.reason == HistoryDegradedReason.REPAIR_PEAK_EXCEEDS_PROCESS_CAP)) continue
             if (job.key in allocatorBlockedKeys) {
                 queue.offer(job.request, demand.revision)
                 return
@@ -623,7 +649,9 @@ internal class HistoryRenderCoordinator(
                                 } else {
                                     "ALLOCATOR_BUDGET_RELEASE_GENERATION"
                                 },
-                                allocatorGeneration = allocatorPlanGeneration,
+                                // Releasing our rejected output is not new admission capacity.
+                                // Ignore that very callback; require a subsequent real release.
+                                allocatorGeneration = memoryAllocator?.snapshot()?.generation ?: allocatorPlanGeneration,
                             )
                         }
                         if (admission.presentationChanged && currentRequest != null) {
@@ -711,7 +739,7 @@ internal class HistoryRenderCoordinator(
                 if (admission == HistoryCacheAdmission.PROTECTED_NO_SPACE &&
                     snapshot.key in demand.visibleBaseKeys && continuityBaseKeys.isNotEmpty() &&
                     (mutationTransitionKind == HistoryMutationKind.NONE ||
-                        mutationTransitionKind == HistoryMutationKind.REMOVE)
+                        mutationTransitionKind.isRemovalRepair)
                 ) {
                     retireContinuityBaseForPageLocked(snapshot.key.pageIdentity)
                     presentationChanged = true
@@ -774,19 +802,24 @@ internal class HistoryRenderCoordinator(
     private fun tryCommitHighLocked(): Boolean {
         val demand = currentDemand ?: return false
         if (demand.visibleHighKeys.isEmpty() || demand.budgetBlockedVisibleHighCount > 0) {
-            return tryFinishRemovalWithoutHighLocked(demand)
+            // Editing already took effect via vector repair; BASE readiness is not HIGH repair.
+            return false
         }
         val previousCurrent = committedHighKeys
         val previousFallback = fallbackHighKeys
         if (mutationTransitionKind.isBoundedTransition) {
-            committedHighKeys = demand.visibleHighKeys
-                .filterTo(linkedSetOf()) { it !in mutationDirtyTargetKeys && highCache.contains(it) }
-            val currentBaseReady = demand.visibleBaseKeys.all(baseCache::contains)
-            val dirtyCoverageReady = mutationDirtyTargetKeys.all(highCache::contains) &&
-                (mutationDirtyTargetKeys.isNotEmpty() || currentBaseReady)
+            committedHighKeys = demand.visibleHighKeys.filterTo(linkedSetOf()) {
+                highCache.contains(it) && (it !in mutationDirtyTargetKeys ||
+                    (mutationTransitionKind.isRemovalRepair && highCache.get(it)?.renderScale?.let { scale ->
+                        scale + 1e-6f >= demand.minimumRepairScale
+                    } == true))
+            }
+            val dirtyCoverageReady = mutationDirtyTargetKeys.all(highCache::contains)
             val canFinishTransition = dirtyCoverageReady &&
                 demand.visibleHighKeys.all(highCache::contains) &&
-                (mutationTransitionKind != HistoryMutationKind.REMOVE || currentBaseReady)
+                (!mutationTransitionKind.isRemovalRepair ||
+                    (demand.targetHighBucket.rasterScale + 1e-6f >= demand.minimumRepairScale &&
+                        committedHighKeys.containsAll(demand.visibleHighKeys)))
             if (canFinishTransition) {
                 committedHighKeys = demand.visibleHighKeys.filterTo(linkedSetOf(), highCache::contains)
                 fallbackHighKeys = emptySet()
@@ -807,22 +840,6 @@ internal class HistoryRenderCoordinator(
         val changed = previousCurrent != committedHighKeys || previousFallback != fallbackHighKeys
         if (changed) presentationGeneration += 1L
         return changed
-    }
-
-    private fun tryFinishRemovalWithoutHighLocked(demand: HistoryTileDemand): Boolean {
-        if (mutationTransitionKind != HistoryMutationKind.REMOVE) return false
-        val currentBaseReady = demand.visibleBaseKeys.all(baseCache::contains)
-        val hasNoVisiblePage = demand.visibleBaseKeys.isEmpty()
-        val highCannotBePresented = demand.budgetBlockedVisibleHighCount > 0
-        if (!currentBaseReady || (!hasNoVisiblePage && !highCannotBePresented)) return false
-        committedHighKeys = emptySet()
-        fallbackHighKeys = emptySet()
-        mutationDirtyTargetKeys = emptySet()
-        mutationTransitionKind = HistoryMutationKind.NONE
-        retireAllContinuityBasesLocked()
-        highCache.invalidate { it.pageIdentity.content != demand.contentIdentity }
-        presentationGeneration += 1L
-        return true
     }
 
     private fun configureMutationPresentationLocked(demand: HistoryTileDemand) {
@@ -959,7 +976,10 @@ internal class HistoryRenderCoordinator(
     private fun HistoryHighKey.coreDocumentRectOrNull(): HistoryRect? = HistoryTilePlanner.coreRectFor(this)
 
     private val HistoryMutationKind.isBoundedTransition: Boolean
-        get() = this == HistoryMutationKind.APPEND || this == HistoryMutationKind.REMOVE
+        get() = this == HistoryMutationKind.APPEND || isRemovalRepair
+
+    private val HistoryMutationKind.isRemovalRepair: Boolean
+        get() = this == HistoryMutationKind.REMOVE || this == HistoryMutationKind.MIXED
 
     private fun publishWorkingSet(demand: HistoryTileDemand): RenderMemoryAllocator.AdmissionPlan? {
         val consumer = memoryConsumer ?: return null
@@ -1087,18 +1107,24 @@ internal class HistoryRenderCoordinator(
                 tag = key.toString(),
             )
         }
-        consumer.retag(lease, request)
+        // Phase 2 protects the safe source of an edit repair. General cross-layer display leases
+        // and retirement accounting remain phase 4 work.
+        consumer.retag(lease, request.copy(reclaimable = request.reclaimable &&
+            !(mutationTransitionKind.isBoundedTransition && (key in fallbackHighKeys || key in committedHighKeys))))
     }
 
     private fun onAllocatorReclaim(request: RenderMemoryAllocator.ReclaimRequest) {
         scope.launch {
-            val keys = synchronized(lock) {
-                request.leaseIds.mapNotNullTo(linkedSetOf()) { residentKeysByLeaseId[it] }
-            }
-            if (keys.isEmpty()) return@launch
-            baseCache.invalidate { it in keys }
-            highCache.invalidate { it in keys }
             synchronized(lock) {
+                if (closed) return@synchronized
+                val keys = request.leaseIds.mapNotNullTo(linkedSetOf()) { residentKeysByLeaseId[it] }
+                    .filterTo(linkedSetOf()) { key ->
+                        !mutationTransitionKind.isBoundedTransition ||
+                            (key !in fallbackHighKeys && key !in committedHighKeys)
+                    }
+                if (keys.isEmpty()) return@synchronized
+                baseCache.invalidate { it in keys }
+                highCache.invalidate { it in keys }
                 val previousCurrent = committedHighKeys
                 val previousFallback = fallbackHighKeys
                 committedHighKeys = committedHighKeys - keys.filterIsInstance<HistoryHighKey>().toSet()
@@ -1120,11 +1146,24 @@ internal class HistoryRenderCoordinator(
         scope.launch {
             synchronized(lock) {
                 if (closed) return@synchronized
+                if (generation <= lastBudgetRetryGeneration ||
+                    generation <= (degradedState?.allocatorGeneration ?: Long.MIN_VALUE)) return@synchronized
+                lastBudgetRetryGeneration = generation
                 allocatorBlockedKeys.clear()
                 if (degradedState?.reason == HistoryDegradedReason.GLOBAL_BUDGET &&
                     generation > (degradedState?.allocatorGeneration ?: Long.MAX_VALUE)
                 ) {
                     degradedState = null
+                }
+                if (degradedState?.reason == HistoryDegradedReason.WORKING_SET_EXCEEDS_PROCESS_CAP) {
+                    currentDemand?.let { demand ->
+                        val plan = publishWorkingSet(demand)
+                        if (plan != null) {
+                            allocatorPlanGeneration = plan.generation
+                            if (plan.fitsProcessCap) degradedState = null
+                            else degradedState = degradedState?.copy(allocatorGeneration = plan.generation)
+                        }
+                    }
                 }
                 enqueueMissingLocked()
                 pumpLocked()

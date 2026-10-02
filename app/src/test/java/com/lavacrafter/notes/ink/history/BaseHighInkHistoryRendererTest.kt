@@ -393,7 +393,7 @@ class BaseHighInkHistoryRendererTest {
     }
 
     @Test
-    fun removalUsesCurrentBaseForDirtyPixelsWithoutDroppingUnchangedHigh() {
+    fun removalNeverLetsLowDensityBaseTakeOverDirtyPixels() {
         val rasterizer = ColorRasterizer(blockCall = 4)
         val renderer = renderer(rasterizer)
         val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
@@ -417,8 +417,7 @@ class BaseHighInkHistoryRendererTest {
             val frame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
             renderer.render(Canvas(frame), removed) { }
 
-            assertEquals(128, Color.alpha(frame.getPixel(20, 20)))
-            assertTrue(Color.red(frame.getPixel(20, 20)) > 240)
+            assertEquals(Color.TRANSPARENT, frame.getPixel(20, 20))
             assertTrue(Color.blue(frame.getPixel(50, 50)) > 240)
             frame.recycle()
         } finally {
@@ -426,6 +425,177 @@ class BaseHighInkHistoryRendererTest {
             renderer.close()
             backgroundRenderer.close()
         }
+    }
+
+    @Test
+    fun fineCrossTileRepairRemainsPixelSharpThroughBaseCompletionAndMixedEdits() {
+        val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val deleted = testStroke(41, RectF(10f, 10f, 580f, 80f))
+        val lines = testStroke(42, RectF(20f, 40f, 580f, 70f))
+        val overlap = testStroke(43, RectF(250f, 40f, 560f, 70f))
+        val added = testStroke(44, RectF(120f, 40f, 300f, 70f))
+        val data = DrawingData().apply { strokes.addAll(listOf(deleted, lines, overlap)) }
+        val initialRevision = data.contentRevision
+        val highStarted = CountDownLatch(1)
+        val releaseHigh = CountDownLatch(1)
+        fun paint(canvas: Canvas, id: Int) {
+            val p = Paint().apply { color = when (id) {
+                41 -> Color.RED
+                42 -> Color.argb(128, 0, 255, 0)
+                43 -> Color.argb(128, 0, 0, 255)
+                else -> Color.argb(128, 255, 0, 255)
+            } }
+            if (id == 41) canvas.drawRect(10f, 15f, 580f, 16f, p)
+            else {
+                val range = when (id) { 42 -> 20 until 580; 43 -> 250 until 560; else -> 120 until 300 }
+                for (x in range step 2) canvas.drawRect(x.toFloat(), 40f, x + 1f, 70f, p)
+            }
+        }
+        val rasterizer = object : HistoryRasterizer {
+            override fun rasterize(request: HistoryRasterRequest, isCanceled: () -> Boolean): HistoryRasterResult {
+                if (request.key is HistoryHighKey && request.page.identity.content.contentRevision > initialRevision) {
+                    highStarted.countDown()
+                    check(releaseHigh.await(10, TimeUnit.SECONDS))
+                }
+                if (isCanceled()) return HistoryRasterResult.StaleOrCanceled
+                val bitmap = Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bitmap)
+                canvas.scale(request.renderScale, request.renderScale)
+                canvas.translate(-request.renderDocumentRect.left, -request.renderDocumentRect.top)
+                request.page.strokeSequence().forEach { paint(canvas, it.stroke.id) }
+                return HistoryRasterResult.Success(bitmap, request.page.strokesById.keys)
+            }
+        }
+        val probe = HistoryEditCostProbe()
+        val renderer = BaseHighInkHistoryRenderer(4_000_000, 4_000_000, rasterizer = rasterizer, costProbe = probe)
+        var current = state(data, background).copy(canvasDimensions = Size(600, 100), viewportRect = RectF(0f, 0f, 600f, 100f))
+        val confirmations = mutableListOf<RenderedStrokeConfirmation>()
+        current = current.copy(onRenderedStrokeIds = confirmations::add)
+        fun verifyFrame() {
+            val frame = Bitmap.createBitmap(600, 100, Bitmap.Config.ARGB_8888)
+            val expected = Bitmap.createBitmap(600, 100, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = Canvas(frame)
+                renderer.render(canvas, current) { ink ->
+                    val stroke = data.strokes.first { it.inkStroke === ink }
+                    paint(canvas, stroke.id)
+                }
+                val expectedCanvas = Canvas(expected)
+                data.strokes.forEach { paint(expectedCanvas, it.id) }
+                for (x in 20 until 580) {
+                    assertEquals("fine/alpha x=$x", expected.getPixel(x, 50), frame.getPixel(x, 50))
+                }
+                assertEquals("deleted path must not resurrect", Color.TRANSPARENT, frame.getPixel(100, 15))
+            } finally { frame.recycle(); expected.recycle() }
+        }
+        fun edit(scope: HistoryInvalidationScope) {
+            current = current.copy(contentRevision = data.contentRevision, sceneGeneration = current.sceneGeneration + 1,
+                historyInvalidationScope = scope)
+            renderer.prepare(current)
+            verifyFrame()
+        }
+        try {
+            renderer.prepare(current)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            data.strokes.remove(deleted)
+            current = current.copy(contentRevision = data.contentRevision, sceneGeneration = 2,
+                historyInvalidationScope = HistoryInvalidationScope.strokesRemoved(listOf(deleted)))
+            renderer.prepare(current)
+            assertTrue(highStarted.await(2, TimeUnit.SECONDS)) // Current BASE completed first.
+            verifyFrame()
+            assertEquals(2, probe.latest()!!.drawnStrokeCount)
+            assertEquals("matrix shared by page coordinate space", 1, probe.latest()!!.matrixBuildCount)
+            assertTrue(probe.latest()!!.planRebuildCount > 0)
+            verifyFrame()
+            assertEquals("unchanged repeated frame reuses candidate plan", 0, probe.latest()!!.planRebuildCount)
+            val ahead = current.copy(viewportRect = RectF(500f, 0f, 600f, 100f),
+                viewportTransform = CanvasViewportTransform(1f, -500f, 0f))
+            assertTrue("Edit repair must refresh viewport-scoped candidates before draw",
+                renderer.needsSynchronousContentPreparation(ahead))
+            renderer.prepare(ahead)
+            val aheadFrame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = Canvas(aheadFrame)
+                renderer.render(canvas, ahead) { ink -> paint(canvas, data.strokes.first { it.inkStroke === ink }.id) }
+                assertEquals(192, Color.alpha(aheadFrame.getPixel(10, 50)))
+                assertEquals(Color.TRANSPARENT, aheadFrame.getPixel(11, 50))
+            } finally { aheadFrame.recycle() }
+            renderer.prepare(current)
+            data.strokes.remove(overlap)
+            edit(HistoryInvalidationScope.strokesRemoved(listOf(overlap)))
+            data.strokes.add(added)
+            edit(HistoryInvalidationScope.handoffStrokeAdded(added))
+            assertTrue(confirmations.any { 44 in it.strokeIds })
+            data.strokes.remove(added)
+            confirmations.clear()
+            edit(HistoryInvalidationScope.strokesRemoved(listOf(added)))
+            assertTrue(confirmations.none { 44 in it.strokeIds })
+            data.strokes.add(overlap) // Undo deletion then redo, without waiting for HIGH.
+            edit(HistoryInvalidationScope.strokesAdded(listOf(overlap)))
+            data.strokes.remove(overlap)
+            edit(HistoryInvalidationScope.strokesRemoved(listOf(overlap)))
+            releaseHigh.countDown()
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            renderer.prepare(current)
+            verifyFrame()
+            assertEquals("clear replacements remove all vector work", 0, probe.latest()!!.drawnStrokeCount)
+        } finally { releaseHigh.countDown(); renderer.close(); background.close() }
+    }
+
+    @Test
+    fun distantContinuousDeletesKeepSparseRepairAndDoNotRedrawMiddleInk() {
+        val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val left = testStroke(1, RectF(10f, 10f, 40f, 30f))
+        val right = testStroke(2, RectF(540f, 10f, 570f, 30f))
+        val survivors = listOf(testStroke(3, RectF(20f, 20f, 50f, 50f)),
+            testStroke(4, RectF(280f, 20f, 300f, 50f)), testStroke(5, RectF(530f, 20f, 560f, 50f)))
+        val data = DrawingData().apply { strokes.addAll(listOf(left, right) + survivors) }
+        val initialRevision = data.contentRevision
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        fun paint(canvas: Canvas, stroke: Stroke) = canvas.drawRect(checkNotNull(stroke.bounds), Paint().apply {
+            color = if (stroke.id <= 2) Color.RED else Color.argb(128, 0, 0, 255)
+        })
+        val rasterizer = HistoryRasterizer { request, canceled ->
+            if (request.key is HistoryHighKey && request.page.identity.content.contentRevision > initialRevision) {
+                started.countDown(); check(release.await(10, TimeUnit.SECONDS))
+            }
+            if (canceled()) HistoryRasterResult.StaleOrCanceled else {
+                val bitmap = Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bitmap)
+                canvas.scale(request.renderScale, request.renderScale)
+                canvas.translate(-request.renderDocumentRect.left, -request.renderDocumentRect.top)
+                request.page.strokeSequence().forEach { paint(canvas, it.stroke) }
+                HistoryRasterResult.Success(bitmap, request.page.strokesById.keys)
+            }
+        }
+        val probe = HistoryEditCostProbe()
+        val renderer = BaseHighInkHistoryRenderer(4_000_000, 4_000_000, rasterizer = rasterizer, costProbe = probe)
+        var current = state(data, background).copy(canvasDimensions = Size(600, 100), viewportRect = RectF(0f, 0f, 600f, 100f))
+        try {
+            renderer.prepare(current)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            for (deleted in listOf(left, right)) {
+                data.strokes.remove(deleted)
+                current = current.copy(contentRevision = data.contentRevision, sceneGeneration = current.sceneGeneration + 1,
+                    historyInvalidationScope = HistoryInvalidationScope.strokesRemoved(listOf(deleted)))
+                renderer.prepare(current)
+                assertTrue(started.await(2, TimeUnit.SECONDS))
+            }
+            val bitmap = Bitmap.createBitmap(600, 100, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = Canvas(bitmap)
+                renderer.render(canvas, current) { ink -> paint(canvas, data.strokes.first { it.inkStroke === ink }) }
+                assertEquals(2, probe.latest()!!.dirtyRegionCount)
+                assertEquals("middle survivor must remain on safe HIGH, not vector repair", 2, probe.latest()!!.candidateCount)
+                assertEquals(2, probe.latest()!!.drawnStrokeCount)
+                for (x in listOf(25, 290, 550)) for (y in listOf(25, 40)) {
+                    assertEquals(128, Color.alpha(bitmap.getPixel(x, y)))
+                    assertTrue(Color.blue(bitmap.getPixel(x, y)) > 240)
+                }
+                for (x in listOf(15, 565)) assertEquals(Color.TRANSPARENT, bitmap.getPixel(x, 15))
+            } finally { bitmap.recycle() }
+        } finally { release.countDown(); renderer.close(); background.close() }
     }
 
     @Test
@@ -658,12 +828,14 @@ class BaseHighInkHistoryRendererTest {
             seamFrame.recycle()
 
             var diagnostics: HistoryTileFrameDiagnostics? = null
+            val confirmations = mutableListOf<RenderedStrokeConfirmation>()
             val adjacent = first.copy(
                 viewportRect = RectF(600f, 0f, 700f, 100f),
                 viewportTransform = CanvasViewportTransform(1f, -600f, 0f),
                 viewportInteraction = HistoryViewportInteraction.Pan,
                 isInteracting = true,
                 onHistoryTileFrameDiagnostics = { diagnostics = it },
+                onRenderedStrokeIds = confirmations::add,
             )
             // No prepare(adjacent): the presentation index still names the previous viewport.
             val highFrame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
@@ -673,6 +845,8 @@ class BaseHighInkHistoryRendererTest {
             assertEquals("BASE+HIGH", diagnostics?.presentationMode)
             assertEquals(0, diagnostics?.visibleExactMissTileCount)
             assertTrue(requireNotNull(diagnostics).visibleInkTileCount > 0)
+            assertTrue("draw-only navigation must confirm ink in the actual, not prepared viewport",
+                confirmations.any { 42 in it.strokeIds })
             highFrame.recycle()
             assertEquals(3, rasterizer.callCount.get())
 
@@ -681,10 +855,12 @@ class BaseHighInkHistoryRendererTest {
                 viewportTransform = CanvasViewportTransform(1f, -1_600f, 0f),
             )
             val baseFrame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            confirmations.clear()
             renderer.render(Canvas(baseFrame), cold)
             assertEquals(128, Color.alpha(baseFrame.getPixel(50, 50)))
             assertTrue(Color.red(baseFrame.getPixel(50, 50)) > 240)
             assertTrue(requireNotNull(diagnostics).visibleExactMissTileCount > 0)
+            assertTrue("offscreen bitmap IDs must not complete handoff", confirmations.none { 42 in it.strokeIds })
             baseFrame.recycle()
 
             val returnFrame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
@@ -941,7 +1117,7 @@ class BaseHighInkHistoryRendererTest {
     }
 
     @Test
-    fun appendWithoutVisibleHandoffRejectsPreviousBase() {
+    fun nonTailSafeAdditionUsesMutuallyExclusiveRegionalRepair() {
         val rasterizer = ColorRasterizer(blockCall = 3)
         val renderer = renderer(rasterizer)
         val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
@@ -964,9 +1140,18 @@ class BaseHighInkHistoryRendererTest {
             assertTrue(rasterizer.blockedCallStarted.await(2, TimeUnit.SECONDS))
 
             val frame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
-            renderer.render(Canvas(frame), appended) { }
+            val canvas = Canvas(frame)
+            var draws = 0
+            renderer.render(canvas, appended) {
+                draws++
+                canvas.drawRect(0f, 0f, 100f, 100f, Paint().apply { color = Color.argb(128, 0, 255, 0) })
+            }
 
-            assertEquals(0, diagnostics?.continuityBasePageCount)
+            assertEquals(1, draws)
+            assertEquals(1, diagnostics?.continuityBasePageCount)
+            assertEquals(128, Color.alpha(frame.getPixel(20, 20)))
+            assertTrue(Color.green(frame.getPixel(20, 20)) > 240)
+            assertTrue(Color.blue(frame.getPixel(50, 50)) > 240)
             frame.recycle()
         } finally {
             rasterizer.releaseBlockedCall.countDown()

@@ -24,9 +24,7 @@ internal class AndroidHistoryRasterizer(
 
     override fun rasterize(request: HistoryRasterRequest, isCanceled: () -> Boolean): HistoryRasterResult {
         if (isCanceled()) return HistoryRasterResult.StaleOrCanceled
-        val renderable = request.page.strokeSequence().filter { snapshot ->
-            snapshot.documentBounds?.intersects(request.renderDocumentRect) != false
-        }.toList()
+        val renderable = request.page.chunkedStrokes().queryRegions(listOf(request.renderDocumentRect))
         if (renderable.isEmpty()) return HistoryRasterResult.Success(null, emptySet())
 
         val bitmap = try {

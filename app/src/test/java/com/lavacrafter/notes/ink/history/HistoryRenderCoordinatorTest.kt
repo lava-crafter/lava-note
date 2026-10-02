@@ -7,6 +7,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -486,7 +487,7 @@ class HistoryRenderCoordinatorTest {
     }
 
     @Test
-    fun removalFinishesWithCurrentBaseWhenVisibleHighCannotFitBudget() {
+    fun removalKeepsSourceHighWhenCurrentHighCannotFitBudget() {
         val rasterizer = FakeRasterizer()
         val coordinator = HistoryRenderCoordinator(
             rasterizer = rasterizer,
@@ -494,6 +495,7 @@ class HistoryRenderCoordinatorTest {
             highCacheBytes = 64L,
         )
         val oldBase = baseRequest(content)
+        val sourceHigh = highRequest(content, 0)
         val removedContent = content.copy(contentRevision = 2L)
         val currentBase = baseRequest(removedContent)
         val first = highRequest(removedContent, 0)
@@ -501,15 +503,17 @@ class HistoryRenderCoordinatorTest {
         try {
             coordinator.publishDemand(baseDemand(1L, oldBase, HistoryMutationKind.NONE))
             assertTrue(eventually { coordinator.getBase(oldBase.key as HistoryBaseKey) != null })
+            coordinator.publishDemand(demand(2L, listOf(sourceHigh)))
+            assertTrue(eventually { coordinator.getHigh(sourceHigh.key as HistoryHighKey) != null })
 
             val accepted = coordinator.publishDemand(
                 HistoryTileDemand(
-                    revision = 2L,
+                    revision = 3L,
                     sceneGeneration = 2L,
                     contentIdentity = removedContent,
                     targetHighBucket = HistoryScaleBucketId(1_000),
                     mutationKind = HistoryMutationKind.REMOVE,
-                    mutationDirtyBoundsByPageId = mapOf(1L to listOf(HistoryRect(4f, 0f, 8f, 4f))),
+                    mutationDirtyBoundsByPageId = mapOf(1L to listOf(HistoryRect(0f, 0f, 2f, 4f))),
                     visibleBase = listOf(currentBase),
                     visibleHigh = listOf(first, second),
                 ),
@@ -517,10 +521,51 @@ class HistoryRenderCoordinatorTest {
 
             assertEquals(listOf(first, second), accepted.visibleHigh)
             assertEquals(2, accepted.budgetBlockedVisibleHighCount)
-            assertTrue(eventually { coordinator.mutationTransitionKind() == HistoryMutationKind.NONE })
-            assertNotNull(coordinator.getBase(currentBase.key as HistoryBaseKey))
-            assertEquals(null, coordinator.getContinuityBase(currentBase.key.pageIdentity))
+            assertTrue(eventually { coordinator.getBase(currentBase.key as HistoryBaseKey) != null })
+            assertEquals(HistoryMutationKind.REMOVE, coordinator.mutationTransitionKind())
+            assertNotNull(coordinator.getHigh(sourceHigh.key as HistoryHighKey))
+            val callsAfterBase = rasterizer.callCount.get()
+            coordinator.publishDemand(accepted)
+            Thread.sleep(100L)
+            assertEquals(callsAfterBase, rasterizer.callCount.get())
+            assertEquals(HistoryMutationKind.REMOVE, coordinator.mutationTransitionKind())
         } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun mixedTransitionKeepsOldDirtyFallbackThenPublishesReadyCurrentHigh() {
+        val rasterizer = FakeRasterizer(blockCall = 2)
+        val coordinator = coordinator(rasterizer)
+        val oldHigh = highRequest(content, 0)
+        val edited = content.copy(contentRevision = 2L)
+        val currentHigh = highRequest(edited, 0)
+        val mixed = HistoryTileDemand(
+            revision = 2L,
+            sceneGeneration = 2L,
+            contentIdentity = edited,
+            targetHighBucket = HistoryScaleBucketId(1_000),
+            mutationKind = HistoryMutationKind.MIXED,
+            mutationDirtyBoundsByPageId = mapOf(1L to listOf(HistoryRect(0f, 0f, 4f, 4f))),
+            visibleHigh = listOf(currentHigh),
+        )
+        try {
+            coordinator.publishDemand(demand(1L, listOf(oldHigh)))
+            assertTrue(eventually { coordinator.getHigh(oldHigh.key as HistoryHighKey) != null })
+            coordinator.publishDemand(mixed)
+            assertTrue(rasterizer.blockedCallStarted.await(2, TimeUnit.SECONDS))
+            val pending = coordinator.highPresentation()
+            assertEquals(HistoryMutationKind.MIXED, pending.mutationKind)
+            assertTrue(pending.fallbackKeys.contains(oldHigh.key))
+            assertTrue(pending.currentKeys.isEmpty())
+
+            rasterizer.releaseBlockedCall.countDown()
+            assertTrue(eventually { coordinator.mutationTransitionKind() == HistoryMutationKind.NONE })
+            assertEquals(setOf(currentHigh.key), coordinator.committedHighKeys())
+            assertTrue(coordinator.highPresentation().currentKeys.contains(currentHigh.key))
+        } finally {
+            rasterizer.releaseBlockedCall.countDown()
             coordinator.close()
         }
     }
@@ -593,7 +638,7 @@ class HistoryRenderCoordinatorTest {
 
     @Test
     fun globalBudgetDenialPreservesHistoryHighAndRecoversAfterRelease() {
-        val allocator = RenderMemoryAllocator(capBytes = 64L)
+        val allocator = RenderMemoryAllocator(capBytes = 192L)
         val blocker = allocator.registerConsumer("blocker")
         val held = (blocker.reserve(
             RenderMemoryAllocator.Request(
@@ -604,7 +649,7 @@ class HistoryRenderCoordinatorTest {
                 priority = RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH,
                 bucket = "1000",
                 demandRevision = 1L,
-                bytes = 64L,
+                bytes = 96L,
                 residency = RenderMemoryAllocator.Residency.RESIDENT,
                 tag = "held",
             ),
@@ -617,15 +662,22 @@ class HistoryRenderCoordinatorTest {
             memoryAllocator = allocator,
             memoryOwnerId = "history-under-test",
         )
-        val request = highRequest(content, 0)
+        val safeRequest = highRequest(content, 0)
+        val request = highRequest(content.copy(contentRevision = 2L), 0)
         try {
-            val accepted = coordinator.publishDemand(demand(1L, listOf(request)))
+            coordinator.publishDemand(demand(1L, listOf(safeRequest)))
+            assertTrue(eventually { coordinator.getHigh(safeRequest.key as HistoryHighKey) != null })
+            val accepted = coordinator.publishDemand(demand(2L, listOf(request)).copy(
+                mutationKind = HistoryMutationKind.REMOVE, minimumRepairScale = 1f,
+                mutationDirtyBoundsByPageId = mapOf(1L to listOf(HistoryRect(0f, 0f, 4f, 4f))),
+            ))
 
             assertEquals(listOf(request), accepted.visibleHigh)
             assertTrue(eventually {
                 coordinator.snapshot().degradedState?.reason == HistoryDegradedReason.GLOBAL_BUDGET
             })
-            assertEquals(0, rasterizer.callCount.get())
+            assertEquals(1, rasterizer.callCount.get())
+            assertNotNull(coordinator.getHigh(safeRequest.key as HistoryHighKey))
 
             blocker.release(held)
 
@@ -637,6 +689,101 @@ class HistoryRenderCoordinatorTest {
             blocker.close()
         }
         assertEquals(0L, allocator.snapshot().grantedBytes)
+    }
+
+    @Test
+    fun removalReportsImpossibleLocalRepairPeakWithoutDroppingHighOrRetrying() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = HistoryRenderCoordinator(rasterizer, baseCacheBytes = 64,
+            highCacheBytes = 64, transitionHeadroomBytes = 0)
+        val old = highRequest(content, 0)
+        val current = highRequest(content.copy(contentRevision = 2), 0)
+        val repair = demand(2, listOf(current)).copy(mutationKind = HistoryMutationKind.REMOVE,
+            minimumRepairScale = 1f,
+            mutationDirtyBoundsByPageId = mapOf(1L to listOf(HistoryRect(0f, 0f, 4f, 4f))))
+        try {
+            coordinator.publishDemand(demand(1, listOf(old)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(old.key) })
+            coordinator.publishDemand(repair)
+            assertEquals(HistoryDegradedReason.REPAIR_PEAK_EXCEEDS_LOCAL_LIMIT, coordinator.snapshot().degradedState?.reason)
+            assertEquals(HistoryMutationKind.REMOVE, coordinator.mutationTransitionKind())
+            assertNotNull(coordinator.getHigh(old.key as HistoryHighKey))
+            assertFalse(coordinator.hasPendingWork())
+            repeat(5) { coordinator.publishDemand(repair) }
+            assertEquals(1, rasterizer.callCount.get())
+            assertNotNull(coordinator.getHigh(old.key as HistoryHighKey))
+            // A changed viewport/demand needing no dirty replacement can make progress.
+            coordinator.publishDemand(repair.copy(revision = 3, mutationDirtyBoundsByPageId = emptyMap()))
+            assertEquals(HistoryMutationKind.NONE, coordinator.mutationTransitionKind())
+            assertTrue(coordinator.committedHighKeys().contains(current.key))
+            assertEquals(1, rasterizer.callCount.get())
+        } finally { coordinator.close() }
+    }
+
+    @Test
+    fun lowDensityHighCannotFinishRemovalEvenWhenBaseAndRasterAreReady() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = coordinator(rasterizer)
+        val old = highRequest(content, 0)
+        val current = highRequest(content.copy(contentRevision = 2), 0)
+        try {
+            coordinator.publishDemand(demand(1, listOf(old)))
+            assertTrue(eventually { coordinator.getHigh(old.key as HistoryHighKey) != null })
+            coordinator.publishDemand(demand(2, listOf(current)).copy(mutationKind = HistoryMutationKind.REMOVE,
+                minimumRepairScale = 2f,
+                mutationDirtyBoundsByPageId = mapOf(1L to listOf(HistoryRect(0f, 0f, 4f, 4f)))))
+            assertTrue(eventually { !coordinator.hasPendingWork() })
+            assertEquals(HistoryMutationKind.REMOVE, coordinator.mutationTransitionKind())
+            assertTrue(coordinator.highPresentation().currentKeys.isEmpty())
+            assertTrue(coordinator.highPresentation().fallbackKeys.contains(old.key))
+        } finally { coordinator.close() }
+    }
+
+    @Test
+    fun repairReportsImpossibleOwnProcessPeakInsteadOfWaitingForAnUnrelatedRelease() {
+        val allocator = RenderMemoryAllocator(capBytes = 96)
+        val rasterizer = FakeRasterizer()
+        val coordinator = HistoryRenderCoordinator(rasterizer, 1_024, 1_024,
+            memoryAllocator = allocator, memoryOwnerId = "impossible-process-repair")
+        val old = highRequest(content, 0)
+        val current = highRequest(content.copy(contentRevision = 2), 0)
+        try {
+            coordinator.publishDemand(demand(1, listOf(old)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(old.key) })
+            val repair = demand(2, listOf(current)).copy(mutationKind = HistoryMutationKind.REMOVE,
+                minimumRepairScale = 1f,
+                mutationDirtyBoundsByPageId = mapOf(1L to listOf(HistoryRect(0f, 0f, 4f, 4f))))
+            coordinator.publishDemand(repair)
+            assertEquals(HistoryDegradedReason.REPAIR_PEAK_EXCEEDS_PROCESS_CAP, coordinator.snapshot().degradedState?.reason)
+            assertNotNull(coordinator.getHigh(old.key as HistoryHighKey))
+            assertFalse(coordinator.hasPendingWork())
+            repeat(5) { coordinator.publishDemand(repair) }
+            assertEquals(1, rasterizer.callCount.get())
+        } finally { coordinator.close() }
+        assertEquals(0L, allocator.snapshot().grantedBytes)
+    }
+
+    @Test
+    fun rejectedOutputReleaseDoesNotLoopRasterWhenActualAllocationCannotFit() {
+        val allocator = RenderMemoryAllocator(capBytes = 256)
+        val calls = AtomicInteger()
+        val coordinator = HistoryRenderCoordinator(HistoryRasterizer { _, _ ->
+            val edge = if (calls.incrementAndGet() == 1) 4 else 8
+            HistoryRasterResult.Success(Bitmap.createBitmap(edge, edge, Bitmap.Config.ARGB_8888), emptySet())
+        }, 1_024, 1_024, memoryAllocator = allocator, memoryOwnerId = "oversized-output-repair")
+        val old = highRequest(content, 0)
+        val current = highRequest(content.copy(contentRevision = 2), 0)
+        try {
+            coordinator.publishDemand(demand(1, listOf(old)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(old.key) })
+            coordinator.publishDemand(demand(2, listOf(current)).copy(mutationKind = HistoryMutationKind.REMOVE,
+                minimumRepairScale = 1f,
+                mutationDirtyBoundsByPageId = mapOf(1L to listOf(HistoryRect(0f, 0f, 4f, 4f)))))
+            assertTrue(eventually { coordinator.snapshot().admissionFailureCount == 1L && !coordinator.hasPendingWork() })
+            Thread.sleep(100) // Allow the allocator's self-release callback to run.
+            assertEquals(2, calls.get())
+            assertNotNull(coordinator.getHigh(old.key as HistoryHighKey))
+        } finally { coordinator.close() }
     }
 
     @Test

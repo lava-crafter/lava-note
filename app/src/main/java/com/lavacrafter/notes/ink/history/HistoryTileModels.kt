@@ -83,12 +83,23 @@ internal data class HistoryStrokeSnapshot(
     val documentBounds: HistoryRect?,
     val sourceInstanceId: Int = System.identityHashCode(stroke),
     val sourceOrder: Long = Long.MAX_VALUE,
-)
+) {
+    /** Frozen once: vector drawing and ID confirmation must not allocate bounds per stroke/frame. */
+    val coverageBounds: HistoryRect? = run {
+        val bounds = documentBounds?.takeIf(HistoryRect::isValid)
+        val radius = (stroke.brush.size.takeIf { it.isFinite() && it > 0f } ?: 0f) * 0.5f + 2f
+        bounds?.let { HistoryRect(it.left - radius, it.top - radius, it.right + radius, it.bottom + radius) }
+            ?.takeIf(HistoryRect::isValid)
+    }
+}
 
 internal data class HistoryPageSnapshot(
     val identity: HistoryPageIdentity,
     val strokes: List<HistoryStrokeSnapshot>,
 ) {
+    val strokesById: Map<Int, HistoryStrokeSnapshot> by lazy(LazyThreadSafetyMode.NONE) {
+        strokeSequence().associateBy { it.stroke.id }
+    }
     internal fun strokeSequence(): Sequence<HistoryStrokeSnapshot> =
         (strokes as? HistoryChunkedStrokeList)?.strokeSequence() ?: strokes.asSequence()
 
@@ -99,7 +110,31 @@ internal data class HistoryPageSnapshot(
 /** Immutable fixed-size chunks let a content revision share every untouched stroke block. */
 internal class HistoryChunkedStrokeList private constructor(
     internal val chunks: List<List<HistoryStrokeSnapshot>>,
+    previous: HistoryChunkedStrokeList? = null,
 ) : AbstractList<HistoryStrokeSnapshot>() {
+    private data class ChunkRegion(val strokes: List<HistoryStrokeSnapshot>, val bounds: HistoryRect?)
+    private val regions: List<ChunkRegion> = run {
+        val reusable = java.util.IdentityHashMap<List<HistoryStrokeSnapshot>, ChunkRegion>()
+        previous?.regions?.forEach { reusable[it.strokes] = it }
+        chunks.map { chunk -> reusable[chunk] ?: ChunkRegion(chunk, run {
+            val bounds = chunk.map { it.coverageBounds() }
+            if (bounds.any { it == null }) null else HistoryRect(
+                bounds.filterNotNull().minOf { it.left }, bounds.filterNotNull().minOf { it.top },
+                bounds.filterNotNull().maxOf { it.right }, bounds.filterNotNull().maxOf { it.bottom })
+        }) }
+    }
+
+    /** Queried during prepare, not draw; chunk and stroke order are never sorted/recomposited. */
+    internal fun queryRegions(rects: List<HistoryRect>, ids: Set<Int>? = null): List<HistoryStrokeSnapshot> {
+        if (rects.isEmpty() || ids?.isEmpty() == true) return emptyList()
+        return regions.asSequence().filter { region ->
+            region.bounds == null || rects.any(region.bounds::intersects)
+        }.flatMap { it.strokes.asSequence() }.filter { stroke ->
+            (ids == null || stroke.stroke.id in ids) &&
+                (stroke.coverageBounds()?.let { bounds -> rects.any(bounds::intersects) } != false)
+        }.toList()
+    }
+
     private val nonEmptyChunkIndices: IntArray
     private val nonEmptyChunkStarts: IntArray
 
@@ -164,9 +199,13 @@ internal class HistoryChunkedStrokeList private constructor(
             )
         }
 
-        internal fun fromChunks(chunks: List<List<HistoryStrokeSnapshot>>): HistoryChunkedStrokeList =
-            HistoryChunkedStrokeList(chunks.filter { it.isNotEmpty() })
+        internal fun fromChunks(chunks: List<List<HistoryStrokeSnapshot>>, previous: HistoryChunkedStrokeList? = null): HistoryChunkedStrokeList =
+            HistoryChunkedStrokeList(chunks.filter { it.isNotEmpty() }, previous)
     }
+}
+
+internal fun HistoryStrokeSnapshot.coverageBounds(): HistoryRect? {
+    return coverageBounds
 }
 
 internal data class HistorySceneStrokeMutation(
@@ -239,6 +278,8 @@ internal enum class HistoryMutationKind {
     NONE,
     APPEND,
     REMOVE,
+    /** Journal-proven regional repair, including mixed edits and non-tail-safe additions. */
+    MIXED,
     DESTRUCTIVE,
 }
 
@@ -278,6 +319,8 @@ internal data class HistoryTileDemand(
     /** Conservative bounds of every pixel that can differ from the retained source scene. */
     val mutationDirtyBoundsByPageId: Map<Long, List<HistoryRect>> = emptyMap(),
     val appendStrokeIds: Set<Int> = emptySet(),
+    /** A bounded removal may retire its vector repair only at this physical density. */
+    val minimumRepairScale: Float = 0f,
     val visibleBase: List<HistoryRasterRequest> = emptyList(),
     val visibleHigh: List<HistoryRasterRequest> = emptyList(),
     val guardHigh: List<HistoryRasterRequest> = emptyList(),
@@ -356,6 +399,8 @@ internal enum class HistoryDegradedReason {
     WORKING_SET_EXCEEDS_PROCESS_CAP,
     LOCAL_CACHE_LIMIT,
     CACHE_ADMISSION,
+    REPAIR_PEAK_EXCEEDS_LOCAL_LIMIT,
+    REPAIR_PEAK_EXCEEDS_PROCESS_CAP,
     RASTER_FAILURE,
 }
 
