@@ -3,7 +3,9 @@ package com.lavacrafter.notes
 import android.graphics.RectF
 import android.util.Log
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -190,7 +192,9 @@ internal fun MathPageScreen(
                             enabled = pageActions.ready && !busy,
                             modifier = Modifier.testTag("math_page_tab_${page.workspacePageId}")
                                 .semantics { this.selected = selected }
-                                .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent),
+                                .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, MaterialTheme.shapes.small)
+                                .border(2.dp, if (selected) MaterialTheme.colorScheme.primary else Color.Transparent, MaterialTheme.shapes.small),
+                            shape = MaterialTheme.shapes.small,
                         ) { Text(page.name ?: stringResource(R.string.math_page_number, pages.indexOf(page) + 1)) }
                     }
                     item {
@@ -235,6 +239,7 @@ internal fun MathPageScreen(
                     enabled = pageActions.ready && !busy,
                     modifier = Modifier.testTag("math_page_preview_${page.workspacePageId}")
                         .semantics { selected = page.workspacePageId == selectedPageId },
+                    border = if (page.workspacePageId == selectedPageId) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
                 ) {
                     MathPaperPreview(
                         noteId, page, navigation.viewports[page.workspacePageId], contentRepository,
