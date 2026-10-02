@@ -7,6 +7,20 @@ import org.junit.Test
 
 class WorkspaceSnapshotCodecTest {
     @Test
+    fun mathPagePositionsSurviveSessionEncodingAndRejectInvalidEntries() {
+        val first = MathPageViewportSnapshot(7, 128f, 5.25, -8.75, 800f, 600f)
+        val state = PaneDocumentViewState(mathNavigation = MathNavigationSnapshot(
+            lastPageId = 7,
+            viewports = mapOf(7L to first, 8L to first.copy(pageId = 8, scale = Float.NaN)),
+        ))
+        val restored = WorkspaceSnapshotCodec.decodeTabViewState(WorkspaceSnapshotCodec.encodeTabViewState(state))!!
+        assertEquals(MathNavigationSnapshot(7, mapOf(7L to first)), restored.mathNavigation)
+        assertEquals(MathNavigationSnapshot(), WorkspaceSnapshotCodec.decodeTabViewState(
+            WorkspaceSnapshotCodec.encodeTabViewState(PaneDocumentViewState()),
+        )!!.mathNavigation)
+    }
+
+    @Test
     fun roundTripPreservesStableIdsLayoutAndTabStateButNotCollapsedChrome() {
         val workspaceId = WorkspaceId("workspace-1")
         val tabId = TabId("tab-1")

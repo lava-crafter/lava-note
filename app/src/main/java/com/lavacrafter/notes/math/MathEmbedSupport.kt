@@ -44,6 +44,16 @@ data class MathEmbedReturnTarget(
 const val DEFAULT_MATH_WORKSPACE_ID = 1L
 const val DEFAULT_MATH_WORKSPACE_PAGE_ID = 1L
 
+fun MathEmbedReturnTarget.forMathPage(workspaceId: Long, pageId: Long): MathEmbedReturnTarget = copy(
+    workspaceId = workspaceId,
+    workspacePageId = pageId,
+    editingEmbedId = null,
+    targetContentViewportLeft = null,
+    targetContentViewportTop = null,
+    targetContentViewportRight = null,
+    targetContentViewportBottom = null,
+)
+
 data class MathEmbedInsertPayload(
     val returnTarget: MathEmbedReturnTarget,
     val selectedRectLeft: Float,

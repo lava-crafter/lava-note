@@ -7,11 +7,14 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class WorkspaceRepository(
     private val dao: WorkspaceDao,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    private val noteSessionMutex = Mutex()
     fun observeWorkspaceEntities(): Flow<List<WorkspaceEntity>> = dao.observeWorkspaces()
 
     fun observeAll(): Flow<List<WorkspaceState>> = observeWorkspaceEntities().map { rows ->
@@ -98,6 +101,23 @@ class WorkspaceRepository(
     }
 
     suspend fun saveNoteLastSession(noteId: Long, state: PaneDocumentViewState) {
+        noteSessionMutex.withLock {
+            val mathNavigation = loadNoteLastSession(noteId)?.mathNavigation ?: state.mathNavigation
+            writeNoteLastSession(noteId, state.copy(mathNavigation = mathNavigation))
+        }
+    }
+
+    suspend fun saveMathNavigation(noteId: Long, navigation: MathNavigationSnapshot) {
+        noteSessionMutex.withLock {
+            val existing = loadNoteLastSession(noteId) ?: PaneDocumentViewState()
+            writeNoteLastSession(noteId, existing.copy(mathNavigation = MathNavigationSnapshot(
+                lastPageId = navigation.lastPageId ?: existing.mathNavigation.lastPageId,
+                viewports = existing.mathNavigation.viewports + navigation.viewports,
+            )))
+        }
+    }
+
+    private suspend fun writeNoteLastSession(noteId: Long, state: PaneDocumentViewState) {
         val stateBlob = withContext(Dispatchers.Default) {
             WorkspaceSnapshotCodec.encodeTabViewState(state)
         }
