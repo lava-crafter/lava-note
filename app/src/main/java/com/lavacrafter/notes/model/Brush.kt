@@ -49,6 +49,7 @@ data class Brush(
     val penMode: PenMode = PenMode.FIXED,
     val epsilon: Float = 0.01f,
     val style: StrokeStyle = StrokeStyle.Solid,
+    val pressureResponse: PressureResponse = PressureResponse(),
 ) {
     companion object {
         fun createDefault(): Brush {

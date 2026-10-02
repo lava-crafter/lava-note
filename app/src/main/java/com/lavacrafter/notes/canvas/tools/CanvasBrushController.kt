@@ -30,7 +30,10 @@ internal class CanvasBrushController(
 ) {
     fun currentBrush(selectedToolType: ToolType): Brush {
         return when (selectedToolType) {
-            ToolType.PEN -> brushFromPreset(state.presetState(state.selectedPenPresetId))
+            ToolType.PEN -> brushFromPreset(state.presetState(state.selectedPenPresetId)).let { brush ->
+                val settings = state.advancedPressureSettings
+                brush.copy(size = brush.size * settings.maxWidth, pressureResponse = settings.response)
+            }
             ToolType.HIGHLIGHTER -> brushFromPreset(state.presetState(state.selectedHighlighterPresetId))
             ToolType.ERASER -> Brush(ToolType.ERASER, AndroidColor.WHITE, state.eraserSize, 1f, PenMode.FIXED, epsilon = 0.1f)
             ToolType.LASSO -> Brush.createDefault()
@@ -40,6 +43,7 @@ internal class CanvasBrushController(
 
     suspend fun load() {
         state.restore(appPreferences.brushSettings.first())
+        state.advancedPressureSettings = appPreferences.advancedPressureSettings.first()
     }
 
     suspend fun saveDebounced() {

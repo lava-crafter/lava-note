@@ -954,6 +954,10 @@ internal fun CanvasScreen(
         brushSettingsLoaded = true
     }
 
+    LaunchedEffect(appPreferences, brushState) {
+        appPreferences.advancedPressureSettings.collect { brushState.advancedPressureSettings = it }
+    }
+
     LaunchedEffect(appPreferences) {
         appPreferences.quickColorSettings.collect { settings ->
             quickColorSettingsState.restore(settings)

@@ -25,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color as ComposeColor
 import com.lavacrafter.notes.data.BrushKind
+import com.lavacrafter.notes.data.AdvancedPressureSettings
 import com.lavacrafter.notes.data.BrushPresetSnapshot
 import com.lavacrafter.notes.data.BrushSettingsSnapshot
 import java.util.UUID
@@ -40,6 +41,7 @@ internal class CanvasBrushState {
     var selectedPenPresetId by mutableStateOf(BrushPresetId.DefaultPen1)
     var selectedHighlighterPresetId by mutableStateOf(BrushPresetId.DefaultHighlighter1)
     var eraserSize by mutableStateOf(40f)
+    var advancedPressureSettings by mutableStateOf(AdvancedPressureSettings())
 
     fun presetState(id: BrushPresetId): BrushPresetState {
         return (mutablePenPresets + mutableHighlighterPresets).firstOrNull { it.id == id }

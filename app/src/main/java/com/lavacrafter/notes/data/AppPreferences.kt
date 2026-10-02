@@ -22,6 +22,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -153,6 +154,10 @@ class AppPreferences(private val context: Context) {
         val GRID_TYPE = stringPreferencesKey("grid_type")
         val DEFAULT_CANVAS_CONFIG = stringPreferencesKey("default_canvas_config")
         val BRUSH_SETTINGS = stringPreferencesKey("brush_settings")
+        private val MIN_PRESSURE = floatPreferencesKey("advanced_min_pressure")
+        private val MAX_PRESSURE = floatPreferencesKey("advanced_max_pressure")
+        private val MIN_PRESSURE_WIDTH = floatPreferencesKey("advanced_min_pressure_width")
+        private val MAX_PRESSURE_WIDTH = floatPreferencesKey("advanced_max_pressure_width")
         val QUICK_COLOR_SETTINGS = stringPreferencesKey("quick_color_settings")
         val TOOLBAR_CONFIG = stringPreferencesKey("toolbar_config")
         val ACCENT_COLOR = stringPreferencesKey("accent_color")
@@ -193,6 +198,26 @@ class AppPreferences(private val context: Context) {
         .map { preferences ->
             decodeBrushSettings(preferences[BRUSH_SETTINGS])
         }
+
+    val advancedPressureSettings: Flow<AdvancedPressureSettings> = context.dataStore.data.map { preferences ->
+        runCatching {
+            AdvancedPressureSettings(
+                minPressure = preferences[MIN_PRESSURE] ?: 0f,
+                maxPressure = preferences[MAX_PRESSURE] ?: 1f,
+                minWidth = preferences[MIN_PRESSURE_WIDTH] ?: 0.68f,
+                maxWidth = preferences[MAX_PRESSURE_WIDTH] ?: 1f,
+            )
+        }.getOrDefault(AdvancedPressureSettings())
+    }
+
+    suspend fun setAdvancedPressureSettings(settings: AdvancedPressureSettings) {
+        context.dataStore.edit { preferences ->
+            preferences[MIN_PRESSURE] = settings.minPressure
+            preferences[MAX_PRESSURE] = settings.maxPressure
+            preferences[MIN_PRESSURE_WIDTH] = settings.minWidth
+            preferences[MAX_PRESSURE_WIDTH] = settings.maxWidth
+        }
+    }
 
     val quickColorSettings: Flow<QuickColorSettingsSnapshot> = context.dataStore.data
         .map { preferences ->
