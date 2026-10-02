@@ -79,6 +79,16 @@ internal class TouchNavigationController(
     private var gestureHadUnstableContact = false
     private var latestFinishAcceptedPendingInput = false
     private var latestFinishRejectedPendingInput = false
+    internal var profileLastFlingEvidence: Map<String, Any?>? = null
+        private set
+
+    private fun evaluateFling(request: ViewportFlingRequest): ViewportFlingDecision {
+        val decision = ViewportFlingPolicy.evaluate(request)
+        if (com.lavacrafter.notes.BuildConfig.ENABLE_CANVAS_MEASUREMENT_DETAILS) {
+            profileLastFlingEvidence = ViewportFlingPolicy.evidence(request, decision)
+        }
+        return decision
+    }
 
     fun navigationState(): TouchNavigationState = navigationState
 
@@ -353,7 +363,7 @@ internal class TouchNavigationController(
                     if (completedFlick != null) latestFinishAcceptedPendingInput = true
                     else latestFinishRejectedPendingInput = false // A stationary accepted tap had no speculative side effect.
                     val decision = completedFlick?.let {
-                        ViewportFlingPolicy.evaluate(
+                        evaluateFling(
                             ViewportFlingRequest(
                                 gestureActivated = true,
                                 gestureHadMultiTouch = false,
@@ -414,7 +424,7 @@ internal class TouchNavigationController(
             palmRejectionEnabled && !gestureHadUnstableContact
         ) singleFingerFlickTracker.completedFlick(event) else null
         val rawVelocity = completedFlick?.velocity ?: calculateViewportFlingVelocity(pointerId)
-        val decision = ViewportFlingPolicy.evaluate(
+        val decision = evaluateFling(
             ViewportFlingRequest(
                 gestureActivated = isDragging() || completedFlick != null,
                 gestureHadMultiTouch = gestureHadMultiTouch,

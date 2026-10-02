@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.ink.history
 
 import android.graphics.Bitmap
+import com.lavacrafter.notes.performance.RenderAllocationProbe
 import java.util.Collections
 import java.util.IdentityHashMap
 
@@ -17,17 +18,18 @@ internal class HistoryBitmapRecycleGuard {
     }
 
     fun retire(bitmap: Bitmap) {
-        val recycleNow = synchronized(lock) {
+        val retirement = synchronized(lock) {
             if (bitmap.isRecycled || !retiring.add(bitmap)) {
-                false
+                0
             } else if (activeDrawPasses > 0) {
                 retired += bitmap
-                false
+                1
             } else {
-                true
+                2
             }
         }
-        if (recycleNow) recycle(bitmap)
+        if (retirement != 0) RenderAllocationProbe.retired(bitmap)
+        if (retirement == 2) recycle(bitmap)
     }
 
     fun retiredByteCount(): Long = synchronized(lock) {
@@ -51,6 +53,7 @@ internal class HistoryBitmapRecycleGuard {
         try {
             if (!bitmap.isRecycled) bitmap.recycle()
         } finally {
+            if (bitmap.isRecycled) RenderAllocationProbe.released(bitmap)
             synchronized(lock) { retiring.remove(bitmap) }
         }
     }

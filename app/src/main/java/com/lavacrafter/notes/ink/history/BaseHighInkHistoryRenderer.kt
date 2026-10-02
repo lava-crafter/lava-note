@@ -29,6 +29,10 @@ import com.lavacrafter.notes.ink.RenderMemoryAllocator
 import com.lavacrafter.notes.ink.confirmRenderedStrokes
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
+import com.lavacrafter.notes.performance.LayerQualityCollector
+import com.lavacrafter.notes.performance.QualityRect
+import com.lavacrafter.notes.performance.disjointQualityRects
+import com.lavacrafter.notes.performance.toQualityRect
 import java.util.concurrent.atomic.AtomicLong
 
 /** BASE continuity plus atomically committed HIGH detail; [render] never starts raster work. */
@@ -97,6 +101,13 @@ internal class BaseHighInkHistoryRenderer(
     private var preparedViewport: HistoryRect? = null
     private var preparedStableScale: Float? = null
     @Volatile private var readyCallback: ((HistoryTileCachedEvent) -> Unit)? = null
+    private var measuredBoundsIdentity: HistoryContentIdentity? = null
+    private var measuredBoundsByPage: Map<Long, List<QualityRect>?> = emptyMap()
+    private var activeQualityCollector: LayerQualityCollector? = null
+
+    override fun measurementDemandRevision(): Long = demand?.revision ?: 0L
+    override fun measurementDemandPublishedAtNanos(): Long? = coordinator.measurementDemandPublishedAtNanos()
+    override fun setMeasurementOwner(ownerId: String) { coordinator.setMeasurementOwner(ownerId) }
 
     override fun usesEventDrivenDemand(): Boolean = true
 
@@ -143,6 +154,19 @@ internal class BaseHighInkHistoryRenderer(
             return
         }
         scene = captured
+        if (CanvasPerformanceMetrics.measurement != null && measuredBoundsIdentity != captured.identity) {
+            val measurementStarted = android.os.SystemClock.elapsedRealtimeNanos()
+            measuredBoundsIdentity = captured.identity
+            measuredBoundsByPage = captured.pages.associate { page ->
+                val rects = page.strokeSequence().map { stroke ->
+                    (stroke.documentBounds ?: page.identity.documentRect).toRectF().toQualityRect()
+                }.toList()
+                page.identity.pageId to com.lavacrafter.notes.performance.pageClippedQualityRects(
+                    rects, page.identity.documentRect.toRectF().toQualityRect())
+            }
+            CanvasPerformanceMetrics.measurement?.cost(android.os.SystemClock.elapsedRealtimeNanos() - measurementStarted,
+                kind = "scene-content-bounds")
+        }
         var stepMutationKind = mutationKind(currentScene, captured, state.historyInvalidationScope)
         val reusablePages = if (currentScene != null && currentScene.identity != captured.identity &&
             state.historyInvalidationScope == HistoryInvalidationScope.PageMaterialization &&
@@ -250,6 +274,36 @@ internal class BaseHighInkHistoryRenderer(
         state: InkHistoryRenderState,
         strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
     ) {
+        activeQualityCollector = state.qualityCollector
+        state.qualityCollector?.let { collector ->
+            val started = android.os.SystemClock.elapsedRealtimeNanos()
+            val snapshot = coordinator.snapshot()
+            val layout = state.pageLayout
+            val pages = layout?.visiblePageSpecs(state.viewportRect ?: RectF()).orEmpty()
+                .map { layout!!.pageRect(it).toQualityRect() }
+            collector.capacity = mapOf(
+                "localCacheCapBytes" to snapshot.highCacheBudgetBytes,
+                "residentBytes" to snapshot.baseCacheBytes + snapshot.highCacheBytes,
+                "displayProtectedBytes" to 0L, "displayProtectionSupported" to false,
+                "localProtectedBytes" to snapshot.committedHighBytes,
+                "processCapBytes" to snapshot.allocatorCapBytes, "allocatorGrantedBytes" to snapshot.allocatorGrantedBytes,
+                "queuedCount" to snapshot.queuedCount, "rendering" to (snapshot.renderingKey != null),
+                "admissionFailureCount" to snapshot.admissionFailureCount,
+                "failureReason" to snapshot.degradedState?.reason?.name,
+                "plannedVisibleTargetTileCount" to (demand?.visibleHigh?.size ?: 0),
+                "plannedTargetBytes" to (demand?.visibleHigh?.sumOf(HistoryRasterRequest::estimatedBytes) ?: 0L),
+                "actualRasterScale" to demand?.targetHighBucket?.rasterScale,
+                "targetScale" to collector.liveScale,
+            ) + coordinator.measurementMemory() + com.lavacrafter.notes.performance.visibleRasterCapacity(
+                pages, collector.viewport, maxOf(collector.liveScale, demand?.targetHighBucket?.rasterScale?.toDouble() ?: collector.liveScale),
+                padding = HistoryTilePlanner.HIGH_RENDER_PADDING_PX)
+            collector.addMeasurementCost(android.os.SystemClock.elapsedRealtimeNanos() - started)
+        }
+        try { renderFrame(canvas, state, strokeDrawer) } finally { activeQualityCollector = null }
+    }
+
+    private fun renderFrame(canvas: Canvas, state: InkHistoryRenderState,
+                            strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?) {
         val viewport = state.viewportRect?.let(HistoryRect::from) ?: return
         val stateIdentity = HistorySceneSnapshotFactory.identityFor(state) ?: return
         val preparedScene = scene ?: return
@@ -262,6 +316,11 @@ internal class BaseHighInkHistoryRenderer(
             return
         }
         val visiblePages = HistoryTilePlanner.visiblePages(currentScene, viewport)
+        activeQualityCollector?.let { collector ->
+            val bounds = visiblePages.map { measuredBoundsByPage[it.identity.pageId] }
+            collector.required(if (measuredBoundsIdentity != currentScene.identity || bounds.any { it == null }) null
+                else bounds.filterNotNull().flatten())
+        }
         val presentation = coordinator.highPresentation()
         val committedKeys = presentation.currentKeys
         val fallbackKeys = presentation.fallbackKeys
@@ -514,6 +573,10 @@ internal class BaseHighInkHistoryRenderer(
         val coordinatorSnapshot = coordinator.snapshot()
         val exactMissCount = if (viewportAheadOfPlan && actualVisibleKeys == null) 1 else
             (visibleHighKeys.size - committedCurrentCount).coerceAtLeast(0)
+        activeQualityCollector?.let { collector ->
+            collector.allHighTilesComplete = exactMissCount == 0 && visibleHighKeys.isNotEmpty() &&
+                currentDemand.targetHighBucket.rasterScale + 1e-6 >= state.viewportTransform.safeScale
+        }
         val visibleInkTileCount = if (!viewportAheadOfPlan && currentDemand.visibleHigh.isNotEmpty()) {
             currentDemand.visibleHigh.count { request ->
                 request.page.strokeSequence().any { stroke ->
@@ -644,9 +707,24 @@ internal class BaseHighInkHistoryRenderer(
             if (includedClipRects != null) canvas.clipHistoryRects(includedClipRects)
             excludedRects.forEach { canvas.clipOutHistoryRect(it.toRectF()) }
             canvas.drawBitmap(bitmap, null, snapshot.renderDocumentRect.toRectF(), bitmapPaint)
+            activeQualityCollector?.draw(snapshot.coreDocumentRect.toRectF().toQualityRect(), snapshot.renderScale.toDouble(),
+                contentValid = measuredContentValid(snapshot.key.pageIdentity),
+                included = includedClipRects?.map { it.toRectF().toQualityRect() },
+                excluded = excludedRects.map { it.toRectF().toQualityRect() }, resource = bitmap)
         } finally {
             canvas.restoreToCount(save)
         }
+    }
+
+    private fun measuredContentValid(identity: HistoryPageIdentity): Boolean {
+        val current = scene ?: return false
+        if (identity.content == current.identity) return true
+        val source = mutationSourceScene ?: return false
+        // The existing bounded transition proof owns the exclusions recorded by each draw call.
+        // A stable page number alone is not a content proof.
+        return source.identity == identity.content && sourceMutationAnalysis != null &&
+            sourceMutationKind.isBoundedTransition &&
+            current.pagesById[identity.pageId]?.identity?.documentRect == identity.documentRect
     }
 
     private fun drawHigh(
@@ -661,6 +739,9 @@ internal class BaseHighInkHistoryRenderer(
             canvas.clipRect(snapshot.coreDocumentRect.toRectF())
             excludedCoreRects.forEach { canvas.clipOutHistoryRect(it.toRectF()) }
             canvas.drawBitmap(bitmap, source, snapshot.coreDocumentRect.toRectF(), bitmapPaint)
+            activeQualityCollector?.draw(snapshot.coreDocumentRect.toRectF().toQualityRect(), snapshot.renderScale.toDouble(),
+                contentValid = measuredContentValid(snapshot.key.pageIdentity),
+                excluded = excludedCoreRects.map { it.toRectF().toQualityRect() }, resource = bitmap)
             true
         } finally {
             canvas.restoreToCount(save)
@@ -750,6 +831,9 @@ internal class BaseHighInkHistoryRenderer(
     ) {
         val pageRect = page.identity.documentRect.toRectF()
         val pageSave = canvas.save()
+        var measurementFailed = false
+        var measurementDrawn = false
+        val measuredSubset = if (activeQualityCollector != null && includedStrokeIds != null) mutableListOf<QualityRect>() else null
         try {
             canvas.clipRect(pageRect)
             if (includedClipRects != null) {
@@ -766,7 +850,7 @@ internal class BaseHighInkHistoryRenderer(
                 .forEach { snapshot ->
                     val stroke = snapshot.stroke
                     val matrix = StrokeSpaceHelper.strokeToScreenMatrix(stroke, pageRect, state.viewportTransform)
-                        ?: return@forEach
+                        ?: run { measurementFailed = true; return@forEach }
                     val strokeSave = canvas.save()
                     try {
                         if (stroke.coordinateSpace == StrokeCoordinateSpace.PageLocal) {
@@ -775,12 +859,24 @@ internal class BaseHighInkHistoryRenderer(
                         if (strokeDrawer != null) strokeDrawer(stroke.inkStroke)
                         else vectorRenderer.draw(canvas, stroke.inkStroke, matrix)
                         renderedStrokeIds += stroke.id
+                        measurementDrawn = true
+                        measuredSubset?.add((snapshot.documentBounds ?: page.identity.documentRect).toRectF().toQualityRect())
                     } catch (_: RuntimeException) {
+                        measurementFailed = true
                         // A malformed stroke must not prevent the rest of history from drawing.
                     } finally {
                         canvas.restoreToCount(strokeSave)
                     }
                 }
+            if (measurementDrawn) {
+                val regions = if (measuredSubset == null) listOf(pageRect.toQualityRect()) else disjointQualityRects(measuredSubset)
+                if (regions == null) activeQualityCollector?.required(null)
+                regions.orEmpty().forEach { rect -> activeQualityCollector?.draw(rect,
+                    state.viewportTransform.safeScale.toDouble(), vector = true,
+                    contentValid = !measurementFailed && measuredContentValid(page.identity),
+                    included = includedClipRects?.map { it.toRectF().toQualityRect() },
+                    excluded = excludedCoreRects.map { it.toRectF().toQualityRect() }) }
+            }
         } finally {
             canvas.restoreToCount(pageSave)
         }
@@ -795,6 +891,10 @@ internal class BaseHighInkHistoryRenderer(
     ) {
         val renderedStrokeIds = linkedSetOf<Int>()
         val visiblePages = HistoryTilePlanner.visiblePages(currentScene, viewport)
+        activeQualityCollector?.let { collector ->
+            val bounds = visiblePages.map { measuredBoundsByPage[it.identity.pageId] }
+            collector.required(if (bounds.any { it == null }) null else bounds.filterNotNull().flatten())
+        }
         val save = canvas.save()
         try {
             canvas.concat(state.viewportTransform.documentToScreenMatrix())

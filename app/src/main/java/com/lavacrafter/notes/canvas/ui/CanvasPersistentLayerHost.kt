@@ -2,9 +2,11 @@ package com.lavacrafter.notes.canvas.ui
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Canvas
 import android.graphics.RectF
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import android.view.View
 import android.widget.FrameLayout
@@ -39,6 +41,10 @@ import com.lavacrafter.notes.ink.HistorySnapshotUiUpdate
 import com.lavacrafter.notes.ink.HistorySnapshotUiUpdatePolicy
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
+import com.lavacrafter.notes.performance.CanvasMeasurementIdentity
+import com.lavacrafter.notes.performance.LayerQuality
+import com.lavacrafter.notes.performance.PaneQualityFrame
+import com.lavacrafter.notes.performance.QualityRect
 
 /**
  * Owns the physical order of persistent document surfaces. All three children are dispatched by
@@ -48,6 +54,144 @@ internal class CanvasPersistentLayerHost(
     context: Context,
     historyViewFactory: (Context) -> HistoryCanvasView = { HistoryCanvasView(it) },
 ) : FrameLayout(context) {
+    companion object {
+        // UI-thread registry. Reused RenderNodes are revalidated at this traversal, never blindly
+        // copied from a latest per-page gauge. A changed child stamp produces unknown coverage.
+        private val measuredHosts = linkedSetOf<CanvasPersistentLayerHost>()
+        private data class RootMeasurement(val observer: android.view.ViewTreeObserver,
+            val listener: android.view.ViewTreeObserver.OnDrawListener, var hosts: Int = 1)
+        private val measuredRoots = java.util.WeakHashMap<View, RootMeasurement>()
+
+        private fun observeTraversal(root: View) {
+            val recorder = CanvasPerformanceMetrics.measurement ?: return
+            if (measuredHosts.none { it.rootView === root && it.runtimeState.renderingActive }) return
+            val started = SystemClock.elapsedRealtimeNanos()
+            val token = com.lavacrafter.notes.performance.CanvasMeasurementTraversal.begin(root)
+            // Sample reused RenderNodes before this traversal, not from a posted callback that
+            // may already see the next input's View state. Dirty hosts replace this sample after
+            // their children actually draw below, using the same root token.
+            measuredHosts.filter { it.rootView === root }.forEach { host ->
+                host.measurePane(token)?.let { recorder.recordPane(token, it, SystemClock.elapsedRealtimeNanos()) }
+            }
+            recorder.cost(SystemClock.elapsedRealtimeNanos() - started, token, "traversal-measurement")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && root.isHardwareAccelerated) {
+                root.viewTreeObserver.registerFrameCommitCallback {
+                    val committedAt = SystemClock.elapsedRealtimeNanos()
+                    // Recorder is synchronized and does not access Views. A second UI post
+                    // could let a new input supersede a frame that was already committed.
+                    recorder.frameCommitted(token, committedAt)
+                }
+            }
+        }
+    }
+    private var measurementOwnerId: String? = null
+    private var measurementPaneId: String? = null
+    private var measurementKnownPages: Set<Long> = emptySet()
+    private var measurementGeneration = 0L
+    private var lastMeasurementIdentity: CanvasMeasurementIdentity? = null
+    private var measurementStopArmed = true
+    private var measurementRoot: View? = null
+
+    internal fun configureMeasurement(ownerId: String, paneId: String, knownPages: Set<Long>) {
+        if (CanvasPerformanceMetrics.measurement == null) return
+        measurementOwnerId = ownerId
+        measurementPaneId = paneId
+        measurementKnownPages = knownPages
+        backgroundView.setMeasurementOwner(ownerId)
+        historyView.setMeasurementOwner(ownerId)
+        if (!runtimeState.renderingActive) {
+            CanvasPerformanceMetrics.measurement?.removeOwner(ownerId, "suspended")
+            measuredHosts -= this
+            return
+        }
+        if (runtimeState.renderingActive) measuredHosts += this
+        measurementIdentity()?.let { CanvasPerformanceMetrics.measurement?.updateIdentity(it) }
+    }
+
+    internal fun measurementNavigationStarted() {
+        if (CanvasPerformanceMetrics.measurement == null) return
+        measurementStopArmed = true
+        measurementViewportBinding.interactionStarted()
+        measurementOwnerId?.let { CanvasPerformanceMetrics.measurement?.interactionStarted(it) }
+    }
+
+    private val measurementViewportBinding = com.lavacrafter.notes.performance.CanvasMeasurementViewportBinding()
+
+    private fun measurementIdentity(transform: CanvasViewportTransform? = null): CanvasMeasurementIdentity? {
+        if (CanvasPerformanceMetrics.measurement == null) return null
+        val scene = lastDispatchedScene ?: return null
+        val owner = measurementOwnerId ?: return null
+        val pane = measurementPaneId ?: return null
+        val rect = if (transform == null) backgroundView.measurementViewport() else {
+            val yEnd = transform.screenOriginDocumentY + (if (transform.invertYAxis) -1 else 1) * height / transform.safeScale.toDouble()
+            QualityRect(transform.screenOriginDocumentX, minOf(transform.screenOriginDocumentY, yEnd),
+                transform.screenOriginDocumentX + width / transform.safeScale.toDouble(), maxOf(transform.screenOriginDocumentY, yEnd))
+        }
+        if (transform != null) measurementViewportBinding.stopped(rect, transform.safeScale.toDouble())
+        val (targetRect, targetScale) = if (transform != null) rect to transform.safeScale.toDouble()
+            else measurementViewportBinding.resolve(rect, backgroundView.measurementLiveScale)
+        val identity = CanvasMeasurementIdentity(owner, pane, scene.noteId, scene.branchId,
+            historyView.measurementContentRevision, backgroundView.measurementPdfRevision,
+            scene.contentRevision.layout, measurementGeneration, targetRect,
+            targetScale,
+            backgroundView.measurementDemandRevision, historyView.measurementDemandRevision)
+        val previous = lastMeasurementIdentity
+        if (previous != null && !previous.sameViewAndContent(identity.copy(viewportGeneration = previous.viewportGeneration))) measurementGeneration++
+        return identity.copy(viewportGeneration = measurementGeneration).also { lastMeasurementIdentity = it }
+    }
+
+    private fun measurePane(frameToken: Long): PaneQualityFrame? {
+        if (!runtimeState.renderingActive || !isShown || !isAttachedToWindow) return null
+        val identity = measurementIdentity() ?: return null
+        val pdfFailure = backgroundView.measurementDisplayFailure(frameToken)
+            ?: "layer-viewport-mismatch".takeIf { backgroundView.measurementViewport() != identity.viewport }
+        val pdf = backgroundView.measuredDisplayQuality(frameToken)?.takeIf { pdfFailure == null }
+            ?: LayerQuality("pdf", "unknown", "unknown", contentValid = false, unknownReason = pdfFailure)
+        val scene = lastDispatchedScene
+        val visibleIds = scene?.pageLayout?.visiblePageSpecs(RectF(identity.viewport.left.toFloat(), identity.viewport.top.toFloat(),
+            identity.viewport.right.toFloat(), identity.viewport.bottom.toFloat()))?.map { it.pageId }
+        val contentKnown = visibleIds != null && visibleIds.all { it in measurementKnownPages }
+        val inkFailure = if (!contentKnown) "visible-content-not-materialized" else historyView.measurementDisplayFailure(frameToken)
+            ?: "layer-viewport-mismatch".takeIf { historyView.measurementViewport() != identity.viewport }
+            ?: "layer-scale-mismatch".takeIf { historyView.measurementLiveScale != identity.liveScale }
+        val ink = historyView.measuredDisplayQuality(frameToken)?.takeIf { inkFailure == null }
+            ?: LayerQuality("ink", "unknown", "unknown", contentValid = false, unknownReason = inkFailure)
+        CanvasPerformanceMetrics.measurement?.updateIdentity(identity)
+        return PaneQualityFrame(identity, listOf(pdf, ink))
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        recordDrawnPane(com.lavacrafter.notes.performance.CanvasMeasurementTraversal.current(rootView))
+    }
+
+    private fun recordDrawnPane(token: Long) {
+        val recorder = CanvasPerformanceMetrics.measurement ?: return
+        if (token == 0L) return
+        val started = SystemClock.elapsedRealtimeNanos()
+        measurePane(token)?.let { recorder.recordPane(token, it, started) }
+        recorder.cost(SystemClock.elapsedRealtimeNanos() - started, token, "traversal-measurement")
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (CanvasPerformanceMetrics.measurement == null) return
+        val root = rootView
+        measurementRoot = root
+        val old = measuredRoots[root]
+        if (old != null) old.hosts++ else {
+            val listener = android.view.ViewTreeObserver.OnDrawListener { observeTraversal(root) }
+            measuredRoots[root] = RootMeasurement(root.viewTreeObserver, listener)
+            root.viewTreeObserver.addOnDrawListener(listener)
+        }
+    }
+
+    private fun measuredDemandPublished(layer: String, revision: Long, publishedAtNanos: Long) {
+        val identity = measurementIdentity() ?: return
+        if (revision != (if (layer == "pdf") identity.pdfDemandRevision else identity.inkDemandRevision)) return
+        val final = lastMotionInput?.let { !it.isMoving && !it.isFastScrolling && !it.zoomUnsettled && !it.realtimeInk } == true
+        CanvasPerformanceMetrics.measurement?.demandPublished(identity, layer, final, publishedAtNanos)
+    }
     val backgroundView = HistoryCanvasView(
         context = context,
         historyRenderer = InkBackendFactory.createBackgroundOnlyHistoryRenderer(),
@@ -83,8 +227,10 @@ internal class CanvasPersistentLayerHost(
     private var runtimeState = CanvasRuntimeState.VisibleFocused
     private val pdfUpdateLock = Any()
     private var pendingPdfUpdate = PdfSnapshotUiUpdatePolicy.NONE
+    private val pendingPdfNotifications = linkedSetOf<com.lavacrafter.notes.performance.RenderNotificationToken>()
     private val historyUpdateLock = Any()
     private var pendingHistoryUpdate = HistorySnapshotUiUpdatePolicy.NONE
+    private val pendingHistoryNotifications = linkedSetOf<com.lavacrafter.notes.performance.RenderNotificationToken>()
     private val historyParticipant: CanvasRenderParticipant = HistoryRenderParticipant(
         onEvent = ::applyHistoryRenderContext,
         onCoveragePlanRequested = historyView::requestHistoryCoveragePlanFromCoordinator,
@@ -141,6 +287,12 @@ internal class CanvasPersistentLayerHost(
         historyView.onRealtimeInputSettled = ::dispatchRealtimeInkSettledMotion
         backgroundView.onPdfSnapshotUiUpdate = ::enqueuePdfSnapshotUiUpdate
         historyView.onHistorySnapshotUiUpdate = ::enqueueHistorySnapshotUiUpdate
+        backgroundView.onMeasurementDemandPublished = ::measuredDemandPublished
+        historyView.onMeasurementDemandPublished = ::measuredDemandPublished
+        // Android may refresh a dirty child's RenderNode without re-recording this FrameLayout's
+        // dispatchDraw. The last child draw replaces the pre-traversal reused-node sample too.
+        backgroundView.onMeasurementDrawn = ::recordDrawnPane
+        historyView.onMeasurementDrawn = ::recordDrawnPane
         renderCoordinator.register(historyParticipant)
         renderCoordinator.register(pdfParticipant)
         renderCoordinator.register(imageParticipant)
@@ -156,6 +308,12 @@ internal class CanvasPersistentLayerHost(
         runtimeState: CanvasRuntimeState,
     ) {
         this.runtimeState = runtimeState
+        if (!runtimeState.renderingActive) {
+            measurementViewportBinding.interactionStarted()
+            discardMeasuredNotifications()
+            measurementOwnerId?.let { CanvasPerformanceMetrics.measurement?.removeOwner(it, "suspended") }
+            measuredHosts -= this
+        } else if (measurementOwnerId != null) measuredHosts += this
         renderCoordinator.setRuntimeState(runtimeState)
         if (!runtimeState.renderingActive) {
             lastDispatchedInteracting = isTransforming
@@ -208,6 +366,10 @@ internal class CanvasPersistentLayerHost(
             lastStoppedMotionSignature = null
         }
         lastMotionInput = motionInput
+        // New-input evidence comes from the actual admission/ink/fast-scroll callbacks. A
+        // delayed Compose isTransforming flag is not a new gesture and must not invalidate a
+        // stop that was already published by the production terminal callback.
+        measurementIdentity()?.let { CanvasPerformanceMetrics.measurement?.updateIdentity(it) }
         renderCoordinator.dispatch(event = event, motionInput = motionInput)
         if (lastDispatchedInteracting == true && !isTransforming) {
             renderCoordinator.dispatch(CanvasRenderEvent.InteractionEnded, motionInput)
@@ -217,6 +379,7 @@ internal class CanvasPersistentLayerHost(
 
     /** Releases the terminal-motion protection for a genuinely new fast-scroll thumb contact. */
     internal fun dispatchFastScrollInteractionStarted() {
+        measurementNavigationStarted()
         lastStoppedMotionSignature = null
     }
 
@@ -228,6 +391,20 @@ internal class CanvasPersistentLayerHost(
     }
 
     override fun onDetachedFromWindow() {
+        measurementViewportBinding.interactionStarted()
+        discardMeasuredNotifications()
+        measurementRoot?.let { root ->
+            measuredRoots[root]?.let { registration ->
+                if (--registration.hosts == 0) {
+                    if (registration.observer.isAlive) registration.observer.removeOnDrawListener(registration.listener)
+                    measuredRoots.remove(root)
+                    com.lavacrafter.notes.performance.CanvasMeasurementTraversal.remove(root)
+                }
+            }
+        }
+        measurementRoot = null
+        measurementOwnerId?.let { CanvasPerformanceMetrics.measurement?.removeOwner(it, "closed") }
+        measuredHosts -= this
         renderCoordinator.detach()
         RenderMemoryCoordinator.unregisterImageRenderCoordinator(imageRenderCoordinator)
         lastDispatchedInteracting = null
@@ -247,9 +424,27 @@ internal class CanvasPersistentLayerHost(
         viewportTransform: CanvasViewportTransform? = null,
     ) {
         lastDispatchedScene ?: return
-        if (historyView.isRealtimeInputActiveForCanvasRender()) return
+        if (measurementStopArmed && reason != "history_prefetch_settled") {
+            measurementIdentity(viewportTransform)?.let { identity ->
+                val source = when {
+                    reason.contains("programmatic") -> "programmatic-navigation"
+                    reason.contains("fast_scroll") -> "scrollbar"
+                    reason.contains("fling") -> "fling"
+                    reason.contains("zoom") || reason.contains("pinch") -> "pinch"
+                    reason.contains("touch") -> "touch"
+                    else -> "production-stop"
+                }
+                CanvasPerformanceMetrics.measurement?.beginStop(identity, reason, source)
+                measurementStopArmed = false
+            }
+        }
+        if (historyView.isRealtimeInputActiveForCanvasRender()) {
+            measurementOwnerId?.let { CanvasPerformanceMetrics.measurement?.annotatePending(it, "final-demand-deferred-realtime-ink") }
+            return
+        }
         val currentHistoryState = historyView.snapshotRenderState()
         if (currentHistoryState?.pdfZoomingOutActive == true || currentHistoryState?.viewportScaleUnsettled == true) {
+            measurementOwnerId?.let { CanvasPerformanceMetrics.measurement?.annotatePending(it, "final-demand-deferred-scale-unsettled") }
             return
         }
         backgroundView.markViewportMotionStopped()
@@ -349,6 +544,7 @@ internal class CanvasPersistentLayerHost(
     }
 
     private fun dispatchRealtimeInkMotion() {
+        measurementNavigationStarted()
         val scene = lastDispatchedScene ?: return
         val motionInput = sampleCurrentMotionInput(realtimeInk = true) ?: return
         lastMotionInput = motionInput
@@ -398,6 +594,8 @@ internal class CanvasPersistentLayerHost(
             )
         }
         val update = synchronized(historyUpdateLock) {
+            pendingHistoryNotifications.forEach { it.record("ui-applied") }
+            pendingHistoryNotifications.clear()
             pendingHistoryUpdate.also { pendingHistoryUpdate = HistorySnapshotUiUpdatePolicy.NONE }
         }
         return CanvasRenderUiUpdate(
@@ -423,6 +621,8 @@ internal class CanvasPersistentLayerHost(
         }
         if (events.none { it is CanvasRenderEvent.ResourceReady }) return CanvasRenderUiUpdate()
         val update = synchronized(pdfUpdateLock) {
+            pendingPdfNotifications.forEach { it.record("ui-applied") }
+            pendingPdfNotifications.clear()
             pendingPdfUpdate.also { pendingPdfUpdate = PdfSnapshotUiUpdatePolicy.NONE }
         }
         if (update.scheduleViewportPlan) backgroundView.requestPdfViewportPlanFromCoordinator()
@@ -436,9 +636,15 @@ internal class CanvasPersistentLayerHost(
         val identity = currentPdfIdentity() ?: return
         synchronized(pdfUpdateLock) {
             pendingPdfUpdate = PdfSnapshotUiUpdate(
+                // Tokens are retained separately; production update merging remains unchanged.
                 scheduleViewportPlan = pendingPdfUpdate.scheduleViewportPlan || update.scheduleViewportPlan,
                 invalidateCanvas = pendingPdfUpdate.invalidateCanvas || update.invalidateCanvas,
             )
+            com.lavacrafter.notes.performance.RenderNotificationProbe.current()?.let {
+                it.record("ui-notified")
+                if (pendingPdfNotifications.size < 4096) pendingPdfNotifications.add(it)
+                else CanvasPerformanceMetrics.measurement?.noteOverflow()
+            }
         }
         renderCoordinator.dispatch(CanvasRenderEvent.ResourceReady(identity, CanvasRenderWorkClass.VisibleExact))
     }
@@ -446,7 +652,20 @@ internal class CanvasPersistentLayerHost(
     private fun suspendPdfParticipant() {
         backgroundView.clearPdfDemandForInactive()
         synchronized(pdfUpdateLock) {
+            pendingPdfNotifications.forEach { it.record("ui-discarded") }
+            pendingPdfNotifications.clear()
             pendingPdfUpdate = PdfSnapshotUiUpdatePolicy.NONE
+        }
+    }
+
+    private fun discardMeasuredNotifications() {
+        synchronized(pdfUpdateLock) {
+            pendingPdfNotifications.forEach { it.record("ui-discarded") }
+            pendingPdfNotifications.clear()
+        }
+        synchronized(historyUpdateLock) {
+            pendingHistoryNotifications.forEach { it.record("ui-discarded") }
+            pendingHistoryNotifications.clear()
         }
     }
 
@@ -459,6 +678,11 @@ internal class CanvasPersistentLayerHost(
                 scheduleCoveragePlan = pendingHistoryUpdate.scheduleCoveragePlan || update.scheduleCoveragePlan,
                 invalidateCanvas = pendingHistoryUpdate.invalidateCanvas || update.invalidateCanvas,
             )
+            com.lavacrafter.notes.performance.RenderNotificationProbe.current()?.let {
+                it.record("ui-notified")
+                if (pendingHistoryNotifications.size < 4096) pendingHistoryNotifications.add(it)
+                else CanvasPerformanceMetrics.measurement?.noteOverflow()
+            }
         }
         renderCoordinator.dispatch(CanvasRenderEvent.ResourceReady(identity, CanvasRenderWorkClass.VisibleExact))
     }
@@ -519,6 +743,10 @@ internal class CanvasPersistentLayerHost(
     }
 
     private fun invalidatePersistentLayers(resources: Set<CanvasRenderResourceKind>) {
+        measurementOwnerId?.let { owner ->
+            if (CanvasRenderResourceKind.Pdf in resources) CanvasPerformanceMetrics.measurement?.task("pdf", owner, backgroundView.measurementDemandRevision, 0L, "ui-applied")
+            if (CanvasRenderResourceKind.InkHistory in resources) CanvasPerformanceMetrics.measurement?.task("ink", owner, historyView.measurementDemandRevision, 0L, "ui-applied")
+        }
         if (CanvasRenderResourceKind.Pdf in resources) backgroundView.postInvalidateOnAnimation()
         if (CanvasRenderResourceKind.InkHistory in resources) historyView.postInvalidateOnAnimation()
         if (CanvasRenderResourceKind.Image in resources) contentView.postInvalidateOnAnimation()

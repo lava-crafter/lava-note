@@ -1,5 +1,7 @@
 package com.lavacrafter.notes.automation
 
+import androidx.compose.ui.geometry.Offset
+
 import android.app.ActivityManager
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -55,6 +57,7 @@ import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 import com.lavacrafter.notes.performance.CanvasPerformanceSnapshot
+import com.lavacrafter.notes.performance.RenderAllocationProbe
 import com.lavacrafter.notes.ui.adaptive.calculateLavaWindowClass
 import com.lavacrafter.notes.workspace.PaneId
 import com.lavacrafter.notes.workspace.OpenNoteResult
@@ -72,6 +75,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -95,6 +99,13 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     private var backgroundExpected = false
     private var backgroundStopped = CompletableDeferred<Unit>()
     private var backgroundResumed = CompletableDeferred<Unit>()
+    private val fixtureCatalog = linkedMapOf<Long, Map<String, Any?>>()
+    private val pdfFixtureMetadata = linkedMapOf<String, Map<String, Any>>()
+    private val openedNotes = linkedSetOf<Long>()
+    private val fixtureBoundsByNote = linkedMapOf<Long, Map<Long, List<RectF>>>()
+    private val inputDriver = ProfileJointInputDriver(::dispatchTouchEvent)
+    private var measurementFileAnnounced = false
+    private var measurementSegmentCount = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -111,13 +122,15 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         requestRefreshRate(intent.getStringExtra(EXTRA_TARGET_REFRESH_HZ)?.toFloatOrNull())
         if (workloadStarted.compareAndSet(false, true)) {
             lifecycleScope.launch {
-                runCatching { runWorkload() }
-                    .onFailure { error ->
+                try { runWorkload() } catch (error: Throwable) {
+                    withContext(NonCancellable) {
+                        runCatching { writeMeasurementCheckpoint(error.message ?: error::class.java.simpleName) }
                         event(
                             "profile-canvas-performance-failed",
                             mapOf("error" to (error.message ?: error::class.java.simpleName)),
                         )
                     }
+                }
             }
         }
     }
@@ -140,8 +153,12 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     }
 
     private suspend fun runWorkload() {
-        CanvasPerformanceMetrics.reset()
+        check(BuildConfig.APPLICATION_ID.endsWith(".profile")) { "Fixtures require an isolated profile package" }
+        val overheadProbe = intent.getBooleanExtra("measurementOverheadProbe", false)
+        CanvasPerformanceMetrics.reset(measurementDetails = !overheadProbe || !intent.getBooleanExtra("measurementDisabled", false))
         ProfileCanvasAutomationBridge.clear()
+        File(requireNotNull(getExternalFilesDir(null)), "joint-measurement-$runId-$iteration.json").delete()
+        writeMeasurementCheckpoint()
         val targetRefresh = intent.getStringExtra(EXTRA_TARGET_REFRESH_HZ)?.toFloatOrNull()
         val initialRuntime = runtimeSample()
         val battery = registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
@@ -191,14 +208,89 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             }
         }
 
+        if (overheadProbe) {
+            val fixture = fixtures.jointNotes.last()
+            val session = switchToSingleNote(fixture.noteId, requireLoadedStrokes = true)
+            delay(1_000L) // Identical fixed preparation in both A/B branches; not a convergence claim.
+            val runtime = runtimeSample()
+            var editIndex = 0
+            val result = ProfileMeasurementOverheadProbe.run(session, inputDriver) {
+                // Identical preparation in both branches; included in the probe's cost window.
+                withContext(Dispatchers.Main) {
+                    session.beginViewportInteraction()
+                    session.zoomBy(1f / (session.inputSnapshot()["scale"] as Number).toFloat())
+                    session.jumpToPage(0)
+                    session.endViewportInteraction()
+                }
+                delay(300L)
+                eraseThenMove(session, 4000 + editIndex++)
+            }
+            val evidence = result + mapOf(
+                "baselineEligible" to false, "measurementEnabled" to (CanvasPerformanceMetrics.measurement != null),
+                "fixture" to fixtureCatalog[fixture.noteId], "refreshRateHz" to display?.refreshRate,
+                "thermalStatus" to runtime.thermalStatus,
+                "thermalStatusAfter" to runtimeSample().thermalStatus, "refreshRateHzAfter" to display?.refreshRate,
+                "measurementCost" to CanvasPerformanceMetrics.measurement?.snapshot()?.get("measurementCost"))
+            // Input maps and raw intervals exceed logcat's per-entry payload limit. Publish
+            // the complete evidence before emitting the small completion announcement.
+            val file = File(requireNotNull(getExternalFilesDir(null)), "instrumentation-overhead-$runId-$iteration.json")
+            withContext(Dispatchers.IO) {
+                val payload = JSONObject(evidence).put("runId", runId).put("iteration", iteration)
+                    .put("step", "profile-canvas-performance").put("event", "measurement-overhead-complete")
+                val temporary = File(file.parentFile, file.name + ".tmp")
+                temporary.writeText(payload.toString())
+                check(temporary.renameTo(file)) { "Cannot publish measurement overhead evidence" }
+            }
+            event("measurement-overhead-complete", mapOf(
+                "measurementPath" to file.absolutePath,
+                "measurementEnabled" to (CanvasPerformanceMetrics.measurement != null),
+                "inputResultCount" to evidence["inputResultCount"], "frameSampleCount" to evidence["frameSampleCount"]))
+            return
+        }
+        if (intent.getBooleanExtra("measurementSmoke", false)) {
+            runJointScenario(fixtures.jointNotes.first(), samples = 2)
+            awaitTerminalMeasurements()
+            writeMeasurementCheckpoint()
+            event("measurement-smoke-complete", mapOf("baselineEligible" to false))
+            return
+        }
+        if (intent.getBooleanExtra("measurementFocused", false)) {
+            // Explicit diagnostic subset, never a substitute for the full baseline matrix.
+            val fling = intent.getStringExtra("focusedKind") == "fling"
+            runJointScenario(if (fling) fixtures.jointNotes.first() else fixtures.jointNotes.last(), samples = 2,
+                trajectories = if (fling) listOf("fling-natural", "fling-brake") else listOf("pinch-6.75-to10", "erase-neighbours"))
+            awaitTerminalMeasurements()
+            writeMeasurementCheckpoint()
+            event("measurement-focused-complete", mapOf("baselineEligible" to false))
+            return
+        }
+        if (intent.getBooleanExtra("phase1Evidence", false)) {
+            // Descriptive baseline, not the five-round final performance gate.
+            fixtures.jointNotes.forEachIndexed { index, fixture ->
+                if (index == 0) runJointScenario(fixture, samples = 2)
+                else runJointScenario(fixture, samples = 2, trajectories = listOf(
+                    "ordinary-pan", "manual-fast-pan", "pinch-6.75-to10", "write-then-move", "erase-neighbours"))
+            }
+            runPhase1Navigation(fixtures.strokeNotes.getValue(50_000), "long-document", 50)
+            for (pageCount in PDF_PAGE_COUNTS) runPhase1Navigation(fixtures.pdfNotes.getValue(pageCount), "pdf-pages-$pageCount", pageCount / 2)
+            runPaneScenarios(fixtures.mixedNoteId, samples = 2)
+            awaitTerminalMeasurements()
+            writeMeasurementCheckpoint()
+            event("phase1-evidence-complete", mapOf("baselineEligible" to false, "performanceGateEligible" to false,
+                "samplingPolicy" to "phase1-descriptive-v1"))
+            return
+        }
         for (strokeCount in STROKE_COUNTS) {
             runStrokeScenario(fixtures.strokeNotes.getValue(strokeCount), strokeCount)
+            writeMeasurementCheckpoint()
         }
         runHistoryHandoffScenario(fixtures.strokeNotes.getValue(50_000))
         for (pageCount in PDF_PAGE_COUNTS) {
             runPdfScenario(fixtures.pdfNotes.getValue(pageCount), pageCount)
+            writeMeasurementCheckpoint()
         }
         runMixedScenario(fixtures.mixedNoteId)
+        fixtures.jointNotes.forEach { fixture -> runJointScenario(fixture) }
         runReadingIdleScenario(fixtures.mixedNoteId)
         runHiddenIdleScenario(fixtures)
         runBackgroundIdleScenario(fixtures.mixedNoteId)
@@ -206,6 +298,10 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
 
         val counters = CanvasPerformanceMetrics.snapshot()
         val finalRuntime = runtimeSample()
+        // All raw details are written once off the render path. A logcat line is too small for
+        // multi-pane clips and long task timelines; the host retrieves this isolated-package file.
+        awaitTerminalMeasurements()
+        writeMeasurementCheckpoint()
         event(
             "profile-canvas-performance-complete",
             mapOf(
@@ -223,7 +319,38 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         )
     }
 
+    /** Atomic checkpoints preserve progress even if the workload crashes or the host times out. */
+    private suspend fun writeMeasurementCheckpoint(failure: String? = null) {
+        val recorder = CanvasPerformanceMetrics.measurement ?: return
+        val segment = recorder.exportSegment() + mapOf(
+            "allocationLifetime" to RenderAllocationProbe.snapshot(),
+            "fixtureCatalog" to fixtureCatalog.values.toList(),
+            "nativeHeapAllocatedBytes" to android.os.Debug.getNativeHeapAllocatedSize(),
+            "pssKb" to android.os.Debug.getPss(),
+            "workloadFailure" to failure,
+        )
+        val file = File(requireNotNull(getExternalFilesDir(null)), "joint-measurement-$runId-$iteration.json")
+        val partNumber = measurementSegmentCount + 1
+        withContext(Dispatchers.IO) {
+            // Immutable bounded segments avoid re-parsing the entire multi-fixture baseline in
+            // the app heap. The host joins updates by typed IDs, and costs remain cumulative.
+            val part = File(file.parentFile, file.nameWithoutExtension + "-part-%05d.json".format(partNumber))
+            val temporaryPart = File(part.parentFile, part.name + ".tmp")
+            temporaryPart.writeText(JSONObject(segment).toString())
+            check(temporaryPart.renameTo(part)) { "Cannot publish measurement segment" }
+            val temporary = File(file.parentFile, file.name + ".tmp")
+            temporary.writeText(JSONObject(mapOf("checkpointVersion" to 1, "segmentCount" to partNumber)).toString())
+            check(temporary.renameTo(file)) { "Cannot publish measurement checkpoint" }
+        }
+        measurementSegmentCount = partNumber
+        if (!measurementFileAnnounced) {
+            event("measurement-file", mapOf("measurementPath" to file.absolutePath))
+            measurementFileAnnounced = true
+        }
+    }
+
     private suspend fun runStrokeScenario(noteId: Long, seededStrokeCount: Int) {
+        val workload = beginMeasurementWorkload(noteId, "programmatic-pan-zoom-and-stylus-v1", "first-open")
         val beforeMetrics = CanvasPerformanceMetrics.snapshot()
         val beforeRuntime = runtimeSample()
         val openProbe = FrameProbe()
@@ -286,10 +413,12 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val operationFrames = withContext(Dispatchers.Main) { operationProbe.stop() }
         val afterRuntime = runtimeSample()
         val afterMetrics = CanvasPerformanceMetrics.snapshot()
+        finishMeasurementWorkload(workload, session)
         event(
             "scenario-result",
             mapOf(
                 "scenario" to "canvas-strokes",
+                "navigationSource" to "programmatic-navigation",
                 "strokeCount" to seededStrokeCount,
                 "persistedStrokeCount" to seededStrokeCount,
                 "documentPageCount" to ((seededStrokeCount + STROKES_PER_PAGE - 1) / STROKES_PER_PAGE),
@@ -323,12 +452,12 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         // and reopening the same note, which could briefly expose the disposing bridge entry.
         val session = awaitReadySessions(noteId, 1).first()
         val beforeCount = session.strokeCountOnMain()
-        val bounds = withContext(Dispatchers.Main) { session.surfaceBoundsInRoot() }
+        val bounds = withContext(Dispatchers.Main) { session.surfaceBoundsInWindow() }
         val sourceRect = bounds?.centerCrop(360)
         val baselineDarkPixels = sourceRect?.let { captureDarkPixels(it) }
         // The preceding 50k scenario pans and zooms. The surface may now include paper margins
         // and page gaps, so synthetic pen strokes must be placed on the actual visible page.
-        val writablePage = requireNotNull(withContext(Dispatchers.Main) { session.writablePageBoundsInRoot() }) {
+        val writablePage = requireNotNull(withContext(Dispatchers.Main) { session.writablePageBoundsInWindow() }) {
             "No writable page visible for history handoff"
         }
         val outsidePageAttempts = (300..305).count { index ->
@@ -370,6 +499,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     }
 
     private suspend fun runPdfScenario(noteId: Long, pageCount: Int) {
+        val workload = beginMeasurementWorkload(noteId, "programmatic-page-jumps-v1", "cold-raster")
         val beforeMetrics = CanvasPerformanceMetrics.snapshot()
         val beforeRuntime = runtimeSample()
         val openAt = SystemClock.elapsedRealtimeNanos()
@@ -385,20 +515,18 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             withContext(Dispatchers.Main) { session.jumpToPage(page) }
             delay(48L)
         }
-        withContext(Dispatchers.Main) { session.endViewportInteraction() }
-        val fastScrollMs = elapsedMs(scrollAt)
-        val settleAt = SystemClock.elapsedRealtimeNanos()
-        val exact = awaitCondition(PDF_CONVERGENCE_TIMEOUT_MS) {
-            CanvasPerformanceMetrics.snapshot().let { snapshot ->
-                snapshot.pdfExactHighNoteId == noteId &&
-                    snapshot.pdfExactHighPageIndex == (pageCount - 1).toLong() &&
-                    snapshot.pdfExactHighConverged
-            }
+        val stopId = withContext(Dispatchers.Main) {
+            session.endViewportInteraction()
+            CanvasPerformanceMetrics.measurement?.latestStop(session.sessionId)?.stopId
         }
-        val settleMs = elapsedMs(settleAt)
+        val fastScrollMs = elapsedMs(scrollAt)
+        val stop = awaitMeasuredStop(stopId)
+        val exact = stop?.status == "completed"
+        val settleMs = stop?.frameCommittedAtNanos?.let { (it - stop.stoppedAtNanos) / 1_000_000.0 }
         val frames = withContext(Dispatchers.Main) { probe.stop() }
         val afterRuntime = runtimeSample()
         val afterMetrics = CanvasPerformanceMetrics.snapshot()
+        finishMeasurementWorkload(workload, session)
         event(
             "scenario-result",
             mapOf(
@@ -408,6 +536,10 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 "fastScrollMs" to fastScrollMs,
                 "exactHighSettleMs" to settleMs,
                 "exactHighConverged" to exact,
+                "stopId" to stopId,
+                "stopStatus" to stop?.status,
+                "observedLatencyLowerBoundMs" to stop?.terminalAtNanos?.let { (it - stop.stoppedAtNanos) / 1_000_000.0 },
+                "navigationSource" to "programmatic-navigation",
                 "frameP95Ms" to percentile(frames, 0.95),
                 "mainThreadStallMaxMs" to frames.maxOrNull(),
                 "process" to processDelta(beforeRuntime, afterRuntime),
@@ -417,6 +549,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     }
 
     private suspend fun runMixedScenario(noteId: Long) {
+        val workload = beginMeasurementWorkload(noteId, "mixed-first-open-v1", "first-open")
         val before = CanvasPerformanceMetrics.snapshot()
         val openAt = SystemClock.elapsedRealtimeNanos()
         val session = switchToSingleNote(noteId)
@@ -429,6 +562,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 (delta["historyFullCaptures"] as Long) > 0L
         }
         val after = CanvasPerformanceMetrics.snapshot()
+        finishMeasurementWorkload(workload, session)
         event(
             "scenario-result",
             mapOf(
@@ -442,6 +576,227 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 "counters" to metricsDelta(before, after),
             ),
         )
+    }
+
+    private fun beginMeasurementWorkload(
+        noteId: Long,
+        trajectory: String,
+        cacheState: String,
+        requestedScale: Double = 1.0,
+        paneCount: Int = 1,
+    ): MutableMap<String, Any?> {
+        val fixture = fixtureCatalog[noteId].orEmpty()
+        val value = linkedMapOf<String, Any?>(
+            "fixtureId" to (fixture["fixtureId"] ?: "legacy-$noteId"),
+            "noteId" to noteId,
+            "pdfKind" to (fixture["pdfKind"] ?: "none"), "inkKind" to (fixture["inkKind"] ?: "none"),
+            "fixture" to fixture, "paneCount" to paneCount, "requestedScale" to requestedScale,
+            "actualScale" to requestedScale, "cacheState" to cacheState,
+            "processState" to "running-after-isolated-fixture-preparation",
+            "documentState" to if (noteId in openedNotes) "previously-opened-in-process" else "first-canvas-open-in-process",
+            "nativeHandleState" to "per-new-canvas-coordinator;import-handles-not-system-cold",
+            "expectedVisibleContent" to mapOf("policy" to "fixture-page-count;viewport-count-recorded-after-input",
+                "persistedStrokes" to fixture["strokeCount"], "pdfPages" to fixture["pageCount"]),
+            "observedVisibleContent" to mapOf("state" to "not-yet-sampled"),
+            "trajectoryId" to trajectory, "startedAtNanos" to SystemClock.elapsedRealtimeNanos(),
+        )
+        CanvasPerformanceMetrics.measurement?.workload(value)
+        return value
+    }
+
+    private suspend fun finishMeasurementWorkload(value: MutableMap<String, Any?>, session: ProfileCanvasAutomationSession) {
+        val input = value["input"] as? Map<*, *>
+        if (value["failureReason"] == null && input?.get("inputAccepted") == false) {
+            value["failureReason"] = input["failureReason"] ?: "input-not-accepted-without-driver-reason"
+        }
+        if (value["failureReason"] == null && value["trajectoryId"] == "input-v1:erase-neighbours" &&
+            (input?.get("erasedStrokeCount") as? Number)?.toInt() == 0) value["failureReason"] = "erase-did-not-remove-content"
+        val sample = withContext(Dispatchers.Main) { session.inputSnapshot() }
+        value["ownerId"] = session.sessionId
+        value["layerMeasurementState"] = sample["layerMeasurementState"]
+        value["actualScale"] = (sample["scale"] as? Number)?.toDouble() ?: error("Missing production viewport scale")
+        value["observedVisibleContent"] = mapOf("strokeCount" to sample["visibleStrokeCount"],
+            "pageCount" to sample["visiblePageCount"], "pageIds" to sample["visiblePageIds"],
+            "materializedPageIds" to sample["materializedPageIds"])
+        val viewportValues = sample["documentViewport"] as? List<*>
+        val viewport = viewportValues?.takeIf { it.size == 4 }?.let { RectF((it[0] as Number).toFloat(), (it[1] as Number).toFloat(),
+            (it[2] as Number).toFloat(), (it[3] as Number).toFloat()) }
+        val visiblePages = sample["visiblePages"] as? List<*> ?: emptyList<Any?>()
+        var expectedStrokes = 0
+        visiblePages.forEach { raw ->
+            val page = raw as? Map<*, *> ?: return@forEach
+            val pageId = (page["pageId"] as Number).toLong()
+            val coordinates = page["rect"] as List<*>
+            val left = (coordinates[0] as Number).toFloat()
+            val top = (coordinates[1] as Number).toFloat()
+            expectedStrokes += fixtureBoundsByNote[session.noteId]?.get(pageId).orEmpty().count { bounds ->
+                val document = RectF(bounds).apply { offset(left, top) }
+                viewport != null && RectF.intersects(document, viewport)
+            }
+        }
+        value["expectedVisibleContent"] = mapOf("strokeCount" to expectedStrokes, "pageCount" to visiblePages.size,
+            "policy" to "persisted-point-bounds-expanded-by-brush-width;not-native-alpha-pixel-count")
+        value["finishedAtNanos"] = SystemClock.elapsedRealtimeNanos()
+        value["nativeHeapAllocatedBytes"] = android.os.Debug.getNativeHeapAllocatedSize()
+        value["pssKb"] = android.os.Debug.getPss()
+        CanvasPerformanceMetrics.measurement?.workloadCompleted(value)
+        openedNotes += session.noteId
+    }
+
+    private fun registerFixtureBounds(noteId: Long, strokes: List<StrokeData>) {
+        fixtureBoundsByNote[noteId] = strokes.groupBy { it.pageId }.mapValues { (_, pageStrokes) ->
+            pageStrokes.map { stroke ->
+                val radius = stroke.width
+                RectF(stroke.points.minOf { it.x } - radius, stroke.points.minOf { it.y } - radius,
+                    stroke.points.maxOf { it.x } + radius, stroke.points.maxOf { it.y } + radius)
+            }
+        }
+    }
+
+    private suspend fun awaitMeasuredStop(id: Long?): com.lavacrafter.notes.performance.CanvasStopMeasurement? {
+        if (id == null) return null
+        awaitCondition(PDF_CONVERGENCE_TIMEOUT_MS + 250L) {
+            CanvasPerformanceMetrics.measurement?.expire()
+            CanvasPerformanceMetrics.measurement?.stop(id)?.status != "pending"
+        }
+        return CanvasPerformanceMetrics.measurement?.stop(id)
+    }
+
+    private suspend fun awaitTerminalMeasurements() {
+        val recorder = CanvasPerformanceMetrics.measurement ?: return
+        // Observes the real tail stop through completion or its existing timeout. Never turn a
+        // pending sample into a fake success, nor omit it just because the driver finished.
+        check(awaitCondition(PDF_CONVERGENCE_TIMEOUT_MS + 250L) {
+            recorder.expire()
+            !recorder.hasPendingMeasurements()
+        }) { "Measurement tail still pending" }
+    }
+
+    private suspend fun runJointScenario(fixture: JointFixture, samples: Int = 8,
+        trajectories: List<String> = listOf("ordinary-pan", "manual-fast-pan", "fling-natural", "fling-brake",
+            "scrollbar-medium", "scrollbar-extreme", "pinch-6.75-to10", "write-then-move", "erase-neighbours")) {
+        val cold = beginMeasurementWorkload(fixture.noteId, "first-open-v1", "first-open")
+        val session = switchToSingleNote(fixture.noteId, requireLoadedStrokes = true)
+        // Waiting only observes events; it never forces a scale, quiet timer, cache, or coordinator.
+        awaitCondition(PDF_CONVERGENCE_TIMEOUT_MS) { CanvasPerformanceMetrics.measurement?.jointHighComplete() == true }
+        finishMeasurementWorkload(cold, session)
+
+        for (trajectory in trajectories) {
+          repeat(samples) { sampleIndex ->
+            // This reset is explicitly programmatic navigation, not a synthetic finger gesture.
+            val preparedScale = if (trajectory == "pinch-6.75-to10") 6.75f else 1f
+            val reset = beginMeasurementWorkload(fixture.noteId, "programmatic-reset-v1", "warm-raster",
+                requestedScale = preparedScale.toDouble())
+            withContext(Dispatchers.Main) {
+                val scale = (session.inputSnapshot()["scale"] as Number).toFloat()
+                session.beginViewportInteraction()
+                session.zoomBy(preparedScale / scale)
+                // Page-zero's thumb is physically underneath the More button. Prepare a real,
+                // observable thumb below that chrome; this reset remains programmatic navigation.
+                session.jumpToPage(if (trajectory.startsWith("scrollbar-")) 2 else 0)
+                session.endViewportInteraction()
+            }
+            delay(200L)
+            finishMeasurementWorkload(reset, session)
+            val beforeStop = CanvasPerformanceMetrics.measurement?.latestStop(session.sessionId)?.stopId
+            val coldRaster = sampleIndex < samples / 2
+            val workload = beginMeasurementWorkload(fixture.noteId, "input-v1:$trajectory", if (coldRaster) "cold-raster" else "warm-raster",
+                requestedScale = if (trajectory == "pinch-6.75-to10") 10.0 else 1.0)
+            workload["sampleIndex"] = sampleIndex
+            if (coldRaster) {
+                workload["initialRasterCache"] = withContext(Dispatchers.Main) { session.clearRasterCaches() }
+                workload["nativeHandleState"] = "retained-canvas-native-handles;only-raster-caches-cleared"
+                workload["documentState"] = "materialized-current-pages-retained"
+            } else workload["initialRasterCache"] = mapOf("state" to "retained;warm-is-not-guaranteed-missing-zero")
+            val result = when (trajectory) {
+                "ordinary-pan" -> inputDriver.pan(session, .5f, 480L)
+                "manual-fast-pan" -> inputDriver.pan(session, 1f, 96L)
+                "fling-natural" -> inputDriver.pan(session, 1f, 96L, fling = true)
+                "fling-brake" -> inputDriver.pan(session, 1f, 96L, fling = true, brake = true)
+                "scrollbar-medium" -> inputDriver.scrollbar(session, .08f, 600L)
+                "scrollbar-extreme" -> inputDriver.scrollbar(session, .9f, 48L)
+                "pinch-6.75-to10" -> {
+                    val input = inputDriver.pinch(session, 10f)
+                    val startMatches = profileScaleMatches(input["beforeScale"], 6.75)
+                    input + mapOf("requestedStartScale" to 6.75, "inputAccepted" to (startMatches && input["inputAccepted"] == true),
+                        "failureReason" to if (!startMatches) "pinch-start-scale-mismatch" else input["failureReason"])
+                }
+                "write-then-move" -> {
+                    val beforeCount = session.strokeCountOnMain()
+                    withContext(Dispatchers.Main) { session.selectTool(ToolType.PEN) }
+                    val bounds = requireNotNull(withContext(Dispatchers.Main) { session.writablePageBoundsInWindow() })
+                    val edit = dispatchStylusStroke(session, 900 + sampleIndex, false, bounds)
+                    // Move immediately; observe the edit afterward, never pause navigation for it.
+                    val navigation = inputDriver.pan(session, .5f, 200L)
+                    val afterCount = session.strokeCountOnMain()
+                    profileEditThenNavigation(edit, navigation, "input-v1:$trajectory",
+                        if (afterCount > beforeCount) null else "write-did-not-commit-content") +
+                        mapOf("writtenStrokeCount" to afterCount - beforeCount)
+                }
+                else -> eraseThenMove(session, 100 + sampleIndex)
+            }
+            workload["input"] = result.filterValues { it !is RectF }
+            val afterStop = CanvasPerformanceMetrics.measurement?.latestStop(session.sessionId)?.stopId
+            workload["observedStopId"] = afterStop?.takeUnless { it == beforeStop }
+            // Keep failed admission/missing production stops as evidence, never fabricate a stop.
+            if (afterStop == beforeStop || afterStop == null) workload["failureReason"] = "no-production-stop-observed"
+            // Representative stable waits have the full production timeout, including slow samples.
+            if ((sampleIndex == 0 || intent.getBooleanExtra("measurementFocused", false) || intent.getBooleanExtra("phase1Evidence", false)) && afterStop != beforeStop) awaitMeasuredStop(afterStop)
+            else delay(300L)
+            finishMeasurementWorkload(workload, session)
+            event("joint-workload-result", mapOf("fixtureId" to workload["fixtureId"], "trajectoryId" to workload["trajectoryId"],
+                "sampleIndex" to sampleIndex, "inputAccepted" to result["inputAccepted"], "stopId" to workload["observedStopId"],
+                  "actualScale" to workload["actualScale"], "failureReason" to (workload["failureReason"] ?: result["failureReason"])))
+            if ((sampleIndex + 1) % 2 == 0) writeMeasurementCheckpoint()
+          }
+          writeMeasurementCheckpoint()
+        }
+    }
+
+    private suspend fun eraseThenMove(session: ProfileCanvasAutomationSession, index: Int): Map<String, Any?> {
+        val beforeCount = session.strokeCountOnMain()
+        withContext(Dispatchers.Main) { session.selectTool(ToolType.ERASER) }
+        val toolReady = awaitCondition(1_000L) {
+            withContext(Dispatchers.Main) { session.inputStateSnapshot()["selectedToolType"] == ToolType.ERASER.name }
+        }
+        val target = withContext(Dispatchers.Main) { session.eraseTargetInWindow() }
+        val edit = when {
+            !toolReady -> mapOf("inputAccepted" to false, "failureReason" to "eraser-tool-not-ready")
+            target == null -> mapOf("inputAccepted" to false, "failureReason" to "no-visible-erase-target")
+            else -> dispatchStylusStroke(session, index, true, pointOverride = target.pointInWindow)
+        }
+        val afterCount = session.strokeCountOnMain()
+        val removed = target != null && withContext(Dispatchers.Main) { !session.hasStroke(target.strokeId) }
+        withContext(Dispatchers.Main) { session.selectTool(ToolType.PEN) }
+        return profileEditThenNavigation(edit + mapOf("targetStrokeId" to target?.strokeId,
+            "targetPageId" to target?.pageId, "targetRemoved" to removed),
+            inputDriver.pan(session, .25f, 200L), "input-v1:erase-neighbours",
+            if (removed) null else "erase-target-not-removed") + mapOf("erasedStrokeCount" to beforeCount - afterCount)
+    }
+
+    private suspend fun runPhase1Navigation(noteId: Long, label: String, page: Int) {
+        val opening = beginMeasurementWorkload(noteId, "first-open-v1", "first-open")
+        val session = switchToSingleNote(noteId, requireLoadedStrokes = label == "long-document")
+        awaitCondition(PDF_CONVERGENCE_TIMEOUT_MS) { CanvasPerformanceMetrics.measurement?.jointHighComplete() == true }
+        finishMeasurementWorkload(opening, session)
+        for (cold in listOf(true, false)) {
+            val workload = beginMeasurementWorkload(noteId, "programmatic-evidence-v1:$label",
+                if (cold) "cold-raster" else "warm-raster")
+            val beforeStop = CanvasPerformanceMetrics.measurement?.latestStop(session.sessionId)?.stopId
+            withContext(Dispatchers.Main) {
+                if (cold) workload["initialRasterCache"] = session.clearRasterCaches()
+                else workload["initialRasterCache"] = mapOf("state" to "retained")
+                session.beginViewportInteraction()
+                session.jumpToPage(if (cold) page else page + 1)
+                session.endViewportInteraction()
+            }
+            val id = CanvasPerformanceMetrics.measurement?.latestStop(session.sessionId)?.stopId
+            workload["observedStopId"] = id?.takeUnless { it == beforeStop }
+            if (id == null || id == beforeStop) workload["failureReason"] = "no-production-stop-observed"
+            awaitMeasuredStop(id)
+            finishMeasurementWorkload(workload, session)
+            writeMeasurementCheckpoint()
+        }
     }
 
     private suspend fun runReadingIdleScenario(noteId: Long) {
@@ -558,9 +913,10 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         )
     }
 
-    private suspend fun runPaneScenarios(noteId: Long) {
+    private suspend fun runPaneScenarios(noteId: Long, samples: Int = 8) {
         switchToSingleNote(noteId)
         for (paneCount in 1..3) {
+            val workload = beginMeasurementWorkload(noteId, "multi-pane-v1:$paneCount", "warm-raster", paneCount = paneCount)
             if (paneCount > 1) {
                 withContext(Dispatchers.Main) {
                     val state = workspaceViewModel.state.value
@@ -577,6 +933,22 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             val state = workspaceViewModel.state.value
             val focusedPane = state.focusedPaneId
             val focusedSessionId = state.panes[focusedPane]?.activeTabId?.value
+            for (sampleIndex in 0 until samples) {
+                val selected = sessions[sampleIndex % sessions.size]
+                val measured = beginMeasurementWorkload(noteId, "input-v1:multi-pane-pan", if (sampleIndex < samples / 2) "cold-raster" else "warm-raster", paneCount = paneCount)
+                measured["ownerIds"] = sessions.map { it.sessionId }
+                if (sampleIndex < samples / 2) withContext(Dispatchers.Main) { sessions.forEach { it.clearRasterCaches() } }
+                val beforeStop = CanvasPerformanceMetrics.measurement?.latestStop(selected.sessionId)?.stopId
+                measured["input"] = inputDriver.pan(selected, .25f, 240L)
+                val id = CanvasPerformanceMetrics.measurement?.latestStop(selected.sessionId)?.stopId
+                measured["observedStopId"] = id?.takeUnless { it == beforeStop }
+                if (id == beforeStop || id == null) measured["failureReason"] = "no-production-stop-observed"
+                if (sampleIndex == 0 || intent.getBooleanExtra("phase1Evidence", false)) awaitMeasuredStop(id) else delay(300L)
+                finishMeasurementWorkload(measured, selected)
+                if ((sampleIndex + 1) % 2 == 0) writeMeasurementCheckpoint()
+            }
+            finishMeasurementWorkload(workload, sessions.first())
+            writeMeasurementCheckpoint()
             event(
                 "scenario-result",
                 mapOf(
@@ -587,7 +959,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                     "runtimeActiveSessionCount" to sessions.count { it.isRuntimeActiveOnMain() },
                     "focusedPaneId" to focusedPane.value,
                     "focusedTabId" to focusedSessionId,
-                    "exactHighConverged" to CanvasPerformanceMetrics.snapshot().pdfExactHighConverged,
+                    "exactHighConverged" to (CanvasPerformanceMetrics.measurement?.jointHighComplete() == true),
                 ),
             )
         }
@@ -669,15 +1041,26 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         index: Int,
         erase: Boolean,
         boundsOverride: RectF? = null,
-    ) {
-        val bounds = boundsOverride ?: withContext(Dispatchers.Main) { session.surfaceBoundsInRoot() }
+        pointOverride: Offset? = null,
+    ): Map<String, Any?> {
+        val bounds = boundsOverride ?: withContext(Dispatchers.Main) { session.writablePageBoundsInWindow() }
             ?: error("Canvas surface bounds unavailable")
-        val (start, end) = strokeEndpoints(bounds, index, erase)
+        val (start, end) = pointOverride?.let {
+            val sweepEnd = profileEraseSweepEnd(it, bounds.left, bounds.right)
+            (it.x to it.y) to (sweepEnd.x to sweepEnd.y)
+        }
+            ?: strokeEndpoints(bounds, index, erase)
         val (startX, startY) = start
         val (endX, endY) = end
+        val started = SystemClock.elapsedRealtimeNanos()
+        var accepted = true
+        var inkOwned = false
+        var admissionObserved = false
+        val observations = arrayListOf<Map<String, Any?>>()
         withContext(Dispatchers.Main) {
             val downTime = SystemClock.uptimeMillis()
             for (step in 0..5) {
+                if (step > 0) delay(8L)
                 val action = when (step) {
                     0 -> MotionEvent.ACTION_DOWN
                     5 -> MotionEvent.ACTION_UP
@@ -686,20 +1069,41 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 val fraction = step / 5f
                 val event = stylusEvent(
                     downTime = downTime,
-                    eventTime = downTime + step * 8L,
+                    eventTime = SystemClock.uptimeMillis(),
                     action = action,
                     x = startX + (endX - startX) * fraction,
                     y = startY + (endY - startY) * fraction,
                     eraser = erase,
                 )
                 try {
-                    dispatchTouchEvent(event)
+                    val handled = dispatchTouchEvent(event)
+                    accepted = handled && accepted
+                    val state = session.inputStateSnapshot()
+                    inkOwned = inkOwned || state["inputOwner"] == "Ink"
+                    if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
+                        admissionObserved = admissionObserved || profileStylusAdmissionObserved(erase, event.getPointerId(0), state)
+                    }
+                    observations += mapOf("action" to action, "eventTimeUptimeMs" to event.eventTime,
+                        "observedAtNanos" to SystemClock.elapsedRealtimeNanos(), "handled" to handled,
+                        "inputOwner" to state["inputOwner"], "selectedToolType" to state["selectedToolType"],
+                        "eraserActive" to state["eraserActive"], "activeInputPointerId" to state["activeInputPointerId"],
+                        "activeInputPageIndex" to state["activeInputPageIndex"], "routeObservation" to state["lastInputObservation"])
                 } finally {
                     event.recycle()
                 }
             }
         }
         delay(18L)
+        return mapOf("inputAccepted" to (accepted && admissionObserved), "inkOwnerObserved" to inkOwned,
+            "admissionObserved" to admissionObserved, "admissionSource" to if (erase) "production-eraser-state" else "production-ink-owner",
+            "eventObservations" to observations,
+            "inputDispatchCount" to 6, "startedAtNanos" to started, "finishedAtNanos" to SystemClock.elapsedRealtimeNanos(),
+            "coordinateSpace" to "window", "start" to listOf(startX, startY), "end" to listOf(endX, endY),
+            "failureReason" to when {
+                !accepted -> "stylus-event-not-handled"
+                !admissionObserved -> if (erase) "eraser-admission-not-observed" else "stylus-input-not-owned-by-ink"
+                else -> null
+            })
     }
 
     private fun strokeEndpoints(bounds: RectF, index: Int, erase: Boolean): Pair<Pair<Float, Float>, Pair<Float, Float>> {
@@ -784,9 +1188,13 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val mixedNoteId: Long,
         val mathWorkspaceId: Long,
         val mathWorkspacePageId: Long,
+        val jointNotes: List<JointFixture>,
     )
 
+    private data class JointFixture(val noteId: Long, val pdfKind: String, val inkKind: String)
+
     private suspend fun prepareFixtures(): Fixtures {
+        check(applicationContext.packageName.endsWith(".profile")) { "Refusing to alter non-profile notes" }
         val database = AppDatabase.getDatabase(applicationContext)
         val fileStore = NoteContentFileStore(applicationContext)
         database.noteDao().getAllNotesSnapshot().forEach { fileStore.deleteNoteFiles(it.id) }
@@ -817,6 +1225,10 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 )
             }
             val strokes = strokeData(count, pages)
+            registerFixtureBounds(noteId, strokes)
+            fixtureCatalog[noteId] = mapOf("fixtureId" to "joint-v1:distributed:$count", "pdfKind" to "none",
+                "inkKind" to "distributed", "strokeCount" to count, "pageCount" to pageCount,
+                "strokesPerPage" to STROKES_PER_PAGE, "fixtureVersion" to "joint-v1")
             repository.savePageContents(noteId, DEFAULT_NOTE_BRANCH_ID, pages)
             strokeStore.writeSnapshot(noteId, DEFAULT_NOTE_BRANCH_ID, strokes)
             // Seed the production page-backed store directly so opening a 50k-stroke long note
@@ -842,6 +1254,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                     .mapIndexed { index, page -> page.copy(pageIndex = index) }
                 check(imported.size == pages)
                 repository.savePageContents(noteId, DEFAULT_NOTE_BRANCH_ID, imported)
+                fixtureCatalog[noteId] = pdfFixtureMetadata.getValue("canvas-$pages").filterKeys { it != "file" } + mapOf(
+                    "fixtureId" to "joint-v1:light:$pages", "pdfKind" to "light", "inkKind" to "none", "strokeCount" to 0)
             } finally {
                 source.delete()
             }
@@ -860,11 +1274,15 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             .mapIndexed { index, page -> page.copy(pageIndex = index) }
         repository.savePageContents(mixedNoteId, DEFAULT_NOTE_BRANCH_ID, mixedPages)
         val mixedPage = mixedPages.first()
+        val mixedStrokes = strokeData(1_000, listOf(mixedPage))
+        registerFixtureBounds(mixedNoteId, mixedStrokes)
         strokeStore.writeSnapshot(
             mixedNoteId,
             DEFAULT_NOTE_BRANCH_ID,
-            strokeData(1_000, listOf(mixedPage)),
+            mixedStrokes,
         )
+        fixtureCatalog[mixedNoteId] = pdfFixtureMetadata.getValue("canvas-mixed").filterKeys { it != "file" } + mapOf(
+            "fixtureId" to "joint-v1:mixed:legacy", "pdfKind" to "light", "inkKind" to "distributed", "strokeCount" to 1_000)
         seedMixedImage(fileStore, mixedNoteId, mixedPage.pageId)
         BranchMathEmbedStore(fileStore, ProtoBuf).writeWidgets(
             mixedNoteId,
@@ -898,12 +1316,33 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             ),
         )
         val mathPage = repository.ensureDefaultMathWorkspacePage(mixedNoteId)
+        val jointNotes = listOf("fine" to "dense", "vector" to "long", "scan" to "distributed", "mixed" to "overlap", "fine" to "large-delete").map { (pdfKind, inkKind) ->
+            val noteId = createNote("Joint $pdfKind + $inkKind")
+            val file = File(cacheDir, "joint-$pdfKind-$inkKind.pdf")
+            val metadata = ProfileJointFixtureContent.createPdf(file, 24, pdfKind)
+            try {
+                check(repository.importPdf(noteId, DEFAULT_NOTE_BRANCH_ID, Uri.fromFile(file), 0) != null)
+                val pages = repository.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).filter { it.pageKind == NotePageKind.PDF }
+                    .mapIndexed { index, page -> page.copy(pageIndex = index) }
+                repository.savePageContents(noteId, DEFAULT_NOTE_BRANCH_ID, pages)
+                val count = if (inkKind == "dense") 10_000 else if (inkKind == "distributed") 12_000 else 1_001
+                val strokes = ProfileJointFixtureContent.strokes(count, pages, inkKind)
+                registerFixtureBounds(noteId, strokes)
+                strokeStore.writeSnapshot(noteId, DEFAULT_NOTE_BRANCH_ID, strokes)
+                pageStore.replaceFromLegacy(noteId, DEFAULT_NOTE_BRANCH_ID, pages, strokes, emptyList(), emptyList(), 0)
+                fixtureCatalog[noteId] = metadata.filterKeys { it != "file" } + ProfileJointFixtureContent.strokeMetadata(count, pages, inkKind) + mapOf(
+                    "fixtureId" to "joint-v1:$pdfKind:$inkKind", "pdfKind" to pdfKind, "inkKind" to inkKind,
+                    "strokeCount" to count, "pdfPageCount" to pages.size)
+                JointFixture(noteId, pdfKind, inkKind)
+            } finally { file.delete() }
+        }
         return Fixtures(
             strokeNotes = strokeNotes,
             pdfNotes = pdfNotes,
             mixedNoteId = mixedNoteId,
             mathWorkspaceId = mathPage.workspaceId,
             mathWorkspacePageId = mathPage.workspacePageId,
+            jointNotes = jointNotes,
         )
     }
 
@@ -968,19 +1407,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
 
     private fun createPdfFixture(name: String, pages: Int): File {
         val destination = File(cacheDir, "$name.pdf")
-        val document = PdfDocument()
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; textSize = 18f }
-        try {
-            repeat(pages) { index ->
-                val page = document.startPage(PdfDocument.PageInfo.Builder(PDF_WIDTH, PDF_HEIGHT, index + 1).create())
-                page.canvas.drawColor(Color.WHITE)
-                page.canvas.drawText("Canvas profile page ${index + 1}", 32f, 56f, paint)
-                document.finishPage(page)
-            }
-            destination.outputStream().use(document::writeTo)
-        } finally {
-            document.close()
-        }
+        pdfFixtureMetadata[name] = ProfileJointFixtureContent.createPdf(destination, pages, "light")
         return destination
     }
 

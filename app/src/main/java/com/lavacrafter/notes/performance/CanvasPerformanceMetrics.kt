@@ -1,17 +1,23 @@
 package com.lavacrafter.notes.performance
 
 import com.lavacrafter.notes.BuildConfig
+import android.os.SystemClock
 import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Release-safe numeric evidence for the real Canvas workload.
  *
- * Debug builds deliberately make every recorder a no-op: semantic debug diagnostics remain the
- * correctness authority there. Release/profile builds retain only atomic counters and the latest
- * PDF convergence gauge, with no collection or string allocation on render paths.
+ * Debug builds deliberately make every recorder a no-op. Release keeps lightweight counters;
+ * only profile enables bounded detailed samples. The old PDF gauge is not a completion signal.
  */
 object CanvasPerformanceMetrics {
     private val enabled = BuildConfig.ENABLE_CANVAS_PERFORMANCE_METRICS
+    internal var measurement: CanvasMeasurementRecorder? = newMeasurementRecorder()
+        private set
+
+    private fun newMeasurementRecorder(details: Boolean = true): CanvasMeasurementRecorder? =
+        if (BuildConfig.ENABLE_CANVAS_MEASUREMENT_DETAILS && details) CanvasMeasurementRecorder(SystemClock::elapsedRealtimeNanos)
+        else null
 
     private val workspaceRouteEntries = AtomicLong()
     private val canvasScreenEntries = AtomicLong()
@@ -51,8 +57,9 @@ object CanvasPerformanceMetrics {
     private val pdfExactHighNoteId = AtomicLong(-1L)
     private val pdfExactHighPageIndex = AtomicLong(-1L)
 
-    fun reset() {
+    fun reset(measurementDetails: Boolean = true) {
         if (!enabled) return
+        measurement = newMeasurementRecorder(measurementDetails)
         counters().forEach { it.set(0L) }
         pdfQualityNoteId.set(-1L)
         pdfQualityPageIndex.set(-1L)

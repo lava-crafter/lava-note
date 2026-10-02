@@ -30,6 +30,16 @@ internal enum class ViewportFlingRejectionReason {
 }
 
 internal object ViewportFlingPolicy {
+    fun evidence(request: ViewportFlingRequest, decision: ViewportFlingDecision): Map<String, Any?> = mapOf(
+        "releaseUptimeMs" to request.releaseUptimeMs, "lastMeaningfulMoveUptimeMs" to request.lastMeaningfulMoveUptimeMs,
+        "releaseIdleMs" to request.releaseUptimeMs - request.lastMeaningfulMoveUptimeMs,
+        "rawVelocityX" to request.rawVelocityX.takeIf { it.isFinite() }, "rawVelocityY" to request.rawVelocityY.takeIf { it.isFinite() },
+        "minimumVelocity" to request.minimumFlingVelocity.takeIf { it.isFinite() }, "releaseIdleTimeoutMs" to request.releaseIdleTimeoutMs,
+        "gestureActivated" to request.gestureActivated, "gestureHadMultiTouch" to request.gestureHadMultiTouch,
+        "totalDragDistancePx" to request.totalDragDistancePx.takeIf { it.isFinite() },
+        "accepted" to (decision is ViewportFlingDecision.Accepted),
+        "rejectionReason" to (decision as? ViewportFlingDecision.Rejected)?.reason?.name)
+
     fun evaluate(request: ViewportFlingRequest): ViewportFlingDecision {
         if (!request.gestureActivated) {
             return ViewportFlingDecision.Rejected(ViewportFlingRejectionReason.GestureNotActivated)

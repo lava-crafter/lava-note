@@ -217,6 +217,8 @@ internal class CanvasViewportController(
     fun currentPreciseViewportPosition(): PreciseViewportPosition {
         return state.preciseViewportPosition()
     }
+    internal fun isNavigationAnimationActive(): Boolean =
+        state.viewportFlingJob?.isActive == true || springBackJob?.isActive == true
 
     /** Starts a checkpoint for uncommitted input admission, never for a whole touch stream. */
     fun beginSpeculativeViewportTransaction() {
@@ -674,6 +676,7 @@ internal class CanvasViewportController(
             trajectory.deltaYRange.first,
             trajectory.deltaYRange.last,
         )
+        if (com.lavacrafter.notes.BuildConfig.ENABLE_CANVAS_MEASUREMENT_DETAILS) profileFlingStartCount++
         val flingJob = scope.launch(start = CoroutineStart.LAZY) {
             if (!flingLifecycle.isCurrent(flingToken)) {
                 return@launch
@@ -698,6 +701,9 @@ internal class CanvasViewportController(
         state.viewportFlingJob = flingJob
         flingJob.start()
     }
+
+    internal var profileFlingStartCount: Long = 0
+        private set
 
     fun handleViewportSizeChanged(
         canvasDimensions: Size?,

@@ -25,6 +25,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.lavacrafter.notes.ink.pdf.PdfBackendRenderResult
 import com.lavacrafter.notes.ink.pdf.PdfRenderScalePolicy
+import com.lavacrafter.notes.performance.RenderAllocationProbe
 import io.legere.pdfiumandroid.PdfDocument
 import io.legere.pdfiumandroid.PdfPage
 import io.legere.pdfiumandroid.PdfTextPage
@@ -123,6 +124,7 @@ internal class PdfiumBackend(context: Context) {
         offsetX: Float = 0f,
         offsetY: Float = 0f,
         isCanceled: () -> Boolean = { false },
+        allocationObserver: RenderAllocationProbe? = null,
     ): PdfBackendRenderResult {
         if (isCanceled()) return PdfBackendRenderResult.StaleOrCanceled
         if (pageIndex !in 0 until handle.pageCount) return PdfBackendRenderResult.InvalidPage
@@ -132,6 +134,7 @@ internal class PdfiumBackend(context: Context) {
             Log.w(TAG, "Bitmap allocation failed for page=$pageIndex", oom)
             return PdfBackendRenderResult.OutOfMemory
         }
+        allocationObserver?.allocated("pdf", bitmap)
         try {
             bitmap.eraseColor(Color.TRANSPARENT)
             val rendered = handle.withLockedDocument {
@@ -151,16 +154,16 @@ internal class PdfiumBackend(context: Context) {
                 true
             }
             if (!rendered || isCanceled()) {
-                bitmap.recycleIfNeeded()
+                bitmap.recycleIfNeeded(allocationObserver)
                 return PdfBackendRenderResult.StaleOrCanceled
             }
             return PdfBackendRenderResult.Success(bitmap)
         } catch (oom: OutOfMemoryError) {
-            bitmap.recycleIfNeeded()
+            bitmap.recycleIfNeeded(allocationObserver)
             Log.w(TAG, "Rendering OOM for page=$pageIndex", oom)
             return PdfBackendRenderResult.OutOfMemory
         } catch (throwable: Throwable) {
-            bitmap.recycleIfNeeded()
+            bitmap.recycleIfNeeded(allocationObserver)
             Log.w(TAG, "Rendering failed for page=$pageIndex", throwable)
             return PdfBackendRenderResult.RenderError(throwable)
         }
@@ -230,7 +233,8 @@ internal class PdfiumBackend(context: Context) {
             setScale(transform.scale, transform.scale)
             postTranslate(transform.offsetX, transform.offsetY)
         }
-        page.renderPageBitmap(
+        com.lavacrafter.notes.performance.NativeRasterProbe.event("native-start")
+        try { page.renderPageBitmap(
             bitmap = bitmap,
             matrix = matrix,
             clipRect = RectF(0f, 0f, bitmap.width.toFloat(), bitmap.height.toFloat()),
@@ -238,11 +242,15 @@ internal class PdfiumBackend(context: Context) {
             textMask = PdfiumRenderContract.TEXT_MASK,
             canvasColor = 0,
             pageBackgroundColor = Color.WHITE,
-        )
+        ) } finally { com.lavacrafter.notes.performance.NativeRasterProbe.event("native-end") }
     }
 
-    private fun Bitmap.recycleIfNeeded() {
-        if (!isRecycled) recycle()
+    private fun Bitmap.recycleIfNeeded(allocationObserver: RenderAllocationProbe?) {
+        try {
+            if (!isRecycled) recycle()
+        } finally {
+            if (isRecycled) allocationObserver?.released(this)
+        }
     }
 
     private fun ParcelFileDescriptor.closeQuietly() {

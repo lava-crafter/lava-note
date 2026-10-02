@@ -13,8 +13,9 @@ internal class ProfileCanvasAutomationSession(
     val isReady: () -> Boolean,
     val isRuntimeActive: () -> Boolean,
     val strokeCount: () -> Int,
-    val surfaceBoundsInRoot: () -> RectF?,
-    val writablePageBoundsInRoot: () -> RectF?,
+    /** Activity.dispatchTouchEvent and PixelCopy both require window, not Compose-root coordinates. */
+    val surfaceBoundsInWindow: () -> RectF?,
+    val writablePageBoundsInWindow: () -> RectF?,
     val selectTool: (ToolType) -> Unit,
     val undo: () -> Unit,
     val beginViewportInteraction: () -> Unit,
@@ -24,7 +25,78 @@ internal class ProfileCanvasAutomationSession(
     val endViewportInteraction: () -> Unit,
     val setReadingMode: (Boolean) -> Unit,
     val requestDraw: () -> Unit,
+    /** Read-only production geometry/admission facts; never a gesture bypass. */
+    val inputSnapshot: () -> Map<String, Any?> = { emptyMap() },
+    val inputStateSnapshot: () -> Map<String, Any?> = inputSnapshot,
+    val clearRasterCaches: () -> Map<String, Any?> = { emptyMap() },
+    val eraseTargetInWindow: () -> ProfileEditTarget? = { null },
+    val hasStroke: (Int) -> Boolean = { false },
 )
+
+internal data class ProfileEditTarget(val strokeId: Int, val pageId: Long, val pointInWindow: Offset)
+
+internal fun profileScaleMatches(actual: Any?, expected: Double): Boolean =
+    (actual as? Number)?.toDouble()?.let { it.isFinite() && kotlin.math.abs(it - expected) <= expected * .01 } == true
+
+/** Identical-coordinate MOVE events may be coalesced before reaching pointer interop. */
+internal fun profileEraseSweepEnd(point: Offset, left: Float, right: Float): Offset =
+    point.copy(x = (if (point.x + 24f <= right) point.x + 24f else point.x - 24f).coerceIn(left, right))
+
+/** Editing and navigation are one measured input; neither half may hide the other's failure. */
+internal fun profileEditThenNavigation(edit: Map<String, Any?>, navigation: Map<String, Any?>,
+    trajectory: String, editFailure: String? = null): Map<String, Any?> {
+    val start = (edit["startedAtNanos"] ?: navigation["startedAtNanos"]) as Long
+    val finish = navigation["finishedAtNanos"] as Long
+    return navigation + mapOf("trajectoryId" to trajectory, "editInput" to edit,
+        "startedAtNanos" to start, "durationMs" to (finish - start) / 1_000_000.0,
+        "inputDispatchCount" to (((edit["inputDispatchCount"] as? Number)?.toInt() ?: 0) + (navigation["inputDispatchCount"] as Number).toInt()),
+        "inputAccepted" to (edit["inputAccepted"] == true && navigation["inputAccepted"] == true && editFailure == null),
+        "failureReason" to (edit["failureReason"] ?: editFailure ?: navigation["failureReason"]))
+}
+
+/** Eraser admission is established by the production controller, not by the deletion effect. */
+internal fun profileStylusAdmissionObserved(erase: Boolean, pointerId: Int, state: Map<String, Any?>): Boolean =
+    if (erase) state["selectedToolType"] == ToolType.ERASER.name && state["eraserActive"] == true &&
+        state["activeInputPointerId"] == pointerId && (state["activeInputPageIndex"] as? Int)?.let { it >= 0 } == true
+    else state["inputOwner"] == "Ink"
+
+/** Read-only input preparation, never called from rendering and never inserts or deletes ink. */
+internal fun visibleProfileEraseTarget(
+    drawing: com.lavacrafter.notes.data.DrawingData,
+    layout: PageLayout,
+    viewport: CanvasViewportTransform,
+    surface: RectF,
+): ProfileEditTarget? {
+    val writable = visibleWritablePageBoundsInRoot(layout, viewport, surface) ?: return null
+    val first = viewport.screenToDocument(Offset.Zero)
+    val last = viewport.screenToDocument(Offset(surface.width(), surface.height()))
+    val visible = RectF(minOf(first.x, last.x), minOf(first.y, last.y), maxOf(first.x, last.x), maxOf(first.y, last.y))
+    val lock = drawing.lock.readLock()
+    lock.lock()
+    try {
+        for (page in layout.visiblePageSpecs(visible)) {
+            val pageRect = layout.pageRect(page)
+            for (stroke in drawing.strokes.strokesInPage(page.pageId, page.index, visible, pageRect)) {
+                for (point in stroke.points) {
+                    val document = if (stroke.coordinateSpace == com.lavacrafter.notes.model.StrokeCoordinateSpace.PageLocal)
+                        Offset(point.x + pageRect.left, point.y + pageRect.top) else Offset(point.x, point.y)
+                    profileEditPointInWindow(document, pageRect, viewport, surface, writable)?.let {
+                        return ProfileEditTarget(stroke.id, page.pageId, it)
+                    }
+                }
+            }
+        }
+    } finally { lock.unlock() }
+    return null
+}
+
+internal fun profileEditPointInWindow(document: Offset, page: RectF, viewport: CanvasViewportTransform,
+                                      surface: RectF, writable: RectF): Offset? {
+    if (!document.x.isFinite() || !document.y.isFinite() || !page.contains(document.x, document.y)) return null
+    val local = viewport.documentToScreen(document)
+    val point = Offset(local.x + surface.left, local.y + surface.top)
+    return point.takeIf { writable.contains(it.x, it.y) }
+}
 
 /** A visible page region in root coordinates, excluding the document margin and page gaps. */
 internal fun visibleWritablePageBoundsInRoot(

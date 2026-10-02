@@ -1,4 +1,5 @@
 import importlib.util
+import copy
 import json
 from pathlib import Path
 import tempfile
@@ -727,6 +728,145 @@ class ProfilePerformanceParserTest(unittest.TestCase):
 
 
 class ProfileCanvasPerformanceParserTest(unittest.TestCase):
+    def test_control_journal_reference_loads_one_raw_owner_and_fails_closed(self):
+        events = [json.loads(line) for line in self.events(iterations=1).splitlines()]
+        event = next(item for item in events if item["event"] == "joint-measurement")
+        raw = event.pop("measurement")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "joint-measurement-1.json"
+            path.write_text(json.dumps(raw), encoding="utf-8")
+            event.update({"measurementFile": path.name, "measurementSha256": run._file_sha256(path)})
+            text = "\n".join(json.dumps(item) for item in events)
+            parsed = run.parse_profile_canvas_performance_events(text, 1, root)
+            self.assertTrue(parsed["valid"], parsed["reasons"])
+            self.assertEqual(raw, parsed["perRunMeasurements"][0]["measurement"])
+            self.assertNotIn("measurement", parsed["runs"][0])
+            self.assertTrue(all("measurement" not in item for item in parsed["events"]))
+            self.assertNotIn("rawFrames", parsed["measurement"])
+            self.assertEqual(1, parsed["measurement"]["sampleCounts"][0]["frames"])
+            path.write_text("{}", encoding="utf-8")
+            invalid = run.parse_profile_canvas_performance_events(text, 1, root)
+            self.assertFalse(invalid["valid"])
+            self.assertFalse(invalid["perRunMeasurements"][0]["valid"])
+            self.assertIsNone(invalid["perRunMeasurements"][0]["measurement"])
+            self.assertTrue(any("hash_mismatch" in error for error in invalid["measurementErrors"]))
+            path.unlink()
+            self.assertFalse(run.parse_profile_canvas_performance_events(text, 1, root)["valid"])
+            self.assertFalse(run.parse_profile_canvas_performance_events(text, 1)["valid"])
+
+    def test_focused_diagnostics_are_valid_but_never_a_full_baseline(self):
+        events = [json.loads(line) for line in self.events(iterations=1).splitlines()]
+        complete = next(e for e in events if e["event"] == "profile-canvas-performance-complete")
+        complete.update(event="measurement-focused-complete", baselineEligible=False)
+        raw_event = next(e for e in events if e["event"] == "joint-measurement")
+        raw = raw_event.pop("measurement")
+        identity = next(e for e in events if e["event"] == "device-identity")
+        events.append({**identity, "phase": "baseline", "iteration": 0})
+        workload = raw["workloads"][0]
+        raw["workloads"] = [{**workload, "trajectoryId": t, "cacheState": c, "observedStopId": 1, "input": {
+            "inputAccepted": True, "version": "input-v1", "source": "test", "trajectoryId": t,
+            "inputDispatchCount": 1, "navigationFinished": True, "durationMs": 0.000001,
+            "startedAtNanos": 1, "finishedAtNanos": 2}}
+            for t in ("input-v1:pinch-6.75-to10", "input-v1:erase-neighbours") for c in ("cold-raster", "warm-raster")]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); path = root / "joint-measurement-1.json"
+            path.write_text(json.dumps(raw), encoding="utf-8")
+            raw_event.update(measurementFile=path.name, measurementSha256=run._file_sha256(path))
+            def parse(): return run.parse_focused_canvas_events("\n".join(json.dumps(e) for e in events), root)
+            parsed = parse()
+            self.assertTrue(parsed["valid"], parsed["reasons"])
+            self.assertFalse(parsed["baselineEligible"])
+            self.assertFalse(run.parse_profile_canvas_performance_events("\n".join(json.dumps(e) for e in events), 1, root)["valid"])
+            raw["workloads"].pop()
+            path.write_text(json.dumps(raw), encoding="utf-8")
+            raw_event["measurementSha256"] = run._file_sha256(path)
+            self.assertIn("missing_focused_inputs", parse()["reasons"])
+            path.write_text("{}", encoding="utf-8")
+            self.assertIn("invalid_measurement", parse()["reasons"])
+
+    def test_phase1_descriptive_matrix_preserves_timeouts_and_is_not_final_gate(self):
+        events = [json.loads(line) for line in self.events(iterations=1).splitlines()]
+        complete = next(e for e in events if e["event"] == "profile-canvas-performance-complete")
+        complete.update(event="phase1-evidence-complete", baselineEligible=False, performanceGateEligible=False,
+                        samplingPolicy="phase1-descriptive-v1")
+        identity = next(e for e in events if e["event"] == "device-identity")
+        events.append({**identity, "phase": "baseline", "iteration": 0})
+        raw_event = next(e for e in events if e["event"] == "joint-measurement")
+        raw = raw_event.pop("measurement"); template = raw["workloads"][0]
+        required = run.phase1_required_groups()
+        self.assertEqual(72, len(required))
+        raw["workloads"] = []
+        for fixture, trajectory, pane, cache in required:
+            fallback = ("joint-v1:distributed:50000" if trajectory.endswith("long-document") else
+                        "joint-v1:light:" + trajectory.rsplit("-", 1)[-1] if trajectory.startswith("programmatic-evidence-v1:pdf-pages-") else "joint-v1:mixed:legacy")
+            w = {**template, "fixtureId": fixture or fallback, "trajectoryId": trajectory,
+                 "paneCount": pane, "cacheState": cache, "observedStopId": 1}
+            if trajectory.startswith("input-v1:"):
+                w["input"] = {"version": "input-v1", "source": "test", "trajectoryId": trajectory,
+                    "inputAccepted": True, "navigationFinished": True, "inputDispatchCount": 1,
+                    "durationMs": 0.000001, "startedAtNanos": 1, "finishedAtNanos": 2}
+            raw["workloads"].append(w)
+        raw["workloads"].extend({**template, "fixtureId": fixture, "trajectoryId": "first-open-v1"}
+                                 for fixture in {key[0] for key in required if key[0]})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); path = root / "joint-measurement-1.json"
+            def parse():
+                path.write_text(json.dumps(raw), encoding="utf-8")
+                raw_event.update(measurementFile=path.name, measurementSha256=run._file_sha256(path))
+                return run.parse_focused_canvas_events("\n".join(json.dumps(e) for e in events), root, phase1=True)
+            parsed = parse()
+            self.assertTrue(parsed["valid"], (parsed["reasons"], parsed["measurementErrors"]))
+            self.assertTrue(parsed["phase1EvidenceEligible"])
+            self.assertFalse(parsed["performanceGateEligible"])
+            self.assertFalse(parsed["baselineEligible"])
+            # The raw fixture has a timeout: it stays a timeout, not an artificial success.
+            self.assertEqual("timeout", parsed["perRunMeasurements"][0]["measurement"]["stops"][0]["status"])
+            raw["workloads"].pop(0)
+            self.assertIn("phase1_matrix_missing_or_duplicate", parse()["reasons"])
+
+    @staticmethod
+    def measurement(iteration=1):
+        identity = {
+            "ownerId": "owner-1", "paneId": "pane-1", "noteId": 1, "branchId": "main",
+            "contentRevision": 1, "pdfRevision": 1, "geometryRevision": 1,
+            "viewportGeneration": 1, "viewport": [0, 0, 100, 100], "liveScale": 1.0,
+            "pdfDemandRevision": 1, "inkDemandRevision": 1,
+        }
+        layer = {
+            "layer": "pdf", "applicability": "applicable", "denominator": "visible-page",
+            "requiredArea": 100.0, "missingArea": 0.0, "lowArea": 0.0, "nearHighArea": 0.0,
+            "highArea": 100.0, "vectorArea": 100.0, "invalidContentArea": 0.0,
+            "allHighTilesComplete": True, "contentValid": True,
+            "capacity": {key: 1 for key in run._measurement_contract().CAPACITY_KEYS},
+        }
+        ink = {**layer, "layer": "ink", "denominator": "content-bounds"}
+        return {
+            "schemaVersion": 1, "fixtureVersion": "joint-v1", "trajectoryVersion": "input-v1",
+            "thresholdVersion": "baseline-v1", "clock": "elapsedRealtimeNanos",
+            "completionSignal": "frameCommit", "minimumStopSamples": 20,
+            "thresholds": dict(run._measurement_contract().THRESHOLDS),
+            "stops": [{"stopId": iteration, "ownerId": "owner-1", "paneId": "pane-1", "noteId": 1,
+                       "branchId": "main", "reason": "test", "source": "test", "cacheState": "first-open",
+                       "status": "timeout", "stoppedAtNanos": 1, "terminalAtNanos": 2,
+                       "firstContentFrameAtNanos": None, "firstNoMissingFrameAtNanos": None, "missingUntilNanos": None,
+                       "demandPublishedAtNanos": 1, "frameCommittedAtNanos": 3, "frameToken": iteration,
+                        "failureReason": "test-timeout", "target": identity, "expectedOwners": ["owner-1"], "expectedTargets": [identity], "progress": {}}],
+             "coldViews": [],
+             "frames": [{"frameToken": iteration, "drawnAtNanos": 2, "committedAtNanos": 3,
+                        "panes": [{"identity": identity, "layers": [layer, ink]}]}],
+            "tasks": [{"layer": "pdf", "ownerId": "owner-1", "demandRevision": 1,
+                       "taskId": iteration, "stage": "demand", "timestampNanos": 1}],
+            "workloads": [{"startedAtNanos": 1, "finishedAtNanos": 2, "fixtureId": "fixture", "pdfKind": "none", "inkKind": "none", "paneCount": 1,
+                            "noteId": 1, "ownerId": "owner-1", "fixture": {"name": "fixture"},
+                            "requestedScale": 1.0, "actualScale": 1.0, "cacheState": "first-open",
+                            "processState": "foreground", "documentState": "open", "nativeHandleState": "valid",
+                             "expectedVisibleContent": {"strokeCount": 0, "pageCount": 0, "policy": "fixture", "pageIds": [], "materializedPageIds": []},
+                             "observedVisibleContent": {"strokeCount": 0, "pageCount": 0, "policy": "observed", "pageIds": [], "materializedPageIds": []}, "trajectoryId": "t"}],
+            "overflowCount": 0,
+            "measurementCost": {"sampleCount": 1, "totalNanos": 1, "maxNanos": 1, "retainedBytesEstimate": 1},
+        }
+
     @staticmethod
     def events(iterations=5, exact_high=True):
         events = []
@@ -809,6 +949,12 @@ class ProfileCanvasPerformanceParserTest(unittest.TestCase):
                 ],
             ]
             events.extend({**base, "event": "scenario-result", **scenario} for scenario in scenarios)
+            identity = {"physicalDeviceSerial": "TESTSERIAL01", "buildFingerprint": "fingerprint/test"}
+            events.extend(
+                {**base, "event": "device-identity", "phase": phase, "expected": identity,
+                 "observed": identity, "identityValid": True, "identityError": None}
+                for phase in ("before", "after")
+            )
             events.append({
                 **base,
                 "event": "profile-canvas-performance-complete",
@@ -818,6 +964,7 @@ class ProfileCanvasPerformanceParserTest(unittest.TestCase):
                 "productionPathHit": True,
                 "counters": counters,
             })
+            events.append({**base, "event": "joint-measurement", "measurement": ProfileCanvasPerformanceParserTest.measurement(iteration)})
         return "\n".join(json.dumps(event) for event in events)
 
     def test_requires_five_structurally_complete_production_runs(self):
@@ -854,15 +1001,14 @@ class ProfileCanvasPerformanceParserTest(unittest.TestCase):
         handoff = next(s for s in parsed["scenarioDistributions"] if s["scenario"] == "history-handoff")
         self.assertEqual(3, handoff["metrics"]["counters.historyHighRasterStarts"]["median"])
 
-    def test_rejects_insufficient_runs_and_missing_exact_high(self):
+    def test_rejects_insufficient_runs_but_keeps_phase_one_timeout_baseline(self):
         insufficient = run.parse_profile_canvas_performance_events(self.events(iterations=4))
         self.assertFalse(insufficient["valid"])
         self.assertIn("insufficient_iterations", insufficient["reasons"])
 
         missing_high = run.parse_profile_canvas_performance_events(self.events(exact_high=False))
-        self.assertFalse(missing_high["valid"])
-        self.assertIn("invalid_iteration_run", missing_high["reasons"])
-        self.assertIn("pdf_exact_high_not_converged", missing_high["runs"][0]["reasons"])
+        self.assertTrue(missing_high["valid"])
+        self.assertNotIn("pdf_exact_high_not_converged", missing_high["runs"][0]["reasons"])
 
     def test_rejects_idle_transition_failures(self):
         events = [json.loads(line) for line in self.events().splitlines()]
@@ -950,6 +1096,133 @@ class GuidedStylusDriverTest(unittest.TestCase):
             )
             result = json.loads((artifacts / "guided-result.json").read_text(encoding="utf-8"))
             self.assertEqual("n", result["physicalStylusVisualResult"])
+
+
+class ProfileDeviceIdentityGuardTest(unittest.TestCase):
+    def test_same_device_identity_is_accepted(self):
+        responses = [
+            SimpleNamespace(returncode=0, stdout="TESTSERIAL01\n", stderr=""),
+            SimpleNamespace(returncode=0, stdout="fingerprint/test\n", stderr=""),
+            SimpleNamespace(returncode=0, stdout="TESTSERIAL01\n", stderr=""),
+            SimpleNamespace(returncode=0, stdout="fingerprint/test\n", stderr=""),
+        ]
+        with patch.object(run, "command", side_effect=responses):
+            expected = run.snapshot_device_identity("adb", "47102")
+            observed, error = run.verify_device_identity("adb", "47102", expected)
+        self.assertEqual(expected, observed)
+        self.assertIsNone(error)
+
+    def test_changed_device_identity_fails_closed(self):
+        responses = [
+            SimpleNamespace(returncode=0, stdout="TESTSERIAL01\n", stderr=""),
+            SimpleNamespace(returncode=0, stdout="fingerprint/test\n", stderr=""),
+            SimpleNamespace(returncode=0, stdout="TESTSERIAL02\n", stderr=""),
+            SimpleNamespace(returncode=0, stdout="fingerprint/test\n", stderr=""),
+        ]
+        with patch.object(run, "command", side_effect=responses):
+            expected = run.snapshot_device_identity("adb", "47102")
+            observed, error = run.verify_device_identity("adb", "47102", expected)
+        self.assertEqual("TESTSERIAL02", observed["physicalDeviceSerial"])
+        self.assertIn("device identity changed", error)
+
+    def test_unavailable_identity_fails_closed_with_reason(self):
+        response = SimpleNamespace(returncode=0, stdout="\n", stderr="")
+        with patch.object(run, "command", return_value=response):
+            observed, error = run.verify_device_identity(
+                "adb", "47102", {"physicalDeviceSerial": "TESTSERIAL01", "buildFingerprint": "fp"}
+            )
+        self.assertIsNone(observed)
+        self.assertIn("device identity unavailable", error)
+
+
+class ProfileMeasurementJournalTest(unittest.TestCase):
+    def test_mixed_schema_versions_cannot_be_merged_into_one_measurement(self):
+        first = ProfileCanvasPerformanceParserTest.measurement()
+        second = json.loads(json.dumps(first)); second["schemaVersion"] = 2
+        with tempfile.TemporaryDirectory() as directory:
+            _, error = run._merge_measurement_segments([first, second], Path(directory) / "measurement.json", None)
+        self.assertEqual("incompatible_measurement_segment_header", error)
+
+    def test_invalid_earlier_checkpoint_cost_cannot_be_hidden_by_a_later_valid_cost(self):
+        valid = ProfileCanvasPerformanceParserTest.measurement()
+        for bad in (1.5, True, 2**64):
+            malformed = json.loads(json.dumps(valid)); malformed["measurementCost"]["totalNanos"] = bad
+            with tempfile.TemporaryDirectory() as directory:
+                _, error = run._merge_measurement_segments([malformed, valid], Path(directory) / "measurement.json", None)
+            self.assertEqual("malformed_measurement_segment_cost", error)
+    def test_manifest_parts_use_batched_sync_transport_and_strict_merged_contract(self):
+        original = ProfileCanvasPerformanceParserTest.measurement()
+        source = "/storage/emulated/0/Android/data/com.lavacrafter.notes.profile/files/joint-measurement-r-1.json"
+        def collect(_adb, _serial, *args, **_kwargs):
+            if args[:2] == ("shell", "cat"):
+                self.assertEqual(source, args[2])
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"checkpointVersion": 1, "segmentCount": 2}), stderr="")
+            self.assertEqual("pull", args[0])
+            target = Path(args[-1])
+            for remote in args[1:-1]:
+                (target / remote.rsplit("/", 1)[-1]).write_text(json.dumps(original))
+            return SimpleNamespace(returncode=0, stdout="copied", stderr="")
+        with tempfile.TemporaryDirectory() as directory, patch.object(run, "command", side_effect=collect):
+            merged, error = run._retrieve_profile_measurement("adb", "serial", {"measurementPath": source}, "r", 1, Path(directory) / "measurement.json")
+            self.assertIsNone(error)
+            self.assertEqual(original["stops"], merged["stops"])
+    def test_rolling_logcat_window_retains_start_and_measurement_event_without_replay_duplicates(self):
+        retained, seen = [], {}
+        start = {"event": "start", "elapsedRealtimeMs": 1}
+        measurement = {"event": "measurement-file", "elapsedRealtimeMs": 2}
+        scenario = {"event": "scenario", "elapsedRealtimeMs": 3}
+        complete = {"event": "complete", "elapsedRealtimeMs": 4}
+        for window in ([start, measurement], [measurement, scenario], [scenario, complete]):
+            run._merge_profile_event_window(retained, seen, window)
+        self.assertEqual([start, measurement, scenario, complete], retained)
+
+    def test_true_identical_duplicates_are_not_hidden_by_window_deduplication(self):
+        retained, seen = [], {}
+        event = {"event": "measurement-file", "elapsedRealtimeMs": 1}
+        run._merge_profile_event_window(retained, seen, [event])
+        run._merge_profile_event_window(retained, seen, [event, event])
+        run._merge_profile_event_window(retained, seen, [event, event])
+        self.assertEqual([event, event], retained)
+    def test_segments_replace_snapshots_append_tasks_and_keep_latest_cost(self):
+        first = {"stops": [{"stopId": 1, "status": "pending"}], "frames": [{"frameToken": 2, "state": "awaiting"}],
+                 "workloads": [{"startedAtNanos": 3, "state": "first"}], "coldViews": [{"coldViewId": 4, "state": "pending"}],
+                 "tasks": [{"taskId": 1}], "measurementCost": {"totalNanos": 10}}
+        second = {"stops": [{"stopId": 1, "status": "terminal"}], "frames": [{"frameToken": 2, "state": "committed"}],
+                  "workloads": [{"startedAtNanos": 3, "state": "last"}], "coldViews": [{"coldViewId": 4, "state": "done"}],
+                  "tasks": [{"taskId": 2}], "measurementCost": {"totalNanos": 20}}
+        for segment in (first, second):
+            segment.update(run._measurement_contract().SCHEMA)
+            segment["thresholds"] = dict(run._measurement_contract().THRESHOLDS)
+            segment["measurementCost"].update(sampleCount=1, maxNanos=10, retainedBytesEstimate=1)
+        with tempfile.TemporaryDirectory() as directory:
+            merged, error = run._merge_measurement_segments([first, second], Path(directory) / "report.json", None)
+        self.assertIsNone(error)
+        self.assertEqual("terminal", merged["stops"][0]["status"])
+        self.assertEqual("committed", merged["frames"][0]["state"])
+        self.assertEqual([1, 2], [task["taskId"] for task in merged["tasks"]])
+        self.assertEqual(20, merged["measurementCost"]["totalNanos"])
+
+    def test_duplicate_ids_and_earlier_incompatible_header_cannot_be_hidden(self):
+        first = ProfileCanvasPerformanceParserTest.measurement()
+        second = copy.deepcopy(first)
+        with tempfile.TemporaryDirectory() as directory:
+            first["stops"].append(copy.deepcopy(first["stops"][0]))
+            _, error = run._merge_measurement_segments([first, second], Path(directory) / "report.json", None)
+            self.assertEqual("duplicate_or_invalid_measurement_stops_id", error)
+            first = ProfileCanvasPerformanceParserTest.measurement(); first["schemaVersion"] = 0
+            _, error = run._merge_measurement_segments([first, second], Path(directory) / "report.json", None)
+            self.assertEqual("incompatible_measurement_segment_header", error)
+
+    def test_manifest_count_is_strictly_bounded(self):
+        event = {"measurementPath": f"/sdcard/Android/data/{run.PROFILE_APP_PACKAGE}/files/joint-measurement-r-1.json"}
+        for count in (True, 0, "2"):
+            response = SimpleNamespace(returncode=0, stdout=json.dumps({"checkpointVersion": 1, "segmentCount": count}))
+            with patch.object(run, "command", return_value=response):
+                value, error = run._retrieve_profile_measurement(
+                    "adb", "serial", event, "r", 1, Path(tempfile.gettempdir()) / "journal-test.json"
+                )
+            self.assertIsNone(value)
+            self.assertEqual("malformed_measurement_manifest", error)
 
 
 if __name__ == "__main__":

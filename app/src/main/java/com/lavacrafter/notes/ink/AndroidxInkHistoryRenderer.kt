@@ -107,6 +107,7 @@ data class InkHistoryRenderState(
     val prefetchInteractionHint: HistoryPrefetchInteractionHint = HistoryPrefetchInteractionHint.Idle,
     val prefetchEnvironment: HistoryPrefetchEnvironment = HistoryPrefetchEnvironment(),
 ) {
+    internal var qualityCollector: com.lavacrafter.notes.performance.LayerQualityCollector? = null
     val pageContentsByPageIndex: Map<Int, PageContentData> by lazy(LazyThreadSafetyMode.NONE) {
         pageContents.associateBy(PageContentData::pageIndex)
     }
@@ -258,6 +259,9 @@ enum class ScrollDirection {
 }
 
 interface InkHistoryRenderer {
+    fun measurementDemandRevision(): Long = 0L
+    fun measurementDemandPublishedAtNanos(): Long? = null
+    fun setMeasurementOwner(ownerId: String) = Unit
     fun usesEventDrivenDemand(): Boolean {
         return false
     }

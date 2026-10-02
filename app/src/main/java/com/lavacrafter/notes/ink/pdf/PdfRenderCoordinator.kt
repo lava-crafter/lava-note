@@ -8,6 +8,7 @@ import android.util.Log
 import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.ink.RenderMemoryAllocator
 import com.lavacrafter.notes.ink.RenderMemoryCoordinator
+import com.lavacrafter.notes.performance.RenderTaskProbe
 import java.util.LinkedHashSet
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
@@ -52,6 +53,16 @@ internal class PdfRenderCoordinator(
     private val memoryAllocator: RenderMemoryAllocator? = null,
     private val memoryOwnerId: String = "pdf-test-${OWNER_SEQUENCE.incrementAndGet()}",
 ) : AutoCloseable {
+    private val probe = RenderTaskProbe("pdf", memoryOwnerId)
+
+    fun setMeasurementOwner(ownerId: String) { probe.ownerId = ownerId }
+    fun measurementMemory(): Map<String, Any?> = synchronized(lock) {
+        com.lavacrafter.notes.performance.RenderAllocationProbe.snapshot("pdf", probe.ownerId) + mapOf(
+            "inFlightReservedBytes" to transientLeases.values.sumOf { it.snapshot()?.bytes ?: 0L },
+            "inFlightBytes" to probe.runningEstimatedBytes,
+            "inFlightScope" to "active-output-upper-bound;physical-allocation-reported-separately",
+            "scratchBytes" to 0L, "scratchScope" to "no-separate-canvas-output-scratch;uncontrolled-native-excluded")
+    }
     companion object {
         private const val TAG: String = "PdfRenderCoordinator"
         const val BASE_CACHE_RATIO: Float = 0.25f
@@ -130,6 +141,7 @@ internal class PdfRenderCoordinator(
         val obsoleteRevisions = LinkedHashSet<PdfSourceRevision>()
         synchronized(lock) {
             if (closed || demand.revision < currentDemand.revision) return
+            probe.demand(demand.revision)
             val admissionPlan = publishWorkingSet(demand)
             demand.requiredKeys.forEach { key ->
                 val path = key.sourceRevision.canonicalPath
@@ -160,6 +172,7 @@ internal class PdfRenderCoordinator(
             if (demand.revision !in pressureReplansByRevision) pressureReplansByRevision.clear()
             failures.keys.removeIf { it !in demand.requiredKeys }
             queue.removeIf { it.key !in demand.requiredKeys || it.key.sourceRevision in obsoleteRevisions }
+            probe.retain(queue.keys().toSet() + listOfNotNull(renderingKey), demand.revision)
             obsoleteRevisions.forEach { obsolete ->
                 failures.keys.removeIf { it.sourceRevision == obsolete }
                 terminalSources.remove(obsolete)
@@ -385,6 +398,7 @@ internal class PdfRenderCoordinator(
                     return@forEach
                 }
             }
+            probe.queued(key, currentDemand.revision, currentDemand.requestsByKey.getValue(key).estimatedBytes, currentDemand.priorityByKey.getValue(key).name)
             queue.offer(
                 request = currentDemand.requestsByKey.getValue(key),
                 priority = currentDemand.priorityByKey.getValue(key),
@@ -414,6 +428,7 @@ internal class PdfRenderCoordinator(
                 is RenderMemoryAllocator.Reservation.Granted -> reservation.lease
                 is RenderMemoryAllocator.Reservation.Denied -> {
                     allocatorBlockedKeys += job.key
+                    probe.finish(job.key, currentDemand.revision, "rejected", "budget")
                     if (currentPriority == PdfRasterPriority.VISIBLE_HIGH) {
                         degradedState = PdfDegradedState(
                             demandRevision = currentDemand.revision,
@@ -436,14 +451,23 @@ internal class PdfRenderCoordinator(
     }
 
     private fun render(job: PdfRasterQueueJob, generation: Long) {
+        probe.event(job.key, job.demandRevision, "raster-start", bytes = job.request.estimatedBytes)
         val recordTiming = BuildConfig.DEBUG && Log.isLoggable(TAG, Log.DEBUG)
         val startedNanos = if (recordTiming) SystemClock.elapsedRealtimeNanos() else 0L
-        val result = rasterizer.rasterize(job.request) {
+        val result = com.lavacrafter.notes.performance.NativeRasterProbe.trace(probe, job.key, job.demandRevision) { rasterizer.rasterize(job.request) {
             synchronized(lock) {
                 closed || generation != renderGeneration || renderingKey != job.key || job.key !in currentDemand.requiredKeys ||
                 latestRevisionByPath[job.key.sourceRevision.canonicalPath] != job.key.sourceRevision
             }
-        }
+        } }
+        probe.event(
+            job.key,
+            job.demandRevision,
+            "raster-end",
+            bytes = (result as? PdfBackendRenderResult.Success)?.bitmap?.let {
+                maxOf(it.allocationByteCount.toLong(), it.byteCount.toLong())
+            },
+        )
         complete(job, result, generation)
         if (recordTiming) {
             val bytes = (result as? PdfBackendRenderResult.Success)?.bitmap?.allocationByteCount ?: 0
@@ -470,6 +494,9 @@ internal class PdfRenderCoordinator(
         var pressureEvent: PdfPressureReplan? = null
         var terminalRevision: PdfSourceRevision? = null
         var deferRetry = false
+        var probeStage: String? = null
+        var probeReason: String? = null
+        var probeBytes: Long? = null
         synchronized(lock) {
             if (renderingKey != job.key || renderingGeneration != generation) {
                 if (job.key is PdfHighTileKey) {
@@ -478,6 +505,7 @@ internal class PdfRenderCoordinator(
                 }
                 (result as? PdfBackendRenderResult.Success)?.bitmap?.let(recycleGuard::retire)
                 releaseTransientLeaseLocked(job.key)
+                probe.finish(job.key, job.demandRevision, "stale", "render-generation")
                 return
             }
             renderingKey = null
@@ -497,6 +525,8 @@ internal class PdfRenderCoordinator(
                         }
                         recycleGuard.retire(result.bitmap)
                         releaseTransientLeaseLocked(job.key)
+                        probeStage = "stale"
+                        probeReason = "demand-changed"
                     } else {
                         val leaseReady = prepareResidentLeaseLocked(
                             job.key,
@@ -508,6 +538,9 @@ internal class PdfRenderCoordinator(
                             PdfCacheAdmission.PROTECTED_NO_SPACE
                         }
                         if (admission == PdfCacheAdmission.ADMITTED) {
+                            probeStage = "admitted"
+                            probeBytes = maxOf(result.bitmap.allocationByteCount.toLong(), result.bitmap.byteCount.toLong())
+                            probe.event(job.key, currentDemand.revision, "admitted", bytes = probeBytes)
                             transientLeases.remove(job.key)?.let { lease ->
                                 val bytes = lease.snapshot()?.bytes ?: 0L
                                 memoryConsumer?.retag(
@@ -537,6 +570,8 @@ internal class PdfRenderCoordinator(
                                 listeners = readyListeners.toList()
                             }
                         } else {
+                            probeStage = "rejected"
+                            probeReason = if (leaseReady) admission.name.lowercase() else "budget"
                             recycleGuard.retire(result.bitmap)
                             releaseTransientLeaseLocked(job.key)
                             admissionFailureCount += 1L
@@ -572,6 +607,8 @@ internal class PdfRenderCoordinator(
                 }
 
                 PdfBackendRenderResult.OutOfMemory -> {
+                    probeStage = "rejected"
+                    probeReason = "native-out-of-memory"
                     releaseTransientLeaseLocked(job.key)
                     if (stillCurrent) {
                         failures[job.key] = PdfRasterFailure(
@@ -596,6 +633,8 @@ internal class PdfRenderCoordinator(
                 }
 
                 is PdfBackendRenderResult.RenderError -> {
+                    probeStage = "rejected"
+                    probeReason = "native-render-error"
                     releaseTransientLeaseLocked(job.key)
                     if (stillCurrent) {
                     failures[job.key] = PdfRasterFailure(
@@ -609,6 +648,8 @@ internal class PdfRenderCoordinator(
                 }
 
                 PdfBackendRenderResult.InvalidSource -> {
+                    probeStage = "rejected"
+                    probeReason = "native-invalid-source"
                     releaseTransientLeaseLocked(job.key)
                     if (currentDemandKey) {
                     terminalSources += job.key.sourceRevision
@@ -624,6 +665,8 @@ internal class PdfRenderCoordinator(
                 }
 
                 PdfBackendRenderResult.InvalidPage -> {
+                    probeStage = "rejected"
+                    probeReason = "native-invalid-page"
                     releaseTransientLeaseLocked(job.key)
                     if (stillCurrent) {
                     terminalPages += PdfTerminalPage(job.key.identity, job.key.sourceRevision)
@@ -640,6 +683,8 @@ internal class PdfRenderCoordinator(
                 }
 
                 PdfBackendRenderResult.StaleOrCanceled -> {
+                    probeStage = "stale"
+                    probeReason = "canceled"
                     releaseTransientLeaseLocked(job.key)
                     if (!stillCurrent && job.key is PdfHighTileKey) {
                         staleHighCompletionCount += 1L
@@ -657,7 +702,17 @@ internal class PdfRenderCoordinator(
             highCache.invalidate { it.sourceRevision == revision }
             rasterizer.closeSource(revision)
         }
-        readyEvent?.let { event -> listeners.forEach { it(event) } }
+        try {
+            readyEvent?.let { event ->
+                listeners.forEach {
+                    probe.event(job.key, event.demandRevision, "notify-dispatched")
+                    com.lavacrafter.notes.performance.RenderNotificationProbe.trace(probe.notificationToken(job.key, event.demandRevision)) { it(event) }
+                }
+            }
+        } finally {
+            if (probeStage != "admitted") probeStage?.let { probe.event(job.key, job.demandRevision, it, probeReason, probeBytes) }
+            probe.closeAttempt(job.key)
+        }
         pressureEvent?.let(onPressureReplan)
     }
 

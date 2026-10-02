@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.ink.pdf
 
 import android.graphics.Bitmap
+import com.lavacrafter.notes.performance.RenderAllocationProbe
 import java.util.Collections
 import java.util.IdentityHashMap
 
@@ -22,17 +23,18 @@ internal class PdfBitmapRecycleGuard {
     }
 
     fun retire(bitmap: Bitmap) {
-        val recycleImmediately = synchronized(lock) {
+        val retirement = synchronized(lock) {
             if (bitmap.isRecycled || !retirementInProgress.add(bitmap)) {
-                false
+                0
             } else if (activeDrawPasses > 0) {
                 retiredBitmaps += bitmap
-                false
+                1
             } else {
-                true
+                2
             }
         }
-        if (recycleImmediately) {
+        if (retirement != 0) RenderAllocationProbe.retired(bitmap)
+        if (retirement == 2) {
             try {
                 bitmap.recycleIfNeeded()
             } finally {
@@ -65,8 +67,10 @@ internal class PdfBitmapRecycleGuard {
     }
 
     private fun Bitmap.recycleIfNeeded() {
-        if (!isRecycled) {
-            recycle()
+        try {
+            if (!isRecycled) recycle()
+        } finally {
+            if (isRecycled) RenderAllocationProbe.released(this)
         }
     }
 }

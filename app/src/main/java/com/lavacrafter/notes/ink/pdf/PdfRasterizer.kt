@@ -4,6 +4,7 @@ import android.content.Context
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentOpenResult
+import com.lavacrafter.notes.performance.RenderAllocationProbe
 import java.util.LinkedHashMap
 
 internal interface PdfRasterizer : AutoCloseable {
@@ -46,6 +47,7 @@ internal class PdfPdfiumRasterizer(context: Context) : PdfRasterizer {
                 offsetX = request.offsetX,
                 offsetY = request.offsetY,
                 isCanceled = isCanceled,
+                allocationObserver = RenderAllocationProbe,
             )
 
             PdfiumDocumentOpenResult.InvalidSource -> PdfBackendRenderResult.InvalidSource

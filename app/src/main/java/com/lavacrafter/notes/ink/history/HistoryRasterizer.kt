@@ -9,6 +9,7 @@ import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import com.lavacrafter.notes.performance.RenderAllocationProbe
 
 internal fun interface HistoryRasterizer {
     fun rasterize(request: HistoryRasterRequest, isCanceled: () -> Boolean): HistoryRasterResult
@@ -33,6 +34,7 @@ internal class AndroidHistoryRasterizer(
         } catch (_: OutOfMemoryError) {
             return HistoryRasterResult.Failure
         }
+        RenderAllocationProbe.allocated("ink", bitmap)
         var transfersBitmapOwnership = false
         try {
             val canvas = Canvas(bitmap)
@@ -100,7 +102,13 @@ internal class AndroidHistoryRasterizer(
                 HistoryRasterResult.Success(bitmap, renderedIds)
             }
         } finally {
-            if (!transfersBitmapOwnership && !bitmap.isRecycled) bitmap.recycle()
+            if (!transfersBitmapOwnership) {
+                try {
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                } finally {
+                    if (bitmap.isRecycled) RenderAllocationProbe.released(bitmap)
+                }
+            }
         }
     }
 }

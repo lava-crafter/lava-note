@@ -1,4 +1,9 @@
 package com.lavacrafter.notes
+
+import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
+import com.lavacrafter.notes.performance.LayerQuality
+import com.lavacrafter.notes.performance.QualityRect
+import com.lavacrafter.notes.performance.toQualityRect
 /*
 Copyright 2026 The Lava Note Authors
 
@@ -207,6 +212,55 @@ class HistoryCanvasView : View {
     private var lastLoggedPdfRenderStateSignature: String? = null
     private var historyFrameId: Long = 0L
     private var latestHistoryTileDiagnostics: HistoryTileFrameDiagnostics? = null
+    private var measuredLayerQuality: LayerQuality? = null
+    private var measuredLayerStamp: List<Any?>? = null
+    private var measuredLayerFrameToken = 0L
+    internal var onMeasurementDemandPublished: ((String, Long, Long) -> Unit)? = null
+    private var lastMeasuredInkPublicationAtNanos: Long? = null
+    internal var onMeasurementDrawn: ((Long) -> Unit)? = null
+    internal val measurementDemandRevision: Long
+        get() = if (renderPageBackgrounds) pageBackgroundRenderer.measurementDemandRevision else historyRenderer.measurementDemandRevision()
+    internal val measurementPdfRevision: Long get() = pageBackgroundRenderer.measurementSourceRevision
+    internal fun setMeasurementOwner(ownerId: String) {
+        pageBackgroundRenderer.setMeasurementOwner(ownerId)
+        historyRenderer.setMeasurementOwner(ownerId)
+    }
+    private fun measurementViewStamp(): List<Any?> = listOf(noteId, activeBranchId,
+        drawingData?.contentRevision, hiddenStrokeIdentityGeneration, pageLayout?.renderSignature,
+        viewportTransform, viewportRect?.toQualityRect(), if (renderPageBackgrounds) measurementPdfRevision else 0L)
+    internal fun measuredDisplayQuality(frameToken: Long = Long.MAX_VALUE): LayerQuality? =
+        measuredLayerQuality?.takeIf { measuredLayerFrameToken <= frameToken && measuredLayerStamp == measurementViewStamp() }
+    internal fun measurementDisplayFailure(frameToken: Long): String? {
+        if (measuredLayerQuality == null) return "no-measured-display-list"
+        if (measuredLayerFrameToken > frameToken) return "future-traversal"
+        val current = measurementViewStamp()
+        val fields = listOf("note", "branch", "content", "hidden-strokes", "layout", "transform", "viewport", "pdf-source")
+        val changed = current.indices.firstOrNull { measuredLayerStamp?.getOrNull(it) != current[it] }
+        return changed?.let { "display-stamp-${fields[it]}-changed" }
+    }
+    internal fun measurementDisplayState(): Map<String, Any?> = mapOf(
+        "viewport" to measurementViewport().asList(), "liveScale" to measurementLiveScale,
+        "failureReason" to measurementDisplayFailure(Long.MAX_VALUE), "lastDrawFrameToken" to measuredLayerFrameToken,
+        "lastDrawQuality" to measuredLayerQuality?.asMap(),
+        "lastDrawViewport" to (measuredLayerStamp?.getOrNull(6) as? QualityRect)?.asList())
+    internal val measurementContentRevision: Long get() = drawingData?.contentRevision ?: 0L
+    internal fun measurementViewport(): com.lavacrafter.notes.performance.QualityRect {
+        val transform = viewportTransform
+        val left = transform.screenOriginDocumentX
+        val originY = transform.screenOriginDocumentY
+        val endY = originY + (if (transform.invertYAxis) -1 else 1) * height / transform.safeScale.toDouble()
+        return com.lavacrafter.notes.performance.QualityRect(left, minOf(originY, endY),
+            left + width / transform.safeScale.toDouble(), maxOf(originY, endY))
+    }
+    internal val measurementLiveScale: Double get() = viewportTransform.safeScale.toDouble()
+    internal fun clearRasterCachesForMeasurement(): Map<String, Any?> {
+        check(com.lavacrafter.notes.BuildConfig.ENABLE_CANVAS_MEASUREMENT_DETAILS)
+        val pdf = pageBackgroundRenderer.clearRasterCachesForMeasurement()
+        historyRenderer.clearCache()
+        measuredLayerQuality = null
+        measuredLayerStamp = null
+        return pdf + mapOf("inkRasterBytes" to historyRenderer.residentBitmapBytes())
+    }
     private var pendingHistoryInvalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.Full
     private var hiddenStrokeIdentityGeneration: Long = 0L
     private var cachedHiddenStrokeIdentityGeneration: Long = Long.MIN_VALUE
@@ -521,7 +575,8 @@ class HistoryCanvasView : View {
 
     private fun handleHistoryTileCached(event: HistoryTileCachedEvent) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            post { handleHistoryTileCached(event) }
+            val token = com.lavacrafter.notes.performance.RenderNotificationProbe.current()
+            post { com.lavacrafter.notes.performance.RenderNotificationProbe.trace(token) { handleHistoryTileCached(event) } }
             return
         }
         publishHistoryUiUpdate(HistorySnapshotUiUpdatePolicy.resolve(event, historySnapshotUiUpdateContext()))
@@ -558,6 +613,8 @@ class HistoryCanvasView : View {
             )
         }
         pageBackgroundRenderer.onPdfDemandPublished = {
+            onMeasurementDemandPublished?.invoke("pdf", pageBackgroundRenderer.measurementDemandRevision,
+                android.os.SystemClock.elapsedRealtimeNanos())
             publishPdfUiUpdate(
                 PdfSnapshotUiUpdate(
                     scheduleViewportPlan = false,
@@ -1323,6 +1380,20 @@ class HistoryCanvasView : View {
             settledIdleDurationMs = settledIdleDurationMs(),
             prefetchEnvironment = resolveHistoryPrefetchEnvironment(),
         )
+        val measurementStarted = if (CanvasPerformanceMetrics.measurement != null) android.os.SystemClock.elapsedRealtimeNanos() else 0L
+        val collector = if (CanvasPerformanceMetrics.measurement != null) this.viewportRect?.let { rect ->
+            com.lavacrafter.notes.performance.LayerQualityCollector(
+                if (renderPageBackgrounds) "pdf" else "ink", rect.toQualityRect(), viewportTransform.safeScale.toDouble(),
+            )
+        } else null
+        if (renderPageBackgrounds) {
+            collector?.required(pageLayout?.visiblePageSpecs(this.viewportRect ?: RectF())?.filter {
+                it.content.type == com.lavacrafter.notes.data.PageContentType.PDF
+            }?.map { pageLayout!!.pageRect(it).toQualityRect() })
+        }
+        historyRenderState.qualityCollector = collector
+        if (renderPageBackgrounds && collector != null) pageBackgroundRenderer.populateMeasurementCapacity(collector, historyRenderState)
+        val measurementSetupNanos = if (collector != null) android.os.SystemClock.elapsedRealtimeNanos() - measurementStarted - collector.measurementNanos else 0L
         clearBeforeHistoryRender(canvas, historyRenderState)
         logHistoryFrame(
             "historyFrameStart: frame=$historyFrameId revision=$currentRevision interacting=$effectiveInteracting interaction=$viewportInteraction cacheOnly=$effectiveCacheOnlyComposition fastScroll=$isFastScrolling zoomOut=$pdfZoomingOutActive scaleUnsettled=$viewportScaleUnsettled renderScaleBucket=$renderScaleBucket historyRenderScaleBucket=$effectiveHistoryRenderScaleBucket viewportRect=$viewportRect"
@@ -1335,8 +1406,16 @@ class HistoryCanvasView : View {
             // plan runs. Do not present a frame against an older scene: non-append changes have no
             // safe retained-scene fallback and would otherwise make the entire ink layer vanish.
             historyRenderer.prepare(historyRenderState)
+            notifyMeasuredInkDemandPublished()
         }
         historyRenderer.render(canvas, historyRenderState)
+        if (collector != null) {
+            measuredLayerQuality = collector.finish()
+            measuredLayerStamp = measurementViewStamp()
+            measuredLayerFrameToken = com.lavacrafter.notes.performance.CanvasMeasurementTraversal.current(rootView)
+            CanvasPerformanceMetrics.measurement?.cost(measurementSetupNanos + collector.measurementNanos, measuredLayerFrameToken, "draw-measurement")
+            onMeasurementDrawn?.invoke(measuredLayerFrameToken)
+        }
         val diagnostics = latestHistoryTileDiagnostics
         val movingCoverageIncomplete =
             viewportInteraction != HistoryViewportInteraction.Settled &&
@@ -1369,6 +1448,13 @@ class HistoryCanvasView : View {
         } else {
             cancelSettleInvalidate()
         }
+    }
+
+    private fun notifyMeasuredInkDemandPublished() {
+        val publishedAt = historyRenderer.measurementDemandPublishedAtNanos() ?: return
+        if (publishedAt == lastMeasuredInkPublicationAtNanos) return
+        lastMeasuredInkPublicationAtNanos = publishedAt
+        onMeasurementDemandPublished?.invoke("ink", historyRenderer.measurementDemandRevision(), publishedAt)
     }
 
     private fun clearViewBounds(canvas: android.graphics.Canvas) {
@@ -1436,6 +1522,7 @@ class HistoryCanvasView : View {
                     deferCacheMisses = safeMotion.state == CanvasViewportMotionState.RealtimeInk,
                 ),
             )
+            notifyMeasuredInkDemandPublished()
             return CanvasRenderUiUpdate(
                 invalidateResources = if (historyRenderer.cacheRevision() != previousPresentation) {
                     setOf(CanvasRenderResourceKind.InkHistory)

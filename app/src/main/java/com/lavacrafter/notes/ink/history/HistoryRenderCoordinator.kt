@@ -4,6 +4,7 @@ import android.content.ComponentCallbacks2
 import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.ink.RenderMemoryAllocator
 import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
+import com.lavacrafter.notes.performance.RenderTaskProbe
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
@@ -25,6 +26,16 @@ internal class HistoryRenderCoordinator(
     private val memoryAllocator: RenderMemoryAllocator? = null,
     private val memoryOwnerId: String = "history-test-${OWNER_SEQUENCE.incrementAndGet()}",
 ) : AutoCloseable {
+    private val probe = RenderTaskProbe("ink", memoryOwnerId)
+
+    fun setMeasurementOwner(ownerId: String) { probe.ownerId = ownerId }
+    fun measurementMemory(): Map<String, Any?> = synchronized(lock) {
+        com.lavacrafter.notes.performance.RenderAllocationProbe.snapshot("ink", probe.ownerId) + mapOf(
+            "inFlightReservedBytes" to transientLeases.values.sumOf { it.snapshot()?.bytes ?: 0L },
+            "inFlightBytes" to probe.runningEstimatedBytes,
+            "inFlightScope" to "active-output-upper-bound;physical-allocation-reported-separately",
+            "scratchBytes" to 0L, "scratchScope" to "output-padding-included;native-ink-meshes-excluded")
+    }
     private companion object {
         val OWNER_SEQUENCE = AtomicLong(0L)
     }
@@ -96,6 +107,8 @@ internal class HistoryRenderCoordinator(
     private var degradedState: HistoryDegradedState? = null
     private var closed = false
 
+    fun measurementDemandPublishedAtNanos(): Long? = probe.demandPublishedAtNanos
+
     fun publishDemand(
         requestedDemand: HistoryTileDemand,
         reusablePages: Map<HistoryPageIdentity, HistoryPageIdentity> = emptyMap(),
@@ -103,6 +116,7 @@ internal class HistoryRenderCoordinator(
         val demand = fitDemandToBudget(requestedDemand)
         synchronized(lock) {
             if (closed || demand.revision < minimumDemandRevision) return demand
+            probe.demand(demand.revision)
             val previousIdentity = currentDemand?.contentIdentity
             val retainedPageKeys = if (previousIdentity != null && previousIdentity != demand.contentIdentity &&
                 demand.mutationKind == HistoryMutationKind.DESTRUCTIVE &&
@@ -188,6 +202,7 @@ internal class HistoryRenderCoordinator(
                 updateSameContentPresentationLocked(demand)
             }
             queue.removeIf { it.key !in demand.requestsByKey }
+            probe.retain(demand.requestsByKey.keys + listOfNotNull(renderingKey), demand.revision)
             failures.keys.removeIf { it !in demand.requestsByKey || failures.getValue(it) < demand.revision }
             demand.requiredRequests.forEach { request ->
                 if (queue.contains(request.key)) queue.offer(request, demand.revision)
@@ -437,6 +452,7 @@ internal class HistoryRenderCoordinator(
             if (isCached(request.key) || queue.contains(request.key) || renderingKey == request.key ||
                 failures[request.key] == demand.revision
             ) return@forEach
+            probe.queued(request.key, demand.revision, request.estimatedBytes, request.priority.name)
             queue.offer(request, demand.revision)
         }
     }
@@ -456,6 +472,7 @@ internal class HistoryRenderCoordinator(
                 is RenderMemoryAllocator.Reservation.Granted -> reservation.lease
                 is RenderMemoryAllocator.Reservation.Denied -> {
                     allocatorBlockedKeys += job.key
+                    probe.finish(job.key, demand.revision, "rejected", "budget")
                     if (job.request.priority == HistoryRasterPriority.VISIBLE_HIGH) {
                         degradedState = HistoryDegradedState(
                             demandRevision = demand.revision,
@@ -479,8 +496,9 @@ internal class HistoryRenderCoordinator(
     }
 
     private fun render(job: HistoryRasterQueueJob, generation: Long) {
+        probe.event(job.key, job.demandRevision, "raster-start", bytes = job.request.estimatedBytes)
         if (job.key is HistoryHighKey) CanvasPerformanceMetrics.recordHistoryHighRasterStart()
-        val result = try {
+        val result = com.lavacrafter.notes.performance.NativeRasterProbe.trace(probe, job.key, job.demandRevision) { try {
             rasterizer.rasterize(job.request) {
                 synchronized(lock) {
                     shouldCancelRasterLocked(job, generation)
@@ -490,7 +508,15 @@ internal class HistoryRenderCoordinator(
             HistoryRasterResult.Failure
         } catch (_: Exception) {
             HistoryRasterResult.Failure
-        }
+        } }
+        probe.event(
+            job.key,
+            job.demandRevision,
+            "raster-end",
+            bytes = (result as? HistoryRasterResult.Success)?.bitmap?.let {
+                maxOf(it.allocationByteCount.toLong(), it.byteCount.toLong())
+            },
+        )
         if (job.key is HistoryHighKey && result is HistoryRasterResult.Success) {
             CanvasPerformanceMetrics.recordHistoryHighRasterCompletion()
         }
@@ -499,11 +525,15 @@ internal class HistoryRenderCoordinator(
 
     private fun complete(job: HistoryRasterQueueJob, result: HistoryRasterResult, generation: Long) {
         var ready: HistoryResourceReady? = null
+        var probeStage: String? = null
+        var probeReason: String? = null
+        var probeBytes: Long? = null
         synchronized(lock) {
             if (renderingKey != job.key || renderingGeneration != generation) {
                 staleCompletionCount += 1L
                 recycleResult(result)
                 releaseTransientLeaseLocked(job.key)
+                probe.finish(job.key, job.demandRevision, "stale", "render-generation")
                 return
             }
             renderingKey = null
@@ -515,6 +545,7 @@ internal class HistoryRenderCoordinator(
                 job.key.pageIdentity.content == demand.contentIdentity
             when (result) {
                 is HistoryRasterResult.Success -> if (contentStillCurrent) {
+                    probeBytes = result.bitmap?.let { maxOf(it.allocationByteCount.toLong(), it.byteCount.toLong()) }
                     val snapshot = HistoryBitmapSnapshot(
                         key = job.key,
                         bitmap = result.bitmap,
@@ -531,6 +562,8 @@ internal class HistoryRenderCoordinator(
                         AdmissionResult(HistoryCacheAdmission.PROTECTED_NO_SPACE)
                     }
                     if (admission.admission == HistoryCacheAdmission.ADMITTED) {
+                        probeStage = "admitted"
+                        probe.event(job.key, demand!!.revision, "admitted", bytes = probeBytes ?: 0L)
                         transientLeases.remove(job.key)?.let { lease ->
                             val bytes = lease.snapshot()?.bytes ?: 0L
                             memoryConsumer?.retag(
@@ -568,6 +601,8 @@ internal class HistoryRenderCoordinator(
                             )
                         }
                     } else {
+                        probeStage = "rejected"
+                        probeReason = if (leaseReady) admission.admission.name.lowercase() else "budget"
                         admissionFailureCount += 1L
                         result.bitmap?.let(recycleGuard::retire)
                         releaseTransientLeaseLocked(job.key)
@@ -601,12 +636,16 @@ internal class HistoryRenderCoordinator(
                         }
                     }
                 } else {
+                    probeStage = "stale"
+                    probeReason = "demand-changed"
                     staleCompletionCount += 1L
                     recycleResult(result)
                     releaseTransientLeaseLocked(job.key)
                 }
 
                 HistoryRasterResult.Failure -> {
+                    probeStage = "rejected"
+                    probeReason = "native-render-error"
                     releaseTransientLeaseLocked(job.key)
                     if (contentStillCurrent && currentRequest != null) {
                         failures[job.key] = demand.revision
@@ -623,6 +662,8 @@ internal class HistoryRenderCoordinator(
                     }
                 }
                 HistoryRasterResult.StaleOrCanceled -> {
+                    probeStage = "stale"
+                    probeReason = "canceled"
                     releaseTransientLeaseLocked(job.key)
                     staleCompletionCount += 1L
                 }
@@ -635,7 +676,15 @@ internal class HistoryRenderCoordinator(
                 pumpLocked()
             }
         }
-        ready?.let(onResourceReady)
+        try {
+            ready?.let {
+                probe.event(job.key, it.demandRevision, "notify-dispatched")
+                com.lavacrafter.notes.performance.RenderNotificationProbe.trace(probe.notificationToken(job.key, it.demandRevision)) { onResourceReady(it) }
+            }
+        } finally {
+            if (probeStage != "admitted") probeStage?.let { probe.event(job.key, job.demandRevision, it, probeReason, probeBytes) }
+            probe.closeAttempt(job.key)
+        }
     }
 
     private fun shouldCancelRasterLocked(job: HistoryRasterQueueJob, generation: Long): Boolean {
