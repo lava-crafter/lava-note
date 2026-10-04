@@ -32,6 +32,12 @@ import org.json.JSONObject
 
 /** RAM-only, debug-only production View diagnostic; not a touch/PDF/multi-pane acceptance. */
 class HistoryEditCostActivity : Activity() {
+    companion object {
+        // Fixture preparation is outside measurement. Reuse immutable SDK geometry to avoid
+        // repeatedly generating 5k native shapes and heating the device before each edit.
+        private val fixtures = linkedMapOf<Int, List<Stroke>>()
+        internal fun clearFixtures() { fixtures.clear() }
+    }
     internal data class DrawEvent(val request: Long, val vsync: Long, val timelineId: Long, val start: Long, val end: Long,
         val revision: Long, val sample: HistoryEditCostProbe.Sample?)
     internal data class FrameEvent(val vsync: Long, val timelineId: Long, val actualVsync: Long, val total: Long, val draw: Long, val sync: Long,
@@ -50,7 +56,7 @@ class HistoryEditCostActivity : Activity() {
     private var requestSequence = 0L
     private var requestedVsync = 0L
     private var requestedTimelineId = -1L
-    private val metricsThread = HandlerThread("history-frame-metrics")
+    private val metricsThread = HandlerThread("history-frame-metrics", android.os.Process.THREAD_PRIORITY_DISPLAY)
     private var requestedId = 0L
     private var sampleReady: CountDownLatch? = null
     internal var gateTimedOut = false; private set
@@ -60,6 +66,12 @@ class HistoryEditCostActivity : Activity() {
     internal val count get() = intent.getIntExtra("count", 1000)
     internal val blocked get() = intent.getBooleanExtra("blocked", true)
     internal val instrumented get() = intent.getBooleanExtra("instrumented", true)
+    internal val episodeId get() = intent.getIntExtra("episode", 0)
+    internal val pairId get() = intent.getIntExtra("pair", 0)
+    private var editStartedNanos = 0L
+    private var runtimeBefore: Map<String, String>? = null
+    private var frameCaptureStartedNanos = 0L
+    private var frameCaptureStoppedNanos = 0L
     internal val refreshRateHz get() = history.display?.refreshRate?.toDouble()
     private val listener = android.view.Window.OnFrameMetricsAvailableListener { _, metrics, drops ->
         val record = FrameEvent(metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP),
@@ -76,18 +88,22 @@ class HistoryEditCostActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         require(count == 1000 || count == 5000)
-        val manager = StrokeManager()
-        val brush = Brush(ToolType.PEN, Color.argb(128, 0, 80, 220), .7f)
-        val survivors = (0 until count).map { id ->
-            val x = 30f + (id % 270) * 2f; val y = 35f + (id / 270) * 7f
-            checkNotNull(manager.buildStrokeFromPoints(id, brush,
-                listOf(StrokePoint(x, y, 1f, 0), StrokePoint(x + .8f, y + 4f, 1f, 8)), 0))
+        val strokes = fixtures.getOrPut(count) {
+            val manager = StrokeManager()
+            val brush = Brush(ToolType.PEN, Color.argb(128, 0, 80, 220), .7f)
+            val survivors = (0 until count).map { id ->
+                val x = 30f + (id % 270) * 2f; val y = 35f + (id / 270) * 7f
+                checkNotNull(manager.buildStrokeFromPoints(id, brush,
+                    listOf(StrokePoint(x, y, 1f, 0), StrokePoint(x + .8f, y + 4f, 1f, 8)), 0))
+            }
+            val overlap = checkNotNull(manager.buildStrokeFromPoints(count, brush.copy(color = Color.argb(128, 220, 0, 80)),
+                listOf(StrokePoint(300f, 60f, 1f, 0), StrokePoint(540f, 160f, 1f, 20)), 0))
+            val deleted = checkNotNull(manager.buildStrokeFromPoints(count + 1, brush.copy(color = Color.RED, size = 1f),
+                listOf(StrokePoint(20f, 20f, 1f, 0), StrokePoint(580f, 200f, 1f, 20)), 0))
+            survivors + overlap + deleted
         }
-        val overlap = checkNotNull(manager.buildStrokeFromPoints(count, brush.copy(color = Color.argb(128, 220, 0, 80)),
-            listOf(StrokePoint(300f, 60f, 1f, 0), StrokePoint(540f, 160f, 1f, 20)), 0))
-        erased = checkNotNull(manager.buildStrokeFromPoints(count + 1, brush.copy(color = Color.RED, size = 1f),
-            listOf(StrokePoint(20f, 20f, 1f, 0), StrokePoint(580f, 200f, 1f, 20)), 0))
-        data.strokes.addAll(survivors + overlap + erased)
+        erased = strokes.last()
+        data.strokes.addAll(strokes)
         initialRevision = data.contentRevision
         val background = PageBackgroundRenderer(this)
         val rasterizer = AndroidHistoryRasterizer()
@@ -135,12 +151,18 @@ class HistoryEditCostActivity : Activity() {
         // Do not enqueue metrics behind long UI draws: the observer's reusable native buffer
         // can otherwise produce repeated/latest records instead of the original event.
         metricsThread.start()
-        window.addOnFrameMetricsAvailableListener(listener, Handler(metricsThread.looper))
     }
 
     /** Called on UI, mutation performed at the requested vsync before this frame's traversal. */
     internal fun requestDraw(erase: Boolean): CountDownLatch {
         check(sampleReady == null)
+        if (erase) {
+            check(frameCaptureStartedNanos == 0L)
+            // Observe edits, not unrelated Activity/fixture construction. A new native observer
+            // cannot carry setup's dropped-report counter into the edit measurement window.
+            frameCaptureStartedNanos = System.nanoTime()
+            window.addOnFrameMetricsAvailableListener(listener, Handler(metricsThread.looper))
+        }
         val latch = CountDownLatch(1)
         fun request(vsync: Long, timelineId: Long) {
             requestedVsync = vsync; requestedId = ++requestSequence
@@ -149,6 +171,8 @@ class HistoryEditCostActivity : Activity() {
             initialReady = true
             if (erase) {
                 probe.clear()
+                runtimeBefore = android.os.Debug.getRuntimeStats()
+                editStartedNanos = System.nanoTime()
                 val lock = data.lock.writeLock(); lock.lock()
                 try { data.strokes.remove(erased) } finally { lock.unlock() }
                 history.removeStrokes(listOf(erased))
@@ -166,13 +190,40 @@ class HistoryEditCostActivity : Activity() {
     internal fun records(): List<DrawEvent> = draws.toList()
     internal fun frameRecords(): List<FrameEvent> = synchronized(frames) { frames.toList() }
     internal fun releaseGate() { releaseHigh.countDown() }
+    internal fun stopFrameCapture() {
+        check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
+        if (frameCaptureStartedNanos != 0L && frameCaptureStoppedNanos == 0L) {
+            frameCaptureStoppedNanos = System.nanoTime()
+            window.removeOnFrameMetricsAvailableListener(listener)
+            metricsThread.quitSafely()
+        }
+    }
+    internal fun awaitMetricsClosed() {
+        metricsThread.join(2_000L)
+        check(!metricsThread.isAlive) { "Frame metrics thread did not drain after activity close" }
+    }
 
     internal fun report(): JSONObject = JSONObject().apply {
         put("schemaVersion", 1); put("fixtureVersion", "dense-large-dirty-v1")
-        put("trajectoryVersion", "isolated-history-view-vsync-v1")
-        put("measurementVersion", "sampled-sdk-timeline-exact-repeat-v3")
+        put("trajectoryVersion", "independent-edit-episode-v2")
+        put("measurementVersion", "paired-sdk-edit-window-actual-vsync-v9")
+        put("frameCaptureScope", "before-first-request-through-third-request-callback-delivery")
+        put("frameCaptureStartedNanos", frameCaptureStartedNanos)
+        put("frameCaptureStoppedNanos", frameCaptureStoppedNanos)
         put("scope", "hardware-history-view-no-pdf-no-touch-not-joint-acceptance")
         put("density", count); put("blocked", blocked); put("instrumented", instrumented)
+        put("episodeId", episodeId); put("pairId", pairId)
+        put("noteId", -113); put("branchId", "isolated-phase2-hardware")
+        put("sourceInstanceId", System.identityHashCode(data))
+        put("viewport", org.json.JSONArray(listOf(0, 0, 600, 240))); put("liveScale", 1)
+        put("initialState", "new-activity-warm-raster-shared-immutable-sdk-fixture")
+        put("metricsThreadPriority", android.os.Process.THREAD_PRIORITY_DISPLAY)
+        put("setupStableThermalMillis", 2000)
+        put("editStartedNanos", editStartedNanos)
+        put("runtimeBefore", JSONObject(runtimeBefore.orEmpty()))
+        put("runtimeAfter", JSONObject(android.os.Debug.getRuntimeStats()))
+        put("nativeHeapAllocatedBytes", android.os.Debug.getNativeHeapAllocatedSize())
+        put("javaHeapUsedBytes", Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory())
         put("refreshRateHz", refreshRateHz ?: JSONObject.NULL)
         put("deviceModel", android.os.Build.MODEL); put("systemFingerprint", android.os.Build.FINGERPRINT)
         put("variant", "debug"); put("orientation", resources.configuration.orientation)
@@ -181,9 +232,15 @@ class HistoryEditCostActivity : Activity() {
         put("probeOverflow", probe.overflowCount); put("frameOverflow", frameOverflow)
         put("gateTimedOut", gateTimedOut)
         put("draws", org.json.JSONArray(draws.map { d -> JSONObject().apply {
-            put("request", d.request); put("vsyncNanos", d.vsync); put("startNanos", d.start); put("endNanos", d.end)
-            put("timelineId", d.timelineId)
+            put("request", d.request); put("callbackFrameTimeNanos", d.vsync); put("startNanos", d.start); put("endNanos", d.end)
+            put("preferredTimelineId", d.timelineId)
             put("contentRevision", d.revision); put("firstEdit", d.request == 1L)
+            put("drawRole", when {
+                d.request == 1L -> "first-edit"
+                blocked -> "blocked-repeat"
+                d.request == 2L -> "early-repeat"
+                else -> "settled-high"
+            })
             val s = d.sample
             put("hardware", true)
             if (s != null) {
@@ -195,6 +252,11 @@ class HistoryEditCostActivity : Activity() {
                 put("matrixBuildCount", s.matrixBuildCount); put("dirtyRegionCount", s.dirtyRegionCount)
                 put("remainingRepairArea", s.remainingRepairArea); put("planRebuildCount", s.planRebuildCount)
                 put("candidatePlanNanos", s.candidatePlanNanos); put("clipNanos", s.clipNanos); put("matrixNanos", s.matrixNanos)
+                put("sampledIterationNanos", s.sampledIterationNanos); put("sampledCandidateCount", s.sampledCandidateCount)
+                put("sdkFailedStrokeCount", s.sdkFailedStrokeCount); put("prepareCallCount", s.prepareCallCount)
+                put("prepareFirstSequence", s.prepareFirstSequence); put("prepareLastSequence", s.prepareLastSequence)
+                put("prepareFirstRevision", s.prepareFirstRevision); put("prepareLastRevision", s.prepareLastRevision)
+                put("prepareRevisionChangeCount", s.prepareRevisionChangeCount)
             }
         } }))
         put("frames", org.json.JSONArray(frameRecords().map { f -> JSONObject().apply {

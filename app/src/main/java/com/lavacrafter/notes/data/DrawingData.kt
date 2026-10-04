@@ -209,6 +209,8 @@ class PageIndexedStrokeList(
     internal fun historyMutationVersion(): Long = historyMutationVersion
 
     internal fun historyOrderFor(stroke: Stroke): Long? = strokeOrderById[stroke.id]
+    /** Caller holds DrawingData's read lock, as for other index reads. */
+    internal fun containsHistoryStrokeId(id: Int): Boolean = id in strokeOrderById
 
     fun strokesInPage(pageIndex: Int, viewportRect: RectF? = null, pageRect: RectF? = null): List<Stroke> {
         val pageStrokes = strokesByPage[pageIndex] ?: return emptyList()

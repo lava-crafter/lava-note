@@ -139,7 +139,7 @@ internal class BaseHighInkHistoryRenderer(
     override fun prepare(state: InkHistoryRenderState) {
         val costStarted = if (costProbe != null) System.nanoTime() else 0L
         try { prepareFrame(state) } finally {
-            costProbe?.prepared(System.nanoTime() - costStarted)
+            costProbe?.prepared(System.nanoTime() - costStarted, state.contentRevision)
         }
     }
 
@@ -396,6 +396,17 @@ internal class BaseHighInkHistoryRenderer(
         strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
     ) {
         costProbe?.begin(state.contentRevision, coordinator.presentationGeneration(), canvas.isHardwareAccelerated)
+        try {
+            prepareDrawMeasurement(state)
+            renderFrame(canvas, state, strokeDrawer)
+        } finally {
+            activeQualityCollector = null
+            activeDrawViewport = null
+            costProbe?.end()
+        }
+    }
+
+    private fun prepareDrawMeasurement(state: InkHistoryRenderState) {
         costProbe?.planRebuildCount = pendingPlanRebuildCount
         pendingPlanRebuildCount = 0
         activeDrawViewport = state.viewportRect?.let(HistoryRect::from)
@@ -423,11 +434,6 @@ internal class BaseHighInkHistoryRenderer(
                 pages, collector.viewport, maxOf(collector.liveScale, demand?.targetHighBucket?.rasterScale?.toDouble() ?: collector.liveScale),
                 padding = HistoryTilePlanner.HIGH_RENDER_PADDING_PX)
             collector.addMeasurementCost(android.os.SystemClock.elapsedRealtimeNanos() - started)
-        }
-        try { renderFrame(canvas, state, strokeDrawer) } finally {
-            activeQualityCollector = null
-            activeDrawViewport = null
-            costProbe?.end()
         }
     }
 
@@ -1017,42 +1023,56 @@ internal class BaseHighInkHistoryRenderer(
             var visited = 0
             selected
                 .forEach { candidate ->
-                    val snapshot = candidate.snapshot
-                    if (canvas.quickReject(candidate.bounds)) return@forEach
-                    val stroke = snapshot.stroke
-                    val buildsMatrix = if (stroke.coordinateSpace == StrokeCoordinateSpace.PageLocal)
-                        localMatrix == null else globalMatrix == null
-                    val matrixStarted = if (costProbe != null && buildsMatrix) System.nanoTime() else 0L
-                    val matrix = if (stroke.coordinateSpace == StrokeCoordinateSpace.PageLocal) {
-                        localMatrix ?: StrokeSpaceHelper.strokeToScreenMatrix(stroke, pageRect, state.viewportTransform)
-                            ?.also { localMatrix = it; costProbe?.let { p -> p.matrixBuildCount++ } }
-                    } else {
-                        globalMatrix ?: StrokeSpaceHelper.strokeToScreenMatrix(stroke, pageRect, state.viewportTransform)
-                            ?.also { globalMatrix = it; costProbe?.let { p -> p.matrixBuildCount++ } }
-                    } ?: run { measurementFailed = true; return@forEach }
-                    if (matrixStarted != 0L) costProbe?.let { it.matrixNanos += System.nanoTime() - matrixStarted }
-                    val strokeSave = canvas.save()
+                    val sampleCandidate = costProbe != null && visited++ % 64 == costProbe.sampleOffset
+                    val iterationStarted = if (sampleCandidate) System.nanoTime() else 0L
                     try {
-                        if (stroke.coordinateSpace == StrokeCoordinateSpace.PageLocal) {
-                            canvas.translate(pageRect.left, pageRect.top)
+                        val snapshot = candidate.snapshot
+                        if (canvas.quickReject(candidate.bounds)) return@forEach
+                        val stroke = snapshot.stroke
+                        val buildsMatrix = if (stroke.coordinateSpace == StrokeCoordinateSpace.PageLocal)
+                            localMatrix == null else globalMatrix == null
+                        val matrixStarted = if (costProbe != null && buildsMatrix) System.nanoTime() else 0L
+                        val matrix = if (stroke.coordinateSpace == StrokeCoordinateSpace.PageLocal) {
+                            localMatrix ?: StrokeSpaceHelper.strokeToScreenMatrix(stroke, pageRect, state.viewportTransform)
+                                ?.also { localMatrix = it; costProbe?.let { p -> p.matrixBuildCount++ } }
+                        } else {
+                            globalMatrix ?: StrokeSpaceHelper.strokeToScreenMatrix(stroke, pageRect, state.viewportTransform)
+                                ?.also { globalMatrix = it; costProbe?.let { p -> p.matrixBuildCount++ } }
+                        } ?: run { measurementFailed = true; return@forEach }
+                        if (matrixStarted != 0L) costProbe?.let { it.matrixNanos += System.nanoTime() - matrixStarted }
+                        val strokeSave = canvas.save()
+                        try {
+                            if (stroke.coordinateSpace == StrokeCoordinateSpace.PageLocal) {
+                                canvas.translate(pageRect.left, pageRect.top)
+                            }
+                            val sdkStarted = if (sampleCandidate) System.nanoTime() else 0L
+                            try {
+                                if (strokeDrawer != null) strokeDrawer(stroke.inkStroke)
+                                else vectorRenderer.draw(canvas, stroke.inkStroke, matrix)
+                            } catch (failure: RuntimeException) {
+                                costProbe?.let { it.sdkFailedStrokeCount++ }
+                                throw failure
+                            } finally {
+                                if (sampleCandidate) costProbe?.let { probe ->
+                                    probe.sampledSdkNanos += System.nanoTime() - sdkStarted
+                                    probe.sdkTimedStrokeCount++
+                                }
+                            }
+                            costProbe?.let { it.drawnStrokeCount++ }
+                            renderedStrokeIds += stroke.id
+                            measurementDrawn = true
+                            measuredSubset?.add((snapshot.documentBounds ?: page.identity.documentRect).toRectF().toQualityRect())
+                        } catch (_: RuntimeException) {
+                            measurementFailed = true
+                            // A malformed stroke must not prevent the rest of history from drawing.
+                        } finally {
+                            canvas.restoreToCount(strokeSave)
                         }
-                        val sampleSdk = costProbe != null && visited++ % 64 == 0
-                        val sdkStarted = if (sampleSdk) System.nanoTime() else 0L
-                        if (strokeDrawer != null) strokeDrawer(stroke.inkStroke)
-                        else vectorRenderer.draw(canvas, stroke.inkStroke, matrix)
-                        if (sampleSdk) costProbe?.let { probe ->
-                            probe.sampledSdkNanos += System.nanoTime() - sdkStarted
-                            probe.sdkTimedStrokeCount++
-                        }
-                        costProbe?.let { it.drawnStrokeCount++ }
-                        renderedStrokeIds += stroke.id
-                        measurementDrawn = true
-                        measuredSubset?.add((snapshot.documentBounds ?: page.identity.documentRect).toRectF().toQualityRect())
-                    } catch (_: RuntimeException) {
-                        measurementFailed = true
-                        // A malformed stroke must not prevent the rest of history from drawing.
                     } finally {
-                        canvas.restoreToCount(strokeSave)
+                        if (sampleCandidate) costProbe?.let {
+                            it.sampledIterationNanos += System.nanoTime() - iterationStarted
+                            it.sampledCandidateCount++
+                        }
                     }
                 }
             if (measurementDrawn) {

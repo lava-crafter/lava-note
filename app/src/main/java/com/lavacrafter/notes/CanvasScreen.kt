@@ -1431,6 +1431,8 @@ internal fun CanvasScreen(
                         !noteLoading && pageLayout != null && persistentLayerHostRef.value != null
                     },
                     isRuntimeActive = { runtimeActive },
+                    contentRevision = { drawingData.contentRevision },
+                    branchId = { activeBranchId },
                     strokeCount = { drawingData.lock.readLock().let { lock ->
                         lock.lock()
                         try {

@@ -2129,6 +2129,23 @@ def run_profile_workload(
                 })
             # No raw measurement survives into the next iteration's control-event journal.
             measurement = None
+            if focused and focused_kind == "edit-cost":
+                remote = f"/sdcard/Android/data/{PROFILE_APP_PACKAGE}/files/edit-frame-calibration-{run_id}-{iteration}.json"
+                fetched = command(adb, serial, "shell", "cat", remote, check=False)
+                local = output.with_name(f"edit-frame-calibration-{iteration}.json")
+                local.write_text(fetched.stdout, encoding="utf-8")
+                try:
+                    calibration = json.loads(fetched.stdout)
+                    calibration_errors = validate_edit_frame_calibration(calibration)
+                except (ValueError, TypeError):
+                    calibration_errors = ["malformed_calibration_json"]
+                if fetched.returncode != 0: calibration_errors.append("calibration_retrieval_failed")
+                all_events.append({"runId": run_id, "step": "profile-canvas-performance",
+                    "event": "edit-frame-calibration", "iteration": iteration,
+                    "measurementFile": local.name, "measurementSha256": _file_sha256(local),
+                    "valid": not calibration_errors, "errors": calibration_errors,
+                    "performanceGateEligible": False})
+                if calibration_errors: iteration_passed = False
             observed, identity_error = verify_device_identity(adb, serial, expected_identity or {})
             all_events.append(_identity_event(
                 run_id, iteration, "after", expected_identity or {}, observed, identity_error,
@@ -2387,6 +2404,45 @@ def phase1_required_groups() -> set[tuple]:
     return groups
 
 
+def validate_edit_frame_calibration(value: object) -> list[str]:
+    """Raw mixed-layer window evidence; validation never makes it an absolute cost gate."""
+    if not isinstance(value, dict): return ["calibration_not_object"]
+    errors = []
+    if type(value.get("schemaVersion")) is not int or value["schemaVersion"] != 1: errors.append("calibration_schema")
+    if value.get("measurementVersion") not in ("profile-window-frames-v1","profile-edit-frame-warm-calibration-v4"): errors.append("calibration_version")
+    if value.get("scope") != "single-pane-production-pdf-ink-edit-navigation-descriptive": errors.append("calibration_scope")
+    if value.get("performanceGateEligible") is not False or value.get("editEffectiveFrameIdentified") is not False: errors.append("calibration_scope")
+    if type(value.get("overflowCount")) is not int or value["overflowCount"] != 0: errors.append("calibration_overflow")
+    if "failure" not in value or value["failure"] is not None: errors.append("calibration_workload_failure")
+    hz = value.get("refreshRateHz")
+    try:
+        valid_hz = type(hz) in (int, float) and math.isfinite(hz) and hz > 0
+    except OverflowError:
+        valid_hz = False
+    if not valid_hz: errors.append("calibration_refresh")
+    rows = value.get("rawFrames")
+    if not isinstance(rows, list) or not rows: return errors + ["calibration_frames_missing"]
+    if len(rows) > 8192: errors.append("calibration_frame_capacity")
+    identities = {}
+    for row in rows:
+        if not isinstance(row, dict): errors.append("calibration_bad_frame"); continue
+        keys = ("intendedVsyncNanos", "actualVsyncNanos", "timelineId", "totalNanos", "drawNanos", "layoutNanos", "syncNanos", "commandNanos", "gpuNanos", "dropped")
+        if any(type(row.get(k)) is not int or row[k] < (-1 if k == "gpuNanos" else 0) for k in keys):
+            errors.append("calibration_bad_frame"); continue
+        if row["dropped"] != 0: errors.append("calibration_dropped")
+        key = (row["timelineId"], row["intendedVsyncNanos"])
+        if key in identities and identities[key] != row: errors.append("calibration_conflicting_frame")
+        identities[key] = row
+    if value.get("measurementVersion") == "profile-edit-frame-warm-calibration-v4":
+        spec = importlib.util.spec_from_file_location("profile_edit_frame_analyzer", Path(__file__).with_name("analyze_profile_edit_frames.py"))
+        analyzer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(analyzer)
+        attribution = analyzer.analyze(value)
+        if attribution["status"] != "diagnostic-only":
+            errors.extend("edit_frame_attribution:" + error for error in attribution["errors"])
+    return sorted(set(errors))
+
+
 def parse_focused_canvas_events(events_text: str, measurement_root: Path, phase1: bool = False, focused_kind: str = "joint") -> dict[str, object]:
     """Strict diagnostic subset validation; explicitly ineligible for a full baseline."""
     events = _structured_events(events_text, "profile-canvas-performance")
@@ -2438,10 +2494,16 @@ def parse_focused_canvas_events(events_text: str, measurement_root: Path, phase1
                 "groupCounts": [{"fixtureId": key[0], "trajectoryId": key[1], "paneCount": key[2], "cacheState": key[3], "samples": len(rows)} for key, rows in sorted(actual.items(), key=lambda x: str(x[0]))],
                 "statisticalConclusion": "Descriptive baseline only; insufficient independent samples for final per-group P95 gates",
                 "events": events, "perRunMeasurements": [{"iteration": 1, "measurement": raw, "valid": not errors}]}
-    selected = ("input-v1:fling-natural", "input-v1:fling-brake") if focused_kind == "fling" else ("input-v1:pinch-6.75-to10", "input-v1:erase-neighbours")
+    selected = (("input-v1:erase-neighbours",) if focused_kind == "edit-cost" else
+                ("input-v1:fling-natural", "input-v1:fling-brake") if focused_kind == "fling" else
+                ("input-v1:pinch-6.75-to10", "input-v1:erase-neighbours"))
     inputs = [w for w in ((raw or {}).get("workloads") or []) if isinstance(w, dict) and w.get("trajectoryId") in selected]
     expected = {(t, c) for t in selected for c in ("cold-raster", "warm-raster")}
-    if len(inputs) != 4 or {(w.get("trajectoryId"), w.get("cacheState")) for w in inputs} != expected:
+    if focused_kind == "edit-cost":
+        expected={("input-v1:erase-neighbours","warm-raster")}
+        expected_count=2
+    else: expected_count=len(expected)
+    if len(inputs) != expected_count or {(w.get("trajectoryId"), w.get("cacheState")) for w in inputs} != expected:
         reasons.append("missing_focused_inputs")
     if any(not isinstance(w.get("input"), dict) or w["input"].get("inputAccepted") is not True for w in inputs):
         reasons.append("focused_input_not_accepted")
@@ -2452,7 +2514,40 @@ def parse_focused_canvas_events(events_text: str, measurement_root: Path, phase1
     if any(s.get("status") not in ("completed", "timeout") for s in ((raw or {}).get("stops") or [])
            if isinstance(s, dict) and s.get("stopId") in observed_ids):
         reasons.append("focused_stop_superseded_before_observation")
-    return {"valid": not reasons, "baselineEligible": False, "focused": True, "reasons": reasons,
+    if focused_kind == "edit-cost":
+        if ({w.get("sampleIndex") for w in inputs if type(w.get("sampleIndex")) is int} != {0,1} or
+            any(not isinstance(w.get("initialRasterCache"),dict) or w["initialRasterCache"].get("state")!="retained;current-joint-high-observed-before-input" for w in inputs)):
+            reasons.append("invalid_edit_calibration_initial_state")
+        if any(w.get("fixtureId") != "joint-v1:fine:dense" or type(w.get("paneCount")) is not int or w["paneCount"] != 1 for w in inputs):
+            reasons.append("invalid_edit_cost_fixture_or_panes")
+        for w in inputs:
+            inp = w.get("input") or {}
+            edit = inp.get("editInput") if isinstance(inp, dict) else None
+            if (not isinstance(edit, dict) or edit.get("inputAccepted") is not True or
+                edit.get("targetRemoved") is not True or edit.get("failureReason") or
+                type(inp.get("erasedStrokeCount")) is not int or inp["erasedStrokeCount"] <= 0):
+                reasons.append("edit_cost_target_not_removed")
+        calibrations = [e for e in events if e.get("event") == "edit-frame-calibration"]
+        if len(calibrations) != 1 or calibrations[0].get("valid") is not True:
+            reasons.append("invalid_edit_frame_calibration")
+        elif measurement_root is None or calibrations[0].get("measurementFile") != "edit-frame-calibration-1.json":
+            reasons.append("invalid_edit_frame_calibration_file")
+        else:
+            path = measurement_root / "edit-frame-calibration-1.json"
+            try:
+                if _file_sha256(path) != calibrations[0].get("measurementSha256"):
+                    reasons.append("edit_frame_calibration_hash_mismatch")
+                value = json.loads(path.read_text(encoding="utf-8"))
+                reasons.extend(validate_edit_frame_calibration(value))
+                if not isinstance(value,dict) or value.get("measurementVersion")!="profile-edit-frame-warm-calibration-v4":
+                    reasons.append("edit_cost_calibration_requires_current_contract")
+                if isinstance(value,dict) and value.get("measurementVersion") == "profile-edit-frame-warm-calibration-v4":
+                    spec = importlib.util.spec_from_file_location("profile_edit_frame_analyzer", Path(__file__).with_name("analyze_profile_edit_frames.py"))
+                    analyzer = importlib.util.module_from_spec(spec); spec.loader.exec_module(analyzer)
+                    reasons.extend(analyzer.validate_joint_quality(analyzer.analyze(value), raw))
+            except (OSError, ValueError, TypeError):
+                reasons.append("edit_frame_calibration_unreadable")
+    return {"valid": not reasons, "baselineEligible": False, "performanceGateEligible": False, "focused": True, "reasons": reasons,
             "measurementErrors": errors, "events": events,
             "perRunMeasurements": [{"iteration": 1, "measurement": raw, "valid": not errors}]}
 
@@ -2864,7 +2959,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--refresh-rate", type=float)
     parser.add_argument("--iterations", type=int)
     parser.add_argument("--canvas-focused", action="store_true", help="One short diagnostic subset; not baseline eligible")
-    parser.add_argument("--canvas-focused-kind", choices=("joint", "fling"), default="joint")
+    parser.add_argument("--canvas-focused-kind", choices=("joint", "fling", "edit-cost"), default="joint")
     parser.add_argument("--phase1-evidence", action="store_true", help="One predeclared descriptive baseline; not a final performance gate")
     parser.add_argument("--expected-physical-serial")
     parser.add_argument("--expected-build-fingerprint")

@@ -255,6 +255,37 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             return
         }
         if (intent.getBooleanExtra("measurementFocused", false)) {
+            if (intent.getStringExtra("focusedKind") == "edit-cost") {
+                check(android.os.Build.VERSION.SDK_INT >= 36) { "Edit frame identity requires API 36" }
+                val fixture = fixtures.jointNotes.first() // fine PDF + 10k dense current-page ink
+                val frameProbe = ProfileEditFrameMetrics(window)
+                val before = runtimeSample()
+                var failure: String? = null
+                try {
+                    runJointScenario(fixture, samples = 2, trajectories = listOf("erase-neighbours"))
+                    awaitTerminalMeasurements()
+                    delay(100L) // listener delivery only; never an edit completion timestamp
+                } catch (error: Throwable) {
+                    failure = error.message ?: error::class.java.simpleName
+                    throw error
+                } finally {
+                    frameProbe.close()
+                    val refresh = display?.refreshRate
+                    val afterThermal = runtimeSample().thermalStatus
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        frameProbe.awaitClosed()
+                        val evidence = frameProbe.export().put("fixture", JSONObject(fixtureCatalog[fixture.noteId].orEmpty()))
+                            .put("runId", runId).put("iteration", iteration)
+                            .put("refreshRateHz", refresh).put("thermalStatusBefore", before.thermalStatus)
+                            .put("thermalStatusAfter", afterThermal).put("failure", failure ?: JSONObject.NULL)
+                        File(requireNotNull(getExternalFilesDir(null)), "edit-frame-calibration-$runId-$iteration.json")
+                            .writeText(evidence.toString())
+                    }
+                }
+                writeMeasurementCheckpoint()
+                event("measurement-focused-complete", mapOf("baselineEligible" to false, "focusedKind" to "edit-cost"))
+                return
+            }
             // Explicit diagnostic subset, never a substitute for the full baseline matrix.
             val fling = intent.getStringExtra("focusedKind") == "fling"
             runJointScenario(if (fling) fixtures.jointNotes.first() else fixtures.jointNotes.last(), samples = 2,
@@ -697,9 +728,18 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 session.endViewportInteraction()
             }
             delay(200L)
+            val editCostCalibration = intent.getBooleanExtra("measurementFocused", false) &&
+                intent.getStringExtra("focusedKind") == "edit-cost"
+            if (editCostCalibration) {
+                // Preparation BEFORE an edit: never hide a real edit behind HIGH readiness.
+                // A deliberate cache flush cannot test preservation of already-clear ink.
+                check(awaitCondition(PDF_CONVERGENCE_TIMEOUT_MS) {
+                    CanvasPerformanceMetrics.measurement?.jointHighComplete() == true
+                }) { "Initial current PDF+ink HIGH did not settle for edit calibration" }
+            }
             finishMeasurementWorkload(reset, session)
             val beforeStop = CanvasPerformanceMetrics.measurement?.latestStop(session.sessionId)?.stopId
-            val coldRaster = sampleIndex < samples / 2
+            val coldRaster = sampleIndex < samples / 2 && !editCostCalibration
             val workload = beginMeasurementWorkload(fixture.noteId, "input-v1:$trajectory", if (coldRaster) "cold-raster" else "warm-raster",
                 requestedScale = if (trajectory == "pinch-6.75-to10") 10.0 else 1.0)
             workload["sampleIndex"] = sampleIndex
@@ -707,7 +747,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 workload["initialRasterCache"] = withContext(Dispatchers.Main) { session.clearRasterCaches() }
                 workload["nativeHandleState"] = "retained-canvas-native-handles;only-raster-caches-cleared"
                 workload["documentState"] = "materialized-current-pages-retained"
-            } else workload["initialRasterCache"] = mapOf("state" to "retained;warm-is-not-guaranteed-missing-zero")
+            } else workload["initialRasterCache"] = mapOf("state" to if (editCostCalibration)
+                "retained;current-joint-high-observed-before-input" else "retained;warm-is-not-guaranteed-missing-zero")
             val result = when (trajectory) {
                 "ordinary-pan" -> inputDriver.pan(session, .5f, 480L)
                 "manual-fast-pan" -> inputDriver.pan(session, 1f, 96L)
@@ -760,6 +801,11 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             withContext(Dispatchers.Main) { session.inputStateSnapshot()["selectedToolType"] == ToolType.ERASER.name }
         }
         val target = withContext(Dispatchers.Main) { session.eraseTargetInWindow() }
+        val beforeRevision = withContext(Dispatchers.Main) { session.contentRevision() }
+        val editStarted = System.nanoTime()
+        withContext(Dispatchers.Main) { CanvasPerformanceMetrics.editFrames?.let {
+            it.targetNoteId = session.noteId; it.targetStrokeId = target?.strokeId
+        } }
         val edit = when {
             !toolReady -> mapOf("inputAccepted" to false, "failureReason" to "eraser-tool-not-ready")
             target == null -> mapOf("inputAccepted" to false, "failureReason" to "no-visible-erase-target")
@@ -767,6 +813,9 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         }
         val afterCount = session.strokeCountOnMain()
         val removed = target != null && withContext(Dispatchers.Main) { !session.hasStroke(target.strokeId) }
+        withContext(Dispatchers.Main) { CanvasPerformanceMetrics.editFrames?.edit(
+            com.lavacrafter.notes.performance.HistoryEditFrameRecorder.Edit(session.noteId, session.branchId(),
+                beforeRevision, session.contentRevision(), editStarted, System.nanoTime(), removed, target?.strokeId)) }
         withContext(Dispatchers.Main) { session.selectTool(ToolType.PEN) }
         return profileEditThenNavigation(edit + mapOf("targetStrokeId" to target?.strokeId,
             "targetPageId" to target?.pageId, "targetRemoved" to removed),

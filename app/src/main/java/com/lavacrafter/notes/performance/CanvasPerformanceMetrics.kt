@@ -14,6 +14,17 @@ object CanvasPerformanceMetrics {
     private val enabled = BuildConfig.ENABLE_CANVAS_PERFORMANCE_METRICS
     internal var measurement: CanvasMeasurementRecorder? = newMeasurementRecorder()
         private set
+    internal var editFrames: HistoryEditFrameRecorder? = null
+        private set
+
+    internal fun enableEditFrames(enabled: Boolean) {
+        if (BuildConfig.ENABLE_CANVAS_MEASUREMENT_DETAILS) {
+            check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                "Edit frame evidence must be enabled/disabled on the UI thread"
+            }
+        }
+        editFrames = if (enabled && BuildConfig.ENABLE_CANVAS_MEASUREMENT_DETAILS) HistoryEditFrameRecorder() else null
+    }
 
     private fun newMeasurementRecorder(details: Boolean = true): CanvasMeasurementRecorder? =
         if (BuildConfig.ENABLE_CANVAS_MEASUREMENT_DETAILS && details) CanvasMeasurementRecorder(SystemClock::elapsedRealtimeNanos)
@@ -145,6 +156,7 @@ object CanvasPerformanceMetrics {
 
     fun recordHistoryFullCapture() = increment(historyFullCaptures)
     fun recordHistoryDeltaCapture() = increment(historyDeltaCaptures)
+    internal fun historyCaptureCounts(): Pair<Long, Long> = historyFullCaptures.get() to historyDeltaCaptures.get()
     fun recordHistoryRenderFallback() = increment(historyRenderFallbacks)
     /** Counts accepted plans (including cache hits) and their requested HIGH tile slots. */
     fun recordHistoryDemand(visibleHigh: Int, guardHigh: Int) {

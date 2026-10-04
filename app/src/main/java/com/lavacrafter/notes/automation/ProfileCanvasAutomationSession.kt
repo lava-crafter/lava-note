@@ -31,6 +31,8 @@ internal class ProfileCanvasAutomationSession(
     val clearRasterCaches: () -> Map<String, Any?> = { emptyMap() },
     val eraseTargetInWindow: () -> ProfileEditTarget? = { null },
     val hasStroke: (Int) -> Boolean = { false },
+    val contentRevision: () -> Long = { -1L },
+    val branchId: () -> String? = { null },
 )
 
 internal data class ProfileEditTarget(val strokeId: Int, val pageId: Long, val pointInWindow: Offset)

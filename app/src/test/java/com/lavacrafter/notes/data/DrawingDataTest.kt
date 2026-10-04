@@ -19,6 +19,23 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class DrawingDataTest {
+    @Test fun historyPresenceIndexTracksRemoveReplacementAndClear() {
+        val data = DrawingData()
+        val first = testStroke(1, 0, StrokeCoordinateSpace.DocumentGlobal, RectF(0f, 0f, 10f, 10f))
+        val second = first.copy(id = 2)
+        val third = first.copy(id = 3)
+        data.strokes.add(first); data.strokes.add(second)
+        assertEquals(true, data.strokes.containsHistoryStrokeId(1))
+        data.strokes.remove(first)
+        assertEquals(false, data.strokes.containsHistoryStrokeId(1))
+        assertEquals(true, data.strokes.containsHistoryStrokeId(2))
+        data.strokes[0] = third
+        assertEquals(false, data.strokes.containsHistoryStrokeId(2))
+        assertEquals(true, data.strokes.containsHistoryStrokeId(3))
+        data.strokes.clear()
+        assertEquals(false, data.strokes.containsHistoryStrokeId(3))
+    }
+
     @Test
     fun strokeMutationNotifiesDocumentRevisionOwner() {
         var changes = 0

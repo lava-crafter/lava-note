@@ -44,6 +44,33 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class BaseHighInkHistoryRendererTest {
     @Test
+    fun sdkFailureKeepsMatchedTimingButNeverConfirmsFailedVectorStroke() {
+        val gate = CountDownLatch(1)
+        val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val data = DrawingData().apply { strokes.add(testStroke(42)) }
+        val probe = HistoryEditCostProbe()
+        val renderer = BaseHighInkHistoryRenderer(1_000_000, 1_000_000, costProbe = probe,
+            rasterizer = HistoryRasterizer { _, _ ->
+                check(gate.await(10, TimeUnit.SECONDS))
+                HistoryRasterResult.StaleOrCanceled
+            })
+        val confirmations = mutableListOf<RenderedStrokeConfirmation>()
+        val state = state(data, background).copy(onRenderedStrokeIds = confirmations::add)
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        try {
+            renderer.prepare(state)
+            renderer.render(Canvas(bitmap), state) { throw IllegalStateException("test SDK failure") }
+            val sample = requireNotNull(probe.latest())
+            assertEquals(1, sample.sdkFailedStrokeCount)
+            assertEquals(1, sample.sampledCandidateCount)
+            assertEquals(1, sample.sdkTimedStrokeCount)
+            assertTrue(sample.sampledIterationNanos >= sample.sampledSdkNanos)
+            assertEquals(0, sample.drawnStrokeCount)
+            assertTrue(confirmations.none { 42 in it.strokeIds })
+        } finally { gate.countDown(); renderer.close(); bitmap.recycle(); background.close() }
+    }
+
+    @Test
     fun crossPageMaterializationRetainsOnlyVerifiedHighAndNeverPresentsChangedPageInk() {
         val allocator = RenderMemoryAllocator(capBytes = 1_048_576L)
         val rasterizer = MaterializationRasterizer()

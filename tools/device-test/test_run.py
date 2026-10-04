@@ -785,6 +785,99 @@ class ProfileCanvasPerformanceParserTest(unittest.TestCase):
             path.write_text("{}", encoding="utf-8")
             self.assertIn("invalid_measurement", parse()["reasons"])
 
+    def test_edit_frame_calibration_retains_exact_repeats_but_rejects_conflicts_and_drops(self):
+        row = {k: 1 for k in ("intendedVsyncNanos", "actualVsyncNanos", "timelineId", "totalNanos",
+            "drawNanos", "layoutNanos", "syncNanos", "commandNanos", "gpuNanos")}
+        row["dropped"] = 0
+        value = {"schemaVersion": 1, "measurementVersion": "profile-window-frames-v1",
+            "scope": "single-pane-production-pdf-ink-edit-navigation-descriptive",
+            "performanceGateEligible": False, "editEffectiveFrameIdentified": False,
+            "overflowCount": 0, "failure": None, "refreshRateHz": 120.0, "rawFrames": [row, dict(row)]}
+        self.assertEqual([], run.validate_edit_frame_calibration(value))
+        value["rawFrames"][1]["drawNanos"] = 2
+        self.assertIn("calibration_conflicting_frame", run.validate_edit_frame_calibration(value))
+        value["rawFrames"] = [{**row, "dropped": 1}]
+        self.assertIn("calibration_dropped", run.validate_edit_frame_calibration(value))
+        value["rawFrames"] = []
+        self.assertIn("calibration_frames_missing", run.validate_edit_frame_calibration(value))
+        value["rawFrames"] = [{**row, "timelineId": True}]
+        self.assertIn("calibration_bad_frame", run.validate_edit_frame_calibration(value))
+        value["refreshRateHz"] = 10 ** 999
+        self.assertIn("calibration_refresh", run.validate_edit_frame_calibration(value))
+
+    def test_edit_cost_requires_real_removal_single_pane_and_unchanged_calibration(self):
+        events = [json.loads(line) for line in self.events(iterations=1).splitlines()]
+        complete = next(e for e in events if e["event"] == "profile-canvas-performance-complete")
+        complete.update(event="measurement-focused-complete", baselineEligible=False)
+        events = [e for e in events if e["event"] != "memory-guardrail"]
+        raw = next(e for e in events if e["event"] == "joint-measurement").pop("measurement")
+        identity = next(e for e in events if e["event"] == "device-identity")
+        events.append({**identity, "phase": "baseline", "iteration": 0})
+        workload = raw["workloads"][0]
+        raw["workloads"] = [{**workload, "workloadId": str(i), "fixtureId": "joint-v1:fine:dense", "paneCount": 1,
+            "trajectoryId": "input-v1:erase-neighbours", "cacheState": "warm-raster", "sampleIndex":i,
+            "initialRasterCache":{"state":"retained;current-joint-high-observed-before-input"},
+            "observedStopId": raw["stops"][0]["stopId"],
+            "input": {"inputAccepted": True, "erasedStrokeCount": 21,
+                "version": "input-v1", "source": "test", "trajectoryId": "input-v1:erase-neighbours",
+                "inputDispatchCount": 1, "navigationFinished": True, "durationMs": 0.000001,
+                "startedAtNanos": 1, "finishedAtNanos": 2,
+                "editInput": {"inputAccepted": True, "targetRemoved": True}}}
+            for i, c in enumerate(("cold-raster", "warm-raster"))]
+        row = {k: 1 for k in ("intendedVsyncNanos", "actualVsyncNanos", "timelineId", "totalNanos",
+            "drawNanos", "layoutNanos", "syncNanos", "commandNanos", "gpuNanos")}
+        value = {"schemaVersion": 1, "measurementVersion": "profile-window-frames-v1",
+            "scope": "single-pane-production-pdf-ink-edit-navigation-descriptive",
+            "performanceGateEligible": False, "editEffectiveFrameIdentified": False,
+            "overflowCount": 0, "failure": None, "refreshRateHz": 120, "rawFrames": [{**row, "dropped": 0}]}
+        value.update(measurementVersion="profile-edit-frame-warm-calibration-v4",
+            initialRasterPolicy="current-joint-high-observed-before-input-no-cache-flush",
+            historyDrawOverflowCount=0,historyDraws=[],edits=[],rawFrames=[])
+        for i in range(2):
+            callback=100+i*200
+            value["rawFrames"].append({**row,"intendedVsyncNanos":callback,"actualVsyncNanos":callback,
+                "timelineId":i+1,"totalNanos":100,"drawNanos":60,"dropped":0})
+            value["historyDraws"].append({"noteId":1,"branchId":"main","revision":i+1,"frameToken":i+1,
+                "callbackFrameTimeNanos":callback,"preferredTimelineId":i+1,"startedNanos":callback+10,"endedNanos":callback+40,
+                "prepareNanos":5,"renderNanos":20,"hardware":True,"targetStrokeId":9+i,"targetPresent":False})
+            value["historyDraws"][-1].update(fullCaptureCount=0,deltaCaptureCount=1,hiddenStrokeIdCount=0)
+            value["edits"].append({"noteId":1,"branchId":"main","beforeRevision":i,"afterRevision":i+1,
+                "startedNanos":callback,"endedNanos":callback+90,"targetRemoved":True,"targetStrokeId":9+i})
+        other=copy.deepcopy(raw["frames"][0]); other["frameToken"]=2
+        other["panes"][0]["identity"]["contentRevision"]=2; raw["frames"].append(other)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); path = root / "joint-measurement-1.json"
+            calibration = root / "edit-frame-calibration-1.json"
+            calibration.write_text(json.dumps(value), encoding="utf-8")
+            events.append({"runId": "run", "step": "profile-canvas-performance", "event": "edit-frame-calibration",
+                "valid": True, "measurementFile": calibration.name, "measurementSha256": run._file_sha256(calibration)})
+            event = next(e for e in events if e["event"] == "joint-measurement")
+            def parse():
+                path.write_text(json.dumps(raw), encoding="utf-8")
+                event.update(measurementFile=path.name, measurementSha256=run._file_sha256(path))
+                return run.parse_focused_canvas_events("\n".join(json.dumps(e) for e in events), root, focused_kind="edit-cost")
+            self.assertTrue(parse()["valid"], parse()["reasons"])
+            raw["workloads"][0]["input"]["editInput"]["targetRemoved"] = False
+            self.assertIn("edit_cost_target_not_removed", parse()["reasons"])
+            raw["workloads"][0]["input"]["editInput"]["targetRemoved"] = True
+            raw["workloads"][0]["paneCount"] = 2
+            self.assertIn("invalid_edit_cost_fixture_or_panes", parse()["reasons"])
+            raw["workloads"][0]["paneCount"] = 1
+            calibration.write_text("{}", encoding="utf-8")
+            self.assertIn("edit_frame_calibration_hash_mismatch", parse()["reasons"])
+
+    def test_actual_vsync_calibration_rejects_missing_edit_attribution(self):
+        row = {k: 1 for k in ("intendedVsyncNanos", "actualVsyncNanos", "timelineId", "totalNanos",
+            "drawNanos", "layoutNanos", "syncNanos", "commandNanos", "gpuNanos")}
+        value = {"schemaVersion": 1, "measurementVersion": "profile-edit-frame-warm-calibration-v4",
+            "scope": "single-pane-production-pdf-ink-edit-navigation-descriptive",
+            "performanceGateEligible": False, "editEffectiveFrameIdentified": False,
+            "overflowCount": 0, "failure": None, "refreshRateHz": 120, "rawFrames": [{**row, "dropped": 0}]}
+        errors=run.validate_edit_frame_calibration(value)
+        self.assertTrue(any(e.startswith("edit_frame_attribution:") for e in errors))
+        value["measurementVersion"]="profile-edit-frame-link-v2"
+        self.assertIn("calibration_version",run.validate_edit_frame_calibration(value))
+
     def test_phase1_descriptive_matrix_preserves_timeouts_and_is_not_final_gate(self):
         events = [json.loads(line) for line in self.events(iterations=1).splitlines()]
         complete = next(e for e in events if e["event"] == "profile-canvas-performance-complete")
