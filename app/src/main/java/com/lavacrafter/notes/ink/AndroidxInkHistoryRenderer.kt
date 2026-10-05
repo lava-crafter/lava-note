@@ -64,6 +64,8 @@ data class InkHistoryRenderState(
     /** History-only ONE_RING during a reliably slow, short pan; never applies to PDF. */
     val historySmallPan: Boolean = false,
     val stableRenderScale: Float = viewportTransform.safeScale,
+    /** Physical raster demand from the shared live sample; null retains standalone policy. */
+    val rasterTargetScale: Float? = null,
     /** Callers without a route-level limit cannot zoom out beyond their current viewport scale. */
     val minimumReachableViewportScale: Float = viewportTransform.safeScale,
     val viewportGeneration: Long = 0L,

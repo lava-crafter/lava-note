@@ -334,6 +334,7 @@ class HistoryCanvasView : View {
         postInvalidateOnAnimation()
     }
     private val stableRenderScaleApplyRunnable = Runnable {
+        if (!pendingStableRenderScaleApply) return@Runnable
         pendingStableRenderScaleApply = false
         if (shouldHoldStableRenderScale()) {
             // The interaction-end path schedules the one required settle application. Polling
@@ -975,6 +976,12 @@ class HistoryCanvasView : View {
         smoothedViewportVelocityX = 0f
         smoothedViewportVelocityY = 0f
         setInteracting(false)
+        // A true lifecycle stop is authoritative, unlike the legacy quiet-window heuristic.
+        forceViewportCatchUpAfterInteraction = true
+        lastViewportTransformUpdateUptimeMs = SystemClock.uptimeMillis() - TRANSFORM_ACTIVE_WINDOW_MS - 1L
+        cancelSettleInvalidate()
+        cancelStableRenderScaleApply()
+        requestedViewportInteraction = HistoryViewportInteraction.Settled
         lastViewportSettledUptimeMs = SystemClock.uptimeMillis()
     }
 
@@ -984,6 +991,9 @@ class HistoryCanvasView : View {
         try {
             setViewportTransform(transform)
             viewportRect = rect
+            requestedRenderScaleBucket = transform.safeScale
+            cancelStableRenderScaleApply()
+            applyRequestedRenderScaleBucket(requestInvalidate = false)
         } finally {
             applyingRenderInputs = false
         }
@@ -1048,7 +1058,7 @@ class HistoryCanvasView : View {
             viewportTransform = viewportTransform,
             renderScaleBucket = renderStateScaleBucket,
             historyRenderScaleBucket = effectiveRenderScaleBucket,
-            viewportRect = viewportRect?.let { RectF(it) },
+            viewportRect = (sharedViewportMotion?.currentViewportRect ?: viewportRect)?.let { RectF(it) },
             isInteracting = effectiveInteracting,
             rawInteracting = isInteracting || historyFastScrollContactActive,
             viewportInteraction = viewportInteraction,
@@ -1058,6 +1068,7 @@ class HistoryCanvasView : View {
             prefetchInteractionHint = historyPrefetchInteractionHint,
             isFastScrolling = isFastScrolling,
             stableRenderScale = this.renderScaleBucket,
+            rasterTargetScale = sharedViewportMotion?.rasterTargetScale,
             minimumReachableViewportScale = minimumReachableViewportScale,
             historyCoverageAnchorGeneration = coverageAnchor?.generation ?: viewportGeneration,
             historyCoverageAnchorViewportRect = coverageAnchor?.viewportRect?.let(::RectF) ?: viewportRect?.let(::RectF),
@@ -1501,15 +1512,7 @@ class HistoryCanvasView : View {
         val state = snapshotRenderState() ?: return CanvasRenderUiUpdate()
         if (historyRenderer.usesEventDrivenDemand()) {
             val previousPresentation = historyRenderer.cacheRevision()
-            // A previously published stopped-motion latch can still be present while the
-            // scrollbar is held: its shared viewport is then behind the History View's live
-            // viewport. Recover only History demand; leave the shared snapshot and PDF alone.
-            val historyMotion = if (state.rawInteracting && context.motion.state == CanvasViewportMotionState.Settled &&
-                state.viewportRect != null && state.viewportRect != context.motion.currentViewportRect
-            ) context.motion.copy(
-                state = CanvasViewportMotionState.FarOrFastMove,
-                currentViewportRect = RectF(state.viewportRect),
-            ) else context.motion
+            val historyMotion = context.motion
             val effectiveMotionState = when {
                 state.viewportScaleUnsettled || state.pdfZoomingOutActive ||
                     state.viewportInteraction == HistoryViewportInteraction.Zoom -> CanvasViewportMotionState.ZoomUnsettled
@@ -1539,12 +1542,17 @@ class HistoryCanvasView : View {
             historyRenderer.prepare(
                 state.copy(
                     viewportRect = safeMotion.currentViewportRect?.let(::RectF) ?: state.viewportRect,
+                    // Demand uses the live physical scale even when the View retains an older
+                    // presentation transform. Do not change the draw transform (which is already
+                    // composed by the host), or weaken removal repair's full-density requirement.
+                    viewportTransform = state.viewportTransform.copy(scale = context.motion.liveScale),
                     viewportInteraction = quality.interaction,
                     historySmallPan = quality.smallPan,
                     isInteracting = safeMotion.state != CanvasViewportMotionState.Settled,
                     isFastScrolling = quality.interaction == HistoryViewportInteraction.FastPanOrFling,
                     stableRenderScale = context.motion.stableScale,
-                    historyRenderScaleBucket = context.motion.stableScale,
+                    rasterTargetScale = context.motion.rasterTargetScale,
+                    historyRenderScaleBucket = context.motion.rasterTargetScale,
                     deferCacheMisses = safeMotion.state == CanvasViewportMotionState.RealtimeInk,
                 ),
             )

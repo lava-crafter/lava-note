@@ -241,9 +241,9 @@ internal class BaseHighInkHistoryRenderer(
         val motionState = HistoryMotionPolicy.stateFor(state.viewportInteraction, state.deferCacheMisses)
         val motionPlan = HistoryMotionPolicy.planFor(motionState, state.historySmallPan)
         val requestedHighBucket = stableScaleBucket.select(
-            requiredScale = if (mutationKind.isRemovalRepair) maxOf(state.stableRenderScale, state.viewportTransform.safeScale)
-                else state.stableRenderScale,
-            holdStable = motionPlan.holdStableHighBucket && !mutationKind.isRemovalRepair,
+            requiredScale = if (mutationKind.isRemovalRepair) maxOf(state.rasterTargetScale ?: state.stableRenderScale, state.viewportTransform.safeScale)
+                else state.rasterTargetScale ?: state.stableRenderScale,
+            holdStable = state.rasterTargetScale == null && motionPlan.holdStableHighBucket && !mutationKind.isRemovalRepair,
         )
         val completionStamp = HistoryCompletionStamp(
             anchorGeneration = state.historyCoverageAnchorGeneration,

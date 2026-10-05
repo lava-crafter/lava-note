@@ -684,6 +684,40 @@ class BaseHighInkHistoryRendererTest {
     }
 
     @Test
+    fun sharedRasterTargetDrivesHistoryHighDemandAboveStableScale() {
+        val requests = java.util.Collections.synchronizedList(mutableListOf<HistoryRasterRequest>())
+        val rasterizer = HistoryRasterizer { request, canceled ->
+            requests += request
+            if (canceled()) HistoryRasterResult.StaleOrCanceled else {
+                val bitmap = Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888)
+                HistoryRasterResult.Success(bitmap, emptySet())
+            }
+        }
+        // A padded 512px tile alone exceeds the generic 1MiB fixture's local cap. This case
+        // checks a feasible physical 100px viewport; separate tests retain capacity rejection.
+        val renderer = BaseHighInkHistoryRenderer(baseCacheBytes = 1024L * 1024L,
+            highCacheBytes = 8L * 1024L * 1024L, rasterizer = rasterizer)
+        val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val state = state(DrawingData(), backgroundRenderer).copy(
+            stableRenderScale = 1f,
+            viewportTransform = CanvasViewportTransform(10f, 0f, 0f),
+            viewportRect = RectF(0f, 0f, 10f, 10f),
+            rasterTargetScale = 10f,
+        )
+        try {
+            renderer.prepare(state)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            val high = requests.filter { it.key is HistoryHighKey }
+            assertTrue("must raster visible HIGH at shared 10x demand; requests=$requests", high.isNotEmpty())
+            assertTrue("actual HIGH scales: ${high.map { it.renderScale }}", high.all { it.renderScale == 10f })
+            assertEquals("no duplicate density demand", high.map { it.key }.distinct().size, high.size)
+        } finally {
+            renderer.close()
+            backgroundRenderer.close()
+        }
+    }
+
+    @Test
     fun smallPanGuardIsBoundedAndPowerSaveDisablesOnlySpeculativeWork() {
         listOf(false, true).forEach { powerSave ->
             val rasterizer = ColorRasterizer(blockCall = null)

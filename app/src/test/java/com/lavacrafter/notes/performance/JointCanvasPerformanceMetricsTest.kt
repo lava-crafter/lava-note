@@ -429,4 +429,38 @@ class JointCanvasPerformanceMetricsTest {
         assertEquals("completed", r.stop(stop)!!.status)
         assertEquals(150L, r.stop(stop)!!.demandPublishedAtNanos)
     }
+
+    @Test fun firstDemandPublicationEvidenceSurvivesLaterRefreshesAndInvalidation() {
+        val id = identity(); val r = recorder(id); val stop = r.beginStop(id, "gesture", "test")
+        now = 130
+        r.demandPublished(id, "pdf", true, 110); r.demandPublished(id, "ink", true, 120)
+        val original = r.stop(stop)!!
+        assertEquals(120L, original.firstDemandPublishedAtNanos)
+        assertEquals(original.finalDemandPublications, original.firstFinalDemandPublications)
+
+        r.demandPublished(id, "pdf", true, 125)
+        assertEquals(125L, r.stop(stop)!!.demandPublishedAtNanos)
+        assertEquals(120L, r.stop(stop)!!.firstDemandPublishedAtNanos)
+        r.demandPublished(id.copy(inkDemandRevision = 2), "pdf", true, 126)
+        assertNull(r.stop(stop)!!.demandPublishedAtNanos)
+        assertEquals(120L, r.stop(stop)!!.firstDemandPublishedAtNanos)
+        assertEquals(original.finalDemandPublications, r.stop(stop)!!.firstFinalDemandPublications)
+        assertEquals(2, r.stop(stop)!!.asMap()["firstFinalDemandPublications"].let { it as List<*> }.size)
+    }
+
+    @Test fun missingAndPreStopPublicationsCannotLatchFirstDemandEvidence() {
+        val a = identity("a"); val b = identity("b"); val r = recorder(a, b)
+        listOf(a, b).forEach { r.demandPublished(it, "pdf", true, 90); r.demandPublished(it, "ink", true, 95) }
+        now = 100
+        val stop = r.beginStop(a, "gesture", "test")
+        assertNull(r.stop(stop)!!.firstDemandPublishedAtNanos)
+        assertTrue(r.stop(stop)!!.firstFinalDemandPublications.isEmpty())
+        now = 130
+        r.demandPublished(a, "pdf", true, 110)
+        assertNull(r.stop(stop)!!.firstDemandPublishedAtNanos)
+        r.demandPublished(a, "ink", true, 120)
+        assertEquals(120L, r.stop(stop)!!.firstDemandPublishedAtNanos)
+        assertEquals(120L, r.stop(stop)!!.firstFinalDemandPublications.filter { it["ownerId"] == "a" }
+            .mapNotNull { it["publishedAtNanos"] as? Long }.max())
+    }
 }

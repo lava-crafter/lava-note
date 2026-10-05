@@ -881,7 +881,7 @@ class HistoryCanvasViewTest {
     }
 
     @Test
-    fun eventDrivenHistoryDemandUsesSharedSettledScaleWithoutWaitingForViewDelay() {
+    fun eventDrivenHistoryDemandUsesIndependentSharedTargetWithoutWaitingForViewDelay() {
         val historyRenderer = RecordingDemandHistoryRenderer()
         val view = testHistoryCanvasView(historyRenderer = historyRenderer)
         val drawingData = DrawingData().apply {
@@ -891,7 +891,7 @@ class HistoryCanvasViewTest {
         view.layout(0, 0, 100, 100)
         val baseContext = coordinatorRenderContext()
         val context = baseContext.copy(
-            motion = baseContext.motion.copy(stableScale = 2f, liveScale = 2f),
+            motion = baseContext.motion.copy(stableScale = 1f, liveScale = 2f, rasterTargetScale = 2f),
         )
 
         view.applyCanvasRenderContext(context)
@@ -901,7 +901,8 @@ class HistoryCanvasViewTest {
         )
 
         val demandState = historyRenderer.preparedStates.single()
-        assertEquals(2f, demandState.stableRenderScale, 0f)
+        assertEquals(1f, demandState.stableRenderScale, 0f)
+        assertEquals(2f, demandState.viewportTransform.safeScale, 0f)
         assertEquals(2f, demandState.historyRenderScaleBucket ?: 0f, 0f)
         assertEquals(HistoryViewportInteraction.Settled, demandState.viewportInteraction)
         assertTrue(historyRenderer.prefetchStates.isEmpty())
@@ -986,7 +987,7 @@ class HistoryCanvasViewTest {
     }
 
     @Test
-    fun heldFastScrollRecoversHistoryWhenSharedStopStillPointsAtPreviousViewport() {
+    fun historyDoesNotInventASeparateViewportWhenSharedSampleIsBehindLocalInputs() {
         val renderer = RecordingDemandHistoryRenderer()
         val view = testHistoryCanvasView(renderer)
         val base = coordinatorRenderContext()
@@ -1014,14 +1015,14 @@ class HistoryCanvasViewTest {
                 staleStopped, CanvasRenderEvent.ViewportChanged(staleStopped.sceneSnapshot),
             )
             assertEquals(CanvasViewportMotionState.Settled, staleStopped.motion.state)
-            assertEquals(HistoryViewportInteraction.FastPanOrFling, renderer.preparedStates.single().viewportInteraction)
-            assertEquals(liveViewport, renderer.preparedStates.single().viewportRect)
+            assertEquals(HistoryViewportInteraction.Settled, renderer.preparedStates.single().viewportInteraction)
+            assertEquals(staleStopped.motion.currentViewportRect, renderer.preparedStates.single().viewportRect)
             view.setInteracting(false) // Generic Surface has no transform; the thumb is still DOWN.
             assertTrue(view.snapshotRenderState()!!.rawInteracting)
             shadowOf(Looper.getMainLooper()).idleFor(180, TimeUnit.MILLISECONDS)
-            assertEquals(2, renderer.preparedStates.size)
-            assertEquals(HistoryViewportInteraction.Pan, renderer.preparedStates.last().viewportInteraction)
-            assertEquals(liveViewport, renderer.preparedStates.last().viewportRect)
+            assertEquals(1, renderer.preparedStates.size)
+            assertEquals(HistoryViewportInteraction.Settled, renderer.preparedStates.last().viewportInteraction)
+            assertEquals(staleStopped.motion.currentViewportRect, renderer.preparedStates.last().viewportRect)
             assertFalse(renderer.preparedStates.last().historySmallPan)
             assertEquals(pdfBefore, view.snapshotRenderState()!!.pdfMotion)
 
@@ -1361,6 +1362,37 @@ class HistoryCanvasViewTest {
         val contentChanged = checkNotNull(view.snapshotRenderState()?.preparedHistoryContentIdentity)
         assertNotSame(hiddenChanged, contentChanged)
         assertTrue(contentChanged.contentRevision > hiddenChanged.contentRevision)
+    }
+
+    @Test
+    fun trueStopAppliesRequestedScaleImmediatelyAndInvalidatesOldScaleTimer() {
+        val view = testHistoryCanvasView()
+        view.applyRenderInputs(renderInputs(DrawingData()))
+        view.setInteracting(true)
+        view.setRenderScaleBucket(6.75f)
+        assertEquals(1f, view.snapshotRenderState()!!.stableRenderScale, 0f)
+        view.markViewportMotionStopped()
+        val final = CanvasViewportTransform(10f, 0f, -1000f)
+        view.applyStoppedViewport(final, RectF(0f, 100f, 10f, 110f))
+        view.markViewportMotionStopped()
+        assertEquals(10f, getPrivateFloat(view, "requestedRenderScaleBucket"), 0f)
+        assertEquals(10f, getPrivateFloat(view, "renderScaleBucket"), 0f)
+        assertFalse(view.snapshotRenderState()!!.viewportScaleUnsettled)
+        val generation = view.currentViewportGeneration()
+        runPrivateRunnable(view, "stableRenderScaleApplyRunnable")
+        assertEquals(10f, view.snapshotRenderState()!!.stableRenderScale, 0f)
+        assertEquals(generation, view.currentViewportGeneration())
+    }
+
+    @Test
+    fun trueNavigationStopDoesNotRemoveNewRealtimeInkProtection() {
+        val view = testHistoryCanvasView()
+        view.applyRenderInputs(renderInputs(DrawingData()))
+        view.markRealtimeInputActive()
+        view.markViewportMotionStopped()
+        view.applyStoppedViewport(CanvasViewportTransform(10f, 0f, 0f), RectF(0f, 0f, 10f, 10f))
+        assertTrue(view.isRealtimeInputActiveForCanvasRender())
+        assertTrue(view.snapshotRenderState()!!.deferCacheMisses)
     }
 
     private fun renderInputs(drawingData: DrawingData): HistoryCanvasRenderInputs {

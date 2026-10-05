@@ -286,6 +286,15 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 event("measurement-focused-complete", mapOf("baselineEligible" to false, "focusedKind" to "edit-cost"))
                 return
             }
+            if (intent.getStringExtra("focusedKind") == "motion") {
+                runJointScenario(fixtures.jointNotes.first(), samples = 2, trajectories = listOf(
+                    "ordinary-pan", "fling-natural", "fling-brake", "scrollbar-medium", "scrollbar-cancel", "pinch-6.75-to10", "rebound-top"))
+                awaitTerminalMeasurements()
+                writeMeasurementCheckpoint()
+                event("measurement-focused-complete", mapOf("baselineEligible" to false, "focusedKind" to "motion",
+                    "refreshRateHz" to display?.refreshRate))
+                return
+            }
             // Explicit diagnostic subset, never a substitute for the full baseline matrix.
             val fling = intent.getStringExtra("focusedKind") == "fling"
             runJointScenario(if (fling) fixtures.jointNotes.first() else fixtures.jointNotes.last(), samples = 2,
@@ -755,6 +764,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 "fling-natural" -> inputDriver.pan(session, 1f, 96L, fling = true)
                 "fling-brake" -> inputDriver.pan(session, 1f, 96L, fling = true, brake = true)
                 "scrollbar-medium" -> inputDriver.scrollbar(session, .08f, 600L)
+                "scrollbar-cancel" -> inputDriver.scrollbar(session, .08f, 600L, cancel = true)
+                "rebound-top" -> inputDriver.rebound(session)
                 "scrollbar-extreme" -> inputDriver.scrollbar(session, .9f, 48L)
                 "pinch-6.75-to10" -> {
                     val input = inputDriver.pinch(session, 10f)

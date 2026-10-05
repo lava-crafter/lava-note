@@ -58,7 +58,13 @@ import com.lavacrafter.notes.performance.toQualityRect
 import com.lavacrafter.notes.ink.pdf.pdfRasterTileEdgeForMotion
 import java.io.File
 
-class PageBackgroundRenderer(context: Context) {
+class PageBackgroundRenderer internal constructor(
+    context: Context,
+    coordinatorFactory: (Context, (PdfPressureReplan) -> Unit) -> PdfRenderCoordinator?,
+) {
+    constructor(context: Context) : this(context, { applicationContext, onPressure ->
+        if (BuildConfig.ENABLE_PDF_BACKEND) PdfRenderCoordinator.create(applicationContext, onPressure) else null
+    })
     companion object {
         private const val TAG: String = "PageBackgroundRenderer"
     }
@@ -140,11 +146,7 @@ class PageBackgroundRenderer(context: Context) {
         color = 0xFFD7DCE1.toInt()
         strokeWidth = 1f
     }
-    private val pdfCoordinator: PdfRenderCoordinator? = if (BuildConfig.ENABLE_PDF_BACKEND) {
-        PdfRenderCoordinator.create(applicationContext, ::onPdfPressureReplan)
-    } else {
-        null
-    }
+    private val pdfCoordinator: PdfRenderCoordinator? = coordinatorFactory(applicationContext, ::onPdfPressureReplan)
     private val pdfReadyListener: (PdfResourceReady) -> Unit = ::onPdfResourceReady
     @Volatile
     private var pdfDemandRevision = 0L
@@ -392,7 +394,7 @@ class PageBackgroundRenderer(context: Context) {
             motionState = state.pdfMotion.state,
         )
         pdfPlannedTileEdgePx = highTileEdgePx
-        val requiredScale = PdfRenderScalePolicy.targetScale(state.stableRenderScale)
+        val requiredScale = PdfRenderScalePolicy.targetScale(state.rasterTargetScale ?: state.stableRenderScale)
         val previousTargetBucket = pdfStableScaleBucket.currentForDrawing(
             requiredPhysicalScale = requiredScale,
             pressureBucket = pdfPressureBucket,
@@ -405,7 +407,7 @@ class PageBackgroundRenderer(context: Context) {
         )
         val normalBucket = pdfStableScaleBucket.selectForScheduling(
             requiredPhysicalScale = requiredScale,
-            holdStableBucket = motionPlan.holdStableScaleBucket,
+            holdStableBucket = state.rasterTargetScale == null && motionPlan.holdStableScaleBucket,
             pressureBucket = null,
         )
         val retainedPressureBucket = pdfPressureOverrideForNormalBucket(

@@ -13,7 +13,10 @@ internal class ProfileJointInputDriver(private val dispatch: (MotionEvent) -> Bo
     suspend fun pan(session: ProfileCanvasAutomationSession, screenfuls: Float, durationMs: Long, fling: Boolean = false, brake: Boolean = false): Map<String, Any?> =
         panInternal(session, screenfuls, durationMs, fling, brake, awaitNatural = true)
 
-    private suspend fun panInternal(session: ProfileCanvasAutomationSession, screenfuls: Float, durationMs: Long, fling: Boolean, brake: Boolean, awaitNatural: Boolean): Map<String, Any?> {
+    suspend fun rebound(session: ProfileCanvasAutomationSession): Map<String, Any?> =
+        panInternal(session, -.46f, 480L, fling = false, brake = false, awaitNatural = true, rebound = true)
+
+    private suspend fun panInternal(session: ProfileCanvasAutomationSession, screenfuls: Float, durationMs: Long, fling: Boolean, brake: Boolean, awaitNatural: Boolean, rebound: Boolean = false): Map<String, Any?> {
         val before = snap(session)
         val bounds = withContext(Dispatchers.Main) { session.surfaceBoundsInWindow() } ?: return failure("surface-bounds-unavailable", before)
         if (bounds.width() <= 0f || bounds.height() <= 0f) return failure("surface-bounds-invalid", before)
@@ -65,10 +68,12 @@ internal class ProfileJointInputDriver(private val dispatch: (MotionEvent) -> Bo
         val finish = if (awaitNatural) naturallyFinish(session) else Finish(true, null)
         val after = snap(session)
         val moved = changed(before["originX"], after["originX"]) || changed(before["originY"], after["originY"])
+        val reboundObserved = beforeUp["directTouchOverscroll"] == true && activeAfterFirstUp && finish.reason == null
         val source = when { brake -> "touch-fling-brake"; fling -> "touch-fling"; else -> "touch-pan" }
         val actualScreenfuls = ((after["originY"] as? Number)?.toDouble()?.minus((before["originY"] as? Number)?.toDouble() ?: 0.0))
             ?.times((before["scale"] as? Number)?.toDouble() ?: Double.NaN)?.div(bounds.height().toDouble())
-        return result(before, after, dispatched && admitted && moved && (!fling || activeAfterFirstUp) && finish.reason == null, count, source, finish, started, "input-v1:pan:$screenfuls:$durationMs:fling:$fling:brake:$brake") + mapOf(
+        return result(before, after, dispatched && admitted && (moved || rebound && reboundObserved) &&
+            (!rebound || reboundObserved) && (!fling || activeAfterFirstUp) && finish.reason == null, count, source, finish, started, "input-v1:pan:$screenfuls:$durationMs:fling:$fling:brake:$brake") + mapOf(
             "requestedScreenfuls" to screenfuls, "actualScreenfuls" to actualScreenfuls, "requestedDurationMs" to durationMs,
             "requestedGestureTravelFraction" to kotlin.math.abs(endY - startY) / bounds.height(),
             "timedMotionStartedAtNanos" to motionStarted, "timedMotionFinishedAtNanos" to motionFinished,
@@ -76,6 +81,7 @@ internal class ProfileJointInputDriver(private val dispatch: (MotionEvent) -> Bo
             "actualMoved" to moved, "animationActiveAfterFirstUp" to activeAfterFirstUp,
             "releaseEventUptimeMs" to upTime, "directOverscrollBeforeUp" to beforeUp["directTouchOverscroll"],
             "releasePolicyEvidence" to releaseSnapshot["lastViewportFlingEvidence"],
+            "reboundObserved" to reboundObserved,
             "flingStartCountBeforeUp" to beforeUp["flingStartCount"], "flingStartCountAfterUp" to releaseSnapshot["flingStartCount"],
             "failureReason" to when { !dispatched || !admitted -> "input-not-accepted"; !moved -> "viewport-did-not-move"; fling && !activeAfterFirstUp -> "fling-did-not-start"; finish.reason != null -> finish.reason; else -> null },
         )
@@ -88,6 +94,7 @@ internal class ProfileJointInputDriver(private val dispatch: (MotionEvent) -> Bo
         if (targetScale <= 0f) return failure("target-scale-invalid", before)
         val started = SystemClock.elapsedRealtime(); var current = initial; var count = 0; var dispatched = true; var gestures = 0; var admittedGestures = 0; var progress = true
         val prep = mutableListOf<Map<String, Any?>>()
+        val remainingPointers = mutableListOf<Map<String, Any?>>()
         while (kotlin.math.abs(targetScale - current) > targetScale * .01f && gestures < 12 && progress) {
             val factor = (targetScale / current).coerceIn(1f / 1.5f, 1.5f)
             val span = (bounds.width().coerceAtMost(bounds.height()) * .16f).coerceAtLeast(24f)
@@ -117,7 +124,15 @@ internal class ProfileJointInputDriver(private val dispatch: (MotionEvent) -> Bo
                 dispatched = emit(two(down, MotionEvent.ACTION_MOVE, activeCenter - span * f / 2, activeCenter + span * f / 2, cy)) && dispatched; count++
             }
             val finalSpan = span * factor
+            val beforePointerUp = snap(session)
             dispatched = emit(two(down, MotionEvent.ACTION_POINTER_UP or (1 shl 8), activeCenter - finalSpan / 2, activeCenter + finalSpan / 2, cy)) && dispatched; count++
+            val remaining = snap(session)
+            remainingPointers += mapOf(
+                "acceptedTouchPointerCount" to remaining["acceptedTouchPointerCount"],
+                "navigationActive" to remaining["navigationActive"],
+                "stopBeforePointerUp" to beforePointerUp["lastStopId"],
+                "stopAfterPointerUp" to remaining["lastStopId"],
+            )
             dispatched = emit(finger(down, MotionEvent.ACTION_UP, activeCenter - finalSpan / 2, cy)) && dispatched; count++
             val finish = naturallyFinish(session)
             val observed = (snap(session)["scale"] as? Number)?.toFloat()
@@ -128,14 +143,19 @@ internal class ProfileJointInputDriver(private val dispatch: (MotionEvent) -> Bo
         val after = snap(session); val actual = (after["scale"] as? Number)?.toFloat()
         val accurate = actual != null && kotlin.math.abs(actual - targetScale) <= targetScale * .01f
         val finish = naturallyFinish(session)
-        return result(before, after, dispatched && admittedGestures == gestures && gestures > 0 && changed(initial, actual) && accurate && finish.reason == null, count, "pinch", finish, started, "input-v1:pinch:$targetScale") + mapOf(
+        val noPrematureStop = remainingPointers.isNotEmpty() && remainingPointers.all {
+            (it["acceptedTouchPointerCount"] as? Number)?.toInt() == 1 && it["navigationActive"] == true &&
+                it["stopBeforePointerUp"] == it["stopAfterPointerUp"]
+        }
+        return result(before, after, dispatched && noPrematureStop && admittedGestures == gestures && gestures > 0 && changed(initial, actual) && accurate && finish.reason == null, count, "pinch", finish, started, "input-v1:pinch:$targetScale") + mapOf(
             "requestedScale" to targetScale, "actualScale" to actual, "gestureCount" to gestures, "preparatoryInputs" to prep,
             "admittedGestureCount" to admittedGestures,
+            "remainingPointerSnapshots" to remainingPointers, "noPrematurePointerStop" to noPrematureStop,
             "failureReason" to when { !dispatched || admittedGestures != gestures -> "input-not-accepted"; actual == null -> "scale-unavailable-after-input"; !progress && !accurate -> "scale-did-not-progress"; !accurate -> "scale-target-not-reached"; finish.reason != null -> finish.reason; else -> null },
         )
     }
 
-    suspend fun scrollbar(session: ProfileCanvasAutomationSession, jumpFraction: Float, durationMs: Long): Map<String, Any?> {
+    suspend fun scrollbar(session: ProfileCanvasAutomationSession, jumpFraction: Float, durationMs: Long, cancel: Boolean = false): Map<String, Any?> {
         var before = snap(session); val preparations = mutableListOf<Map<String, Any?>>()
         if (before["scrollbarInteractive"] != true) {
             preparations += panInternal(session, 1f, 120L, fling = true, brake = false, awaitNatural = false)
@@ -162,13 +182,31 @@ internal class ProfileJointInputDriver(private val dispatch: (MotionEvent) -> Bo
         val steps = (durationMs.coerceAtLeast(1L) / 16L).toInt().coerceIn(1, 8)
         if (admitted) for (step in 1..steps) { delay((durationMs.coerceAtLeast(1L) / steps).coerceAtLeast(1L)); dispatched = emit(finger(down, MotionEvent.ACTION_MOVE, x, admissionY + (targetY - admissionY) * step / steps)) && dispatched; count++ }
         val acceptedBeforeUp = snap(session)["scrollbarAccepted"] == true
-        dispatched = emit(finger(down, MotionEvent.ACTION_UP, x, targetY)) && dispatched; count++
+        val finalY = (targetY + 12f).coerceAtMost(track.bottom - 1f)
+        val afterFinalMove = snap(session)
+        // Compose's AndroidView cancellation may erase coordinates. Deliver the final position
+        // as a real MOVE first, then exercise the production CANCEL ownership/stop path.
+        if (cancel && acceptedBeforeUp) {
+            dispatched = emit(finger(down, MotionEvent.ACTION_MOVE, x, finalY)) && dispatched; count++
+        }
+        val terminal = finger(down, if (cancel) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP, x, finalY)
+        val terminalHandled = emit(terminal)
+        // Android/Compose need not return consumed for a CANCEL; accepted ownership ending and
+        // the final progress/production stop below, not this dispatch return, are the evidence.
+        if (!cancel) dispatched = terminalHandled && dispatched
+        count++
+        val afterFinalInput = snap(session)
         val finish = naturallyFinish(session); val after = snap(session)
         val surface = withContext(Dispatchers.Main) { session.surfaceBoundsInWindow() }
         val screenfuls = ((after["originY"] as? Number)?.toDouble()?.minus((before["originY"] as? Number)?.toDouble() ?: 0.0))
             ?.times((before["scale"] as? Number)?.toDouble() ?: Double.NaN)?.div(surface?.height()?.toDouble() ?: Double.NaN)
-        return result(before, after, dispatched && admitted && acceptedBeforeUp && finish.reason == null, count, "scrollbar", finish, started, "input-v1:scrollbar:$jumpFraction:$durationMs") + mapOf(
+        val finalProgressApplied = changed(afterFinalMove["originY"], afterFinalInput["originY"]) && afterFinalInput["scrollbarAccepted"] != true
+        return result(before, after, dispatched && admitted && acceptedBeforeUp && finalProgressApplied && finish.reason == null, count, "scrollbar", finish, started, "input-v1:scrollbar:$jumpFraction:$durationMs") + mapOf(
             "requestedFraction" to jumpFraction, "requestedDurationMs" to durationMs, "scrollbarAccepted" to acceptedBeforeUp, "preparatoryInputs" to preparations,
+            "afterFinalMoveSnapshot" to afterFinalMove, "afterFinalInputSnapshot" to afterFinalInput,
+            "finalProgressApplied" to finalProgressApplied, "terminalAction" to if (cancel) "CANCEL" else "UP",
+            "terminalDispatchHandled" to terminalHandled,
+            "finalProgressInputAction" to if (cancel) "MOVE-before-CANCEL" else "UP",
             "actualScreenfuls" to screenfuls,
             "thumb" to listOf(thumb.left, thumb.top, thumb.right, thumb.bottom),
             "track" to listOf(track.left, track.top, track.right, track.bottom),
@@ -197,7 +235,7 @@ internal class ProfileJointInputDriver(private val dispatch: (MotionEvent) -> Bo
     }
     private suspend fun snap(session: ProfileCanvasAutomationSession) = withContext(Dispatchers.Main) {
         val started = SystemClock.elapsedRealtimeNanos()
-        session.inputStateSnapshot().also {
+        (session.inputStateSnapshot() + mapOf("lastStopId" to com.lavacrafter.notes.performance.CanvasPerformanceMetrics.measurement?.latestStop(session.sessionId)?.stopId)).also {
             com.lavacrafter.notes.performance.CanvasPerformanceMetrics.measurement?.cost(
                 SystemClock.elapsedRealtimeNanos() - started, kind = "driver-input-observation")
         }

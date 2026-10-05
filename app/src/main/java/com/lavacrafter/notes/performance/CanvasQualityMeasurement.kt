@@ -375,6 +375,8 @@ internal data class CanvasStopMeasurement(
     var firstNoMissingFrameAtNanos: Long? = null,
     var missingUntilNanos: Long? = null,
     var finalDemandPublications: List<Map<String, Any?>> = emptyList(),
+    var firstDemandPublishedAtNanos: Long? = null,
+    var firstFinalDemandPublications: List<Map<String, Any?>> = emptyList(),
 ) {
     fun asMap(): Map<String, Any?> = linkedMapOf(
         "stopId" to stopId, "ownerId" to target.ownerId, "paneId" to target.paneId,
@@ -392,6 +394,8 @@ internal data class CanvasStopMeasurement(
         "liveScale" to target.liveScale,
         "workloadId" to workload["startedAtNanos"],
         "finalDemandPublications" to finalDemandPublications,
+        "firstDemandPublishedAtNanos" to firstDemandPublishedAtNanos,
+        "firstFinalDemandPublications" to firstFinalDemandPublications,
     )
 }
 
@@ -561,6 +565,10 @@ internal class CanvasMeasurementRecorder(
         }
         stop.demandPublishedAtNanos = if (targetPublishedAfterStop && publications.isNotEmpty() && publications.all { it != null })
             publications.filterNotNull().max() else null
+        if (stop.firstDemandPublishedAtNanos == null && stop.demandPublishedAtNanos != null) {
+            stop.firstDemandPublishedAtNanos = stop.demandPublishedAtNanos
+            stop.firstFinalDemandPublications = stop.finalDemandPublications
+        }
     }
 
     @Synchronized fun recordPane(frameToken: Long, pane: PaneQualityFrame, drawnAtNanos: Long = clock()) {

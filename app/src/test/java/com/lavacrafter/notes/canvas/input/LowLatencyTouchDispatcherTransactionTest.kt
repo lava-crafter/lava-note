@@ -17,6 +17,7 @@ import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.ToolType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -284,6 +285,11 @@ class LowLatencyTouchDispatcherTransactionTest {
                 actionIndex = 1,
             ),
         )
+        assertEquals(
+            listOf("begin", "interactionStart", "commit"),
+            fixture.callbacks.order,
+        )
+        assertTrue(fixture.navigation.hasAcceptedContact())
         fixture.dispatch(motionEvent(312, MotionEvent.ACTION_UP, floatArrayOf(320f), floatArrayOf(1_000f)))
 
         assertEquals(
@@ -375,7 +381,28 @@ class LowLatencyTouchDispatcherTransactionTest {
         }
     }
 
-    private fun fixture(palmConfirmationTimeMs: Long = 0L): Fixture {
+    @Test
+    fun twoFingerOnlyKeepsAdmittedGestureOwnershipUntilLastFingerLifts() {
+        val fixture = fixture(palmConfirmationTimeMs = 48L, twoFingerOnly = true)
+        fixture.dispatch(motionEvent(0, MotionEvent.ACTION_DOWN, floatArrayOf(460f), floatArrayOf(1000f)))
+        fixture.dispatch(motionEvent(0, MotionEvent.ACTION_POINTER_DOWN, floatArrayOf(460f, 620f),
+            floatArrayOf(1000f, 1000f), actionIndex = 1))
+        fixture.dispatch(motionEvent(96, MotionEvent.ACTION_MOVE, floatArrayOf(320f, 620f), floatArrayOf(1000f, 1000f)))
+        fixture.dispatch(motionEvent(192, MotionEvent.ACTION_MOVE, floatArrayOf(320f, 760f), floatArrayOf(1000f, 1000f)))
+        assertTrue(fixture.navigation.interactionCallbackActive)
+        fixture.recreateDispatcher()
+        fixture.dispatch(motionEvent(312, MotionEvent.ACTION_POINTER_UP, floatArrayOf(320f, 760f),
+            floatArrayOf(1000f, 1000f), actionIndex = 1))
+        assertTrue(fixture.navigation.hasTouchNavigationStream())
+        assertTrue(fixture.navigation.interactionCallbackActive)
+        assertEquals(0, fixture.callbacks.order.count { it == "interactionEnd" })
+        fixture.recreateDispatcher()
+        fixture.dispatch(motionEvent(320, MotionEvent.ACTION_UP, floatArrayOf(320f), floatArrayOf(1000f)))
+        assertEquals(1, fixture.callbacks.order.count { it == "interactionEnd" })
+        assertFalse(fixture.navigation.interactionCallbackActive)
+    }
+
+    private fun fixture(palmConfirmationTimeMs: Long = 0L, twoFingerOnly: Boolean = false): Fixture {
         val uiState = CanvasUiState(initialSavedCanvasPageHeight = null)
         val inputState = StrokeInputState(uiState)
         val navigation = TouchNavigationController(
@@ -397,7 +424,7 @@ class LowLatencyTouchDispatcherTransactionTest {
             LowLatencyTouchDispatcher(
                 state = inputState,
                 isSamsungSpenLike = { false },
-                environment = testEnvironment(),
+                environment = testEnvironment().copy(twoFingerScrollOnlyEnabled = { twoFingerOnly }),
                 touchNavigationController = navigation,
                 stylusPresent = { fixture.stylusPresent },
                 onApplyTouchNavigationGesture = { event ->
@@ -417,6 +444,7 @@ class LowLatencyTouchDispatcherTransactionTest {
                         applyViewportPosition = { fixture.viewport = it },
                         palmRejectionEnabled = true,
                         isSamsungSpenLike = { false },
+                        twoFingerScrollOnly = twoFingerOnly,
                     )
                 },
                 cancelViewportFling = {},

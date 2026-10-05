@@ -91,6 +91,8 @@ internal class TouchNavigationController(
     }
 
     fun navigationState(): TouchNavigationState = navigationState
+    /** Callback ownership outlives dispatcher recreation during Compose viewport updates. */
+    internal var interactionCallbackActive = false
 
     fun hasTouchNavigationStream(): Boolean = navigationState != TouchNavigationState.Idle
 

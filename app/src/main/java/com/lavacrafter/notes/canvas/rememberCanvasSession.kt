@@ -94,6 +94,7 @@ internal fun rememberCanvasSession(
     onBranchMetadataChanged: (List<NoteBranchMeta>) -> Unit = {},
     onViewportSettled: () -> Unit = {},
     onViewportMotionStopped: (String) -> Unit = {},
+    onViewportMotionStarted: (com.lavacrafter.notes.canvas.render.CanvasMotionSource, com.lavacrafter.notes.canvas.render.CanvasMotionPhase) -> Unit = { _, _ -> },
     onHistoryContentInvalidated: () -> Unit = {},
     documentSession: DocumentSession? = null,
     documentDemandOwnerId: String = historyRuntimeId.toString(),
@@ -247,7 +248,12 @@ internal fun rememberCanvasSession(
                 )
                 onViewportSettled()
             },
-            onViewportSpringBackFinished = onViewportSettled,
+            onViewportSpringBackFinished = {
+                onViewportMotionStopped("rebound_finished")
+                onViewportSettled()
+            },
+            onViewportMotionStarted = onViewportMotionStarted,
+            onViewportMotionCancelled = { onViewportMotionStopped("motion_cancelled") },
         )
     }
     val pageController = remember(noteId, documentState, viewportController, contentRepository, persistenceController) {

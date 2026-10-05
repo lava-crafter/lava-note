@@ -728,6 +728,104 @@ class ProfilePerformanceParserTest(unittest.TestCase):
 
 
 class ProfileCanvasPerformanceParserTest(unittest.TestCase):
+    def motion_fixture(self):
+        events = [json.loads(line) for line in self.events(iterations=1).splitlines()]
+        complete = next(e for e in events if e["event"] == "profile-canvas-performance-complete")
+        complete.update(event="measurement-focused-complete", baselineEligible=False, focusedKind="motion", refreshRateHz=120.0)
+        raw_event = next(e for e in events if e["event"] == "joint-measurement")
+        raw = raw_event.pop("measurement")
+        identity = next(e for e in events if e["event"] == "device-identity")
+        events.append({**identity, "phase": "baseline", "iteration": 0})
+        stop = raw["stops"][0]
+        stop.update(status="timeout", stoppedAtNanos=1_000_000_000, terminalAtNanos=1_000_000_000,
+                    demandPublishedAtNanos=1_000_000_001, firstDemandPublishedAtNanos=1_000_000_001)
+        raw["stops"] = []
+        template = raw["workloads"][0]
+        trajectories = ("ordinary-pan", "fling-natural", "fling-brake", "scrollbar-medium", "scrollbar-cancel", "pinch-6.75-to10", "rebound-top")
+        raw["workloads"] = []
+        for trajectory in trajectories:
+            for cache in ("cold-raster", "warm-raster"):
+                pinch = trajectory == "pinch-6.75-to10"
+                stop_id = len(raw["stops"]) + 1
+                target = {**stop["target"], "liveScale": 10.0 if pinch else 1.0}
+                sample_stop = {**stop, "stopId": stop_id, "target": target,
+                    "finalDemandPublications": [{"layer": layer, "status": "matched"} for layer in ("pdf", "ink")],
+                    "firstFinalDemandPublications": [{"ownerId": target["ownerId"], "layer": layer,
+                        "status": "matched", "identity": target, "expectedRevision": 1, "publishedRevision": 1,
+                        "publishedAtNanos": 1_000_000_001} for layer in ("pdf", "ink")],
+                    "expectedTargets": [target], "expectedOwners": [target["ownerId"]]}
+                raw["stops"].append(sample_stop)
+                raw["workloads"].append({**template, "fixtureId": "joint-v1:fine:dense", "paneCount": 1,
+                    "trajectoryId": "input-v1:" + trajectory, "cacheState": cache,
+                    "requestedScale": 10.0 if pinch else 1.0, "actualScale": 10.0 if pinch else 1.0,
+                    "observedStopId": stop_id, "failureReason": None,
+                    "input": {"inputAccepted": True, "version": "input-v1", "source": trajectory,
+                        "trajectoryId": "input-v1:" + trajectory, "inputDispatchCount": 4,
+                        "navigationFinished": True, "durationMs": 10.0, "startedAtNanos": 1,
+                        "finishedAtNanos": 2, "requestedStartScale": 6.75 if pinch else None,
+                        "afterFinalInputSnapshot": {"touchNavigationAccepted": True},
+                        "finalProgressApplied": True, "reboundObserved": True,
+                        "remainingPointerSnapshots": [{"acceptedTouchPointerCount": 1, "navigationActive": True,
+                            "stopBeforePointerUp": 1, "stopAfterPointerUp": 1}] if pinch else [],
+                        "noPrematurePointerStop": True, "terminalAction": "CANCEL" if trajectory == "scrollbar-cancel" else "UP"}})
+        return events, raw, raw_event
+
+    def test_focused_motion_requires_valid_terminal_trajectory_cold_warm_set(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def parse(mutator=None):
+                events, raw, ref = self.motion_fixture()
+                if mutator: mutator(events, raw)
+                path = root / "joint-measurement-1.json"
+                path.write_text(json.dumps(raw), encoding="utf-8")
+                ref.update(measurementFile=path.name, measurementSha256=run._file_sha256(path))
+                return run.parse_focused_canvas_events("\n".join(json.dumps(e) for e in events), root, focused_kind="motion")
+            valid = parse()
+            self.assertTrue(valid["valid"], (valid["reasons"], valid["measurementErrors"]))
+            self.assertFalse(valid["baselineEligible"])
+            self.assertFalse(valid["performanceGateEligible"])
+
+            def mutate_stop(events, raw, value):
+                raw["stops"][1]["firstDemandPublishedAtNanos"] = value
+            for value, reason in ((None, "motion_final_demand_timing_missing"),
+                                  (1_000_000_000 + 8_333_335, "motion_final_demand_late"),
+                                  (999_999_999, "motion_final_demand_late")):
+                with self.subTest(value=value):
+                    result = parse(lambda e, r: mutate_stop(e, r, value))
+                    self.assertIn(reason, result["reasons"])
+            def no_refresh(events, raw):
+                next(e for e in events if e["event"] == "measurement-focused-complete").pop("refreshRateHz")
+            self.assertIn("motion_refresh_rate_missing", parse(no_refresh)["reasons"])
+            def bad_pinch(events, raw):
+                next(w for w in raw["workloads"] if w["trajectoryId"] == "input-v1:pinch-6.75-to10")["actualScale"] = 9.5
+            self.assertIn("motion_final_pinch_scale_invalid", parse(bad_pinch)["reasons"])
+            def missing_admission(events, raw):
+                raw["workloads"][0]["input"]["inputAccepted"] = False
+            self.assertIn("focused_input_not_accepted", parse(missing_admission)["reasons"])
+            def missing_stop(events, raw):
+                raw["workloads"][0]["observedStopId"] = -1
+            self.assertIn("focused_workload_failed_or_missing_stop", parse(missing_stop)["reasons"])
+            def missing_layer(events, raw):
+                raw["stops"][0]["firstFinalDemandPublications"].pop()
+            self.assertIn("motion_two_layer_final_demand_missing", parse(missing_layer)["reasons"])
+            def mismatched_layer(events, raw):
+                pub = raw["stops"][0]["firstFinalDemandPublications"][1]
+                pub["identity"] = {**pub["identity"], "liveScale": 6.75}
+            self.assertIn("motion_two_layer_final_demand_missing", parse(mismatched_layer)["reasons"])
+            def late_layer(events, raw):
+                raw["stops"][0]["firstFinalDemandPublications"][1]["publishedAtNanos"] += 20_000_000
+            self.assertIn("motion_final_demand_late", parse(late_layer)["reasons"])
+            def later_refresh(events, raw):
+                raw["stops"][0]["demandPublishedAtNanos"] += 200_000_000
+            self.assertTrue(parse(later_refresh)["valid"])
+            def missing_first_evidence(events, raw):
+                raw["stops"][0].pop("firstDemandPublishedAtNanos")
+                raw["stops"][0].pop("firstFinalDemandPublications")
+            self.assertIn("motion_final_demand_timing_missing", parse(missing_first_evidence)["reasons"])
+            def premature(events, raw):
+                next(w for w in raw["workloads"] if w["trajectoryId"] == "input-v1:pinch-6.75-to10")["input"]["remainingPointerSnapshots"][0]["stopAfterPointerUp"] = 2
+            self.assertIn("motion_premature_pointer_stop", parse(premature)["reasons"])
+
     def test_control_journal_reference_loads_one_raw_owner_and_fails_closed(self):
         events = [json.loads(line) for line in self.events(iterations=1).splitlines()]
         event = next(item for item in events if item["event"] == "joint-measurement")

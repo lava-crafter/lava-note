@@ -2494,7 +2494,9 @@ def parse_focused_canvas_events(events_text: str, measurement_root: Path, phase1
                 "groupCounts": [{"fixtureId": key[0], "trajectoryId": key[1], "paneCount": key[2], "cacheState": key[3], "samples": len(rows)} for key, rows in sorted(actual.items(), key=lambda x: str(x[0]))],
                 "statisticalConclusion": "Descriptive baseline only; insufficient independent samples for final per-group P95 gates",
                 "events": events, "perRunMeasurements": [{"iteration": 1, "measurement": raw, "valid": not errors}]}
-    selected = (("input-v1:erase-neighbours",) if focused_kind == "edit-cost" else
+    selected = (("input-v1:ordinary-pan", "input-v1:fling-natural", "input-v1:fling-brake",
+                 "input-v1:scrollbar-medium", "input-v1:scrollbar-cancel", "input-v1:pinch-6.75-to10", "input-v1:rebound-top") if focused_kind == "motion" else
+                ("input-v1:erase-neighbours",) if focused_kind == "edit-cost" else
                 ("input-v1:fling-natural", "input-v1:fling-brake") if focused_kind == "fling" else
                 ("input-v1:pinch-6.75-to10", "input-v1:erase-neighbours"))
     inputs = [w for w in ((raw or {}).get("workloads") or []) if isinstance(w, dict) and w.get("trajectoryId") in selected]
@@ -2507,6 +2509,13 @@ def parse_focused_canvas_events(events_text: str, measurement_root: Path, phase1
         reasons.append("missing_focused_inputs")
     if any(not isinstance(w.get("input"), dict) or w["input"].get("inputAccepted") is not True for w in inputs):
         reasons.append("focused_input_not_accepted")
+    if focused_kind == "motion" and any(
+            w.get("trajectoryId") == "input-v1:pinch-6.75-to10" and
+            (not isinstance(w.get("actualScale"), (int, float)) or abs(w["actualScale"] - 10.0) > 0.10 or
+             not isinstance((w.get("input") or {}).get("requestedStartScale"), (int, float)) or
+             abs((w.get("input") or {})["requestedStartScale"] - 6.75) > 0.01)
+            for w in inputs):
+        reasons.append("motion_final_pinch_scale_invalid")
     stop_ids = {s.get("stopId") for s in ((raw or {}).get("stops") or []) if isinstance(s, dict)}
     if any(w.get("failureReason") or w.get("observedStopId") not in stop_ids for w in inputs):
         reasons.append("focused_workload_failed_or_missing_stop")
@@ -2514,6 +2523,52 @@ def parse_focused_canvas_events(events_text: str, measurement_root: Path, phase1
     if any(s.get("status") not in ("completed", "timeout") for s in ((raw or {}).get("stops") or [])
            if isinstance(s, dict) and s.get("stopId") in observed_ids):
         reasons.append("focused_stop_superseded_before_observation")
+    if focused_kind == "motion":
+        hz = _json_number((complete[0] if complete else {}).get("refreshRateHz"))
+        frame_ns = 1_000_000_000 / hz if hz and hz > 0 else None
+        stops = {s.get("stopId"): s for s in ((raw or {}).get("stops") or []) if isinstance(s, dict)}
+        if frame_ns is None: reasons.append("motion_refresh_rate_missing")
+        for workload in inputs:
+            inp = workload.get("input") if isinstance(workload.get("input"), dict) else {}
+            if workload.get("trajectoryId") == "input-v1:rebound-top" and inp.get("reboundObserved") is not True:
+                reasons.append("motion_rebound_not_observed")
+            if workload.get("trajectoryId") == "input-v1:pinch-6.75-to10":
+                remaining = inp.get("remainingPointerSnapshots")
+                if (inp.get("noPrematurePointerStop") is not True or not isinstance(remaining, list) or not remaining or
+                    any(not isinstance(row, dict) or row.get("acceptedTouchPointerCount") != 1 or
+                        row.get("navigationActive") is not True or row.get("stopBeforePointerUp") != row.get("stopAfterPointerUp") for row in remaining)):
+                    reasons.append("motion_premature_pointer_stop")
+            if workload.get("trajectoryId") in ("input-v1:scrollbar-medium", "input-v1:scrollbar-cancel"):
+                expected_action = "CANCEL" if workload["trajectoryId"].endswith("cancel") else "UP"
+                if inp.get("finalProgressApplied") is not True or inp.get("terminalAction") != expected_action:
+                    reasons.append("motion_scrollbar_final_progress_missing")
+            stop = stops.get(workload.get("observedStopId"))
+            if workload.get("trajectoryId") == "input-v1:pinch-6.75-to10":
+                target = stop.get("target") if stop and isinstance(stop.get("target"), dict) else {}
+                final_scale = _json_number(target.get("liveScale"))
+                if final_scale is None or abs(final_scale - 10.0) > 0.10:
+                    reasons.append("motion_final_pinch_target_invalid")
+            stopped = _json_number(stop.get("stoppedAtNanos")) if stop else None
+            # First verified terminal demands measure publication latency. The latest fields
+            # continue to gate current-revision frame completion, and can advance as tiles arrive.
+            published = _json_number(stop.get("firstDemandPublishedAtNanos")) if stop else None
+            publications = stop.get("firstFinalDemandPublications") if stop else None
+            matched = [p for p in publications if isinstance(p, dict) and p.get("status") == "matched"] if isinstance(publications, list) else []
+            target = stop.get("target") if stop and isinstance(stop.get("target"), dict) else {}
+            owner_publications = [p for p in matched if p.get("ownerId") == target.get("ownerId")]
+            identity_keys = ("ownerId", "paneId", "noteId", "branchId", "contentRevision", "pdfRevision",
+                             "geometryRevision", "viewportGeneration", "viewport", "liveScale")
+            if (len(owner_publications) != 2 or {p.get("layer") for p in owner_publications} != {"pdf", "ink"} or
+                any(not isinstance(p.get("identity"), dict) or any(p["identity"].get(k) != target.get(k) for k in identity_keys) or
+                    type(p.get("expectedRevision")) is not int or p["expectedRevision"] < 0 or
+                    p.get("publishedRevision") != p["expectedRevision"] for p in owner_publications)):
+                reasons.append("motion_two_layer_final_demand_missing")
+            publication_times = [_json_number(p.get("publishedAtNanos")) for p in matched]
+            if stopped is None or published is None or not publication_times or any(t is None for t in publication_times):
+                reasons.append("motion_final_demand_timing_missing")
+            elif (published != max(publication_times) or any(t < stopped for t in publication_times) or
+                  frame_ns is not None and not (0 <= published - stopped <= frame_ns)):
+                reasons.append("motion_final_demand_late")
     if focused_kind == "edit-cost":
         if ({w.get("sampleIndex") for w in inputs if type(w.get("sampleIndex")) is int} != {0,1} or
             any(not isinstance(w.get("initialRasterCache"),dict) or w["initialRasterCache"].get("state")!="retained;current-joint-high-observed-before-input" for w in inputs)):
@@ -2959,7 +3014,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--refresh-rate", type=float)
     parser.add_argument("--iterations", type=int)
     parser.add_argument("--canvas-focused", action="store_true", help="One short diagnostic subset; not baseline eligible")
-    parser.add_argument("--canvas-focused-kind", choices=("joint", "fling", "edit-cost"), default="joint")
+    parser.add_argument("--canvas-focused-kind", choices=("joint", "fling", "edit-cost", "motion"), default="joint")
     parser.add_argument("--phase1-evidence", action="store_true", help="One predeclared descriptive baseline; not a final performance gate")
     parser.add_argument("--expected-physical-serial")
     parser.add_argument("--expected-build-fingerprint")

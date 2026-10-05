@@ -21,6 +21,8 @@ internal object PdfScaleBucketPolicy {
         PdfScaleBucketId(4_760),
         PdfScaleBucketId(5_950),
         PdfScaleBucketId(6_750),
+        PdfScaleBucketId(8_437),
+        PdfScaleBucketId(10_000),
     )
 
     fun select(

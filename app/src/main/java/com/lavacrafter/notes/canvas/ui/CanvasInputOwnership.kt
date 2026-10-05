@@ -17,6 +17,15 @@ internal enum class CanvasPointerAction {
     Other,
 }
 
+/** Cancellation terminates ownership; it is not evidence of a newly arriving palm. */
+internal fun fastScrollContactRequiresPalmVeto(
+    action: CanvasPointerAction,
+    contactAccepted: Boolean,
+    palmIntentRejected: Boolean,
+    multiContact: Boolean,
+): Boolean = action != CanvasPointerAction.Cancel &&
+    ((!contactAccepted && palmIntentRejected) || multiContact)
+
 /** Active stylus moves cannot change ownership; diagnostics deliberately retain the full route. */
 internal fun shouldDirectDispatchActiveStylusMove(
     activeStylusStroke: Boolean,

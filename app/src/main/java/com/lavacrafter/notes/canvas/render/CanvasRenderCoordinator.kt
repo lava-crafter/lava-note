@@ -18,6 +18,7 @@ internal class CanvasRenderCoordinator(
     private var latestScene: CanvasSceneSnapshot? = null
     private var latestMotion: CanvasViewportMotionSnapshot? = null
     private var planPosted = false
+    private var planCallbackGeneration = 0L
     private var detached = false
     private var planEpoch = 0L
     private var runtimeState = CanvasRuntimeState.VisibleFocused
@@ -32,7 +33,7 @@ internal class CanvasRenderCoordinator(
         participants.remove(kind)?.onDetached()
     }
 
-    fun dispatch(event: CanvasRenderEvent, motionInput: CanvasViewportMotionInput? = null) {
+    fun dispatch(event: CanvasRenderEvent, motionInput: CanvasViewportMotionInput? = null, immediate: Boolean = false) {
         if (detached) return
         when (event) {
             is CanvasRenderEvent.ScenePublished -> latestScene = event.snapshot
@@ -52,7 +53,12 @@ internal class CanvasRenderCoordinator(
             return
         }
         pendingEvents += event
-        schedulePlanCycle()
+        if (immediate) {
+            // Terminal facts cannot wait behind a queued moving plan. Flush the same control
+            // plane with the final sample, and invalidate its already-posted callback.
+            planCallbackGeneration++
+            runPlanCycle()
+        } else schedulePlanCycle()
     }
 
     fun trimMemory(level: Int) {
@@ -92,7 +98,10 @@ internal class CanvasRenderCoordinator(
     private fun schedulePlanCycle() {
         if (planPosted) return
         planPosted = true
-        postToUi(Runnable(::runPlanCycle))
+        val generation = ++planCallbackGeneration
+        postToUi(Runnable {
+            if (generation == planCallbackGeneration) runPlanCycle()
+        })
     }
 
     private fun runPlanCycle() {
@@ -125,6 +134,7 @@ internal class CanvasRenderCoordinator(
         invalidationBatcher.request(update.invalidateResources)
         if (BuildConfig.DEBUG) {
             val cycleSummary = "anchor=${context.stableAnchorGeneration} motion=${context.motion.state} " +
+                "source=${context.motion.source} phase=${context.motion.phase} target=${context.motion.rasterTargetScale} " +
                 "events=${events.map { it::class.simpleName }} participants=${participants.keys} " +
                 "invalidate=${update.invalidateResources}"
             logDiagnostic(

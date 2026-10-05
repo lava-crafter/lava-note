@@ -1,21 +1,107 @@
 package com.lavacrafter.notes.ink
 
+import android.graphics.RectF
+import android.graphics.Bitmap
+import android.util.Size
+import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.data.PageContentData
+import com.lavacrafter.notes.data.PageContentType
+import com.lavacrafter.notes.ink.pdf.PdfBackendRenderResult
 import com.lavacrafter.notes.ink.pdf.PdfBaseKey
 import com.lavacrafter.notes.ink.pdf.PdfPageIdentity
+import com.lavacrafter.notes.ink.pdf.PdfRasterizer
 import com.lavacrafter.notes.ink.pdf.PdfRasterRequest
+import com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator
 import com.lavacrafter.notes.ink.pdf.PdfScaleBucketId
 import com.lavacrafter.notes.ink.pdf.PdfScaleBucketPolicy
 import com.lavacrafter.notes.ink.pdf.PdfSourceRevision
 import com.lavacrafter.notes.ink.pdf.PdfStableScaleBucket
 import com.lavacrafter.notes.ink.pdf.PdfViewportMotionState
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class PageBackgroundRendererTest {
+    @Test
+    fun sharedRasterTargetSelectsActualPdfHighDemandDespiteStableOneX() {
+        val context = RuntimeEnvironment.getApplication()
+        val root = File(context.cacheDir, "pdf-shared-raster-target").apply { deleteRecursively(); mkdirs() }
+        val store = NoteContentFileStore(context, root)
+        val source = File(store.noteDir(7L), "pdf/source.pdf").apply {
+            parentFile?.mkdirs()
+            writeBytes(byteArrayOf(1, 2, 3))
+        }
+        val coordinator = PdfRenderCoordinator(
+            rasterizer = object : PdfRasterizer {
+                override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult {
+                    return PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
+                }
+            },
+            baseCacheBytes = 8L * 1024L * 1024L,
+            highCacheBytes = 8L * 1024L * 1024L,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+        val renderer = PageBackgroundRenderer(context) { _, _ -> coordinator }
+        val identity = PdfPageIdentity(7L, "pdf/source.pdf", 0)
+        val layout = com.lavacrafter.notes.model.PageLayout.build(
+            pageContents = listOf(PageContentData(
+                pageIndex = 0,
+                type = PageContentType.PDF,
+                sourcePath = "pdf/source.pdf",
+                sourcePageWidth = 612f,
+                sourcePageHeight = 792f,
+            )),
+            defaultPageWidthPx = 612f,
+            defaultPageHeightPx = 792f,
+            pageGapPx = 0f,
+        )
+        val state = InkHistoryRenderState(
+            drawingData = null,
+            hiddenStrokeIds = emptySet(),
+            canvasConfig = com.lavacrafter.notes.model.CanvasConfig(),
+            canvasDimensions = Size(100, 100),
+            pageLayout = layout,
+            pageGapPx = 0f,
+            viewportTransform = com.lavacrafter.notes.model.CanvasViewportTransform(10f, 0f, 0f),
+            renderScaleBucket = 1f,
+            viewportRect = RectF(0f, 0f, 10f, 10f),
+            stableRenderScale = 1f,
+            rasterTargetScale = 10f,
+            contentRevision = 1L,
+            noteId = 7L,
+            activeBranchId = "main",
+            noteContentFileStore = store,
+            pageBackgroundRenderer = renderer,
+        )
+        try {
+            renderer.scheduleViewport(state)
+            val highKeys = coordinator.visibleHighKeys(identity)
+            assertTrue("actual PDF visible HIGH demand must be present", highKeys.isNotEmpty())
+            assertTrue("every visible PDF HIGH key must use shared 10x target: $highKeys",
+                highKeys.all { it.scaleBucketId.rasterScale == 10f })
+            assertEquals(1, coordinator.snapshot().visibleHighRequiredCount)
+
+            renderer.scheduleViewport(state.copy(rasterTargetScale = 1f))
+            val returnedKeys = coordinator.visibleHighKeys(identity)
+            assertTrue("target returning to 1x must replace 10x demand: $returnedKeys",
+                returnedKeys.isNotEmpty() && returnedKeys.all { it.scaleBucketId.rasterScale == 1f })
+        } finally {
+            renderer.close()
+            root.deleteRecursively()
+        }
+    }
+
     @Test
     fun subTileViewportSamplesDoNotChangePdfRasterWork() {
         val source = File("/notes/7/pdf/document.pdf")

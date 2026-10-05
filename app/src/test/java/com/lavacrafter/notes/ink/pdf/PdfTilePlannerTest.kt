@@ -37,7 +37,7 @@ class PdfTilePlannerTest {
         assertEquals(PdfScaleBucketId(750), PdfScaleBucketPolicy.select(0.7f))
         assertEquals(PdfScaleBucketId(1_000), PdfScaleBucketPolicy.select(1f))
         assertEquals(PdfScaleBucketId(1_250), PdfScaleBucketPolicy.select(1.01f))
-        assertEquals(PdfScaleBucketId(6_750), PdfScaleBucketPolicy.select(100f))
+        assertEquals(PdfScaleBucketId(10_000), PdfScaleBucketPolicy.select(100f))
         assertTrue(buckets.zipWithNext().all { (lower, upper) ->
             upper.rasterScale / lower.rasterScale <= PdfScaleBucketPolicy.MAX_LINEAR_OVERSAMPLING
         })

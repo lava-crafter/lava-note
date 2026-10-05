@@ -106,6 +106,31 @@ class CanvasRenderCoordinatorTest {
     }
 
     @Test
+    fun terminalDemandFlushesQueuedMotionAndOldCallbackCannotReplayIt() {
+        val fixture = fixture(withPdf = true)
+        val history = RecordingParticipant(CanvasRenderResourceKind.InkHistory)
+        val pdf = RecordingParticipant(CanvasRenderResourceKind.Pdf)
+        fixture.coordinator.register(history)
+        fixture.coordinator.register(pdf)
+        fixture.coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene),
+            fixture.motionInput.copy(isMoving = true))
+
+        fixture.coordinator.dispatch(CanvasRenderEvent.InteractionEnded,
+            fixture.motionInput.copy(liveScale = 10f, stableScale = 10f), immediate = true)
+        assertEquals(1, history.cycles) // No UI callback or frame drain needed for final demand.
+        assertEquals(history.lastMotion, pdf.lastMotion)
+        assertEquals(CanvasViewportMotionState.Settled, pdf.lastMotion?.state)
+        assertEquals(10f, pdf.lastMotion?.rasterTargetScale)
+
+        fixture.coordinator.dispatch(CanvasRenderEvent.InteractionStarted,
+            fixture.motionInput.copy(isMoving = true, operationGeneration = 2L))
+        fixture.runUi()
+        assertEquals(2, history.cycles)
+        assertEquals(2, pdf.cycles)
+        assertTrue(pdf.lastMotion?.state != CanvasViewportMotionState.Settled)
+    }
+
+    @Test
     fun validPdfResourceReadyReachesPdfParticipantAndInvalidatesPdf() {
         val fixture = fixture(withPdf = true)
         val participant = RecordingParticipant(

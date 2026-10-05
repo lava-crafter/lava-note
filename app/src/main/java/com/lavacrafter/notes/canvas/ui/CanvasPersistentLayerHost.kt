@@ -25,6 +25,8 @@ import com.lavacrafter.notes.canvas.render.CanvasRenderUiUpdate
 import com.lavacrafter.notes.canvas.render.CanvasRenderWorkClass
 import com.lavacrafter.notes.canvas.render.CanvasRuntimeState
 import com.lavacrafter.notes.canvas.render.CanvasViewportMotionInput
+import com.lavacrafter.notes.canvas.render.CanvasMotionSource
+import com.lavacrafter.notes.canvas.render.CanvasMotionPhase
 import com.lavacrafter.notes.canvas.render.HistoryRenderParticipant
 import com.lavacrafter.notes.canvas.render.ImageRenderParticipant
 import com.lavacrafter.notes.canvas.render.ImageRenderPlanner
@@ -223,6 +225,37 @@ internal class CanvasPersistentLayerHost(
     private var lastDispatchedInteracting: Boolean? = null
     private var lastMotionInput: CanvasViewportMotionInput? = null
     private var lastStoppedMotionSignature: StoppedMotionSignature? = null
+    internal var motionOperationGeneration = 0L
+        private set
+    private var motionSource = CanvasMotionSource.None
+    private var motionPhase = CanvasMotionPhase.Idle
+    private var admittedContactActive = false
+    private var navigationAnimationActive = false
+
+    internal fun dispatchNavigationStarted(source: CanvasMotionSource, phase: CanvasMotionPhase, contact: Boolean = false) {
+        motionOperationGeneration++
+        motionSource = source
+        motionPhase = phase
+        admittedContactActive = contact
+        navigationAnimationActive = !contact && phase != CanvasMotionPhase.Idle
+        lastStoppedMotionSignature = null
+        measurementNavigationStarted()
+        lastDispatchedScene ?: return
+        val input = lastMotionInput?.copy(isMoving = true, source = source, phase = phase,
+            operationGeneration = motionOperationGeneration) ?: return
+        lastMotionInput = input
+        renderCoordinator.dispatch(CanvasRenderEvent.InteractionStarted, input)
+    }
+
+    internal fun dispatchNavigationContactEnded() {
+        admittedContactActive = false
+        if (!navigationAnimationActive) motionPhase = CanvasMotionPhase.Idle
+    }
+
+    internal fun dispatchNavigationAnimationEnded() {
+        navigationAnimationActive = false
+        if (!admittedContactActive) motionPhase = CanvasMotionPhase.Idle
+    }
     private var latestImagePlanStamp: ImagePlanStamp? = null
     private var runtimeState = CanvasRuntimeState.VisibleFocused
     private val pdfUpdateLock = Any()
@@ -330,13 +363,16 @@ internal class CanvasPersistentLayerHost(
             viewportRect = liveViewport.documentRect,
             stableScale = snapshot.viewport.transform.safeScale,
             liveScale = liveViewport.transform.safeScale,
-            isMoving = isTransforming || historyState?.isInteracting == true,
+            isMoving = admittedContactActive || navigationAnimationActive || isTransforming || historyState?.isInteracting == true,
             isFastScrolling = historyState?.isFastScrolling == true,
             zoomUnsettled = zoomUnsettled || historyState?.pdfZoomingOutActive == true ||
                 historyState?.viewportScaleUnsettled == true,
             realtimeInk = historyView.isRealtimeInputActiveForCanvasRender(),
             documentVelocityX = historyState?.viewportMotion?.velocityX ?: 0f,
             documentVelocityY = historyState?.viewportMotion?.velocityY ?: 0f,
+            source = motionSource,
+            phase = if (zoomUnsettled && admittedContactActive) CanvasMotionPhase.Pinch else motionPhase,
+            operationGeneration = motionOperationGeneration,
         )
         // A fling's final callback publishes the viewport actually on screen. History's sampled
         // interaction flags may lag that callback for one or more frames; accepting those stale
@@ -349,17 +385,26 @@ internal class CanvasPersistentLayerHost(
         lastStoppedMotionSignature?.takeUnless {
             it.matches(
                 viewport = liveViewport.documentRect,
-                stableScale = snapshot.viewport.transform.safeScale,
+                stableScale = liveViewport.transform.safeScale,
                 liveScale = liveViewport.transform.safeScale,
             )
         }?.let { lastStoppedMotionSignature = null }
         val stoppedMotion = lastMotionInput?.takeIf {
             lastStoppedMotionSignature != null &&
-                !isTransforming &&
-                !zoomUnsettled &&
+                !admittedContactActive &&
+                !navigationAnimationActive &&
                 !it.realtimeInk
         }
         val motionInput = stoppedMotion ?: liveMotionInput
+        if (stoppedMotion != null) {
+            // Delayed Compose inputs may still contain the pre-pinch handoff bucket. Keep both
+            // requested/applied buckets aligned with the latched physical stop, not that old input.
+            listOf(backgroundView, historyView).forEach { view ->
+                view.markViewportMotionStopped()
+                view.applyStoppedViewport(liveViewport.transform, liveViewport.documentRect)
+                view.markViewportMotionStopped()
+            }
+        }
         if (stoppedMotion == null &&
             (motionInput.isMoving || motionInput.isFastScrolling || motionInput.zoomUnsettled || motionInput.realtimeInk)
         ) {
@@ -379,8 +424,7 @@ internal class CanvasPersistentLayerHost(
 
     /** Releases the terminal-motion protection for a genuinely new fast-scroll thumb contact. */
     internal fun dispatchFastScrollInteractionStarted() {
-        measurementNavigationStarted()
-        lastStoppedMotionSignature = null
+        dispatchNavigationStarted(CanvasMotionSource.Scrollbar, CanvasMotionPhase.Contact, contact = true)
     }
 
     /** Publishes history-only mutable View inputs through the common render control plane. */
@@ -422,31 +466,24 @@ internal class CanvasPersistentLayerHost(
     internal fun dispatchFinalStoppedMotion(
         reason: String,
         viewportTransform: CanvasViewportTransform? = null,
+        expectedOperationGeneration: Long = motionOperationGeneration,
     ) {
         lastDispatchedScene ?: return
+        if (expectedOperationGeneration != motionOperationGeneration || admittedContactActive || navigationAnimationActive) return
         if (measurementStopArmed && reason != "history_prefetch_settled") {
             measurementIdentity(viewportTransform)?.let { identity ->
-                val source = when {
-                    reason.contains("programmatic") -> "programmatic-navigation"
-                    reason.contains("fast_scroll") -> "scrollbar"
-                    reason.contains("fling") -> "fling"
-                    reason.contains("zoom") || reason.contains("pinch") -> "pinch"
-                    reason.contains("touch") -> "touch"
-                    else -> "production-stop"
+                val source = when (motionSource) {
+                    CanvasMotionSource.ProgrammaticNavigation -> "programmatic-navigation"
+                    CanvasMotionSource.Scrollbar -> "scrollbar"
+                    CanvasMotionSource.Fling -> "fling"
+                    CanvasMotionSource.ManualPan -> "touch"
+                    CanvasMotionSource.None -> "production-stop"
                 }
                 CanvasPerformanceMetrics.measurement?.beginStop(identity, reason, source)
                 measurementStopArmed = false
             }
         }
-        if (historyView.isRealtimeInputActiveForCanvasRender()) {
-            measurementOwnerId?.let { CanvasPerformanceMetrics.measurement?.annotatePending(it, "final-demand-deferred-realtime-ink") }
-            return
-        }
-        val currentHistoryState = historyView.snapshotRenderState()
-        if (currentHistoryState?.pdfZoomingOutActive == true || currentHistoryState?.viewportScaleUnsettled == true) {
-            measurementOwnerId?.let { CanvasPerformanceMetrics.measurement?.annotatePending(it, "final-demand-deferred-scale-unsettled") }
-            return
-        }
+        motionPhase = CanvasMotionPhase.Idle
         backgroundView.markViewportMotionStopped()
         historyView.markViewportMotionStopped()
         viewportTransform?.let { transform ->
@@ -461,12 +498,8 @@ internal class CanvasPersistentLayerHost(
         val previous = lastMotionInput
         val viewport = viewportTransform?.let(::viewportRectFor) ?:
             state?.viewportRect?.let(::RectF) ?: previous?.viewportRect?.let(::RectF) ?: return
-        val stableScale = viewportTransform?.safeScale
-            ?: state?.stableRenderScale
-            ?: previous?.stableScale
-            ?: state?.viewportTransform?.safeScale
-            ?: return
-        val liveScale = viewportTransform?.safeScale ?: state?.viewportTransform?.safeScale ?: previous?.liveScale ?: stableScale
+        val liveScale = viewportTransform?.safeScale ?: state?.viewportTransform?.safeScale ?: previous?.liveScale ?: return
+        val stableScale = liveScale
         val signature = StoppedMotionSignature(
             viewport = viewport,
             stableScale = stableScale,
@@ -481,9 +514,12 @@ internal class CanvasPersistentLayerHost(
             isMoving = false,
             isFastScrolling = false,
             zoomUnsettled = false,
-            realtimeInk = false,
+            realtimeInk = historyView.isRealtimeInputActiveForCanvasRender(),
             documentVelocityX = 0f,
             documentVelocityY = 0f,
+            source = motionSource,
+            phase = CanvasMotionPhase.Idle,
+            operationGeneration = motionOperationGeneration,
         )
         lastMotionInput = stoppedInput
         if (BuildConfig.DEBUG) {
@@ -492,7 +528,7 @@ internal class CanvasPersistentLayerHost(
                 "viewportMotionStop reason=$reason viewport=${viewport.toDebugString()}",
             )
         }
-        renderCoordinator.dispatch(CanvasRenderEvent.InteractionEnded, stoppedInput)
+        renderCoordinator.dispatch(CanvasRenderEvent.InteractionEnded, stoppedInput, immediate = true)
     }
 
     private fun viewportRectFor(transform: CanvasViewportTransform): RectF? {
@@ -544,6 +580,8 @@ internal class CanvasPersistentLayerHost(
     }
 
     private fun dispatchRealtimeInkMotion() {
+        if (lastMotionInput?.realtimeInk != true) motionOperationGeneration++
+        lastStoppedMotionSignature = null
         measurementNavigationStarted()
         val scene = lastDispatchedScene ?: return
         val motionInput = sampleCurrentMotionInput(realtimeInk = true) ?: return
@@ -572,6 +610,7 @@ internal class CanvasPersistentLayerHost(
             realtimeInk = realtimeInk,
             documentVelocityX = state?.viewportMotion?.velocityX ?: previous.documentVelocityX,
             documentVelocityY = state?.viewportMotion?.velocityY ?: previous.documentVelocityY,
+            operationGeneration = motionOperationGeneration,
         )
     }
 
