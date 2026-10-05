@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.offset
 import kotlin.math.roundToInt
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.canvas.tools.CanvasBrushController
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteDao
@@ -68,6 +69,7 @@ internal fun WorkspaceLayoutHost(
     strokeManager: StrokeManager,
     contentRepository: DocumentSource,
     appPreferences: AppPreferences,
+    brushController: CanvasBrushController,
     noteDao: NoteDao,
     folders: List<FolderEntity>,
     notes: List<NoteEntity>,
@@ -90,7 +92,7 @@ internal fun WorkspaceLayoutHost(
     when (node) {
         is WorkspaceLayoutNode.Pane -> WorkspacePaneHost(
             node.paneId, state, workspaceVisible, workspaceViewModel, strokeManager, contentRepository, appPreferences,
-            noteDao, folders, notes, selectedFolderId, onFolderSelected, onPreviewPathUpdated,
+            brushController, noteDao, folders, notes, selectedFolderId, onFolderSelected, onPreviewPathUpdated,
             onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
             workspaceSidebarState, workspaceToolbarBounds, onWorkspaceToolbarBoundsChanged,
             onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged,
@@ -99,7 +101,7 @@ internal fun WorkspaceLayoutHost(
             val first: @Composable BoxScope.() -> Unit = {
                 WorkspaceLayoutHost(
                     node.first, WorkspaceLayoutPath(path.childIndices + 0), state, workspaceVisible, workspaceViewModel,
-                    strokeManager, contentRepository, appPreferences, noteDao, folders, notes, selectedFolderId,
+                    strokeManager, contentRepository, appPreferences, brushController, noteDao, folders, notes, selectedFolderId,
                     onFolderSelected, onPreviewPathUpdated, onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
                     workspaceSidebarState, workspaceToolbarBounds, onWorkspaceToolbarBoundsChanged,
                     onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged,
@@ -108,7 +110,7 @@ internal fun WorkspaceLayoutHost(
             val second: @Composable BoxScope.() -> Unit = {
                 WorkspaceLayoutHost(
                     node.second, WorkspaceLayoutPath(path.childIndices + 1), state, workspaceVisible, workspaceViewModel,
-                    strokeManager, contentRepository, appPreferences, noteDao, folders, notes, selectedFolderId,
+                    strokeManager, contentRepository, appPreferences, brushController, noteDao, folders, notes, selectedFolderId,
                     onFolderSelected, onPreviewPathUpdated, onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
                     workspaceSidebarState, workspaceToolbarBounds, onWorkspaceToolbarBoundsChanged,
                     onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged,

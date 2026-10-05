@@ -20,6 +20,7 @@ import com.lavacrafter.notes.manager.StrokePoint
 import com.lavacrafter.notes.manager.MotionEventPredictorFactory
 import com.lavacrafter.notes.manager.StrokePredictionSession
 import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.PressureResponse
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
@@ -37,6 +38,35 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class InkStrokeInputHandlerTest {
+    @Test
+    fun pressureChangesDuringAStrokeKeepTheCapturedResponseUntilNextDown() {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null)
+        val backend = RecordingInkBackend()
+        val metadata = mutableMapOf<InProgressStrokeId, PendingInkStrokeMetadata>()
+        val initial = Brush(type = ToolType.PEN, color = Color.BLACK, size = 30f,
+            pressureResponse = PressureResponse(0.2f, 0.8f, 0.2f))
+        var current = initial
+        val handler = testHandler(state, backend, metadata = metadata, currentBrush = { current })
+        val view = allocateWithoutConstructor(InProgressStrokesView::class.java)
+        val down = motionEvent(0L, 0L, MotionEvent.ACTION_DOWN, 10f, 20f)
+        val move = motionEvent(0L, 16L, MotionEvent.ACTION_MOVE, 20f, 20f)
+        try {
+            assertTrue(dispatchInput(handler, view, down, -1, pageGeometry()))
+            current = initial.copy(size = 50f, pressureResponse = PressureResponse(0.1f, 0.9f, 0.5f))
+            assertTrue(dispatchInput(handler, view, move, 0, pageGeometry()))
+            assertEquals(initial, metadata[backend.inkId]!!.brush)
+            val nextState = CanvasUiState(initialSavedCanvasPageHeight = null)
+            val nextBackend = RecordingInkBackend()
+            val nextMetadata = mutableMapOf<InProgressStrokeId, PendingInkStrokeMetadata>()
+            val nextHandler = testHandler(nextState, nextBackend, metadata = nextMetadata, currentBrush = { current })
+            assertTrue(dispatchInput(nextHandler, view, down, -1, pageGeometry()))
+            assertEquals(current, nextMetadata[nextBackend.inkId]!!.brush)
+        } finally {
+            down.recycle()
+            move.recycle()
+        }
+    }
+
     @Test
     fun actionDownStartsOnlyAndroidxAndStoresPageLocalMetadata() {
         val state = CanvasUiState(initialSavedCanvasPageHeight = null)
@@ -767,6 +797,7 @@ class InkStrokeInputHandlerTest {
         recyclePredictedEvent: (MotionEvent) -> Unit = MotionEvent::recycle,
         unbufferedDispatchRequester: UnbufferedDispatchRequester = UnbufferedDispatchRequester { _, _ -> },
         inProgressBrushes: MutableMap<InProgressStrokeId, Brush> = mutableMapOf(),
+        currentBrush: () -> Brush = { Brush(type = ToolType.SHAPES, color = Color.BLACK, size = 8f) },
     ): InkStrokeInputHandler {
         return InkStrokeInputHandler(
             noteId = 1L,
@@ -774,7 +805,7 @@ class InkStrokeInputHandlerTest {
             currentSceneGeneration = { 9L },
             state = state,
             strokePredictionEnabledProvider = { strokePredictionEnabled },
-            currentBrush = { Brush(type = ToolType.SHAPES, color = Color.BLACK, size = 8f) },
+            currentBrush = currentBrush,
             currentStrokeUnitLengthCm = { 0.01f },
             commitAndDrainFinishedSdkStrokes = commitAndDrain,
             onUpdateTouchNavigationTracking = { _: List<Offset> -> },

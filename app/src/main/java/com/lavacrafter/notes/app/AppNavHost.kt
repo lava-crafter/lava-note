@@ -113,6 +113,7 @@ internal fun AppNavHost(
                 strokeManager = appContainer.strokeManager,
                 contentRepository = appContainer.noteContentRepository,
                 appPreferences = appContainer.appPreferences,
+                brushController = appContainer.canvasBrushController,
                 noteDao = appContainer.noteDao,
                 libraryViewModel = libraryViewModel,
                 onPreviewPathUpdated = onPreviewPathUpdated,

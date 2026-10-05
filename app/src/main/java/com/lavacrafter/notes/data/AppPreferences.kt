@@ -22,6 +22,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -30,7 +31,18 @@ import com.lavacrafter.notes.model.canvasConfigFromPreference
 import com.lavacrafter.notes.model.toPreferenceValue
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
 import com.lavacrafter.notes.math.DEFAULT_MATH_DECIMAL_PLACES
@@ -147,12 +159,41 @@ enum class PaperStyle(val storageId: String, val displayName: String) {
 
 class AppPreferences(private val context: Context) {
 
+    internal fun saveBrushSettings(settings: BrushSettingsSnapshot, immediate: Boolean = false) = synchronized(brushSaveLock) {
+        pendingBrushSave?.cancel()
+        pendingBrushSave = brushSaveScope.launch {
+            if (!immediate) delay(250)
+            brushSaveMutex.withLock {
+                // Replacing the debounce must not cancel a DataStore transaction already in progress.
+                withContext(NonCancellable) { setBrushSettings(settings) }
+            }
+        }
+    }
+
+    internal suspend fun loadBrushSettings(): BrushSettingsSnapshot {
+        while (true) {
+            val pending = synchronized(brushSaveLock) { pendingBrushSave }
+            pending?.join()
+            if (synchronized(brushSaveLock) { pending === pendingBrushSave }) break
+        }
+        return brushSettings.first()
+    }
+
     companion object {
+        private val brushSaveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val brushSaveMutex = Mutex()
+        private val brushSaveLock = Any()
+        private var pendingBrushSave: Job? = null
+
         val IS_STYLUS_ONLY = booleanPreferencesKey("is_stylus_only")
         val IS_DARK_MODE = booleanPreferencesKey("is_dark_mode")
         val GRID_TYPE = stringPreferencesKey("grid_type")
         val DEFAULT_CANVAS_CONFIG = stringPreferencesKey("default_canvas_config")
         val BRUSH_SETTINGS = stringPreferencesKey("brush_settings")
+        private val MIN_PRESSURE = floatPreferencesKey("advanced_min_pressure")
+        private val MAX_PRESSURE = floatPreferencesKey("advanced_max_pressure")
+        private val MIN_PRESSURE_WIDTH = floatPreferencesKey("advanced_min_pressure_width")
+        private val MAX_PRESSURE_WIDTH = floatPreferencesKey("advanced_max_pressure_width")
         val QUICK_COLOR_SETTINGS = stringPreferencesKey("quick_color_settings")
         val TOOLBAR_CONFIG = stringPreferencesKey("toolbar_config")
         val ACCENT_COLOR = stringPreferencesKey("accent_color")
@@ -189,10 +230,20 @@ class AppPreferences(private val context: Context) {
             canvasConfigFromPreference(preferences[DEFAULT_CANVAS_CONFIG])
         }
 
-    val brushSettings: Flow<BrushSettingsSnapshot> = context.dataStore.data
-        .map { preferences ->
-            decodeBrushSettings(preferences[BRUSH_SETTINGS])
+    val brushSettings: Flow<BrushSettingsSnapshot> = context.dataStore.data.map { preferences ->
+        val snapshot = decodeBrushSettings(preferences[BRUSH_SETTINGS])
+        if (snapshot.version >= 3) snapshot else {
+            val legacyPressure = runCatching {
+                AdvancedPressureSettings(
+                    minPressure = preferences[MIN_PRESSURE] ?: 0f,
+                    maxPressure = preferences[MAX_PRESSURE] ?: 1f,
+                    minWidth = preferences[MIN_PRESSURE_WIDTH] ?: 0.68f,
+                    maxWidth = preferences[MAX_PRESSURE_WIDTH] ?: 1f,
+                )
+            }.getOrDefault(AdvancedPressureSettings())
+            snapshot.migratePressureSettings(legacyPressure)
         }
+    }
 
     val quickColorSettings: Flow<QuickColorSettingsSnapshot> = context.dataStore.data
         .map { preferences ->
@@ -279,6 +330,12 @@ class AppPreferences(private val context: Context) {
     suspend fun setBrushSettings(settings: BrushSettingsSnapshot) {
         context.dataStore.edit { preferences ->
             preferences[BRUSH_SETTINGS] = encodeBrushSettings(settings)
+            if (settings.version >= 3) {
+                preferences.remove(MIN_PRESSURE)
+                preferences.remove(MAX_PRESSURE)
+                preferences.remove(MIN_PRESSURE_WIDTH)
+                preferences.remove(MAX_PRESSURE_WIDTH)
+            }
         }
     }
 

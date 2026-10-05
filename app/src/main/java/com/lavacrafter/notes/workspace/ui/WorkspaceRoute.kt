@@ -39,6 +39,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.canvas.tools.CanvasBrushController
+import com.lavacrafter.notes.canvas.tools.CanvasBrushSettingsEffect
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.data.NotePreviewGenerationResult
@@ -72,6 +74,7 @@ internal fun WorkspaceRoute(
     strokeManager: StrokeManager,
     contentRepository: DocumentSource,
     appPreferences: AppPreferences,
+    brushController: CanvasBrushController,
     noteDao: NoteDao,
     onPreviewPathUpdated: (Long, NotePreviewGenerationResult) -> Unit,
     onWorkspaceEmpty: () -> Unit,
@@ -82,6 +85,7 @@ internal fun WorkspaceRoute(
     @Suppress("UNUSED_PARAMETER")
     windowClass: LavaWindowClass,
 ) {
+    CanvasBrushSettingsEffect(brushController)
     DisposableEffect(Unit) {
         CanvasPerformanceMetrics.recordWorkspaceRouteEntry()
         onDispose { }
@@ -333,6 +337,7 @@ internal fun WorkspaceRoute(
             strokeManager = strokeManager,
             contentRepository = contentRepository,
             appPreferences = appPreferences,
+            brushController = brushController,
             noteDao = noteDao,
             folders = folders,
             notes = notes,

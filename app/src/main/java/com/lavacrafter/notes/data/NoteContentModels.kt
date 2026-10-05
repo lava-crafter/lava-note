@@ -19,6 +19,7 @@ limitations under the License.
 import androidx.ink.strokes.StrokeInput
 import android.graphics.RectF
 import com.lavacrafter.notes.model.PenMode
+import com.lavacrafter.notes.model.PressureResponse
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import kotlinx.serialization.Serializable
 
@@ -45,6 +46,7 @@ data class StrokeData(
     val pageIndex: Int,
     val pageId: Long = 0L,
     val coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
+    val pressureResponse: PressureResponse = PressureResponse(),
 )
 
 @Serializable
