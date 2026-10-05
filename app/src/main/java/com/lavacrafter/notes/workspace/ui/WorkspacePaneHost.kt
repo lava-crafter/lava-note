@@ -33,6 +33,7 @@ import com.lavacrafter.notes.R
 import com.lavacrafter.notes.CanvasScreen
 import com.lavacrafter.notes.MathPageScreen
 import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.canvas.tools.CanvasBrushController
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteDao
@@ -66,6 +67,7 @@ internal fun WorkspacePaneHost(
     strokeManager: StrokeManager,
     contentRepository: DocumentSource,
     appPreferences: AppPreferences,
+    brushController: CanvasBrushController,
     noteDao: NoteDao,
     folders: List<FolderEntity>,
     notes: List<NoteEntity>,
@@ -183,6 +185,7 @@ internal fun WorkspacePaneHost(
                         strokeManager = strokeManager,
                         contentRepository = contentRepository,
                         appPreferences = appPreferences,
+                        brushController = brushController,
                         noteDao = noteDao,
                         pendingMathEmbedInsert = viewState.pendingMathEmbedInsert,
                         onConsumePendingMathEmbedInsert = { workspaceViewModel.consumeMathEmbed(paneId, noteId) },

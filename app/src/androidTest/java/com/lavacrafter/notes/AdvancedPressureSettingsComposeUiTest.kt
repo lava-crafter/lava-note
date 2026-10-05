@@ -3,6 +3,7 @@ package com.lavacrafter.notes
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
@@ -62,11 +63,18 @@ class AdvancedPressureSettingsComposeUiTest {
 
     @Before
     fun prepare() = runBlocking {
+        UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).wakeUp()
+        composeRule.runOnUiThread {
+            composeRule.activity.setShowWhenLocked(true)
+            composeRule.activity.setTurnScreenOn(true)
+            composeRule.activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
         container = AppContainer(composeRule.activity.applicationContext)
         original = container.appPreferences.brushSettings.first()
         brushState = CanvasBrushState()
         controller = CanvasBrushController(brushState, container.appPreferences)
         container.appPreferences.setBrushSettings(brushState.snapshot())
+        controller.load()
     }
 
     @After
@@ -386,7 +394,7 @@ class AdvancedPressureSettingsComposeUiTest {
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 if (!settingsVisible.value) return@LavaNoteTheme
-                CanvasBrushSettingsEffect(brushState, controller, loaded = true)
+                CanvasBrushSettingsEffect(controller)
                 if (advanced) AdvancedPressureSettingsScreen(
                     settings = brushState.selectedPenPreset().pressureSettings,
                     color = brushState.selectedPenPreset().effectiveColor,

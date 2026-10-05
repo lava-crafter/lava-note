@@ -32,6 +32,11 @@ ViewModels.
 DataStore-backed `AppPreferences` owns app preferences, brush settings, toolbar
 configuration, and the remembered workspace back action.
 
+`AppContainer` owns one `CanvasBrushController` and its shared `CanvasBrushState`.
+All canvas pane sessions use that same brush state. `WorkspaceRoute` binds loading
+and persistence once, so opening or disposing a pane does not reload or save brush
+preferences. Leaving the workspace flushes the current shared settings.
+
 ## Workspace
 
 `WorkspaceController` is the tab, pane, split-layout, focus, and per-pane view

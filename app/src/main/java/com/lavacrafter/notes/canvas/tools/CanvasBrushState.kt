@@ -16,12 +16,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color as ComposeColor
 import com.lavacrafter.notes.data.BrushKind
@@ -260,6 +258,3 @@ internal class CanvasBrushState {
 
     private fun BrushKind.isPenFamily(): Boolean = this != BrushKind.HIGHLIGHTER
 }
-
-@Composable
-internal fun rememberCanvasBrushState(noteId: Long): CanvasBrushState = remember(noteId) { CanvasBrushState() }

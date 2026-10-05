@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.canvas.ui
 
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -60,12 +61,23 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 
 class CanvasToolbarLayerComposeUiTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    @Before
+    fun wakeTestActivity() {
+        UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).wakeUp()
+        composeRule.runOnUiThread {
+            composeRule.activity.setShowWhenLocked(true)
+            composeRule.activity.setTurnScreenOn(true)
+            composeRule.activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
 
     @Test
     fun firstTapOnUnselectedBrushSelectsWithoutOpeningSettings() {

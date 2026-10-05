@@ -44,11 +44,12 @@ class BrushPresetManagementTest {
         val visible = mutableStateOf(true)
         runBlocking {
             preferences.setBrushSettings(state.snapshot())
+            controller.load()
             assertEquals(state.snapshot(), preferences.brushSettings.first())
         }
         composeRule.setContent {
             if (visible.value) {
-                CanvasBrushSettingsEffect(state, controller, loaded = true)
+                CanvasBrushSettingsEffect(controller)
                 Box(Modifier.testTag("brush-settings"))
             }
         }
@@ -157,10 +158,10 @@ class BrushPresetManagementTest {
         val state = CanvasBrushState().also(prepare)
         val controller = CanvasBrushController(state, preferences)
         val visible = mutableStateOf(true)
-        runBlocking { preferences.setBrushSettings(state.snapshot()) }
+        runBlocking { preferences.setBrushSettings(state.snapshot()); controller.load() }
         composeRule.setContent {
             if (visible.value) {
-                CanvasBrushSettingsEffect(state, controller, loaded = true)
+                CanvasBrushSettingsEffect(controller)
                 Box(Modifier.testTag("brush-settings"))
             }
         }

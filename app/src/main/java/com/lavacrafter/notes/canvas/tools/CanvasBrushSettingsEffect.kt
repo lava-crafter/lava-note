@@ -5,12 +5,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 
 @Composable
-internal fun CanvasBrushSettingsEffect(state: CanvasBrushState, controller: CanvasBrushController, loaded: Boolean) {
-    val snapshot = state.snapshot()
+internal fun CanvasBrushSettingsEffect(controller: CanvasBrushController) {
+    LaunchedEffect(controller) { controller.load() }
+    val loaded = controller.isLoaded
+    val snapshot = controller.state.snapshot()
     LaunchedEffect(controller, loaded, snapshot) {
         if (loaded) controller.saveDebounced(snapshot)
     }
-    DisposableEffect(controller, loaded) {
-        onDispose { if (loaded) controller.flush() }
+    DisposableEffect(controller) {
+        onDispose { if (controller.isLoaded) controller.flush() }
     }
 }

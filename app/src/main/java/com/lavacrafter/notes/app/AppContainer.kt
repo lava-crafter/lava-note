@@ -14,6 +14,8 @@ import com.lavacrafter.notes.library.DocumentLibraryPdfImportGateway
 import com.lavacrafter.notes.library.ExternalPdfOpenCoordinator
 import com.lavacrafter.notes.library.LibraryPdfImportCoordinator
 import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.canvas.tools.CanvasBrushController
+import com.lavacrafter.notes.canvas.tools.CanvasBrushState
 import com.lavacrafter.notes.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
 
@@ -25,6 +27,7 @@ class AppContainer(context: Context) {
     private val workspaceRepository = WorkspaceRepository(database.workspaceDao())
     private val contentFileStore = NoteContentFileStore(applicationContext)
     val appPreferences = AppPreferences(applicationContext)
+    internal val canvasBrushController = CanvasBrushController(CanvasBrushState(), appPreferences)
     private val backupService = NoteLibraryBackupService(
         context = applicationContext,
         database = database,
