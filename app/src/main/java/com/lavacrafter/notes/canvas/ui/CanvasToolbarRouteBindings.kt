@@ -16,6 +16,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import com.lavacrafter.notes.data.BrushKind
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -40,7 +41,7 @@ internal class CanvasToolbarRouteBindings(
     var selectedHighlighterPresetId by brushState::selectedHighlighterPresetId
     var eraserSize by brushState::eraserSize
 
-    fun addPenPreset() = brushState.addPenPreset()
+    fun addPenPreset(kind: BrushKind?) = brushState.addPenPreset(kind)
 
     fun markPenEdited(id: com.lavacrafter.notes.canvas.tools.BrushPresetId) = brushState.markPenEdited(id)
 

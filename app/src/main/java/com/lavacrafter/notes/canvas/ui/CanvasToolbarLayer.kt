@@ -53,6 +53,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import com.lavacrafter.notes.data.BrushKind
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -234,7 +235,7 @@ internal fun BoxScope.CanvasToolbarLayer(
     activeStylusStroke: Boolean = false,
     horizontalDockLeadingInset: Dp = 0.dp,
     horizontalDockTrailingInset: Dp = 0.dp,
-    onAddPenPreset: () -> Unit = {},
+    onAddPenPreset: (BrushKind?) -> Unit = {},
     onPenPresetEdited: (BrushPresetId) -> Unit = {},
     onDeletePenPreset: (BrushPresetId) -> Unit = {},
     onMovePenPreset: (BrushPresetId, Int) -> Unit = { _, _ -> },

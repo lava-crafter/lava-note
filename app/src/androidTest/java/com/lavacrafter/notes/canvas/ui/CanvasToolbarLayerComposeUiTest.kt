@@ -29,6 +29,9 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.assertTextContains
+import com.lavacrafter.notes.data.BrushKind
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
@@ -104,7 +107,7 @@ class CanvasToolbarLayerComposeUiTest {
                         onSelectedHighlighterPresetIdChange = { brushState.selectedHighlighterPresetId = it },
                         penPresets = brushState.penPresets,
                         highlighterPresets = brushState.highlighterPresets,
-                        onAddPenPreset = { brushState.addPenPreset() },
+                        onAddPenPreset = { brushState.addPenPreset(it) },
                         onPenPresetEdited = brushState::markPenEdited,
                         onDeletePenPreset = { brushState.deletePenPreset(it) },
                         onMovePenPreset = { id, index -> brushState.movePenPreset(id, index) },
@@ -579,6 +582,25 @@ class CanvasToolbarLayerComposeUiTest {
     }
 
     @Test
+    fun penTypePickerAndNamingWorkInsideTheToolbarPopup() {
+        val harness = setToolbarContent(visibleActions = listOf(ToolbarAction.PEN))
+        composeRule.onNodeWithTag(AutomationTags.canvasActionPen).performClick()
+        composeRule.onNodeWithTag("pen-preset-add-type").performScrollTo().performClick()
+        composeRule.onNodeWithTag("pen-preset-create-PENCIL").performClick()
+        var addedId = BrushPresetId.DefaultPencil
+        composeRule.runOnIdle {
+            addedId = harness.brushState.selectedPenPresetId
+            assertEquals(BrushKind.PENCIL, harness.brushState.selectedPenPreset().kind)
+            assertEquals(harness.brushState.penPresets[2].effectiveColor, harness.brushState.selectedPenPreset().effectiveColor)
+        }
+        composeRule.onNodeWithTag("pen-pressure-${addedId.value}").performScrollTo().performClick()
+        composeRule.onNodeWithTag("pen-preset-name").performTextReplacement("草稿")
+        composeRule.onNodeWithTag("advanced-pressure-back").performClick()
+        composeRule.onNodeWithTag("pen-preset-${addedId.value}").assertTextContains("草稿")
+        composeRule.runOnIdle { assertEquals("草稿", harness.brushState.selectedPenPreset().name) }
+    }
+
+    @Test
     fun penReorderingAndDeletionWorkInsideTheToolbarPopup() {
         val harness = setToolbarContent(visibleActions = listOf(ToolbarAction.PEN))
         composeRule.waitUntil(5_000) {
@@ -692,7 +714,7 @@ class CanvasToolbarLayerComposeUiTest {
                         onSelectedHighlighterPresetIdChange = { brushState.selectedHighlighterPresetId = it },
                         penPresets = brushState.penPresets,
                         highlighterPresets = brushState.highlighterPresets,
-                        onAddPenPreset = { brushState.addPenPreset() },
+                        onAddPenPreset = { brushState.addPenPreset(it) },
                         onPenPresetEdited = brushState::markPenEdited,
                         onDeletePenPreset = { brushState.deletePenPreset(it) },
                         onMovePenPreset = { id, index -> brushState.movePenPreset(id, index) },

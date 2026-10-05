@@ -25,8 +25,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -93,7 +96,7 @@ internal fun BrushSettingsPanel(
     highlighterPresets: List<BrushPresetState>,
     onClose: () -> Unit,
     onOpenColor: (BrushPresetId) -> Unit = {},
-    onAddPenPreset: () -> Unit = {},
+    onAddPenPreset: (BrushKind?) -> Unit = {},
     onPenPresetEdited: (BrushPresetId) -> Unit = {},
     onDeletePenPreset: (BrushPresetId) -> Unit = {},
     onMovePenPreset: (BrushPresetId, Int) -> Unit = { _, _ -> },
@@ -116,6 +119,10 @@ internal fun BrushSettingsPanel(
                     settings = pressurePreset.pressureSettings,
                     color = pressurePreset.effectiveColor,
                     penName = presetDisplayName(pressurePreset, penPresets.indexOf(pressurePreset)),
+                    customPenName = pressurePreset.name,
+                    onNameChange = {
+                        if (pressurePreset.rename(it)) onPenPresetEdited(pressurePreset.id)
+                    },
                     onSettingsChange = {
                         pressurePreset.pressureSettings = it
                         onPenPresetEdited(pressurePreset.id)
@@ -210,7 +217,7 @@ private val penPresetWidth = 176.dp
 private fun PenPresetOptions(
     presets: List<BrushPresetState>, selectedId: BrushPresetId,
     onSelect: (BrushPresetId) -> Unit, onOpenPressure: (BrushPresetId) -> Unit,
-    onAdd: () -> Unit, onMove: (BrushPresetId, Int) -> Unit,
+    onAdd: (BrushKind?) -> Unit, onMove: (BrushPresetId, Int) -> Unit,
 ) {
     val scroll = rememberScrollState()
     val haptics = LocalHapticFeedback.current
@@ -292,9 +299,26 @@ private fun PenPresetOptions(
                 )
             }
         }
-        TextButton(onClick = onAdd, modifier = Modifier.testTag("pen-preset-add")) {
-            Icon(Icons.Default.Add, contentDescription = null)
-            Text(stringResource(R.string.canvas_new_pen), maxLines = 1)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { onAdd(null) }, modifier = Modifier.testTag("pen-preset-add")) {
+                Icon(Icons.Default.Add, contentDescription = null)
+                Text(stringResource(R.string.canvas_new_pen), maxLines = 1)
+            }
+            Box {
+                var chooseType by remember { mutableStateOf(false) }
+                IconButton(onClick = { chooseType = true }, modifier = Modifier.testTag("pen-preset-add-type")) {
+                    Icon(Icons.Default.ArrowDropDown, contentDescription = stringResource(R.string.canvas_new_pen_type))
+                }
+                DropdownMenu(expanded = chooseType, onDismissRequest = { chooseType = false }) {
+                    listOf(BrushKind.FOUNTAIN_PEN, BrushKind.BALLPOINT_PEN, BrushKind.PENCIL).forEach { kind ->
+                        DropdownMenuItem(
+                            text = { Text(stringResource(brushKindNameResource(kind))) },
+                            onClick = { chooseType = false; onAdd(kind) },
+                            modifier = Modifier.testTag("pen-preset-create-${kind.name}"),
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -372,19 +396,21 @@ private fun PresetSelector(
 
 @Composable
 private fun presetDisplayName(preset: BrushPresetState, index: Int): String =
-    if (preset.id in setOf(BrushPresetId.DefaultPen1, BrushPresetId.DefaultPen2, BrushPresetId.DefaultPencil,
+    preset.name ?: if (preset.id in setOf(BrushPresetId.DefaultPen1, BrushPresetId.DefaultPen2, BrushPresetId.DefaultPencil,
             BrushPresetId.DefaultHighlighter1, BrushPresetId.DefaultHighlighter2)) {
         stringResource(presetNameResource(preset.id))
-    } else preset.name ?: stringResource(
+    } else stringResource(
         R.string.canvas_custom_pen,
-        stringResource(when (preset.kind) {
-            BrushKind.FOUNTAIN_PEN -> R.string.canvas_fountain_pen
-            BrushKind.BALLPOINT_PEN -> R.string.canvas_ballpoint_pen
-            BrushKind.PENCIL -> R.string.canvas_brush_pencil
-            BrushKind.HIGHLIGHTER -> R.string.canvas_highlighter_settings
-        }),
+        stringResource(brushKindNameResource(preset.kind)),
         index + 1,
     )
+
+private fun brushKindNameResource(kind: BrushKind): Int = when (kind) {
+    BrushKind.FOUNTAIN_PEN -> R.string.canvas_fountain_pen
+    BrushKind.BALLPOINT_PEN -> R.string.canvas_ballpoint_pen
+    BrushKind.PENCIL -> R.string.canvas_brush_pencil
+    BrushKind.HIGHLIGHTER -> R.string.canvas_highlighter_settings
+}
 
 @Composable
 private fun ColorNavigationRow(color: Color, onClick: () -> Unit) {

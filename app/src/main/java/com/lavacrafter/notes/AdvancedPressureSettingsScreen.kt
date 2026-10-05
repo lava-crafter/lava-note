@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
@@ -26,6 +28,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -51,6 +54,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.motionEventSpy
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -59,6 +63,7 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.ImeAction
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -76,6 +81,8 @@ fun AdvancedPressureSettingsScreen(
     penName: String = "",
     onDeletePen: (() -> Unit)? = null,
     canDeletePen: Boolean = true,
+    customPenName: String? = null,
+    onNameChange: ((String) -> Unit)? = null,
 ) {
     var draft by remember { mutableStateOf(settings) }
     var dragging by remember { mutableStateOf(false) }
@@ -130,6 +137,29 @@ fun AdvancedPressureSettingsScreen(
                 Modifier.widthIn(max = 760.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (onNameChange != null) {
+                    var nameDraft by remember { mutableStateOf(customPenName.orEmpty()) }
+                    var nameEdited by remember { mutableStateOf(false) }
+                    val focusManager = LocalFocusManager.current
+                    OutlinedTextField(
+                        value = nameDraft,
+                        onValueChange = {
+                            if (it.codePointCount(0, it.length) <= 10) {
+                                nameDraft = it
+                                nameEdited = true
+                                if (it.isNotBlank()) onNameChange(it)
+                            }
+                        },
+                        label = { Text(stringResource(R.string.canvas_pen_name)) },
+                        placeholder = { Text(penName) },
+                        supportingText = { Text(stringResource(R.string.canvas_pen_name_length)) },
+                        isError = nameEdited && nameDraft.isBlank(),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                        modifier = Modifier.fillMaxWidth().testTag("pen-preset-name"),
+                    )
+                }
                 Text(stringResource(R.string.settings_pressure_instruction))
                 Text(
                     stringResource(R.string.settings_pressure_current, (pressure * 100).roundToInt()),

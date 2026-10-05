@@ -187,4 +187,7 @@
     <string name="canvas_delete_pen">删除笔</string>
     <string name="canvas_keep_one_pen">至少保留一支笔。</string>
     <string name="canvas_reorder_pens_hint">长按笔并拖动以调整顺序。</string>
+    <string name="canvas_new_pen_type">选择笔类型</string>
+    <string name="canvas_pen_name">笔名称</string>
+    <string name="canvas_pen_name_length">1–10 个字符，修改后自动保存。</string>
 </resources>

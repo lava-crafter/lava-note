@@ -99,7 +99,7 @@ private fun FountainPenPalette(brushState: CanvasBrushState, onOpenColor: (com.l
         penPresets = brushState.penPresets,
         highlighterPresets = brushState.highlighterPresets,
         onOpenColor = onOpenColor,
-        onAddPenPreset = { brushState.addPenPreset() },
+        onAddPenPreset = { brushState.addPenPreset(it) },
         onPenPresetEdited = brushState::markPenEdited,
         onDeletePenPreset = { brushState.deletePenPreset(it) },
         onMovePenPreset = { id, index -> brushState.movePenPreset(id, index) },

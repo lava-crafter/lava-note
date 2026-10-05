@@ -971,14 +971,7 @@ internal fun CanvasScreen(
         documentContentViewRef.value?.setMathRenderConfig(mathRenderConfig)
     }
 
-    val brushSettingsSnapshot = brushState.snapshot()
-    LaunchedEffect(brushSettingsLoaded, brushSettingsSnapshot, brushState.eraserSize) {
-        if (!brushSettingsLoaded) {
-            return@LaunchedEffect
-        }
-        delay(250)
-        brushController.saveDebounced()
-    }
+    com.lavacrafter.notes.canvas.tools.CanvasBrushSettingsEffect(brushState, brushController, brushSettingsLoaded)
 
     val quickColorSettingsSnapshot = quickColorSettingsState.snapshot
     LaunchedEffect(quickColorSettingsLoaded, quickColorSettingsSnapshot) {

@@ -31,7 +31,18 @@ import com.lavacrafter.notes.model.canvasConfigFromPreference
 import com.lavacrafter.notes.model.toPreferenceValue
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
 import com.lavacrafter.notes.math.DEFAULT_MATH_DECIMAL_PLACES
@@ -148,7 +159,32 @@ enum class PaperStyle(val storageId: String, val displayName: String) {
 
 class AppPreferences(private val context: Context) {
 
+    internal fun saveBrushSettings(settings: BrushSettingsSnapshot, immediate: Boolean = false) = synchronized(brushSaveLock) {
+        pendingBrushSave?.cancel()
+        pendingBrushSave = brushSaveScope.launch {
+            if (!immediate) delay(250)
+            brushSaveMutex.withLock {
+                // Replacing the debounce must not cancel a DataStore transaction already in progress.
+                withContext(NonCancellable) { setBrushSettings(settings) }
+            }
+        }
+    }
+
+    internal suspend fun loadBrushSettings(): BrushSettingsSnapshot {
+        while (true) {
+            val pending = synchronized(brushSaveLock) { pendingBrushSave }
+            pending?.join()
+            if (synchronized(brushSaveLock) { pending === pendingBrushSave }) break
+        }
+        return brushSettings.first()
+    }
+
     companion object {
+        private val brushSaveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val brushSaveMutex = Mutex()
+        private val brushSaveLock = Any()
+        private var pendingBrushSave: Job? = null
+
         val IS_STYLUS_ONLY = booleanPreferencesKey("is_stylus_only")
         val IS_DARK_MODE = booleanPreferencesKey("is_dark_mode")
         val GRID_TYPE = stringPreferencesKey("grid_type")

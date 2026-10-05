@@ -19,10 +19,10 @@ limitations under the License.
 import android.graphics.Color as AndroidColor
 import androidx.compose.ui.graphics.toArgb
 import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.data.BrushSettingsSnapshot
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.PenMode
 import com.lavacrafter.notes.model.ToolType
-import kotlinx.coroutines.flow.first
 
 internal class CanvasBrushController(
     private val state: CanvasBrushState,
@@ -42,11 +42,15 @@ internal class CanvasBrushController(
     }
 
     suspend fun load() {
-        state.restore(appPreferences.brushSettings.first())
+        state.restore(appPreferences.loadBrushSettings())
     }
 
-    suspend fun saveDebounced() {
-        appPreferences.setBrushSettings(state.snapshot())
+    fun saveDebounced(snapshot: BrushSettingsSnapshot) {
+        appPreferences.saveBrushSettings(snapshot)
+    }
+
+    fun flush() {
+        appPreferences.saveBrushSettings(state.snapshot(), immediate = true)
     }
 
 }

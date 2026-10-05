@@ -187,4 +187,7 @@
     <string name="canvas_delete_pen">Delete pen</string>
     <string name="canvas_keep_one_pen">Keep at least one pen.</string>
     <string name="canvas_reorder_pens_hint">Touch and hold a pen, then drag to reorder.</string>
+    <string name="canvas_new_pen_type">Choose pen type</string>
+    <string name="canvas_pen_name">Pen name</string>
+    <string name="canvas_pen_name_length">1–10 characters; changes save automatically.</string>
 </resources>

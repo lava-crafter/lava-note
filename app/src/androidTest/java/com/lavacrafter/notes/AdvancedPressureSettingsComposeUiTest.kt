@@ -30,10 +30,17 @@ import com.lavacrafter.notes.canvas.tools.CanvasBrushState
 import com.lavacrafter.notes.canvas.tools.BrushPresetId
 import com.lavacrafter.notes.canvas.ui.BrushSettingsPanel
 import com.lavacrafter.notes.model.ToolType
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import com.lavacrafter.notes.canvas.tools.CanvasBrushController
+import com.lavacrafter.notes.canvas.tools.CanvasBrushSettingsEffect
+import com.lavacrafter.notes.data.BrushKind
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.graphics.toPixelMap
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -49,6 +56,8 @@ class AdvancedPressureSettingsComposeUiTest {
     private lateinit var container: AppContainer
     private lateinit var original: BrushSettingsSnapshot
     private lateinit var brushState: CanvasBrushState
+    private lateinit var controller: CanvasBrushController
+    private val settingsVisible = mutableStateOf(true)
     private var editedId = BrushPresetId.DefaultPen1
 
     @Before
@@ -56,11 +65,20 @@ class AdvancedPressureSettingsComposeUiTest {
         container = AppContainer(composeRule.activity.applicationContext)
         original = container.appPreferences.brushSettings.first()
         brushState = CanvasBrushState()
+        controller = CanvasBrushController(brushState, container.appPreferences)
         container.appPreferences.setBrushSettings(brushState.snapshot())
     }
 
     @After
-    fun restore() = runBlocking { container.appPreferences.setBrushSettings(original) }
+    fun restore() {
+        composeRule.runOnIdle { settingsVisible.value = false }
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+        runBlocking {
+            container.appPreferences.loadBrushSettings()
+            container.appPreferences.setBrushSettings(original)
+        }
+    }
 
     @Test
     fun mainSettingsHasNoAdvancedPressureEntry() {
@@ -290,14 +308,85 @@ class AdvancedPressureSettingsComposeUiTest {
         capture("pen-last-delete-disabled")
     }
 
+    @Test
+    fun deletedPencilAndBallpointCanBeRecreatedAfterLeavingAndReloading() {
+        val defaults = brushState.penPresets.map { it.snapshot() }
+        showSettings()
+        for (id in listOf(BrushPresetId.DefaultPencil, BrushPresetId.DefaultPen2)) {
+            openPen(id)
+            composeRule.onNodeWithTag("pen-preset-delete").performScrollTo().performClick()
+            waitForPage("pen-preset-options")
+        }
+        composeRule.runOnIdle { settingsVisible.value = false }
+        composeRule.waitForIdle()
+        val saved = runBlocking { container.appPreferences.loadBrushSettings() }
+        assertEquals(1, saved.penPresets.size)
+        composeRule.runOnIdle {
+            brushState.restore(saved)
+            settingsVisible.value = true
+        }
+        waitForPage("pen-preset-options")
+        for (kind in listOf(BrushKind.PENCIL, BrushKind.BALLPOINT_PEN, BrushKind.FOUNTAIN_PEN)) {
+            composeRule.onNodeWithTag("pen-preset-add-type").performScrollTo().performClick()
+            composeRule.onNodeWithTag("pen-preset-create-${kind.name}").performClick()
+            composeRule.runOnIdle {
+                val added = brushState.selectedPenPreset().snapshot()
+                assertEquals(defaults.first { it.kind == kind }.copy(id = added.id), added)
+            }
+        }
+        capture("pen-type-picker-result")
+    }
+
+    @Test
+    fun penNamesEnforceTheLimitsAndStayIndependentAfterReopening() {
+        showSettings()
+        openPen(BrushPresetId.DefaultPen1)
+        val field = composeRule.onNodeWithTag("pen-preset-name")
+        field.performTextReplacement("写")
+        composeRule.runOnIdle { assertEquals("写", brushState.penPresets[0].name) }
+        field.performTextReplacement("")
+        composeRule.runOnIdle { assertEquals("写", brushState.penPresets[0].name) }
+        val ten = "一二三四五六七八九十"
+        field.performTextReplacement(ten)
+        field.performTextReplacement(ten + "一")
+        field.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(ten)))
+        composeRule.onNodeWithTag("advanced-pressure-back").performClick()
+        composeRule.onNodeWithTag("pen-preset-${BrushPresetId.DefaultPen1.value}").assert(hasText(ten))
+        openPen(BrushPresetId.DefaultPen2)
+        composeRule.onNodeWithTag("pen-preset-name").performTextReplacement("批注")
+        composeRule.runOnIdle {
+            assertEquals(ten, brushState.penPresets[0].name)
+            assertEquals("批注", brushState.penPresets[1].name)
+        }
+        composeRule.onNodeWithTag("advanced-pressure-back").performClick()
+        openPen(BrushPresetId.DefaultPen1)
+        composeRule.onNodeWithTag("pen-preset-name").assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(ten)))
+        capture("pen-name")
+    }
+
+    @Test
+    fun pressureAndNameSurviveImmediateCanvasExit() {
+        showSettings()
+        openPen(BrushPresetId.DefaultPen1)
+        composeRule.mainClock.autoAdvance = false
+        composeRule.onNodeWithTag("pen-preset-name").performTextReplacement("速记")
+        composeRule.onNodeWithTag("pressure-min-handle")
+            .performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(0.2f)) }
+        composeRule.runOnIdle { settingsVisible.value = false }
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.mainClock.autoAdvance = true
+        composeRule.onNodeWithTag("advanced-pressure-root").assertDoesNotExist()
+        val restored = CanvasBrushState()
+        runBlocking { CanvasBrushController(restored, container.appPreferences).load() }
+        assertEquals("速记", restored.penPresets[0].name)
+        assertEquals(0.2f, restored.penPresets[0].pressureSettings.minPressure, 0f)
+    }
+
     private fun showSettings(advanced: Boolean = false) {
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
-                val snapshot = brushState.snapshot()
-                LaunchedEffect(snapshot) {
-                    delay(250)
-                    container.appPreferences.setBrushSettings(snapshot)
-                }
+                if (!settingsVisible.value) return@LavaNoteTheme
+                CanvasBrushSettingsEffect(brushState, controller, loaded = true)
                 if (advanced) AdvancedPressureSettingsScreen(
                     settings = brushState.selectedPenPreset().pressureSettings,
                     color = brushState.selectedPenPreset().effectiveColor,
@@ -314,7 +403,7 @@ class AdvancedPressureSettingsComposeUiTest {
                     onSelectedHighlighterPresetIdChange = { brushState.selectedHighlighterPresetId = it },
                     penPresets = brushState.penPresets,
                     highlighterPresets = brushState.highlighterPresets,
-                    onAddPenPreset = { brushState.addPenPreset() },
+                    onAddPenPreset = { brushState.addPenPreset(it) },
                     onPenPresetEdited = brushState::markPenEdited,
                     onDeletePenPreset = { brushState.deletePenPreset(it) },
                     onMovePenPreset = { id, index -> brushState.movePenPreset(id, index) },
