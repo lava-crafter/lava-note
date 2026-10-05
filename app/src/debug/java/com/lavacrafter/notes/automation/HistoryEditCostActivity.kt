@@ -72,6 +72,7 @@ class HistoryEditCostActivity : Activity() {
     private var runtimeBefore: Map<String, String>? = null
     private var frameCaptureStartedNanos = 0L
     private var frameCaptureStoppedNanos = 0L
+    private var frameListenerRegistered = false
     internal val refreshRateHz get() = history.display?.refreshRate?.toDouble()
     private val listener = android.view.Window.OnFrameMetricsAvailableListener { _, metrics, drops ->
         val record = FrameEvent(metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP),
@@ -162,6 +163,7 @@ class HistoryEditCostActivity : Activity() {
             // cannot carry setup's dropped-report counter into the edit measurement window.
             frameCaptureStartedNanos = System.nanoTime()
             window.addOnFrameMetricsAvailableListener(listener, Handler(metricsThread.looper))
+            frameListenerRegistered = true
         }
         val latch = CountDownLatch(1)
         fun request(vsync: Long, timelineId: Long) {
@@ -194,8 +196,14 @@ class HistoryEditCostActivity : Activity() {
         check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
         if (frameCaptureStartedNanos != 0L && frameCaptureStoppedNanos == 0L) {
             frameCaptureStoppedNanos = System.nanoTime()
-            window.removeOnFrameMetricsAvailableListener(listener)
+            removeFrameListener()
             metricsThread.quitSafely()
+        }
+    }
+    private fun removeFrameListener() {
+        if (frameListenerRegistered) {
+            window.removeOnFrameMetricsAvailableListener(listener)
+            frameListenerRegistered = false
         }
     }
     internal fun awaitMetricsClosed() {
@@ -268,7 +276,8 @@ class HistoryEditCostActivity : Activity() {
 
     override fun onDestroy() {
         releaseGate()
-        window.removeOnFrameMetricsAvailableListener(listener)
+        stopFrameCapture()
+        removeFrameListener()
         metricsThread.quitSafely()
         if (::renderer.isInitialized) renderer.close()
         super.onDestroy()
