@@ -19,7 +19,6 @@ limitations under the License.
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.lavacrafter.notes.data.AppPreferences
-import com.lavacrafter.notes.data.AdvancedPressureSettings
 import com.lavacrafter.notes.data.HomeLanding
 import com.lavacrafter.notes.data.ToolbarDockPolicy
 import com.lavacrafter.notes.data.UiShapeProfile
@@ -50,7 +49,6 @@ data class SettingsUiState(
     val mathDecimalPlaces: Int = com.lavacrafter.notes.math.DEFAULT_MATH_DECIMAL_PLACES,
     val readingKeepScreenOnEnabled: Boolean = true,
     val readingScreenOnTimeoutMinutes: Int = com.lavacrafter.notes.data.DEFAULT_READING_SCREEN_ON_TIMEOUT_MINUTES,
-    val advancedPressureSettings: AdvancedPressureSettings = AdvancedPressureSettings(),
 )
 
 class SettingsViewModel(
@@ -71,7 +69,6 @@ class SettingsViewModel(
         appPreferences.mathDecimalPlaces,
         appPreferences.readingKeepScreenOnEnabled,
         appPreferences.readingScreenOnTimeoutMinutes,
-        appPreferences.advancedPressureSettings,
     ) { args ->
         SettingsUiState(
             isStylusOnly = args[0] as Boolean,
@@ -88,7 +85,6 @@ class SettingsViewModel(
             mathDecimalPlaces = args[11] as Int,
             readingKeepScreenOnEnabled = args[12] as Boolean,
             readingScreenOnTimeoutMinutes = args[13] as Int,
-            advancedPressureSettings = args[14] as AdvancedPressureSettings,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -100,10 +96,6 @@ class SettingsViewModel(
         viewModelScope.launch {
             appPreferences.setStylusOnly(enabled)
         }
-    }
-
-    fun setAdvancedPressureSettings(settings: AdvancedPressureSettings) {
-        viewModelScope.launch { appPreferences.setAdvancedPressureSettings(settings) }
     }
 
     fun toggleDarkMode(enabled: Boolean) {

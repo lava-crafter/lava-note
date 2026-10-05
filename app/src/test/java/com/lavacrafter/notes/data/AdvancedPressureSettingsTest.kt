@@ -61,40 +61,57 @@ class AdvancedPressureSettingsTest {
     }
 
     @Test
-    fun preferenceRoundTripPersistsAllFourEndpoints() = runBlocking {
+    fun preferenceRoundTripPersistsIndependentPensAndLastEditedSource() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val preferences = AppPreferences(context)
-        val original = preferences.advancedPressureSettings.first()
+        val original = preferences.brushSettings.first()
         try {
-            val settings = AdvancedPressureSettings(0.2f, 0.8f, 2f, 10f)
-            preferences.setAdvancedPressureSettings(settings)
-            assertEquals(settings, AppPreferences(context).advancedPressureSettings.first())
+            val state = CanvasBrushState()
+            state.penPresets[0].pressureSettings = AdvancedPressureSettings(0.2f, 0.8f, 2f, 10f)
+            state.penPresets[1].pressureSettings = AdvancedPressureSettings(0.1f, 0.9f, 1f, 5f)
+            state.markPenEdited(state.penPresets[1].id)
+            preferences.setBrushSettings(state.snapshot())
+            val restored = CanvasBrushState().apply { restore(AppPreferences(context).brushSettings.first()) }
+            assertEquals(state.snapshot(), restored.snapshot())
+            val added = restored.addPenPreset()
+            assertEquals(restored.penPresets[1].pressureSettings, added.pressureSettings)
         } finally {
-            preferences.setAdvancedPressureSettings(original)
+            preferences.setBrushSettings(original)
         }
     }
 
     @Test
-    fun allThreePensScaleButShapesAndHighlighterKeepTheirBrushes() {
+    fun onlySelectedPenUsesItsOwnPressureSettingsAndCapturedBrushStaysImmutable() {
         val state = CanvasBrushState()
-        val presets = state.snapshot()
         val controller = CanvasBrushController(state, AppPreferences(RuntimeEnvironment.getApplication()))
-        state.advancedPressureSettings = AdvancedPressureSettings(0.2f, 0.8f, 2f, 10f)
-        for (preset in state.penPresets) {
+        val first = state.penPresets[0]
+        first.pressureSettings = AdvancedPressureSettings(0.2f, 0.8f, 2f, 10f)
+        val captured = controller.currentBrush(ToolType.PEN)
+        assertEquals(first.size * 10f, captured.size, 0f)
+        assertEquals(PressureResponse(0.2f, 0.8f, 0.2f), captured.pressureResponse)
+        first.pressureSettings = AdvancedPressureSettings(0.1f, 0.9f, 1f, 5f)
+        assertNotEquals(captured, controller.currentBrush(ToolType.PEN))
+        assertEquals(first.size * 10f, captured.size, 0f)
+        for (preset in state.penPresets.drop(1)) {
             state.selectedPenPresetId = preset.id
-            val captured = controller.currentBrush(ToolType.PEN)
-            assertEquals(preset.size * 10f, captured.size, 0f)
-            assertEquals(PressureResponse(0.2f, 0.8f, 0.2f), captured.pressureResponse)
-            val shape = controller.currentBrush(ToolType.SHAPES)
-            assertEquals(preset.size, shape.size, 0f)
-            assertEquals(PressureResponse(), shape.pressureResponse)
-            state.advancedPressureSettings = AdvancedPressureSettings(0.1f, 0.9f, 1f, 5f)
-            assertNotEquals(captured, controller.currentBrush(ToolType.PEN))
-            assertEquals(preset.size * 10f, captured.size, 0f)
-            state.advancedPressureSettings = AdvancedPressureSettings(0.2f, 0.8f, 2f, 10f)
+            assertEquals(preset.size, controller.currentBrush(ToolType.PEN).size, 0f)
+            assertEquals(PressureResponse(), controller.currentBrush(ToolType.PEN).pressureResponse)
         }
+        state.selectedPenPresetId = first.id
+        assertEquals(first.size, controller.currentBrush(ToolType.SHAPES).size, 0f)
+        assertEquals(PressureResponse(), controller.currentBrush(ToolType.SHAPES).pressureResponse)
         assertEquals(state.selectedHighlighterPreset().size, controller.currentBrush(ToolType.HIGHLIGHTER).size, 0f)
-        assertEquals(presets.penPresets, state.snapshot().penPresets)
+    }
+
+    @Test
+    fun legacyGlobalSettingsMigrateOnceWithoutOverwritingPerPenSettings() {
+        val profile = AdvancedPressureSettings(0.2f, 0.8f, 2f, 10f)
+        val state = CanvasBrushState().apply {
+            restore(CanvasBrushState().snapshot().copy(version = 2).migratePressureSettings(profile))
+        }
+        assertEquals(List(3) { profile }, state.penPresets.map { it.pressureSettings })
+        state.penPresets[1].pressureSettings = AdvancedPressureSettings()
+        assertEquals(state.snapshot(), state.snapshot().migratePressureSettings(profile))
     }
 
     @Test

@@ -41,7 +41,11 @@ internal class CanvasBrushState {
     var selectedPenPresetId by mutableStateOf(BrushPresetId.DefaultPen1)
     var selectedHighlighterPresetId by mutableStateOf(BrushPresetId.DefaultHighlighter1)
     var eraserSize by mutableStateOf(40f)
-    var advancedPressureSettings by mutableStateOf(AdvancedPressureSettings())
+    private var lastEditedPenPresetId by mutableStateOf<BrushPresetId?>(null)
+
+    fun markPenEdited(id: BrushPresetId) {
+        if (mutablePenPresets.any { it.id == id }) lastEditedPenPresetId = id
+    }
 
     fun presetState(id: BrushPresetId): BrushPresetState {
         return (mutablePenPresets + mutableHighlighterPresets).firstOrNull { it.id == id }
@@ -55,14 +59,16 @@ internal class CanvasBrushState {
         mutableHighlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId } ?: mutableHighlighterPresets.first()
 
     fun addPenPreset(): BrushPresetState {
-        val source = selectedPenPreset()
+        val source = mutablePenPresets.firstOrNull { it.id == lastEditedPenPresetId }
+            ?: defaultPenPresets().first()
         val added = preset(
             id = BrushPresetId(UUID.randomUUID().toString()),
             kind = source.kind,
-            name = "Fountain Pen ${mutablePenPresets.size + 1}",
+            name = null,
             color = source.color,
             size = source.size,
             alpha = source.alpha,
+            pressureSettings = source.pressureSettings,
         )
         mutablePenPresets.add(added)
         selectedPenPresetId = added.id
@@ -80,17 +86,28 @@ internal class CanvasBrushState {
         return true
     }
 
+    fun movePenPreset(id: BrushPresetId, targetIndex: Int): Boolean {
+        val sourceIndex = mutablePenPresets.indexOfFirst { it.id == id }
+        if (sourceIndex < 0) return false
+        val destination = targetIndex.coerceIn(0, mutablePenPresets.lastIndex)
+        if (sourceIndex == destination) return false
+        mutablePenPresets.add(destination, mutablePenPresets.removeAt(sourceIndex))
+        return true
+    }
+
     fun snapshot(): BrushSettingsSnapshot {
         return BrushSettingsSnapshot(
-            version = 2,
+            version = 3,
             selectedPenPresetId = selectedPenPreset().id.value,
             selectedHighlighterPresetId = selectedHighlighterPreset().id.value,
             penPresets = mutablePenPresets.map(BrushPresetState::snapshot),
             highlighterPresets = mutableHighlighterPresets.map(BrushPresetState::snapshot),
+            lastEditedPenPresetId = lastEditedPenPresetId?.value,
         )
     }
 
     fun restore(snapshot: BrushSettingsSnapshot) {
+        lastEditedPenPresetId = snapshot.lastEditedPenPresetId?.let(::BrushPresetId)
         val restoredPens = snapshot.penPresets
             .filter { it.kind.isPenFamily() && it.id.isNotBlank() }
             .map(::stateFromSnapshot)
@@ -98,7 +115,7 @@ internal class CanvasBrushState {
             .filter { it.kind == BrushKind.HIGHLIGHTER && it.id.isNotBlank() }
             .map(::stateFromSnapshot)
         if (snapshot.version >= 2 && (restoredPens.isNotEmpty() || restoredHighlighters.isNotEmpty())) {
-            replacePresets(mutablePenPresets, completePenPresets(restoredPens))
+            replacePresets(mutablePenPresets, restoredPens.ifEmpty(::defaultPenPresets))
             replacePresets(mutableHighlighterPresets, restoredHighlighters.ifEmpty(::defaultHighlighterPresets))
             selectedPenPresetId = selectedIdOrDefault(
                 snapshot.selectedPenPresetId,
@@ -185,6 +202,7 @@ internal class CanvasBrushState {
             color = ComposeColor(snapshot.colorArgb),
             size = clampBrushSize(kind, snapshot.size),
             alpha = snapshot.alpha,
+            pressureSettings = snapshot.pressureSettings,
         )
     }
 
@@ -193,12 +211,7 @@ internal class CanvasBrushState {
         name: String,
         snapshot: BrushPresetSnapshot,
         kind: BrushKind = BrushKind.FOUNTAIN_PEN,
-    ): BrushPresetState = preset(id, kind, name, ComposeColor(snapshot.colorArgb), clampBrushSize(kind, snapshot.size), snapshot.alpha)
-
-    private fun completePenPresets(restored: List<BrushPresetState>): List<BrushPresetState> {
-        val restoredIds = restored.mapTo(mutableSetOf()) { it.id }
-        return restored + defaultPenPresets().filterNot { it.id in restoredIds }
-    }
+    ): BrushPresetState = preset(id, kind, name, ComposeColor(snapshot.colorArgb), clampBrushSize(kind, snapshot.size), snapshot.alpha, snapshot.pressureSettings)
 
     private fun canonicalKind(id: BrushPresetId, fallback: BrushKind): BrushKind = when (id) {
         BrushPresetId.DefaultPen1 -> BrushKind.FOUNTAIN_PEN
@@ -226,7 +239,8 @@ internal class CanvasBrushState {
         color: ComposeColor,
         size: Float,
         alpha: Float,
-    ) = BrushPresetState(id, kind, name, color, size, alpha)
+        pressureSettings: AdvancedPressureSettings = AdvancedPressureSettings(),
+    ) = BrushPresetState(id, kind, name, color, size, alpha, pressureSettings)
 
     private fun BrushKind.isPenFamily(): Boolean = this != BrushKind.HIGHLIGHTER
 }

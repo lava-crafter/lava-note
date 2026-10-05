@@ -259,7 +259,6 @@
     <string name="settings_math_decimal_places">数学数值小数位数</string>
     <string name="settings_math_decimal_places_description">最多显示 %1$d 位小数（示例：%2$s）</string>
     <string name="settings_advanced_pressure">高级压感设置</string>
-    <string name="settings_advanced_pressure_description">校准压力限位及最小、最大笔迹粗细</string>
     <string name="settings_pressure_instruction">用笔尖触碰此页任意位置即可查看压力。拖动上方手柄设置最小值，拖动下方手柄设置最大值。</string>
     <string name="settings_pressure_current">当前压力：%1$d%%</string>
     <string name="settings_pressure_min">最小压力：%1$d%%</string>
@@ -269,6 +268,6 @@
     <string name="settings_pressure_width_min">最小粗细：%1$s</string>
     <string name="settings_pressure_width_max">最大粗细：%1$s</string>
     <string name="settings_pressure_width_preview">从最小到最大粗细的笔迹预览</string>
-    <string name="settings_pressure_scale_description">粗细使用画布单位。笔记中的粗细数值为 1 时，使用这里的粗细；其他数值按比例缩放两端粗细。更改只影响之后使用钢笔、圆珠笔或铅笔写下的新笔迹。</string>
+    <string name="settings_pressure_scale_description">粗细使用画布单位。笔记中的粗细数值为 1 时，使用这里的粗细；其他数值按比例缩放两端粗细。更改只影响这支笔之后写下的新笔迹。</string>
     <string name="settings_pressure_reset">恢复默认</string>
 </resources>

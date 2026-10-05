@@ -259,7 +259,6 @@
     <string name="settings_math_decimal_places">Math decimal places</string>
     <string name="settings_math_decimal_places_description">Show up to %1$d decimal places (example: %2$s)</string>
     <string name="settings_advanced_pressure">Advanced Pressure Settings</string>
-    <string name="settings_advanced_pressure_description">Calibrate pressure limits and the minimum and maximum stroke widths</string>
     <string name="settings_pressure_instruction">Touch anywhere on this page with the pen tip to see its pressure. Drag the upper handle to set the minimum and the lower handle to set the maximum.</string>
     <string name="settings_pressure_current">Current pressure: %1$d%%</string>
     <string name="settings_pressure_min">Minimum pressure: %1$d%%</string>
@@ -269,6 +268,6 @@
     <string name="settings_pressure_width_min">Minimum width: %1$s</string>
     <string name="settings_pressure_width_max">Maximum width: %1$s</string>
     <string name="settings_pressure_width_preview">Minimum to maximum stroke width preview</string>
-    <string name="settings_pressure_scale_description">Widths use canvas units. A notebook thickness value of 1 means 1× these widths; other values scale both widths proportionally. Changes apply to new handwriting with the fountain pen, ballpoint pen, or pencil.</string>
+    <string name="settings_pressure_scale_description">Widths use canvas units. A notebook thickness value of 1 means 1× these widths; other values scale both widths proportionally. Changes apply only to new strokes made with this pen.</string>
     <string name="settings_pressure_reset">Restore Defaults</string>
 </resources>

@@ -1,7 +1,9 @@
 package com.lavacrafter.notes.data
 
 import com.lavacrafter.notes.model.PressureResponse
+import kotlinx.serialization.Serializable
 
+@Serializable
 data class AdvancedPressureSettings(
     val minPressure: Float = 0f,
     val maxPressure: Float = 1f,

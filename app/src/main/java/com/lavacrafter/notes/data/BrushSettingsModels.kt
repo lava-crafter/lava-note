@@ -37,6 +37,7 @@ data class BrushPresetSnapshot(
     val id: String = "",
     val kind: BrushKind = BrushKind.FOUNTAIN_PEN,
     val name: String? = null,
+    val pressureSettings: AdvancedPressureSettings = AdvancedPressureSettings(),
 )
 
 @Serializable
@@ -52,4 +53,13 @@ data class BrushSettingsSnapshot(
     val highlighter2: BrushPresetSnapshot = BrushPresetSnapshot(colorArgb = 0xFF80CBC4.toInt(), size = 30f, alpha = 0.4f),
     val penPresets: List<BrushPresetSnapshot> = emptyList(),
     val highlighterPresets: List<BrushPresetSnapshot> = emptyList(),
+    val lastEditedPenPresetId: String? = null,
 )
+
+internal fun BrushSettingsSnapshot.migratePressureSettings(settings: AdvancedPressureSettings): BrushSettingsSnapshot =
+    if (version >= 3) this else copy(
+        pen1 = pen1.copy(pressureSettings = settings),
+        pen2 = pen2.copy(pressureSettings = settings),
+        pencil = pencil.copy(pressureSettings = settings),
+        penPresets = penPresets.map { it.copy(pressureSettings = settings) },
+    )

@@ -194,28 +194,18 @@ class AppPreferences(private val context: Context) {
             canvasConfigFromPreference(preferences[DEFAULT_CANVAS_CONFIG])
         }
 
-    val brushSettings: Flow<BrushSettingsSnapshot> = context.dataStore.data
-        .map { preferences ->
-            decodeBrushSettings(preferences[BRUSH_SETTINGS])
-        }
-
-    val advancedPressureSettings: Flow<AdvancedPressureSettings> = context.dataStore.data.map { preferences ->
-        runCatching {
-            AdvancedPressureSettings(
-                minPressure = preferences[MIN_PRESSURE] ?: 0f,
-                maxPressure = preferences[MAX_PRESSURE] ?: 1f,
-                minWidth = preferences[MIN_PRESSURE_WIDTH] ?: 0.68f,
-                maxWidth = preferences[MAX_PRESSURE_WIDTH] ?: 1f,
-            )
-        }.getOrDefault(AdvancedPressureSettings())
-    }
-
-    suspend fun setAdvancedPressureSettings(settings: AdvancedPressureSettings) {
-        context.dataStore.edit { preferences ->
-            preferences[MIN_PRESSURE] = settings.minPressure
-            preferences[MAX_PRESSURE] = settings.maxPressure
-            preferences[MIN_PRESSURE_WIDTH] = settings.minWidth
-            preferences[MAX_PRESSURE_WIDTH] = settings.maxWidth
+    val brushSettings: Flow<BrushSettingsSnapshot> = context.dataStore.data.map { preferences ->
+        val snapshot = decodeBrushSettings(preferences[BRUSH_SETTINGS])
+        if (snapshot.version >= 3) snapshot else {
+            val legacyPressure = runCatching {
+                AdvancedPressureSettings(
+                    minPressure = preferences[MIN_PRESSURE] ?: 0f,
+                    maxPressure = preferences[MAX_PRESSURE] ?: 1f,
+                    minWidth = preferences[MIN_PRESSURE_WIDTH] ?: 0.68f,
+                    maxWidth = preferences[MAX_PRESSURE_WIDTH] ?: 1f,
+                )
+            }.getOrDefault(AdvancedPressureSettings())
+            snapshot.migratePressureSettings(legacyPressure)
         }
     }
 
@@ -304,6 +294,12 @@ class AppPreferences(private val context: Context) {
     suspend fun setBrushSettings(settings: BrushSettingsSnapshot) {
         context.dataStore.edit { preferences ->
             preferences[BRUSH_SETTINGS] = encodeBrushSettings(settings)
+            if (settings.version >= 3) {
+                preferences.remove(MIN_PRESSURE)
+                preferences.remove(MAX_PRESSURE)
+                preferences.remove(MIN_PRESSURE_WIDTH)
+                preferences.remove(MAX_PRESSURE_WIDTH)
+            }
         }
     }
 

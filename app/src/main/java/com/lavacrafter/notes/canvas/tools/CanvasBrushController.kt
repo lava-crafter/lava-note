@@ -31,7 +31,7 @@ internal class CanvasBrushController(
     fun currentBrush(selectedToolType: ToolType): Brush {
         return when (selectedToolType) {
             ToolType.PEN -> brushFromPreset(state.presetState(state.selectedPenPresetId)).let { brush ->
-                val settings = state.advancedPressureSettings
+                val settings = state.selectedPenPreset().pressureSettings
                 brush.copy(size = brush.size * settings.maxWidth, pressureResponse = settings.response)
             }
             ToolType.HIGHLIGHTER -> brushFromPreset(state.presetState(state.selectedHighlighterPresetId))
@@ -43,7 +43,6 @@ internal class CanvasBrushController(
 
     suspend fun load() {
         state.restore(appPreferences.brushSettings.first())
-        state.advancedPressureSettings = appPreferences.advancedPressureSettings.first()
     }
 
     suspend fun saveDebounced() {

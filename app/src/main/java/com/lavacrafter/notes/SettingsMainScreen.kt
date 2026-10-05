@@ -104,7 +104,6 @@ fun SettingsMainScreen(
     viewModel: SettingsViewModel,
     backupViewModel: BackupViewModel,
     windowClass: LavaWindowClass = LavaWindowClass.Compact,
-    onNavigateToAdvancedPressure: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val backupUiState by backupViewModel.uiState.collectAsState()
@@ -148,7 +147,6 @@ fun SettingsMainScreen(
                     viewModel = viewModel,
                     backupViewModel = backupViewModel,
                     onNavigateToToolbarCustomization = onNavigateToToolbarCustomization,
-                    onNavigateToAdvancedPressure = onNavigateToAdvancedPressure,
                 )
             } else {
                 SettingsCompactContent(
@@ -157,7 +155,6 @@ fun SettingsMainScreen(
                     viewModel = viewModel,
                     backupViewModel = backupViewModel,
                     onNavigateToToolbarCustomization = onNavigateToToolbarCustomization,
-                    onNavigateToAdvancedPressure = onNavigateToAdvancedPressure,
                 )
             }
         }
@@ -182,7 +179,6 @@ private fun SettingsCompactContent(
     viewModel: SettingsViewModel,
     backupViewModel: BackupViewModel,
     onNavigateToToolbarCustomization: () -> Unit,
-    onNavigateToAdvancedPressure: () -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -197,7 +193,6 @@ private fun SettingsCompactContent(
                     viewModel = viewModel,
                     backupViewModel = backupViewModel,
                     onNavigateToToolbarCustomization = onNavigateToToolbarCustomization,
-                    onNavigateToAdvancedPressure = onNavigateToAdvancedPressure,
                 )
             }
         }
@@ -213,7 +208,6 @@ private fun SettingsTwoPane(
     viewModel: SettingsViewModel,
     backupViewModel: BackupViewModel,
     onNavigateToToolbarCustomization: () -> Unit,
-    onNavigateToAdvancedPressure: () -> Unit,
 ) {
     Row(Modifier.fillMaxSize()) {
         Surface(
@@ -269,7 +263,6 @@ private fun SettingsTwoPane(
                         viewModel = viewModel,
                         backupViewModel = backupViewModel,
                         onNavigateToToolbarCustomization = onNavigateToToolbarCustomization,
-                        onNavigateToAdvancedPressure = onNavigateToAdvancedPressure,
                     )
                 }
             }
@@ -323,10 +316,9 @@ private fun SettingsCategorySection(
     viewModel: SettingsViewModel,
     backupViewModel: BackupViewModel,
     onNavigateToToolbarCustomization: () -> Unit,
-    onNavigateToAdvancedPressure: () -> Unit,
 ) {
     when (category) {
-        SettingsCategory.INPUT -> InputSettingsSection(uiState, viewModel, onNavigateToAdvancedPressure)
+        SettingsCategory.INPUT -> InputSettingsSection(uiState, viewModel)
         SettingsCategory.DISPLAY -> DisplaySettingsSection(uiState, viewModel)
         SettingsCategory.CANVAS -> CanvasSettingsSection(uiState, viewModel)
         SettingsCategory.TOOLBAR -> ToolbarSettingsSection(uiState, viewModel, onNavigateToToolbarCustomization)
@@ -340,15 +332,8 @@ private fun SettingsCategorySection(
 }
 
 @Composable
-private fun InputSettingsSection(uiState: SettingsUiState, viewModel: SettingsViewModel, onAdvancedPressure: () -> Unit) {
+private fun InputSettingsSection(uiState: SettingsUiState, viewModel: SettingsViewModel) {
     SettingsGroup(stringResource(R.string.settings_input)) {
-        SettingsClickableItem(
-            title = stringResource(R.string.settings_advanced_pressure),
-            description = stringResource(R.string.settings_advanced_pressure_description),
-            icon = Icons.Default.Tune,
-            onClick = onAdvancedPressure,
-            tag = "settings-advanced-pressure",
-        )
         SettingsSwitchItem(
             title = stringResource(R.string.settings_stylus_only_mode),
             description = stringResource(R.string.settings_stylus_only_description),

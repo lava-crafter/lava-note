@@ -30,6 +30,13 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
+import com.lavacrafter.notes.canvas.tools.BrushPresetId
+import com.lavacrafter.notes.data.AdvancedPressureSettings
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.UiDevice
 import androidx.compose.ui.test.performTouchInput
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsUiState
@@ -97,6 +104,10 @@ class CanvasToolbarLayerComposeUiTest {
                         onSelectedHighlighterPresetIdChange = { brushState.selectedHighlighterPresetId = it },
                         penPresets = brushState.penPresets,
                         highlighterPresets = brushState.highlighterPresets,
+                        onAddPenPreset = { brushState.addPenPreset() },
+                        onPenPresetEdited = brushState::markPenEdited,
+                        onDeletePenPreset = { brushState.deletePenPreset(it) },
+                        onMovePenPreset = { id, index -> brushState.movePenPreset(id, index) },
                         quickColorSettings = QuickColorSettingsSnapshot(),
                         onQuickColorSelect = { _, _ -> },
                         onQuickColorUpdate = { _, _, _ -> },
@@ -538,6 +549,81 @@ class CanvasToolbarLayerComposeUiTest {
         )
     }
 
+    @Test
+    fun penPressureDialogWorksInsideToolbarPopupAndNewPenCopiesItsEditedPreset() {
+        val harness = setToolbarContent(visibleActions = listOf(ToolbarAction.PEN))
+        composeRule.waitUntil(5_000) {
+            runCatching { composeRule.onNodeWithTag(AutomationTags.canvasActionPen).fetchSemanticsNode() }.isSuccess
+        }
+        composeRule.onNodeWithTag(AutomationTags.canvasActionPen).performClick()
+        composeRule.onNodeWithTag("pen-pressure-${BrushPresetId.DefaultPen2.value}").performScrollTo().performClick()
+        composeRule.waitUntil(5_000) {
+            runCatching { composeRule.onNodeWithTag("advanced-pressure-root").fetchSemanticsNode() }.isSuccess
+        }
+        composeRule.onNodeWithTag("pressure-min-handle").performSemanticsAction(SemanticsActions.SetProgress) { it(0.2f) }
+        composeRule.runOnIdle {
+            assertEquals(0.2f, harness.brushState.penPresets[1].pressureSettings.minPressure, 0f)
+            assertEquals(AdvancedPressureSettings(), harness.brushState.penPresets[0].pressureSettings)
+        }
+        UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).pressBack()
+        composeRule.waitUntil(5_000) {
+            runCatching { composeRule.onNodeWithTag("advanced-pressure-root").fetchSemanticsNode() }.isFailure
+        }
+        composeRule.onNodeWithTag("pen-preset-add").performScrollTo().performClick()
+        composeRule.runOnIdle {
+            assertEquals(4, harness.brushState.penPresets.size)
+            assertEquals(harness.brushState.penPresets[1].snapshot().copy(
+                id = harness.brushState.penPresets.last().id.value, name = null,
+            ), harness.brushState.penPresets.last().snapshot())
+        }
+    }
+
+    @Test
+    fun penReorderingAndDeletionWorkInsideTheToolbarPopup() {
+        val harness = setToolbarContent(visibleActions = listOf(ToolbarAction.PEN))
+        composeRule.waitUntil(5_000) {
+            runCatching { composeRule.onNodeWithTag(AutomationTags.canvasActionPen).fetchSemanticsNode() }.isSuccess
+        }
+        composeRule.onNodeWithTag(AutomationTags.canvasActionPen).performClick()
+        val slot = with(composeRule.density) { 184.dp.toPx() }
+        composeRule.onNodeWithTag("pen-preset-${BrushPresetId.DefaultPen2.value}").performScrollTo().performTouchInput {
+            down(androidx.compose.ui.geometry.Offset(width * 0.3f, centerY))
+            advanceEventTime(700)
+            moveBy(androidx.compose.ui.geometry.Offset(-slot, 0f), delayMillis = 150)
+            up()
+        }
+        composeRule.runOnIdle {
+            assertEquals(listOf(BrushPresetId.DefaultPen2, BrushPresetId.DefaultPen1, BrushPresetId.DefaultPencil), harness.brushState.penPresets.map { it.id })
+        }
+        composeRule.onNodeWithTag("pen-pressure-${BrushPresetId.DefaultPen1.value}").performScrollTo().performClick()
+        composeRule.onNodeWithTag("pen-preset-delete").performScrollTo().performClick()
+        composeRule.waitUntil(5_000) {
+            runCatching { composeRule.onNodeWithTag("advanced-pressure-root").fetchSemanticsNode() }.isFailure
+        }
+        composeRule.runOnIdle {
+            assertEquals(listOf(BrushPresetId.DefaultPen2, BrushPresetId.DefaultPencil), harness.brushState.penPresets.map { it.id })
+            assertEquals(BrushPresetId.DefaultPencil, harness.brushState.selectedPenPresetId)
+        }
+        composeRule.onNodeWithTag("pen-preset-add").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun quickColorEditBecomesTheNewPenSourceEvenAfterSelectingAnotherPen() {
+        val harness = setToolbarContent(visibleActions = listOf(ToolbarAction.PEN))
+        composeRule.waitUntil(5_000) {
+            runCatching { composeRule.onNodeWithTag(AutomationTags.canvasActionPen).fetchSemanticsNode() }.isSuccess
+        }
+        composeRule.onNodeWithContentDescription(composeRule.activity.getString(R.string.canvas_quick_color_number, 2)).performClick()
+        composeRule.onNodeWithTag(AutomationTags.canvasActionPen).performClick()
+        composeRule.onNodeWithTag("pen-preset-${BrushPresetId.DefaultPencil.value}").performScrollTo().performClick()
+        composeRule.onNodeWithTag("pen-preset-add").performScrollTo().performClick()
+        composeRule.runOnIdle {
+            assertEquals(harness.brushState.penPresets.first().snapshot().copy(
+                id = harness.brushState.penPresets.last().id.value, name = null,
+            ), harness.brushState.penPresets.last().snapshot())
+        }
+    }
+
     private fun assertIndicatorBounds(tag: String) {
         val bounds = composeRule.onNodeWithTag(tag, useUnmergedTree = true).getUnclippedBoundsInRoot()
         assertEquals(defaultMetrics.statusIndicatorWidth.value, bounds.right.value - bounds.left.value, 0.5f)
@@ -606,6 +692,10 @@ class CanvasToolbarLayerComposeUiTest {
                         onSelectedHighlighterPresetIdChange = { brushState.selectedHighlighterPresetId = it },
                         penPresets = brushState.penPresets,
                         highlighterPresets = brushState.highlighterPresets,
+                        onAddPenPreset = { brushState.addPenPreset() },
+                        onPenPresetEdited = brushState::markPenEdited,
+                        onDeletePenPreset = { brushState.deletePenPreset(it) },
+                        onMovePenPreset = { id, index -> brushState.movePenPreset(id, index) },
                         quickColorSettings = quickColors.value,
                         onQuickColorSelect = { family, index ->
                             quickColors.value = when (family) {

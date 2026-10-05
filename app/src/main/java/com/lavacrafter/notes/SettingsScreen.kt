@@ -9,7 +9,7 @@ import androidx.activity.compose.BackHandler
 import com.lavacrafter.notes.ui.toolbar.FloatingToolbarSettingsScreen
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 
-private enum class SettingsPage { Main, ToolbarCustomization, AdvancedPressure }
+private enum class SettingsPage { Main, ToolbarCustomization }
 
 @Composable
 fun SettingsScreen(
@@ -21,10 +21,6 @@ fun SettingsScreen(
     var currentPage by rememberSaveable { mutableStateOf(SettingsPage.Main) }
     BackHandler(enabled = currentPage != SettingsPage.Main) { currentPage = SettingsPage.Main }
     when (currentPage) {
-        SettingsPage.AdvancedPressure -> AdvancedPressureSettingsScreen(
-            onNavigateBack = { currentPage = SettingsPage.Main },
-            viewModel = viewModel,
-        )
         SettingsPage.ToolbarCustomization -> {
             FloatingToolbarSettingsScreen(
                 onNavigateBack = { currentPage = SettingsPage.Main },
@@ -39,7 +35,6 @@ fun SettingsScreen(
                 viewModel = viewModel,
                 backupViewModel = backupViewModel,
                 windowClass = windowClass,
-                onNavigateToAdvancedPressure = { currentPage = SettingsPage.AdvancedPressure },
             )
         }
     }

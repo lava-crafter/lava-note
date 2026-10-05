@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.toArgb
 import com.lavacrafter.notes.data.BrushKind
+import com.lavacrafter.notes.data.AdvancedPressureSettings
 import com.lavacrafter.notes.data.BrushPresetSnapshot
 import com.lavacrafter.notes.model.PenMode
 import com.lavacrafter.notes.model.ToolType
@@ -45,10 +46,12 @@ internal class BrushPresetState(
     initialColor: ComposeColor,
     initialSize: Float,
     initialAlpha: Float,
+    initialPressureSettings: AdvancedPressureSettings = AdvancedPressureSettings(),
 ) {
     var color by mutableStateOf(initialColor)
     var size by mutableStateOf(initialSize)
     var alpha by mutableStateOf(initialAlpha)
+    var pressureSettings by mutableStateOf(initialPressureSettings)
     val effectiveColor: ComposeColor
         get() = color.copy(alpha = if (kind.supportsOpacity()) alpha else 1f)
 
@@ -59,7 +62,8 @@ internal class BrushPresetState(
             name = name,
             colorArgb = color.copy(alpha = 1f).toArgb(),
             size = size,
-            alpha = alpha
+            alpha = alpha,
+            pressureSettings = pressureSettings,
         )
     }
 
@@ -67,6 +71,7 @@ internal class BrushPresetState(
         color = ComposeColor(snapshot.colorArgb)
         size = snapshot.size
         alpha = snapshot.alpha
+        pressureSettings = snapshot.pressureSettings
     }
 }
 

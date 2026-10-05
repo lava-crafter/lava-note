@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -28,11 +29,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +47,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.motionEventSpy
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -65,9 +68,15 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
-fun AdvancedPressureSettingsScreen(onNavigateBack: () -> Unit, viewModel: SettingsViewModel) {
-    val uiState by viewModel.uiState.collectAsState()
-    val settings = uiState.advancedPressureSettings
+fun AdvancedPressureSettingsScreen(
+    settings: AdvancedPressureSettings,
+    color: Color,
+    onSettingsChange: (AdvancedPressureSettings) -> Unit,
+    onNavigateBack: () -> Unit,
+    penName: String = "",
+    onDeletePen: (() -> Unit)? = null,
+    canDeletePen: Boolean = true,
+) {
     var draft by remember { mutableStateOf(settings) }
     var dragging by remember { mutableStateOf(false) }
     var pressure by remember { mutableFloatStateOf(0f) }
@@ -93,7 +102,7 @@ fun AdvancedPressureSettingsScreen(onNavigateBack: () -> Unit, viewModel: Settin
     }
     val finishDrag = {
         dragging = false
-        viewModel.setAdvancedPressureSettings(draft)
+        onSettingsChange(draft)
     }
     val cancelDrag = { dragging = false; draft = settings }
     Scaffold(
@@ -102,7 +111,12 @@ fun AdvancedPressureSettingsScreen(onNavigateBack: () -> Unit, viewModel: Settin
         },
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.settings_advanced_pressure)) },
+                title = {
+                    Column {
+                        Text(stringResource(R.string.settings_advanced_pressure), style = MaterialTheme.typography.titleMedium)
+                        if (penName.isNotBlank()) Text(penName, style = MaterialTheme.typography.labelLarge)
+                    }
+                },
                 navigationIcon = {
                     IconButton(onClick = onNavigateBack, modifier = Modifier.testTag("advanced-pressure-back")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.common_back))
@@ -129,7 +143,7 @@ fun AdvancedPressureSettingsScreen(onNavigateBack: () -> Unit, viewModel: Settin
                     minAllowed = 0f..(draft.maxPressure - 0.01f), maxAllowed = (draft.minPressure + 0.01f)..1f,
                     minLabel = stringResource(R.string.settings_pressure_min, (draft.minPressure * 100).roundToInt()),
                     maxLabel = stringResource(R.string.settings_pressure_max, (draft.maxPressure * 100).roundToInt()),
-                    tag = "pressure", livePressure = pressure,
+                    tag = "pressure", livePressure = pressure, previewColor = color,
                     onMinChange = { draft = draft.copy(minPressure = it) },
                     onMaxChange = { draft = draft.copy(maxPressure = it) },
                     onDragStart = { dragging = true }, onDragEnd = finishDrag, onDragCancel = cancelDrag,
@@ -143,17 +157,32 @@ fun AdvancedPressureSettingsScreen(onNavigateBack: () -> Unit, viewModel: Settin
                     maxAllowed = draft.minWidth..AdvancedPressureSettings.MAX_WIDTH,
                     minLabel = stringResource(R.string.settings_pressure_width_min, formatBrushSize(draft.minWidth)),
                     maxLabel = stringResource(R.string.settings_pressure_width_max, formatBrushSize(draft.maxWidth)),
-                    tag = "pressure-width", livePressure = null,
+                    tag = "pressure-width", livePressure = null, previewColor = color,
                     onMinChange = { draft = draft.copy(minWidth = it) },
                     onMaxChange = { draft = draft.copy(maxWidth = it) },
                     onDragStart = { dragging = true }, onDragEnd = finishDrag, onDragCancel = cancelDrag,
                 )
-                WidthPreview(draft)
+                WidthPreview(draft, color)
                 Text(stringResource(R.string.settings_pressure_scale_description), style = MaterialTheme.typography.bodySmall)
                 TextButton(
-                    onClick = { draft = AdvancedPressureSettings(); viewModel.setAdvancedPressureSettings(draft) },
+                    onClick = { draft = AdvancedPressureSettings(); onSettingsChange(draft) },
                     modifier = Modifier.testTag("pressure-reset"),
                 ) { Text(stringResource(R.string.settings_pressure_reset)) }
+                if (onDeletePen != null) {
+                    HorizontalDivider()
+                    TextButton(
+                        onClick = onDeletePen,
+                        enabled = canDeletePen,
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.testTag("pen-preset-delete"),
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = null)
+                        Text(stringResource(R.string.canvas_delete_pen), Modifier.padding(start = 8.dp))
+                    }
+                    if (!canDeletePen) {
+                        Text(stringResource(R.string.canvas_keep_one_pen), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
             }
         }
     }
@@ -179,6 +208,7 @@ private fun EndpointRangeBar(
     minValue: Float, maxValue: Float, range: ClosedFloatingPointRange<Float>,
     minAllowed: ClosedFloatingPointRange<Float>, maxAllowed: ClosedFloatingPointRange<Float>,
     minLabel: String, maxLabel: String, tag: String, livePressure: Float?,
+    previewColor: Color,
     onMinChange: (Float) -> Unit, onMaxChange: (Float) -> Unit,
     onDragStart: () -> Unit, onDragEnd: () -> Unit, onDragCancel: () -> Unit,
 ) {
@@ -210,7 +240,7 @@ private fun EndpointRangeBar(
                         close()
                     }
                     drawPath(wedge(left, right, range.start, range.endInclusive), colors.surfaceContainerHighest)
-                    drawPath(wedge(minX, maxX, minValue, maxValue), colors.primary)
+                    drawPath(wedge(minX, maxX, minValue, maxValue), previewColor)
                 }
                 drawLine(colors.primary, Offset(minX, 48.dp.toPx()), Offset(minX, centerY), 2.dp.toPx())
                 drawLine(colors.primary, Offset(maxX, centerY), Offset(maxX, size.height - 48.dp.toPx()), 2.dp.toPx())
@@ -278,8 +308,7 @@ private fun EndpointHandle(
 }
 
 @Composable
-private fun WidthPreview(settings: AdvancedPressureSettings) {
-    val color = MaterialTheme.colorScheme.onSurface
+private fun WidthPreview(settings: AdvancedPressureSettings, color: Color) {
     val description = stringResource(R.string.settings_pressure_width_preview)
     Canvas(Modifier.fillMaxWidth().height(48.dp).testTag("pressure-width-preview").semantics { contentDescription = description }) {
         val centerY = size.height / 2

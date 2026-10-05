@@ -181,4 +181,10 @@
     <string name="canvas_pdf_color">彩色</string>
     <string name="canvas_pdf_grayscale">灰度</string>
     <string name="canvas_pdf_page_preview_description">第 %1$d 页预览</string>
+    <string name="canvas_new_pen">新建笔</string>
+    <string name="canvas_ballpoint_pen">圆珠笔</string>
+    <string name="canvas_custom_pen">%1$s %2$d</string>
+    <string name="canvas_delete_pen">删除笔</string>
+    <string name="canvas_keep_one_pen">至少保留一支笔。</string>
+    <string name="canvas_reorder_pens_hint">长按笔并拖动以调整顺序。</string>
 </resources>
