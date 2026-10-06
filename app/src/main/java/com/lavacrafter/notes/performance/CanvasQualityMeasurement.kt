@@ -169,6 +169,7 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
     private val draws = ArrayList<QualityDrawRegion>()
     private var overflow = false
     private var invalidOutput = false
+    private var actualRasterScale: Double? = null
     private val selectedResources = java.util.IdentityHashMap<android.graphics.Bitmap, Long>()
     var allHighTilesComplete = false
     var capacity: Map<String, Any?> = emptyMap()
@@ -194,6 +195,7 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
         }
         if (parts.size + draws.size > 4096) { overflow = true; return }
         draws += parts.map { QualityDrawRegion(it, rasterScale, vector, contentValid) }
+        if (parts.isNotEmpty() && !vector) actualRasterScale = min(actualRasterScale ?: rasterScale, rasterScale)
         if (parts.isNotEmpty() && !contentValid) invalidOutput = true
         if (parts.isNotEmpty() && resource != null && !resource.isRecycled) selectedResources[resource] = resource.allocationByteCount.toLong()
         } finally { addMeasurementCost(android.os.SystemClock.elapsedRealtimeNanos() - started) }
@@ -206,7 +208,8 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
             applicability = if (invalidOutput && result.applicability == "not-applicable") "unknown" else result.applicability,
             contentValid = result.contentValid && !invalidOutput,
             unknownReason = if (overflow) "selected-region-fragment-budget" else result.unknownReason,
-            capacity = capacity + mapOf("actualDisplayedBytes" to selectedResources.values.sum()))
+             capacity = capacity + mapOf("actualDisplayedBytes" to selectedResources.values.sum(),
+                 "actualRasterScale" to actualRasterScale))
         addMeasurementCost(android.os.SystemClock.elapsedRealtimeNanos() - started)
         return finished
     }

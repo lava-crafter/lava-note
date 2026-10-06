@@ -160,6 +160,33 @@ class HistoryBitmapCacheTest {
     }
 
     @Test
+    fun intersectingUsesExactPageAndCoreBoundsAndTracksRekeyEvictionAndClear() {
+        val cache = HistoryBitmapCache<HistoryHighKey>(128, guard, true, maxEntries = 2)
+        val page = key(0).pageIdentity
+        val first = snapshot(key(0), bitmap()).copy(coreDocumentRect = HistoryRect(0f, 0f, 10f, 10f))
+        val differentRegionSameTile = snapshot(
+            key(0).copy(pageIdentity = page.copy(documentRect = HistoryRect(100f, 0f, 1_000f, 1_000f)), scaleBucket = HistoryScaleBucketId(2_000)),
+            bitmap(),
+        ).copy(coreDocumentRect = HistoryRect(100f, 0f, 110f, 10f))
+        cache.put(first, emptySet())
+        cache.put(differentRegionSameTile, emptySet())
+
+        assertEquals(listOf(first), cache.intersecting(page, HistoryRect(2f, 2f, 3f, 3f)))
+        assertTrue(cache.intersecting(page, HistoryRect(20f, 2f, 30f, 3f)).isEmpty())
+        assertEquals(listOf(differentRegionSameTile), cache.intersecting(differentRegionSameTile.key.pageIdentity, HistoryRect(101f, 2f, 102f, 3f)))
+
+        val movedKey = first.key.copy(pageIdentity = first.key.pageIdentity.copy(content = content.copy(contentRevision = 2L)))
+        cache.rekey(first.key, movedKey) { it.copy(key = movedKey) }
+        assertTrue(cache.intersecting(page, HistoryRect(2f, 2f, 3f, 3f)).isEmpty())
+        assertEquals(listOf(first.copy(key = movedKey)), cache.intersecting(movedKey.pageIdentity, HistoryRect(2f, 2f, 3f, 3f)))
+        cache.put(snapshot(key(1), bitmap()), emptySet())
+        cache.put(snapshot(key(2), bitmap()), emptySet()) // evicts the rekeyed entry
+        assertTrue(cache.intersecting(movedKey.pageIdentity, HistoryRect(2f, 2f, 3f, 3f)).isEmpty())
+        cache.clear()
+        assertTrue(cache.intersecting(page, HistoryRect(0f, 0f, 10f, 10f)).isEmpty())
+    }
+
+    @Test
     fun partialEvictionBeforeProtectedRejectionReleasesRemovedReference() {
         val cache = HistoryBitmapCache<HistoryHighKey>(128, guard, true)
         val first = snapshot(key(0), bitmap())

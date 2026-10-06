@@ -273,6 +273,9 @@ internal class HistoryRenderCoordinator(
 
     fun getBase(key: HistoryBaseKey): HistoryBitmapSnapshot<HistoryBaseKey>? = baseCache.get(key)
     fun getHigh(key: HistoryHighKey): HistoryBitmapSnapshot<HistoryHighKey>? = highCache.get(key)
+    /** Content-exact resident lookup; regional reuse across revisions is handled separately. */
+    fun highCoverage(page: HistoryPageIdentity, region: HistoryRect): List<HistoryBitmapSnapshot<HistoryHighKey>> =
+        highCache.intersecting(page, region)
     fun getContinuityBase(pageIdentity: HistoryPageIdentity): HistoryBitmapSnapshot<HistoryBaseKey>? {
         val key = synchronized(lock) {
             continuityBaseKeys.firstOrNull { it.pageIdentity.sameStablePage(pageIdentity) }
@@ -852,8 +855,8 @@ internal class HistoryRenderCoordinator(
                 )
             }
         } else {
-            committedHighKeys = demand.visibleHighKeys.filterTo(linkedSetOf(), highCache::contains)
-            if (committedHighKeys.containsAll(demand.visibleHighKeys)) fallbackHighKeys = emptySet()
+            updateSameContentPresentationLocked(demand)
+            return previousCurrent != committedHighKeys || previousFallback != fallbackHighKeys
         }
         val changed = previousCurrent != committedHighKeys || previousFallback != fallbackHighKeys
         if (changed) presentationGeneration += 1L
@@ -908,21 +911,18 @@ internal class HistoryRenderCoordinator(
     private fun updateSameContentPresentationLocked(demand: HistoryTileDemand) {
         val previousCurrent = committedHighKeys
         val previousFallback = fallbackHighKeys
-        val previouslyPresented = (committedHighKeys + fallbackHighKeys)
-            .filterTo(linkedSetOf(), highCache::contains)
         committedHighKeys = demand.visiblePresentationHighKeys.filterTo(linkedSetOf(), highCache::contains)
-        fallbackHighKeys = if (committedHighKeys.containsAll(demand.visiblePresentationHighKeys)) {
-            emptySet()
-        } else {
-            previouslyPresented.filterTo(linkedSetOf()) { key ->
-                key.scaleBucket != demand.targetHighBucket &&
-                    key.pageIdentity.content == demand.contentIdentity && highCache.contains(key) &&
-                    demand.visiblePresentationHighKeys.any { target ->
-                        key.pageIdentity.sameStablePage(target.pageIdentity) &&
-                            key.coreDocumentRectOrNull()?.intersects(target.coreDocumentRectOrNull() ?: return@any false) == true
-                    }
+        // Raster demand does not decide presentation quality. Query all resident buckets by
+        // content-exact page and document region, including earlier grids and guard coverage.
+        fallbackHighKeys = demand.visiblePresentationHighKeys.groupBy { it.pageIdentity }.flatMap { (page, targets) ->
+            val rects = targets.mapNotNull { it.coreDocumentRectOrNull() }
+            if (rects.isEmpty()) emptyList() else {
+                val bounds = HistoryRect(rects.minOf { it.left }, rects.minOf { it.top },
+                    rects.maxOf { it.right }, rects.maxOf { it.bottom })
+                highCache.intersecting(page, bounds).filter { snapshot -> rects.any(snapshot.coreDocumentRect::intersects) }
+                    .map { it.key }
             }
-        }
+        }.filterTo(linkedSetOf()) { it !in committedHighKeys }
         if (previousCurrent != committedHighKeys || previousFallback != fallbackHighKeys) {
             presentationGeneration += 1L
         }

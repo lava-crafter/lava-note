@@ -152,6 +152,12 @@ internal class PdfRenderCoordinator(
             }
             val previousDemandRevision = currentDemand.revision
             currentDemand = demand
+            demand.requestsByKey.values.distinctBy { it.key.identity }.forEach { request ->
+                request.pageRect?.let { rect ->
+                    baseCache.invalidateGeometry(request.key.identity, rect)
+                    highCache.invalidateGeometry(request.key.identity, rect)
+                }
+            }
             probe.demand(demand.revision)
             allocatorPlanGeneration = admissionPlan?.generation ?: allocatorPlanGeneration
             if (previousDemandRevision != demand.revision) allocatorBlockedKeys.clear()
@@ -213,6 +219,9 @@ internal class PdfRenderCoordinator(
 
     fun getBase(key: PdfBaseKey): PdfBitmapSnapshot<PdfBaseKey>? = baseCache.get(key)
     fun getHigh(key: PdfHighTileKey): PdfBitmapSnapshot<PdfHighTileKey>? = highCache.get(key)
+    fun highCoverage(identity: PdfPageIdentity, revision: PdfSourceRevision,
+                     pageRect: PdfPageTileRect, region: PdfPageTileRect): List<PdfBitmapSnapshot<PdfHighTileKey>> =
+        highCache.intersecting(identity, revision, pageRect, region)
     fun acquireDrawPass(): PdfBitmapDrawPass = recycleGuard.acquireDrawPass()
 
     fun addOnResourceReadyListener(listener: (PdfResourceReady) -> Unit) {
@@ -532,7 +541,8 @@ internal class PdfRenderCoordinator(
                 latestRevisionByPath[job.key.sourceRevision.canonicalPath] == job.key.sourceRevision
             val sourceRevisionMatches = currentDemandKey &&
                 PdfSourceRevision.from(job.request.sourceFile) == job.key.sourceRevision
-            val stillCurrent = currentDemandKey && sourceRevisionMatches
+            val stillCurrent = currentDemandKey && sourceRevisionMatches &&
+                currentDemand.requestsByKey[job.key] == job.request
             when (result) {
                 is PdfBackendRenderResult.Success -> {
                     if (!stillCurrent) {
@@ -736,12 +746,12 @@ internal class PdfRenderCoordinator(
 
     private fun admitLocked(request: PdfRasterRequest, bitmap: Bitmap): PdfCacheAdmission = when (val key = request.key) {
         is PdfBaseKey -> baseCache.put(
-            PdfBitmapSnapshot(key, bitmap, request.renderScale, uptimeMillis()),
+            PdfBitmapSnapshot(key, bitmap, request.renderScale, uptimeMillis(), request.pageRect),
             protectedKeys = currentVisibleBaseLocked(),
         )
 
         is PdfHighTileKey -> highCache.put(
-            PdfBitmapSnapshot(key, bitmap, request.renderScale, uptimeMillis()),
+            PdfBitmapSnapshot(key, bitmap, request.renderScale, uptimeMillis(), request.pageRect),
             protectedKeys = currentVisibleHighLocked(),
             guardKeys = currentDemand.guardKeys,
         )

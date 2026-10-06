@@ -179,6 +179,29 @@ class HistoryTilePlannerTest {
     }
 
     @Test
+    fun sameTileCoordinatesOnDifferentScaleGridsAreDifferentCacheIdentities() {
+        val page = scene(pageCount = 1).pages.single()
+        val low = HistoryTilePlanner.visibleHighKeys(
+            page, HistoryRect(0f, 0f, 100f, 100f), HistoryScaleBucketId(1_000), 1,
+        )!!.single()
+        val high = HistoryTilePlanner.visibleHighKeys(
+            page, HistoryRect(0f, 0f, 100f, 100f), HistoryScaleBucketId(1_250), 1,
+        )!!.single()
+
+        assertEquals(low.tileX, high.tileX)
+        assertEquals(low.tileY, high.tileY)
+        assertFalse("scale bucket is part of exact tile identity", low == high)
+        val lowRect = HistoryTilePlanner.coreRectFor(low)!!
+        val highRect = HistoryTilePlanner.coreRectFor(high)!!
+        val onlyLowRegion = HistoryRect(450f, 10f, 480f, 20f)
+        assertTrue(lowRect.intersects(onlyLowRegion))
+        assertFalse(highRect.intersects(onlyLowRegion))
+        val changedRegion = page.identity.copy(documentRect = HistoryRect(0f, 0f, 900f, 900f))
+        assertFalse("page geometry is part of exact tile identity", low.pageIdentity ==
+            HistoryPageIdentity(changedRegion.content, changedRegion.pageId, changedRegion.pageIndex, changedRegion.documentRect))
+    }
+
+    @Test
     fun rasterRequestsPreserveSceneYAxisDirection() {
         val normal = scene(pageCount = 1)
         val inverted = normal.copy(invertYAxis = true)

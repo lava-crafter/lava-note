@@ -21,6 +21,8 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
 
     private val lock = Any()
     private val entries = LinkedHashMap<K, PdfBitmapSnapshot<K>>(16, 0.75f, true)
+    // Bounded resident metadata, not an ever-growing list of visited buckets/grids.
+    private val byPage = mutableMapOf<PdfPageIdentity, MutableMap<K, PdfBitmapSnapshot<K>>>()
     private var residentBytes = 0L
     private val physicalBytes = RenderBitmapCacheBytes()
     private var cacheHitCount = 0L
@@ -36,7 +38,7 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
                 return@synchronized null
             }
             if (snapshot.bitmap.isRecycled) {
-                entries.remove(key)
+                removeLocked(key)
                 residentBytes -= physicalBytes.remove(snapshot.bitmap)
                 cacheMissCount += 1L
                 removed = snapshot
@@ -64,23 +66,24 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
         val result = synchronized(lock) {
             val existing = entries[snapshot.key]
             var projectedBytes = residentBytes + physicalBytes.replacementDelta(existing?.bitmap, snapshot.bitmap)
-            while (projectedBytes > budgetBytes) {
+            while (projectedBytes > budgetBytes || (existing == null && entries.size >= 4_096)) {
                 val victim = selectVictimLocked(snapshot.key, protectedKeys, guardKeys)
                 if (victim == null) {
                     protectedEvictionAttemptCount += 1L
                     return@synchronized PdfCacheAdmission.PROTECTED_NO_SPACE
                 }
-                entries.remove(victim.key)
+                removeLocked(victim.key)
                 residentBytes -= physicalBytes.remove(victim.bitmap)
                 projectedBytes = residentBytes + physicalBytes.replacementDelta(existing?.bitmap, snapshot.bitmap)
                 evictionCount += 1L
                 retired += victim
             }
-            entries.remove(snapshot.key)?.let { replaced ->
+            removeLocked(snapshot.key)?.let { replaced ->
                 residentBytes -= physicalBytes.remove(replaced.bitmap)
                 retired += replaced
             }
             entries[snapshot.key] = snapshot
+            byPage.getOrPut(snapshot.key.identity) { linkedMapOf() }[snapshot.key] = snapshot
             residentBytes += physicalBytes.add(snapshot.bitmap)
             recycleGuard.retain(snapshot.bitmap)
             PdfCacheAdmission.ADMITTED
@@ -103,7 +106,7 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
             var count = 0
             while (residentBytes > targetBytes.coerceAtLeast(0L)) {
                 val victim = entries.entries.firstOrNull { it.key !in protectedKeys }?.value ?: break
-                entries.remove(victim.key)
+                removeLocked(victim.key)
                 residentBytes -= physicalBytes.remove(victim.bitmap)
                 evictionCount += 1L
                 count += 1
@@ -123,7 +126,7 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
         val removed = synchronized(lock) {
             val victims = entries.entries.filter { predicate(it.key) }.map { it.value }
             victims.forEach { victim ->
-                entries.remove(victim.key)
+                removeLocked(victim.key)
                 residentBytes -= physicalBytes.remove(victim.bitmap)
                 evictionCount += 1L
                 retired += victim
@@ -139,6 +142,36 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
 
     fun clear(): Int = invalidate { true }
 
+    fun invalidateGeometry(identity: PdfPageIdentity, pageRect: PdfPageTileRect) {
+        val invalid = synchronized(lock) {
+            byPage[identity].orEmpty().values.filter { it.pageRect != pageRect }.mapTo(hashSetOf()) { it.key }
+        }
+        invalidate { it in invalid }
+    }
+
+    /** Exact source and page geometry, with region matching independent of bucket/grid. */
+    fun intersecting(identity: PdfPageIdentity, revision: PdfSourceRevision,
+                     pageRect: PdfPageTileRect, region: PdfPageTileRect): List<PdfBitmapSnapshot<K>> = synchronized(lock) {
+        byPage[identity].orEmpty().values.filter { snapshot ->
+            snapshot.key.sourceRevision == revision && snapshot.pageRect == pageRect &&
+                !snapshot.bitmap.isRecycled && (snapshot.key as? PdfHighTileKey)?.let { key ->
+                    PdfTilePlanner.tileRect(pageRect, key)?.let { rect ->
+                        rect.left < region.right && rect.right > region.left &&
+                            rect.top < region.bottom && rect.bottom > region.top
+                    }
+                } == true
+        }
+    }
+
+    private fun removeLocked(key: K): PdfBitmapSnapshot<K>? {
+        val removed = entries.remove(key) ?: return null
+        byPage[key.identity]?.let { page ->
+            page.remove(key)
+            if (page.isEmpty()) byPage.remove(key.identity)
+        }
+        return removed
+    }
+
     fun entryCount(): Int = synchronized(lock) { entries.size }
     fun residentBytes(): Long = synchronized(lock) { residentBytes }
     fun evictionCount(): Long = synchronized(lock) { evictionCount }
@@ -153,7 +186,7 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
                 .filter { it.key !in protectedKeys && predicate(it.key) }
                 .map { it.value }
             victims.forEach { victim ->
-                entries.remove(victim.key)
+                removeLocked(victim.key)
                 residentBytes -= physicalBytes.remove(victim.bitmap)
                 evictionCount += 1L
                 retired += victim

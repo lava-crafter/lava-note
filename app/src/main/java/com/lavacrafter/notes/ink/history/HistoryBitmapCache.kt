@@ -27,6 +27,7 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
 
     private val lock = Any()
     private val entries = LinkedHashMap<K, HistoryBitmapSnapshot<K>>(16, 0.75f, true)
+    private val entriesByPage = HashMap<HistoryPageIdentity, LinkedHashMap<K, HistoryBitmapSnapshot<K>>>()
     private var residentBytes = 0L
     private val physicalBytes = RenderBitmapCacheBytes()
     private var hits = 0L
@@ -42,7 +43,7 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
                 return@synchronized null
             }
             if (snapshot.bitmap?.isRecycled == true) {
-                entries.remove(key)
+                removeLocked(key)
                 residentBytes -= physicalBytes.remove(snapshot.bitmap)
                 misses += 1L
                 removed = snapshot
@@ -57,6 +58,14 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
     }
 
     fun contains(key: K): Boolean = get(key) != null
+
+    /** Returns cached rasters for this exact page whose core document bounds overlap [region]. */
+    fun intersecting(pageIdentity: HistoryPageIdentity, region: HistoryRect): List<HistoryBitmapSnapshot<K>> =
+        synchronized(lock) {
+            entriesByPage[pageIdentity]?.values
+                ?.filter { it.bitmap?.isRecycled != true && it.coreDocumentRect.intersects(region) }
+                .orEmpty()
+        }
 
     fun put(
         snapshot: HistoryBitmapSnapshot<K>,
@@ -78,7 +87,7 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
                     protectedEvictionAttempts += 1L
                     return@synchronized HistoryCacheAdmission.PROTECTED_NO_SPACE
                 }
-                entries.remove(victim.key)
+                removeLocked(victim.key)
                 residentBytes -= physicalBytes.remove(victim.bitmap)
                 projected = residentBytes + physicalBytes.replacementDelta(existing?.bitmap, snapshot.bitmap)
                 retired += victim
@@ -91,16 +100,17 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
                     protectedEvictionAttempts += 1L
                     return@synchronized HistoryCacheAdmission.PROTECTED_NO_SPACE
                 }
-                entries.remove(victim.key)
+                removeLocked(victim.key)
                 residentBytes -= physicalBytes.remove(victim.bitmap)
                 retired += victim
                 evictions += 1L
             }
-            entries.remove(snapshot.key)?.let { replaced ->
+            removeLocked(snapshot.key)?.let { replaced ->
                 residentBytes -= physicalBytes.remove(replaced.bitmap)
                 retired += replaced
             }
             entries[snapshot.key] = snapshot
+            entriesByPage.getOrPut(snapshot.key.pageIdentity) { LinkedHashMap() }[snapshot.key] = snapshot
             residentBytes += physicalBytes.add(snapshot.bitmap)
             snapshot.bitmap?.let(recycleGuard::retain)
             HistoryCacheAdmission.ADMITTED
@@ -117,7 +127,7 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
         val count = synchronized(lock) {
             val victims = entries.entries.filter { predicate(it.key) }.map { it.value }
             victims.forEach { snapshot ->
-                entries.remove(snapshot.key)
+                removeLocked(snapshot.key)
                 residentBytes -= physicalBytes.remove(snapshot.bitmap)
                 retired += snapshot
                 evictions += 1L
@@ -144,12 +154,13 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
             val replacement = transform(source)
             require(replacement.key == newKey) { "Rekeyed history snapshot must use the target key" }
             require(replacement.bitmap === source.bitmap) { "Rekeyed history snapshot must preserve its bitmap" }
-            entries.remove(oldKey)
-            entries.remove(newKey)?.let { existing ->
+            removeLocked(oldKey)
+            removeLocked(newKey)?.let { existing ->
                 residentBytes -= physicalBytes.remove(existing.bitmap)
                 retired += existing
             }
             entries[newKey] = replacement
+            entriesByPage.getOrPut(newKey.pageIdentity) { LinkedHashMap() }[newKey] = replacement
             true
         }
         retired.forEach { removed ->
@@ -165,7 +176,7 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
             var removed = 0
             while (residentBytes > targetBytes.coerceAtLeast(0L)) {
                 val victim = selectVictimLocked(null, protectedKeys, guardKeys) ?: break
-                entries.remove(victim.key)
+                removeLocked(victim.key)
                 residentBytes -= physicalBytes.remove(victim.bitmap)
                 retired += victim
                 evictions += 1L
@@ -210,5 +221,14 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
         } else {
             candidates.firstOrNull()?.value
         }
+    }
+
+    /** Removes from both indexes while holding [lock]. */
+    private fun removeLocked(key: K): HistoryBitmapSnapshot<K>? {
+        val snapshot = entries.remove(key) ?: return null
+        val pageEntries = entriesByPage[key.pageIdentity]
+        pageEntries?.remove(key)
+        if (pageEntries?.isEmpty() == true) entriesByPage.remove(key.pageIdentity)
+        return snapshot
     }
 }

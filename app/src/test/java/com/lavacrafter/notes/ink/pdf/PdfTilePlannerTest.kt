@@ -12,6 +12,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PdfTilePlannerTest {
+    @Test
+    fun equalTileCoordinatesOnDifferentBucketsAndEdgesDescribeDifferentRegions() {
+        val page = PdfPageTileRect(0f, 0f, 1_000f, 1_000f)
+        val identity = PdfPageIdentity(1L, "source.pdf", 0)
+        val revision = PdfSourceRevision.unversioned("source.pdf")
+        val key = PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), 1, 0, 512)
+        val smallerGrid = key.copy(scaleBucketId = PdfScaleBucketId(2_000))
+        val smallerUnit = key.copy(fixedTileEdgePx = 256)
+        assertEquals(PdfTilePlanner.tileRect(page, smallerGrid), PdfTilePlanner.tileRect(page, smallerUnit))
+        org.junit.Assert.assertNotEquals(PdfTilePlanner.tileRect(page, key), PdfTilePlanner.tileRect(page, smallerGrid))
+        val region = PdfPageTileRect(300f, 10f, 400f, 20f)
+        assertFalse(PdfDrawTile(key, PdfTilePlanner.tileRect(page, key)!!).intersects(region))
+        assertTrue(PdfDrawTile(smallerGrid, PdfTilePlanner.tileRect(page, smallerGrid)!!).intersects(region))
+    }
+
     private val identity = PdfPageIdentity(42L, "/documents/example.pdf", 3)
     private val revision = PdfSourceRevision("/documents/example.pdf", 100L, 200L)
     private val bucket = PdfScaleBucketId.fromRasterScale(1f)

@@ -44,6 +44,138 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class BaseHighInkHistoryRendererTest {
     @Test
+    fun regionalReuseAcrossBucketsComposesOnlyTheAppendedInkAgainstCurrentSceneReference() {
+        val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val oldStroke = testStroke(42, RectF(0f, 0f, 640f, 100f))
+        val appendedStroke = testStroke(43, RectF(200f, 0f, 500f, 100f))
+        val data = DrawingData().apply { strokes.add(oldStroke) }
+        val gate = CountDownLatch(1)
+        val started = CountDownLatch(1)
+        val renderer = BaseHighInkHistoryRenderer(16L * 1024 * 1024, 16L * 1024 * 1024,
+            rasterizer = HistoryRasterizer { request, isCanceled ->
+                if (request.page.strokes.any { it.stroke.id == 43 }) {
+                    started.countDown()
+                    check(gate.await(10, TimeUnit.SECONDS))
+                }
+                if (isCanceled()) HistoryRasterResult.StaleOrCanceled else {
+                    val bitmap = Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888)
+                    bitmap.eraseColor(Color.argb(128, 255, 0, 0))
+                    if (request.page.strokes.any { it.stroke.id == 43 }) {
+                        Canvas(bitmap).apply {
+                            scale(request.renderScale, request.renderScale)
+                            translate(-request.renderDocumentRect.left, -request.renderDocumentRect.top)
+                            drawRect(200f, 0f, 500f, 100f, Paint().apply { color = Color.argb(96, 0, 0, 255) })
+                        }
+                    }
+                    HistoryRasterResult.Success(bitmap, request.page.strokes.mapTo(linkedSetOf()) { it.stroke.id })
+                }
+            })
+        val first = state(data, background).copy(canvasDimensions = Size(640, 100),
+            viewportRect = RectF(0f, 0f, 640f, 100f), rasterTargetScale = 1.25f, stableRenderScale = 1.25f)
+        val frame = Bitmap.createBitmap(640, 100, Bitmap.Config.ARGB_8888)
+        val reference = Bitmap.createBitmap(640, 100, Bitmap.Config.ARGB_8888)
+        try {
+            renderer.prepare(first)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            val low = first.copy(rasterTargetScale = 1f, stableRenderScale = 1f)
+            renderer.prepare(low)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            data.strokes.add(appendedStroke)
+            val current = low.copy(contentRevision = data.contentRevision, sceneGeneration = 2L,
+                historyInvalidationScope = HistoryInvalidationScope.handoffStrokeAdded(appendedStroke))
+            renderer.prepare(current)
+            assertTrue(started.await(2, TimeUnit.SECONDS))
+            val canvas = Canvas(frame)
+            renderer.render(canvas, current) { ink ->
+                assertTrue("only the appended stroke may be vector-composited", ink === appendedStroke.inkStroke)
+                canvas.drawRect(200f, 0f, 500f, 100f, Paint().apply { color = Color.argb(96, 0, 0, 255) })
+            }
+            reference.eraseColor(Color.argb(128, 255, 0, 0))
+            Canvas(reference).drawRect(200f, 0f, 500f, 100f, Paint().apply { color = Color.argb(96, 0, 0, 255) })
+            for (y in 2 until 98) for (x in 2 until 638) {
+                assertEquals("current append scene pixel=($x,$y)", reference.getPixel(x, y), frame.getPixel(x, y))
+            }
+            gate.countDown()
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            frame.eraseColor(Color.TRANSPARENT)
+            renderer.render(Canvas(frame), current) { throw AssertionError("current raster must replace the append tail") }
+            for (y in 2 until 98) for (x in 2 until 638) {
+                assertEquals("completed append scene pixel=($x,$y)", reference.getPixel(x, y), frame.getPixel(x, y))
+            }
+        } finally { gate.countDown(); renderer.close(); frame.recycle(); reference.recycle(); background.close() }
+    }
+
+    @Test
+    fun mixedAlphaPixelsKeepBestResidentCoverageAcrossSeveralGridsAndRejectStaleContent() {
+        val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val data = DrawingData().apply { strokes.add(testStroke(42, RectF(0f, 0f, 640f, 100f))) }
+        var changed = false
+        val requests = java.util.Collections.synchronizedList(mutableListOf<HistoryRasterRequest>())
+        fun scene(canvas: Canvas) {
+            val paint = Paint()
+            paint.color = if (changed) Color.argb(128, 0, 255, 0) else Color.argb(128, 255, 0, 0)
+            canvas.drawRect(0f, 0f, 384f, 100f, paint)
+            paint.color = Color.argb(96, 0, 0, 255)
+            canvas.drawRect(128f, 0f, 640f, 100f, paint)
+        }
+        val renderer = BaseHighInkHistoryRenderer(16L * 1024 * 1024, 16L * 1024 * 1024,
+            rasterizer = HistoryRasterizer { request, _ ->
+                requests += request
+                val bitmap = Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888)
+                if (request.renderScale < 1.25f && !changed) bitmap.eraseColor(Color.argb(128, 80, 80, 80))
+                else {
+                    val canvas = Canvas(bitmap)
+                    canvas.scale(request.renderScale, request.renderScale)
+                    canvas.translate(-request.renderDocumentRect.left, -request.renderDocumentRect.top)
+                    scene(canvas)
+                }
+                HistoryRasterResult.Success(bitmap, setOf(42))
+            })
+        val first = state(data, background).copy(canvasDimensions = Size(640, 100),
+            viewportRect = RectF(0f, 0f, 640f, 100f), stableRenderScale = 1.25f, rasterTargetScale = 1.25f)
+        fun assertCurrentScene(current: InkHistoryRenderState) {
+            val scale = current.viewportTransform.safeScale
+            val frame = Bitmap.createBitmap((640 * scale).toInt(), (100 * scale).toInt(), Bitmap.Config.ARGB_8888)
+            val reference = Bitmap.createBitmap(frame.width, frame.height, Bitmap.Config.ARGB_8888)
+            val sceneReference = Bitmap.createBitmap(800, 125, Bitmap.Config.ARGB_8888)
+            try {
+                renderer.render(Canvas(frame), current) { throw AssertionError("warm raster should cover the scene") }
+                // Reference the current scene independently as one 1.25x image; no tile planner,
+                // cache identity or production draw helper participates in this reference.
+                Canvas(sceneReference).apply { scale(1.25f, 1.25f); scene(this) }
+                Canvas(reference).apply {
+                    scale(scale, scale)
+                    drawBitmap(sceneReference, null, RectF(0f, 0f, 640f, 100f), Paint(Paint.FILTER_BITMAP_FLAG))
+                }
+                // Includes both the 1.25x/1x grid seams and the mixed-alpha overlap.
+                for (y in 2 until frame.height - 2) for (x in 2 until frame.width - 2) {
+                    assertEquals("scale=$scale pixel=($x,$y)", reference.getPixel(x, y), frame.getPixel(x, y))
+                }
+            } finally { frame.recycle(); reference.recycle(); sceneReference.recycle() }
+        }
+        try {
+            for (scale in listOf(1.25f, 1f, 0.75f, 0.9f, 1.25f)) {
+                val current = first.copy(stableRenderScale = scale, rasterTargetScale = scale,
+                    viewportTransform = CanvasViewportTransform(scale, 0f, 0f))
+                renderer.prepare(current)
+                assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+                assertCurrentScene(current)
+            }
+            assertEquals("returning to the high bucket reuses its original grid", 2,
+                requests.count { it.key is HistoryHighKey && it.renderScale == 1.25f })
+            changed = true
+            data.strokes.clear()
+            data.strokes.add(testStroke(43, RectF(0f, 0f, 640f, 100f)))
+            val replacement = first.copy(contentRevision = data.contentRevision,
+                historyInvalidationScope = HistoryInvalidationScope.Full,
+                viewportTransform = CanvasViewportTransform(1.25f, 0f, 0f))
+            renderer.prepare(replacement)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            assertCurrentScene(replacement)
+        } finally { renderer.close(); background.close() }
+    }
+
+    @Test
     fun terminalDemandPublishesBeforeDrawPreparationButFinishesProtectedVectorsBeforeDraw() {
         val gate = CountDownLatch(1)
         val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
@@ -972,7 +1104,8 @@ class BaseHighInkHistoryRendererTest {
             val scaleFrame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
             renderer.render(Canvas(scaleFrame), changingScale)
             assertEquals(128, Color.alpha(scaleFrame.getPixel(50, 50)))
-            assertTrue(Color.red(scaleFrame.getPixel(50, 50)) > 240)
+            // Demand/scale changes must not discard content-valid resident higher density.
+            assertTrue(Color.blue(scaleFrame.getPixel(50, 50)) > 240)
             scaleFrame.recycle()
 
             val zoomFrame = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
@@ -980,7 +1113,8 @@ class BaseHighInkHistoryRendererTest {
                 viewportInteraction = HistoryViewportInteraction.Zoom,
                 viewportScaleUnsettled = true,
             ))
-            assertTrue(Color.red(zoomFrame.getPixel(50, 50)) > 240)
+            assertEquals(128, Color.alpha(zoomFrame.getPixel(50, 50)))
+            assertTrue(Color.blue(zoomFrame.getPixel(50, 50)) > 240)
             zoomFrame.recycle()
         } finally {
             renderer.close()

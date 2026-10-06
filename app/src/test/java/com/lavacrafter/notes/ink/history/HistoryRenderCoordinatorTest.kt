@@ -293,7 +293,7 @@ class HistoryRenderCoordinatorTest {
     }
 
     @Test
-    fun scaleChangeKeepsOldHighAsFallbackUntilTargetTileIsReady() {
+    fun scaleChangeRetainsOldRegionCoverageEvenAfterTargetTileIsReady() {
         val rasterizer = FakeRasterizer(blockCall = 2)
         val coordinator = coordinator(rasterizer)
         val old = highRequest(content, 0, HistoryScaleBucketId(1_000))
@@ -315,10 +315,34 @@ class HistoryRenderCoordinatorTest {
 
             assertTrue(eventually { coordinator.committedHighKeys() == setOf(target.key) })
             val committed = coordinator.highPresentation()
-            assertTrue(committed.fallbackKeys.isEmpty())
+            // The old 1x tile also covers a wider document region than the 1.25x tile.
+            assertEquals(setOf(old.key), committed.fallbackKeys)
             assertEquals(listOf(target.key), committed.currentKeysFor(target.key.pageIdentity.pageId))
         } finally {
             rasterizer.releaseBlockedCall.countDown()
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun returningToResidentHigherScaleReusesItInsteadOfLowerDensityRaster() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = coordinator(rasterizer)
+        val high = highRequest(content, 0, HistoryScaleBucketId(1_250))
+        val low = highRequest(content, 0, HistoryScaleBucketId(1_000))
+        try {
+            coordinator.publishDemand(demand(1L, listOf(high)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(high.key) })
+            coordinator.publishDemand(demand(2L, listOf(low)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(low.key) })
+            assertTrue("a completed lower-density demand must retain higher-quality coverage",
+                high.key in coordinator.highPresentation().fallbackKeys)
+            coordinator.publishDemand(demand(3L, listOf(high)))
+
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(high.key) })
+            assertEquals("both buckets were rastered once; returning to high reuses its resident bitmap", 2, rasterizer.callCount.get())
+            assertNotNull(coordinator.getHigh(high.key as HistoryHighKey))
+        } finally {
             coordinator.close()
         }
     }

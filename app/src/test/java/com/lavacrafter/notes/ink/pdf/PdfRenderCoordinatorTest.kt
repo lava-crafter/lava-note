@@ -27,6 +27,72 @@ class PdfRenderCoordinatorTest {
     private lateinit var revision: PdfSourceRevision
     private lateinit var identity: PdfPageIdentity
 
+    @Test
+    fun coverageMatchesDocumentRegionsAcrossBucketsAndTileEdgesNotEqualCoordinates() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = coordinator(rasterizer)
+        val page = PdfPageTileRect(0f, 0f, 1_000f, 100f)
+        val high = PdfRasterRequest.highTile(PdfHighTileKey(identity, revision, PdfScaleBucketId(2_000), 1, 0, 512), source, page)
+        val low = PdfRasterRequest.highTile(PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), 1, 0, 256), source, page)
+        val misleading = PdfRasterRequest.highTile(PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), 1, 0, 512), source, page)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(high)))
+            assertTrue(eventually { coordinator.state(high.key) == PdfRasterState.CACHED })
+            val original = coordinator.getHigh(high.key as PdfHighTileKey)!!.bitmap
+            coordinator.publishDemand(PdfTileDemand(2, visibleHigh = listOf(low, misleading)))
+            assertTrue(eventually { coordinator.state(misleading.key) == PdfRasterState.CACHED })
+            val region = PdfPageTileRect(300f, 10f, 400f, 90f)
+            val candidates = coordinator.highCoverage(identity, revision, page, region)
+            assertEquals(setOf(high.key, low.key), candidates.map { it.key }.toSet())
+            assertTrue(candidates.maxBy { it.renderScale }.bitmap === original)
+            assertTrue(coordinator.highCoverage(identity, revision, page.copy(right = 900f), region).isEmpty())
+            assertTrue(coordinator.highCoverage(identity, revision.copy(fileLength = revision.fileLength + 1), page, region).isEmpty())
+            val pass = coordinator.acquireDrawPass()
+            coordinator.clear()
+            assertTrue(coordinator.highCoverage(identity, revision, page, region).isEmpty())
+            assertFalse("queried bitmap remains safe during the draw pass", original.isRecycled)
+            pass.close()
+            assertTrue(original.isRecycled)
+        } finally { coordinator.close() }
+    }
+
+    @Test
+    fun changedGeometryWithSameKeyRejectsInFlightResultAndRastersNewPage() {
+        val rasterizer = FakeRasterizer(blockFirst = true, honorCancellation = false)
+        val coordinator = coordinator(rasterizer)
+        val key = PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), 0, 0)
+        val old = PdfRasterRequest.highTile(key, source, PdfPageTileRect(0f, 0f, 400f, 100f))
+        val fresh = PdfRasterRequest.highTile(key, source, PdfPageTileRect(0f, 0f, 450f, 100f))
+        try {
+            coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(old)))
+            assertTrue(rasterizer.firstStarted.await(2, TimeUnit.SECONDS))
+            coordinator.publishDemand(PdfTileDemand(2, visibleHigh = listOf(fresh)))
+            rasterizer.releaseFirst.countDown()
+            assertTrue(eventually { coordinator.getHigh(key)?.pageRect == fresh.pageRect })
+            assertEquals(2, rasterizer.callCount.get())
+            assertTrue(coordinator.snapshot().staleHighCompletionCount > 0)
+            assertTrue(coordinator.highCoverage(identity, revision, old.pageRect!!, old.pageRect).isEmpty())
+        } finally { rasterizer.releaseFirst.countDown(); coordinator.close() }
+    }
+
+    @Test
+    fun sameKeyResidentBitmapIsInvalidatedWhenPageGeometryChanges() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = coordinator(rasterizer)
+        val key = PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), 0, 0)
+        val old = PdfRasterRequest.highTile(key, source, PdfPageTileRect(0f, 0f, 400f, 100f))
+        val fresh = PdfRasterRequest.highTile(key, source, PdfPageTileRect(0f, 0f, 450f, 100f))
+        try {
+            coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(old)))
+            assertTrue(eventually { coordinator.getHigh(key) != null })
+            val original = coordinator.getHigh(key)!!.bitmap
+            coordinator.publishDemand(PdfTileDemand(2, visibleHigh = listOf(fresh)))
+            assertTrue(eventually { coordinator.getHigh(key)?.pageRect == fresh.pageRect })
+            assertTrue(original.isRecycled)
+            assertEquals(2, rasterizer.callCount.get())
+        } finally { coordinator.close() }
+    }
+
     @Before
     fun setUp() {
         source = File.createTempFile("simple-coordinator", ".pdf").apply { writeText("fixture") }
