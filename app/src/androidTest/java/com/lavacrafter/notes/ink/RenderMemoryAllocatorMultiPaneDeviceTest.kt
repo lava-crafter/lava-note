@@ -30,6 +30,8 @@ import com.lavacrafter.notes.ink.pdf.PdfScaleBucketId
 import com.lavacrafter.notes.ink.pdf.PdfSourceRevision
 import com.lavacrafter.notes.ink.pdf.PdfTileDemand
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -47,6 +49,86 @@ class RenderMemoryAllocatorMultiPaneDeviceTest {
     @Test
     fun oneTwoAndThreeHistoryPanesCommitExactHighUnderOneCap() {
         (1..3).forEach(::verifyHistoryPanes)
+    }
+
+    @Test
+    fun mixedPdfAndHistoryRecoverAfterSharedBudgetBlockerReleases() {
+        val capBytes = 2L * 1024L * 1024L
+        val allocator = RenderMemoryAllocator(capBytes)
+        val blockerOwner = allocator.registerConsumer("device-mixed-blocker")
+        val blocker = blockerOwner.reserve(
+            RenderMemoryAllocator.Request(
+                ownerId = "device-mixed-blocker", paneId = "blocker", documentId = null,
+                resourceKind = RenderMemoryAllocator.ResourceKind.SCRATCH,
+                priority = RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH, bucket = null,
+                demandRevision = 1L, bytes = capBytes - 1L,
+                tag = "initial-budget-blocker",
+            ),
+        ) as RenderMemoryAllocator.Reservation.Granted
+        val source = File(
+            InstrumentationRegistry.getInstrumentation().targetContext.cacheDir,
+            "allocator-mixed-contention.pdf",
+        ).apply { writeText("mixed-contention-fixture") }
+        val sourceRevision = PdfSourceRevision.from(source)
+        val rasterStarted = CountDownLatch(2)
+        val allowRaster = CountDownLatch(1)
+        val pdf = PdfRenderCoordinator(
+            rasterizer = object : PdfRasterizer {
+                override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult {
+                    rasterStarted.countDown()
+                    if (!allowRaster.await(10L, TimeUnit.SECONDS) || isCanceled()) return PdfBackendRenderResult.StaleOrCanceled
+                    return PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
+                }
+            },
+            baseCacheBytes = capBytes, highCacheBytes = capBytes, memoryAllocator = allocator,
+            memoryOwnerId = "device-mixed-pdf-pane",
+        )
+        val history = HistoryRenderCoordinator(
+            rasterizer = HistoryRasterizer { request, isCanceled ->
+                rasterStarted.countDown()
+                if (!allowRaster.await(10L, TimeUnit.SECONDS) || isCanceled()) HistoryRasterResult.StaleOrCanceled
+                else HistoryRasterResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888), emptySet())
+            },
+            baseCacheBytes = capBytes, highCacheBytes = capBytes, memoryAllocator = allocator,
+            memoryOwnerId = "device-mixed-history-pane",
+        )
+        try {
+            val pdfIdentity = PdfPageIdentity(1L, source.absolutePath, 0)
+            val pdfKey = PdfHighTileKey(pdfIdentity, sourceRevision, PdfScaleBucketId(1_000), 0, 0)
+            val pdfRequest = PdfRasterRequest(pdfKey, source, 256, 256, 1f, 0f)
+            val historyRequest = historyRequests(10).first()
+            pdf.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(pdfRequest)))
+            history.publishDemand(
+                HistoryTileDemand(
+                    revision = 1L, sceneGeneration = 1L,
+                    contentIdentity = historyRequest.key.pageIdentity.content,
+                    targetHighBucket = HistoryScaleBucketId(1_000), visibleHigh = listOf(historyRequest),
+                ),
+            )
+            assertTrue("budget denial was not observed", eventually {
+                pdf.snapshot().missingVisibleCount > 0 && history.snapshot().missingVisibleHighCount > 0 &&
+                    allocator.snapshot().deniedCount >= 2
+            })
+            assertEquals("reservation denial must occur before native allocation", 2L, rasterStarted.count)
+            assertTrue("grants exceeded cap while blocked", allocator.snapshot().grantedBytes <= capBytes)
+            blockerOwner.release(blocker.lease)
+            assertTrue("both owners must obtain actual admission after release", rasterStarted.await(10L, TimeUnit.SECONDS))
+            assertTrue("in-flight outputs plus blocker/retired bytes cannot exceed cap", allocator.snapshot().grantedBytes <= capBytes)
+            allowRaster.countDown()
+            assertTrue("PDF and History did not recover", eventually {
+                pdf.snapshot().missingVisibleCount == 0 && history.snapshot().missingVisibleHighCount == 0 &&
+                    history.snapshot().committedHighCount == 1
+            })
+            assertTrue("grants exceeded cap at recovery", allocator.snapshot().grantedBytes <= capBytes)
+        } finally {
+            allowRaster.countDown()
+            pdf.close()
+            history.close()
+            blockerOwner.release(blocker.lease)
+            blockerOwner.close()
+            source.delete()
+        }
+        assertEquals(0L, allocator.snapshot().grantedBytes)
     }
 
     private fun verifyPdfPanes(paneCount: Int) {

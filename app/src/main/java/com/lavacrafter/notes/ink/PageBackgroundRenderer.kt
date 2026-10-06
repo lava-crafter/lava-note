@@ -39,6 +39,7 @@ import com.lavacrafter.notes.ink.pdf.PdfRenderScalePolicy
 import com.lavacrafter.notes.ink.pdf.PdfViewportMotionState
 import com.lavacrafter.notes.ink.pdf.PdfSourceRevision
 import com.lavacrafter.notes.ink.pdf.PdfBaseKey
+import com.lavacrafter.notes.ink.pdf.PdfRasterKey
 import com.lavacrafter.notes.ink.pdf.PdfHighTileKey
 import com.lavacrafter.notes.ink.pdf.PdfScaleBucketId
 import com.lavacrafter.notes.ink.pdf.PdfMotionPolicy
@@ -202,7 +203,7 @@ class PageBackgroundRenderer internal constructor(
         collector.capacity = mapOf(
             "localCacheCapBytes" to snapshot.highCacheBudgetBytes,
             "residentBytes" to snapshot.baseCacheBytes + snapshot.highCacheBytes,
-            "displayProtectedBytes" to 0L, "displayProtectionSupported" to false,
+            "displayProtectedBytes" to (pdfCoordinator?.displayProtectedBytes() ?: 0L), "displayProtectionSupported" to true,
             "processCapBytes" to snapshot.allocatorCapBytes, "allocatorGrantedBytes" to snapshot.allocatorGrantedBytes,
             "queuedCount" to snapshot.queuedCount, "missingVisibleCount" to snapshot.missingVisibleCount,
             "rendering" to (snapshot.renderingKey != null), "admissionFailureCount" to snapshot.admissionFailureCount,
@@ -733,17 +734,19 @@ class PageBackgroundRenderer internal constructor(
             }
 
             drawPass = coordinator.acquireDrawPass()
-            val base = coordinator.getBase(plan.baseKey)?.takeIf { it.pageRect == plan.pageRectLocal }
             val canPresentHigh = publishedPlans.highEnabled && publishedPdfDrawPlans === publishedPlans &&
                 plan.canPresentHighIn(state.pdfViewportId)
-            val coverage = if (canPresentHigh) coordinator.highCoverage(
-                plan.identity, plan.sourceRevision, plan.pageRectLocal, visibleLocal,
-            ).filter { it.renderScale >= (base?.renderScale ?: 0f) }.sortedByDescending { it.renderScale }
-                else emptyList()
+            val token = coordinator.selectPresentation(plan.demandRevision, plan.identity, plan.sourceRevision,
+                plan.pageRectLocal, visibleLocal, plan.baseKey, canPresentHigh)
+            val base = token?.base
+            val coverage = token?.high.orEmpty()
+            val successfulKeys = linkedSetOf<PdfRasterKey>()
             val coverageRects = coverage.mapNotNull { PdfTilePlanner.tileRect(plan.pageRectLocal, it.key) }
             if (base != null) {
-                drawBaseBitmap(canvas, base, pageRect, visibleRect, state, canonicalPageRect, coverageRects)
-                baseDrawCount = 1
+                if (drawBaseBitmap(canvas, base, pageRect, visibleRect, state, canonicalPageRect, coverageRects)) {
+                    baseDrawCount = 1
+                    successfulKeys += base.key
+                }
             }
             // Finish this immutable frame selection under its draw pass. Rechecking publication
             // after clipping BASE could otherwise leave holes when a new plan wins mid-frame.
@@ -775,10 +778,12 @@ class PageBackgroundRenderer internal constructor(
             coverage.forEach { snapshot ->
                 val rect = PdfTilePlanner.tileRect(plan.pageRectLocal, snapshot.key) ?: return@forEach
                 if (drawHighTileBitmap(canvas, snapshot, pageRect, visibleRect, rect, state, canonicalPageRect, claimed)) {
+                    successfulKeys += snapshot.key
                     if (snapshot.key in plan.targetVisibleTileKeys) highDrawCount += 1
                 }
                 claimed += rect
             }
+            coordinator.acknowledgePresentation(token, successfulKeys)
             if (publishedPdfDrawPlans !== publishedPlans) {
                 recordPdfPlanPending(noteId, pageIndex, plan)
                 return
@@ -853,10 +858,10 @@ class PageBackgroundRenderer internal constructor(
         state: InkHistoryRenderState,
         documentPageRect: RectF,
         excluded: List<PdfPageTileRect> = emptyList(),
-    ) {
+    ): Boolean {
         val scale = snapshot.renderScale
-        if (snapshot.bitmap.isRecycled) return
-        drawPdfBitmap(canvas, snapshot, RectF(pageRect.left, pageRect.top,
+        if (snapshot.bitmap.isRecycled) return false
+        return drawPdfBitmap(canvas, snapshot, RectF(pageRect.left, pageRect.top,
             pageRect.left + snapshot.bitmap.width / scale, pageRect.top + snapshot.bitmap.height / scale),
             pageRect, pageRect, visibleRect, state, documentPageRect, excluded)
     }

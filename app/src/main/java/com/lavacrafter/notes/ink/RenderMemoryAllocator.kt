@@ -49,6 +49,8 @@ internal class RenderMemoryAllocator(
         LOWER_PRIORITY_MEMORY_PENDING_RECLAIM,
         CAP_EXHAUSTED,
         CONSUMER_UNREGISTERED,
+        OWNER_TURN_PENDING,
+        PROTECTED_WORKING_SET_EXCEEDS_CAP,
     }
 
     data class Request(
@@ -177,6 +179,9 @@ internal class RenderMemoryAllocator(
 
         fun clearWorkingSet(): AdmissionPlan = publishWorkingSet(emptyList())
 
+        /** A superseded or locally infeasible job must not retain admission eligibility. */
+        fun cancelWaitingReservation() = cancelWaitingInternal(consumerId)
+
         fun unregisterConsumer() = close()
 
         /** Stop admission/callbacks, not physical ownership. Outstanding leases require release. */
@@ -202,6 +207,7 @@ internal class RenderMemoryAllocator(
     private data class WaitingRequest(
         val priority: Priority,
         val bytes: Long,
+        var notifiedGeneration: Long = -1L,
     )
 
     private data class CallbackBatch(
@@ -266,20 +272,29 @@ internal class RenderMemoryAllocator(
     }
 
     private fun reserveInternal(consumerId: Long, request: Request): Reservation {
-        if (request.bytes > capBytes) return deny(consumerId, request.bytes, DeniedReason.REQUEST_EXCEEDS_CAP, 0L)
+        if (request.bytes > capBytes) {
+            cancelWaitingInternal(consumerId)
+            return deny(consumerId, request.bytes, DeniedReason.REQUEST_EXCEEDS_CAP, 0L)
+        }
         attemptReserve(consumerId, request)?.let { return it }
 
         val callbacks = synchronized(lock) { reclaimCallbacksLocked(consumerId, request) }
         invokeCallbacks(callbacks)
         attemptReserve(consumerId, request)?.let { return it }
-        return finalReserveOrDeny(consumerId, request)
+        val result = finalReserveOrDeny(consumerId, request)
+        if (result is Reservation.Granted) notifyNextWaiter()
+        return result
     }
 
-    private fun attemptReserve(consumerId: Long, request: Request): Reservation.Granted? = synchronized(lock) {
-        if (consumerId !in consumers) return@synchronized null
-        val effectiveCap = effectiveCapFor(request.priority)
-        if (request.bytes > effectiveCap - grantedBytes) return@synchronized null
-        grantLocked(consumerId, request)
+    private fun attemptReserve(consumerId: Long, request: Request): Reservation.Granted? {
+        val result = synchronized(lock) {
+            if (consumerId !in consumers || !hasAdmissionTurnLocked(consumerId, request.priority)) return@synchronized null
+            val effectiveCap = effectiveCapFor(request.priority)
+            if (request.bytes > effectiveCap - grantedBytes) return@synchronized null
+            grantLocked(consumerId, request)
+        }
+        if (result != null) notifyNextWaiter()
+        return result
     }
 
     private fun finalReserveOrDeny(consumerId: Long, request: Request): Reservation = synchronized(lock) {
@@ -294,15 +309,21 @@ internal class RenderMemoryAllocator(
         }
         val effectiveCap = effectiveCapFor(request.priority)
         val available = (effectiveCap - grantedBytes).coerceAtLeast(0L)
-        if (request.bytes <= available) return@synchronized grantLocked(consumerId, request)
+        if (request.bytes <= available && hasAdmissionTurnLocked(consumerId, request.priority)) {
+            return@synchronized grantLocked(consumerId, request)
+        }
         val reason = when {
+            !hasAdmissionTurnLocked(consumerId, request.priority) -> DeniedReason.OWNER_TURN_PENDING
+            request.bytes > capBytes - leases.values.sumBytes {
+                it.request.residency == Residency.RESIDENT && !it.request.reclaimable
+            } -> DeniedReason.PROTECTED_WORKING_SET_EXCEEDS_CAP
             effectiveCap < capBytes -> DeniedReason.HEADROOM_RESERVED
             leases.values.any {
                 it.consumerId in consumers && it.request.reclaimable && it.request.priority.order > request.priority.order
             } -> DeniedReason.LOWER_PRIORITY_MEMORY_PENDING_RECLAIM
             else -> DeniedReason.CAP_EXHAUSTED
         }
-        waitingConsumers[consumerId] = WaitingRequest(request.priority, request.bytes)
+        enqueueWaiterLocked(consumerId, request.priority, request.bytes)
         deniedCount += 1L
         Reservation.Denied(reason, generation, request.bytes, available)
     }
@@ -331,8 +352,9 @@ internal class RenderMemoryAllocator(
                 ?: return false
             // Reclaim callbacks and concurrent resizes can change this very lease.
             val delta = actualBytes - record.request.bytes
-            if (delta > 0L && delta > effectiveCapFor(record.request.priority) - grantedBytes) {
-                waitingConsumers[consumerId] = WaitingRequest(record.request.priority, delta)
+            if (delta > 0L && (delta > effectiveCapFor(record.request.priority) - grantedBytes ||
+                    !hasAdmissionTurnLocked(consumerId, record.request.priority))) {
+                enqueueWaiterLocked(consumerId, record.request.priority, delta)
                 deniedCount += 1L
                 false to CallbackBatch()
             } else {
@@ -340,7 +362,7 @@ internal class RenderMemoryAllocator(
                 grantedBytes += delta
                 waitingConsumers.remove(consumerId)
                 generation += 1L
-                true to if (delta < 0L) budgetCallbacksLocked() else CallbackBatch()
+                true to budgetCallbacksLocked()
             }
         }
         invokeCallbacks(notifications)
@@ -380,13 +402,28 @@ internal class RenderMemoryAllocator(
         invokeCallbacks(callbacks)
     }
 
-    private fun publishWorkingSetInternal(consumerId: Long, requests: Collection<Request>): AdmissionPlan =
-        synchronized(lock) {
-            val consumer = consumers[consumerId] ?: return@synchronized emptyAdmissionPlanLocked()
-            consumer.workingSet = requests.toList()
+    private fun publishWorkingSetInternal(consumerId: Long, requests: Collection<Request>): AdmissionPlan {
+        val (plan, callbacks) = synchronized(lock) {
+            val consumer = consumers[consumerId] ?: return emptyAdmissionPlanLocked()
+            val next = requests.toList()
+            if (consumer.workingSet == next) return@synchronized admissionPlanLocked(consumer) to CallbackBatch()
+            consumer.workingSet = next
+            waitingConsumers.remove(consumerId)
             generation += 1L
-            admissionPlanLocked(consumer)
+            admissionPlanLocked(consumer) to budgetCallbacksLocked()
         }
+        invokeCallbacks(callbacks)
+        return plan
+    }
+
+    private fun cancelWaitingInternal(consumerId: Long) {
+        val callbacks = synchronized(lock) {
+            if (waitingConsumers.remove(consumerId) == null) return@synchronized CallbackBatch()
+            generation += 1L
+            budgetCallbacksLocked()
+        }
+        invokeCallbacks(callbacks)
+    }
 
     private fun unregisterInternal(consumerId: Long) {
         val callbacks = synchronized(lock) {
@@ -401,7 +438,7 @@ internal class RenderMemoryAllocator(
     }
 
     private fun reclaimCallbacksLocked(consumerId: Long, incoming: Request): CallbackBatch {
-        if (consumerId !in consumers) return CallbackBatch()
+        if (consumerId !in consumers || !hasAdmissionTurnLocked(consumerId, incoming.priority)) return CallbackBatch()
         val effectiveCap = effectiveCapFor(incoming.priority)
         val available = (effectiveCap - grantedBytes).coerceAtLeast(0L)
         val required = (incoming.bytes - available).coerceAtLeast(0L)
@@ -436,16 +473,32 @@ internal class RenderMemoryAllocator(
 
     private fun budgetCallbacksLocked(): CallbackBatch {
         if (waitingConsumers.isEmpty()) return CallbackBatch()
-        val callbackGeneration = generation
-        val callbacks = waitingConsumers.asSequence()
-            .filter { (_, request) ->
-                request.bytes <= (effectiveCapFor(request.priority) - grantedBytes).coerceAtLeast(0L)
-            }
-            .mapNotNull { (consumerId, _) -> consumers[consumerId]?.callbacks }
-            .map { it to callbackGeneration }
-            .toList()
-        return CallbackBatch(budgetAvailable = callbacks)
+        val (id, request) = firstEligibleWaiterLocked() ?: return CallbackBatch()
+        if (request.bytes > (effectiveCapFor(request.priority) - grantedBytes).coerceAtLeast(0L) ||
+            request.notifiedGeneration == generation) return CallbackBatch()
+        val callbacks = consumers[id]?.callbacks ?: return CallbackBatch()
+        request.notifiedGeneration = generation
+        return CallbackBatch(budgetAvailable = listOf(callbacks to generation))
     }
+
+    // LinkedHashMap preserves FIFO within a priority. Eligibility, not callback timing, prevents
+    // the releasing owner (or a faster worker) from taking the same capacity back from a waiter.
+    private fun hasAdmissionTurnLocked(consumerId: Long, priority: Priority): Boolean {
+        val first = firstEligibleWaiterLocked() ?: return true
+        return priority.order < first.value.priority.order || first.key == consumerId
+    }
+
+    private fun enqueueWaiterLocked(consumerId: Long, priority: Priority, bytes: Long) {
+        val previous = waitingConsumers[consumerId]
+        if (previous?.priority == priority && previous.bytes == bytes) return
+        waitingConsumers[consumerId] = WaitingRequest(priority, bytes)
+    }
+
+    private fun firstEligibleWaiterLocked() = waitingConsumers.entries
+        .filter { it.value.bytes <= effectiveCapFor(it.value.priority) }
+        .minByOrNull { it.value.priority.order }
+
+    private fun notifyNextWaiter() = invokeCallbacks(synchronized(lock) { budgetCallbacksLocked() })
 
     private fun invokeCallbacks(batch: CallbackBatch) {
         batch.reclaim.forEach { (callbacks, request) ->
@@ -481,7 +534,18 @@ internal class RenderMemoryAllocator(
 
     private fun effectiveCapFor(priority: Priority): Long =
         if (priority.order > Priority.TRANSITION_HEADROOM.order) {
-            (capBytes - transitionHeadroomBytes).coerceAtLeast(0L)
+            // Each worker declares the bound of its next necessary output (including its scratch
+            // overlap). In-flight/retired pixels remain charged separately; never rely on 5%.
+            val remainingReplacement = consumers.values.fold(0L) { total, consumer ->
+                val desired = consumer.workingSet.filter { it.priority == Priority.TRANSITION_HEADROOM }
+                    .maxOfOrNull { it.bytes } ?: 0L
+                val inFlight = leases.values.filter { it.consumerId == consumer.id &&
+                    it.request.residency == Residency.TRANSIENT &&
+                    it.request.priority.order <= Priority.TRANSITION_HEADROOM.order }
+                    .fold(0L) { bytes, record -> saturatedAdd(bytes, record.request.bytes) }
+                saturatedAdd(total, (desired - inFlight).coerceAtLeast(0L))
+            }
+            capBytes - maxOf(transitionHeadroomBytes, remainingReplacement.coerceAtMost(capBytes))
         } else {
             capBytes
         }
