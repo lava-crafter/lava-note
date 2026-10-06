@@ -2443,6 +2443,49 @@ def validate_edit_frame_calibration(value: object) -> list[str]:
     return sorted(set(errors))
 
 
+def _validate_stopped_motion_observations(workload: dict, stop: dict) -> list[str]:
+    """Phase 3 terminal facts, not joint-HIGH supply or committed-frame completion."""
+    observations = workload.get("motionStopObservations")
+    if not isinstance(observations, list) or len(observations) < 2:
+        return ["motion_stopped_observations_missing"]
+    generation = stop.get("operationGeneration")
+    target = stop.get("target") if isinstance(stop.get("target"), dict) else {}
+    source = ("Scrollbar" if workload.get("trajectoryId") in ("input-v1:scrollbar-medium", "input-v1:scrollbar-cancel") else
+              "Fling" if workload.get("trajectoryId") in ("input-v1:fling-natural", "input-v1:fling-brake") else "ManualPan")
+    reasons = []
+    if (type(generation) is not int or generation < 0 or
+        stop.get("source") != {"Scrollbar": "scrollbar", "Fling": "fling", "ManualPan": "touch"}[source]):
+        reasons.append("motion_stopped_facts_changed")
+    times = [_json_number(o.get("observedAtNanos")) if isinstance(o, dict) else None for o in observations]
+    stopped = _json_number(stop.get("stoppedAtNanos"))
+    published = _json_number(stop.get("firstDemandPublishedAtNanos"))
+    if (stopped is None or published is None or any(t is None or t < max(stopped, published) for t in times) or
+        any(b <= a for a, b in zip(times, times[1:]) if a is not None and b is not None) or
+        times[0] is None or times[-1] is None or times[-1] - times[0] < 200_000_000):
+        reasons.append("motion_stopped_observation_window_invalid")
+    for observation in observations:
+        if not isinstance(observation, dict):
+            reasons.append("motion_stopped_facts_changed"); continue
+        motion = observation.get("motion") if isinstance(observation.get("motion"), dict) else {}
+        layers = motion.get("layers") if isinstance(motion.get("layers"), dict) else {}
+        if (observation.get("stopId") != stop.get("stopId") or
+            any(observation.get(k) is not False for k in ("navigationActive", "touchNavigationAccepted", "scrollbarAccepted")) or
+            motion.get("ownerId") != target.get("ownerId") or motion.get("operationGeneration") != generation or
+            motion.get("renderingActive") is not True or
+            any(motion.get(k) is not False for k in ("contactActive", "animationActive", "realtimeInk")) or
+            set(layers) != {"pdf", "ink"}):
+            reasons.append("motion_stopped_facts_changed")
+        for layer in ("pdf", "ink"):
+            facts = layers.get(layer) if isinstance(layers.get(layer), dict) else {}
+            scale = _json_number(target.get("liveScale"))
+            if (scale is None or facts.get("viewport") != target.get("viewport") or
+                facts.get("operationGeneration") != generation or facts.get("state") != "Settled" or
+                facts.get("phase") != "Idle" or facts.get("source") != source or
+                any(_json_number(facts.get(k)) != scale for k in ("liveScale", "requestedScale", "appliedScale", "stableScale", "rasterTargetScale"))):
+                reasons.append("motion_stopped_facts_changed")
+    return sorted(set(reasons))
+
+
 def parse_focused_canvas_events(events_text: str, measurement_root: Path, phase1: bool = False, focused_kind: str = "joint") -> dict[str, object]:
     """Strict diagnostic subset validation; explicitly ineligible for a full baseline."""
     events = _structured_events(events_text, "profile-canvas-performance")
@@ -2520,7 +2563,7 @@ def parse_focused_canvas_events(events_text: str, measurement_root: Path, phase1
     if any(w.get("failureReason") or w.get("observedStopId") not in stop_ids for w in inputs):
         reasons.append("focused_workload_failed_or_missing_stop")
     observed_ids = {w.get("observedStopId") for w in inputs}
-    if any(s.get("status") not in ("completed", "timeout") for s in ((raw or {}).get("stops") or [])
+    if focused_kind != "motion" and any(s.get("status") not in ("completed", "timeout") for s in ((raw or {}).get("stops") or [])
            if isinstance(s, dict) and s.get("stopId") in observed_ids):
         reasons.append("focused_stop_superseded_before_observation")
     if focused_kind == "motion":
@@ -2543,6 +2586,18 @@ def parse_focused_canvas_events(events_text: str, measurement_root: Path, phase1
                 if inp.get("finalProgressApplied") is not True or inp.get("terminalAction") != expected_action:
                     reasons.append("motion_scrollbar_final_progress_missing")
             stop = stops.get(workload.get("observedStopId"))
+            if stop:
+                reasons.extend(_validate_stopped_motion_observations(workload, stop))
+                # Later materialization can replace content without changing terminal motion.
+                # Keep that raw joint-HIGH failure; it cannot erase first verified publication
+                # or fail Phase 3 when BOTH consumers still prove the same terminal facts.
+                if stop.get("status") == "superseded":
+                    first = _json_number(stop.get("firstDemandPublishedAtNanos"))
+                    terminal = _json_number(stop.get("terminalAtNanos"))
+                    if stop.get("failureReason") != "viewport-or-content-changed" or first is None or terminal is None or terminal < first:
+                        reasons.append("motion_terminal_superseded_before_publication")
+                elif stop.get("status") not in ("pending", "completed", "timeout"):
+                    reasons.append("motion_terminal_lifecycle_invalid")
             if workload.get("trajectoryId") == "input-v1:pinch-6.75-to10":
                 target = stop.get("target") if stop and isinstance(stop.get("target"), dict) else {}
                 final_scale = _json_number(target.get("liveScale"))
@@ -2603,6 +2658,7 @@ def parse_focused_canvas_events(events_text: str, measurement_root: Path, phase1
             except (OSError, ValueError, TypeError):
                 reasons.append("edit_frame_calibration_unreadable")
     return {"valid": not reasons, "baselineEligible": False, "performanceGateEligible": False, "focused": True, "reasons": reasons,
+            **({"phase3MotionEvidenceEligible": not reasons} if focused_kind == "motion" else {}),
             "measurementErrors": errors, "events": events,
             "perRunMeasurements": [{"iteration": 1, "measurement": raw, "valid": not errors}]}
 

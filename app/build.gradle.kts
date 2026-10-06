@@ -137,6 +137,13 @@ extensions.configure<ApplicationExtension> {
         }
     }
 
+    sourceSets {
+        // Test the exact input-source helper with the existing unit-test variant. Automation
+        // remains exclusive to the Profile app; neither Debug nor Release app includes it.
+        getByName("profile").kotlin.srcDir("src/profileShared/java")
+        getByName("test").kotlin.srcDir("src/profileShared/java")
+    }
+
 }
 
 kotlin {

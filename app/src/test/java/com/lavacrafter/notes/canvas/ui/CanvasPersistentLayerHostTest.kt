@@ -2,6 +2,7 @@ package com.lavacrafter.notes.canvas.ui
 
 import android.graphics.RectF
 import com.lavacrafter.notes.HistoryCanvasView
+import com.lavacrafter.notes.HistoryCanvasRenderInputs
 import com.lavacrafter.notes.canvas.scene.CanvasDocumentContentView
 import com.lavacrafter.notes.ink.InkBackendFactory
 import com.lavacrafter.notes.canvas.render.*
@@ -17,6 +18,7 @@ import org.robolectric.Shadows.shadowOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Test
+import org.junit.After
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -25,6 +27,139 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class CanvasPersistentLayerHostTest {
+    private val activities = mutableListOf<org.robolectric.android.controller.ActivityController<Activity>>()
+
+    @After fun detachTestHosts() {
+        activities.forEach { controller ->
+            controller.get().setContentView(android.view.View(controller.get()))
+            controller.pause().stop().destroy()
+        }
+        activities.clear()
+    }
+
+    @Test
+    fun finalStopPublishesPdfBeforeAnotherUiTurnAndCancelsQueuedPlan() {
+        val host = preparedHost()
+        host.backgroundView.noteId = 1L
+        host.backgroundView.pageLayout = com.lavacrafter.notes.model.PageLayout.build(
+            pageContents = emptyList(), defaultPageWidthPx = 100f, defaultPageHeightPx = 100f, pageGapPx = 0f,
+        )
+        var publications = 0
+        host.backgroundView.onMeasurementDemandPublished = { layer, _, _ ->
+            if (layer == "pdf") publications++
+        }
+        host.backgroundView.requestPdfViewportPlanFromCoordinator()
+        host.dispatchNavigationStarted(CanvasMotionSource.ManualPan, CanvasMotionPhase.Contact, contact = true)
+        host.dispatchNavigationContactEnded()
+
+        host.dispatchFinalStoppedMotion("touch_stop", CanvasViewportTransform(1f, 0f, -20f))
+        assertEquals("The PDF participant must not add a second UI post for a terminal sample", 1, publications)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("The prior queued PDF plan must be canceled", 1, publications)
+        val motion = host.measurementMotionState()
+        assertEquals(false, motion["contactActive"])
+        assertEquals(false, motion["animationActive"])
+        val layers = motion["layers"] as Map<*, *>
+        for (layer in listOf("pdf", "ink")) {
+            val facts = layers[layer] as Map<*, *>
+            assertEquals(listOf(-0.0, 20.0, 100.0, 120.0), facts["viewport"])
+            assertEquals("Settled", facts["state"])
+            assertEquals("Idle", facts["phase"])
+            assertEquals("ManualPan", facts["source"])
+            assertEquals(host.motionOperationGeneration, facts["operationGeneration"])
+            for (key in listOf("liveScale", "requestedScale", "appliedScale", "stableScale", "rasterTargetScale")) {
+                assertEquals(1.0, facts[key])
+            }
+        }
+        host.dispatchNavigationStarted(CanvasMotionSource.Scrollbar, CanvasMotionPhase.Contact, contact = true)
+        assertEquals(true, host.measurementMotionState()["contactActive"])
+        assertEquals(2L, host.measurementMotionState()["operationGeneration"])
+    }
+
+    @Test
+    fun newSceneBindsBothMotionSamplesBeforeDeferredPlanningRuns() {
+        val host = preparedHost()
+        host.dispatchNavigationStarted(CanvasMotionSource.ManualPan, CanvasMotionPhase.Contact, contact = true)
+        host.dispatchNavigationContactEnded()
+        val transform = CanvasViewportTransform(10f, 0f, -1000f)
+        val rect = RectF(0f, 100f, 10f, 110f)
+        host.dispatchFinalStoppedMotion("touch_stop", transform)
+        val inputs = HistoryCanvasRenderInputs(
+            drawingData = DrawingData(), activeBranchId = "main", allowInteractiveTileMissRenders = false,
+            canvasConfig = CanvasConfig(), canvasDimensions = null, viewportTransform = transform,
+            renderScaleBucket = 10f, minimumReachableViewportScale = 10f, renderPageBackgrounds = true,
+            viewportRect = rect, pageLayout = null, pageGapPx = 0f, noteId = 1L,
+            pageContents = emptyList(), noteContentFileStore = null,
+        )
+        listOf(host.backgroundView, host.historyView).forEach {
+            it.applyRenderInputs(inputs)
+            assertEquals(null, it.measurementMotionState()["state"])
+        }
+        host.dispatchRenderState(testScene(transform, rect), CanvasLiveViewport(transform, rect),
+            false, false, CanvasRuntimeState.VisibleFocused)
+        // The old implementation only restored these facts in the next resource plan cycle.
+        listOf(host.backgroundView, host.historyView).forEach {
+            val facts = it.measurementMotionState()
+            assertEquals("Settled", facts["state"])
+            assertEquals("ManualPan", facts["source"])
+            assertEquals(10.0, facts["rasterTargetScale"])
+            assertEquals(host.motionOperationGeneration, facts["operationGeneration"])
+        }
+    }
+
+    @Test
+    fun delayedSpringInputsCannotRestartStoppedMotionWithoutNewOwnership() {
+        val host = preparedHost()
+        host.dispatchNavigationStarted(CanvasMotionSource.ManualPan, CanvasMotionPhase.Rebound)
+        host.dispatchNavigationAnimationEnded()
+        val final = CanvasViewportTransform(1f, 0f, 0f)
+        host.dispatchFinalStoppedMotion("rebound_finished", final)
+        val generation = host.motionOperationGeneration
+        val stale = CanvasViewportTransform(1f, 0f, 0.1f)
+        val staleRect = RectF(0f, -0.1f, 100f, 99.9f)
+        // A pre-terminal spring frame/interaction flag can reach the binding after completion.
+        listOf(host.backgroundView, host.historyView).forEach {
+            it.setInteracting(true)
+            it.setViewportTransform(stale)
+            it.viewportRect = staleRect
+        }
+        host.dispatchRenderState(testScene(stale, staleRect), CanvasLiveViewport(stale, staleRect),
+            true, false, CanvasRuntimeState.VisibleFocused)
+        shadowOf(Looper.getMainLooper()).idle()
+        listOf(host.backgroundView, host.historyView).forEach {
+            val facts = it.measurementMotionState()
+            assertEquals("Settled", facts["state"])
+            assertEquals("Idle", facts["phase"])
+            assertEquals(generation, facts["operationGeneration"])
+            assertEquals(listOf(-0.0, -0.0, 100.0, 100.0), facts["viewport"])
+        }
+        host.dispatchNavigationStarted(CanvasMotionSource.ProgrammaticNavigation, CanvasMotionPhase.Programmatic)
+        host.dispatchRenderState(testScene(stale, staleRect), CanvasLiveViewport(stale, staleRect),
+            true, false, CanvasRuntimeState.VisibleFocused)
+        assertEquals("ProgrammaticNavigation", host.historyView.measurementMotionState()["source"])
+        assertEquals(generation + 1, host.historyView.measurementMotionState()["operationGeneration"])
+    }
+
+    @Test
+    fun stoppedOriginSurvivesDelayedInputsButActualHostSizeIsNotFrozen() {
+        val host = preparedHost()
+        host.dispatchNavigationStarted(CanvasMotionSource.ManualPan, CanvasMotionPhase.Contact, contact = true)
+        host.dispatchNavigationContactEnded()
+        val final = CanvasViewportTransform(1f, 0f, -20f)
+        host.dispatchFinalStoppedMotion("touch_stop", final)
+        host.measure(android.view.View.MeasureSpec.makeMeasureSpec(200, android.view.View.MeasureSpec.EXACTLY),
+            android.view.View.MeasureSpec.makeMeasureSpec(100, android.view.View.MeasureSpec.EXACTLY))
+        host.layout(0, 0, 200, 100)
+        val rect = RectF(0f, 20f, 200f, 120f)
+        host.dispatchRenderState(testScene(final, rect), CanvasLiveViewport(final, rect),
+            false, false, CanvasRuntimeState.VisibleFocused)
+        listOf(host.backgroundView, host.historyView).forEach {
+            assertEquals(listOf(-0.0, 20.0, 200.0, 120.0), it.measurementMotionState()["viewport"])
+            assertEquals(rect, it.snapshotRenderState()!!.viewportRect)
+            assertEquals("Settled", it.measurementMotionState()["state"])
+        }
+    }
+
     @Test
     fun stoppedMotionSignatureOnlyMatchesTheLatchedViewportAndScales() {
         val signature = CanvasPersistentLayerHost.StoppedMotionSignature(
@@ -40,15 +175,7 @@ class CanvasPersistentLayerHostTest {
 
     @Test
     fun persistentChildrenHaveFixedPhysicalOrder() {
-        val host = CanvasPersistentLayerHost(
-            context = RuntimeEnvironment.getApplication(),
-            historyViewFactory = { context ->
-                HistoryCanvasView(
-                    context = context,
-                    historyRenderer = InkBackendFactory.createBackgroundOnlyHistoryRenderer(),
-                )
-            },
-        )
+        val host = preparedHost()
 
         assertEquals(3, host.childCount)
         assertSame(host.backgroundView, host.getChildAt(0))
@@ -115,21 +242,25 @@ class CanvasPersistentLayerHostTest {
         val host = CanvasPersistentLayerHost(RuntimeEnvironment.getApplication(), historyViewFactory = {
             HistoryCanvasView(it, historyRenderer = InkBackendFactory.createBackgroundOnlyHistoryRenderer())
         })
-        Robolectric.buildActivity(Activity::class.java).setup().get().setContentView(host, android.view.ViewGroup.LayoutParams(100, 100))
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().also { activities += it }
+        activity.get().setContentView(host, android.view.ViewGroup.LayoutParams(100, 100))
         host.layout(0, 0, 100, 100)
         host.backgroundView.initData(DrawingData())
         host.historyView.initData(DrawingData())
         val transform = CanvasViewportTransform(1f, 0f, 0f)
         val rect = RectF(0f, 0f, 100f, 100f)
-        val scene = CanvasSceneCoordinator().snapshot(CanvasSceneInput(
+        val scene = testScene(transform, rect)
+        host.dispatchRenderState(scene, CanvasLiveViewport(transform, rect), false, false, CanvasRuntimeState.VisibleFocused)
+        shadowOf(Looper.getMainLooper()).idle()
+        return host
+    }
+
+    private fun testScene(transform: CanvasViewportTransform, rect: RectF) =
+        CanvasSceneCoordinator().snapshot(CanvasSceneInput(
             noteId = 1L, branchId = "main", drawingData = DrawingData(), sceneContentRevision = 0L,
             layoutRevision = 0L, canvasConfig = CanvasConfig(), canvasDimensions = null,
             pageLayout = null, pageGapPx = 0f, pageContents = emptyList(), imageObjects = emptyList(),
             mathWidgets = emptyList(), noteContentFileStore = null, viewportTransform = transform,
             viewportRect = rect, isInteracting = false,
         ))
-        host.dispatchRenderState(scene, CanvasLiveViewport(transform, rect), false, false, CanvasRuntimeState.VisibleFocused)
-        shadowOf(Looper.getMainLooper()).idle()
-        return host
-    }
 }

@@ -1658,6 +1658,7 @@ internal fun CanvasScreen(
                     finally { unlock() }
                 }
                 mapOf("scale" to position.scale, "originX" to position.screenOriginDocumentX,
+                    "documentMotion" to persistentLayerHostRef.value?.measurementMotionState(),
                     "originY" to position.screenOriginDocumentY, "navigationActive" to (isTransforming || viewportController.isNavigationAnimationActive()),
                     "scrollbarInteractive" to fastScrollState.interactive,
                     "scrollbarAccepted" to (canvasFastScrollInteraction.admission() == FastScrollAdmission.Accepted),

@@ -275,6 +275,16 @@ interface InkHistoryRenderer {
     fun prepare(state: InkHistoryRenderState) {
     }
 
+    /**
+     * Publishes terminal demand; the returned draw-preparation tail MUST run synchronously
+     * before the caller returns to the UI loop. It is not a posted/retained render callback.
+     * Standalone renderers can keep their existing atomic preparation.
+     */
+    fun prepareDemand(state: InkHistoryRenderState): (() -> Unit)? {
+        prepare(state)
+        return null
+    }
+
     fun render(
         canvas: Canvas,
         state: InkHistoryRenderState,

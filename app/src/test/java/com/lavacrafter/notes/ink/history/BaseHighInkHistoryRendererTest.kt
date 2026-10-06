@@ -44,6 +44,37 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class BaseHighInkHistoryRendererTest {
     @Test
+    fun terminalDemandPublishesBeforeDrawPreparationButFinishesProtectedVectorsBeforeDraw() {
+        val gate = CountDownLatch(1)
+        val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val allocator = RenderMemoryAllocator(capBytes = 1_048_576L)
+        val data = DrawingData().apply { strokes.add(testStroke(42)) }
+        val renderer = BaseHighInkHistoryRenderer(allocator.capBytes, allocator.capBytes,
+            memoryAllocator = allocator, rasterizer = HistoryRasterizer { _, _ ->
+                check(gate.await(10, TimeUnit.SECONDS))
+                HistoryRasterResult.StaleOrCanceled
+            })
+        var consumed = 0
+        val confirmations = mutableListOf<RenderedStrokeConfirmation>()
+        val state = state(data, background).copy(
+            onHistoryInvalidationConsumed = { consumed++ }, onRenderedStrokeIds = confirmations::add,
+        )
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        try {
+            val complete = requireNotNull(renderer.prepareDemand(state))
+            assertTrue("actual demand must already be owned", renderer.measurementDemandRevision() > 0L)
+            assertEquals("content handoff is not consumed until safe draw preparation", 0, consumed)
+            assertTrue(confirmations.isEmpty())
+            assertTrue(allocator.snapshot().grantedBytes <= allocator.capBytes)
+            complete()
+            assertEquals(1, consumed)
+            assertTrue("demand publication alone cannot confirm a stroke", confirmations.isEmpty())
+            renderer.render(Canvas(bitmap), state) { }
+            assertTrue("cold vector handoff remains available after synchronous completion", confirmations.any { 42 in it.strokeIds })
+        } finally { gate.countDown(); renderer.close(); bitmap.recycle(); background.close() }
+    }
+
+    @Test
     fun sdkFailureKeepsMatchedTimingButNeverConfirmsFailedVectorStroke() {
         val gate = CountDownLatch(1)
         val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())

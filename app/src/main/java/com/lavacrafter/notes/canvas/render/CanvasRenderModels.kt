@@ -132,6 +132,9 @@ internal sealed interface CanvasRenderEvent {
 internal data class CanvasRenderUiUpdate(
     val requestPlanCycle: Boolean = false,
     val invalidateResources: Set<CanvasRenderResourceKind> = emptySet(),
+    // Synchronous second phase: all resource demands are published first, then safe draw
+    // preparation finishes before any invalidation or return to the UI event loop.
+    val afterDemandPublication: List<() -> CanvasRenderUiUpdate> = emptyList(),
 )
 
 internal data class CanvasRenderContext(

@@ -24,6 +24,7 @@ internal class HistoryRenderParticipant(
         return CanvasRenderUiUpdate(
             requestPlanCycle = contextUpdate.requestPlanCycle || coverageUpdate.requestPlanCycle,
             invalidateResources = contextUpdate.invalidateResources + coverageUpdate.invalidateResources + terminalInvalidate,
+            afterDemandPublication = contextUpdate.afterDemandPublication + coverageUpdate.afterDemandPublication,
         )
     }
 

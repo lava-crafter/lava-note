@@ -117,6 +117,14 @@ internal class CanvasPersistentLayerHost(
         measurementOwnerId?.let { CanvasPerformanceMetrics.measurement?.interactionStarted(it) }
     }
 
+    internal fun measurementMotionState(): Map<String, Any?> = mapOf(
+        "ownerId" to measurementOwnerId, "operationGeneration" to motionOperationGeneration,
+        "contactActive" to admittedContactActive, "animationActive" to navigationAnimationActive,
+        "realtimeInk" to historyView.isRealtimeInputActiveForCanvasRender(),
+        "renderingActive" to runtimeState.renderingActive,
+        "layers" to mapOf("pdf" to backgroundView.measurementMotionState(), "ink" to historyView.measurementMotionState()),
+    )
+
     private val measurementViewportBinding = com.lavacrafter.notes.performance.CanvasMeasurementViewportBinding()
 
     private fun measurementIdentity(transform: CanvasViewportTransform? = null): CanvasMeasurementIdentity? {
@@ -225,6 +233,7 @@ internal class CanvasPersistentLayerHost(
     private var lastDispatchedInteracting: Boolean? = null
     private var lastMotionInput: CanvasViewportMotionInput? = null
     private var lastStoppedMotionSignature: StoppedMotionSignature? = null
+    private var lastStoppedViewport: CanvasLiveViewport? = null
     internal var motionOperationGeneration = 0L
         private set
     private var motionSource = CanvasMotionSource.None
@@ -303,6 +312,12 @@ internal class CanvasPersistentLayerHost(
         postToUi = ::post,
         postToFrame = ::postOnAnimation,
         postFrameInvalidate = ::invalidatePersistentLayers,
+        onMotionResolved = { motion ->
+            // Input binding intentionally clears the old scene's motion. Install the newly
+            // resolved common sample atomically before the deferred resource planning cycle.
+            backgroundView.applyCanvasRenderMotion(motion)
+            historyView.applyCanvasRenderMotion(motion)
+        },
     )
 
     init {
@@ -374,34 +389,28 @@ internal class CanvasPersistentLayerHost(
             phase = if (zoomUnsettled && admittedContactActive) CanvasMotionPhase.Pinch else motionPhase,
             operationGeneration = motionOperationGeneration,
         )
-        // A fling's final callback publishes the viewport actually on screen. History's sampled
-        // interaction flags may lag that callback for one or more frames; accepting those stale
-        // flags would immediately replace the stopped demand, cancel its visible HIGH work, and
-        // leave the stopped viewport with only a cache-hit draw. A real new gesture still sets
-        // [isTransforming], which releases this short terminal-motion latch.
-        // A new accepted thumb contact does not set isTransforming. Release the terminal latch
-        // when the live viewport itself moves as well, so a fast-scroll drag cannot keep
-        // replaying the previous stopped sample indefinitely.
-        lastStoppedMotionSignature?.takeUnless {
-            it.matches(
-                viewport = liveViewport.documentRect,
-                stableScale = liveViewport.transform.safeScale,
-                liveScale = liveViewport.transform.safeScale,
-            )
-        }?.let { lastStoppedMotionSignature = null }
+        // Only new ownership can supersede a terminal sample. A delayed Compose viewport can
+        // differ too (notably the last spring frame); that is not a new accepted navigation.
+        // Contact, animation and realtime-ink admission explicitly release this latch.
         val stoppedMotion = lastMotionInput?.takeIf {
             lastStoppedMotionSignature != null &&
                 !admittedContactActive &&
                 !navigationAnimationActive &&
                 !it.realtimeInk
+        }?.let { stopped ->
+            // A host resize changes the actual visible document extent, not navigation ownership.
+            // Keep the terminal origin/scale, but never freeze an old window's viewport size.
+            val rect = lastStoppedViewport?.transform?.let(::viewportRectFor)
+            if (rect == null) stopped else stopped.copy(viewportRect = rect)
         }
         val motionInput = stoppedMotion ?: liveMotionInput
         if (stoppedMotion != null) {
             // Delayed Compose inputs may still contain the pre-pinch handoff bucket. Keep both
             // requested/applied buckets aligned with the latched physical stop, not that old input.
+            val finalViewport = lastStoppedViewport ?: liveViewport
             listOf(backgroundView, historyView).forEach { view ->
                 view.markViewportMotionStopped()
-                view.applyStoppedViewport(liveViewport.transform, liveViewport.documentRect)
+                view.applyStoppedViewport(finalViewport.transform, stoppedMotion.viewportRect ?: finalViewport.documentRect)
                 view.markViewportMotionStopped()
             }
         }
@@ -454,6 +463,7 @@ internal class CanvasPersistentLayerHost(
         lastDispatchedInteracting = null
         lastMotionInput = null
         lastStoppedMotionSignature = null
+        lastStoppedViewport = null
         latestImagePlanStamp = null
         super.onDetachedFromWindow()
     }
@@ -479,7 +489,7 @@ internal class CanvasPersistentLayerHost(
                     CanvasMotionSource.ManualPan -> "touch"
                     CanvasMotionSource.None -> "production-stop"
                 }
-                CanvasPerformanceMetrics.measurement?.beginStop(identity, reason, source)
+                CanvasPerformanceMetrics.measurement?.beginStop(identity, reason, source, motionOperationGeneration)
                 measurementStopArmed = false
             }
         }
@@ -494,9 +504,13 @@ internal class CanvasPersistentLayerHost(
         }
         backgroundView.markViewportMotionStopped()
         historyView.markViewportMotionStopped()
-        val state = backgroundView.snapshotRenderState() ?: historyView.snapshotRenderState()
+        // The terminal controller transform is already the exact sample. Do not build another
+        // full resource render state just to rediscover that viewport and scale.
+        val finalRect = viewportTransform?.let(::viewportRectFor)
+        val state = if (finalRect == null) backgroundView.snapshotRenderState() ?: historyView.snapshotRenderState() else null
+        measurementOwnerId?.let { CanvasPerformanceMetrics.measurement?.stopPublicationStage(it, "inputs-applied") }
         val previous = lastMotionInput
-        val viewport = viewportTransform?.let(::viewportRectFor) ?:
+        val viewport = finalRect ?:
             state?.viewportRect?.let(::RectF) ?: previous?.viewportRect?.let(::RectF) ?: return
         val liveScale = viewportTransform?.safeScale ?: state?.viewportTransform?.safeScale ?: previous?.liveScale ?: return
         val stableScale = liveScale
@@ -507,6 +521,8 @@ internal class CanvasPersistentLayerHost(
         )
         if (lastStoppedMotionSignature == signature) return
         lastStoppedMotionSignature = signature
+        val finalTransform = viewportTransform ?: state?.viewportTransform
+        lastStoppedViewport = finalTransform?.let { CanvasLiveViewport(it, RectF(viewport)) }
         val stoppedInput = CanvasViewportMotionInput(
             viewportRect = viewport,
             stableScale = stableScale,
@@ -559,9 +575,8 @@ internal class CanvasPersistentLayerHost(
         // a new moving revision; that would make its admitted HIGH work stale before it draws.
         val motionInput = previousMotionInput.takeIf {
             lastStoppedMotionSignature != null &&
-                !it.realtimeInk &&
-                renderState?.pdfZoomingOutActive != true &&
-                renderState?.viewportScaleUnsettled != true
+                !admittedContactActive && !navigationAnimationActive &&
+                !historyView.isRealtimeInputActiveForCanvasRender()
         } ?: previousMotionInput.copy(
             viewportRect = renderState?.viewportRect?.let(::RectF) ?: previousMotionInput.viewportRect,
             stableScale = renderState?.stableRenderScale ?: previousMotionInput.stableScale,
@@ -618,6 +633,10 @@ internal class CanvasPersistentLayerHost(
         context: CanvasRenderContext,
         event: CanvasRenderEvent,
     ): CanvasRenderUiUpdate {
+        if (context.motion.state == com.lavacrafter.notes.canvas.render.CanvasViewportMotionState.Settled &&
+            (event as? CanvasRenderEvent.Batch)?.events?.any { it is CanvasRenderEvent.InteractionEnded } == true) {
+            measurementOwnerId?.let { CanvasPerformanceMetrics.measurement?.stopPublicationStage(it, "history-start") }
+        }
         historyView.applyCanvasRenderContext(context)
         val events = (event as? CanvasRenderEvent.Batch)?.events.orEmpty()
         val contentInvalidated = events.any {
@@ -650,14 +669,20 @@ internal class CanvasPersistentLayerHost(
         context: CanvasRenderContext,
         event: CanvasRenderEvent,
     ): CanvasRenderUiUpdate {
+        val terminal = context.motion.state == com.lavacrafter.notes.canvas.render.CanvasViewportMotionState.Settled &&
+            (event as? CanvasRenderEvent.Batch)?.events?.any { it is CanvasRenderEvent.InteractionEnded } == true
+        if (terminal) measurementOwnerId?.let { CanvasPerformanceMetrics.measurement?.stopPublicationStage(it, "pdf-start") }
         backgroundView.applyCanvasRenderContext(context)
         val events = (event as? CanvasRenderEvent.Batch)?.events.orEmpty()
         if (events.any {
                 it is CanvasRenderEvent.ScenePublished || it is CanvasRenderEvent.ViewportChanged ||
                     it is CanvasRenderEvent.InteractionEnded
             }) {
-            backgroundView.requestPdfViewportPlanFromCoordinator()
+            backgroundView.requestPdfViewportPlanFromCoordinator(
+                immediate = terminal,
+            )
         }
+        if (terminal) measurementOwnerId?.let { CanvasPerformanceMetrics.measurement?.stopPublicationStage(it, "pdf-end") }
         if (events.none { it is CanvasRenderEvent.ResourceReady }) return CanvasRenderUiUpdate()
         val update = synchronized(pdfUpdateLock) {
             pendingPdfNotifications.forEach { it.record("ui-applied") }

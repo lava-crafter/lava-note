@@ -749,16 +749,30 @@ class ProfileCanvasPerformanceParserTest(unittest.TestCase):
                 stop_id = len(raw["stops"]) + 1
                 target = {**stop["target"], "liveScale": 10.0 if pinch else 1.0}
                 sample_stop = {**stop, "stopId": stop_id, "target": target,
+                    "operationGeneration": stop_id,
+                    "source": "scrollbar" if trajectory.startswith("scrollbar") else "fling" if trajectory.startswith("fling") else "touch",
                     "finalDemandPublications": [{"layer": layer, "status": "matched"} for layer in ("pdf", "ink")],
                     "firstFinalDemandPublications": [{"ownerId": target["ownerId"], "layer": layer,
                         "status": "matched", "identity": target, "expectedRevision": 1, "publishedRevision": 1,
                         "publishedAtNanos": 1_000_000_001} for layer in ("pdf", "ink")],
                     "expectedTargets": [target], "expectedOwners": [target["ownerId"]]}
                 raw["stops"].append(sample_stop)
+                observations = []
+                source = "Scrollbar" if trajectory.startswith("scrollbar") else "Fling" if trajectory.startswith("fling") else "ManualPan"
+                for observed_at in (1_000_000_002, 1_250_000_002):
+                    observations.append({"observedAtNanos": observed_at, "stopId": stop_id,
+                        "navigationActive": False, "touchNavigationAccepted": False, "scrollbarAccepted": False,
+                        "motion": {"ownerId": target["ownerId"], "operationGeneration": stop_id,
+                            "contactActive": False, "animationActive": False, "realtimeInk": False, "renderingActive": True,
+                            "layers": {layer: {"viewport": target["viewport"], "operationGeneration": stop_id,
+                                "state": "Settled", "phase": "Idle", "source": source,
+                                **{k: target["liveScale"] for k in ("liveScale", "requestedScale", "appliedScale", "stableScale", "rasterTargetScale")}}
+                                for layer in ("pdf", "ink")}}})
                 raw["workloads"].append({**template, "fixtureId": "joint-v1:fine:dense", "paneCount": 1,
                     "trajectoryId": "input-v1:" + trajectory, "cacheState": cache,
                     "requestedScale": 10.0 if pinch else 1.0, "actualScale": 10.0 if pinch else 1.0,
                     "observedStopId": stop_id, "failureReason": None,
+                    "motionStopObservations": observations,
                     "input": {"inputAccepted": True, "version": "input-v1", "source": trajectory,
                         "trajectoryId": "input-v1:" + trajectory, "inputDispatchCount": 4,
                         "navigationFinished": True, "durationMs": 10.0, "startedAtNanos": 1,
@@ -784,6 +798,7 @@ class ProfileCanvasPerformanceParserTest(unittest.TestCase):
             self.assertTrue(valid["valid"], (valid["reasons"], valid["measurementErrors"]))
             self.assertFalse(valid["baselineEligible"])
             self.assertFalse(valid["performanceGateEligible"])
+            self.assertTrue(valid["phase3MotionEvidenceEligible"])
 
             def mutate_stop(events, raw, value):
                 raw["stops"][1]["firstDemandPublishedAtNanos"] = value
@@ -825,6 +840,30 @@ class ProfileCanvasPerformanceParserTest(unittest.TestCase):
             def premature(events, raw):
                 next(w for w in raw["workloads"] if w["trajectoryId"] == "input-v1:pinch-6.75-to10")["input"]["remainingPointerSnapshots"][0]["stopAfterPointerUp"] = 2
             self.assertIn("motion_premature_pointer_stop", parse(premature)["reasons"])
+
+            def missing_observations(events, raw):
+                raw["workloads"][0].pop("motionStopObservations")
+            self.assertIn("motion_stopped_observations_missing", parse(missing_observations)["reasons"])
+            def old_timer(events, raw):
+                raw["workloads"][0]["motionStopObservations"][-1]["motion"]["layers"]["pdf"]["appliedScale"] = 6.75
+            self.assertIn("motion_stopped_facts_changed", parse(old_timer)["reasons"])
+            def new_input(events, raw):
+                raw["workloads"][0]["motionStopObservations"][-1]["motion"]["operationGeneration"] += 1
+            self.assertIn("motion_stopped_facts_changed", parse(new_input)["reasons"])
+            def short_window(events, raw):
+                raw["workloads"][0]["motionStopObservations"][-1]["observedAtNanos"] -= 100_000_000
+            self.assertIn("motion_stopped_observation_window_invalid", parse(short_window)["reasons"])
+            def later_content(events, raw):
+                raw["stops"][0].update(status="superseded", failureReason="viewport-or-content-changed", terminalAtNanos=1_100_000_000)
+            self.assertTrue(parse(later_content)["valid"], "later supply supersession cannot invalidate verified terminal facts")
+            def superseded_before_publication(events, raw):
+                later_content(events, raw)
+                raw["stops"][0]["terminalAtNanos"] = 1_000_000_000
+            self.assertIn("motion_terminal_superseded_before_publication", parse(superseded_before_publication)["reasons"])
+            def superseded_by_new_input(events, raw):
+                later_content(events, raw)
+                raw["stops"][0]["failureReason"] = "new-input"
+            self.assertIn("motion_terminal_superseded_before_publication", parse(superseded_by_new_input)["reasons"])
 
     def test_control_journal_reference_loads_one_raw_owner_and_fails_closed(self):
         events = [json.loads(line) for line in self.events(iterations=1).splitlines()]

@@ -10,6 +10,7 @@ internal class CanvasRenderCoordinator(
     private val postToUi: (Runnable) -> Unit,
     postToFrame: (Runnable) -> Unit,
     postFrameInvalidate: (Set<CanvasRenderResourceKind>) -> Unit,
+    private val onMotionResolved: (CanvasViewportMotionSnapshot) -> Unit = {},
 ) {
     private val motionTracker = CanvasViewportMotionTracker()
     private val participants = linkedMapOf<CanvasRenderResourceKind, CanvasRenderParticipant>()
@@ -47,7 +48,9 @@ internal class CanvasRenderCoordinator(
             else -> Unit
         }
         if (!runtimeState.renderingActive) return
-        motionInput?.let { latestMotion = motionTracker.resolve(it) }
+        motionInput?.let {
+            latestMotion = motionTracker.resolve(it).also(onMotionResolved)
+        }
         if (event is CanvasRenderEvent.ResourceReady && !isCurrentIdentity(event.identity)) {
             logDiagnostic("stale-ready:${event.identity.resourceKind}:${event.identity.sceneGeneration}:${event.identity.anchorGeneration}")
             return
@@ -120,15 +123,24 @@ internal class CanvasRenderCoordinator(
             planEpoch = ++planEpoch,
         )
         var update = CanvasRenderUiUpdate()
+        val completions = mutableListOf<() -> CanvasRenderUiUpdate>()
         participants.values.toList().forEach { participant ->
             val participantEvents = events.filter { event ->
                 event !is CanvasRenderEvent.ResourceReady || event.identity.resourceKind == participant.resourceKind
             }
             if (participantEvents.isEmpty()) return@forEach
             val participantUpdate = participant.onRenderEvent(context, CanvasRenderEvent.Batch(participantEvents))
+            completions += participantUpdate.afterDemandPublication
             update = CanvasRenderUiUpdate(
                 requestPlanCycle = update.requestPlanCycle || participantUpdate.requestPlanCycle,
                 invalidateResources = update.invalidateResources + participantUpdate.invalidateResources,
+            )
+        }
+        completions.forEach { complete ->
+            val completionUpdate = complete()
+            update = CanvasRenderUiUpdate(
+                requestPlanCycle = update.requestPlanCycle || completionUpdate.requestPlanCycle,
+                invalidateResources = update.invalidateResources + completionUpdate.invalidateResources,
             )
         }
         invalidationBatcher.request(update.invalidateResources)

@@ -137,13 +137,29 @@ internal class BaseHighInkHistoryRenderer(
     }
 
     override fun prepare(state: InkHistoryRenderState) {
+        prepareDemand(state)?.invoke()
+    }
+
+    override fun prepareDemand(state: InkHistoryRenderState): (() -> Unit)? {
         val costStarted = if (costProbe != null) System.nanoTime() else 0L
-        try { prepareFrame(state) } finally {
+        val complete = try { prepareFrameDemand(state) } catch (error: Throwable) {
             costProbe?.prepared(System.nanoTime() - costStarted, state.contentRevision)
+            throw error
+        }
+        val demandCost = if (costProbe != null) System.nanoTime() - costStarted else 0L
+        if (complete == null) {
+            costProbe?.prepared(demandCost, state.contentRevision)
+            return null
+        }
+        return {
+            val tailStarted = if (costProbe != null) System.nanoTime() else 0L
+            try { complete() } finally {
+                costProbe?.prepared(demandCost + System.nanoTime() - tailStarted, state.contentRevision)
+            }
         }
     }
 
-    private fun prepareFrame(state: InkHistoryRenderState) {
+    private fun prepareFrameDemand(state: InkHistoryRenderState): (() -> Unit)? {
         readyCallback = state.onHistoryTileCached
         val viewport = state.viewportRect?.let(HistoryRect::from)
         val identity = HistorySceneSnapshotFactory.identityFor(state)
@@ -154,7 +170,7 @@ internal class BaseHighInkHistoryRenderer(
             preparedViewport = null
             preparedStableScale = null
             coordinator.clearDemand()
-            return
+            return null
         }
         val currentScene = scene
         if (mutationSourceScene != null && !coordinator.mutationTransitionKind().isBoundedTransition) {
@@ -177,7 +193,7 @@ internal class BaseHighInkHistoryRenderer(
                 preparedStableScale = null
                 coordinator.clearDemand()
             }
-            return
+            return null
         }
         scene = captured
         if (CanvasPerformanceMetrics.measurement != null && measuredBoundsIdentity != captured.identity) {
@@ -298,22 +314,27 @@ internal class BaseHighInkHistoryRenderer(
         demand = coordinator.publishDemand(planned.copy(
             minimumRepairScale = if (mutationKind.isRemovalRepair) state.viewportTransform.safeScale else 0f,
         ), reusablePages)
-        // Read before the presentation: a concurrent admission must leave the plan stale,
-        // not stamp old coverage with a newer generation and suppress its next refresh.
-        preparedPresentationGeneration = coordinator.presentationGeneration()
-        val selected = coordinator.highPresentation()
-        provenMutationIdentities.retainAll((selected.currentKeys + selected.fallbackKeys)
-            .mapTo(hashSetOf()) { it.pageIdentity.content }.apply {
-                mutationSourceScene?.identity?.let(::add)
-            })
-        updateVectorPlans(captured, viewport, selected, mutationKind, mutationAnalysis)
-        preparedInkTileCount = demand?.visibleHigh?.count { request ->
-            request.page.chunkedStrokes().queryRegions(listOf(request.renderDocumentRect)).isNotEmpty()
-        } ?: 0
-        preparedViewport = viewport
-        preparedStableScale = state.stableRenderScale
-        if (!coordinator.mutationTransitionKind().isBoundedTransition) clearMutationSource()
-        state.onHistoryInvalidationConsumed?.invoke(state.contentRevision)
+        coordinator.measurementPublicationStage("history-demand-returned")
+        return {
+            // Read before the presentation: a concurrent admission must leave the plan stale,
+            // not stamp old coverage with a newer generation and suppress its next refresh.
+            preparedPresentationGeneration = coordinator.presentationGeneration()
+            val selected = coordinator.highPresentation()
+            provenMutationIdentities.retainAll((selected.currentKeys + selected.fallbackKeys)
+                .mapTo(hashSetOf()) { it.pageIdentity.content }.apply {
+                    mutationSourceScene?.identity?.let(::add)
+                })
+            updateVectorPlans(captured, viewport, selected, mutationKind, mutationAnalysis)
+            coordinator.measurementPublicationStage("history-vectors-built")
+            preparedInkTileCount = demand?.visibleHigh?.count { request ->
+                request.page.chunkedStrokes().queryRegions(listOf(request.renderDocumentRect)).isNotEmpty()
+            } ?: 0
+            preparedViewport = viewport
+            preparedStableScale = state.stableRenderScale
+            if (!coordinator.mutationTransitionKind().isBoundedTransition) clearMutationSource()
+            state.onHistoryInvalidationConsumed?.invoke(state.contentRevision)
+            coordinator.measurementPublicationStage("history-prepared")
+        }
     }
 
     private fun updateVectorPlans(captured: HistoryInkSceneSnapshot, viewport: HistoryRect,

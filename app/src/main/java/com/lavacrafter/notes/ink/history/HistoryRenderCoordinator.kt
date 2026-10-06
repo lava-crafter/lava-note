@@ -109,6 +109,9 @@ internal class HistoryRenderCoordinator(
     private var closed = false
 
     fun measurementDemandPublishedAtNanos(): Long? = probe.demandPublishedAtNanos
+    internal fun measurementPublicationStage(stage: String) {
+        CanvasPerformanceMetrics.measurement?.stopPublicationStage(probe.ownerId, stage)
+    }
 
     fun publishDemand(
         requestedDemand: HistoryTileDemand,
@@ -117,7 +120,6 @@ internal class HistoryRenderCoordinator(
         val demand = fitDemandToBudget(requestedDemand)
         synchronized(lock) {
             if (closed || demand.revision < minimumDemandRevision) return demand
-            probe.demand(demand.revision)
             val previousIdentity = currentDemand?.contentIdentity
             val retainedPageKeys = if (previousIdentity != null && previousIdentity != demand.contentIdentity &&
                 demand.mutationKind == HistoryMutationKind.DESTRUCTIVE &&
@@ -133,6 +135,8 @@ internal class HistoryRenderCoordinator(
             val previouslyPresentedHigh = (committedHighKeys + fallbackHighKeys)
                 .filterTo(linkedSetOf(), highCache::contains)
             currentDemand = demand
+            probe.demand(demand.revision)
+            measurementPublicationStage("history-owned")
             CanvasPerformanceMetrics.recordHistoryDemand(demand.visibleHigh.size, demand.guardHigh.size)
             minimumDemandRevision = demand.revision
             allocatorPlanGeneration = admissionPlan?.generation ?: allocatorPlanGeneration

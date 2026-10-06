@@ -253,6 +253,17 @@ class HistoryCanvasView : View {
             left + width / transform.safeScale.toDouble(), maxOf(originY, endY))
     }
     internal val measurementLiveScale: Double get() = viewportTransform.safeScale.toDouble()
+
+    /** Read-only terminal facts, independent of cache readiness or whether a HIGH frame exists. */
+    internal fun measurementMotionState(): Map<String, Any?> = mapOf(
+        "viewport" to measurementViewport().asList(), "liveScale" to measurementLiveScale,
+        "requestedScale" to requestedRenderScaleBucket.toDouble(), "appliedScale" to renderScaleBucket.toDouble(),
+        "stableScale" to sharedViewportMotion?.stableScale?.toDouble(),
+        "rasterTargetScale" to sharedViewportMotion?.rasterTargetScale?.toDouble(),
+        "state" to sharedViewportMotion?.state?.name, "source" to sharedViewportMotion?.source?.name,
+        "phase" to sharedViewportMotion?.phase?.name,
+        "operationGeneration" to sharedViewportMotion?.operationGeneration,
+    )
     internal fun clearRasterCachesForMeasurement(): Map<String, Any?> {
         check(com.lavacrafter.notes.BuildConfig.ENABLE_CANVAS_MEASUREMENT_DETAILS)
         val pdf = pageBackgroundRenderer.clearRasterCachesForMeasurement()
@@ -1505,7 +1516,7 @@ class HistoryCanvasView : View {
      */
     internal fun requestHistoryCoveragePlanFromCoordinator(
         context: CanvasRenderContext,
-        @Suppress("UNUSED_PARAMETER") event: CanvasRenderEvent,
+        event: CanvasRenderEvent,
         heldWithoutMove: Boolean = false,
     ): CanvasRenderUiUpdate {
         if (!context.renderingActive || !renderingActive) return CanvasRenderUiUpdate()
@@ -1539,29 +1550,38 @@ class HistoryCanvasView : View {
             } else if (!heldWithoutMove) {
                 cancelHistoryHold()
             }
-            historyRenderer.prepare(
-                state.copy(
-                    viewportRect = safeMotion.currentViewportRect?.let(::RectF) ?: state.viewportRect,
-                    // Demand uses the live physical scale even when the View retains an older
-                    // presentation transform. Do not change the draw transform (which is already
-                    // composed by the host), or weaken removal repair's full-density requirement.
-                    viewportTransform = state.viewportTransform.copy(scale = context.motion.liveScale),
-                    viewportInteraction = quality.interaction,
-                    historySmallPan = quality.smallPan,
-                    isInteracting = safeMotion.state != CanvasViewportMotionState.Settled,
-                    isFastScrolling = quality.interaction == HistoryViewportInteraction.FastPanOrFling,
-                    stableRenderScale = context.motion.stableScale,
-                    rasterTargetScale = context.motion.rasterTargetScale,
-                    historyRenderScaleBucket = context.motion.rasterTargetScale,
-                    deferCacheMisses = safeMotion.state == CanvasViewportMotionState.RealtimeInk,
-                ),
+            val finalState = state.copy(
+                viewportRect = safeMotion.currentViewportRect?.let(::RectF) ?: state.viewportRect,
+                // Demand uses the live physical scale even when the View retains an older
+                // presentation transform. Do not change the draw transform (which is already
+                // composed by the host), or weaken removal repair's full-density requirement.
+                viewportTransform = state.viewportTransform.copy(scale = context.motion.liveScale),
+                viewportInteraction = quality.interaction,
+                historySmallPan = quality.smallPan,
+                isInteracting = safeMotion.state != CanvasViewportMotionState.Settled,
+                isFastScrolling = quality.interaction == HistoryViewportInteraction.FastPanOrFling,
+                stableRenderScale = context.motion.stableScale,
+                rasterTargetScale = context.motion.rasterTargetScale,
+                historyRenderScaleBucket = context.motion.rasterTargetScale,
+                deferCacheMisses = safeMotion.state == CanvasViewportMotionState.RealtimeInk,
             )
+            val terminal = context.motion.state == CanvasViewportMotionState.Settled &&
+                ((event as? CanvasRenderEvent.Batch)?.events ?: listOf(event)).any { it is CanvasRenderEvent.InteractionEnded }
+            val complete = if (terminal) historyRenderer.prepareDemand(finalState) else {
+                historyRenderer.prepare(finalState)
+                null
+            }
             notifyMeasuredInkDemandPublished()
-            return CanvasRenderUiUpdate(
+            fun presentationUpdate() = CanvasRenderUiUpdate(
                 invalidateResources = if (historyRenderer.cacheRevision() != previousPresentation) {
                     setOf(CanvasRenderResourceKind.InkHistory)
                 } else emptySet(),
             )
+            if (complete != null) return CanvasRenderUiUpdate(afterDemandPublication = listOf({
+                complete()
+                presentationUpdate()
+            }))
+            return presentationUpdate()
         }
         val prefetchEnvironment = resolveHistoryPrefetchEnvironment()
         val triggerPlan = HistoryCoverageTriggerPolicy.resolve(
@@ -2061,7 +2081,11 @@ class HistoryCanvasView : View {
 
     /** Receives the session-wide motion value; it deliberately does not resample viewport movement. */
     internal fun applyCanvasRenderContext(context: CanvasRenderContext) {
-        sharedViewportMotion = context.motion
+        applyCanvasRenderMotion(context.motion)
+    }
+
+    internal fun applyCanvasRenderMotion(motion: CanvasViewportMotionSnapshot) {
+        sharedViewportMotion = motion
     }
 
     /** Persistent-layer hosts enable this before scheduling PDF work through the public coordinator. */
@@ -2070,8 +2094,17 @@ class HistoryCanvasView : View {
     }
 
     /** Called only by the PDF participant after the public coordinator has coalesced a plan cycle. */
-    internal fun requestPdfViewportPlanFromCoordinator() {
-        schedulePdfViewportPlan(forceStandalone = true)
+    internal fun requestPdfViewportPlanFromCoordinator(immediate: Boolean = false) {
+        if (!immediate) {
+            schedulePdfViewportPlan(forceStandalone = true)
+            return
+        }
+        // A true stop has already been sampled by the host. The normal PDF coalescing post
+        // would let another traversal/content binding overtake that terminal sample, even
+        // though the public coordinator itself was flushed synchronously.
+        cancelPdfViewportPlan()
+        if (!renderingActive || !renderPageBackgrounds) return
+        snapshotRenderState()?.let(pageBackgroundRenderer::scheduleViewport)
     }
 
     private fun resolvePdfViewportMotion(

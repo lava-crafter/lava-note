@@ -131,6 +131,48 @@ class CanvasRenderCoordinatorTest {
     }
 
     @Test
+    fun immediateTerminalCyclePublishesAllDemandsBeforeCompletionAndAggregatesUpdates() {
+        val fixture = fixture(withPdf = true, withImage = true)
+        val order = mutableListOf<String>()
+        var completions = 0
+        val completionInvalidations = setOf(CanvasRenderResourceKind.Pdf, CanvasRenderResourceKind.Image)
+        fun participant(kind: CanvasRenderResourceKind, label: String) = object : CanvasRenderParticipant {
+            override val resourceKind = kind
+            override fun onRenderEvent(context: CanvasRenderContext, event: CanvasRenderEvent): CanvasRenderUiUpdate {
+                order += "$label-demand"
+                return CanvasRenderUiUpdate(afterDemandPublication = listOf({
+                    order += "$label-draw-preparation"
+                    completions++
+                    CanvasRenderUiUpdate(requestPlanCycle = true, invalidateResources = completionInvalidations)
+                }))
+            }
+            override fun onDetached() = Unit
+            override fun onRenderingActiveChanged(active: Boolean) = Unit
+            override fun trimMemory(level: Int) = Unit
+        }
+        fixture.coordinator.register(participant(CanvasRenderResourceKind.InkHistory, "ink"))
+        fixture.coordinator.register(participant(CanvasRenderResourceKind.Pdf, "pdf"))
+        fixture.coordinator.register(participant(CanvasRenderResourceKind.Image, "image"))
+
+        fixture.coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.coordinator.dispatch(CanvasRenderEvent.InteractionEnded, immediate = true)
+
+        assertEquals(listOf("ink-demand", "pdf-demand", "image-demand", "ink-draw-preparation",
+            "pdf-draw-preparation", "image-draw-preparation"), order)
+        assertEquals(3, completions)
+        assertEquals(1, fixture.frames.size)
+        assertEquals(2, fixture.ui.size) // Old queued callback plus the single aggregated request.
+        fixture.ui.removeFirst().run() // The callback invalidated by the immediate cycle is inert.
+        assertEquals(3, completions)
+        assertEquals(1, fixture.ui.size)
+        fixture.runUi()
+        assertEquals(3, completions)
+        assertEquals(1, fixture.frames.size)
+        fixture.runFrames()
+        assertEquals(listOf(completionInvalidations), fixture.invalidations)
+    }
+
+    @Test
     fun validPdfResourceReadyReachesPdfParticipantAndInvalidatesPdf() {
         val fixture = fixture(withPdf = true)
         val participant = RecordingParticipant(

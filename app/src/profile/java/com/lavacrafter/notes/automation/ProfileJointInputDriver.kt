@@ -46,17 +46,28 @@ internal class ProfileJointInputDriver(private val dispatch: (MotionEvent) -> Bo
             }
         }
         val motionStarted = SystemClock.elapsedRealtimeNanos()
-        for (step in 1..steps) {
-            delay((durationMs.coerceAtLeast(1L) / steps).coerceAtLeast(1L))
-            dispatched = emit(finger(down, MotionEvent.ACTION_MOVE, x, admissionY + (endY - admissionY) * step / steps)) && dispatched; count++
-        }
-        val motionFinished = SystemClock.elapsedRealtimeNanos()
-        if (!fling) delay(140L)
-        val beforeUp = snap(session)
-        val firstUp = finger(down, MotionEvent.ACTION_UP, x, endY)
-        val upTime = firstUp.eventTime
-        dispatched = emit(firstUp) && dispatched; count++
-        val releaseSnapshot = snap(session)
+        var motionFinished = motionStarted
+        var beforeUp: Map<String, Any?> = emptyMap()
+        var releaseSnapshot: Map<String, Any?> = emptyMap()
+        var upTime = 0L
+        val eventSamples = mutableListOf<Map<String, Any?>>()
+        deliverProfileTimedPan(steps, durationMs, admissionY, endY, fling,
+            create = { action, y -> finger(down, action, x, y) },
+            consume = { event -> withContext(Dispatchers.Main) {
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    beforeUp = observe(session)
+                    upTime = event.eventTime
+                }
+                val deliveryStarted = SystemClock.uptimeMillis()
+                dispatched = dispatch(event) && dispatched
+                count++
+                eventSamples += mapOf("action" to event.actionMasked, "eventUptimeMs" to event.eventTime,
+                    "deliveredAtUptimeMs" to deliveryStarted, "deliveryFinishedUptimeMs" to SystemClock.uptimeMillis(),
+                    "x" to event.x, "y" to event.y)
+                if (event.actionMasked == MotionEvent.ACTION_MOVE) motionFinished = SystemClock.elapsedRealtimeNanos()
+                if (event.actionMasked == MotionEvent.ACTION_UP) releaseSnapshot = observe(session)
+            } },
+        )
         val activeAfterFirstUp = releaseSnapshot["navigationActive"] == true
         if (brake) {
             delay(80L)
@@ -77,6 +88,8 @@ internal class ProfileJointInputDriver(private val dispatch: (MotionEvent) -> Bo
             "requestedScreenfuls" to screenfuls, "actualScreenfuls" to actualScreenfuls, "requestedDurationMs" to durationMs,
             "requestedGestureTravelFraction" to kotlin.math.abs(endY - startY) / bounds.height(),
             "timedMotionStartedAtNanos" to motionStarted, "timedMotionFinishedAtNanos" to motionFinished,
+            "timedInputPolicy" to "source-clock-v1;producer-independent-of-ui",
+            "inputEventSamples" to eventSamples,
             "touchNavigationAccepted" to admitted, "admissionOwner" to admissionState["inputOwner"],
             "actualMoved" to moved, "animationActiveAfterFirstUp" to activeAfterFirstUp,
             "releaseEventUptimeMs" to upTime, "directOverscrollBeforeUp" to beforeUp["directTouchOverscroll"],
@@ -233,9 +246,10 @@ internal class ProfileJointInputDriver(private val dispatch: (MotionEvent) -> Bo
         val coords = Array(points.size) { i -> MotionEvent.PointerCoords().apply { x = points[i].first; y = points[i].second; pressure = 1f; size = .02f } }
         return MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, points.size, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
     }
-    private suspend fun snap(session: ProfileCanvasAutomationSession) = withContext(Dispatchers.Main) {
+    private suspend fun snap(session: ProfileCanvasAutomationSession) = withContext(Dispatchers.Main) { observe(session) }
+    private fun observe(session: ProfileCanvasAutomationSession): Map<String, Any?> {
         val started = SystemClock.elapsedRealtimeNanos()
-        (session.inputStateSnapshot() + mapOf("lastStopId" to com.lavacrafter.notes.performance.CanvasPerformanceMetrics.measurement?.latestStop(session.sessionId)?.stopId)).also {
+        return (session.inputStateSnapshot() + mapOf("lastStopId" to com.lavacrafter.notes.performance.CanvasPerformanceMetrics.measurement?.latestStop(session.sessionId)?.stopId)).also {
             com.lavacrafter.notes.performance.CanvasPerformanceMetrics.measurement?.cost(
                 SystemClock.elapsedRealtimeNanos() - started, kind = "driver-input-observation")
         }

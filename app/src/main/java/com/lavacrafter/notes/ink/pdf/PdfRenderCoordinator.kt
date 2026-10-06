@@ -141,7 +141,6 @@ internal class PdfRenderCoordinator(
         val obsoleteRevisions = LinkedHashSet<PdfSourceRevision>()
         synchronized(lock) {
             if (closed || demand.revision < currentDemand.revision) return
-            probe.demand(demand.revision)
             val admissionPlan = publishWorkingSet(demand)
             demand.requiredKeys.forEach { key ->
                 val path = key.sourceRevision.canonicalPath
@@ -150,6 +149,7 @@ internal class PdfRenderCoordinator(
             }
             val previousDemandRevision = currentDemand.revision
             currentDemand = demand
+            probe.demand(demand.revision)
             allocatorPlanGeneration = admissionPlan?.generation ?: allocatorPlanGeneration
             if (previousDemandRevision != demand.revision) allocatorBlockedKeys.clear()
             allocatorBlockedKeys.removeIf { it !in demand.requiredKeys }

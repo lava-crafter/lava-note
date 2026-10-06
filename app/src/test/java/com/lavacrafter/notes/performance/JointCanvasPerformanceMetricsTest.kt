@@ -9,6 +9,26 @@ import org.junit.Test
 
 /** Contract tests for the profile-only recorder.  These deliberately use a fake monotonic clock. */
 class JointCanvasPerformanceMetricsTest {
+    @Test fun stopKeepsItsAdmittedOperationGenerationAcrossDemandRefreshes() {
+        val id = identity(); val r = recorder(id)
+        val stop = r.beginStop(id, "touch_stop", "touch", operationGeneration = 7L)
+        r.updateIdentity(id.copy(inkDemandRevision = 2L))
+        assertEquals(7L, r.stop(stop)!!.operationGeneration)
+        assertEquals(7L, r.stop(stop)!!.asMap()["operationGeneration"])
+    }
+
+    @Test fun publicationStagesPreserveFirstTimestampAndCannotMutateEarlierSnapshots() {
+        val id = identity(); val r = recorder(id)
+        val stop = r.beginStop(id, "touch_stop", "touch", operationGeneration = 7L)
+        r.stopPublicationStage(id.ownerId, "history-start")
+        val first = r.stop(stop)!!
+        now = 120L
+        r.stopPublicationStage(id.ownerId, "history-start")
+        r.stopPublicationStage(id.ownerId, "history-owned")
+        assertEquals(mapOf("history-start" to 100L), first.publicationStages)
+        assertEquals(mapOf("history-start" to 100L, "history-owned" to 120L), r.stop(stop)!!.publicationStages)
+    }
+
     @Test fun terminalViewportDoesNotRegressToAnAsynchronouslyLaggingView() {
         val binding = CanvasMeasurementViewportBinding()
         val final = QualityRect(10.0, 20.0, 30.0, 40.0)

@@ -10,6 +10,13 @@ import android.util.Size
 import android.view.View
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageContentType
+import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.ink.PageBackgroundRenderer
+import com.lavacrafter.notes.ink.pdf.PdfBackendRenderResult
+import com.lavacrafter.notes.ink.pdf.PdfPageIdentity
+import com.lavacrafter.notes.ink.pdf.PdfRasterRequest
+import com.lavacrafter.notes.ink.pdf.PdfRasterizer
+import com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.ink.HistoryRenderRequestClass
 import com.lavacrafter.notes.ink.HistoryTileCachedEvent
@@ -51,10 +58,76 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.concurrent.TimeUnit
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class HistoryCanvasViewTest {
+    @Test
+    fun immediatePdfViewportPlanPublishesActualHighDemandWithoutUiDrainAndCancelsQueuedPlan() {
+        val context = RuntimeEnvironment.getApplication()
+        val root = File(context.cacheDir, "history-immediate-pdf-plan").apply { deleteRecursively(); mkdirs() }
+        val store = NoteContentFileStore(context, root)
+        File(store.noteDir(7L), "pdf/source.pdf").apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(1, 2, 3)) }
+        val coordinator = PdfRenderCoordinator(
+            rasterizer = object : PdfRasterizer {
+                override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean) =
+                    PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
+            }, baseCacheBytes = 8L * 1024L * 1024L, highCacheBytes = 8L * 1024L * 1024L,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+        val backgrounds = PageBackgroundRenderer(context) { _, _ -> coordinator }
+        val view = HistoryCanvasView(context, historyRenderer = FakeHistoryRenderer(), pageBackgroundRenderer = backgrounds)
+        view.initData(DrawingData())
+        view.requireCanvasRenderMotion()
+        view.onCoordinatedPdfViewportTrigger = {}
+        val layout = PageLayout.build(
+            pageContents = listOf(PageContentData(0, PageContentType.PDF, "pdf/source.pdf", sourcePageWidth = 612f, sourcePageHeight = 792f)),
+            defaultPageWidthPx = 612f, defaultPageHeightPx = 792f, pageGapPx = 0f,
+        )
+        view.noteId = 7L
+        view.pageLayout = layout
+        view.noteContentFileStore = store
+        view.canvasDimensions = Size(100, 100)
+        view.setViewportTransform(CanvasViewportTransform(10f, 0f, 0f))
+        view.viewportRect = RectF(0f, 0f, 10f, 10f)
+        view.layout(0, 0, 100, 100)
+        view.applyStoppedViewport(CanvasViewportTransform(10f, 0f, 0f), RectF(0f, 0f, 10f, 10f))
+        view.markViewportMotionStopped()
+        val contextState = coordinatorRenderContext()
+        view.applyCanvasRenderContext(contextState.copy(motion = contextState.motion.copy(
+            state = CanvasViewportMotionState.Settled, liveScale = 10f, stableScale = 10f,
+            rasterTargetScale = 10f, currentViewportRect = RectF(0f, 0f, 10f, 10f),
+        )))
+        var published = 0
+        view.onMeasurementDemandPublished = { source, _, _ -> if (source == "pdf") published++ }
+        try {
+            view.requestPdfViewportPlanFromCoordinator()
+            assertTrue(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
+            assertEquals(0, published)
+            view.requestPdfViewportPlanFromCoordinator(immediate = true)
+            assertFalse(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
+
+            val identity = PdfPageIdentity(7L, "pdf/source.pdf", 0)
+            val keys = coordinator.visibleHighKeys(identity)
+            assertTrue("actual visible PDF HIGH demand must publish synchronously: $keys", keys.isNotEmpty())
+            assertTrue("visible HIGH demand must use 10x raster target: $keys", keys.all { it.scaleBucketId.rasterScale == 10f })
+            assertEquals("measurement PDF demand callback must happen synchronously", 1, published)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("canceled queued plan must not replay", keys, coordinator.visibleHighKeys(identity))
+            assertEquals("canceled queued plan must not publish again", 1, published)
+            view.markRealtimeInputActive()
+            view.requestPdfViewportPlanFromCoordinator(immediate = true)
+            assertTrue(view.isRealtimeInputActiveForCanvasRender())
+            assertTrue("immediate publication must preserve realtime cache-miss protection", coordinator.visibleHighKeys(identity).isEmpty())
+        } finally {
+            backgrounds.close()
+            root.deleteRecursively()
+        }
+    }
+
     @Test
     fun inactiveRuntimeDoesNotRenderUntilReactivated() {
         var renderCount = 0

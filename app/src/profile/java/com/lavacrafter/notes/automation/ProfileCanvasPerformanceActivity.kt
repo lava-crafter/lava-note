@@ -702,6 +702,25 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         return CanvasPerformanceMetrics.measurement?.stop(id)
     }
 
+    private suspend fun observeStoppedMotion(session: ProfileCanvasAutomationSession): List<Map<String, Any?>> {
+        val observations = mutableListOf<Map<String, Any?>>()
+        repeat(2) { index ->
+            // Span the existing 120 ms quiet and 160 ms scale timers without changing any
+            // viewport, demand, timer or cache. Joint HIGH completion is a separate supply result.
+            if (index > 0) delay(250L)
+            observations += withContext(Dispatchers.Main) {
+                val state = session.inputStateSnapshot()
+                mapOf("observedAtNanos" to SystemClock.elapsedRealtimeNanos(),
+                    "stopId" to CanvasPerformanceMetrics.measurement?.latestStop(session.sessionId)?.stopId,
+                    "navigationActive" to state["navigationActive"],
+                    "touchNavigationAccepted" to state["touchNavigationAccepted"],
+                    "scrollbarAccepted" to state["scrollbarAccepted"],
+                    "motion" to state["documentMotion"])
+            }
+        }
+        return observations
+    }
+
     private suspend fun awaitTerminalMeasurements() {
         val recorder = CanvasPerformanceMetrics.measurement ?: return
         // Observes the real tail stop through completion or its existing timeout. Never turn a
@@ -792,6 +811,10 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             workload["observedStopId"] = afterStop?.takeUnless { it == beforeStop }
             // Keep failed admission/missing production stops as evidence, never fabricate a stop.
             if (afterStop == beforeStop || afterStop == null) workload["failureReason"] = "no-production-stop-observed"
+            if (intent.getBooleanExtra("measurementFocused", false) && intent.getStringExtra("focusedKind") == "motion" &&
+                afterStop != null && afterStop != beforeStop) {
+                workload["motionStopObservations"] = observeStoppedMotion(session)
+            }
             // Representative stable waits have the full production timeout, including slow samples.
             if ((sampleIndex == 0 || intent.getBooleanExtra("measurementFocused", false) || intent.getBooleanExtra("phase1Evidence", false)) && afterStop != beforeStop) awaitMeasuredStop(afterStop)
             else delay(300L)

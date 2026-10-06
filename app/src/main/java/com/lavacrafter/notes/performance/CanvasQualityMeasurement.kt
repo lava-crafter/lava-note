@@ -377,6 +377,8 @@ internal data class CanvasStopMeasurement(
     var finalDemandPublications: List<Map<String, Any?>> = emptyList(),
     var firstDemandPublishedAtNanos: Long? = null,
     var firstFinalDemandPublications: List<Map<String, Any?>> = emptyList(),
+    val operationGeneration: Long? = null,
+    val publicationStages: MutableMap<String, Long> = linkedMapOf(),
 ) {
     fun asMap(): Map<String, Any?> = linkedMapOf(
         "stopId" to stopId, "ownerId" to target.ownerId, "paneId" to target.paneId,
@@ -396,6 +398,8 @@ internal data class CanvasStopMeasurement(
         "finalDemandPublications" to finalDemandPublications,
         "firstDemandPublishedAtNanos" to firstDemandPublishedAtNanos,
         "firstFinalDemandPublications" to firstFinalDemandPublications,
+        "operationGeneration" to operationGeneration,
+        "publicationStages" to publicationStages.toMap(),
     )
 }
 
@@ -497,12 +501,13 @@ internal class CanvasMeasurementRecorder(
         activeColdViews.remove(ownerId)
     }
 
-    @Synchronized fun beginStop(identity: CanvasMeasurementIdentity, reason: String, source: String): Long {
+    @Synchronized fun beginStop(identity: CanvasMeasurementIdentity, reason: String, source: String,
+                                operationGeneration: Long? = null): Long {
         updateIdentity(identity)
         terminateOwner(identity.ownerId, "superseded", "new-stop")
         val id = ++nextStopId
         val stop = CanvasStopMeasurement(id, identity, reason, source, cacheState, clock(), identities.keys.toSet(),
-            identities.toMutableMap(), currentWorkload)
+            identities.toMutableMap(), currentWorkload, operationGeneration = operationGeneration)
         boundedPut(stops, id, stop)
         refreshDemandPublication(stop)
         beginColdView(identity)
@@ -516,6 +521,11 @@ internal class CanvasMeasurementRecorder(
         stops.values.filter { it.status == "pending" && ownerId in it.expectedOwners }.forEach {
             terminate(it, "superseded", "another-pane-new-input", clock())
         }
+    }
+
+    @Synchronized fun stopPublicationStage(ownerId: String, stage: String) {
+        val stop = stops.values.lastOrNull { it.target.ownerId == ownerId && it.status == "pending" } ?: return
+        stop.publicationStages.putIfAbsent(stage, clock())
     }
 
     @Synchronized fun demandPublished(identity: CanvasMeasurementIdentity, layer: String, final: Boolean,
@@ -671,7 +681,7 @@ internal class CanvasMeasurementRecorder(
     @Synchronized fun noteOverflow() { overflowCount++ }
 
     @Synchronized fun latestStop(ownerId: String) = stops.values.lastOrNull { it.target.ownerId == ownerId }?.copy()
-    @Synchronized fun stop(id: Long) = stops[id]?.copy()
+    @Synchronized fun stop(id: Long) = stops[id]?.let { it.copy(publicationStages = LinkedHashMap(it.publicationStages)) }
     @Synchronized fun hasPendingStops() = stops.values.any { it.status == "pending" }
     @Synchronized fun hasPendingMeasurements() = hasPendingStops() || coldViews.values.any { it["status"] == "pending" }
     @Synchronized fun ownerIdentities() = identities.values.toList()
