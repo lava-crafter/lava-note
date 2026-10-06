@@ -34,6 +34,8 @@ internal class HistoryRenderCoordinator(
             "inFlightReservedBytes" to transientLeases.values.sumOf { it.snapshot()?.bytes ?: 0L },
             "inFlightBytes" to probe.runningEstimatedBytes,
             "inFlightScope" to "active-output-upper-bound;physical-allocation-reported-separately",
+            "retiredGuardBytes" to recycleGuard.retiredByteCount(),
+            "allocatorAccountingScope" to "connected-controlled-pixel-storage;excludes-pdfium-internals-ink-meshes-gpu-other-native",
             "scratchBytes" to 0L, "scratchScope" to "output-padding-included;native-ink-meshes-excluded")
     }
     private companion object {
@@ -56,6 +58,7 @@ internal class HistoryRenderCoordinator(
     private val lock = Any()
     private val recycleGuard = HistoryBitmapRecycleGuard()
     private val transientLeases = LinkedHashMap<HistoryRasterKey, RenderMemoryAllocator.Lease>()
+    private val bitmapBackedTransientKeys = HashSet<HistoryRasterKey>()
     private val residentLeases = LinkedHashMap<HistoryRasterKey, RenderMemoryAllocator.Lease>()
     private val residentKeysByLeaseId = LinkedHashMap<Long, HistoryRasterKey>()
     private var classifiedActiveResidentKeys = emptySet<HistoryRasterKey>()
@@ -452,10 +455,7 @@ internal class HistoryRenderCoordinator(
         synchronized(lock) {
             releaseOrphanedResidentLeasesLocked()
         }
-        val abandonedTransientLeases = synchronized(lock) {
-            transientLeases.values.toList().also { transientLeases.clear() }
-        }
-        abandonedTransientLeases.forEach { memoryConsumer?.release(it) }
+        // In-flight native work owns its reservation until it returns, even after close.
         memoryConsumer?.unregisterConsumer()
         synchronized(lock) {
             residentLeases.clear()
@@ -481,6 +481,7 @@ internal class HistoryRenderCoordinator(
         }
     }
 
+    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
     private fun pumpLocked() {
         if (closed || renderingKey != null) return
         while (true) {
@@ -520,7 +521,7 @@ internal class HistoryRenderCoordinator(
             renderingKey = job.key
             renderingGeneration = generation
             if (lease != null) transientLeases[job.key] = lease
-            workerJob = scope.launch { render(job, generation) }
+            workerJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.ATOMIC) { render(job, generation) }
             return
         }
     }
@@ -559,6 +560,14 @@ internal class HistoryRenderCoordinator(
         var probeReason: String? = null
         var probeBytes: Long? = null
         synchronized(lock) {
+            (result as? HistoryRasterResult.Success)?.bitmap?.let { bitmap ->
+                val consumer = memoryConsumer
+                val lease = transientLeases[job.key]
+                if (consumer != null && lease != null) {
+                    transientLeases[job.key] = recycleGuard.bindLease(bitmap, consumer, lease)
+                    bitmapBackedTransientKeys += job.key
+                }
+            }
             if (renderingKey != job.key || renderingGeneration != generation) {
                 staleCompletionCount += 1L
                 recycleResult(result)
@@ -595,6 +604,7 @@ internal class HistoryRenderCoordinator(
                         probeStage = "admitted"
                         probe.event(job.key, demand!!.revision, "admitted", bytes = probeBytes ?: 0L)
                         transientLeases.remove(job.key)?.let { lease ->
+                            bitmapBackedTransientKeys.remove(job.key)
                             val bytes = lease.snapshot()?.bytes ?: 0L
                             memoryConsumer?.retag(
                                 lease,
@@ -606,8 +616,12 @@ internal class HistoryRenderCoordinator(
                                     demand.revision,
                                 ).copy(bytes = bytes),
                             )
-                            residentLeases[job.key] = lease
-                            residentKeysByLeaseId[lease.id] = job.key
+                            if (result.bitmap == null) {
+                                memoryConsumer?.release(lease)
+                            } else {
+                                residentLeases[job.key] = lease
+                                residentKeysByLeaseId[lease.id] = job.key
+                            }
                         }
                         allocatorBlockedKeys.remove(job.key)
                         if (job.key is HistoryHighKey) completedHighCount += 1
@@ -1018,12 +1032,14 @@ internal class HistoryRenderCoordinator(
     private fun prepareResidentLeaseLocked(key: HistoryRasterKey, actualBytes: Long): Boolean {
         val consumer = memoryConsumer ?: return true
         val lease = transientLeases[key] ?: return false
+        if (actualBytes > (lease.snapshot()?.bytes ?: 0L)) return false
         if (!consumer.resize(lease, actualBytes.coerceAtLeast(0L))) return false
         return consumer.transfer(lease, RenderMemoryAllocator.Residency.RESIDENT)
     }
 
     private fun releaseTransientLeaseLocked(key: HistoryRasterKey) {
-        transientLeases.remove(key)?.let { memoryConsumer?.release(it) }
+        val bitmapOwned = bitmapBackedTransientKeys.remove(key)
+        transientLeases.remove(key)?.let { if (!bitmapOwned) memoryConsumer?.release(it) }
     }
 
     private fun onBaseCacheEntryRemoved(snapshot: HistoryBitmapSnapshot<HistoryBaseKey>) =
@@ -1037,19 +1053,17 @@ internal class HistoryRenderCoordinator(
     private fun releaseResidentLease(key: HistoryRasterKey) {
         val lease = synchronized(lock) { residentLeases.remove(key) } ?: return
         synchronized(lock) { residentKeysByLeaseId.remove(lease.id) }
-        memoryConsumer?.release(lease)
+        // The guard retains the physical charge through delayed retirement.
     }
 
-    /** Cache callbacks own normal release; this closes any bookkeeping gap on terminal clears. */
+    /** Terminal clears remove logical indices only. Guard callbacks own physical release. */
     private fun releaseOrphanedResidentLeasesLocked() {
         if (residentLeases.isEmpty()) {
             residentKeysByLeaseId.clear()
             return
         }
-        val orphaned = residentLeases.values.toList()
         residentLeases.clear()
         residentKeysByLeaseId.clear()
-        orphaned.forEach { memoryConsumer?.release(it) }
     }
 
     private fun retagResidentLeasesLocked() {
@@ -1111,8 +1125,8 @@ internal class HistoryRenderCoordinator(
                 tag = key.toString(),
             )
         }
-        // Phase 2 protects the safe source of an edit repair. General cross-layer display leases
-        // and retirement accounting remain phase 4 work.
+        // Phase 2 protects the safe source of an edit repair. Broader presentation protection
+        // remains 4.1C work; physical retirement is already accounted by the bitmap guard.
         consumer.retag(lease, request.copy(reclaimable = request.reclaimable &&
             !(mutationTransitionKind.isBoundedTransition && (key in fallbackHighKeys || key in committedHighKeys))))
     }
@@ -1245,5 +1259,5 @@ internal class HistoryRenderCoordinator(
     }
 
     private fun currentCacheResidentBytesForAllocator(): Long =
-        baseCache.residentBytes() + highCache.residentBytes()
+        recycleGuard.residentByteCount()
 }

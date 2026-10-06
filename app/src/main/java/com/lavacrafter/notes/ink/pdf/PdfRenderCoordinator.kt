@@ -61,6 +61,8 @@ internal class PdfRenderCoordinator(
             "inFlightReservedBytes" to transientLeases.values.sumOf { it.snapshot()?.bytes ?: 0L },
             "inFlightBytes" to probe.runningEstimatedBytes,
             "inFlightScope" to "active-output-upper-bound;physical-allocation-reported-separately",
+            "retiredGuardBytes" to recycleGuard.retiredByteCount(),
+            "allocatorAccountingScope" to "connected-controlled-pixel-storage;excludes-pdfium-internals-ink-meshes-gpu-other-native",
             "scratchBytes" to 0L, "scratchScope" to "no-separate-canvas-output-scratch;uncontrolled-native-excluded")
     }
     companion object {
@@ -97,6 +99,7 @@ internal class PdfRenderCoordinator(
     private val lock = Any()
     private val recycleGuard = PdfBitmapRecycleGuard()
     private val transientLeases = LinkedHashMap<PdfRasterKey, RenderMemoryAllocator.Lease>()
+    private val bitmapBackedTransientKeys = HashSet<PdfRasterKey>()
     private val residentLeases = LinkedHashMap<PdfRasterKey, RenderMemoryAllocator.Lease>()
     private val allocatorBlockedKeys = LinkedHashSet<PdfRasterKey>()
     private val baseCache = PdfBaseCache(baseCacheBytes, recycleGuard, ::onBaseCacheEntryRemoved)
@@ -407,6 +410,7 @@ internal class PdfRenderCoordinator(
         }
     }
 
+    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
     private fun pumpLocked() {
         if (closed || renderingKey != null) return
         while (true) {
@@ -445,7 +449,8 @@ internal class PdfRenderCoordinator(
             renderingKey = job.key
             renderingGeneration = generation
             if (lease != null) transientLeases[job.key] = lease
-            workerJob = scope.launch { render(job, generation) }
+            // Even cancellation before dispatcher entry must reach reservation cleanup.
+            workerJob = scope.launch(start = CoroutineStart.ATOMIC) { render(job, generation) }
             return
         }
     }
@@ -454,11 +459,15 @@ internal class PdfRenderCoordinator(
         probe.event(job.key, job.demandRevision, "raster-start", bytes = job.request.estimatedBytes)
         val recordTiming = BuildConfig.DEBUG && Log.isLoggable(TAG, Log.DEBUG)
         val startedNanos = if (recordTiming) SystemClock.elapsedRealtimeNanos() else 0L
-        val result = com.lavacrafter.notes.performance.NativeRasterProbe.trace(probe, job.key, job.demandRevision) { rasterizer.rasterize(job.request) {
+        val result = com.lavacrafter.notes.performance.NativeRasterProbe.trace(probe, job.key, job.demandRevision) { try { rasterizer.rasterize(job.request) {
             synchronized(lock) {
                 closed || generation != renderGeneration || renderingKey != job.key || job.key !in currentDemand.requiredKeys ||
                 latestRevisionByPath[job.key.sourceRevision.canonicalPath] != job.key.sourceRevision
             }
+        } } catch (_: OutOfMemoryError) {
+            PdfBackendRenderResult.OutOfMemory
+        } catch (error: Exception) {
+            PdfBackendRenderResult.RenderError(error)
         } }
         probe.event(
             job.key,
@@ -498,6 +507,14 @@ internal class PdfRenderCoordinator(
         var probeReason: String? = null
         var probeBytes: Long? = null
         synchronized(lock) {
+            (result as? PdfBackendRenderResult.Success)?.bitmap?.let { bitmap ->
+                val consumer = memoryConsumer
+                val lease = transientLeases[job.key]
+                if (consumer != null && lease != null) {
+                    transientLeases[job.key] = recycleGuard.bindLease(bitmap, consumer, lease)
+                    bitmapBackedTransientKeys += job.key
+                }
+            }
             if (renderingKey != job.key || renderingGeneration != generation) {
                 if (job.key is PdfHighTileKey) {
                     staleHighCompletionCount += 1L
@@ -542,6 +559,7 @@ internal class PdfRenderCoordinator(
                             probeBytes = maxOf(result.bitmap.allocationByteCount.toLong(), result.bitmap.byteCount.toLong())
                             probe.event(job.key, currentDemand.revision, "admitted", bytes = probeBytes)
                             transientLeases.remove(job.key)?.let { lease ->
+                                bitmapBackedTransientKeys.remove(job.key)
                                 val bytes = lease.snapshot()?.bytes ?: 0L
                                 memoryConsumer?.retag(
                                     lease,
@@ -883,20 +901,23 @@ internal class PdfRenderCoordinator(
     private fun prepareResidentLeaseLocked(key: PdfRasterKey, actualBytes: Long): Boolean {
         val consumer = memoryConsumer ?: return true
         val lease = transientLeases[key] ?: return false
+        // Rasterizers must honor the pre-allocation bound. Growing after allocation is not admission.
+        if (actualBytes > (lease.snapshot()?.bytes ?: 0L)) return false
         if (!consumer.resize(lease, actualBytes.coerceAtLeast(0L))) return false
         return consumer.transfer(lease, RenderMemoryAllocator.Residency.RESIDENT)
     }
 
     private fun releaseTransientLeaseLocked(key: PdfRasterKey) {
-        transientLeases.remove(key)?.let { memoryConsumer?.release(it) }
+        val bitmapOwned = bitmapBackedTransientKeys.remove(key)
+        transientLeases.remove(key)?.let { if (!bitmapOwned) memoryConsumer?.release(it) }
     }
 
     private fun onBaseCacheEntryRemoved(snapshot: PdfBitmapSnapshot<PdfBaseKey>) = releaseResidentLease(snapshot.key)
     private fun onHighCacheEntryRemoved(snapshot: PdfBitmapSnapshot<PdfHighTileKey>) = releaseResidentLease(snapshot.key)
 
     private fun releaseResidentLease(key: PdfRasterKey) {
-        val lease = synchronized(lock) { residentLeases.remove(key) } ?: return
-        memoryConsumer?.release(lease)
+        synchronized(lock) { residentLeases.remove(key) }
+        // Physical recycling, not cache-key removal, owns the release callback.
     }
 
     private fun retagResidentLeasesLocked() {
@@ -1027,5 +1048,5 @@ internal class PdfRenderCoordinator(
     }
 
     private fun currentCacheResidentBytesForAllocator(): Long =
-        baseCache.residentBytes() + highCache.residentBytes()
+        recycleGuard.residentByteCount()
 }

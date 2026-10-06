@@ -516,6 +516,7 @@ class PdfPerformanceParserTest(unittest.TestCase):
         self.assertIn("PdfFastScrollTapStopConvergenceDeviceTest", regression_args[-1])
         self.assertIn("Pdfium203CompatibilityDeviceTest", regression_args[-1])
         self.assertIn("RenderMemoryAllocatorMultiPaneDeviceTest", render_memory_args[-1])
+        self.assertIn("RenderBitmapLifetimeDeviceTest", render_memory_args[-1])
 
         class Result:
             returncode = 0

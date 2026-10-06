@@ -307,7 +307,7 @@ internal data class HistoryRasterRequest(
         require(renderScale.isFinite() && renderScale > 0f) { "History raster scale must be positive" }
     }
 
-    val estimatedBytes: Long get() = widthPx.toLong() * heightPx.toLong() * 4L
+    val estimatedBytes: Long get() = com.lavacrafter.notes.ink.RenderBitmapAllocation.upperBoundBytes(widthPx, heightPx)
 }
 
 internal data class HistoryTileDemand(

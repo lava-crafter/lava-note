@@ -72,6 +72,7 @@ private class ImageRasterQueue {
 /**
  * Demand-driven sampled image scheduler. It owns no View, Canvas, viewport, or scene identity.
  */
+@OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
 internal class ImageRenderCoordinator(
     private val decoder: ImageBitmapDecoder,
     cacheBytes: Long,
@@ -107,7 +108,8 @@ internal class ImageRenderCoordinator(
     private val cache = ImageBitmapCache(cacheBytes) { snapshot ->
         // Image draw leases can defer actual recycling. Do not enter the coordinator lock from the
         // cache lock; release the matching allocator lease asynchronously.
-        scope.launch { releaseResidentLease(snapshot) }
+        // Physical cleanup must also run when the coordinator scope has already been cancelled.
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.ATOMIC) { releaseResidentLease(snapshot) }
     }
     private val memoryConsumer = memoryAllocator?.registerConsumer(
         ownerId = memoryOwnerId,
@@ -325,7 +327,8 @@ internal class ImageRenderCoordinator(
             renderingKey = job.key
             renderingGeneration = renderGeneration
             if (lease != null) transientLeases[job.key] = lease
-            workerJob = scope.launch { render(job, renderGeneration) }
+            // Closing the shared allocator no longer releases still-live decode reservations.
+            workerJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.ATOMIC) { render(job, renderGeneration) }
             return
         }
     }

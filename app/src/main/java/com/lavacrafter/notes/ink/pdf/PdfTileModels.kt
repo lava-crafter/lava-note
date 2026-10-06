@@ -69,7 +69,7 @@ internal data class PdfRasterRequest(
     }
 
     val estimatedBytes: Long
-        get() = widthPx.toLong() * heightPx.toLong() * 4L
+        get() = com.lavacrafter.notes.ink.RenderBitmapAllocation.upperBoundBytes(widthPx, heightPx)
 
     companion object {
         fun base(

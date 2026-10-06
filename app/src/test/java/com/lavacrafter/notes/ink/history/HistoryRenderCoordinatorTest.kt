@@ -812,7 +812,7 @@ class HistoryRenderCoordinatorTest {
     }
 
     @Test
-    fun closeReleasesInFlightTransientLease() {
+    fun closeKeepsInFlightTransientLeaseUntilLateOutputIsPhysicallyRecycled() {
         val allocator = RenderMemoryAllocator(capBytes = 1L * 1024L * 1024L)
         val rasterizer = FakeRasterizer(blockCall = 1, honorCancellation = false)
         val coordinator = HistoryRenderCoordinator(
@@ -830,9 +830,91 @@ class HistoryRenderCoordinatorTest {
 
             coordinator.close()
 
-            assertEquals(0L, allocator.snapshot().grantedBytes)
+            assertEquals(request.estimatedBytes, allocator.snapshot().grantedBytes)
+            assertEquals(request.estimatedBytes, allocator.snapshot().transientBytes)
+            assertEquals(0, allocator.snapshot().consumerCount)
+            rasterizer.releaseBlockedCall.countDown()
+            assertTrue(eventually { allocator.snapshot().grantedBytes == 0L })
+            assertEquals(1, rasterizer.bitmaps.size)
+            assertTrue(rasterizer.bitmaps.single().isRecycled)
         } finally {
             rasterizer.releaseBlockedCall.countDown()
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun clearAndCloseDuringDrawRetainChargeUntilPhysicalRecycle() {
+        listOf(false, true).forEach { close ->
+            val request = highRequest(content, 0)
+            val allocator = RenderMemoryAllocator(request.estimatedBytes)
+            val coordinator = HistoryRenderCoordinator(FakeRasterizer(), 64, 64, memoryAllocator = allocator)
+            coordinator.publishDemand(demand(1, listOf(request)))
+            assertTrue(eventually { coordinator.getHigh(request.key as HistoryHighKey) != null })
+            val bitmap = coordinator.getHigh(request.key as HistoryHighKey)!!.bitmap!!
+            val pass = coordinator.acquireDrawPass()
+            try {
+                if (close) coordinator.close() else coordinator.clear()
+                assertFalse(bitmap.isRecycled)
+                assertEquals(bitmap.allocationByteCount.toLong(), allocator.snapshot().grantedBytes)
+                assertEquals(null, coordinator.getHigh(request.key as HistoryHighKey))
+                pass.close()
+                assertTrue(bitmap.isRecycled)
+                assertEquals(0L, allocator.snapshot().grantedBytes)
+                assertEquals(0, allocator.snapshot().leaseCount)
+            } finally { pass.close(); coordinator.close() }
+        }
+    }
+
+    @Test
+    fun closeWithAllocatedInFlightOutputKeepsReservationThroughLateGuardedRetirement() {
+        val request = highRequest(content, 0)
+        val allocator = RenderMemoryAllocator(request.estimatedBytes)
+        val started = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        lateinit var bitmap: Bitmap
+        val rasterizer = HistoryRasterizer { req, _ ->
+            bitmap = Bitmap.createBitmap(req.widthPx, req.heightPx, Bitmap.Config.ARGB_8888)
+            started.countDown()
+            check(finish.await(5, TimeUnit.SECONDS))
+            HistoryRasterResult.Success(bitmap, emptySet())
+        }
+        val coordinator = HistoryRenderCoordinator(rasterizer, 64, 64, memoryAllocator = allocator)
+        val pass = coordinator.acquireDrawPass()
+        try {
+            coordinator.publishDemand(demand(1, listOf(request)))
+            assertTrue(started.await(2, TimeUnit.SECONDS))
+            coordinator.close()
+            assertEquals(request.estimatedBytes, allocator.snapshot().grantedBytes)
+            finish.countDown()
+            assertTrue(eventually { coordinator.measurementMemory()["inFlightReservedBytes"] == 0L })
+            assertFalse(bitmap.isRecycled)
+            assertEquals(request.estimatedBytes, allocator.snapshot().grantedBytes)
+            pass.close()
+            assertTrue(bitmap.isRecycled)
+            assertEquals(0L, allocator.snapshot().grantedBytes)
+        } finally { finish.countDown(); pass.close(); coordinator.close() }
+    }
+
+    @Test
+    fun cancelledBeforeWorkerEntryExceptionAndEmptyResultDoNotLeakLeases() {
+        listOf("cancel", "exception", "empty").forEach { kind ->
+            val request = highRequest(content, 0)
+            val allocator = RenderMemoryAllocator(request.estimatedBytes)
+            val dispatcher = com.lavacrafter.notes.ink.QueuedRasterTestDispatcher()
+            val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + dispatcher)
+            val rasterizer = HistoryRasterizer { _, canceled ->
+                if (canceled()) HistoryRasterResult.StaleOrCanceled
+                else if (kind == "empty") HistoryRasterResult.Success(null, emptySet())
+                else error("injected native exception before allocation")
+            }
+            val coordinator = HistoryRenderCoordinator(rasterizer, 64, 64, scope = scope, memoryAllocator = allocator)
+            coordinator.publishDemand(demand(1, listOf(request)))
+            assertEquals(request.estimatedBytes, allocator.snapshot().grantedBytes)
+            if (kind == "cancel") coordinator.close()
+            dispatcher.runAll()
+            assertEquals(0L, allocator.snapshot().grantedBytes)
+            assertEquals(0, allocator.snapshot().leaseCount)
             coordinator.close()
         }
     }

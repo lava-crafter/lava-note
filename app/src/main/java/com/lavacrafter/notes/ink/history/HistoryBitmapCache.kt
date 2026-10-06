@@ -1,5 +1,7 @@
 package com.lavacrafter.notes.ink.history
 
+import com.lavacrafter.notes.ink.RenderBitmapCacheBytes
+
 internal enum class HistoryCacheAdmission {
     ADMITTED,
     TOO_LARGE,
@@ -26,6 +28,7 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
     private val lock = Any()
     private val entries = LinkedHashMap<K, HistoryBitmapSnapshot<K>>(16, 0.75f, true)
     private var residentBytes = 0L
+    private val physicalBytes = RenderBitmapCacheBytes()
     private var hits = 0L
     private var misses = 0L
     private var evictions = 0L
@@ -40,7 +43,7 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
             }
             if (snapshot.bitmap?.isRecycled == true) {
                 entries.remove(key)
-                residentBytes = (residentBytes - snapshot.allocationBytes).coerceAtLeast(0L)
+                residentBytes -= physicalBytes.remove(snapshot.bitmap)
                 misses += 1L
                 removed = snapshot
                 null
@@ -49,7 +52,7 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
                 snapshot
             }
         }
-        removed?.let(onEntryRemoved)
+        removed?.let { onEntryRemoved(it); it.bitmap?.let(recycleGuard::release) }
         return result
     }
 
@@ -68,7 +71,7 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
         val retired = ArrayList<HistoryBitmapSnapshot<K>>()
         val result = synchronized(lock) {
             val existing = entries[snapshot.key]
-            var projected = residentBytes - (existing?.allocationBytes ?: 0L) + snapshot.allocationBytes
+            var projected = residentBytes + physicalBytes.replacementDelta(existing?.bitmap, snapshot.bitmap)
             while (projected > residentLimit) {
                 val victim = selectVictimLocked(snapshot.key, protectedKeys, guardKeys)
                 if (victim == null) {
@@ -76,8 +79,8 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
                     return@synchronized HistoryCacheAdmission.PROTECTED_NO_SPACE
                 }
                 entries.remove(victim.key)
-                residentBytes = (residentBytes - victim.allocationBytes).coerceAtLeast(0L)
-                projected -= victim.allocationBytes
+                residentBytes -= physicalBytes.remove(victim.bitmap)
+                projected = residentBytes + physicalBytes.replacementDelta(existing?.bitmap, snapshot.bitmap)
                 retired += victim
                 evictions += 1L
             }
@@ -89,21 +92,22 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
                     return@synchronized HistoryCacheAdmission.PROTECTED_NO_SPACE
                 }
                 entries.remove(victim.key)
-                residentBytes = (residentBytes - victim.allocationBytes).coerceAtLeast(0L)
+                residentBytes -= physicalBytes.remove(victim.bitmap)
                 retired += victim
                 evictions += 1L
             }
             entries.remove(snapshot.key)?.let { replaced ->
-                residentBytes = (residentBytes - replaced.allocationBytes).coerceAtLeast(0L)
+                residentBytes -= physicalBytes.remove(replaced.bitmap)
                 retired += replaced
             }
             entries[snapshot.key] = snapshot
-            residentBytes += snapshot.allocationBytes
+            residentBytes += physicalBytes.add(snapshot.bitmap)
+            snapshot.bitmap?.let(recycleGuard::retain)
             HistoryCacheAdmission.ADMITTED
         }
         retired.forEach { removed ->
             onEntryRemoved(removed)
-            if (removed.bitmap !== snapshot.bitmap) removed.bitmap?.let(recycleGuard::retire)
+            removed.bitmap?.let(recycleGuard::release)
         }
         return result
     }
@@ -114,7 +118,7 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
             val victims = entries.entries.filter { predicate(it.key) }.map { it.value }
             victims.forEach { snapshot ->
                 entries.remove(snapshot.key)
-                residentBytes = (residentBytes - snapshot.allocationBytes).coerceAtLeast(0L)
+                residentBytes -= physicalBytes.remove(snapshot.bitmap)
                 retired += snapshot
                 evictions += 1L
             }
@@ -122,7 +126,7 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
         }
         retired.forEach { removed ->
             onEntryRemoved(removed)
-            removed.bitmap?.let(recycleGuard::retire)
+            removed.bitmap?.let(recycleGuard::release)
         }
         return count
     }
@@ -136,11 +140,13 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
         val retired = ArrayList<HistoryBitmapSnapshot<K>>()
         val moved = synchronized(lock) {
             if (oldKey == newKey) return@synchronized entries.containsKey(oldKey)
-            val source = entries.remove(oldKey) ?: return@synchronized false
+            val source = entries[oldKey] ?: return@synchronized false
             val replacement = transform(source)
             require(replacement.key == newKey) { "Rekeyed history snapshot must use the target key" }
+            require(replacement.bitmap === source.bitmap) { "Rekeyed history snapshot must preserve its bitmap" }
+            entries.remove(oldKey)
             entries.remove(newKey)?.let { existing ->
-                residentBytes = (residentBytes - existing.allocationBytes).coerceAtLeast(0L)
+                residentBytes -= physicalBytes.remove(existing.bitmap)
                 retired += existing
             }
             entries[newKey] = replacement
@@ -148,7 +154,7 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
         }
         retired.forEach { removed ->
             onEntryRemoved(removed)
-            if (removed.bitmap !== entriesBitmapFor(newKey)) removed.bitmap?.let(recycleGuard::retire)
+            removed.bitmap?.let(recycleGuard::release)
         }
         return moved
     }
@@ -160,7 +166,7 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
             while (residentBytes > targetBytes.coerceAtLeast(0L)) {
                 val victim = selectVictimLocked(null, protectedKeys, guardKeys) ?: break
                 entries.remove(victim.key)
-                residentBytes = (residentBytes - victim.allocationBytes).coerceAtLeast(0L)
+                residentBytes -= physicalBytes.remove(victim.bitmap)
                 retired += victim
                 evictions += 1L
                 removed += 1
@@ -169,7 +175,7 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
         }
         retired.forEach { removed ->
             onEntryRemoved(removed)
-            removed.bitmap?.let(recycleGuard::retire)
+            removed.bitmap?.let(recycleGuard::release)
         }
         return count
     }
@@ -179,14 +185,17 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
     fun entryCount(): Int = synchronized(lock) { entries.size }
     fun residentBytes(): Long = synchronized(lock) { residentBytes }
     fun residentBytes(keys: Set<K>): Long = synchronized(lock) {
-        keys.sumOf { entries[it]?.allocationBytes ?: 0L }
+        val bitmaps = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<android.graphics.Bitmap, Boolean>())
+        keys.sumOf { key ->
+            entries[key]?.let { snapshot ->
+                if (snapshot.bitmap != null && bitmaps.add(snapshot.bitmap)) snapshot.allocationBytes else 0L
+            } ?: 0L
+        }
     }
     fun hitCount(): Long = synchronized(lock) { hits }
     fun missCount(): Long = synchronized(lock) { misses }
     fun evictionCount(): Long = synchronized(lock) { evictions }
     fun protectedEvictionAttemptCount(): Long = synchronized(lock) { protectedEvictionAttempts }
-
-    private fun entriesBitmapFor(key: K): android.graphics.Bitmap? = synchronized(lock) { entries[key]?.bitmap }
 
     private fun selectVictimLocked(
         incomingKey: K?,

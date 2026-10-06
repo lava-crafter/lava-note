@@ -643,6 +643,96 @@ class PdfRenderCoordinatorTest {
         assertEquals(0L, allocator.snapshot().grantedBytes)
     }
 
+    @Test
+    fun clearAndCloseDuringDrawKeepPhysicalChargeUntilLastPassEnds() {
+        listOf(false, true).forEach { close ->
+            val request = highRequest(0)
+            val allocator = RenderMemoryAllocator(request.estimatedBytes)
+            val coordinator = PdfRenderCoordinator(FakeRasterizer(), 1024, 1024,
+                memoryAllocator = allocator, memoryOwnerId = "draw-owner")
+            coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(request)))
+            assertTrue(eventually { coordinator.getHigh(request.key as PdfHighTileKey) != null })
+            val bitmap = coordinator.getHigh(request.key as PdfHighTileKey)!!.bitmap
+            val first = coordinator.acquireDrawPass()
+            val last = coordinator.acquireDrawPass()
+            try {
+                if (close) coordinator.close() else coordinator.clear()
+                assertFalse(bitmap.isRecycled)
+                assertEquals(bitmap.allocationByteCount.toLong(), allocator.snapshot().grantedBytes)
+                assertEquals(0, coordinator.snapshot().highCacheEntries)
+                val contender = allocator.registerConsumer("contender")
+                val denied = contender.reserve(com.lavacrafter.notes.ink.RenderMemoryAllocator.Request(
+                    "contender", "pane", null, RenderMemoryAllocator.ResourceKind.SCRATCH,
+                    RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH, null, 1, 1, tag = "blocked"))
+                assertTrue(denied is RenderMemoryAllocator.Reservation.Denied)
+                contender.close()
+                first.close()
+                assertEquals(request.estimatedBytes, allocator.snapshot().grantedBytes)
+                last.close()
+                assertTrue(bitmap.isRecycled)
+                assertEquals(0L, allocator.snapshot().grantedBytes)
+                assertEquals(0, allocator.snapshot().leaseCount)
+            } finally { first.close(); last.close(); coordinator.close() }
+        }
+    }
+
+    @Test
+    fun closeWithAllocatedInFlightOutputKeepsReservationThroughLateGuardedRetirement() {
+        val request = highRequest(0)
+        val allocator = RenderMemoryAllocator(request.estimatedBytes)
+        val started = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        lateinit var bitmap: Bitmap
+        val rasterizer = object : PdfRasterizer {
+            override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult {
+                bitmap = Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888)
+                started.countDown()
+                check(finish.await(5, TimeUnit.SECONDS))
+                return PdfBackendRenderResult.Success(bitmap)
+            }
+        }
+        val coordinator = PdfRenderCoordinator(rasterizer, 1024, 1024, memoryAllocator = allocator)
+        val pass = coordinator.acquireDrawPass()
+        try {
+            coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(request)))
+            assertTrue(started.await(2, TimeUnit.SECONDS))
+            coordinator.close()
+            assertEquals(request.estimatedBytes, allocator.snapshot().grantedBytes)
+            assertFalse(bitmap.isRecycled)
+            finish.countDown()
+            assertTrue(eventually { coordinator.measurementMemory()["inFlightReservedBytes"] == 0L })
+            assertFalse(bitmap.isRecycled)
+            assertEquals(request.estimatedBytes, allocator.snapshot().grantedBytes)
+            pass.close()
+            assertTrue(bitmap.isRecycled)
+            assertEquals(0L, allocator.snapshot().grantedBytes)
+        } finally { finish.countDown(); pass.close(); coordinator.close() }
+    }
+
+    @Test
+    fun cancellationBeforeWorkerEntryAndRasterizerExceptionBothReturnReservations() {
+        listOf(false, true).forEach { cancel ->
+            val request = highRequest(0)
+            val allocator = RenderMemoryAllocator(request.estimatedBytes)
+            val dispatcher = com.lavacrafter.notes.ink.QueuedRasterTestDispatcher()
+            val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + dispatcher)
+            val rasterizer = object : PdfRasterizer {
+                override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult {
+                    if (isCanceled()) return PdfBackendRenderResult.StaleOrCanceled
+                    error("injected native exception before allocation")
+                }
+            }
+            val coordinator = PdfRenderCoordinator(rasterizer, 1024, 1024, scope = scope, memoryAllocator = allocator)
+            coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(request)))
+            assertEquals(request.estimatedBytes, allocator.snapshot().grantedBytes)
+            if (cancel) coordinator.close()
+            dispatcher.runAll()
+            assertEquals(0L, allocator.snapshot().grantedBytes)
+            assertEquals(0, allocator.snapshot().leaseCount)
+            coordinator.close()
+        }
+    }
+
     private fun coordinator(
         rasterizer: FakeRasterizer,
         uptime: () -> Long = { System.currentTimeMillis() },

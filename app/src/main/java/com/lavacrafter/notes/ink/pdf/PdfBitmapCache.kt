@@ -1,6 +1,6 @@
 package com.lavacrafter.notes.ink.pdf
 
-import android.graphics.Bitmap
+import com.lavacrafter.notes.ink.RenderBitmapCacheBytes
 import java.util.LinkedHashMap
 
 internal enum class PdfCacheAdmission {
@@ -22,6 +22,7 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
     private val lock = Any()
     private val entries = LinkedHashMap<K, PdfBitmapSnapshot<K>>(16, 0.75f, true)
     private var residentBytes = 0L
+    private val physicalBytes = RenderBitmapCacheBytes()
     private var cacheHitCount = 0L
     private var cacheMissCount = 0L
     private var evictionCount = 0L
@@ -36,7 +37,7 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
             }
             if (snapshot.bitmap.isRecycled) {
                 entries.remove(key)
-                residentBytes = (residentBytes - snapshot.allocationBytes).coerceAtLeast(0L)
+                residentBytes -= physicalBytes.remove(snapshot.bitmap)
                 cacheMissCount += 1L
                 removed = snapshot
                 null
@@ -45,7 +46,7 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
                 snapshot
             }
         }
-        removed?.let(onEntryRemoved)
+        removed?.let { onEntryRemoved(it); recycleGuard.release(it.bitmap) }
         return result
     }
 
@@ -62,7 +63,7 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
         val retired = ArrayList<PdfBitmapSnapshot<K>>()
         val result = synchronized(lock) {
             val existing = entries[snapshot.key]
-            var projectedBytes = residentBytes - (existing?.allocationBytes ?: 0L) + incomingBytes
+            var projectedBytes = residentBytes + physicalBytes.replacementDelta(existing?.bitmap, snapshot.bitmap)
             while (projectedBytes > budgetBytes) {
                 val victim = selectVictimLocked(snapshot.key, protectedKeys, guardKeys)
                 if (victim == null) {
@@ -70,23 +71,23 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
                     return@synchronized PdfCacheAdmission.PROTECTED_NO_SPACE
                 }
                 entries.remove(victim.key)
-                val victimBytes = victim.allocationBytes
-                residentBytes = (residentBytes - victimBytes).coerceAtLeast(0L)
-                projectedBytes -= victimBytes
+                residentBytes -= physicalBytes.remove(victim.bitmap)
+                projectedBytes = residentBytes + physicalBytes.replacementDelta(existing?.bitmap, snapshot.bitmap)
                 evictionCount += 1L
                 retired += victim
             }
             entries.remove(snapshot.key)?.let { replaced ->
-                residentBytes = (residentBytes - replaced.allocationBytes).coerceAtLeast(0L)
+                residentBytes -= physicalBytes.remove(replaced.bitmap)
                 retired += replaced
             }
             entries[snapshot.key] = snapshot
-            residentBytes += incomingBytes
+            residentBytes += physicalBytes.add(snapshot.bitmap)
+            recycleGuard.retain(snapshot.bitmap)
             PdfCacheAdmission.ADMITTED
         }
         retired.forEach { removed ->
             onEntryRemoved(removed)
-            if (removed.bitmap !== snapshot.bitmap) recycleGuard.retire(removed.bitmap)
+            recycleGuard.release(removed.bitmap)
         }
         return result
     }
@@ -103,7 +104,7 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
             while (residentBytes > targetBytes.coerceAtLeast(0L)) {
                 val victim = entries.entries.firstOrNull { it.key !in protectedKeys }?.value ?: break
                 entries.remove(victim.key)
-                residentBytes = (residentBytes - victim.allocationBytes).coerceAtLeast(0L)
+                residentBytes -= physicalBytes.remove(victim.bitmap)
                 evictionCount += 1L
                 count += 1
                 retired += victim
@@ -112,7 +113,7 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
         }
         retired.forEach { removed ->
             onEntryRemoved(removed)
-            recycleGuard.retire(removed.bitmap)
+            recycleGuard.release(removed.bitmap)
         }
         return removed
     }
@@ -123,7 +124,7 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
             val victims = entries.entries.filter { predicate(it.key) }.map { it.value }
             victims.forEach { victim ->
                 entries.remove(victim.key)
-                residentBytes = (residentBytes - victim.allocationBytes).coerceAtLeast(0L)
+                residentBytes -= physicalBytes.remove(victim.bitmap)
                 evictionCount += 1L
                 retired += victim
             }
@@ -131,7 +132,7 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
         }
         retired.forEach { removed ->
             onEntryRemoved(removed)
-            recycleGuard.retire(removed.bitmap)
+            recycleGuard.release(removed.bitmap)
         }
         return removed
     }
@@ -153,7 +154,7 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
                 .map { it.value }
             victims.forEach { victim ->
                 entries.remove(victim.key)
-                residentBytes = (residentBytes - victim.allocationBytes).coerceAtLeast(0L)
+                residentBytes -= physicalBytes.remove(victim.bitmap)
                 evictionCount += 1L
                 retired += victim
             }
@@ -161,7 +162,7 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
         }
         retired.forEach { removed ->
             onEntryRemoved(removed)
-            recycleGuard.retire(removed.bitmap)
+            recycleGuard.release(removed.bitmap)
         }
         return removed
     }

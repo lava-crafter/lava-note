@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * The broker owns admission and byte accounting only. Consumers continue to own cache eviction,
  * raster scheduling, and bitmap lifetime. No consumer callback is invoked while [lock] is held.
+ * Granted bytes cover only connected, controlled allocations, not all process/native/GPU memory.
  */
 internal class RenderMemoryAllocator(
     val capBytes: Long,
@@ -39,6 +40,7 @@ internal class RenderMemoryAllocator(
     enum class Residency {
         TRANSIENT,
         RESIDENT,
+        RETIRED,
     }
 
     enum class DeniedReason {
@@ -108,6 +110,7 @@ internal class RenderMemoryAllocator(
         val grantedBytes: Long,
         val transientBytes: Long,
         val residentBytes: Long,
+        val retiredBytes: Long,
         val leaseCount: Int,
         val consumerCount: Int,
         val totalVisibleExactWorkingSetBytes: Long,
@@ -148,6 +151,9 @@ internal class RenderMemoryAllocator(
         fun transfer(lease: Lease, residency: Residency): Boolean =
             !closed.get() && transferInternal(consumerId, lease, residency)
 
+        /** Retirement is physical cleanup and remains legal after owner shutdown. */
+        fun retireLease(lease: Lease): Boolean = transferInternal(consumerId, lease, Residency.RETIRED)
+
         /** Updates priority/identity metadata without changing the granted byte count. */
         fun retag(lease: Lease, request: Request): Boolean {
             require(request.ownerId == ownerId) { "Request owner does not match consumer handle" }
@@ -173,6 +179,7 @@ internal class RenderMemoryAllocator(
 
         fun unregisterConsumer() = close()
 
+        /** Stop admission/callbacks, not physical ownership. Outstanding leases require release. */
         override fun close() {
             if (closed.compareAndSet(false, true)) unregisterInternal(consumerId)
         }
@@ -228,13 +235,15 @@ internal class RenderMemoryAllocator(
     fun snapshot(includeShadowAccounting: Boolean = true): Snapshot {
         val base = synchronized(lock) {
             val resident = leases.values.sumBytes { it.request.residency == Residency.RESIDENT }
-            val transient = (grantedBytes - resident).coerceAtLeast(0L)
+            val retired = leases.values.sumBytes { it.request.residency == Residency.RETIRED }
+            val transient = (grantedBytes - resident - retired).coerceAtLeast(0L)
             Snapshot(
                 generation = generation,
                 capBytes = capBytes,
                 grantedBytes = grantedBytes,
                 transientBytes = transient,
                 residentBytes = resident,
+                retiredBytes = retired,
                 leaseCount = leases.size,
                 consumerCount = consumers.size,
                 totalVisibleExactWorkingSetBytes = visibleExactWorkingSetBytesLocked(),
@@ -289,7 +298,7 @@ internal class RenderMemoryAllocator(
         val reason = when {
             effectiveCap < capBytes -> DeniedReason.HEADROOM_RESERVED
             leases.values.any {
-                it.request.reclaimable && it.request.priority.order > request.priority.order
+                it.consumerId in consumers && it.request.reclaimable && it.request.priority.order > request.priority.order
             } -> DeniedReason.LOWER_PRIORITY_MEMORY_PENDING_RECLAIM
             else -> DeniedReason.CAP_EXHAUSTED
         }
@@ -308,42 +317,34 @@ internal class RenderMemoryAllocator(
     }
 
     private fun resizeInternal(consumerId: Long, lease: Lease, actualBytes: Long): Boolean {
-        val current = synchronized(lock) {
-            leases[lease.id]?.takeIf { it.consumerId == consumerId && it.lease === lease }?.request
-        } ?: return false
-        if (actualBytes <= current.bytes) {
-            val callbacks = synchronized(lock) {
-                val record = leases[lease.id] ?: return@synchronized CallbackBatch()
-                val released = record.request.bytes - actualBytes
-                record.request = record.request.copy(bytes = actualBytes)
-                grantedBytes = (grantedBytes - released).coerceAtLeast(0L)
-                generation += 1L
-                budgetCallbacksLocked()
-            }
-            invokeCallbacks(callbacks)
-            return true
+        val reclaim = synchronized(lock) {
+            val record = leases[lease.id]?.takeIf { it.consumerId == consumerId && it.lease === lease }
+                ?: return false
+            val growth = actualBytes - record.request.bytes
+            if (growth > 0L) reclaimCallbacksLocked(consumerId,
+                record.request.copy(bytes = growth, tag = "${record.request.tag}#resize"))
+            else CallbackBatch()
         }
-
-        val growth = actualBytes - current.bytes
-        val growthRequest = current.copy(bytes = growth, tag = "${current.tag}#resize")
-        val callbacks = synchronized(lock) { reclaimCallbacksLocked(consumerId, growthRequest) }
-        invokeCallbacks(callbacks)
-        return synchronized(lock) {
-            val record = leases[lease.id] ?: return@synchronized false
-            if (record.consumerId != consumerId || record.lease !== lease) return@synchronized false
-            val effectiveCap = effectiveCapFor(record.request.priority)
-            if (growth > effectiveCap - grantedBytes) {
-                waitingConsumers[consumerId] = WaitingRequest(record.request.priority, growth)
+        invokeCallbacks(reclaim)
+        val (resized, notifications) = synchronized(lock) {
+            val record = leases[lease.id]?.takeIf { it.consumerId == consumerId && it.lease === lease }
+                ?: return false
+            // Reclaim callbacks and concurrent resizes can change this very lease.
+            val delta = actualBytes - record.request.bytes
+            if (delta > 0L && delta > effectiveCapFor(record.request.priority) - grantedBytes) {
+                waitingConsumers[consumerId] = WaitingRequest(record.request.priority, delta)
                 deniedCount += 1L
-                false
+                false to CallbackBatch()
             } else {
                 record.request = record.request.copy(bytes = actualBytes)
-                grantedBytes += growth
+                grantedBytes += delta
                 waitingConsumers.remove(consumerId)
                 generation += 1L
-                true
+                true to if (delta < 0L) budgetCallbacksLocked() else CallbackBatch()
             }
         }
+        invokeCallbacks(notifications)
+        return resized
     }
 
     private fun transferInternal(consumerId: Long, lease: Lease, residency: Residency): Boolean = synchronized(lock) {
@@ -389,11 +390,9 @@ internal class RenderMemoryAllocator(
 
     private fun unregisterInternal(consumerId: Long) {
         val callbacks = synchronized(lock) {
-            val removed = consumers.remove(consumerId) ?: return@synchronized CallbackBatch()
-            val owned = leases.values.filter { it.consumerId == removed.id }
-            owned.forEach { record -> leases.remove(record.lease.id) }
-            pendingReclaimLeaseIds.removeAll(owned.mapTo(linkedSetOf()) { it.lease.id })
-            grantedBytes = (grantedBytes - owned.sumOf { it.request.bytes }).coerceAtLeast(0L)
+            consumers.remove(consumerId) ?: return@synchronized CallbackBatch()
+            // A closed owner may still have native output in flight or draw-guarded retirement.
+            // Removing callbacks/working sets must not create fictitious admission capacity.
             waitingConsumers.remove(consumerId)
             generation += 1L
             budgetCallbacksLocked()
@@ -410,7 +409,7 @@ internal class RenderMemoryAllocator(
         var selectedBytes = 0L
         val selected = leases.values.asSequence()
             .filter { record ->
-                record.lease.id !in pendingReclaimLeaseIds && record.request.reclaimable &&
+                record.consumerId in consumers && record.lease.id !in pendingReclaimLeaseIds && record.request.reclaimable &&
                     record.request.priority.order > incoming.priority.order
             }
             .sortedWith(

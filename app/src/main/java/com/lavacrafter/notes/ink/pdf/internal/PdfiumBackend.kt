@@ -129,7 +129,7 @@ internal class PdfiumBackend(context: Context) {
         if (isCanceled()) return PdfBackendRenderResult.StaleOrCanceled
         if (pageIndex !in 0 until handle.pageCount) return PdfBackendRenderResult.InvalidPage
         val bitmap = try {
-            Bitmap.createBitmap(clampDimension(widthPx), clampDimension(heightPx), Bitmap.Config.ARGB_8888)
+            com.lavacrafter.notes.ink.RenderBitmapAllocation.create(clampDimension(widthPx), clampDimension(heightPx))
         } catch (oom: OutOfMemoryError) {
             Log.w(TAG, "Bitmap allocation failed for page=$pageIndex", oom)
             return PdfBackendRenderResult.OutOfMemory

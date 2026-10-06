@@ -98,6 +98,7 @@ PDF_MOTION_REGRESSION_TEST_CLASSES = (
 )
 RENDER_MEMORY_TEST_CLASSES = (
     "com.lavacrafter.notes.ink.RenderMemoryAllocatorMultiPaneDeviceTest",
+    "com.lavacrafter.notes.ink.RenderBitmapLifetimeDeviceTest",
 )
 PDF_PERFORMANCE_LOG_TAGS = (
     "PageBackgroundRenderer",

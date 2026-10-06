@@ -1,6 +1,5 @@
 package com.lavacrafter.notes.ink.history
 
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
 import androidx.ink.brush.ExperimentalInkCustomBrushApi
@@ -28,7 +27,7 @@ internal class AndroidHistoryRasterizer(
         if (renderable.isEmpty()) return HistoryRasterResult.Success(null, emptySet())
 
         val bitmap = try {
-            Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888)
+            com.lavacrafter.notes.ink.RenderBitmapAllocation.create(request.widthPx, request.heightPx)
         } catch (_: OutOfMemoryError) {
             return HistoryRasterResult.Failure
         }
