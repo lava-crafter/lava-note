@@ -7,6 +7,7 @@ import java.time.LocalTime
 import java.time.ZoneId
 
 enum class TagSelection { SINGLE, MULTIPLE }
+@kotlinx.serialization.Serializable
 enum class TextFormat { PLAIN, MARKDOWN }
 enum class TaskSort { MANUAL, DUE, CREATED, MODIFIED, TITLE }
 

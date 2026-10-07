@@ -1,0 +1,206 @@
+package com.lavacrafter.notes.tasks.editor.ui
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.activity.compose.BackHandler
+import com.lavacrafter.notes.buildFolderTree
+import com.lavacrafter.notes.ui.design.component.LavaDialog
+import com.lavacrafter.notes.ui.design.component.LavaSegment
+import com.lavacrafter.notes.ui.design.component.LavaSegmentedSelector
+import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.markdown.*
+import com.lavacrafter.notes.references.*
+import com.lavacrafter.notes.tasks.domain.*
+import com.lavacrafter.notes.tasks.editor.*
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.Instant
+
+/** State-driven editor form, intentionally independent of navigation and ViewModel. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun TaskEditorScreen(
+    state: TaskEditorUiState,
+    choices: List<ResolvedTarget>,
+    folders: List<FolderEntity>,
+    presentations: TargetPresentations,
+    time: TaskTime,
+    onEdit: ((TaskEditValues) -> TaskEditValues) -> Unit,
+    onSave: () -> Unit,
+    onRequestLeave: (EditorAction) -> Unit,
+    onResolveLeave: (LeaveChoice) -> Unit,
+    onReloadLatest: () -> Unit,
+    onDismissError: () -> Unit,
+    onAddTarget: (ObjectIdentity, String, EditorLink?) -> Unit,
+    onRemoveLink: (EditorLink) -> Unit,
+    onCreateLinkedNote: (String, Long?, String) -> Unit,
+    modifier: Modifier = Modifier,
+    linkPolicy: TaskLinkPolicy = TaskLinkPolicy.library(),
+    extensionContent: @Composable ColumnScope.() -> Unit = {},
+) {
+    var showReloadConfirm by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val session = state.session
+    val value = session?.value
+    val enabled = !state.loading && !state.busy && value != null
+    var descriptionPreview by remember { mutableStateOf(false) }
+    var materialsPreview by remember { mutableStateOf(false) }
+    var descriptionDoc by remember(value?.description) { mutableStateOf<MarkdownDocument?>(null) }
+    var materialsDoc by remember(value?.materials) { mutableStateOf<MarkdownDocument?>(null) }
+    LaunchedEffect(value?.description, value?.descriptionFormat, descriptionPreview) {
+        descriptionDoc = if (descriptionPreview && value?.descriptionFormat == TextFormat.MARKDOWN) MarkdownEngine.parse(value.description) else null
+    }
+    LaunchedEffect(value?.materials, value?.materialsFormat, materialsPreview) {
+        materialsDoc = if (materialsPreview && value?.materialsFormat == TextFormat.MARKDOWN) MarkdownEngine.parse(value.materials) else null
+    }
+    val dateText = value?.dueDateInput ?: value?.dueAtUtcMillis?.let { time.dateOf(it).toString() }.orEmpty()
+    val clockText = value?.dueTimeInput ?: value?.dueAtUtcMillis?.takeUnless { value.dueDateOnly }?.let { Instant.ofEpochMilli(it).atZone(time.zone()).toLocalTime().toString() }.orEmpty()
+    var dateError by rememberSaveable { mutableStateOf<String?>(null) }
+    var pickerRole by remember { mutableStateOf<String?>(null) }
+    var replacing by remember { mutableStateOf<EditorLink?>(null) }
+    var createRole by remember { mutableStateOf<String?>(null) }
+    var newTitle by remember { mutableStateOf("") }
+    var folderId by remember { mutableStateOf<Long?>(null) }
+    val dateDirty = value?.dueDateInput != null || value?.dueTimeInput != null
+    val dateInvalid = dateDirty && runCatching {
+        if (dateText.isBlank()) require(clockText.isBlank())
+        else { LocalDate.parse(dateText.trim()); if (clockText.isNotBlank()) LocalTime.parse(clockText.trim()) }
+    }.isFailure
+    val requestLeaveSafely = onRequestLeave
+    androidx.activity.compose.BackHandler(enabled = !state.busy) { requestLeaveSafely(EditorAction.Close) }
+    Column(modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(stringResource(com.lavacrafter.notes.R.string.task_editor_title), style = MaterialTheme.typography.headlineSmall)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = { onRequestLeave(EditorAction.Close) }, enabled = !state.busy) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_close)) }
+            Button(onClick = onSave, enabled = enabled && value!!.title.isNotBlank() && !dateInvalid, modifier = Modifier.testTag("task-editor-save")) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_save)) }
+        }
+        if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        state.error?.let { message -> Row { Text(message, Modifier.weight(1f), color = MaterialTheme.colorScheme.error); TextButton(onClick = onDismissError) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_dismiss)) } } }
+        if (state.session == null && !state.loading && !showReloadConfirm) {
+            TextButton(onClick = { showReloadConfirm = true }) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_reload)) }
+        }
+        if (state.conflicts.isNotEmpty()) {
+            Text(stringResource(com.lavacrafter.notes.R.string.task_editor_conflicts, state.conflicts.joinToString()), color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = { showReloadConfirm = true }) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_reload)) }
+        }
+        if (value != null) {
+            OutlinedTextField(value.title, { text -> onEdit { it.copy(title = text) } }, label = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_title_label)) }, singleLine = true, enabled = enabled, modifier = Modifier.fillMaxWidth().testTag("task-editor-title"))
+            Text(stringResource(com.lavacrafter.notes.R.string.task_editor_description), style = MaterialTheme.typography.titleMedium)
+            FormatPicker(value.descriptionFormat, { format -> onEdit { it.copy(descriptionFormat = format) } }, enabled)
+            Row { TextButton(onClick = { descriptionPreview = false }, modifier = Modifier.testTag("task-editor-source")) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_source)) }; TextButton(onClick = { descriptionPreview = true }, modifier = Modifier.testTag("task-editor-preview")) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_preview)) } }
+            if (!descriptionPreview) OutlinedTextField(value.description, { text -> onEdit { it.copy(description = text) } }, label = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_description_text)) }, enabled = enabled, minLines = 3, modifier = Modifier.fillMaxWidth())
+             else if (value.descriptionFormat == TextFormat.MARKDOWN) descriptionDoc?.let { MarkdownContent(it, { requestLeaveSafely(EditorAction.OpenWebLink(it)) }, Modifier.fillMaxWidth()) } else PlainTextContent(value.description, { requestLeaveSafely(EditorAction.OpenWebLink(it)) }, Modifier.fillMaxWidth())
+            Text(stringResource(com.lavacrafter.notes.R.string.task_editor_materials), style = MaterialTheme.typography.titleMedium)
+            FormatPicker(value.materialsFormat, { format -> onEdit { it.copy(materialsFormat = format) } }, enabled)
+            Row { TextButton(onClick = { materialsPreview = false }) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_source)) }; TextButton(onClick = { materialsPreview = true }) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_preview)) } }
+            if (!materialsPreview) OutlinedTextField(value.materials, { text -> onEdit { it.copy(materials = text) } }, label = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_materials_text)) }, enabled = enabled, minLines = 3, modifier = Modifier.fillMaxWidth())
+            else if (value.materialsFormat == TextFormat.MARKDOWN) materialsDoc?.let { MarkdownContent(it, { requestLeaveSafely(EditorAction.OpenWebLink(it)) }, Modifier.fillMaxWidth()) } else PlainTextContent(value.materials, { requestLeaveSafely(EditorAction.OpenWebLink(it)) }, Modifier.fillMaxWidth())
+            Text(stringResource(com.lavacrafter.notes.R.string.task_editor_due), style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(dateText, { text -> onEdit { it.copy(dueDateInput = text, dueTimeInput = clockText) }; dateError = null }, label = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_date)) }, enabled = enabled, isError = dateInvalid, modifier = Modifier.fillMaxWidth().testTag("task-editor-date"))
+            OutlinedTextField(clockText, { text -> onEdit { it.copy(dueDateInput = dateText, dueTimeInput = text) }; dateError = null }, label = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_time)) }, enabled = enabled, isError = dateInvalid, modifier = Modifier.fillMaxWidth().testTag("task-editor-time"))
+            dateError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (dateInvalid && dateError == null) Text(stringResource(com.lavacrafter.notes.R.string.task_editor_invalid_date), color = MaterialTheme.colorScheme.error)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(enabled = enabled, onClick = {
+                    try { val date = LocalDate.parse(dateText.trim()); val clock = clockText.trim().takeIf(String::isNotBlank)?.let(LocalTime::parse); onEdit { it.copy(dueAtUtcMillis = time.input(date, clock), dueDateOnly = clock == null, dueDateInput = null, dueTimeInput = null) }; dateError = null }
+                    catch (_: Exception) { dateError = context.getString(com.lavacrafter.notes.R.string.task_editor_invalid_date) }
+                }) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_apply_date)) }
+                TextButton(enabled = enabled, onClick = { dateError = null; onEdit { it.copy(dueAtUtcMillis = null, dueDateOnly = false, dueDateInput = null, dueTimeInput = null) } }) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_clear)) }
+            }
+            if (state.snapshot != null) state.snapshot.groups.values.forEach { group ->
+                Text(group.name, style = MaterialTheme.typography.titleSmall)
+                state.snapshot.tags.values.filter { it.groupId == group.id }.forEach { tag ->
+                val checked = tag.id in value.tagIds
+                val locked = !checked && !tag.enabled
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Checkbox(checked, { selected -> onEdit { v ->
+                 val ids = if (!selected) v.tagIds - tag.id else if (group.selection == TagSelection.SINGLE)
+                            v.tagIds - state.snapshot.tags.values.filter { it.groupId == tag.groupId }.map { it.id }.toSet() + tag.id
+                        else v.tagIds + tag.id
+                        v.copy(tagIds = ids)
+                    } }, enabled = enabled && !locked)
+                    Text(tag.name + if (!tag.enabled && checked) " (${stringResource(com.lavacrafter.notes.R.string.task_editor_existing_disabled)})" else if (!tag.enabled) " (${stringResource(com.lavacrafter.notes.R.string.task_editor_disabled)})" else "")
+                }
+                }
+            }
+             LinkSection(TaskLinkRoles.DESCRIPTION, state, presentations, enabled, { requestLeaveSafely(EditorAction.OpenTarget(it)) },
+                onPick = { pickerRole = TaskLinkRoles.DESCRIPTION; replacing = it }, onRemove = onRemoveLink, onCreate = { createRole = TaskLinkRoles.DESCRIPTION })
+             LinkSection(TaskLinkRoles.MATERIAL, state, presentations, enabled, { requestLeaveSafely(EditorAction.OpenTarget(it)) },
+                onPick = { pickerRole = TaskLinkRoles.MATERIAL; replacing = it }, onRemove = onRemoveLink, onCreate = { createRole = TaskLinkRoles.MATERIAL })
+            if (pickerRole != null) AlertDialog(onDismissRequest = { pickerRole = null }, title = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_choose_target)) },
+                text = { Column(Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.65f).dp).verticalScroll(rememberScrollState())) { choices.filter { linkPolicy.supports(pickerRole!!, it.identity.kind) }.forEach { target -> val p = presentations.present(target); TextButton(enabled = p.availability == TargetAvailability.ACTIVE, onClick = { onAddTarget(target.identity, pickerRole!!, replacing); pickerRole = null }) { Text("${p.label} · ${p.kindLabel} · ${availabilityLabel(p.availability)}") } } } },
+                confirmButton = { TextButton(onClick = { pickerRole = null }) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_cancel)) } })
+            createRole?.let { role -> AlertDialog(onDismissRequest = { createRole = null; newTitle = "" }, title = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_create_note)) }, text = {
+                Column(Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.65f).dp).verticalScroll(rememberScrollState())) {
+                    OutlinedTextField(newTitle, { newTitle = it }, label = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_note_title)) }, singleLine = true)
+                    TextButton(onClick = { folderId = null }) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_library_root)) }
+                    buildFolderTree(folders.filter { it.deletedAt == null }).forEach { node ->
+                        val folder = node.folder
+                        TextButton(onClick = { folderId = folder.id }) { Text("${"  ".repeat(node.depth)}${folder.name}" + if (folder.id == folderId) " ✓" else "") }
+                    }
+                }
+            }, confirmButton = { TextButton(enabled = enabled && newTitle.isNotBlank(), onClick = { onCreateLinkedNote(newTitle, folderId, role); createRole = null; newTitle = "" }) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_create)) } }, dismissButton = { TextButton(onClick = { createRole = null; newTitle = "" }) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_cancel)) } })
+            }
+        }
+        extensionContent()
+        if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    }
+    state.pendingAction?.let { AlertDialog(onDismissRequest = { onResolveLeave(LeaveChoice.STAY) }, title = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_leave_title)) }, text = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_leave_message)) },
+        confirmButton = { TextButton(enabled = !state.busy, onClick = { onResolveLeave(LeaveChoice.SAVE) }, modifier = Modifier.testTag("task-editor-leave-save")) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_leave_save)) } },
+        dismissButton = { Row { TextButton(enabled = !state.busy, onClick = { onResolveLeave(LeaveChoice.DISCARD) }, modifier = Modifier.testTag("task-editor-leave-discard")) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_leave_discard)) }; TextButton(onClick = { onResolveLeave(LeaveChoice.STAY) }, modifier = Modifier.testTag("task-editor-leave-stay")) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_leave_stay)) } } }) }
+    if (showReloadConfirm) LavaDialog(
+        onDismissRequest = { showReloadConfirm = false },
+        title = stringResource(com.lavacrafter.notes.R.string.task_editor_reload_title),
+        text = stringResource(com.lavacrafter.notes.R.string.task_editor_reload_message),
+        confirmLabel = stringResource(com.lavacrafter.notes.R.string.task_editor_reload),
+        confirmEnabled = !state.busy,
+        destructive = true,
+        onConfirm = { showReloadConfirm = false; onReloadLatest() },
+    )
+}
+
+@Composable private fun FormatPicker(format: TextFormat, set: (TextFormat) -> Unit, enabled: Boolean) {
+    LavaSegmentedSelector(
+        options = listOf(
+            LavaSegment(TextFormat.PLAIN, stringResource(com.lavacrafter.notes.R.string.task_editor_plain), enabled = enabled),
+            LavaSegment(TextFormat.MARKDOWN, stringResource(com.lavacrafter.notes.R.string.task_editor_markdown), enabled = enabled),
+        ),
+        selected = format,
+        onSelectionChange = set,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable private fun LinkSection(role: String, state: TaskEditorUiState, presentations: TargetPresentations, enabled: Boolean, onOpen: (EditorLink) -> Unit, onPick: (EditorLink?) -> Unit, onRemove: (EditorLink) -> Unit, onCreate: () -> Unit) {
+    Text(stringResource(if (role == TaskLinkRoles.DESCRIPTION) com.lavacrafter.notes.R.string.task_editor_description_link else com.lavacrafter.notes.R.string.task_editor_materials), style = MaterialTheme.typography.titleMedium)
+    state.resolvedLinks.filter { it.link.role == role }.forEach { resolved ->
+        val p = presentations.present(resolved.target)
+        val inactive = resolved.link.invalidated || p.availability != TargetAvailability.ACTIVE
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text("${p.label} · ${p.kindLabel}" + if (inactive) " · ${availabilityLabel(p.availability)}" else "", Modifier.weight(1f))
+            if (!inactive) TextButton(onClick = { onOpen(resolved.link) }) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_open)) }
+            else Text(stringResource(com.lavacrafter.notes.R.string.task_editor_unavailable), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton(enabled = enabled, onClick = { onRemove(resolved.link) }) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_remove)) }
+            if (inactive) TextButton(enabled = enabled, onClick = { onPick(resolved.link) }) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_reconnect)) }
+        }
+    }
+    Row { TextButton(enabled = enabled, onClick = { onPick(null) }, modifier = Modifier.testTag("task-editor-add-$role")) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_add_target)) }; TextButton(enabled = enabled, onClick = onCreate, modifier = Modifier.testTag("task-editor-create-$role")) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_create_note)) } }
+}
+
+@Composable private fun availabilityLabel(value: TargetAvailability): String = stringResource(when (value) {
+    TargetAvailability.ACTIVE -> com.lavacrafter.notes.R.string.task_editor_active
+    TargetAvailability.IN_TRASH -> com.lavacrafter.notes.R.string.task_editor_in_trash
+    TargetAvailability.MISSING -> com.lavacrafter.notes.R.string.task_editor_missing
+    TargetAvailability.UNSUPPORTED -> com.lavacrafter.notes.R.string.task_editor_unsupported
+})

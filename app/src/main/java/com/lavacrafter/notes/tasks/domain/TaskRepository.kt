@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.tasks.domain
 
 import com.lavacrafter.notes.references.*
+import com.lavacrafter.notes.tasks.editor.*
 import java.time.LocalDate
 import java.util.Locale
 import java.util.UUID
@@ -11,7 +12,7 @@ class TaskRepository(
     val time: TaskTime = TaskTime(),
     private val targets: TargetResolvers,
     private val newId: () -> String = { UUID.randomUUID().toString() },
-    private val linkPolicy: TaskLinkPolicy = TaskLinkPolicy.library(),
+    val linkPolicy: TaskLinkPolicy = TaskLinkPolicy.library(),
 ) : ReverseReferenceQuery, TargetLifecycle {
     suspend fun snapshot() = store.snapshot()
     suspend fun project(boardId: String, filter: TaskFilter = TaskFilter(), highlight: DateHighlight = DateHighlight.None) =
@@ -26,8 +27,11 @@ class TaskRepository(
     }
 
     suspend fun create(input: NewTask, boardId: String? = null, columnKey: String? = null): String = write {
+        createTask(input, boardId, columnKey)
+    }
+
+    private suspend fun Mutation.createTask(input: NewTask, boardId: String?, columnKey: String?, id: String = newId()): String {
         val board = board(boardId ?: state.roles.globalBoardId)
-        val id = newId()
         require(id !in state.tasks)
         val task = TaskRecord(id, title(input.title), now, now, input.description, input.descriptionFormat,
             input.materials, input.materialsFormat, input.dueAtUtcMillis, input.dueDateOnly && input.dueAtUtcMillis != null)
@@ -43,7 +47,72 @@ class TaskRepository(
         replaceLinks(id, input.links)
         appendInProjectedColumns(id, board)
         if (board.id != state.roles.globalBoardId) appendInProjectedColumns(id, board(state.roles.globalBoardId))
-        id
+        return id
+    }
+
+    suspend fun editorSeed(boardId: String? = null, columnKey: String? = null): TaskEditValues {
+        val snapshot = store.snapshot()
+        val preview = Mutation(snapshot, time.now())
+        val id = preview.createTask(NewTask("Editor seed"), boardId, columnKey)
+        return TaskEditValues.from(preview.state, id).copy(title = "")
+    }
+
+    /** One transaction reads the latest record, checks conflicts, and commits only user-edited fields. */
+    suspend fun saveEditor(session: TaskEditorSession): EditorCommit = write {
+        val input = session.value
+        val normalizedDue = if (input.dueDateInput != null || input.dueTimeInput != null) {
+            val date = input.dueDateInput.orEmpty().trim()
+            val clock = input.dueTimeInput.orEmpty().trim()
+            if (date.isEmpty()) {
+                require(clock.isEmpty()) { "Enter a date before a time" }
+                input.copy(dueAtUtcMillis = null, dueDateOnly = false)
+            } else {
+                val localTime = clock.takeIf { it.isNotEmpty() }?.let(java.time.LocalTime::parse)
+                input.copy(dueAtUtcMillis = time.input(LocalDate.parse(date), localTime), dueDateOnly = localTime == null)
+            }
+        } else input
+        val draft = normalizedDue.copy(title = title(input.title), dueDateInput = null, dueTimeInput = null)
+        val id = session.taskId ?: session.creationId
+        val existing = state.tasks[id]
+        if (session.baseline == null && existing != null) {
+            // A crash between Room commit and draft-file cleanup must not create a second task.
+            if (existing.deletedAtUtcMillis != null) return@write EditorCommit.Conflict(setOf("deleted"))
+            val current = TaskEditValues.from(state, id)
+            fun semantic(value: TaskEditValues) = value.copy(links = value.links.map { it.copy(id = null) }
+                .sortedWith(compareBy({ it.role }, { it.target.kind }, { it.target.id })))
+            return@write if (semantic(current) == semantic(draft)) EditorCommit.Saved(id, current)
+                else EditorCommit.Conflict(setOf("creation"))
+        }
+        if (session.baseline != null && (existing == null || existing.deletedAtUtcMillis != null))
+            return@write EditorCommit.Conflict(setOf(if (existing == null) "missing" else "deleted"))
+        val desired = if (session.baseline != null) {
+            val merged = TaskEditorMerge.merge(session.baseline, draft, TaskEditValues.from(state, id), state)
+            if (merged.conflicts.isNotEmpty()) return@write EditorCommit.Conflict(merged.conflicts)
+            merged.value
+        } else draft
+        checkSelection(desired.tagIds)
+        if (session.baseline == null) {
+            // Column/default initialization occurs first; the explicit form values, including an empty status, win.
+            createTask(NewTask(desired.title), session.boardId, session.columnKey, id)
+        }
+        val task = active(id)
+        put(task.copy(title = desired.title, description = desired.description, descriptionFormat = desired.descriptionFormat,
+            materials = desired.materials, materialsFormat = desired.materialsFormat,
+            dueAtUtcMillis = desired.dueAtUtcMillis, dueDateOnly = desired.dueDateOnly && desired.dueAtUtcMillis != null))
+        val beforeTags = state.tagsFor(id).map { it.id }.toSet()
+        // Add single-select tags before removal so completion retains the previous status correctly.
+        (desired.tagIds - beforeTags).forEach { addTag(id, it) }
+        (beforeTags - desired.tagIds).forEach { removeTag(id, it) }
+        val reconnects = desired.links.filter { it.id == null && !it.invalidated }
+        val oldPlaceholders = state.references.filter { old -> old.source == source(id) && old.invalidated &&
+            reconnects.any { it.target == old.target && it.role == old.role } }.toSet()
+        state = state.copy(references = state.references - oldPlaceholders)
+        replaceLinks(id, desired.links.map { TaskLinkInput(it.target, it.role) })
+        if (session.baseline == null) {
+            appendInProjectedColumns(id, board(session.boardId ?: state.roles.globalBoardId))
+            if (session.boardId != null && session.boardId != state.roles.globalBoardId) appendInProjectedColumns(id, board(state.roles.globalBoardId))
+        }
+        EditorCommit.Saved(id, TaskEditValues.from(state, id))
     }
 
     suspend fun copy(taskId: String, boardId: String, columnKey: String? = null): String {

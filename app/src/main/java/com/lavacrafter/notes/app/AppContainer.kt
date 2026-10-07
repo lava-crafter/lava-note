@@ -25,6 +25,20 @@ class AppContainer(context: Context) {
     private val database = AppDatabase.getDatabase(applicationContext)
     val noteDao = database.noteDao()
     val targetResolvers = com.lavacrafter.notes.data.tasks.libraryTargetResolvers(noteDao)
+    val taskDraftStore = com.lavacrafter.notes.tasks.editor.FileTaskDraftStore(
+        java.io.File(applicationContext.noBackupFilesDir, "tasks/drafts"),
+    )
+    val targetChoiceSources = com.lavacrafter.notes.references.libraryTargetChoices(noteDao)
+    val targetPresentations = com.lavacrafter.notes.references.TargetPresentations(listOf(
+        presentation(com.lavacrafter.notes.references.ObjectKinds.NOTE, com.lavacrafter.notes.R.string.reference_kind_note),
+        presentation(com.lavacrafter.notes.references.ObjectKinds.FOLDER, com.lavacrafter.notes.R.string.reference_kind_folder),
+    ))
+    private fun presentation(kind: String, label: Int) = object : com.lavacrafter.notes.references.TargetPresentationAdapter {
+        override val kind = kind
+        override fun present(target: com.lavacrafter.notes.references.ResolvedTarget) = com.lavacrafter.notes.references.PresentedTarget(
+            target.title ?: target.identity.id, applicationContext.getString(label), target.availability,
+        )
+    }
     val taskRepository = com.lavacrafter.notes.tasks.domain.TaskRepository(
         com.lavacrafter.notes.data.tasks.RoomTaskStore(database),
         targets = targetResolvers,
@@ -88,6 +102,10 @@ class AppContainer(context: Context) {
         workspaceRepository = workspaceRepository,
         mathPageStateStore = mathPageStateStore,
         taskRepository = taskRepository,
+        taskDraftStore = taskDraftStore,
+        targetResolvers = targetResolvers,
+        targetChoiceSources = targetChoiceSources,
+        targetPresentations = targetPresentations,
     )
 
     suspend fun publishPreview(noteId: Long, result: NotePreviewGenerationResult) {

@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.references
 
 /** Versionable identities, deliberately independent of tasks and Room entities. */
+@kotlinx.serialization.Serializable
 data class ObjectIdentity(val kind: String, val id: String)
 
 object ObjectKinds {
@@ -30,6 +31,20 @@ interface TargetResolver {
 interface TargetOpener {
     val kind: String
     suspend fun open(target: ResolvedTarget)
+}
+
+/** UI-scoped dispatch: re-resolve immediately before using the existing navigation adapter. */
+class TargetOpeners(private val resolvers: TargetResolvers, openers: List<TargetOpener>) {
+    private val adapters = openers.associateBy { it.kind }.also { require(it.size == openers.size) }
+    suspend fun open(identity: ObjectIdentity) {
+        val resolved = resolvers.resolve(identity)
+        require(resolved.availability == TargetAvailability.ACTIVE) { "Target is unavailable" }
+        requireNotNull(adapters[identity.kind]) { "Opening this target kind is unsupported" }.open(resolved)
+    }
+    suspend fun open(reference: ObjectReference) {
+        require(!reference.invalidated) { "Reference is invalidated" }
+        open(reference.target)
+    }
 }
 
 class TargetResolvers(resolvers: List<TargetResolver>) {

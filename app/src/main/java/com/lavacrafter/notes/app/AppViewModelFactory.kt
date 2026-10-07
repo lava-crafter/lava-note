@@ -2,6 +2,11 @@ package com.lavacrafter.notes.app
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.createSavedStateHandle
+import androidx.lifecycle.viewmodel.CreationExtras
+import com.lavacrafter.notes.tasks.editor.*
+import com.lavacrafter.notes.references.*
 import com.lavacrafter.notes.BackupViewModel
 import com.lavacrafter.notes.LibraryViewModel
 import com.lavacrafter.notes.SettingsViewModel
@@ -21,9 +26,22 @@ class AppViewModelFactory(
     private val workspaceRepository: WorkspaceRepository,
     private val mathPageStateStore: com.lavacrafter.notes.data.MathPageStateStore,
     private val taskRepository: com.lavacrafter.notes.tasks.domain.TaskRepository,
+    private val taskDraftStore: TaskDraftStore,
+    private val targetResolvers: TargetResolvers,
+    private val targetChoiceSources: List<TargetChoiceSource>,
+    private val targetPresentations: TargetPresentations,
 ) : ViewModelProvider.Factory {
+    private fun editor(handle: SavedStateHandle) = TaskEditorViewModel(taskRepository, taskDraftStore, libraryRepository,
+        targetResolvers, handle, targetChoiceSources, targetPresentations)
+
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T =
+        if (modelClass.isAssignableFrom(TaskEditorViewModel::class.java)) editor(extras.createSavedStateHandle()) as T
+        else create(modelClass)
+
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T = when {
+        modelClass.isAssignableFrom(TaskEditorViewModel::class.java) -> editor(SavedStateHandle()) as T
         modelClass.isAssignableFrom(com.lavacrafter.notes.tasks.TasksViewModel::class.java) ->
             com.lavacrafter.notes.tasks.TasksViewModel(taskRepository) as T
         modelClass.isAssignableFrom(LibraryViewModel::class.java) ->
