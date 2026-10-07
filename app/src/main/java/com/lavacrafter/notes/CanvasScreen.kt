@@ -1464,6 +1464,11 @@ internal fun CanvasScreen(
             return RectF(location[0].toFloat(), location[1].toFloat(), (location[0] + view.width).toFloat(), (location[1] + view.height).toFloat())
         }
         if (ProfileCanvasAutomationBridge.enabled) {
+            // Existing drivers may retain this session across pane/toolbar layout changes.
+            // Read the current bound instead of capturing the registration-time geometry.
+            val profileMinCanvasScale = rememberUpdatedState(minCanvasScale)
+            val profileLayoutReady = rememberUpdatedState(!noteLoading && pageLayout != null &&
+                initialViewportSet && maxWidth > 0f && maxHeight > 0f)
             DisposableEffect(
                 noteId,
                 documentDemandOwnerId,
@@ -1475,7 +1480,7 @@ internal fun CanvasScreen(
                     sessionId = documentDemandOwnerId,
                     noteId = noteId,
                     isReady = {
-                        !noteLoading && pageLayout != null && persistentLayerHostRef.value != null
+                        profileLayoutReady.value && profileSurfaceBoundsInWindow() != null
                     },
                     isRuntimeActive = { runtimeActive },
                     contentRevision = { drawingData.contentRevision },
@@ -1562,7 +1567,7 @@ internal fun CanvasScreen(
                         markHistoryZoomObserved()
                         viewportController.markUserViewportInteraction()
                         canvasUiState.updateViewport(
-                                current.copy(scale = (current.scale * factor).coerceIn(minCanvasScale, 10f))
+                                current.copy(scale = (current.scale * factor).coerceIn(profileMinCanvasScale.value, 10f))
                         )
                     },
                     endViewportInteraction = {
@@ -1658,6 +1663,10 @@ internal fun CanvasScreen(
                     finally { unlock() }
                 }
                 mapOf("scale" to position.scale, "originX" to position.screenOriginDocumentX,
+                    "toolbarBoundsInWindow" to toolbarBoundsPx?.let { bounds -> surface?.let {
+                        listOf(bounds.left + it.left, bounds.top + it.top,
+                            bounds.right + it.left, bounds.bottom + it.top)
+                    } },
                     "documentMotion" to persistentLayerHostRef.value?.measurementMotionState(),
                     "originY" to position.screenOriginDocumentY, "navigationActive" to (isTransforming || viewportController.isNavigationAnimationActive()),
                     "scrollbarInteractive" to fastScrollState.interactive,

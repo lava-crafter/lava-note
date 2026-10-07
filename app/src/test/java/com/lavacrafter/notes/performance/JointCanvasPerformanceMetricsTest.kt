@@ -111,6 +111,20 @@ class JointCanvasPerformanceMetricsTest {
         assertEquals("completed", r.stop(stop)!!.status)
     }
 
+    @Test fun memoryWindowRequiresAFreshCommittedFrameForEveryRequestedOwner() {
+        val a = identity("a"); val b = identity("b")
+        val r = recorder(a, b)
+        r.recordPane(1, pane(a), 100); r.recordPane(1, pane(b), 100); r.frameCommitted(1, 110)
+        assertNull(r.jointHighFrameAfter(120, setOf("a", "b")))
+        r.recordPane(2, pane(a), 130); r.frameCommitted(2, 140)
+        assertNull(r.jointHighFrameAfter(120, setOf("a", "b")))
+        r.recordPane(3, pane(a), 150); r.recordPane(3, pane(b), 150); r.frameCommitted(3, 160)
+        assertNotNull(r.jointHighFrameAfter(120, setOf("a", "b")))
+        assertNull(r.jointHighFrameAfter(120, setOf("missing")))
+        r.updateIdentity(identity("a", content = 2))
+        assertNull(r.jointHighFrameAfter(120, setOf("a", "b")))
+    }
+
     @Test fun partialGeometryAndIncompleteLayersCannotComplete() {
         val pageTwo = QualityRect(20.0, 0.0, 30.0, 10.0)
         val twoPage = measureLayerQuality("pdf", listOf(full, pageTwo), listOf(QualityDrawRegion(full, 1.0)), 1.0, "visible")

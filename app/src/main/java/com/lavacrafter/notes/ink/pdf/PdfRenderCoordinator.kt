@@ -150,6 +150,7 @@ internal class PdfRenderCoordinator(
     private var admissionFailureCount = 0L
     private var lastAdmissionFailureReason: String? = null
     private var allocatorPlanGeneration = 0L
+    private var lastBudgetRetryGeneration = Long.MIN_VALUE
     private var degradedState: PdfDegradedState? = null
     private var closed = false
 
@@ -163,10 +164,12 @@ internal class PdfRenderCoordinator(
                 val previous = latestRevisionByPath.put(path, key.sourceRevision)
                 if (previous != null && previous != key.sourceRevision) obsoleteRevisions += previous
             }
-            val previousDemandRevision = currentDemand.revision
+            val demandChanged = currentDemand != demand
             currentDemand = demand
-            if (previousDemandRevision != demand.revision) {
+            if (demandChanged) {
+                failures.keys.removeAll(locallyBlockedKeys)
                 locallyBlockedKeys.clear()
+                pressureReplansByRevision.remove(demand.revision)
                 memoryConsumer?.cancelWaitingReservation()
                 presentationGeneration += 1L
             }
@@ -178,7 +181,7 @@ internal class PdfRenderCoordinator(
             }
             probe.demand(demand.revision)
             allocatorPlanGeneration = admissionPlan?.generation ?: allocatorPlanGeneration
-            if (previousDemandRevision != demand.revision) allocatorBlockedKeys.clear()
+            if (demandChanged) allocatorBlockedKeys.clear()
             allocatorBlockedKeys.removeIf { it !in demand.requiredKeys }
             if (admissionPlan?.fitsProcessCap == false && demand.visibleHigh.isNotEmpty()) {
                 degradedState = PdfDegradedState(
@@ -188,7 +191,7 @@ internal class PdfRenderCoordinator(
                     recoveryTrigger = "VIEWPORT_SHRINK_OR_PROCESS_CAP_INCREASE",
                     allocatorGeneration = admissionPlan.generation,
                 )
-            } else if (degradedState?.demandRevision != demand.revision) {
+            } else if (demandChanged || degradedState?.demandRevision != demand.revision) {
                 degradedState = null
             }
             if (completedHighDemandRevision != demand.revision) {
@@ -758,6 +761,14 @@ internal class PdfRenderCoordinator(
                             } else {
                                 locallyBlockedKeys += job.key
                                 memoryConsumer?.cancelWaitingReservation()
+                                degradedState = PdfDegradedState(
+                                    demandRevision = currentDemand.revision,
+                                    desiredBucket = (job.key as? PdfHighTileKey)?.scaleBucketId,
+                                    reason = if (admission == PdfCacheAdmission.TOO_LARGE)
+                                        PdfDegradedReason.CACHE_ENTRY_TOO_LARGE else PdfDegradedReason.PROTECTED_NO_SPACE,
+                                    recoveryTrigger = "VIEWPORT_OR_PRESENTATION_CHANGE",
+                                    allocatorGeneration = memoryAllocator?.snapshot()?.generation ?: allocatorPlanGeneration,
+                                )
                                 failures[job.key] = PdfRasterFailure(
                                     PdfRasterFailureReason.CACHE_ADMISSION,
                                     uptimeMillis(),
@@ -1157,6 +1168,9 @@ internal class PdfRenderCoordinator(
         scope.launch {
             synchronized(lock) {
                 if (closed) return@synchronized
+                if (generation <= lastBudgetRetryGeneration ||
+                    generation <= (degradedState?.allocatorGeneration ?: Long.MIN_VALUE)) return@synchronized
+                lastBudgetRetryGeneration = generation
                 allocatorBlockedKeys.clear()
                 if (degradedState?.reason == PdfDegradedReason.GLOBAL_BUDGET &&
                     generation > (degradedState?.allocatorGeneration ?: Long.MAX_VALUE)

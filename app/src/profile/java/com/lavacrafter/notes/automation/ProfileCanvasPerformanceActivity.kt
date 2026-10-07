@@ -58,6 +58,7 @@ import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 import com.lavacrafter.notes.performance.CanvasPerformanceSnapshot
 import com.lavacrafter.notes.performance.RenderAllocationProbe
+import com.lavacrafter.notes.ink.RenderMemoryCoordinator
 import com.lavacrafter.notes.ui.adaptive.calculateLavaWindowClass
 import com.lavacrafter.notes.workspace.PaneId
 import com.lavacrafter.notes.workspace.OpenNoteResult
@@ -106,6 +107,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     private val inputDriver = ProfileJointInputDriver(::dispatchTouchEvent)
     private var measurementFileAnnounced = false
     private var measurementSegmentCount = 0
+    private var memoryProbe: ProfileMemoryAcceptanceProbe? = null
+    private var memoryCompletedCycles = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -124,6 +127,10 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             lifecycleScope.launch {
                 try { runWorkload() } catch (error: Throwable) {
                     withContext(NonCancellable) {
+                        memoryProbe?.let { probe ->
+                            withContext(Dispatchers.IO) { probe.close() }
+                            probe.publish(memoryCompletedCycles, error.message ?: error::class.java.simpleName)
+                        }
                         runCatching { writeMeasurementCheckpoint(error.message ?: error::class.java.simpleName) }
                         event(
                             "profile-canvas-performance-failed",
@@ -154,6 +161,11 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
 
     private suspend fun runWorkload() {
         check(BuildConfig.APPLICATION_ID.endsWith(".profile")) { "Fixtures require an isolated profile package" }
+        if (intent.getStringExtra("focusedKind") == "memory-fixture-prep") {
+            val metadata = withContext(Dispatchers.IO) { prepareMemoryPdfFixture() }
+            event("memory-fixture-prepared", mapOf("fixture" to metadata, "measurementProcess" to false))
+            return
+        }
         val overheadProbe = intent.getBooleanExtra("measurementOverheadProbe", false)
         CanvasPerformanceMetrics.reset(measurementDetails = !overheadProbe || !intent.getBooleanExtra("measurementDisabled", false))
         ProfileCanvasAutomationBridge.clear()
@@ -181,7 +193,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         )
 
         appContainer = AppContainer(applicationContext)
-        val fixtures = withContext(Dispatchers.IO) { prepareFixtures() }
+        val memoryMode = intent.getStringExtra("focusedKind") == "memory"
+        val fixtures = withContext(Dispatchers.IO) { if (memoryMode) prepareMemoryFixtures() else prepareFixtures() }
         withContext(Dispatchers.Main) {
             workspaceViewModel = ViewModelProvider(this@ProfileCanvasPerformanceActivity, appContainer.viewModelFactory)[WorkspaceViewModel::class.java]
             libraryViewModel = ViewModelProvider(this@ProfileCanvasPerformanceActivity, appContainer.viewModelFactory)[WorkspaceLibraryViewModel::class.java]
@@ -206,6 +219,11 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                     )
                 }
             }
+        }
+
+        if (memoryMode) {
+            runMemoryAcceptance(fixtures)
+            return
         }
 
         if (overheadProbe) {
@@ -1275,6 +1293,244 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     )
 
     private data class JointFixture(val noteId: Long, val pdfKind: String, val inkKind: String)
+
+    /** PDF authoring is a different workload from opening a note; never run it in a measured batch. */
+    private fun prepareMemoryPdfFixture(): Map<String, Any> {
+        val source = File(cacheDir, "phase41c-memory-v2.pdf")
+        val metadataFile = File(cacheDir, "phase41c-memory-v2-metadata.json")
+        val identity = ProfileMemoryAcceptanceProbe.processIdentity()
+        val metadata = ProfileJointFixtureContent.createPdf(source, 100, "mixed", tileFactor = 2)
+            .filterKeys { it != "file" } + mapOf(
+                "preparedByPid" to identity.getValue("processId"),
+                "preparedProcessStartTicks" to identity.getValue("processStartTicks"))
+        val temporary = File(cacheDir, metadataFile.name + ".tmp")
+        temporary.writeText(JSONObject(metadata).toString())
+        check(temporary.renameTo(metadataFile)) { "Cannot publish prepared memory fixture identity" }
+        return metadata
+    }
+
+    private suspend fun prepareMemoryFixtures(): Fixtures {
+        check(applicationContext.packageName == "${BuildConfig.APPLICATION_ID}" &&
+            applicationContext.packageName.endsWith(".profile")) { "Memory fixtures require isolated profile storage" }
+        val density = intent.getIntExtra("memoryDensity", 1_000)
+        require(density == 1_000 || density == 5_000)
+        val database = AppDatabase.getDatabase(applicationContext)
+        val fileStore = NoteContentFileStore(applicationContext)
+        database.noteDao().getAllNotesSnapshot().forEach { fileStore.deleteNoteFiles(it.id) }
+        database.clearAllTables()
+        val repository = appContainer.noteContentRepository
+        val noteId = database.noteDao().insertNote(NoteEntity(title = "4.1C memory v1 / $density", folderId = null))
+        repository.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
+        val source = File(cacheDir, "phase41c-memory-v2.pdf")
+        val metadataFile = File(cacheDir, "phase41c-memory-v2-metadata.json")
+        check(source.isFile && metadataFile.isFile) { "Memory PDF must be prepared in an independent process" }
+        val saved = JSONObject(metadataFile.readText())
+        val metadata = saved.keys().asSequence().associateWith { saved.get(it) }
+        val preparedByPid = (metadata["preparedByPid"] as? Number)?.toInt()
+        val preparedStart = metadata["preparedProcessStartTicks"] as? String
+        check(preparedByPid != null && preparedByPid > 0 && preparedByPid != android.os.Process.myPid() &&
+            !preparedStart.isNullOrBlank()) { "PDF creator cannot be the measured process" }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        source.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) { val read = input.read(buffer); if (read < 0) break; digest.update(buffer, 0, read) }
+        }
+        check(digest.digest().joinToString("") { "%02x".format(it) } == metadata["sha256"]) {
+            "Cached memory fixture does not match its frozen PDF identity"
+        }
+        // Reuse identical PDF bytes across the three independent process batches. PdfDocument
+        // metadata can include a creation timestamp; re-generating would change fixture identity.
+        check(repository.importPdf(noteId, DEFAULT_NOTE_BRANCH_ID, Uri.fromFile(source), 0) != null)
+        val pages = repository.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
+            .filter { it.pageKind == NotePageKind.PDF }.mapIndexed { i, p -> p.copy(pageIndex = i) }
+        check(pages.size == 100)
+        repository.savePageContents(noteId, DEFAULT_NOTE_BRANCH_ID, pages)
+        // Keep the dense near-origin cluster visible even at 10x in a narrow pane; the other
+        // strokes are on distant pages. No content is removed to make a high-scale group pass.
+        val dense = ProfileJointFixtureContent.strokes(density, listOf(pages.first()), "dense").mapIndexed { i, s ->
+            s.copy(points = listOf(PointData(40f + (i % 20) * .25f, 64f + (i / 20 % 20) * .25f, .65f, 0),
+                PointData(42f + (i % 20) * .25f, 65f + (i / 20 % 20) * .25f, .65f, 8)),
+                color = if (i % 4 == 0) Color.argb(128, 20, 60, 170) else Color.BLACK, width = .6f)
+        }
+        val rest = ProfileJointFixtureContent.strokes(10_000 - density, pages.drop(10), "distributed")
+            .mapIndexed { i, s -> s.copy(id = density + i + 1) }
+        val strokes = dense + rest
+        registerFixtureBounds(noteId, strokes)
+        StrokeBranchStore(fileStore, appContainer.strokeManager, ProtoBuf).writeSnapshot(noteId, DEFAULT_NOTE_BRANCH_ID, strokes)
+        BranchPageStore(fileStore, appContainer.strokeManager, ProtoBuf).replaceFromLegacy(
+            noteId, DEFAULT_NOTE_BRANCH_ID, pages, strokes, emptyList(), emptyList(), 0)
+        fixtureCatalog[noteId] = metadata.filterKeys { it != "file" } + mapOf(
+            "version" to "phase41c-memory-v2", "fixtureId" to "phase41c-memory-v2:$density",
+            "pdfKind" to "mixed", "pdfPageCount" to 100, "strokeCount" to 10_000, "visiblePageStrokeCount" to density)
+        val math = repository.ensureDefaultMathWorkspacePage(noteId)
+        return Fixtures(mapOf(1_000 to noteId), emptyMap(), noteId, math.workspaceId, math.workspacePageId,
+            listOf(JointFixture(noteId, "mixed", "dense")))
+    }
+
+    private suspend fun runMemoryAcceptance(fixtures: Fixtures) {
+        val noteId = fixtures.mixedNoteId
+        val panes = intent.getIntExtra("memoryPanes", 1)
+        val density = intent.getIntExtra("memoryDensity", 1_000)
+        require(panes in 1..3)
+        val file = File(requireNotNull(getExternalFilesDir(null)), "phase41c-memory-$runId-$iteration.json")
+        val probe = ProfileMemoryAcceptanceProbe(applicationContext, file, mapOf(
+            "schemaVersion" to 1, "contract" to "phase41c-memory-v2", "runId" to runId,
+            "iteration" to iteration, "paneCount" to panes, "density" to density,
+            "productionCapBytes" to RenderMemoryCoordinator.allocatorSnapshot(this).capBytes,
+            "fixturePreparationScope" to "isolated-before-measured-process;pdf-creator-not-workload",
+            "fixture" to fixtureCatalog.getValue(noteId), "refreshRateHz" to display?.refreshRate,
+            "trajectoryVersion" to "phase41c-memory-programmatic-v2", "warmupCycles" to 2,
+        ) + ProfileMemoryAcceptanceProbe.processIdentity())
+        memoryProbe = probe
+        probe.publish(0)
+        event("memory-file", mapOf("measurementPath" to file.absolutePath))
+        suspend fun closeTabs() {
+            withContext(Dispatchers.Main) {
+                val state = workspaceViewModel.state.value
+                val refs = state.tabs.values.mapNotNull { tab ->
+                    state.panes.values.firstOrNull { tab.tabId in it.tabIds }?.let { pane ->
+                        WorkspaceTabRef(state.workspaceId, pane.paneId, tab.tabId, tab.noteId)
+                    }
+                }
+                refs.forEach(workspaceViewModel::close)
+            }
+            check(awaitCondition(15_000) {
+                ProfileCanvasAutomationBridge.sessionsForNote(noteId).isEmpty() &&
+                    RenderMemoryCoordinator.allocatorSnapshot(this).grantedBytes == 0L &&
+                    RenderAllocationProbe.snapshot()["actualAllocatedBytes"] == 0L
+            }) { "close did not physically release controlled resources" }
+        }
+        suspend fun identity(sessions: List<ProfileCanvasAutomationSession>) = withContext(Dispatchers.Main) {
+            sessions.map { session -> mapOf("ownerId" to session.sessionId, "noteId" to noteId,
+                "branchId" to session.branchId(), "contentRevision" to session.contentRevision(),
+                "inputState" to session.inputSnapshot()) }
+        }
+        var frameEvidence: Map<String, Any?>? = null
+        var requestedAtNanos = 0L
+        var traversalRequests = 0
+        suspend fun checkpoint(sessions: List<ProfileCanvasAutomationSession>, valid: Boolean = true,
+            extra: Map<String, Any?> = emptyMap()) {
+            val identities = identity(sessions)
+            probe.checkpoint(valid, identities, mapOf("inputState" to identities.map { it["inputState"] },
+                "requestedAtNanos" to requestedAtNanos, "commonFrame" to frameEvidence,
+                "measurementTraversalRequests" to traversalRequests) + extra)
+            check(valid) { "memory stage did not complete its real production action" }
+        }
+        suspend fun settle(sessions: List<ProfileCanvasAutomationSession>): Boolean {
+            requestedAtNanos = SystemClock.elapsedRealtimeNanos()
+            frameEvidence = null
+            traversalRequests = 1
+            var lastRequestedAt = requestedAtNanos
+            sessions.forEach { it.requestDraw() }
+            return awaitCondition(PDF_CONVERGENCE_TIMEOUT_MS) {
+                frameEvidence = CanvasPerformanceMetrics.measurement?.jointHighFrameAfter(
+                    requestedAtNanos, sessions.mapTo(linkedSetOf()) { it.sessionId })
+                val now = SystemClock.elapsedRealtimeNanos()
+                if (frameEvidence == null && now - lastRequestedAt >= 100_000_000L) {
+                    // Readiness can change after the first traversal. Obtain a new common
+                    // traversal without resetting the window or admitting an old frame.
+                    sessions.forEach { it.requestDraw() }
+                    traversalRequests++
+                    lastRequestedAt = now
+                }
+                frameEvidence != null
+            }
+        }
+        closeTabs() // Discard the setup canvas before the two fixed warmup cycles.
+        for (cycle in -2 until 30) {
+            probe.enter(cycle, "open")
+            val first = switchToSingleNote(noteId, requireLoadedStrokes = true)
+            for (p in 2..panes) {
+                val target = workspaceViewModel.state.value.focusedPaneId
+                check(SplitDirection.entries.firstNotNullOfOrNull { direction ->
+                    workspaceViewModel.splitPaneWithNote(target, direction, noteId)
+                } != null) { "could not create memory pane $p" }
+            }
+            var sessions = awaitReadySessions(noteId, panes, minimumStrokeCount = density)
+            suspend fun resetScale(scale: Float) {
+                // A ready, current registration must have completed production initial fit.
+                // Reacquire after split/restore rather than driving detached old sessions.
+                sessions = awaitReadySessions(noteId, panes, minimumStrokeCount = density)
+                sessions.forEach { s ->
+                    s.beginViewportInteraction()
+                    s.zoomBy(scale / (s.inputSnapshot()["scale"] as Number).toFloat())
+                    s.jumpToPage(0)
+                    s.endViewportInteraction()
+                }
+            }
+            resetScale(1f)
+            checkpoint(sessions, settle(sessions) && sessions.all { profileScaleMatches(it.inputSnapshot()["scale"], 1.0) })
+            for (stage in listOf("cold", "warm", "scale675", "scale10")) {
+                probe.enter(cycle, stage)
+                if (stage == "cold") sessions.forEach { it.clearRasterCaches() }
+                val scale = when (stage) { "scale675" -> 6.75f; "scale10" -> 10f; else -> 1f }
+                resetScale(scale)
+                val ready = settle(sessions)
+                val states = sessions.map { it.inputSnapshot() }
+                val valid = ready && states.all { profileScaleMatches(it["scale"], scale.toDouble()) &&
+                    (it["visibleStrokeCount"] as? Number)?.toInt() == density }
+                checkpoint(sessions, valid, mapOf("requestedScale" to scale, "actualVisibleDensity" to states.map { it["visibleStrokeCount"] }))
+            }
+            probe.enter(cycle, "edit")
+            // Edit the displayed high-scale content before returning to the 1x lifecycle.
+            // This is a real stylus edit, not a synthetic repository mutation.
+            check(sessions.all { profileScaleMatches(it.inputSnapshot()["scale"], 10.0) }) {
+                "edit must start on the actual 10x presentation"
+            }
+            check(settle(sessions)) { "edit precondition did not settle" }
+            // Splitting panes or toggling runtime can replace the bridge registration.
+            // Never send tool/edit/undo actions through the pre-split captured session.
+            val editSession = ProfileCanvasAutomationBridge.sessionsForNote(noteId)
+                .singleOrNull { it.sessionId == first.sessionId }
+                ?: error("Edit owner is no longer registered")
+            val beforeRevision = editSession.contentRevision()
+            val beforeStrokeCount = editSession.strokeCountOnMain()
+            val edit = eraseThenMove(editSession, cycle + 2)
+            val removed = edit["inputAccepted"] == true && editSession.contentRevision() > beforeRevision
+            val maxUndoSteps = ((edit["editInput"] as? Map<*, *>)?.get("inputDispatchCount") as? Number)?.toInt() ?: 0
+            // A drag can publish several real erase transactions. Undo only those new
+            // deletions, stopping at the exact pre-edit count; never undo old fixture history.
+            val restoration = restoreProfileErasedStrokes(removed, beforeStrokeCount, maxUndoSteps,
+                currentStrokeCount = { editSession.strokeCountOnMain() }, undo = { editSession.undo() },
+                awaitProgress = { beforeUndo -> awaitCondition(STROKE_COMMIT_TIMEOUT_MS) { editSession.strokeCountOnMain() > beforeUndo } })
+            resetScale(1f)
+            val restored = restoration.complete
+            val complete = removed && restored && settle(sessions) && sessions.all {
+                (it.inputSnapshot()["visibleStrokeCount"] as? Number)?.toInt() == density
+            }
+            checkpoint(sessions, complete, mapOf("edit" to edit, "beforeContentRevision" to beforeRevision,
+                "beforeStrokeCount" to beforeStrokeCount, "restoredStrokeCount" to restoration.strokeCount, "undoSteps" to restoration.undoSteps,
+                "editSessionRebound" to (editSession !== first), "editOwnerId" to editSession.sessionId))
+            probe.enter(cycle, "hidden")
+            val paneIds = workspaceViewModel.state.value.panes.keys.toList()
+            paneIds.forEach { pane -> workspaceViewModel.openMath(pane, noteId,
+                MathEmbedReturnTarget(noteId = noteId, workspaceId = fixtures.mathWorkspaceId,
+                    workspacePageId = fixtures.mathWorkspacePageId,
+                    viewportCenterDocumentX = 500f, viewportCenterDocumentY = 700f)) }
+            checkpoint(emptyList(), awaitCondition(10_000) {
+                ProfileCanvasAutomationBridge.sessionsForNote(noteId).all { !it.isRuntimeActiveOnMain() }
+            })
+            probe.enter(cycle, "restored")
+            paneIds.forEach { workspaceViewModel.showCanvas(it, noteId) }
+            sessions = awaitReadySessions(noteId, panes, minimumStrokeCount = density)
+            checkpoint(sessions, settle(sessions))
+            probe.enter(cycle, "trim")
+            RenderMemoryCoordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            checkpoint(sessions, settle(sessions))
+            probe.enter(cycle, "closed")
+            closeTabs()
+            checkpoint(emptyList())
+            if (cycle >= 0) memoryCompletedCycles = cycle + 1
+            probe.publish(memoryCompletedCycles)
+            writeMeasurementCheckpoint()
+            event("memory-cycle", mapOf("cycle" to cycle, "paneCount" to panes, "density" to density))
+        }
+        withContext(Dispatchers.IO) { probe.close() }
+        probe.publish(memoryCompletedCycles)
+        memoryProbe = null
+        event("measurement-focused-complete", mapOf("focusedKind" to "memory", "completedCycles" to memoryCompletedCycles,
+            "baselineEligible" to false, "paneCount" to panes, "density" to density))
+    }
 
     private suspend fun prepareFixtures(): Fixtures {
         check(applicationContext.packageName.endsWith(".profile")) { "Refusing to alter non-profile notes" }

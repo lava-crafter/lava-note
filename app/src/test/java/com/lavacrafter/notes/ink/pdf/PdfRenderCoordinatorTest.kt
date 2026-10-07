@@ -100,6 +100,38 @@ class PdfRenderCoordinatorTest {
     }
 
     @Test
+    fun smallestBucketLocalRefusalStillReportsInfeasibleReplacementWithoutRetrying() {
+        val dispatcher = com.lavacrafter.notes.ink.QueuedRasterTestDispatcher()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + dispatcher)
+        val rasterizer = FakeRasterizer()
+        val coordinator = PdfRenderCoordinator(rasterizer, 64, 64, scope = scope, transitionHeadroomBytes = 0)
+        val page = PdfPageTileRect(0f, 0f, 4f, 4f)
+        val old = highRequest(0, PdfScaleBucketPolicy.DEFAULT_BUCKETS.first()).copy(pageRect = page, widthPx = 4, heightPx = 4)
+        val target = old.copy(key = (old.key as PdfHighTileKey).copy(fixedTileEdgePx = 256))
+        try {
+            coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(old)))
+            dispatcher.runAll()
+            val original = coordinator.getHigh(old.key as PdfHighTileKey)!!.bitmap
+            val demand = PdfTileDemand(2, visibleHigh = listOf(target))
+            coordinator.publishDemand(demand)
+            dispatcher.runAll()
+            assertEquals("absence of a lower bucket is not success", PdfDegradedReason.PROTECTED_NO_SPACE,
+                coordinator.snapshot().degradedState?.reason)
+            repeat(5) { coordinator.publishDemand(demand); dispatcher.runAll() }
+            assertEquals(2, rasterizer.callCount.get())
+            assertFalse(original.isRecycled)
+            assertNotNull(coordinator.getHigh(old.key))
+            assertEquals(1, coordinator.snapshot().missingVisibleCount)
+            // A real geometry/demand change is a recovery trigger even within one revision.
+            coordinator.publishDemand(demand.copy(visibleHigh = listOf(target.copy(pageRect = page.copy(right = 3f)))))
+            dispatcher.runAll()
+            assertEquals(PdfRasterState.CACHED, coordinator.state(target.key))
+            assertEquals(3, rasterizer.callCount.get())
+            assertNull(coordinator.snapshot().degradedState)
+        } finally { coordinator.close(); dispatcher.runAll() }
+    }
+
+    @Test
     fun coverageMatchesDocumentRegionsAcrossBucketsAndTileEdgesNotEqualCoordinates() {
         val rasterizer = FakeRasterizer()
         val coordinator = coordinator(rasterizer)
@@ -731,6 +763,39 @@ class PdfRenderCoordinatorTest {
             rasterizer.releaseFirst.countDown()
             coordinator.close()
         }
+    }
+
+    @Test
+    fun delayedBudgetCallbackCannotRetryANewerDeniedDemand() {
+        val allocator = RenderMemoryAllocator(1_024L)
+        val blocker = allocator.registerConsumer("delayed-budget-blocker")
+        val blockRequest = RenderMemoryAllocator.Request(
+            "delayed-budget-blocker", "pane", null, RenderMemoryAllocator.ResourceKind.SCRATCH,
+            RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH, null, 1, allocator.capBytes, tag = "held")
+        var held = (blocker.reserve(blockRequest) as RenderMemoryAllocator.Reservation.Granted).lease
+        val dispatcher = com.lavacrafter.notes.ink.QueuedRasterTestDispatcher()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + dispatcher)
+        val rasterizer = FakeRasterizer()
+        val coordinator = PdfRenderCoordinator(rasterizer, 1_024, 1_024, scope = scope,
+            memoryAllocator = allocator, memoryOwnerId = "delayed-budget-pdf")
+        try {
+            val high = highRequest(0)
+            coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(high)))
+            assertEquals(PdfDegradedReason.GLOBAL_BUDGET, coordinator.snapshot().degradedState?.reason)
+            blocker.release(held) // Queues a wakeup, without delivering it yet.
+            coordinator.clearDemand() // Cancels the old owner's admission turn.
+            held = (blocker.reserve(blockRequest) as RenderMemoryAllocator.Reservation.Granted).lease
+            coordinator.publishDemand(PdfTileDemand(3, visibleHigh = listOf(high)))
+            val denied = allocator.snapshot().deniedCount
+            dispatcher.runAll()
+            assertEquals("an old generation must not wake a newer budget denial", denied, allocator.snapshot().deniedCount)
+            assertEquals(0, rasterizer.callCount.get())
+            blocker.release(held)
+            dispatcher.runAll()
+            assertEquals(PdfRasterState.CACHED, coordinator.state(high.key))
+            assertEquals(1, rasterizer.callCount.get())
+        } finally { coordinator.close(); blocker.release(held); blocker.close(); dispatcher.runAll() }
+        assertEquals(0L, allocator.snapshot().grantedBytes)
     }
 
     @Test

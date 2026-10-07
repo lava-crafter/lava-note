@@ -1335,6 +1335,10 @@ def capture_text(adb: str, serial: str, output: Path, *args: str) -> str:
     return text
 
 
+def should_sample_device_stats(suite: str) -> bool:
+    return suite in {"pdf-performance", "render-memory", *PROFILE_SUITES}
+
+
 class DeviceStatsSampler:
     """Keep the last live gfxinfo/meminfo snapshot before the test process exits."""
 
@@ -1351,6 +1355,8 @@ class DeviceStatsSampler:
         self._lock = threading.Lock()
         self._last_valid: dict[str, str] = {}
         self._peak_memory = {"totalPssKb": None, "nativeHeapKb": None}
+        self._memory_samples: list[dict] = []
+        self._started = time.monotonic()
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
@@ -1370,6 +1376,10 @@ class DeviceStatsSampler:
         with self._lock:
             return dict(self._peak_memory)
 
+    def memory_samples(self) -> list[dict]:
+        with self._lock:
+            return [dict(sample) for sample in self._memory_samples]
+
     def _run(self) -> None:
         while not self._stop.is_set():
             for name, adb_args in self._COMMANDS.items():
@@ -1379,7 +1389,13 @@ class DeviceStatsSampler:
                     with self._lock:
                         self._last_valid[name] = text
                         if name == "meminfo.txt":
-                            for metric, value in parse_meminfo(text).items():
+                            parsed = parse_meminfo(text)
+                            if any(value is not None for value in parsed.values()):
+                                self._memory_samples.append({
+                                    "elapsedSeconds": round(time.monotonic() - self._started, 6),
+                                    **parsed,
+                                })
+                            for metric, value in parsed.items():
                                 current = self._peak_memory.get(metric)
                                 if value is not None and (current is None or value > current):
                                     self._peak_memory[metric] = value
@@ -1965,6 +1981,8 @@ def run_profile_workload(
     phase1_evidence: bool = False,
     pinned_identity: dict[str, str] | None = None,
     focused_kind: str = "joint",
+    memory_panes: int = 1,
+    memory_density: int = 1000,
 ) -> bool:
     """Start a profile-only workload and wait for its structured completion marker."""
     if suite not in PROFILE_SUITES:
@@ -1984,10 +2002,16 @@ def run_profile_workload(
         ),
     }
     activity, event_tag, event_step, complete_event, failed_event, timeout_seconds = configurations[suite]
+    memory_mode = focused and focused_kind == "memory"
+    fixture_prep_mode = focused and focused_kind == "memory-fixture-prep"
     if focused:
-        if suite != "profile-canvas-performance" or iterations != 1:
+        if suite != "profile-canvas-performance" or (iterations != 1 and not memory_mode):
             raise ValueError("Focused canvas diagnostics require the canvas suite and exactly one iteration")
-        complete_event, timeout_seconds = "measurement-focused-complete", 600.0
+        complete_event, timeout_seconds = "measurement-focused-complete", 3600.0 if memory_mode else 600.0
+        if fixture_prep_mode:
+            complete_event, timeout_seconds = "memory-fixture-prepared", 150.0
+    if memory_mode and (memory_panes not in (1, 2, 3) or memory_density not in (1000, 5000)):
+        raise ValueError("Memory contract requires 1/2/3 panes and 1k/5k density")
     if phase1_evidence:
         if focused or suite != "profile-canvas-performance" or iterations != 1:
             raise ValueError("Phase1 evidence requires one canvas iteration and cannot be combined with focused")
@@ -2012,8 +2036,34 @@ def run_profile_workload(
             transcripts.append(f"device identity guard failed: {reason}\n")
             all_passed = False
 
+    if memory_mode and all_passed:
+        prep_directory = output.parent / "memory-fixture-preparation"
+        prep_directory.mkdir(exist_ok=True)
+        prepared = run_profile_workload(
+            adb, serial, run_id + "-fixture", prep_directory / "preparation.txt", suite,
+            refresh_rate=refresh_rate, focused=True, focused_kind="memory-fixture-prep",
+            pinned_identity=expected_identity,
+        )
+        all_events.append({"runId": run_id, "step": event_step, "event": "memory-fixture-preparation",
+                           "preparationRunId": run_id + "-fixture", "valid": prepared,
+                           "measurementProcess": False})
+        if not prepared:
+            output.write_text("memory fixture preparation failed; no measured batch launched\n", encoding="utf-8")
+            output.with_name(f"{suite}.jsonl").write_text(
+                "\n".join(json.dumps(event, ensure_ascii=False) for event in all_events) + "\n", encoding="utf-8")
+            return False
+        # The preparation process is stopped only before measurement, never inside the 30 cycles.
+        observed, identity_error = verify_device_identity(adb, serial, expected_identity or {})
+        if identity_error:
+            all_events.append(_identity_event(run_id, 0, "after-fixture-preparation", expected_identity or {}, observed, identity_error))
+            output.write_text(f"identity changed after fixture preparation: {identity_error}\n", encoding="utf-8")
+            output.with_name(f"{suite}.jsonl").write_text(
+                "\n".join(json.dumps(event, ensure_ascii=False) for event in all_events) + "\n", encoding="utf-8")
+            return False
+        command(adb, serial, "shell", "am", "force-stop", APP_PACKAGE, check=False)
+
     for iteration in range(1, requested_iterations + 1):
-        if not all_passed:
+        if not all_passed and not memory_mode:
             break
         if suite == "profile-canvas-performance":
             observed, identity_error = verify_device_identity(adb, serial, expected_identity or {})
@@ -2033,6 +2083,8 @@ def run_profile_workload(
             start_args += ["--ei", "iteration", str(iteration)]
             if focused:
                 start_args += ["--ez", "measurementFocused", "true", "--es", "focusedKind", focused_kind]
+                if memory_mode:
+                    start_args += ["--ei", "memoryPanes", str(memory_panes), "--ei", "memoryDensity", str(memory_density)]
             if phase1_evidence:
                 start_args += ["--ez", "phase1Evidence", "true"]
         started = command(adb, serial, *start_args, check=False)
@@ -2106,8 +2158,27 @@ def run_profile_workload(
         iteration_passed = complete_event in event_names and failed_event not in event_names
         if suite == "profile-canvas-performance":
             iteration_passed = iteration_passed and (focused or phase1_evidence or (backgrounded and resumed))
+            if memory_mode:
+                remote = f"/sdcard/Android/data/{PROFILE_APP_PACKAGE}/files/phase41c-memory-{run_id}-{iteration}.json"
+                fetched = command(adb, serial, "shell", "cat", remote, check=False)
+                local = output.with_name(f"phase41c-memory-{iteration}.json")
+                local.write_text(fetched.stdout, encoding="utf-8")
+                try:
+                    from analyze_phase41c_memory import analyze
+                    memory_data = json.loads(fetched.stdout)
+                    memory_result = analyze(memory_data)
+                    if memory_data.get("contract") != "phase41c-memory-v2" or memory_data.get("runId") != run_id or memory_data.get("iteration") != iteration or \
+                            memory_data.get("paneCount") != memory_panes or memory_data.get("density") != memory_density:
+                        memory_result = {"passed": False, "evidenceInsufficient": True, "reasons": ["retrieved identity mismatch"]}
+                except (ValueError, TypeError, KeyError):
+                    memory_result = {"passed": False, "evidenceInsufficient": True, "reasons": ["malformed_or_missing_memory_evidence"]}
+                local.with_suffix(".analysis.json").write_text(json.dumps(memory_result, indent=2), encoding="utf-8")
+                iteration_passed = iteration_passed and fetched.returncode == 0 and memory_result["passed"]
+                all_events.append({"runId": run_id, "step": "profile-canvas-performance", "event": "memory-analysis",
+                    "iteration": iteration, "measurementFile": local.name, "measurementSha256": _file_sha256(local),
+                    "valid": memory_result["passed"], "reasons": memory_result.get("reasons", [])})
             measurement_events = [event for event in iteration_events if event.get("event") == "measurement-file"]
-            measurement, measurement_error = (
+            measurement, measurement_error = (None, None) if memory_mode or fixture_prep_mode else (
                 _retrieve_profile_measurement(
                     adb, serial, measurement_events[0], run_id, iteration,
                     output.with_name(f"joint-measurement-{iteration}.json"),
@@ -2155,7 +2226,7 @@ def run_profile_workload(
                 transcripts.append(f"device identity guard failed after iteration {iteration}: {identity_error}\n")
                 iteration_passed = False
         all_passed = all_passed and iteration_passed
-        if not iteration_passed:
+        if not iteration_passed and not memory_mode:
             break
 
     output.write_text("\n".join(transcripts), encoding="utf-8")
@@ -3071,7 +3142,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--refresh-rate", type=float)
     parser.add_argument("--iterations", type=int)
     parser.add_argument("--canvas-focused", action="store_true", help="One short diagnostic subset; not baseline eligible")
-    parser.add_argument("--canvas-focused-kind", choices=("joint", "fling", "edit-cost", "motion"), default="joint")
+    parser.add_argument("--canvas-focused-kind", choices=("joint", "fling", "edit-cost", "motion", "memory"), default="joint")
+    parser.add_argument("--memory-panes", type=int, choices=(1, 2, 3), default=1)
+    parser.add_argument("--memory-density", type=int, choices=(1000, 5000), default=1000)
     parser.add_argument("--phase1-evidence", action="store_true", help="One predeclared descriptive baseline; not a final performance gate")
     parser.add_argument("--expected-physical-serial")
     parser.add_argument("--expected-build-fingerprint")
@@ -3082,7 +3155,8 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.iterations is not None and args.iterations < 1:
         parser.error("--iterations must be at least 1")
-    if getattr(args, "canvas_focused", False) and (args.suite != "profile-canvas-performance" or args.iterations not in (None, 1)):
+    if getattr(args, "canvas_focused", False) and (args.suite != "profile-canvas-performance" or
+            (args.canvas_focused_kind != "memory" and args.iterations not in (None, 1))):
         parser.error("--canvas-focused requires profile-canvas-performance and one iteration")
     if args.phase1_evidence and (args.canvas_focused or args.suite != "profile-canvas-performance" or args.iterations not in (None, 1)):
         parser.error("--phase1-evidence requires one canvas iteration and cannot be combined with focused")
@@ -3194,7 +3268,7 @@ def main() -> int:
             stdout=log_file,
             stderr=subprocess.STDOUT,
         )
-        if args.suite in {"pdf-performance", *PROFILE_SUITES}:
+        if should_sample_device_stats(args.suite):
             stats_sampler = DeviceStatsSampler(args.adb, serial)
             stats_sampler.start()
         requested_suite = (
@@ -3226,6 +3300,8 @@ def main() -> int:
                 phase1_evidence=getattr(args, "phase1_evidence", False),
                 pinned_identity=pinned_identity,
                 focused_kind=getattr(args, "canvas_focused_kind", "joint"),
+                memory_panes=getattr(args, "memory_panes", 1),
+                memory_density=getattr(args, "memory_density", 1000),
             )
             if profile_workload else
             run_cold_start_suite(args.adb, serial, run_id, artifacts, *cold_start_suites[args.suite])
@@ -3240,6 +3316,14 @@ def main() -> int:
         if stats_sampler is not None:
             try:
                 stats_sampler.stop()
+                (artifacts / "dumpsys" / "meminfo-samples.json").write_text(
+                    json.dumps({
+                        "scope": "poll-observed-lower-bound-not-continuous-peak",
+                        "pollDelaySeconds": stats_sampler.interval_seconds,
+                        "thresholdsEvaluated": False,
+                        "samples": stats_sampler.memory_samples(),
+                    }, indent=2), encoding="utf-8",
+                )
             except Exception as error:
                 note_error("stats collection", error)
 
@@ -3378,7 +3462,14 @@ def main() -> int:
         (artifacts / "profile-canvas-performance.jsonl").read_text(encoding="utf-8", errors="replace")
         if (artifacts / "profile-canvas-performance.jsonl").is_file() else ""
     )
-    profile_canvas_performance_result = (
+    memory_mode = getattr(args, "canvas_focused", False) and getattr(args, "canvas_focused_kind", "joint") == "memory"
+    memory_events = _structured_events(profile_canvas_performance_events_text, "profile-canvas-performance")
+    memory_results = [e for e in memory_events if e.get("event") == "memory-analysis"]
+    profile_canvas_performance_result = {
+        "valid": len(memory_results) == (args.iterations or 1) and all(e.get("valid") is True for e in memory_results),
+        "contract": "phase41c-memory-v2", "batchResults": memory_results,
+        "baselineEligible": False, "jointAcceptance": False,
+    } if memory_mode else (
         parse_focused_canvas_events(profile_canvas_performance_events_text, artifacts, phase1=getattr(args, "phase1_evidence", False), focused_kind=getattr(args, "canvas_focused_kind", "joint")) if getattr(args, "canvas_focused", False) or getattr(args, "phase1_evidence", False) else parse_profile_canvas_performance_events(
             profile_canvas_performance_events_text,
             minimum_iterations=getattr(args, "iterations", None) or 5,

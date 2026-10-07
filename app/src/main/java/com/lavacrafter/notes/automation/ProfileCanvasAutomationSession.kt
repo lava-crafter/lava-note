@@ -127,3 +127,27 @@ internal fun visibleWritablePageBoundsInRoot(
         }
         .maxByOrNull { it.width() * it.height() }
 }
+
+internal data class ProfileEditRestorationResult(val complete: Boolean, val strokeCount: Int, val undoSteps: Int)
+
+/** Restore only the accepted edit's new transactions, waiting for every real undo commit. */
+internal suspend fun restoreProfileErasedStrokes(
+    acceptedDeletion: Boolean,
+    beforeStrokeCount: Int,
+    maxUndoSteps: Int,
+    currentStrokeCount: suspend () -> Int,
+    undo: suspend () -> Unit,
+    awaitProgress: suspend (Int) -> Boolean,
+): ProfileEditRestorationResult {
+    require(beforeStrokeCount >= 0 && maxUndoSteps >= 0)
+    val initiallyDeleted = acceptedDeletion && currentStrokeCount() < beforeStrokeCount
+    var steps = 0
+    while (initiallyDeleted && currentStrokeCount() < beforeStrokeCount && steps < maxUndoSteps) {
+        val beforeUndo = currentStrokeCount()
+        undo()
+        steps++
+        if (!awaitProgress(beforeUndo)) break
+    }
+    val after = currentStrokeCount()
+    return ProfileEditRestorationResult(initiallyDeleted && after == beforeStrokeCount, after, steps)
+}

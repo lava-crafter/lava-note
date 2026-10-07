@@ -470,6 +470,47 @@ class PdfPerformanceParserTest(unittest.TestCase):
         self.assertEqual({"jankyFrames": 197, "totalFrames": 372}, gfx)
         self.assertEqual({"totalPssKb": 271583, "nativeHeapKb": 67496}, mem)
 
+    def test_render_memory_uses_live_stats_without_enabling_unrelated_suites(self):
+        for suite in ("render-memory", "pdf-performance", *run.PROFILE_SUITES):
+            self.assertTrue(run.should_sample_device_stats(suite))
+        for suite in ("smoke", "all", "pdf-regression"):
+            self.assertFalse(run.should_sample_device_stats(suite))
+
+    def test_memory_profile_accepts_three_batches_without_relaxing_other_focused_modes(self):
+        import sys
+        base = ["run.py", "--suite", "profile-canvas-performance", "--canvas-focused", "--iterations", "3"]
+        with patch.object(sys, "argv", base + ["--canvas-focused-kind", "memory", "--memory-panes", "3", "--memory-density", "5000"]):
+            args = run.parse_args()
+            self.assertEqual((3, 3, 5000), (args.iterations, args.memory_panes, args.memory_density))
+        with patch.object(sys, "argv", base + ["--canvas-focused-kind", "edit-cost"]), \
+                patch.object(sys, "stderr"):
+            with self.assertRaises(SystemExit): run.parse_args()
+
+    def test_sampler_keeps_live_memory_evidence_after_process_exit(self):
+        sampler = run.DeviceStatsSampler("adb", "serial")
+        class Result:
+            returncode = 0
+            stderr = ""
+            def __init__(self, stdout):
+                self.stdout = stdout
+        live = "Native Heap    1234    1200\nTOTAL PSS: 5678\n"
+        with patch.object(run, "command", side_effect=[Result("frames"), Result(live)]), \
+                patch.object(sampler._stop, "wait", side_effect=lambda _: sampler._stop.set()):
+            sampler._run()
+        self.assertEqual({"totalPssKb": 5678, "nativeHeapKb": 1234}, sampler.peak_memory())
+        samples = sampler.memory_samples()
+        self.assertEqual(1, len(samples))
+        self.assertEqual(5678, samples[0]["totalPssKb"])
+        self.assertGreaterEqual(samples[0]["elapsedSeconds"], 0)
+        samples[0]["totalPssKb"] = 0
+        sampler._stop.clear()
+        with patch.object(run, "command", return_value=Result("No process found for: package")), \
+                patch.object(sampler._stop, "wait", side_effect=lambda _: sampler._stop.set()):
+            sampler._run()
+        self.assertEqual(live, sampler.last_valid("meminfo.txt"))
+        self.assertEqual(5678, sampler.memory_samples()[0]["totalPssKb"])
+        self.assertEqual(1, len(sampler.memory_samples()))
+
     def test_event_parser_aggregates_benchmark_samples_and_selects_policy(self):
         lines = []
         for edge, wall in ((512, 100), (768, 80), (1024, 84), (384, 40)):

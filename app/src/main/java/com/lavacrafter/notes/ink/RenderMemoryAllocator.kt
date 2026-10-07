@@ -119,6 +119,7 @@ internal class RenderMemoryAllocator(
         val deniedCount: Long,
         val shadowReportedResidentBytes: Long,
         val shadowResidentDeltaBytes: Long,
+        val peakGrantedBytes: Long = 0L,
     )
 
     class Lease internal constructor(
@@ -225,6 +226,7 @@ internal class RenderMemoryAllocator(
     private val pendingReclaimLeaseIds = LinkedHashSet<Long>()
     private var generation = 0L
     private var grantedBytes = 0L
+    private var peakGrantedBytes = 0L
     private var deniedCount = 0L
 
     fun registerConsumer(ownerId: String, callbacks: ConsumerCallbacks = ConsumerCallbacks()): ConsumerHandle {
@@ -256,6 +258,7 @@ internal class RenderMemoryAllocator(
                 deniedCount = deniedCount,
                 shadowReportedResidentBytes = 0L,
                 shadowResidentDeltaBytes = 0L,
+                peakGrantedBytes = peakGrantedBytes,
             ) to consumers.values.map { it.callbacks }
         }
         val reported = if (includeShadowAccounting) {
@@ -332,6 +335,7 @@ internal class RenderMemoryAllocator(
         val lease = Lease(nextLeaseId.incrementAndGet(), request.ownerId, this)
         leases[lease.id] = LeaseRecord(lease, consumerId, request, nextSequence.incrementAndGet())
         grantedBytes += request.bytes
+        peakGrantedBytes = maxOf(peakGrantedBytes, grantedBytes)
         waitingConsumers.remove(consumerId)
         generation += 1L
         return Reservation.Granted(lease)
@@ -360,6 +364,7 @@ internal class RenderMemoryAllocator(
             } else {
                 record.request = record.request.copy(bytes = actualBytes)
                 grantedBytes += delta
+                peakGrantedBytes = maxOf(peakGrantedBytes, grantedBytes)
                 waitingConsumers.remove(consumerId)
                 generation += 1L
                 true to budgetCallbacksLocked()
@@ -380,13 +385,21 @@ internal class RenderMemoryAllocator(
         true
     }
 
-    private fun retagInternal(consumerId: Long, lease: Lease, request: Request): Boolean = synchronized(lock) {
-        val record = leases[lease.id] ?: return@synchronized false
-        if (record.consumerId != consumerId || record.lease !== lease) return@synchronized false
-        require(request.bytes == record.request.bytes) { "Retag cannot change lease bytes; use resize first" }
-        record.request = request
-        generation += 1L
-        true
+    private fun retagInternal(consumerId: Long, lease: Lease, request: Request): Boolean {
+        val callbacks = synchronized(lock) {
+            val record = leases[lease.id] ?: return false
+            if (record.consumerId != consumerId || record.lease !== lease) return false
+            require(request.bytes == record.request.bytes) { "Retag cannot change lease bytes; use resize first" }
+            if (record.request == request) return true
+            record.request = request
+            generation += 1L
+            // A source can remain cached after its last contribution was actually replaced.
+            // Ending protection creates reclaim eligibility, not physical capacity. Give the
+            // eligible waiter a turn to request that reclaim rather than stranding it forever.
+            budgetCallbacksLocked()
+        }
+        invokeCallbacks(callbacks)
+        return true
     }
 
     private fun releaseInternal(consumerId: Long, lease: Lease) {
@@ -474,8 +487,14 @@ internal class RenderMemoryAllocator(
     private fun budgetCallbacksLocked(): CallbackBatch {
         if (waitingConsumers.isEmpty()) return CallbackBatch()
         val (id, request) = firstEligibleWaiterLocked() ?: return CallbackBatch()
-        if (request.bytes > (effectiveCapFor(request.priority) - grantedBytes).coerceAtLeast(0L) ||
-            request.notifiedGeneration == generation) return CallbackBatch()
+        val available = (effectiveCapFor(request.priority) - grantedBytes).coerceAtLeast(0L)
+        val reclaimable = leases.values.fold(0L) { total, record ->
+            if (record.consumerId in consumers && record.lease.id !in pendingReclaimLeaseIds &&
+                record.request.reclaimable && record.request.priority.order > request.priority.order)
+                saturatedAdd(total, record.request.bytes) else total
+        }
+        if (request.bytes > saturatedAdd(available, reclaimable) || request.notifiedGeneration == generation)
+            return CallbackBatch()
         val callbacks = consumers[id]?.callbacks ?: return CallbackBatch()
         request.notifiedGeneration = generation
         return CallbackBatch(budgetAvailable = listOf(callbacks to generation))

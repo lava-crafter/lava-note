@@ -1,6 +1,9 @@
 package com.lavacrafter.notes.ink
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Rect
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
@@ -22,6 +25,7 @@ import com.lavacrafter.notes.ink.history.HistoryTileDemand
 import com.lavacrafter.notes.ink.pdf.PdfBackendRenderResult
 import com.lavacrafter.notes.ink.pdf.PdfHighTileKey
 import com.lavacrafter.notes.ink.pdf.PdfPageIdentity
+import com.lavacrafter.notes.ink.pdf.PdfPageTileRect
 import com.lavacrafter.notes.ink.pdf.PdfRasterRequest
 import com.lavacrafter.notes.ink.pdf.PdfRasterState
 import com.lavacrafter.notes.ink.pdf.PdfRasterizer
@@ -29,9 +33,11 @@ import com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator
 import com.lavacrafter.notes.ink.pdf.PdfScaleBucketId
 import com.lavacrafter.notes.ink.pdf.PdfSourceRevision
 import com.lavacrafter.notes.ink.pdf.PdfTileDemand
+import com.lavacrafter.notes.performance.QualityRect
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.Collections
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -72,12 +78,17 @@ class RenderMemoryAllocatorMultiPaneDeviceTest {
         val sourceRevision = PdfSourceRevision.from(source)
         val rasterStarted = CountDownLatch(2)
         val allowRaster = CountDownLatch(1)
+        val pdfBitmaps = Collections.synchronizedList(mutableListOf<Bitmap>())
+        val historyBitmaps = Collections.synchronizedList(mutableListOf<Bitmap>())
         val pdf = PdfRenderCoordinator(
             rasterizer = object : PdfRasterizer {
                 override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult {
                     rasterStarted.countDown()
                     if (!allowRaster.await(10L, TimeUnit.SECONDS) || isCanceled()) return PdfBackendRenderResult.StaleOrCanceled
-                    return PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
+                    return Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888).also {
+                        Canvas(it).drawColor(Color.RED)
+                        pdfBitmaps.add(it)
+                    }.let(PdfBackendRenderResult::Success)
                 }
             },
             baseCacheBytes = capBytes, highCacheBytes = capBytes, memoryAllocator = allocator,
@@ -87,7 +98,10 @@ class RenderMemoryAllocatorMultiPaneDeviceTest {
             rasterizer = HistoryRasterizer { request, isCanceled ->
                 rasterStarted.countDown()
                 if (!allowRaster.await(10L, TimeUnit.SECONDS) || isCanceled()) HistoryRasterResult.StaleOrCanceled
-                else HistoryRasterResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888), emptySet())
+                else Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888).also {
+                    Canvas(it).drawColor(Color.BLUE)
+                    historyBitmaps.add(it)
+                }.let { HistoryRasterResult.Success(it, emptySet()) }
             },
             baseCacheBytes = capBytes, highCacheBytes = capBytes, memoryAllocator = allocator,
             memoryOwnerId = "device-mixed-history-pane",
@@ -95,7 +109,8 @@ class RenderMemoryAllocatorMultiPaneDeviceTest {
         try {
             val pdfIdentity = PdfPageIdentity(1L, source.absolutePath, 0)
             val pdfKey = PdfHighTileKey(pdfIdentity, sourceRevision, PdfScaleBucketId(1_000), 0, 0)
-            val pdfRequest = PdfRasterRequest(pdfKey, source, 256, 256, 1f, 0f)
+            val pageRect = PdfPageTileRect(0f, 0f, 256f, 256f)
+            val pdfRequest = PdfRasterRequest.highTile(pdfKey, source, pageRect)
             val historyRequest = historyRequests(10).first()
             pdf.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(pdfRequest)))
             history.publishDemand(
@@ -105,10 +120,9 @@ class RenderMemoryAllocatorMultiPaneDeviceTest {
                     targetHighBucket = HistoryScaleBucketId(1_000), visibleHigh = listOf(historyRequest),
                 ),
             )
-            assertTrue("budget denial was not observed", eventually {
-                pdf.snapshot().missingVisibleCount > 0 && history.snapshot().missingVisibleHighCount > 0 &&
-                    allocator.snapshot().deniedCount >= 2
-            })
+            assertTrue("PDF budget denial was not observed", pdf.snapshot().missingVisibleCount > 0)
+            assertTrue("History budget denial was not observed", history.snapshot().missingVisibleHighCount > 0)
+            assertTrue("both synchronous reservations must be denied", allocator.snapshot().deniedCount >= 2)
             assertEquals("reservation denial must occur before native allocation", 2L, rasterStarted.count)
             assertTrue("grants exceeded cap while blocked", allocator.snapshot().grantedBytes <= capBytes)
             blockerOwner.release(blocker.lease)
@@ -119,6 +133,30 @@ class RenderMemoryAllocatorMultiPaneDeviceTest {
                 pdf.snapshot().missingVisibleCount == 0 && history.snapshot().missingVisibleHighCount == 0 &&
                     history.snapshot().committedHighCount == 1
             })
+            pdf.acquireDrawPass().use {
+                val snapshot = pdf.getHigh(pdfKey)!!
+                val token = pdf.selectPresentation(1L, pdfIdentity, sourceRevision, pageRect, pageRect,
+                    com.lavacrafter.notes.ink.pdf.PdfBaseKey(pdfIdentity, sourceRevision), true)!!
+                val frame = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
+                try {
+                    Canvas(frame).drawBitmap(snapshot.bitmap, null, Rect(0, 0, 256, 256), null)
+                    assertEquals(Color.RED, frame.getPixel(128, 128))
+                    pdf.acknowledgePresentationRegions(token, listOf(PdfRenderCoordinator.PresentationDraw(pdfKey,
+                        listOf(QualityRect(0.0, 0.0, 256.0, 256.0)))))
+                } finally { frame.recycle() }
+            }
+            history.acquireDrawPass().use {
+                val snapshot = history.getHigh(historyRequest.key as HistoryHighKey)!!
+                val token = history.protectPresentation(1L, historyRequest.key.pageIdentity,
+                    historyRequest.coreDocumentRect, setOf(historyRequest.key))!!
+                val frame = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
+                try {
+                    Canvas(frame).drawBitmap(snapshot.bitmap!!, null, Rect(0, 0, 256, 256), null)
+                    assertEquals(Color.BLUE, frame.getPixel(128, 128))
+                    history.acknowledgePresentationRegions(token, listOf(HistoryRenderCoordinator.PresentationDraw(
+                        historyRequest.key, listOf(historyRequest.coreDocumentRect))))
+                } finally { frame.recycle() }
+            }
             assertTrue("grants exceeded cap at recovery", allocator.snapshot().grantedBytes <= capBytes)
         } finally {
             allowRaster.countDown()
@@ -129,6 +167,8 @@ class RenderMemoryAllocatorMultiPaneDeviceTest {
             source.delete()
         }
         assertEquals(0L, allocator.snapshot().grantedBytes)
+        assertTrue(pdfBitmaps.isNotEmpty() && pdfBitmaps.all(Bitmap::isRecycled))
+        assertTrue(historyBitmaps.isNotEmpty() && historyBitmaps.all(Bitmap::isRecycled))
     }
 
     private fun verifyPdfPanes(paneCount: Int) {

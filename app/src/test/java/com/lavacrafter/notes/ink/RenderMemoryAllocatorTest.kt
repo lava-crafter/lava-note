@@ -13,6 +13,51 @@ import org.junit.Test
 
 class RenderMemoryAllocatorTest {
     @Test
+    fun observedReservationPeakSurvivesResizeAndPhysicalRelease() {
+        val allocator = RenderMemoryAllocator(100)
+        val owner = allocator.registerConsumer("peak")
+        val first = (owner.reserve(request("peak", 40)) as RenderMemoryAllocator.Reservation.Granted).lease
+        val second = (owner.reserve(request("peak", 20)) as RenderMemoryAllocator.Reservation.Granted).lease
+        assertEquals(60L, allocator.snapshot().peakGrantedBytes)
+        assertTrue(owner.resize(second, 50))
+        assertEquals(90L, allocator.snapshot().peakGrantedBytes)
+        assertTrue(owner.resize(second, 10))
+        owner.release(first); owner.release(second); owner.close()
+        assertEquals(0L, allocator.snapshot().grantedBytes)
+        assertEquals(90L, allocator.snapshot().peakGrantedBytes)
+    }
+
+    @Test
+    fun retiringDisplayProtectionWakesEligibleWaiterToReclaimRedundantResidentPixels() {
+        val allocator = RenderMemoryAllocator(100)
+        lateinit var owner: RenderMemoryAllocator.ConsumerHandle
+        lateinit var lease: RenderMemoryAllocator.Lease
+        owner = allocator.registerConsumer("display", RenderMemoryAllocator.ConsumerCallbacks(
+            onReclaim = { reclaim -> if (lease.id in reclaim.leaseIds) owner.release(lease) }))
+        val protected = request("display", 100, RenderMemoryAllocator.Priority.OLD_BUCKET)
+            .copy(residency = RenderMemoryAllocator.Residency.RESIDENT, reclaimable = false)
+        lease = (owner.reserve(protected) as RenderMemoryAllocator.Reservation.Granted).lease
+        val notifications = ArrayDeque<Long>()
+        val waiter = allocator.registerConsumer("repair", RenderMemoryAllocator.ConsumerCallbacks(
+            onBudgetAvailable = { notifications.add(it) }))
+        assertTrue(waiter.reserve(request("repair", 100)) is RenderMemoryAllocator.Reservation.Denied)
+        assertTrue(notifications.isEmpty())
+        // Actual replacement has drawn, but the redundant source remains in spare local cache.
+        // No pixels were physically released; a retry can now legitimately reclaim them.
+        val redundant = protected.copy(reclaimable = true)
+        assertTrue(owner.retag(lease, redundant))
+        assertEquals("new reclaim eligibility must wake the waiting owner", 1, notifications.size)
+        val generation = allocator.snapshot().generation
+        repeat(5) { assertTrue(owner.retag(lease, redundant)) }
+        assertEquals("unchanged tags are not new budget generations", generation, allocator.snapshot().generation)
+        assertEquals(1, notifications.size)
+        val replacement = waiter.reserve(request("repair", 100)) as RenderMemoryAllocator.Reservation.Granted
+        waiter.release(replacement.lease)
+        owner.close(); waiter.close()
+        assertEquals(0L, allocator.snapshot().grantedBytes)
+    }
+
+    @Test
     fun fifoWaitersCannotBeBargedAndEachGetsOneTurn() {
         val allocator = RenderMemoryAllocator(100)
         val callbacks = ArrayDeque<() -> Unit>()
