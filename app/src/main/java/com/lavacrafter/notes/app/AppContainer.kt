@@ -29,6 +29,9 @@ class AppContainer(context: Context) {
         com.lavacrafter.notes.data.tasks.RoomTaskStore(database),
         targets = targetResolvers,
     )
+    val targetLifecycle = com.lavacrafter.notes.references.TargetLifecycles(
+        listOf(com.lavacrafter.notes.data.tasks.TaskTargetLifecycle(database)),
+    )
     private val workspaceRepository = WorkspaceRepository(database.workspaceDao())
     private val contentFileStore = NoteContentFileStore(applicationContext)
     val appPreferences = AppPreferences(applicationContext)
@@ -42,6 +45,8 @@ class AppContainer(context: Context) {
         noteDao = noteDao,
         contentFileStore = contentFileStore,
         appPreferences = appPreferences,
+        database = database,
+        targetLifecycle = targetLifecycle,
     )
 
     val strokeManager = StrokeManager()

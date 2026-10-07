@@ -206,7 +206,7 @@ internal fun WorkspacePaneHost(
                                     notes = notes,
                                     selectedFolderId = selectedFolderId,
                                     onFolderSelected = onFolderSelected,
-                                    onNoteSelected = workspaceViewModel::openNote,
+                                    onNoteSelected = { selectedNoteId -> scope.launch { workspaceViewModel.openNote(selectedNoteId) } },
                                     onNoteDragStart = { draggedNoteId, title, pointer ->
                                         onDragStart(draggedNoteId, title, pointer)
                                     },

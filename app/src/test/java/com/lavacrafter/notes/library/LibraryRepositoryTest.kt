@@ -8,6 +8,7 @@ import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.data.tasks.TaskTargetLifecycle
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -47,6 +48,8 @@ class LibraryRepositoryTest {
             noteDao = database.noteDao(),
             contentFileStore = fileStore,
             appPreferences = AppPreferences(context),
+            database = database,
+            targetLifecycle = TaskTargetLifecycle(database),
         )
     }
 
@@ -346,6 +349,8 @@ class LibraryRepositoryTest {
             noteDao = database.noteDao(),
             contentFileStore = copyingStore,
             appPreferences = AppPreferences(context),
+            database = database,
+            targetLifecycle = TaskTargetLifecycle(database),
         )
 
         val duplicatedRootId = requireNotNull(copyingRepository.duplicateFolder(sourceRootId))
@@ -435,6 +440,8 @@ class LibraryRepositoryTest {
             noteDao = database.noteDao(),
             contentFileStore = failingStore,
             appPreferences = AppPreferences(context),
+            database = database,
+            targetLifecycle = TaskTargetLifecycle(database),
         )
 
         var failure: IOException? = null
@@ -466,6 +473,8 @@ class LibraryRepositoryTest {
             noteDao = database.noteDao(),
             contentFileStore = failingStore,
             appPreferences = AppPreferences(context),
+            database = database,
+            targetLifecycle = TaskTargetLifecycle(database),
         )
 
         var failure: IOException? = null
@@ -513,12 +522,12 @@ class LibraryRepositoryTest {
         val deletedAtUpperBound = System.currentTimeMillis()
         assertEquals(setOf(rootId, childId, grandchildId), deletedFolderIds)
         assertEquals(
-            listOf(outsideFolderId),
+            listOf(outsideFolderId, rootId, childId, grandchildId),
             database.noteDao().getAllFoldersSnapshot().map(FolderEntity::id),
         )
         listOf(rootNoteId, childNoteId, grandchildNoteId).forEach { noteId ->
             val trashed = requireNotNull(database.noteDao().getNoteById(noteId))
-            assertEquals(null, trashed.folderId)
+            assertEquals(if (noteId == rootNoteId) rootId else if (noteId == childNoteId) childId else grandchildId, trashed.folderId)
             assertTrue(requireNotNull(trashed.deletedAt) in deletedAtLowerBound..deletedAtUpperBound)
             assertTrue(fileStore.noteDir(noteId).isDirectory)
         }
@@ -545,12 +554,12 @@ class LibraryRepositoryTest {
         repository.deleteFolderSubtree(rootId)
 
         val activeAfter = requireNotNull(database.noteDao().getNoteById(activeNoteId))
-        assertEquals(null, activeAfter.folderId)
+        assertEquals(rootId, activeAfter.folderId)
         assertNotNull(activeAfter.deletedAt)
         assertTrue(fileStore.noteDir(activeNoteId).isDirectory)
 
         val trashedAfter = requireNotNull(database.noteDao().getNoteById(alreadyTrashedNoteId))
-        assertEquals(null, trashedAfter.folderId)
+        assertEquals(childId, trashedAfter.folderId)
         assertEquals(trashedBefore.deletedAt, trashedAfter.deletedAt)
         assertEquals("preserved", marker.readText())
         assertTrue(fileStore.noteDir(alreadyTrashedNoteId).isDirectory)

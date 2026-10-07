@@ -19,6 +19,12 @@ internal interface TaskDao {
     @Query("SELECT * FROM task_references") suspend fun references(): List<TaskReferenceEntity>
     @Query("SELECT * FROM task_roles WHERE singletonId = 1") suspend fun roles(): TaskRoleEntity?
 
+    @Query("UPDATE tasks SET updatedAtUtcMillis = :now WHERE id IN (SELECT sourceId FROM task_references WHERE sourceKind = :sourceKind AND targetKind = :targetKind AND targetId = :targetId AND invalidated = 0)")
+    suspend fun touchReferencingTasks(sourceKind: String, targetKind: String, targetId: String, now: Long)
+
+    @Query("UPDATE task_references SET invalidated = 1 WHERE targetKind = :targetKind AND targetId = :targetId AND invalidated = 0")
+    suspend fun invalidateTarget(targetKind: String, targetId: String)
+
     @Insert suspend fun putTasks(rows: List<TaskEntity>)
     @Insert suspend fun putGroups(rows: List<TaskTagGroupEntity>)
     @Insert suspend fun putTags(rows: List<TaskTagEntity>)

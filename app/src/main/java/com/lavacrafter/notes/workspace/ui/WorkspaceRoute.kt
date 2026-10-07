@@ -232,11 +232,12 @@ internal fun WorkspaceRoute(
                 },
             )
         } ?: WorkspaceDropHit.None
-        val splitPaneId = if (commit && activeDrag != null && finalHit is WorkspaceDropHit.Pane && finalHit.enabled) {
+        val targetWorkspaceId = state.workspaceId
+        if (commit && activeDrag != null && finalHit is WorkspaceDropHit.Pane && finalHit.enabled) scope.launch {
             activeDrag.tabRef?.let { tab ->
-                workspaceViewModel.moveStandaloneTabIntoWorkspace(tab, state.workspaceId, finalHit.paneId, finalHit.direction)
+                workspaceViewModel.moveStandaloneTabIntoWorkspace(tab, targetWorkspaceId, finalHit.paneId, finalHit.direction)
             } ?: workspaceViewModel.splitPaneWithNote(finalHit.paneId, finalHit.direction, activeDrag.noteId)
-        } else null
+        }
         if (activeDrag != null) {
             val target = when (finalHit) {
                 is WorkspaceDropHit.Pane -> "pane=${finalHit.paneId.value} direction=${finalHit.direction} enabled=${finalHit.enabled}"
@@ -245,7 +246,7 @@ internal fun WorkspaceRoute(
             }
             Log.d(
                 WORKSPACE_DRAG_LOG_TAG,
-                "finish note=${activeDrag.noteId} commit=$commit target=$target splitPane=${splitPaneId?.value} " +
+                "finish note=${activeDrag.noteId} commit=$commit target=$target " +
                     "workspaceBounds=$workspaceBounds paneBounds=$paneBounds",
             )
         }

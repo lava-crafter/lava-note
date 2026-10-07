@@ -13,7 +13,7 @@ fun libraryTargetResolvers(dao: NoteDao): TargetResolvers = TargetResolvers(list
             return ResolvedTarget(identity, note?.title, when {
                 note == null -> TargetAvailability.MISSING
                 note.deletedAt != null -> TargetAvailability.IN_TRASH
-                else -> TargetAvailability.ACTIVE
+                else -> folderAvailability(dao, note.folderId)
             })
         }
     },
@@ -25,8 +25,20 @@ fun libraryTargetResolvers(dao: NoteDao): TargetResolvers = TargetResolvers(list
             return ResolvedTarget(identity, folder?.name, when {
                 folder == null -> TargetAvailability.MISSING
                 folder.deletedAt != null -> TargetAvailability.IN_TRASH
-                else -> TargetAvailability.ACTIVE
+                else -> folderAvailability(dao, folder.id)
             })
         }
     },
 ))
+
+private suspend fun folderAvailability(dao: NoteDao, folderId: Long?): TargetAvailability {
+    val seen = hashSetOf<Long>()
+    var id = folderId
+    while (id != null) {
+        if (!seen.add(id) || seen.size > com.lavacrafter.notes.library.MAX_FOLDER_DEPTH) return TargetAvailability.MISSING
+        val folder = dao.getFolderById(id) ?: return TargetAvailability.MISSING
+        if (folder.deletedAt != null) return TargetAvailability.IN_TRASH
+        id = folder.parentId
+    }
+    return TargetAvailability.ACTIVE
+}

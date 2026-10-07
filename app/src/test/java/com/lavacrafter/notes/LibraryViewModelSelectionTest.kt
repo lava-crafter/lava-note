@@ -9,6 +9,7 @@ import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.HomeLanding
 import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.data.tasks.TaskTargetLifecycle
 import com.lavacrafter.notes.library.FolderRootScope
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
 import com.lavacrafter.notes.library.LibraryBackNavigation
@@ -214,6 +215,8 @@ class LibraryViewModelSelectionTest {
             noteDao = database.noteDao(),
             contentFileStore = NoteContentFileStore(context, notesRoot),
             appPreferences = preferences,
+            database = database,
+            targetLifecycle = TaskTargetLifecycle(database),
         ),
         appPreferences = preferences,
     )

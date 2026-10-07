@@ -48,3 +48,8 @@ interface ReverseReferenceQuery {
 interface TargetLifecycle {
     suspend fun invalidate(target: ObjectIdentity)
 }
+
+/** Relation stores register adapters here; callers never need to know source kinds or table layouts. */
+class TargetLifecycles(private val stores: List<TargetLifecycle>) : TargetLifecycle {
+    override suspend fun invalidate(target: ObjectIdentity) { stores.forEach { it.invalidate(target) } }
+}

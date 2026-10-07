@@ -93,7 +93,7 @@
     <string name="home_folder_color_description">Folder color %1$s</string>
     <string name="home_move_folder">Move Folder</string>
     <string name="home_delete_folder_title">Delete %1$s?</string>
-    <string name="home_delete_folder_message">This folder, all subfolders, and their notes will be removed. Notes will be moved to Trash.</string>
+    <string name="home_delete_folder_message">This folder and all subfolders will be moved to Trash. You can restore them later.</string>
     <string name="home_select_target_folder">Select Target Folder</string>
     <string name="home_none_all_notes">None (All Notes)</string>
     <string name="home_folder_icon_folder">Folder</string>

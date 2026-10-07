@@ -9,6 +9,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -40,6 +42,7 @@ internal fun AppNavHost(
 ) {
     val backupViewModel: BackupViewModel = viewModel(factory = appContainer.viewModelFactory)
     val motion = LocalLavaMotion.current
+    val scope = rememberCoroutineScope()
     NavHost(
         navController = navController,
         startDestination = HOME_ROUTE,
@@ -91,8 +94,11 @@ internal fun AppNavHost(
                 },
                 onNavigateToCanvas = { noteId ->
                     Log.d("LavaNote", "Opening workspace note: $noteId")
-                    if (workspaceViewModel.openStandaloneNote(noteId) != OpenNoteResult.MaxDocuments) {
-                        navController.navigate(WORKSPACE_ROUTE) { launchSingleTop = true }
+                    scope.launch {
+                        when (workspaceViewModel.openStandaloneNote(noteId)) {
+                            OpenNoteResult.Opened, OpenNoteResult.Activated -> navController.navigate(WORKSPACE_ROUTE) { launchSingleTop = true }
+                            OpenNoteResult.MaxDocuments, OpenNoteResult.Unavailable -> Unit
+                        }
                     }
                 },
                 onNavigateToSettings = { navController.navigate(SETTINGS_ROUTE) },

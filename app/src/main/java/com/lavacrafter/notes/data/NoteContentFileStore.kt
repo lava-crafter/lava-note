@@ -129,7 +129,10 @@ class NoteContentFileStore(
     }
 
     fun deleteNoteFiles(noteId: Long) {
-        noteDir(noteId).deleteRecursively()
+        val directory = noteDir(noteId)
+        if (directory.exists() && !directory.deleteRecursively()) {
+            throw IOException("Unable to remove note files: ${directory.absolutePath}")
+        }
     }
 
     fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) {
