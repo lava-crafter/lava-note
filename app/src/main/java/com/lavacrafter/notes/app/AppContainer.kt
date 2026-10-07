@@ -24,6 +24,11 @@ class AppContainer(context: Context) {
     private val applicationContext = context.applicationContext
     private val database = AppDatabase.getDatabase(applicationContext)
     val noteDao = database.noteDao()
+    val targetResolvers = com.lavacrafter.notes.data.tasks.libraryTargetResolvers(noteDao)
+    val taskRepository = com.lavacrafter.notes.tasks.domain.TaskRepository(
+        com.lavacrafter.notes.data.tasks.RoomTaskStore(database),
+        targets = targetResolvers,
+    )
     private val workspaceRepository = WorkspaceRepository(database.workspaceDao())
     private val contentFileStore = NoteContentFileStore(applicationContext)
     val appPreferences = AppPreferences(applicationContext)
@@ -77,6 +82,7 @@ class AppContainer(context: Context) {
         backupService = backupService,
         workspaceRepository = workspaceRepository,
         mathPageStateStore = mathPageStateStore,
+        taskRepository = taskRepository,
     )
 
     suspend fun publishPreview(noteId: Long, result: NotePreviewGenerationResult) {

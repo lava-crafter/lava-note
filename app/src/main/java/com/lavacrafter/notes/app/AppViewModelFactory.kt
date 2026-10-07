@@ -20,9 +20,12 @@ class AppViewModelFactory(
     private val backupService: NoteLibraryBackupService,
     private val workspaceRepository: WorkspaceRepository,
     private val mathPageStateStore: com.lavacrafter.notes.data.MathPageStateStore,
+    private val taskRepository: com.lavacrafter.notes.tasks.domain.TaskRepository,
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T = when {
+        modelClass.isAssignableFrom(com.lavacrafter.notes.tasks.TasksViewModel::class.java) ->
+            com.lavacrafter.notes.tasks.TasksViewModel(taskRepository) as T
         modelClass.isAssignableFrom(LibraryViewModel::class.java) ->
             LibraryViewModel(libraryRepository, appPreferences) as T
         modelClass.isAssignableFrom(WorkspaceLibraryViewModel::class.java) ->

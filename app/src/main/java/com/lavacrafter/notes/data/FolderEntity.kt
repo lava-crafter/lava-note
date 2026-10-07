@@ -17,6 +17,7 @@ limitations under the License.
 
 
 import androidx.room.Entity
+import androidx.room.ColumnInfo
 import androidx.room.PrimaryKey
 
 @Entity(tableName = "folders")
@@ -26,4 +27,6 @@ data class FolderEntity(
     val parentId: Long? = null,
     val iconName: String = "folder",
     val iconColor: String = "#1976D2",
+    @ColumnInfo(defaultValue = "NULL") val deletedAt: Long? = null,
+    @ColumnInfo(defaultValue = "NULL") val deletionBatchId: String? = null,
 )
