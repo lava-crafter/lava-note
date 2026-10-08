@@ -4,11 +4,18 @@ import androidx.room.withTransaction
 import com.lavacrafter.notes.references.ObjectIdentity
 import com.lavacrafter.notes.references.ObjectReference
 import com.lavacrafter.notes.tasks.domain.*
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 /** Room-backed transactional store. The caller's block and all resulting writes commit atomically. */
 class RoomTaskStore(private val database: com.lavacrafter.notes.data.AppDatabase) : TaskStore {
     private val dao = database.taskDao()
     override suspend fun snapshot(): TaskSnapshot = database.withTransaction { readSnapshot() }
+    override fun observe() = database.invalidationTracker.createFlow(
+        "tasks", "task_tag_groups", "task_tags", "task_boards", "task_roles", "task_board_configurations",
+        "task_tag_columns", "task_tag_assignments", "task_board_memberships", "task_orders", "task_references",
+        emitInitialState = true,
+    ).map { snapshot() }.distinctUntilChanged()
 
     override suspend fun <T> transaction(block: suspend (TaskSnapshot) -> Pair<TaskSnapshot, T>): T =
         database.withTransaction {

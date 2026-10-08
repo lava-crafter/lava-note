@@ -94,7 +94,13 @@ fun HomeRoute(
     pdfImportCoordinator: LibraryPdfImportCoordinator,
     workspaceViewModel: WorkspaceViewModel,
     onNavigateToWorkspace: (WorkspaceId) -> Unit,
+    onNavigateToTasks: () -> Unit = {},
+    initialFolderId: Long? = null,
+    onInitialFolderBack: (() -> Unit)? = null,
 ) {
+    LaunchedEffect(viewModel, initialFolderId) {
+        if (initialFolderId != null) viewModel.selectInitialFolder(initialFolderId)
+    }
     val folders by viewModel.folders.collectAsState()
     val notes by viewModel.notes.collectAsState()
     val selectedFolderId by viewModel.selectedFolderId.collectAsState()
@@ -153,6 +159,9 @@ fun HomeRoute(
     }
     BackHandler(enabled = selectedFolderId == TRASH_FOLDER_ID && trashFolderId != null) {
         viewModel.navigateBackInTrash()
+    }
+    BackHandler(enabled = onInitialFolderBack != null && selectedFolderId == initialFolderId) {
+        onInitialFolderBack?.invoke()
     }
 
     val pdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -239,6 +248,7 @@ fun HomeRoute(
         onAddFolder = viewModel::addFolder,
         onFolderLongClick = { folderForOptions = it },
         onSettingsClick = onNavigateToSettings,
+        onTasksClick = onNavigateToTasks,
     ) { onToggleSidebar ->
         Scaffold(
             modifier = Modifier.automationTag(AutomationTags.homeRoot),

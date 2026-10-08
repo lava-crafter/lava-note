@@ -47,6 +47,7 @@ class AppContainer(context: Context) {
         listOf(com.lavacrafter.notes.data.tasks.TaskTargetLifecycle(database)),
     )
     private val workspaceRepository = WorkspaceRepository(database.workspaceDao())
+    val taskViewPreferences = com.lavacrafter.notes.tasks.DataStoreTaskViewPreferences(applicationContext)
     private val contentFileStore = NoteContentFileStore(applicationContext)
     val appPreferences = AppPreferences(applicationContext)
     internal val canvasBrushController = CanvasBrushController(CanvasBrushState(), appPreferences)
@@ -102,6 +103,8 @@ class AppContainer(context: Context) {
         workspaceRepository = workspaceRepository,
         mathPageStateStore = mathPageStateStore,
         taskRepository = taskRepository,
+        taskViewPreferences = taskViewPreferences,
+        taskTimeSignals = com.lavacrafter.notes.tasks.taskTimeSignals(applicationContext, taskRepository.time),
         taskDraftStore = taskDraftStore,
         targetResolvers = targetResolvers,
         targetChoiceSources = targetChoiceSources,

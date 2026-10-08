@@ -133,6 +133,11 @@ class LibraryViewModel(
         _trashFolderId.value = null
     }
 
+    /** A navigation entry may recompose after visiting Workspace; don't reset its current child folder. */
+    fun selectInitialFolder(folderId: Long) {
+        if (!hasExplicitSelection) selectFolder(folderId)
+    }
+
     fun selectTrashFolder(folderId: Long?) {
         hasExplicitSelection = true
         _selectedFolderId.value = TRASH_FOLDER_ID

@@ -68,6 +68,7 @@ fun HomeSidebar(
     onAddFolder: (String, Long?, String, String) -> Unit,
     onFolderLongClick: (FolderEntity) -> Unit,
     onSettingsClick: () -> Unit,
+    onTasksClick: () -> Unit = {},
     content: @Composable (onToggleSidebar: () -> Unit) -> Unit,
 ) {
     if (windowClass.navigation == LavaNavigationLayout.MODAL) {
@@ -91,6 +92,7 @@ fun HomeSidebar(
                         },
                         onAddFolder = onAddFolder,
                         onSettingsClick = onSettingsClick,
+                        onTasksClick = onTasksClick,
                         onFolderLongClick = { folder ->
                             onFolderLongClick(folder)
                             scope.launch { drawerState.close() }
@@ -116,6 +118,7 @@ fun HomeSidebar(
                     selectedFolderId = selectedFolderId,
                     onFolderSelected = onFolderSelected,
                     onSettingsClick = onSettingsClick,
+                    onTasksClick = onTasksClick,
                 )
                 VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 BoxWithConstraints(
@@ -177,6 +180,7 @@ fun HomeSidebar(
                     selectedFolderId = selectedFolderId,
                     onFolderSelected = onFolderSelected,
                     onSettingsClick = onSettingsClick,
+                    onTasksClick = onTasksClick,
                 )
                 VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 Box(
@@ -213,6 +217,7 @@ private fun HomeNavigationRail(
     selectedFolderId: Long?,
     onFolderSelected: (Long?) -> Unit,
     onSettingsClick: () -> Unit,
+    onTasksClick: () -> Unit,
 ) {
     NavigationRail(
         modifier = Modifier.fillMaxHeight(),
@@ -226,6 +231,12 @@ private fun HomeNavigationRail(
             )
         },
     ) {
+        HomeRailItem(
+            labelRes = R.string.task_entry_title,
+            icon = { Icon(Icons.Default.Schedule, contentDescription = null) },
+            selected = false,
+            onClick = onTasksClick,
+        )
         HomeRailItem(
             labelRes = R.string.home_folder,
             icon = { Icon(Icons.Default.Home, contentDescription = null) },

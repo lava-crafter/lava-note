@@ -15,6 +15,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.NavType
+import androidx.navigation.navArgument
+import com.lavacrafter.notes.tasks.TasksViewModel
+import com.lavacrafter.notes.tasks.ui.TasksRoute
+import com.lavacrafter.notes.references.libraryTargetOpeners
 import com.lavacrafter.notes.HomeRoute
 import com.lavacrafter.notes.BackupViewModel
 import com.lavacrafter.notes.LibraryViewModel
@@ -102,6 +107,36 @@ internal fun AppNavHost(
                     }
                 },
                 onNavigateToSettings = { navController.navigate(SETTINGS_ROUTE) },
+                onNavigateToTasks = { navController.navigate(TASKS_ROUTE) { launchSingleTop = true } },
+            )
+        }
+        composable(TASKS_ROUTE) {
+            val tasksViewModel: TasksViewModel = viewModel(factory = appContainer.viewModelFactory)
+            val openers = libraryTargetOpeners(appContainer.targetResolvers, workspaceViewModel,
+                showWorkspace = { navController.navigate(WORKSPACE_ROUTE) { launchSingleTop = true } },
+                showFolder = { id -> navController.navigate("task-folder/$id") { launchSingleTop = true } })
+            TasksRoute(tasksViewModel, appContainer.viewModelFactory, windowClass,
+                onBack = { navController.popBackStack() }, onOpenTarget = { openers.open(it.identity) })
+        }
+        composable("task-folder/{folderId}", arguments = listOf(navArgument("folderId") { type = NavType.LongType })) { entry ->
+            val libraryViewModel: LibraryViewModel = viewModel(factory = appContainer.viewModelFactory)
+            HomeRoute(
+                windowClass = windowClass, viewModel = libraryViewModel,
+                initialFolderId = entry.arguments?.getLong("folderId"),
+                onInitialFolderBack = { navController.popBackStack() },
+                pdfImportCoordinator = appContainer.libraryPdfImportCoordinator, workspaceViewModel = workspaceViewModel,
+                onNavigateToWorkspace = { workspaceId ->
+                    workspaceViewModel.activateWorkspace(workspaceId)
+                    navController.navigate(WORKSPACE_ROUTE) { launchSingleTop = true }
+                },
+                onNavigateToCanvas = { id -> scope.launch {
+                    when (workspaceViewModel.openStandaloneNote(id)) {
+                        OpenNoteResult.Opened, OpenNoteResult.Activated -> navController.navigate(WORKSPACE_ROUTE) { launchSingleTop = true }
+                        else -> Unit
+                    }
+                } },
+                onNavigateToSettings = { navController.navigate(SETTINGS_ROUTE) },
+                onNavigateToTasks = { navController.popBackStack(TASKS_ROUTE, inclusive = false) },
             )
         }
         composable(SETTINGS_ROUTE) {
@@ -128,7 +163,7 @@ internal fun AppNavHost(
                 onDismissExternalNote = onDismissExternalNote,
                 windowClass = windowClass,
                 onWorkspaceEmpty = {
-                    navController.popBackStack(HOME_ROUTE, inclusive = false)
+                    returnFromWorkspace(navController)
                 },
             )
         }
@@ -138,3 +173,10 @@ internal fun AppNavHost(
 private const val HOME_ROUTE = "home"
 private const val SETTINGS_ROUTE = "settings"
 internal const val WORKSPACE_ROUTE = "workspace"
+internal const val TASKS_ROUTE = "tasks"
+
+/** Empty workspaces unwind one source entry, including Tasks or its folder browser. */
+internal fun returnFromWorkspace(navController: NavHostController) {
+    if (navController.currentDestination?.route != WORKSPACE_ROUTE) return
+    if (!navController.popBackStack()) navController.navigate(HOME_ROUTE) { launchSingleTop = true }
+}

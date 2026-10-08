@@ -15,6 +15,7 @@ class TaskRepository(
     val linkPolicy: TaskLinkPolicy = TaskLinkPolicy.library(),
 ) : ReverseReferenceQuery, TargetLifecycle {
     suspend fun snapshot() = store.snapshot()
+    fun observe() = store.observe()
     suspend fun project(boardId: String, filter: TaskFilter = TaskFilter(), highlight: DateHighlight = DateHighlight.None) =
         TaskProjection(time).board(snapshot(), boardId, filter, highlight)
 

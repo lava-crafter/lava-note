@@ -26,6 +26,8 @@ class AppViewModelFactory(
     private val workspaceRepository: WorkspaceRepository,
     private val mathPageStateStore: com.lavacrafter.notes.data.MathPageStateStore,
     private val taskRepository: com.lavacrafter.notes.tasks.domain.TaskRepository,
+    private val taskViewPreferences: com.lavacrafter.notes.tasks.TaskViewPreferenceStore,
+    private val taskTimeSignals: kotlinx.coroutines.flow.Flow<Unit>,
     private val taskDraftStore: TaskDraftStore,
     private val targetResolvers: TargetResolvers,
     private val targetChoiceSources: List<TargetChoiceSource>,
@@ -37,13 +39,29 @@ class AppViewModelFactory(
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T =
         if (modelClass.isAssignableFrom(TaskEditorViewModel::class.java)) editor(extras.createSavedStateHandle()) as T
+        else if (modelClass.isAssignableFrom(com.lavacrafter.notes.tasks.TasksViewModel::class.java))
+            com.lavacrafter.notes.tasks.TasksViewModel(taskRepository, taskViewPreferences, extras.createSavedStateHandle(), taskTimeSignals) as T
         else create(modelClass)
+
+    fun taskEditorFactory(request: com.lavacrafter.notes.tasks.TaskEditorRequest) = object : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
+            val handle = extras.createSavedStateHandle()
+            if (!handle.contains("editor.sessionId")) {
+                handle["editor.sessionId"] = request.sessionId
+                handle["taskId"] = request.taskId
+                handle["boardId"] = request.boardId
+                handle["columnKey"] = request.columnKey
+            }
+            return editor(handle) as T
+        }
+    }
 
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T = when {
         modelClass.isAssignableFrom(TaskEditorViewModel::class.java) -> editor(SavedStateHandle()) as T
         modelClass.isAssignableFrom(com.lavacrafter.notes.tasks.TasksViewModel::class.java) ->
-            com.lavacrafter.notes.tasks.TasksViewModel(taskRepository) as T
+            com.lavacrafter.notes.tasks.TasksViewModel(taskRepository, taskViewPreferences, timeSignals = taskTimeSignals) as T
         modelClass.isAssignableFrom(LibraryViewModel::class.java) ->
             LibraryViewModel(libraryRepository, appPreferences) as T
         modelClass.isAssignableFrom(WorkspaceLibraryViewModel::class.java) ->

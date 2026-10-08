@@ -22,11 +22,15 @@ fun TaskEditorRoute(
     onClose: () -> Unit,
     onSaved: (String) -> Unit,
     onOpenTarget: suspend (com.lavacrafter.notes.references.ResolvedTarget) -> Unit,
+    onLeaveCancelled: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsState()
     val choices by viewModel.choices.collectAsState()
     val folders by viewModel.folders.collectAsState()
     val context = LocalContext.current
+    val currentOnClose by rememberUpdatedState(onClose)
+    val currentOnSaved by rememberUpdatedState(onSaved)
+    val currentOnOpenTarget by rememberUpdatedState(onOpenTarget)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     DisposableEffect(lifecycle, viewModel) {
@@ -40,9 +44,9 @@ fun TaskEditorRoute(
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
             when (event) {
-                is TaskEditorEvent.Saved -> onSaved(event.taskId)
-                TaskEditorEvent.Closed -> onClose()
-                is TaskEditorEvent.OpenTarget -> try { onOpenTarget(event.target) }
+                is TaskEditorEvent.Saved -> currentOnSaved(event.taskId)
+                TaskEditorEvent.Closed -> currentOnClose()
+                is TaskEditorEvent.OpenTarget -> try { currentOnOpenTarget(event.target) }
                     catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                     catch (failure: Exception) { viewModel.reportFailure(failure) }
                 is TaskEditorEvent.OpenWebLink -> {
@@ -58,7 +62,10 @@ fun TaskEditorRoute(
         val max = when (windowClass.width) { LavaWindowWidthClass.COMPACT -> maxWidth; LavaWindowWidthClass.MEDIUM -> 760.dp; LavaWindowWidthClass.EXPANDED -> 920.dp }
         TaskEditorScreen(state, choices, folders, viewModel.presentations, viewModel.time,
             onEdit = viewModel::edit, onSave = viewModel::save,
-            onRequestLeave = viewModel::requestLeave, onResolveLeave = viewModel::resolveLeave,
+             onRequestLeave = viewModel::requestLeave, onResolveLeave = { choice ->
+                 if (choice == LeaveChoice.STAY) onLeaveCancelled()
+                 viewModel.resolveLeave(choice)
+             },
             onReloadLatest = viewModel::reloadLatest, onDismissError = viewModel::dismissError,
             onAddTarget = { identity, role, replacing -> viewModel.addTarget(identity, role, replacing) },
             onRemoveLink = viewModel::removeLink,
