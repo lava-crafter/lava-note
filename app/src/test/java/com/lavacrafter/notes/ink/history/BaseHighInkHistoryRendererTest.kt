@@ -44,6 +44,47 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class BaseHighInkHistoryRendererTest {
     @Test
+    fun closeDropsImmutableInkScenesEvenWhenTheRendererRemainsReachable() {
+        val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val data = DrawingData().apply { strokes.add(testStroke(1)) }
+        val renderer = BaseHighInkHistoryRenderer(4_000_000, 4_000_000,
+            rasterizer = HistoryRasterizer { _, _ -> HistoryRasterResult.Success(null, emptySet()) })
+        fun field(name: String): Any? = renderer.javaClass.getDeclaredField(name).run {
+            isAccessible = true
+            get(renderer)
+        }
+        val original = state(data, background)
+        try {
+            renderer.prepare(original)
+            assertTrue(field("scene") != null)
+            data.strokes.add(testStroke(2))
+            val lateCompletion = renderer.prepareDemand(original.copy(contentRevision = data.contentRevision, sceneGeneration = 2))
+            renderer.close()
+            renderer.close() // Idempotent; Bitmap retirement remains coordinator-owned.
+            lateCompletion?.invoke() // An already prepared tail cannot resurrect closed state.
+            for (name in listOf("scene", "mutationSourceScene", "sourceMutationAnalysis", "demand",
+                "preparedViewport", "preparedStableScale", "vectorRendererCache", "readyCallback")) {
+                assertEquals("closed renderer retains $name", null, field(name))
+            }
+            assertTrue((field("preparedVectors") as Map<*, *>).isEmpty())
+            assertTrue((field("provenMutationIdentities") as Set<*>).isEmpty())
+            assertTrue((field("measuredBoundsByPage") as Map<*, *>).isEmpty())
+            assertFalse(renderer.needsSynchronousContentPreparation(original))
+            assertEquals(null, renderer.prepareDemand(original))
+            renderer.prepare(original)
+            assertEquals(null, field("scene"))
+            val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            try {
+                renderer.render(Canvas(bitmap), original) { error("closed renderer must never draw old Ink") }
+                assertEquals(Color.TRANSPARENT, bitmap.getPixel(20, 20))
+            } finally { bitmap.recycle() }
+        } finally {
+            renderer.close()
+            background.close()
+        }
+    }
+
+    @Test
     fun firstActuallyPresentedRepairTileShrinksCandidatesBeforeTheSecondTileIsReady() {
         val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
         val deleted = testStroke(1, RectF(0f, 0f, 600f, 100f))

@@ -6,8 +6,52 @@ import java.util.concurrent.ConcurrentHashMap
 internal object ProfileCanvasAutomationBridge {
     const val enabled = true
     private val sessions = ConcurrentHashMap<String, ProfileCanvasAutomationSession>()
+    private val branchLoads = ProfileBranchLoadProbe(android.os.SystemClock::elapsedRealtimeNanos)
+    @Volatile private var lifecycleReferences: ProfileLifecycleReferenceProbe? = null
+    private val inkCreations = java.util.concurrent.atomic.AtomicLong()
+    private val inkCreationCallers = linkedMapOf<String, Long>()
+    private val persistenceJobs = java.util.concurrent.atomic.AtomicInteger()
+    fun observePersistenceJob(job: kotlinx.coroutines.Job) {
+        persistenceJobs.incrementAndGet()
+        job.invokeOnCompletion { persistenceJobs.decrementAndGet() }
+    }
+    fun pendingPersistenceJobs(): Int = persistenceJobs.get()
+
+    fun enableLifecycleReferenceDiagnostics() {
+        inkCreations.set(0)
+        synchronized(inkCreationCallers) { inkCreationCallers.clear() }
+        lifecycleReferences = ProfileLifecycleReferenceProbe(capacity = 4096)
+    }
+    fun lifecycleReferenceWindow(cycle: Int, stage: String) { lifecycleReferences?.setWindow(cycle.toLong(), stage) }
+    fun observeLifecycleReference(kind: String, value: Any) { lifecycleReferences?.track(kind, value) }
+    fun observeInkReference(value: Any) {
+        val probe = lifecycleReferences ?: return
+        // Bounded weak samples, not a native allocation/release census.
+        if (inkCreations.incrementAndGet() % 256L == 0L) {
+            probe.track("ink-stroke", value)
+            val caller = Thread.currentThread().stackTrace.asSequence()
+                .filter { it.className.startsWith("com.lavacrafter.notes.") &&
+                    !it.className.startsWith("com.lavacrafter.notes.manager.StrokeManager") &&
+                    !it.className.startsWith("com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge") }
+                .take(5).joinToString(" > ") { "${it.className}.${it.methodName}:${it.lineNumber}" }
+            synchronized(inkCreationCallers) {
+                val key = if (caller in inkCreationCallers || inkCreationCallers.size < 24) caller else "other-caller-capacity-overflow"
+                inkCreationCallers[key] = (inkCreationCallers[key] ?: 0L) + 1L
+            }
+        }
+    }
+    fun lifecycleReferenceSnapshot(): Map<String, Any>? = lifecycleReferences?.snapshot()?.plus(
+        mapOf("inkCreationCount" to inkCreations.get(), "inkSamplingStride" to 256,
+            "inkCreationCallerSampleScope" to "opt-in-stack-samples-not-exact-call-counts;no-object-retention",
+            "inkCreationCallerSamples" to synchronized(inkCreationCallers) { inkCreationCallers.toMap() }))
+
+    fun beginBranchLoad(noteId: Long) = branchLoads.begin(noteId)
+    fun branchLoadStage(id: Long, stage: String) = branchLoads.stage(id, stage)
+    fun finishBranchLoad(id: Long, failed: Boolean) = branchLoads.finish(id, failed)
+    fun branchLoadSnapshot(noteId: Long) = branchLoads.snapshot(noteId)
 
     fun attach(session: ProfileCanvasAutomationSession) {
+        observeLifecycleReference("canvas-session", session)
         sessions[session.sessionId] = session
     }
 
@@ -20,5 +64,7 @@ internal object ProfileCanvasAutomationBridge {
 
     fun clear() {
         sessions.clear()
+        branchLoads.clear()
+        lifecycleReferences = null
     }
 }

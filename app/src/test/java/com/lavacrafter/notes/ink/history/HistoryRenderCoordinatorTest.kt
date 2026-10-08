@@ -19,6 +19,22 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class HistoryRenderCoordinatorTest {
     @Test
+    fun closeDelegatesToRasterizerExactlyOnce() {
+        val closes = AtomicInteger()
+        val rasterizer = object : HistoryRasterizer {
+            override fun rasterize(request: HistoryRasterRequest, isCanceled: () -> Boolean) =
+                HistoryRasterResult.StaleOrCanceled
+            override fun close() { closes.incrementAndGet() }
+        }
+        val coordinator = coordinator(rasterizer)
+
+        coordinator.close()
+        coordinator.close()
+
+        assertEquals(1, closes.get())
+    }
+
+    @Test
     fun actualDrawsRetireAMultiRegionSourceOnlyAfterEveryContributionIsReplaced() {
         val rasterizer = FakeRasterizer(blockCall = 3)
         val coordinator = HistoryRenderCoordinator(rasterizer, 256L, 256L, transitionHeadroomBytes = 0)

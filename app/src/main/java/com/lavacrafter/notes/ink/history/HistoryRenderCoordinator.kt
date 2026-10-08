@@ -591,6 +591,7 @@ internal class HistoryRenderCoordinator(
             workerJob?.cancel()
             memoryConsumer?.clearWorkingSet()
         }
+        rasterizer.close()
         scope.cancel()
         ownedDispatcher?.close()
         baseCache.clear()

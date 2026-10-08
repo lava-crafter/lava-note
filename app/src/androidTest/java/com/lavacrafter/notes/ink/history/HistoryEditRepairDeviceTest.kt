@@ -61,17 +61,20 @@ class HistoryEditRepairDeviceTest {
         val releaseHigh = CountDownLatch(1)
         val gateTimedOut = AtomicBoolean(false)
         val nativeRasterizer = AndroidHistoryRasterizer()
-        val renderer = BaseHighInkHistoryRenderer(8_000_000, 8_000_000, rasterizer = HistoryRasterizer { request, cancel ->
-            if (request.key is HistoryHighKey && request.page.identity.content.contentRevision > initialRevision) {
-                blockedHigh.countDown()
-                if (!releaseHigh.await(90, TimeUnit.SECONDS)) {
-                    gateTimedOut.set(true)
-                    error("Repair measurement exceeded bounded HIGH gate")
+        val renderer = BaseHighInkHistoryRenderer(8_000_000, 8_000_000, rasterizer = object : HistoryRasterizer {
+            override fun close() = nativeRasterizer.close()
+            override fun rasterize(request: HistoryRasterRequest, cancel: () -> Boolean): HistoryRasterResult {
+                if (request.key is HistoryHighKey && request.page.identity.content.contentRevision > initialRevision) {
+                    blockedHigh.countDown()
+                    if (!releaseHigh.await(90, TimeUnit.SECONDS)) {
+                        gateTimedOut.set(true)
+                        error("Repair measurement exceeded bounded HIGH gate")
+                    }
                 }
-            }
-            nativeRasterizer.rasterize(request, cancel).also { result ->
-                if (request.key is HistoryBaseKey && request.page.identity.content.contentRevision > initialRevision &&
-                    result is HistoryRasterResult.Success) currentBaseReady.countDown()
+                return nativeRasterizer.rasterize(request, cancel).also { result ->
+                    if (request.key is HistoryBaseKey && request.page.identity.content.contentRevision > initialRevision &&
+                        result is HistoryRasterResult.Success) currentBaseReady.countDown()
+                }
             }
         })
         val frame = Bitmap.createBitmap(600, 240, Bitmap.Config.ARGB_8888)
@@ -100,8 +103,11 @@ class HistoryEditRepairDeviceTest {
                 page, rect, rect, 600, 240, HistoryPixelRect(0, 0, 600, 240), 1f,
                 HistoryRasterPriority.VISIBLE_HIGH, HistoryCompletionStamp(0, 2, edited.contentRevision,
                     edited.noteId, edited.activeBranchId, null))
-            reference = checkNotNull((AndroidHistoryRasterizer().rasterize(request) { false }
-                as HistoryRasterResult.Success).bitmap)
+            val referenceRasterizer = AndroidHistoryRasterizer()
+            try {
+                reference = checkNotNull((referenceRasterizer.rasterize(request) { false }
+                    as HistoryRasterResult.Success).bitmap)
+            } finally { referenceRasterizer.close() }
             val drawNanos = LongArray(30)
             instrumentation.runOnMainSync {
                 val canvas = Canvas(frame)
@@ -130,6 +136,24 @@ class HistoryEditRepairDeviceTest {
                 "prepareMs=${prepareNanos / 1e6} drawP50Ms=${sorted[14] / 1e6} " +
                 "drawP95Ms=${sorted[28] / 1e6} drawMaxMs=${sorted.last() / 1e6} " +
                 "scope=software-render-call-not-frame-submit high=blocked base=ready")
+            // Real SDK rendering populated the vector cache above. Keep the Java owner
+            // reachable after close and check deterministic reference release, not GC.
+            instrumentation.runOnMainSync {
+                fun field(name: String): Any? = renderer.javaClass.getDeclaredField(name).run {
+                    isAccessible = true
+                    get(renderer)
+                }
+                assertTrue("repair must have used the real SDK vector renderer", field("vectorRendererCache") != null)
+                val nativeCache = nativeRasterizer.javaClass.getDeclaredField("strokeRendererCache").apply { isAccessible = true }
+                assertTrue("BASE must populate the real SDK worker cache", nativeCache.get(nativeRasterizer) != null)
+                renderer.close()
+                assertTrue("closed worker retains its SDK native cache", nativeCache.get(nativeRasterizer) == null)
+                for (name in listOf("scene", "mutationSourceScene", "demand", "vectorRendererCache")) {
+                    assertTrue("closed renderer retains $name", field(name) == null)
+                }
+                renderer.prepare(edited)
+                assertTrue("late prepare resurrected closed scene", field("scene") == null)
+            }
         } finally {
             releaseHigh.countDown()
             instrumentation.runOnMainSync { renderer.close(); background.close() }

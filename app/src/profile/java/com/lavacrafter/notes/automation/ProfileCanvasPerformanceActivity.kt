@@ -194,6 +194,9 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
 
         appContainer = AppContainer(applicationContext)
         val memoryMode = intent.getStringExtra("focusedKind") == "memory"
+        if (memoryMode && intent.getBooleanExtra("lifecycleReferenceDiagnostics", false)) {
+            ProfileCanvasAutomationBridge.enableLifecycleReferenceDiagnostics()
+        }
         val fixtures = withContext(Dispatchers.IO) { if (memoryMode) prepareMemoryFixtures() else prepareFixtures() }
         withContext(Dispatchers.Main) {
             workspaceViewModel = ViewModelProvider(this@ProfileCanvasPerformanceActivity, appContainer.viewModelFactory)[WorkspaceViewModel::class.java]
@@ -1109,7 +1112,28 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             }
             result.size >= count
         }
-        check(ready) { "Canvas sessions not ready noteId=$noteId expected=$count actual=${result.size}" }
+        if (!ready) {
+            val diagnostic = withContext(Dispatchers.Main) {
+                val state = workspaceViewModel.state.value
+                mapOf("noteId" to noteId, "expected" to count, "qualifiedCount" to result.size,
+                    "workspaceId" to state.workspaceId.value, "focusedPaneId" to state.focusedPaneId.value,
+                    "tabs" to state.tabs.values.map { mapOf("tabId" to it.tabId.value, "noteId" to it.noteId,
+                        "branchInitialized" to it.persistedViewState.branchInitialized,
+                        "activeBranchId" to it.persistedViewState.activeBranchId,
+                        "destination" to it.persistedViewState.destination.toString(),
+                        "availability" to it.availability.name) },
+                    "panes" to state.panes.values.map { mapOf("paneId" to it.paneId.value,
+                        "activeTabId" to it.activeTabId?.value, "tabIds" to it.tabIds.map { id -> id.value }) },
+                    "branchLoads" to ProfileCanvasAutomationBridge.branchLoadSnapshot(noteId),
+                    "registeredSessions" to ProfileCanvasAutomationBridge.sessionsForNote(noteId).map { session ->
+                        session.readinessSnapshot() + mapOf("ownerId" to session.sessionId,
+                            "excluded" to (session.sessionId in excludedSessionIds), "ready" to session.isReady(),
+                            "strokeCount" to session.strokeCount(), "minimumStrokeCount" to minimumStrokeCount)
+                    })
+            }
+            event("canvas-readiness-timeout", diagnostic)
+            error("Canvas sessions not ready: ${JSONObject(diagnostic)}")
+        }
         return result.take(count)
     }
 
@@ -1371,6 +1395,9 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val noteId = fixtures.mixedNoteId
         val panes = intent.getIntExtra("memoryPanes", 1)
         val density = intent.getIntExtra("memoryDensity", 1_000)
+        val acceptance = intent.getStringExtra("memoryAcceptance") ?: "joint"
+        require(acceptance in setOf("joint", "phase41c-lifecycle"))
+        val revisedLifecycle = acceptance == "phase41c-lifecycle"
         require(panes in 1..3)
         val file = File(requireNotNull(getExternalFilesDir(null)), "phase41c-memory-$runId-$iteration.json")
         val probe = ProfileMemoryAcceptanceProbe(applicationContext, file, mapOf(
@@ -1380,6 +1407,9 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             "fixturePreparationScope" to "isolated-before-measured-process;pdf-creator-not-workload",
             "fixture" to fixtureCatalog.getValue(noteId), "refreshRateHz" to display?.refreshRate,
             "trajectoryVersion" to "phase41c-memory-programmatic-v2", "warmupCycles" to 2,
+            "acceptanceRevision" to if (revisedLifecycle) "phase41c-lifecycle-v3" else "legacy-joint",
+            "lifecycleReferenceDiagnostics" to intent.getBooleanExtra("lifecycleReferenceDiagnostics", false),
+            "persistenceCompletionScope" to "production-jobs-within-original-close-window-v1",
         ) + ProfileMemoryAcceptanceProbe.processIdentity())
         memoryProbe = probe
         probe.publish(0)
@@ -1397,6 +1427,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             check(awaitCondition(15_000) {
                 ProfileCanvasAutomationBridge.sessionsForNote(noteId).isEmpty() &&
                     RenderMemoryCoordinator.allocatorSnapshot(this).grantedBytes == 0L &&
+                    ProfileCanvasAutomationBridge.pendingPersistenceJobs() == 0 &&
                     RenderAllocationProbe.snapshot()["actualAllocatedBytes"] == 0L
             }) { "close did not physically release controlled resources" }
         }
@@ -1408,36 +1439,55 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         var frameEvidence: Map<String, Any?>? = null
         var requestedAtNanos = 0L
         var traversalRequests = 0
-        suspend fun checkpoint(sessions: List<ProfileCanvasAutomationSession>, valid: Boolean = true,
-            extra: Map<String, Any?> = emptyMap()) {
-            val identities = identity(sessions)
-            probe.checkpoint(valid, identities, mapOf("inputState" to identities.map { it["inputState"] },
-                "requestedAtNanos" to requestedAtNanos, "commonFrame" to frameEvidence,
-                "measurementTraversalRequests" to traversalRequests) + extra)
-            check(valid) { "memory stage did not complete its real production action" }
-        }
-        suspend fun settle(sessions: List<ProfileCanvasAutomationSession>): Boolean {
-            requestedAtNanos = SystemClock.elapsedRealtimeNanos()
-            frameEvidence = null
-            traversalRequests = 1
+        var frameIdentities = emptyList<Map<String, Any?>>()
+        suspend fun awaitCurrentFrame(sessions: List<ProfileCanvasAutomationSession>): Boolean {
             var lastRequestedAt = requestedAtNanos
-            sessions.forEach { it.requestDraw() }
-            return awaitCondition(PDF_CONVERGENCE_TIMEOUT_MS) {
-                frameEvidence = CanvasPerformanceMetrics.measurement?.jointHighFrameAfter(
-                    requestedAtNanos, sessions.mapTo(linkedSetOf()) { it.sessionId })
+            while (SystemClock.elapsedRealtimeNanos() - requestedAtNanos < PDF_CONVERGENCE_TIMEOUT_MS * 1_000_000L) {
+                val found = withContext(Dispatchers.Main) {
+                    val current = identity(sessions)
+                    val measurement = CanvasPerformanceMetrics.measurement
+                    // The session revision and committed frame must agree in the same Main turn.
+                    // A freshly drawn frame can still carry a revision older than the session.
+                    val content = measurement?.jointContentFrameAfter(requestedAtNanos, current)
+                    frameEvidence = if (revisedLifecycle) content else content?.let {
+                        measurement?.jointHighFrameAfter(requestedAtNanos, sessions.mapTo(linkedSetOf()) { it.sessionId })
+                    }
+                    if (frameEvidence != null) frameIdentities = current
+                    frameEvidence != null
+                }
+                if (found) return true
                 val now = SystemClock.elapsedRealtimeNanos()
-                if (frameEvidence == null && now - lastRequestedAt >= 100_000_000L) {
-                    // Readiness can change after the first traversal. Obtain a new common
-                    // traversal without resetting the window or admitting an old frame.
+                if (now - lastRequestedAt >= 100_000_000L) {
                     sessions.forEach { it.requestDraw() }
                     traversalRequests++
                     lastRequestedAt = now
                 }
-                frameEvidence != null
+                delay(25L)
             }
+            return false
+        }
+        suspend fun checkpoint(sessions: List<ProfileCanvasAutomationSession>, valid: Boolean = true,
+            extra: Map<String, Any?> = emptyMap()) {
+            val frameValid = sessions.isEmpty() || awaitCurrentFrame(sessions)
+            val identities = if (sessions.isEmpty()) emptyList() else frameIdentities
+            probe.checkpoint(valid && frameValid, identities, mapOf("inputState" to identities.map { it["inputState"] },
+                "requestedAtNanos" to requestedAtNanos, "commonFrame" to frameEvidence,
+                "measurementTraversalRequests" to traversalRequests) + extra)
+            check(valid && frameValid) { "memory stage did not complete its real production action/current frame" }
+        }
+        suspend fun settle(sessions: List<ProfileCanvasAutomationSession>): Boolean {
+            requestedAtNanos = SystemClock.elapsedRealtimeNanos()
+            frameEvidence = null
+            frameIdentities = emptyList()
+            traversalRequests = 1
+            sessions.forEach { it.requestDraw() }
+            return awaitCurrentFrame(sessions)
         }
         closeTabs() // Discard the setup canvas before the two fixed warmup cycles.
-        for (cycle in -2 until 30) {
+        // Keep owner/session lambdas out of the suspended closed checkpoint and JSON
+        // publication. They capture the real document and Views; the driver must not
+        // extend a disposed pane's native lifetime while measuring its release.
+        suspend fun exerciseVisibleCycle(cycle: Int) {
             probe.enter(cycle, "open")
             val first = switchToSingleNote(noteId, requireLoadedStrokes = true)
             for (p in 2..panes) {
@@ -1517,6 +1567,9 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             probe.enter(cycle, "trim")
             RenderMemoryCoordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
             checkpoint(sessions, settle(sessions))
+        }
+        for (cycle in -2 until 30) {
+            exerciseVisibleCycle(cycle)
             probe.enter(cycle, "closed")
             closeTabs()
             checkpoint(emptyList())

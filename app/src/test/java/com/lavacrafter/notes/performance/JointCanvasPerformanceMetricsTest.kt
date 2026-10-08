@@ -125,6 +125,39 @@ class JointCanvasPerformanceMetricsTest {
         assertNull(r.jointHighFrameAfter(120, setOf("a", "b")))
     }
 
+    @Test fun lifecycleFrameAllowsCurrentCoveredLowResolutionButNeverReportsHigh() {
+        val a = identity("a"); val b = identity("b")
+        val r = recorder(a, b)
+        val low = layer("pdf").copy(highArea = 0.0, lowArea = 100.0)
+        val expected = listOf(a, b).map { mapOf<String, Any?>("ownerId" to it.ownerId,
+            "noteId" to it.noteId, "branchId" to it.branchId, "contentRevision" to it.contentRevision) }
+        r.recordPane(1, pane(a, pdf = low), 130)
+        r.recordPane(1, pane(b), 130)
+        r.frameCommitted(1, 140)
+        assertNotNull(r.jointContentFrameAfter(120, expected))
+        assertNull(r.jointHighFrameAfter(120, setOf("a", "b")))
+        assertNull(r.jointContentFrameAfter(150, expected))
+        assertNull(r.jointContentFrameAfter(120, listOf(expected[0], expected[0])))
+        assertNull(r.jointContentFrameAfter(120, listOf(expected[0] + ("contentRevision" to 2L), expected[1])))
+        r.updateIdentity(a.copy(contentRevision = 2))
+        assertNull(r.jointContentFrameAfter(120, expected))
+    }
+
+    @Test fun lifecycleFrameRejectsMissingInvalidUnknownAndNonfiniteContent() {
+        val id = identity(); val expected = listOf(mapOf<String, Any?>("ownerId" to id.ownerId,
+            "noteId" to id.noteId, "branchId" to id.branchId, "contentRevision" to id.contentRevision))
+        for (bad in listOf(layer("pdf").copy(missingArea = 10.0),
+            layer("pdf").copy(contentValid = false), layer("pdf").copy(applicability = "unknown"),
+            layer("pdf").copy(highArea = Double.NaN), layer("pdf").copy(invalidContentArea = 1.0))) {
+            val r = recorder(id)
+            r.recordPane(1, pane(id, pdf = bad), 130); r.frameCommitted(1, 140)
+            assertNull(r.jointContentFrameAfter(120, expected))
+        }
+        val r = recorder(id)
+        r.recordPane(1, PaneQualityFrame(id, listOf(layer("ink"))), 130); r.frameCommitted(1, 140)
+        assertNull(r.jointContentFrameAfter(120, expected))
+    }
+
     @Test fun partialGeometryAndIncompleteLayersCannotComplete() {
         val pageTwo = QualityRect(20.0, 0.0, 30.0, 10.0)
         val twoPage = measureLayerQuality("pdf", listOf(full, pageTwo), listOf(QualityDrawRegion(full, 1.0)), 1.0, "visible")

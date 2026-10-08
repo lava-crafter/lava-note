@@ -27,7 +27,135 @@ def batch():
 M=1024*1024
 
 
+def lifecycle_batch():
+    d = batch()
+    d.update(contract="phase41c-memory-v2", acceptanceRevision="phase41c-lifecycle-v3",
+             fixturePreparationScope="isolated-before-measured-process;pdf-creator-not-workload")
+    d["fixture"].update(version="phase41c-memory-v2", pageWidth=1190, pageHeight=1684, tileFactor=2,
+                        preparedByPid=100, preparedProcessStartTicks="100")
+    for r in d["records"]:
+        if r["kind"] != "checkpoint":
+            continue
+        r.update(accountingCoherent=True, collectionWindowStable=True,
+                 collectionStartedAtNanos=r["atNanos"]-1, collectionEndedAtNanos=r["atNanos"]+1,
+                 accountingSnapshotAttempts=1, accountingAfterGeneration=0)
+        r["allocator"]["generation"] = 0
+        if r["stage"] == "edit":
+            r.update(beforeContentRevision=0, beforeStrokeCount=1000, restoredStrokeCount=1000, undoSteps=1,
+                     edit={"inputAccepted": True, "erasedStrokeCount": 1, "beforeScale": 10,
+                           "editInput": {"inputAccepted": True, "admissionObserved": True,
+                                         "targetRemoved": True, "inputDispatchCount": 6}})
+    return d
+
+
 class AnalyzerTest(unittest.TestCase):
+    def test_registered_persistence_close_barrier_rejects_unfinished_work(self):
+        d = lifecycle_batch()
+        d["persistenceCompletionScope"] = "production-jobs-within-original-close-window-v1"
+        for r in d["records"]:
+            r["pendingPersistenceJobs"] = 0
+        self.assertTrue(m.analyze(d)["assessments"]["phase41cLifecycle"]["passed"])
+        d["records"][-1]["pendingPersistenceJobs"] = 1
+        self.assertFalse(m.analyze(d)["assessments"]["phase41cLifecycle"]["passed"])
+        d["records"][-1].pop("pendingPersistenceJobs")
+        self.assertFalse(m.analyze(d)["assessments"]["phase41cLifecycle"]["passed"])
+
+    def test_disk_spooled_storage_does_not_relax_any_lifecycle_gate(self):
+        d = lifecycle_batch()
+        d["evidenceStorageVersion"] = "disk-spooled-raw-json-v1"
+        self.assertTrue(m.analyze(d)["assessments"]["phase41cLifecycle"]["passed"])
+        d["records"][-1]["allocationLifetime"]["actualAllocatedBytes"] = 1
+        self.assertFalse(m.analyze(d)["assessments"]["phase41cLifecycle"]["passed"])
+
+    def test_revised_lifecycle_is_independent_of_absolute_budget_but_not_legacy_joint(self):
+        d = lifecycle_batch()
+        for r in d["records"]:
+            r.update(pssKb=10**9, nativeHeapAllocatedBytes=10**12, rssHighWaterKb=10**9)
+        result = m.analyze(d)
+        self.assertFalse(result["passed"])
+        self.assertTrue(result["assessments"]["phase41cLifecycle"]["passed"], result)
+        self.assertFalse(result["assessments"]["phase41dSystemBudget"]["passed"])
+        self.assertFalse(result["assessments"]["phase41dSystemBudget"]["stageAcceptanceAsserted"])
+        self.assertEqual("lifecycle-window", result["assessments"]["phase41dSystemBudget"]["workloadScope"])
+        self.assertTrue(result["assessments"]["measurementValidity"]["passed"])
+        self.assertTrue(result["assessments"]["phase41cLifecycle"]["mechanismEvidenceRequired"])
+
+    def test_old_batch_is_never_retroactively_accepted_as_revised_lifecycle(self):
+        self.assertTrue(m.analyze(batch())["passed"])
+        self.assertFalse(m.analyze(batch())["assessments"]["phase41cLifecycle"]["passed"])
+
+    def test_rss_counter_fault_stays_visible_without_masking_lifecycle_evidence(self):
+        d = lifecycle_batch()
+        d["records"][0]["rssHighWaterKb"] += 1
+        result = m.analyze(d)
+        self.assertFalse(result["passed"])
+        self.assertFalse(result["assessments"]["measurementValidity"]["passed"])
+        self.assertFalse(result["assessments"]["phase41dSystemBudget"]["passed"])
+        self.assertTrue(result["assessments"]["phase41cLifecycle"]["passed"])
+        self.assertEqual(1001, result["metrics"]["observedMax"]["rssHighWaterKb"])
+
+    def test_content_coverage_not_full_high_is_the_lifecycle_frame_gate(self):
+        d = lifecycle_batch()
+        layer = d["records"][1]["commonFrame"]["panes"][0]["layers"][0]
+        layer.update(highArea=0., lowArea=1.)
+        r = m.analyze(d)
+        self.assertFalse(r["passed"])
+        self.assertFalse(r["assessments"]["fullHighQuality"]["passed"])
+        self.assertTrue(r["assessments"]["phase41cLifecycle"]["passed"])
+        for changes in ({"contentValid": False}, {"missingArea": .1}, {"invalidContentArea": .1}, {"lowArea": float("nan")}):
+            bad = copy.deepcopy(d)
+            bad["records"][1]["commonFrame"]["panes"][0]["layers"][0].update(changes)
+            self.assertFalse(m.analyze(bad)["assessments"]["phase41cLifecycle"]["passed"])
+
+    def test_growth_release_races_and_missing_cycles_still_block_lifecycle(self):
+        for mutation in (
+            lambda d: d.update(completedCycles=1),
+            lambda d: d["records"][1].update(accountingCoherent=False),
+            lambda d: d["records"][1].update(collectionWindowStable=False),
+            lambda d: d["records"][1].pop("collectionStartedAtNanos"),
+            lambda d: d["records"][1].update(accountingAfterGeneration=2),
+            lambda d: d["records"][1].update(accountingSnapshotAttempts=9),
+            lambda d: d["records"][1]["commonFrame"]["panes"][0]["identity"].update(contentRevision=2),
+            lambda d: [r.update(pssKb=30000) for r in d["records"] if r["stage"] == "closed" and r["cycle"] >= 25],
+            lambda d: next(r for r in d["records"] if r["kind"] == "checkpoint" and r["stage"] == "closed")["allocator"].update(grantedBytes=1),
+            lambda d: next(r for r in d["records"] if r["kind"] == "checkpoint" and r["stage"] == "closed")["allocator"].update(retiredBytes=1),
+            lambda d: d["records"][0]["allocationLifetime"].update(physicalReleaseCount=1),
+        ):
+            d = lifecycle_batch(); mutation(d)
+            self.assertFalse(m.analyze(d)["assessments"]["phase41cLifecycle"]["passed"])
+
+    def test_matrix_scopes_do_not_accept_missing_groups_or_failed_batches(self):
+        r = m.analyze_matrix([lifecycle_batch()])
+        self.assertFalse(r["assessments"]["phase41cLifecycle"]["passed"])
+
+    def test_complete_revised_matrix_retains_system_failure_and_rejects_duplicate_process(self):
+        batches = []
+        for pane in (1, 2, 3):
+            for density in (1000, 5000):
+                for iteration in (1, 2, 3):
+                    d = lifecycle_batch(); pid = len(batches)+1
+                    d.update(paneCount=pane, density=density, runId=f"v3-{pane}-{density}",
+                             iteration=iteration, processId=pid, processStartTicks=str(pid))
+                    d["fixture"]["visiblePageStrokeCount"] = density
+                    for row in d["records"]:
+                        row["pssKb"] = 10**9
+                        if row["kind"] != "checkpoint" or row["stage"] in ("hidden", "closed"):
+                            continue
+                        identity = [{"ownerId": f"o{i}", "noteId": 1, "branchId": "b", "contentRevision": 1} for i in range(pane)]
+                        old = row["commonFrame"]["panes"][0]
+                        row["identity"] = identity
+                        row["inputState"] = [dict(row["inputState"][0], visibleStrokeCount=density) for _ in identity]
+                        row["commonFrame"]["panes"] = [{"identity": copy.deepcopy(i), "layers": copy.deepcopy(old["layers"])} for i in identity]
+                        if row["stage"] == "edit":
+                            row.update(beforeStrokeCount=density, restoredStrokeCount=density)
+                    batches.append(d)
+        result = m.analyze_matrix(batches)
+        self.assertFalse(result["passed"])
+        self.assertTrue(result["assessments"]["phase41cLifecycle"]["passed"], result)
+        self.assertFalse(result["assessments"]["phase41dSystemBudget"]["passed"])
+        batches[1].update(processId=batches[0]["processId"], processStartTicks=batches[0]["processStartTicks"])
+        self.assertFalse(m.analyze_matrix(batches)["assessments"]["phase41cLifecycle"]["passed"])
+
     def test_synthetic_pass_and_scope(self):
         r=m.analyze(batch()); self.assertTrue(r["passed"],r["reasons"]); self.assertEqual(r["metrics"]["pssScope"],"sampled-upper-observation")
 

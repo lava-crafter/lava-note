@@ -1983,6 +1983,8 @@ def run_profile_workload(
     focused_kind: str = "joint",
     memory_panes: int = 1,
     memory_density: int = 1000,
+    memory_acceptance: str = "joint",
+    lifecycle_reference_diagnostics: bool = False,
 ) -> bool:
     """Start a profile-only workload and wait for its structured completion marker."""
     if suite not in PROFILE_SUITES:
@@ -2003,6 +2005,10 @@ def run_profile_workload(
     }
     activity, event_tag, event_step, complete_event, failed_event, timeout_seconds = configurations[suite]
     memory_mode = focused and focused_kind == "memory"
+    if lifecycle_reference_diagnostics and not memory_mode:
+        raise ValueError("Lifecycle reference diagnostics require the focused memory workload")
+    if memory_acceptance not in ("joint", "phase41c-lifecycle") or (memory_acceptance != "joint" and not memory_mode):
+        raise ValueError("Revised memory acceptance requires the focused memory workload")
     fixture_prep_mode = focused and focused_kind == "memory-fixture-prep"
     if focused:
         if suite != "profile-canvas-performance" or (iterations != 1 and not memory_mode):
@@ -2084,7 +2090,10 @@ def run_profile_workload(
             if focused:
                 start_args += ["--ez", "measurementFocused", "true", "--es", "focusedKind", focused_kind]
                 if memory_mode:
-                    start_args += ["--ei", "memoryPanes", str(memory_panes), "--ei", "memoryDensity", str(memory_density)]
+                    start_args += ["--ei", "memoryPanes", str(memory_panes), "--ei", "memoryDensity", str(memory_density),
+                                   "--es", "memoryAcceptance", memory_acceptance]
+                    if lifecycle_reference_diagnostics:
+                        start_args += ["--ez", "lifecycleReferenceDiagnostics", "true"]
             if phase1_evidence:
                 start_args += ["--ez", "phase1Evidence", "true"]
         started = command(adb, serial, *start_args, check=False)
@@ -2168,15 +2177,21 @@ def run_profile_workload(
                     memory_data = json.loads(fetched.stdout)
                     memory_result = analyze(memory_data)
                     if memory_data.get("contract") != "phase41c-memory-v2" or memory_data.get("runId") != run_id or memory_data.get("iteration") != iteration or \
-                            memory_data.get("paneCount") != memory_panes or memory_data.get("density") != memory_density:
+                            memory_data.get("paneCount") != memory_panes or memory_data.get("density") != memory_density or \
+                            memory_data.get("lifecycleReferenceDiagnostics", False) is not lifecycle_reference_diagnostics:
                         memory_result = {"passed": False, "evidenceInsufficient": True, "reasons": ["retrieved identity mismatch"]}
                 except (ValueError, TypeError, KeyError):
                     memory_result = {"passed": False, "evidenceInsufficient": True, "reasons": ["malformed_or_missing_memory_evidence"]}
                 local.with_suffix(".analysis.json").write_text(json.dumps(memory_result, indent=2), encoding="utf-8")
-                iteration_passed = iteration_passed and fetched.returncode == 0 and memory_result["passed"]
+                selected = memory_result if memory_acceptance == "joint" else memory_result.get("assessments", {}).get("phase41cLifecycle", {})
+                selected_passed = selected.get("passed") is True
+                iteration_passed = iteration_passed and fetched.returncode == 0 and selected_passed
                 all_events.append({"runId": run_id, "step": "profile-canvas-performance", "event": "memory-analysis",
                     "iteration": iteration, "measurementFile": local.name, "measurementSha256": _file_sha256(local),
-                    "valid": memory_result["passed"], "reasons": memory_result.get("reasons", [])})
+                    "valid": selected_passed, "acceptanceScope": memory_acceptance,
+                    "lifecycleReferenceDiagnostics": lifecycle_reference_diagnostics,
+                    "legacyJointPassed": memory_result["passed"], "assessments": memory_result.get("assessments", {}),
+                    "reasons": selected.get("reasons", [])})
             measurement_events = [event for event in iteration_events if event.get("event") == "measurement-file"]
             measurement, measurement_error = (None, None) if memory_mode or fixture_prep_mode else (
                 _retrieve_profile_measurement(
@@ -3145,7 +3160,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--canvas-focused-kind", choices=("joint", "fling", "edit-cost", "motion", "memory"), default="joint")
     parser.add_argument("--memory-panes", type=int, choices=(1, 2, 3), default=1)
     parser.add_argument("--memory-density", type=int, choices=(1000, 5000), default=1000)
+    parser.add_argument("--memory-acceptance", choices=("joint", "phase41c-lifecycle"), default="joint",
+                        help="Select lifecycle-only runner verdict; retains legacy joint and system-budget results")
     parser.add_argument("--phase1-evidence", action="store_true", help="One predeclared descriptive baseline; not a final performance gate")
+    parser.add_argument("--memory-lifecycle-reference-probe", action="store_true",
+                        help="Bounded weak-reference diagnostic; never accepted as lifecycle evidence")
     parser.add_argument("--expected-physical-serial")
     parser.add_argument("--expected-build-fingerprint")
     parser.add_argument("--artifacts")
@@ -3162,6 +3181,12 @@ def parse_args() -> argparse.Namespace:
         parser.error("--phase1-evidence requires one canvas iteration and cannot be combined with focused")
     if args.canvas_focused_kind != "joint" and not args.canvas_focused:
         parser.error("--canvas-focused-kind requires --canvas-focused")
+    if args.memory_acceptance != "joint" and not (args.suite == "profile-canvas-performance" and
+            args.canvas_focused and args.canvas_focused_kind == "memory"):
+        parser.error("--memory-acceptance phase41c-lifecycle requires the focused memory workload")
+    if args.memory_lifecycle_reference_probe and not (args.suite == "profile-canvas-performance" and
+            args.canvas_focused and args.canvas_focused_kind == "memory"):
+        parser.error("--memory-lifecycle-reference-probe requires the focused memory workload")
     args.orientation = orientation_for_suite(args.suite, args.orientation)
     return args
 
@@ -3302,6 +3327,8 @@ def main() -> int:
                 focused_kind=getattr(args, "canvas_focused_kind", "joint"),
                 memory_panes=getattr(args, "memory_panes", 1),
                 memory_density=getattr(args, "memory_density", 1000),
+                memory_acceptance=getattr(args, "memory_acceptance", "joint"),
+                lifecycle_reference_diagnostics=getattr(args, "memory_lifecycle_reference_probe", False),
             )
             if profile_workload else
             run_cold_start_suite(args.adb, serial, run_id, artifacts, *cold_start_suites[args.suite])
@@ -3468,6 +3495,7 @@ def main() -> int:
     profile_canvas_performance_result = {
         "valid": len(memory_results) == (args.iterations or 1) and all(e.get("valid") is True for e in memory_results),
         "contract": "phase41c-memory-v2", "batchResults": memory_results,
+        "acceptanceScope": getattr(args, "memory_acceptance", "joint"), "mechanismEvidenceRequired": True,
         "baselineEligible": False, "jointAcceptance": False,
     } if memory_mode else (
         parse_focused_canvas_events(profile_canvas_performance_events_text, artifacts, phase1=getattr(args, "phase1_evidence", False), focused_kind=getattr(args, "canvas_focused_kind", "joint")) if getattr(args, "canvas_focused", False) or getattr(args, "phase1_evidence", False) else parse_profile_canvas_performance_events(

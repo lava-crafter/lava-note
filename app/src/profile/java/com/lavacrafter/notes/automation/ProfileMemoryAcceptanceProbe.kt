@@ -22,7 +22,7 @@ internal class ProfileMemoryAcceptanceProbe(
 ) : AutoCloseable {
     private val lock = Any()
     private val executor = Executors.newSingleThreadScheduledExecutor()
-    private val records = ArrayList<Map<String, Any?>>()
+    private val evidenceStore = ProfileMemoryEvidenceStore(file)
     @Volatile private var window = -2 to "open"
     private var failure: String? = null
     private var lastPssAt = 0L
@@ -44,6 +44,7 @@ internal class ProfileMemoryAcceptanceProbe(
 
     fun enter(cycle: Int, stage: String) {
         window = cycle to stage // No UI-thread wait for native/PSS or file I/O.
+        ProfileCanvasAutomationBridge.lifecycleReferenceWindow(cycle, stage)
     }
 
     suspend fun checkpoint(valid: Boolean, identities: List<Map<String, Any?>>, extra: Map<String, Any?> = emptyMap()) {
@@ -58,31 +59,44 @@ internal class ProfileMemoryAcceptanceProbe(
         synchronized(lock) {
             if (error != null) failure = error
             val value = header + mapOf(
-                "records" to records.toList(), "completedCycles" to completedCycles, "failure" to failure,
+                "completedCycles" to completedCycles, "failure" to failure,
                 "peakScope" to "controlled-lifetime;native-pss-sampled;rss-kernel-high-water",
                 "nativePollDelayMs" to 50, "pssPollTargetMs" to 500,
+                "evidenceStorageVersion" to "disk-spooled-raw-json-v1",
             )
-            val temporary = File(file.parentFile, file.name + ".tmp")
-            temporary.writeText(JSONObject(value).toString())
-            check(temporary.renameTo(file)) { "Cannot publish memory evidence" }
+            evidenceStore.publish(JSONObject(value).toString())
         }
     }
 
     private fun append(kind: String, pss: Boolean, extra: Map<String, Any?> = emptyMap()) {
-        check(records.size < 150_000) { "memory evidence overflow" }
         val (cycle, stage) = window
         val collectionStartedAtNanos = SystemClock.elapsedRealtimeNanos()
         val status = File("/proc/self/status").readLines().associate { line ->
             line.substringBefore(':') to line.substringAfter(':').trim().substringBefore(' ')
         }
-        val allocator = RenderMemoryCoordinator.allocatorSnapshot(context)
-        val lifetime = RenderAllocationProbe.snapshot()
-        val after = RenderMemoryCoordinator.allocatorSnapshot(context)
+        val accounting = captureProfileAccounting(
+            allocatorSnapshot = { RenderMemoryCoordinator.allocatorSnapshot(context) },
+            lifetimeSnapshot = { RenderAllocationProbe.snapshot() }, generation = { it.generation })
+        val allocator = accounting.allocator
+        val lifetime = accounting.lifetime
         val at = SystemClock.elapsedRealtimeNanos()
         val native = Debug.getNativeHeapAllocatedSize()
         val totalPss = if (pss) Debug.getPss() else null
         val ended = SystemClock.elapsedRealtimeNanos()
-        records += mapOf(
+        val references = if (kind == "checkpoint") ProfileCanvasAutomationBridge.lifecycleReferenceSnapshot() else null
+        val diagnosticMemory = references?.let {
+            val started = SystemClock.elapsedRealtimeNanos()
+            val info = Debug.MemoryInfo()
+            Debug.getMemoryInfo(info)
+            mapOf("scope" to "opt-in-diagnostic-only-not-acceptance;android-memory-info",
+                "collectionStartedAtNanos" to started,
+                "collectionEndedAtNanos" to SystemClock.elapsedRealtimeNanos(),
+                "nativePssKb" to info.nativePss, "dalvikPssKb" to info.dalvikPss,
+                "otherPssKb" to info.otherPss, "summary" to info.memoryStats.toMap(),
+                "javaUsedBytes" to (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()),
+                "javaCommittedBytes" to Runtime.getRuntime().totalMemory())
+        }
+        val record = mapOf(
             "kind" to kind, "atNanos" to at, "cycle" to cycle, "stage" to stage,
             "collectionStartedAtNanos" to collectionStartedAtNanos,
             "collectionEndedAtNanos" to ended, "collectionWindowStable" to (window == (cycle to stage)),
@@ -94,14 +108,20 @@ internal class ProfileMemoryAcceptanceProbe(
                 "peakGrantedBytes" to allocator.peakGrantedBytes, "retiredBytes" to allocator.retiredBytes,
                 "leaseCount" to allocator.leaseCount, "generation" to allocator.generation),
             "allocationLifetime" to lifetime,
-            "accountingCoherent" to (allocator.generation == after.generation),
+            "accountingCoherent" to accounting.coherent,
+            "accountingSnapshotAttempts" to accounting.attempts,
+            "accountingAfterGeneration" to accounting.afterGeneration,
             "measurementOverflowCount" to CanvasPerformanceMetrics.measurement?.evidenceOverflowCount(),
-        ) + extra
+            "pendingPersistenceJobs" to ProfileCanvasAutomationBridge.pendingPersistenceJobs(),
+        ) + extra + (references?.let { mapOf("lifecycleReferences" to it,
+            "lifecycleDiagnosticMemory" to diagnosticMemory) }.orEmpty())
+        evidenceStore.append(JSONObject(record).toString())
     }
 
     override fun close() {
         executor.shutdown()
         check(executor.awaitTermination(10, TimeUnit.SECONDS)) { "memory sampler failed to terminate" }
+        evidenceStore.close()
     }
 
     companion object {

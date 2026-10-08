@@ -413,6 +413,12 @@ internal fun CanvasScreen(
         runtimeId = historyRuntimeId,
     )
     val documentState = session.documentState
+    DisposableEffect(documentState) {
+        if (ProfileCanvasAutomationBridge.enabled) {
+            ProfileCanvasAutomationBridge.observeLifecycleReference("document-state", documentState)
+        }
+        onDispose { }
+    }
     val missingPreviewBackfillSession = remember(noteId) {
         com.lavacrafter.notes.canvas.MissingPreviewBackfillSession()
     }
@@ -1469,6 +1475,10 @@ internal fun CanvasScreen(
             val profileMinCanvasScale = rememberUpdatedState(minCanvasScale)
             val profileLayoutReady = rememberUpdatedState(!noteLoading && pageLayout != null &&
                 initialViewportSet && maxWidth > 0f && maxHeight > 0f)
+            val profileReadiness = rememberUpdatedState(mapOf(
+                "noteLoading" to noteLoading, "pageLayoutAvailable" to (pageLayout != null),
+                "initialViewportSet" to initialViewportSet, "viewportWidth" to maxWidth,
+                "viewportHeight" to maxHeight, "runtimeActive" to runtimeActive))
             DisposableEffect(
                 noteId,
                 documentDemandOwnerId,
@@ -1483,6 +1493,9 @@ internal fun CanvasScreen(
                         profileLayoutReady.value && profileSurfaceBoundsInWindow() != null
                     },
                     isRuntimeActive = { runtimeActive },
+                    readinessSnapshot = {
+                        profileReadiness.value + mapOf("surfaceAttached" to (profileSurfaceBoundsInWindow() != null))
+                    },
                     contentRevision = { drawingData.contentRevision },
                     branchId = { activeBranchId },
                     strokeCount = { drawingData.lock.readLock().let { lock ->
@@ -2264,7 +2277,12 @@ internal fun CanvasScreen(
                             false
                         }
                     },
-                    onHistoryCanvasViewCreated = { historyCanvasViewRef.value = it },
+                    onHistoryCanvasViewCreated = {
+                        historyCanvasViewRef.value = it
+                        if (ProfileCanvasAutomationBridge.enabled && it != null) {
+                            ProfileCanvasAutomationBridge.observeLifecycleReference("canvas-view", it)
+                        }
+                    },
                     onLowLatencyHostCreated = { lowLatencyHostRef.value = it },
                     onInProgressViewCreated = { inkView ->
                         inProgressViewRef.value = inkView

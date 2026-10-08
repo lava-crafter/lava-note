@@ -1,4 +1,8 @@
-"""Fail-closed analyzer for phase 4.1c sampled memory contract v1."""
+"""Fail-closed legacy joint result plus revised 4.1C lifecycle / 4.1D budget results.
+
+The lifecycle result does not prove the separate pixel/fairness mechanism suite.
+Legacy input is never retroactively accepted under the revised scope.
+"""
 from __future__ import annotations
 
 import argparse
@@ -21,13 +25,18 @@ def _med(xs):
 
 def _analyze(data):
     reasons, missing = [], []
-    def need(ok, message, absent=False):
+    scoped = {name: [] for name in ("shared", "quality", "systemBudget")}
+    def need(ok, message, absent=False, scope="shared"):
         if not ok:
             (missing if absent else reasons).append(message)
+            scoped[scope].append(message)
     if not isinstance(data, dict):
         return {"passed": False, "evidenceInsufficient": True, "reasons": ["schema: batch must be object"], "metrics": {}}
     contract = data.get("contract")
     is_v2 = contract == "phase41c-memory-v2"
+    revised = data.get("acceptanceRevision") == "phase41c-lifecycle-v3"
+    need(data.get("lifecycleReferenceDiagnostics", False) is False,
+         "evidenceInsufficient: lifecycle reference diagnostic is not acceptance evidence", True)
     for k, v in (("schemaVersion", 1), ("contract", contract if contract in ("phase41c-memory-v1", "phase41c-memory-v2") else "phase41c-memory-v1"), ("completedCycles", 30)):
         need(data.get(k) == v and type(data.get(k)) is type(v), f"schema: {k}")
     need(type(data.get("runId")) is str and bool(data.get("runId")), "schema: runId")
@@ -91,6 +100,18 @@ def _analyze(data):
         if kind == "checkpoint":
             need(r.get("valid") is True, f"hardlimitfail: {prefix} invalid checkpoint")
             need(r.get("accountingCoherent", True) is True, f"evidenceInsufficient: {prefix} accounting snapshot raced", True)
+            if revised:
+                need(r.get("accountingCoherent") is True and r.get("collectionWindowStable") is True,
+                     f"evidenceInsufficient: {prefix} coherent stable checkpoint required", True)
+                start, end = r.get("collectionStartedAtNanos"), r.get("collectionEndedAtNanos")
+                need(_integer(start, True) and _integer(end, True) and _integer(t, True) and start <= t <= end,
+                     f"evidenceInsufficient: {prefix} collection interval", True)
+                a = r.get("allocator", {})
+                generation = a.get("generation") if isinstance(a, dict) else None
+                attempts = r.get("accountingSnapshotAttempts")
+                need(_integer(generation) and _integer(r.get("accountingAfterGeneration")) and
+                     generation == r.get("accountingAfterGeneration") and _integer(attempts, True) and attempts <= 8,
+                     f"evidenceInsufficient: {prefix} accounting bracket", True)
             ident = r.get("identity")
             need(isinstance(ident, list), f"schema: {prefix}.identity")
             if isinstance(ident, list):
@@ -131,11 +152,16 @@ def _analyze(data):
                                 for q in layers:
                                     if not isinstance(q,dict) or q.get("layer") not in ("pdf","ink"): continue
                                     req=q.get("requiredArea"); vals=[q.get(k) for k in ("missingArea","lowArea","nearHighArea","invalidContentArea","highArea")]
-                                    ok=q.get("contentValid") is True and (q.get("applicability")=="not-applicable" or q.get("applicability")=="applicable" and type(req) in (int,float) and math.isfinite(req) and req>0 and all(type(v) in (int,float) and math.isfinite(v) and v>=0 for v in vals) and sum(vals[:4])<=req*1e-6 and vals[4]>=req*(1-1e-6))
-                                    need(ok,f"evidenceInsufficient: {prefix}.{q.get('layer')} quality",True)
+                                    valid_content=q.get("contentValid") is True and (q.get("applicability")=="not-applicable" or q.get("applicability")=="applicable" and type(req) in (int,float) and math.isfinite(req) and req>0 and all(type(v) in (int,float) and math.isfinite(v) and v>=0 for v in vals) and vals[0]+vals[3]<=req*1e-6 and sum(vals[1:3])+vals[4]>=req*(1-1e-6))
+                                    need(valid_content,f"evidenceInsufficient: {prefix}.{q.get('layer')} current content coverage",True)
+                                    high=valid_content and (q.get("applicability")=="not-applicable" or sum(vals[:4])<=req*1e-6 and vals[4]>=req*(1-1e-6))
+                                    need(high,f"evidenceInsufficient: {prefix}.{q.get('layer')} quality",True,scope="quality")
             if stage == "closed":
+                if data.get("persistenceCompletionScope") == "production-jobs-within-original-close-window-v1":
+                    need(r.get("pendingPersistenceJobs") == 0 and type(r.get("pendingPersistenceJobs")) is int,
+                         f"hardlimitfail: closed persistence work remains")
                 a, l = r.get("allocator", {}), r.get("allocationLifetime", {})
-                need(a.get("grantedBytes") == 0 and a.get("leaseCount") == 0 and l.get("actualAllocatedBytes") == 0 and l.get("delayedRetirementBytes") == 0 and l.get("allocationCount") == l.get("physicalReleaseCount"), f"hardlimitfail: closed resources remain")
+                need(a.get("grantedBytes") == 0 and a.get("leaseCount") == 0 and a.get("retiredBytes") == 0 and l.get("actualAllocatedBytes") == 0 and l.get("delayedRetirementBytes") == 0 and l.get("allocationCount") == l.get("physicalReleaseCount"), f"hardlimitfail: closed resources remain")
             if is_v2 and stage == "edit":
                 edit = r.get("edit", {})
                 admitted = edit.get("editInput", {}) if isinstance(edit, dict) else {}
@@ -161,7 +187,7 @@ def _analyze(data):
     need(all(b-a <= 2_000_000_000 for a,b in zip(pss_times,pss_times[1:])),
          "evidenceInsufficient: PSS sample gap exceeds 2s", True)
     hwm=[r["rssHighWaterKb"] for r in records if isinstance(r,dict) and _integer(r.get("rssHighWaterKb"),True)]
-    need(all(a<=b for a,b in zip(hwm,hwm[1:])),"hardlimitfail: RSS high-water decreased")
+    need(all(a<=b for a,b in zip(hwm,hwm[1:])),"evidenceInsufficient: RSS high-water decreased",True,scope="systemBudget")
     if _integer(cap,True):
         for r in records:
             if not isinstance(r,dict): continue
@@ -173,6 +199,10 @@ def _analyze(data):
             peak=l.get("observedTwoLayerPeakBytes")
             if _integer(peak): need(peak<=cap,"hardlimitfail: controlled peak exceeds cap")
             granted,physical=a.get("grantedBytes"),l.get("actualAllocatedBytes")
+            if _integer(granted) and _integer(a.get("retiredBytes")):
+                need(a["retiredBytes"]<=granted,"hardlimitfail: retired bytes exceed granted")
+            if _integer(l.get("allocationCount")) and _integer(l.get("physicalReleaseCount")):
+                need(l["physicalReleaseCount"]<=l["allocationCount"],"hardlimitfail: releases exceed allocations")
             if r.get("accountingCoherent", True) is True and _integer(granted) and _integer(physical):
                 need(physical<=granted,"hardlimitfail: physical live exceeds granted")
     cycles = range(-2, 30)
@@ -192,7 +222,7 @@ def _analyze(data):
         for r in records:
             if not isinstance(r, dict): continue
             value = r.get(metric)
-            if _integer(value, True): need(value <= (cap//1024 if metric.endswith("Kb") else cap) + allowance, f"hardlimitfail: {metric} bound")
+            if _integer(value, True): need(value <= (cap//1024 if metric.endswith("Kb") else cap) + allowance, f"hardlimitfail: {metric} bound",scope="systemBudget")
     closed = [r for c,s,k,r in valid if s == "closed" and k == "checkpoint" and "nativeHeapAllocatedBytes" in r and "pssKb" in r]
     first = [r for r in closed if r.get("cycle") in range(5)]
     last = [r for r in closed if r.get("cycle") in range(25,30)]
@@ -209,7 +239,24 @@ def _analyze(data):
     maxima={name:max((r[name] for r in metric_records if _integer(r.get(name),True)),default=None)
             for name in ("nativeHeapAllocatedBytes","pssKb","rssKb","rssHighWaterKb")}
     maxima["controlledLifetimePeakBytes"]=max((r.get("allocationLifetime",{}).get("observedTwoLayerPeakBytes") for r in metric_records if isinstance(r.get("allocationLifetime"),dict) and _integer(r["allocationLifetime"].get("observedTwoLayerPeakBytes"))),default=None)
+    # Direct schema failures also apply to every scope; never classify by truncated reasons.
+    classified = {r for values in scoped.values() for r in values}
+    shared = list(dict.fromkeys(scoped["shared"] + [r for r in reasons if r not in classified]))
+    def result_for(extra, measurement_only=False):
+        failures = list(dict.fromkeys(shared + extra))
+        if measurement_only:
+            failures = [r for r in failures if r.startswith(("schema:", "evidenceInsufficient:"))]
+        return {"passed": not failures, "evidenceInsufficient": any(r.startswith(("schema:", "evidenceInsufficient:")) for r in failures),
+                "reasons": failures[:15]}
+    registration = [] if revised and is_v2 else ["evidenceInsufficient: revised lifecycle contract not registered in this batch"]
     return {"passed": not reasons, "evidenceInsufficient": insufficient, "missingCount":len(missing),
+            "assessments": {"measurementValidity": result_for(scoped["systemBudget"], measurement_only=True),
+                "phase41cLifecycle": dict(result_for(registration), mechanismEvidenceRequired=True),
+                "phase41dSystemBudget": dict(result_for(scoped["systemBudget"]),
+                    workloadScope="lifecycle-window" if revised else "joint-high-window",
+                    stageAcceptanceAsserted=False),
+                "fullHighQuality": result_for(scoped["quality"])},
+            "acceptanceRevision": data.get("acceptanceRevision", "legacy-joint"),
             "reasons": reasons[:15], "metrics": {"nativeGrowthBytes": nd, "pssGrowthKb": pd,
             "observedMax":maxima,"pssScope": "sampled-upper-observation", "rssScope": "rss-kernel-high-water", "allocationScope": "controlled-lifetime"}}
 
@@ -254,9 +301,23 @@ def _analyze_matrix(batches):
     for key in expected:
         if sum(isinstance(b,dict) and (b.get("paneCount"),b.get("density"))==key for b in batches) != 3:
             reasons.append(f"evidenceInsufficient: group {key} requires three batches")
+    matrix_reasons = list(reasons)
+    assessments = {}
+    for scope in ("measurementValidity", "phase41cLifecycle", "phase41dSystemBudget", "fullHighQuality"):
+        failures = list(matrix_reasons)
+        for result in results:
+            assessment = result.get("assessments", {}).get(scope)
+            if not isinstance(assessment, dict):
+                failures.append("evidenceInsufficient: missing batch assessment")
+            elif not assessment.get("passed"):
+                failures.extend(assessment.get("reasons", []) or ["evidenceInsufficient: batch assessment failed"])
+        failures = list(dict.fromkeys(failures))
+        assessments[scope] = {"passed": not failures, "evidenceInsufficient": any(r.startswith(("schema:", "evidenceInsufficient:")) for r in failures), "reasons": failures[:15]}
+    assessments["phase41cLifecycle"]["mechanismEvidenceRequired"] = True
+    assessments["phase41dSystemBudget"]["stageAcceptanceAsserted"] = False
     reasons.extend(r for result in results for r in result["reasons"])
     reasons=list(dict.fromkeys(reasons))
-    return {"passed":not reasons,"evidenceInsufficient":any("evidenceInsufficient" in r or r.startswith("schema") for r in reasons),"reasons":reasons[:15],
+    return {"passed":not reasons,"evidenceInsufficient":any("evidenceInsufficient" in r or r.startswith("schema") for r in reasons),"reasons":reasons[:15],"assessments":assessments,
             "metrics":{"batchCount":len(batches),"batches":results}}
 
 

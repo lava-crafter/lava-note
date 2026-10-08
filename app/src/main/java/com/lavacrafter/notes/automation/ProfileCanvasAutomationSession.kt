@@ -33,7 +33,29 @@ internal class ProfileCanvasAutomationSession(
     val hasStroke: (Int) -> Boolean = { false },
     val contentRevision: () -> Long = { -1L },
     val branchId: () -> String? = { null },
+    val readinessSnapshot: () -> Map<String, Any?> = { emptyMap() },
 )
+
+internal data class ProfileAccountingCapture<A, L>(
+    val allocator: A, val lifetime: L, val coherent: Boolean, val attempts: Int, val afterGeneration: Long,
+)
+
+/** Bounded bracketed reads, not a global render lock or fabricated coherent snapshot. */
+internal fun <A, L> captureProfileAccounting(
+    allocatorSnapshot: () -> A, lifetimeSnapshot: () -> L, generation: (A) -> Long,
+    maxAttempts: Int = 8,
+): ProfileAccountingCapture<A, L> {
+    require(maxAttempts > 0)
+    repeat(maxAttempts) { attempt ->
+        val before = allocatorSnapshot()
+        val lifetime = lifetimeSnapshot()
+        val after = allocatorSnapshot()
+        val coherent = generation(before) == generation(after)
+        if (coherent || attempt == maxAttempts - 1)
+            return ProfileAccountingCapture(before, lifetime, coherent, attempt + 1, generation(after))
+    }
+    error("unreachable")
+}
 
 internal data class ProfileEditTarget(val strokeId: Int, val pageId: Long, val pointInWindow: Offset)
 

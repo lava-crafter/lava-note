@@ -6,6 +6,9 @@ import com.lavacrafter.notes.math.GeoObject
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.ToolType
+import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
@@ -138,11 +141,14 @@ class DocumentSessionTest {
         val oldPoint = GeoObject.Point(1.0, 1.0)
         val newPoint = GeoObject.Point(2.0, 2.0)
         var points = listOf(oldPoint)
+        val pageLoads = mutableListOf<Long>()
+        val mathLoads = mutableListOf<Long>()
         val session = PageBackedDocumentSession(
             noteId = 9L,
             branchId = "main",
             manifestLoader = { NoteManifest(9L, "main", 1L, pages, emptyList(), 0) },
             pageLoader = { _, pageId ->
+                pageLoads += pageId
                 DocumentPageSnapshot(
                     pageId = pageId,
                     pageIndex = pages.single { it.pageId == pageId }.pageIndex,
@@ -151,6 +157,10 @@ class DocumentSessionTest {
                     mathWidgets = listOf(MathWidget(id = 1L, geoObjects = points)),
                 )
             },
+            mathWidgetLoader = { _, pageId ->
+                mathLoads += pageId
+                listOf(MathWidget(id = 1L, geoObjects = points))
+            },
         )
         session.updateDemand(DocumentPageDemand("pane", setOf(1L), adjacentPageCount = 0))
         diskStrokes = emptyList()
@@ -158,13 +168,127 @@ class DocumentSessionTest {
         diskImage = image.copy(sourcePath = "changed.png")
 
         assertEquals(listOf(oldPoint), session.loadPagesForAggregate(setOf(1L)).single().mathWidgets.single().geoObjects)
+        val fullLoadsBeforeRefresh = pageLoads.size
         val refreshed = session.refreshMathWidgets(setOf(1L)).single()
+        assertEquals(listOf(1L), mathLoads)
+        assertEquals(fullLoadsBeforeRefresh, pageLoads.size)
         assertEquals(points, refreshed.mathWidgets.single().geoObjects)
         assertSame(image, refreshed.imageObjects.single())
         assertSame(ink, refreshed.strokes.single())
         assertEquals(points, session.updateDemand(DocumentPageDemand("pane", setOf(1L), adjacentPageCount = 0))
             .readyPages.single().mathWidgets.single().geoObjects)
         session.close()
+    }
+
+    @Test
+    fun `math loader failure preserves ready snapshot`() = runBlocking {
+        val failure = IllegalStateException("math read failed")
+        val session = PageBackedDocumentSession(
+            noteId = 9L, branchId = "main",
+            manifestLoader = { NoteManifest(9L, "main", 1L, pages, emptyList(), 0) },
+            pageLoader = { _, pageId -> DocumentPageSnapshot(pageId = pageId, pageIndex = pages.indexOfFirst { it.pageId == pageId }) },
+            mathWidgetLoader = { _, _ -> throw failure },
+        )
+        session.updateDemand(DocumentPageDemand("pane", setOf(1L), adjacentPageCount = 0))
+        val before = session.pageStates().getValue(1L) as DocumentPageState.Ready
+        assertSame(failure, assertThrows(IllegalStateException::class.java) { runBlocking { session.refreshMathWidgets(setOf(1L)) } })
+        assertSame(before, session.pageStates().getValue(1L))
+        session.close()
+    }
+
+    @Test
+    fun `unloaded math refresh keeps full page fallback`() = runBlocking {
+        val loads = mutableListOf<Long>()
+        val loaded = DocumentPageSnapshot(pageId = 1L, pageIndex = 0,
+            mathWidgets = listOf(MathWidget(id = 7L)))
+        val session = PageBackedDocumentSession(
+            noteId = 9L, branchId = "main",
+            manifestLoader = { NoteManifest(9L, "main", 1L, pages, emptyList(), 0) },
+            pageLoader = { _, id -> loads += id; loaded },
+            mathWidgetLoader = { _, _ -> throw AssertionError("not ready: must load full page") },
+        )
+        assertSame(loaded, session.refreshMathWidgets(setOf(1L)).single())
+        assertEquals(listOf(1L), loads)
+        session.close()
+    }
+
+    @Test
+    fun `close while manifest loader is suspended prevents manifest publication`() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val session = PageBackedDocumentSession(9L, "main", {
+            entered.complete(Unit)
+            release.await()
+            NoteManifest(9L, "main", 1L, pages, emptyList(), 0)
+        }, { _, id -> DocumentPageSnapshot(pageId = id, pageIndex = 0) })
+        val load = async { runCatching { session.manifest() } }
+        entered.await()
+        session.close()
+        release.complete(Unit)
+        assertTrue(load.await().exceptionOrNull() is DocumentSessionClosedException)
+        assertTrue(session.pageStates().isEmpty())
+        assertEquals(null, session.javaClass.getDeclaredField("currentManifest").let {
+            it.isAccessible = true
+            it.get(session)
+        })
+    }
+
+    @Test
+    fun `close while page loader is suspended prevents ready publication`() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val session = PageBackedDocumentSession(9L, "main",
+            { NoteManifest(9L, "main", 1L, pages, emptyList(), 0) },
+            { _, id -> entered.complete(Unit); release.await(); DocumentPageSnapshot(pageId = id, pageIndex = 0) })
+        val load = async { runCatching { session.updateDemand(DocumentPageDemand("pane", setOf(1L), adjacentPageCount = 0)) } }
+        entered.await()
+        session.close()
+        release.complete(Unit)
+        assertTrue(load.await().exceptionOrNull() is DocumentSessionClosedException)
+        assertTrue(session.pageStates().isEmpty())
+        assertEquals(0L, session.estimatedMaterializedBytes())
+    }
+
+    @Test
+    fun `close during failing page load does not republish failed state`() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val session = PageBackedDocumentSession(9L, "main",
+            { NoteManifest(9L, "main", 1L, pages, emptyList(), 0) },
+            { _, _ -> entered.complete(Unit); release.await(); throw IOException("disk") })
+        val load = async { runCatching { session.updateDemand(DocumentPageDemand("pane", setOf(1L), adjacentPageCount = 0)) } }
+        entered.await(); session.close(); release.complete(Unit)
+        assertTrue(load.await().exceptionOrNull() is DocumentSessionClosedException)
+        assertTrue(session.pageStates().isEmpty())
+    }
+
+    @Test
+    fun `close during canceled page load does not republish unloaded state`() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val session = PageBackedDocumentSession(9L, "main",
+            { NoteManifest(9L, "main", 1L, pages, emptyList(), 0) },
+            { _, _ -> entered.complete(Unit); release.await(); throw kotlinx.coroutines.CancellationException("loader") })
+        val load = async { runCatching { session.updateDemand(DocumentPageDemand("pane", setOf(1L), adjacentPageCount = 0)) } }
+        entered.await(); session.close(); release.complete(Unit)
+        assertTrue(load.await().exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertTrue(session.pageStates().isEmpty())
+    }
+
+    @Test
+    fun `close while math loader is suspended prevents ready snapshot publication`() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val session = PageBackedDocumentSession(9L, "main",
+            { NoteManifest(9L, "main", 1L, pages, emptyList(), 0) },
+            { _, id -> DocumentPageSnapshot(pageId = id, pageIndex = 0) },
+            mathWidgetLoader = { _, _ -> entered.complete(Unit); release.await(); listOf(MathWidget(id = 7L)) })
+        session.updateDemand(DocumentPageDemand("pane", setOf(1L), adjacentPageCount = 0))
+        val refresh = async { runCatching { session.refreshMathWidgets(setOf(1L)) } }
+        entered.await(); session.close(); release.complete(Unit)
+        assertTrue(refresh.await().exceptionOrNull() is DocumentSessionClosedException)
+        assertTrue(session.pageStates().isEmpty())
+        assertEquals(0L, session.estimatedMaterializedBytes())
     }
 
     @Suppress("UNCHECKED_CAST")

@@ -131,6 +131,40 @@ class StrokeManager {
         strokeId: Int,
         translationX: Float = 0f,
         translationY: Float = 0f
+    ): Stroke? = buildStrokeFromData(strokeData, strokeId, translationX, translationY, null)
+
+    /** Reuse native construction scratch only for one synchronous persisted-page load. */
+    internal fun <T> rebuildStrokeBatch(block: ((StrokeData) -> Stroke?) -> T): T {
+        val ownerThread = Thread.currentThread()
+        var scratch: RebuildScratch? = null
+        var active = true
+        try {
+            return block { data ->
+                check(active) { "Stroke rebuild batch has ended" }
+                check(Thread.currentThread() === ownerThread) { "Stroke rebuild scratch is thread-confined" }
+                if (data.points.isNotEmpty() && scratch == null) scratch = RebuildScratch()
+                buildStrokeFromData(data, data.id, 0f, 0f, scratch)
+            }
+        } finally {
+            active = false
+            scratch?.clear()
+            scratch = null
+        }
+    }
+
+    private class RebuildScratch {
+        val progress = InProgressStroke()
+        val inputs = MutableStrokeInputBatch()
+        val predictions = MutableStrokeInputBatch()
+        fun clear() { progress.clear(); inputs.clear(); predictions.clear() }
+    }
+
+    private fun buildStrokeFromData(
+        strokeData: StrokeData,
+        strokeId: Int,
+        translationX: Float,
+        translationY: Float,
+        scratch: RebuildScratch?,
     ): Stroke? {
         if (ENABLE_VERBOSE_STROKE_LOGS) {
             Log.d(
@@ -173,6 +207,7 @@ class StrokeManager {
             pageIndex = strokeData.pageIndex,
             strokeUnitLengthCm = strokeData.strokeUnitLengthCm,
             coordinateSpace = strokeData.coordinateSpace,
+            scratch = scratch,
         )
         if (rebuiltStroke == null) {
             Log.w(TAG, "buildStrokeFromData dropped strokeId=$strokeId points=${strokeData.points.size} pageIndex=${strokeData.pageIndex}")
@@ -396,15 +431,26 @@ class StrokeManager {
         pageIndex: Int,
         strokeUnitLengthCm: Float = StrokeInput.NO_STROKE_UNIT_LENGTH,
         coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
+    ): Stroke? = buildStrokeFromPoints(strokeId, brush, points, pageIndex, strokeUnitLengthCm, coordinateSpace, null)
+
+    private fun buildStrokeFromPoints(
+        strokeId: Int,
+        brush: Brush,
+        points: List<StrokePoint>,
+        pageIndex: Int,
+        strokeUnitLengthCm: Float,
+        coordinateSpace: StrokeCoordinateSpace,
+        scratch: RebuildScratch?,
     ): Stroke? {
         if (points.isEmpty()) {
             Log.w(TAG, "buildStrokeFromPoints empty strokeId=$strokeId pageIndex=$pageIndex")
             return null
         }
-        val inProgressStroke = InProgressStroke()
+        val inProgressStroke = scratch?.progress ?: InProgressStroke()
         inProgressStroke.start(createInkBrush(brush))
 
-        val inputBatch = MutableStrokeInputBatch()
+        val inputBatch = scratch?.inputs ?: MutableStrokeInputBatch()
+        inputBatch.clear()
         val toolType = when (brush.type) {
             ToolType.PEN -> androidx.ink.brush.InputToolType.STYLUS
             ToolType.HIGHLIGHTER -> androidx.ink.brush.InputToolType.STYLUS
@@ -456,10 +502,15 @@ class StrokeManager {
             )
         }
 
-        inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
+        val predictions = scratch?.predictions ?: MutableStrokeInputBatch()
+        predictions.clear()
+        inProgressStroke.enqueueInputs(inputBatch, predictions)
         inProgressStroke.finishInput()
-    inProgressStroke.updateShape()
+        inProgressStroke.updateShape()
         val inkStroke = inProgressStroke.toImmutable()
+        if (com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge.enabled) {
+            com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge.observeInkReference(inkStroke)
+        }
         val box = inkStroke.shape.computeBoundingBox()
         val bounds = if (box != null) RectF(box.xMin, box.yMin, box.xMax, box.yMax) else null
         if (ENABLE_VERBOSE_STROKE_LOGS) {

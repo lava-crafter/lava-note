@@ -73,7 +73,10 @@ internal class BaseHighInkHistoryRenderer(
     private val demandRevision = AtomicLong(0L)
     private val stableScaleBucket = HistoryStableScaleBucket()
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val vectorRenderer by lazy(LazyThreadSafetyMode.NONE) { CanvasStrokeRenderer.create() }
+    private var vectorRendererCache: CanvasStrokeRenderer? = null
+    private val vectorRenderer: CanvasStrokeRenderer
+        get() = vectorRendererCache ?: CanvasStrokeRenderer.create().also { vectorRendererCache = it }
+    private var closed = false
     private val coordinator = HistoryRenderCoordinator(
         rasterizer = rasterizer,
         baseCacheBytes = baseCacheBytes,
@@ -117,6 +120,7 @@ internal class BaseHighInkHistoryRenderer(
     override fun usesEventDrivenDemand(): Boolean = true
 
     override fun needsSynchronousContentPreparation(state: InkHistoryRenderState): Boolean {
+        if (closed) return false
         if (state.viewportRect == null) return false
         val identity = HistorySceneSnapshotFactory.identityFor(state) ?: return false
         // A viewport change can draw from the existing BASE/HIGH scene. A different content
@@ -142,6 +146,7 @@ internal class BaseHighInkHistoryRenderer(
     }
 
     override fun prepareDemand(state: InkHistoryRenderState): (() -> Unit)? {
+        if (closed) return null
         val costStarted = if (costProbe != null) System.nanoTime() else 0L
         val complete = try { prepareFrameDemand(state) } catch (error: Throwable) {
             costProbe?.prepared(System.nanoTime() - costStarted, state.contentRevision)
@@ -154,7 +159,7 @@ internal class BaseHighInkHistoryRenderer(
         }
         return {
             val tailStarted = if (costProbe != null) System.nanoTime() else 0L
-            try { complete() } finally {
+            try { if (!closed) complete() } finally {
                 costProbe?.prepared(demandCost + System.nanoTime() - tailStarted, state.contentRevision)
             }
         }
@@ -420,6 +425,7 @@ internal class BaseHighInkHistoryRenderer(
         state: InkHistoryRenderState,
         strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
     ) {
+        if (closed) return
         costProbe?.begin(state.contentRevision, coordinator.presentationGeneration(), canvas.isHardwareAccelerated)
         try {
             prepareDrawMeasurement(state)
@@ -883,8 +889,23 @@ internal class BaseHighInkHistoryRenderer(
     }
     override fun residentBitmapBytes(): Long = coordinator.residentBitmapBytes()
     override fun close() {
+        if (closed) return
+        closed = true
         preparedVectors = emptyMap()
         confirmationPlans.clear()
+        // A detached View can remain reachable while Compose/HWUI retires it. Do not
+        // keep its immutable Ink scenes or SDK mesh cache alive for that entire interval.
+        scene = null
+        clearMutationSource()
+        demand = null
+        preparedViewport = null
+        preparedStableScale = null
+        successfulPresentationDraws = null
+        activeQualityCollector = null
+        activeDrawViewport = null
+        measuredBoundsIdentity = null
+        measuredBoundsByPage = emptyMap()
+        vectorRendererCache = null
         readyCallback = null
         coordinator.close()
         RenderMemoryCoordinator.unregisterHistoryRenderer(this)

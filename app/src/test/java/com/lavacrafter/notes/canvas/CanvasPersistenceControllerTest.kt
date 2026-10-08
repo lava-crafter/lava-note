@@ -34,6 +34,59 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class CanvasPersistenceControllerTest {
     @Test
+    fun retirementFlushesJournalAndDisarmsDelayedCompactionWithoutStartingNewWork() = runBlocking {
+        val dispatcher = FakePersistenceCallbackDispatcher()
+        val repository = RecordingDocumentSource()
+        val controller = controller(contentRepository = repository, callbackDispatcher = dispatcher)
+        controller.persistStrokeAdded("main", testStroke(1))
+        controller.persistStrokeAdded("main", testStroke(2))
+        controller.setPendingOperationCount(200)
+        val retirement = controller.retire()
+        retirement.join()
+        assertTrue(retirement === controller.retire())
+        assertEquals(listOf("append:2"), repository.events)
+        dispatcher.advanceBy(10_000)
+        controller.flush().join()
+        assertEquals(0, repository.compactCalls.size)
+        // A late accepted completion is still durably appended, never dropped or timed.
+        controller.persistStrokeAdded("main", testStroke(3))
+        controller.flush().join()
+        assertEquals(listOf("append:2", "append:1"), repository.events)
+        dispatcher.advanceBy(10_000)
+        assertEquals(0, repository.compactCalls.size)
+    }
+
+    @Test
+    fun retirementCannotCompleteWhileAnExistingNativeCompactionIsBlocked() = runBlocking {
+        val repository = RecordingDocumentSource().apply {
+            compactStartedBarrier = CompletableDeferred()
+            allowCompactToFinishBarrier = CompletableDeferred()
+        }
+        val controller = controller(contentRepository = repository, callbackDispatcher = FakePersistenceCallbackDispatcher())
+        controller.persistStrokeAdded("main", testStroke(1))
+        val compact = checkNotNull(controller.compactNow())
+        repository.compactStartedBarrier!!.await()
+        val retiring = controller.retire()
+        assertFalse(retiring.isCompleted)
+        repository.allowCompactToFinishBarrier!!.complete(Unit)
+        retiring.join()
+        assertTrue(compact.isCompleted)
+        assertEquals(1, repository.compactCalls.size)
+    }
+
+    @Test
+    fun previewRefreshInsidePersistenceOperationCannotJoinBehindItsOwnQueue() = runBlocking {
+        val repository = RecordingDocumentSource()
+        val controller = controller(contentRepository = repository, callbackDispatcher = FakePersistenceCallbackDispatcher())
+        kotlinx.coroutines.withTimeout(2_000) {
+            controller.persistChanges("page operation") {
+                controller.refreshPreviewForCurrentBranch("page operation")
+            }.join()
+        }
+        assertEquals(listOf("main"), repository.refreshPreviewCalls)
+    }
+
+    @Test
     fun appendMutationsAreBatchedIntoSingleRepositoryWrite() {
         val dispatcher = FakePersistenceCallbackDispatcher()
         val repository = RecordingDocumentSource()

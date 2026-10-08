@@ -230,8 +230,8 @@ class StrokeBranchStore(
     private fun rebuildStrokes(noteId: Long, branchId: String, strokeDataList: Collection<StrokeData>): List<Stroke> {
         val rebuilt = ArrayList<Stroke>(strokeDataList.size)
         var droppedCount = 0
-        strokeDataList.forEach { strokeData ->
-            val rebuiltStroke = strokeManager.buildStrokeFromData(strokeData)
+        strokeManager.rebuildStrokeBatch { rebuild -> strokeDataList.forEach { strokeData ->
+            val rebuiltStroke = rebuild(strokeData)
             if (rebuiltStroke != null) {
                 rebuilt += rebuiltStroke
             } else {
@@ -243,7 +243,7 @@ class StrokeBranchStore(
                     )
                 }
             }
-        }
+        } }
         if (droppedCount > 3) {
             Log.w(TAG, "rebuildStrokes noteId=$noteId branchId=$branchId droppedAdditional=${droppedCount - 3}")
         }

@@ -3,6 +3,12 @@ package com.lavacrafter.notes.automation
 /** The shipping release has no benchmark control registry. */
 internal object ProfileCanvasAutomationBridge {
     const val enabled = false
+    fun observeLifecycleReference(kind: String, value: Any) = Unit
+    fun observeInkReference(value: Any) = Unit
+    fun observePersistenceJob(job: kotlinx.coroutines.Job) = Unit
     fun attach(session: ProfileCanvasAutomationSession) = Unit
     fun detach(sessionId: String, session: ProfileCanvasAutomationSession) = Unit
+    fun beginBranchLoad(noteId: Long) = 0L
+    fun branchLoadStage(id: Long, stage: String) = Unit
+    fun finishBranchLoad(id: Long, failed: Boolean) = Unit
 }
