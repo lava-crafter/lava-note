@@ -34,7 +34,10 @@ sealed interface NotePreviewGenerationResult {
 internal class NotePreviewGenerator(
     context: Context,
     private val fileStore: NoteContentFileStore,
-    private val pagePainter: NotePreviewPagePainter = NotePdfPagePainter(context.applicationContext),
+    private val pagePainter: NotePreviewPagePainter = NotePdfPagePainter(
+        context.applicationContext,
+        retainInkCacheBetweenPages = false,
+    ),
     private val renderConfigProvider: suspend () -> MathRenderConfig = {
         MathRenderConfig.fromDecimalPlaces(AppPreferences(context.applicationContext).mathDecimalPlaces.first())
     },

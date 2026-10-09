@@ -29,12 +29,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 internal interface PersistenceCallbackDispatcher {
+    /** Register only; never run [runnable] inline. */
     fun postDelayed(runnable: Runnable, delayMs: Long)
 
     fun removeCallbacks(runnable: Runnable)
@@ -105,24 +107,26 @@ internal class CanvasPersistenceController(
 
     /** Finish journal/preview work, but never leave delayed native work on a disposed owner. */
     fun retire(): Job {
-        retirementJobRef.get()?.let { return it }
-        synchronized(schedulingLock) {
+        val job = synchronized(schedulingLock) {
+            retirementJobRef.get()?.let { return it }
             retired = true
             appendFlushScheduled = false
             autoCompactScheduled = false
             callbackDispatcher.removeCallbacks(flushPendingAppendsRunnable)
             callbackDispatcher.removeCallbacks(autoCompactRunnable)
+            // Publish the one retirement job before another caller can enter. Start it
+            // outside the monitor: even an Unconfined scope must not do journal I/O here.
+            val finalCompact = requestedCompactJobRef.get()
+            persistenceScope.launch(start = CoroutineStart.LAZY) {
+                flush().join()
+                finalCompact?.join()
+                flush().join()
+            }.also(retirementJobRef::set)
         }
         // Keep the durable journal; disposal is not a new compaction trigger.
         // Existing requested/native work must finish rather than being cancelled.
-        val finalCompact = requestedCompactJobRef.get()
-        val job = persistenceScope.launch {
-            flush().join()
-            finalCompact?.join()
-            flush().join()
-        }
-        retirementJobRef.set(job)
         observePersistenceJob(job)
+        job.start()
         return job
     }
 
@@ -288,16 +292,13 @@ internal class CanvasPersistenceController(
     }
 
     private fun scheduleAppendFlush() {
-        val shouldSchedule = synchronized(schedulingLock) {
-            if (appendFlushScheduled) {
-                false
-            } else {
+        synchronized(schedulingLock) {
+            if (!retired && !appendFlushScheduled) {
                 appendFlushScheduled = true
-                true
+                // Handler registration/removal must be atomic with retirement. The
+                // dispatcher only schedules callbacks; it does not execute them inline.
+                callbackDispatcher.postDelayed(flushPendingAppendsRunnable, APPEND_BATCH_DELAY_MS)
             }
-        }
-        if (shouldSchedule) {
-            callbackDispatcher.postDelayed(flushPendingAppendsRunnable, APPEND_BATCH_DELAY_MS)
         }
     }
 
@@ -321,7 +322,7 @@ internal class CanvasPersistenceController(
 
     private fun runAutoCompactIfEligible() {
         val resolution = synchronized(schedulingLock) {
-            if (retired || pendingOperationCount.get() < AUTO_COMPACT_THRESHOLD) {
+            val decision = if (retired || pendingOperationCount.get() < AUTO_COMPACT_THRESHOLD) {
                 autoCompactScheduled = false
                 AutoCompactResolution.NoOp
             } else if (
@@ -342,10 +343,14 @@ internal class CanvasPersistenceController(
                     AutoCompactResolution.Run
                 }
             }
+            if (decision is AutoCompactResolution.Reschedule) {
+                callbackDispatcher.postDelayed(autoCompactRunnable, decision.delayMs)
+            }
+            decision
         }
         when (resolution) {
             AutoCompactResolution.NoOp -> Unit
-            is AutoCompactResolution.Reschedule -> callbackDispatcher.postDelayed(autoCompactRunnable, resolution.delayMs)
+            is AutoCompactResolution.Reschedule -> Unit
             AutoCompactResolution.Run -> {
                 flushPendingAppendMutations()
                 compactInternal()
@@ -354,18 +359,14 @@ internal class CanvasPersistenceController(
     }
 
     private fun rescheduleAutoCompact() {
-        callbackDispatcher.removeCallbacks(autoCompactRunnable)
-        val delayMs = synchronized(schedulingLock) {
+        synchronized(schedulingLock) {
+            callbackDispatcher.removeCallbacks(autoCompactRunnable)
             if (retired || pendingOperationCount.get() < AUTO_COMPACT_THRESHOLD) {
                 autoCompactScheduled = false
-                null
             } else {
                 autoCompactScheduled = true
-                remainingAutoCompactDelayLocked(clock())
+                callbackDispatcher.postDelayed(autoCompactRunnable, remainingAutoCompactDelayLocked(clock()))
             }
-        }
-        if (delayMs != null) {
-            callbackDispatcher.postDelayed(autoCompactRunnable, delayMs)
         }
     }
 

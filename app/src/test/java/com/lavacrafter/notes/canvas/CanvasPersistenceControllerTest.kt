@@ -14,6 +14,10 @@ import com.lavacrafter.notes.manager.StrokePoint
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.ToolType
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +37,102 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class CanvasPersistenceControllerTest {
+    @Test
+    fun retirementCannotBeUndoneByAnAppendCallbackRegistrationAlreadyInProgress() {
+        assertRetirementDisarmsConcurrentPost(expectedAppendCount = 1) { controller, _ ->
+            controller.persistStrokeAdded("main", testStroke(1))
+        }
+    }
+
+    @Test
+    fun retirementCannotBeUndoneByAnAutoCompactRegistrationAlreadyInProgress() {
+        assertRetirementDisarmsConcurrentPost { controller, _ -> controller.setPendingOperationCount(200) }
+    }
+
+    @Test
+    fun retirementCannotBeUndoneByAnAutoCompactCallbackReschedulingItself() {
+        assertRetirementDisarmsConcurrentPost(
+            setup = { controller ->
+                controller.onRealtimeInputStarted()
+                controller.setPendingOperationCount(200)
+            },
+        ) { _, dispatcher -> dispatcher.advanceBy(1_000) }
+    }
+
+    @Test
+    fun concurrentRetirementPublishesExactlyOneJobBeforeReleasingSchedulingLock() {
+        val dispatcher = FakePersistenceCallbackDispatcher()
+        val controller = controller(contentRepository = RecordingDocumentSource(), callbackDispatcher = dispatcher)
+        val gate = CallbackGate()
+        dispatcher.nextRemoveGate.set(gate)
+        val first = FutureTask { controller.retire() }
+        val firstThread = Thread(first).apply { start() }
+        assertTrue(gate.entered.await(2, TimeUnit.SECONDS))
+        val second = FutureTask { controller.retire() }
+        val secondThread = Thread(second).apply { start() }
+        try {
+            awaitBlockedOrFinished(secondThread)
+        } finally {
+            gate.release.countDown()
+        }
+        val firstJob = first.get(2, TimeUnit.SECONDS)
+        val secondJob = second.get(2, TimeUnit.SECONDS)
+        runBlocking { firstJob.join(); secondJob.join() }
+        firstThread.join(2_000)
+        secondThread.join(2_000)
+        assertTrue(firstJob === secondJob)
+    }
+
+    private fun assertRetirementDisarmsConcurrentPost(
+        setup: (CanvasPersistenceController) -> Unit = {},
+        expectedAppendCount: Int = 0,
+        action: (CanvasPersistenceController, FakePersistenceCallbackDispatcher) -> Unit,
+    ) {
+        val dispatcher = FakePersistenceCallbackDispatcher()
+        val repository = RecordingDocumentSource()
+        val controller = controller(contentRepository = repository, callbackDispatcher = dispatcher)
+        setup(controller)
+        val gate = CallbackGate()
+        dispatcher.nextPostGate.set(gate)
+        val posting = FutureTask { action(controller, dispatcher) }
+        val postingThread = Thread(posting).apply { start() }
+        assertTrue(gate.entered.await(2, TimeUnit.SECONDS))
+        val retiring = FutureTask { controller.retire() }
+        val retiringThread = Thread(retiring).apply { start() }
+        try {
+            // New code blocks retirement behind registration; old code finishes its
+            // removal first. Either interleaving is reached without sleep, then released.
+            awaitBlockedOrFinished(retiringThread)
+        } finally {
+            gate.release.countDown()
+        }
+        posting.get(2, TimeUnit.SECONDS)
+        runBlocking { retiring.get(2, TimeUnit.SECONDS).join(); controller.flush().join() }
+        postingThread.join(2_000)
+        retiringThread.join(2_000)
+        assertEquals(0, dispatcher.pendingCallbackCount())
+        assertTrue(repository.compactCalls.isEmpty())
+        assertEquals(expectedAppendCount, repository.appendMutationCalls.sumOf { it.size })
+    }
+
+    private fun awaitBlockedOrFinished(thread: Thread) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        while (thread.isAlive && thread.state != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+            Thread.yield()
+        }
+        assertTrue("thread must reach the gated monitor or finish", !thread.isAlive || thread.state == Thread.State.BLOCKED)
+    }
+
+    private class CallbackGate {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+
+        fun awaitRelease() {
+            entered.countDown()
+            check(release.await(5, TimeUnit.SECONDS)) { "callback gate was not released" }
+        }
+    }
+
     @Test
     fun retirementFlushesJournalAndDisarmsDelayedCompactionWithoutStartingNewWork() = runBlocking {
         val dispatcher = FakePersistenceCallbackDispatcher()
@@ -439,24 +539,31 @@ class CanvasPersistenceControllerTest {
         )
 
         private val scheduledTasks = mutableListOf<ScheduledTask>()
+        val nextPostGate = AtomicReference<CallbackGate?>(null)
+        val nextRemoveGate = AtomicReference<CallbackGate?>(null)
         private var nowMs: Long = 0L
 
         override fun postDelayed(runnable: Runnable, delayMs: Long) {
-            scheduledTasks += ScheduledTask(runnable = runnable, dueAtMs = nowMs + delayMs)
+            nextPostGate.getAndSet(null)?.awaitRelease()
+            synchronized(scheduledTasks) {
+                scheduledTasks += ScheduledTask(runnable = runnable, dueAtMs = nowMs + delayMs)
+            }
         }
 
         override fun removeCallbacks(runnable: Runnable) {
-            scheduledTasks.removeAll { it.runnable == runnable }
+            nextRemoveGate.getAndSet(null)?.awaitRelease()
+            synchronized(scheduledTasks) { scheduledTasks.removeAll { it.runnable == runnable } }
         }
+
+        fun pendingCallbackCount(): Int = synchronized(scheduledTasks) { scheduledTasks.size }
 
         fun advanceBy(delayMs: Long) {
             val targetTimeMs = nowMs + delayMs
             while (true) {
-                val nextTask = scheduledTasks.minByOrNull { it.dueAtMs } ?: break
-                if (nextTask.dueAtMs > targetTimeMs) {
-                    break
-                }
-                scheduledTasks.remove(nextTask)
+                val nextTask = synchronized(scheduledTasks) {
+                    scheduledTasks.minByOrNull { it.dueAtMs }?.takeIf { it.dueAtMs <= targetTimeMs }
+                        ?.also { scheduledTasks.remove(it) }
+                } ?: break
                 nowMs = nextTask.dueAtMs
                 nextTask.runnable.run()
             }

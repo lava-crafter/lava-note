@@ -11,9 +11,11 @@ import com.lavacrafter.notes.manager.StrokePoint
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
+import com.lavacrafter.notes.NotePdfPagePainter
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -88,22 +90,35 @@ class NotePreviewGeneratorDeviceIntegrationTest {
                     coordinateSpace = StrokeCoordinateSpace.PageLocal,
                 ),
             ).copy(pageId = 1L)
-            val generator = NotePreviewGenerator(context, NoteContentFileStore(context, root))
-
-            val result = generator.generate(
-                noteId = 901L,
-                content = NotePreviewContent(
-                    strokes = listOf(stroke),
-                    pageContents = listOf(PageContentData(pageId = 1L, pageIndex = 0)),
-                ),
-            )
-
-            assertTrue(result is NotePreviewGenerationResult.Generated)
-            val path = (result as NotePreviewGenerationResult.Generated).path
-            val preview = File(path)
-            assertTrue(preview.isFile)
-            assertTrue(preview.length() > 0L)
-            assertNotNull(BitmapFactory.decodeFile(path))
+            val fileStore = NoteContentFileStore(context, root)
+            val painter = NotePdfPagePainter(context, retainInkCacheBetweenPages = false)
+            // Keep the helper strongly alive: ending a preview must not leave the
+            // SDK cache in its retained-renderer field. No GC / native manual free.
+            val generator = NotePreviewGenerator(context, fileStore, pagePainter = painter)
+            val reference = NotePreviewGenerator(context, fileStore, pagePainter = NotePdfPagePainter(context))
+            val content = NotePreviewContent(strokes = listOf(stroke),
+                pageContents = listOf(PageContentData(pageId = 1L, pageIndex = 0)))
+            fun decode(result: NotePreviewGenerationResult): IntArray {
+                assertTrue(result is NotePreviewGenerationResult.Generated)
+                val preview = File((result as NotePreviewGenerationResult.Generated).path)
+                assertTrue(preview.isFile && preview.length() > 0L)
+                val bitmap = requireNotNull(BitmapFactory.decodeFile(preview.path))
+                return try {
+                    IntArray(bitmap.width * bitmap.height).also {
+                        bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                    }
+                } finally { bitmap.recycle() }
+            }
+            val expected = decode(reference.generate(901L, content))
+            assertTrue("reference must contain actual Ink pixels", expected.any { Color.alpha(it) > 0 })
+            val retained = painter.javaClass.getDeclaredField("inkRenderer\$delegate").run {
+                isAccessible = true
+                get(painter) as Lazy<*>
+            }
+            repeat(2) {
+                assertTrue("preview operation changed pixels", expected.contentEquals(decode(generator.generate(901L, content))))
+                assertFalse("preview helper retained SDK renderer", retained.isInitialized())
+            }
         } finally {
             root.deleteRecursively()
         }

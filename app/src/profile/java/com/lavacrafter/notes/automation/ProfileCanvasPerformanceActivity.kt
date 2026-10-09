@@ -1396,6 +1396,10 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val panes = intent.getIntExtra("memoryPanes", 1)
         val density = intent.getIntExtra("memoryDensity", 1_000)
         val acceptance = intent.getStringExtra("memoryAcceptance") ?: "joint"
+        val closeFrameProbe = if (intent.getBooleanExtra("lifecycleReferenceDiagnostics", false) &&
+            android.os.Build.VERSION.SDK_INT >= 29) {
+            ProfileClosedFrameProbe()
+        } else null
         require(acceptance in setOf("joint", "phase41c-lifecycle"))
         val revisedLifecycle = acceptance == "phase41c-lifecycle"
         require(panes in 1..3)
@@ -1409,6 +1413,9 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             "trajectoryVersion" to "phase41c-memory-programmatic-v2", "warmupCycles" to 2,
             "acceptanceRevision" to if (revisedLifecycle) "phase41c-lifecycle-v3" else "legacy-joint",
             "lifecycleReferenceDiagnostics" to intent.getBooleanExtra("lifecycleReferenceDiagnostics", false),
+            "sdkBufferReferenceDiagnostics" to false,
+            "naturalClosedFrameDiagnostics" to (closeFrameProbe != null),
+            "naturalClosedFrameDiagnosticsSupported" to (android.os.Build.VERSION.SDK_INT >= 29),
             "persistenceCompletionScope" to "production-jobs-within-original-close-window-v1",
         ) + ProfileMemoryAcceptanceProbe.processIdentity())
         memoryProbe = probe
@@ -1568,21 +1575,53 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             RenderMemoryCoordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
             checkpoint(sessions, settle(sessions))
         }
-        for (cycle in -2 until 30) {
-            exerciseVisibleCycle(cycle)
-            probe.enter(cycle, "closed")
-            closeTabs()
-            checkpoint(emptyList())
-            if (cycle >= 0) memoryCompletedCycles = cycle + 1
-            probe.publish(memoryCompletedCycles)
-            writeMeasurementCheckpoint()
-            event("memory-cycle", mapOf("cycle" to cycle, "paneCount" to panes, "density" to density))
+        val decor = window.decorView
+        val closeFrameListener = closeFrameProbe?.let { frames ->
+            android.view.ViewTreeObserver.OnDrawListener {
+                val ticket = frames.onRootDraw(SystemClock.elapsedRealtimeNanos(),
+                    workspaceViewModel.state.value.tabs.size,
+                    ProfileCanvasAutomationBridge.sessionsForNote(noteId).size,
+                    decor.isHardwareAccelerated)
+                if (ticket != null) {
+                    // A commit is not a GPU fence. Observe only a natural traversal:
+                    // no invalidate, sleep, wait, cache purge, or native free.
+                    decor.viewTreeObserver.registerFrameCommitCallback {
+                        frames.onCommit(ticket, SystemClock.elapsedRealtimeNanos())
+                    }
+                }
+            }
         }
-        withContext(Dispatchers.IO) { probe.close() }
-        probe.publish(memoryCompletedCycles)
-        memoryProbe = null
-        event("measurement-focused-complete", mapOf("focusedKind" to "memory", "completedCycles" to memoryCompletedCycles,
-            "baselineEligible" to false, "paneCount" to panes, "density" to density))
+        if (closeFrameListener != null) withContext(Dispatchers.Main) {
+            decor.viewTreeObserver.addOnDrawListener(closeFrameListener)
+        }
+        try {
+            for (cycle in -2 until 30) {
+                exerciseVisibleCycle(cycle)
+                probe.enter(cycle, "closed")
+                closeFrameProbe?.beginClose(cycle, SystemClock.elapsedRealtimeNanos())
+                closeTabs()
+                checkpoint(emptyList(), extra = closeFrameProbe?.let { frames -> mapOf(
+                    "naturalClosedFrameDiagnostic" to (frames.snapshot() + mapOf(
+                        "snapshotAtNanos" to SystemClock.elapsedRealtimeNanos()))) }.orEmpty())
+                closeFrameProbe?.endClose(cycle)
+                if (cycle >= 0) memoryCompletedCycles = cycle + 1
+                probe.publish(memoryCompletedCycles)
+                writeMeasurementCheckpoint()
+                event("memory-cycle", mapOf("cycle" to cycle, "paneCount" to panes, "density" to density))
+            }
+            withContext(Dispatchers.IO) { probe.close() }
+            // Preserve late commit times separately; never rewrite prior raw reads.
+            probe.publish(memoryCompletedCycles, extraHeader = closeFrameProbe?.let {
+                mapOf("naturalClosedFrameDiagnosticFinal" to (it.snapshot() + mapOf(
+                    "snapshotAtNanos" to SystemClock.elapsedRealtimeNanos()))) }.orEmpty())
+            memoryProbe = null
+            event("measurement-focused-complete", mapOf("focusedKind" to "memory", "completedCycles" to memoryCompletedCycles,
+                "baselineEligible" to false, "paneCount" to panes, "density" to density))
+        } finally {
+            if (closeFrameListener != null) withContext(NonCancellable + Dispatchers.Main) {
+                if (decor.viewTreeObserver.isAlive) decor.viewTreeObserver.removeOnDrawListener(closeFrameListener)
+            }
+        }
     }
 
     private suspend fun prepareFixtures(): Fixtures {

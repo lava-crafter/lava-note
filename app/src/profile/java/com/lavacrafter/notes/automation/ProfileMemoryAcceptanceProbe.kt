@@ -55,10 +55,11 @@ internal class ProfileMemoryAcceptanceProbe(
         }
     }
 
-    suspend fun publish(completedCycles: Int, error: String? = null) = withContext(Dispatchers.IO) {
+    suspend fun publish(completedCycles: Int, error: String? = null,
+        extraHeader: Map<String, Any?> = emptyMap()) = withContext(Dispatchers.IO) {
         synchronized(lock) {
             if (error != null) failure = error
-            val value = header + mapOf(
+            val value = header + extraHeader + mapOf(
                 "completedCycles" to completedCycles, "failure" to failure,
                 "peakScope" to "controlled-lifetime;native-pss-sampled;rss-kernel-high-water",
                 "nativePollDelayMs" to 50, "pssPollTargetMs" to 500,
@@ -83,18 +84,25 @@ internal class ProfileMemoryAcceptanceProbe(
         val native = Debug.getNativeHeapAllocatedSize()
         val totalPss = if (pss) Debug.getPss() else null
         val ended = SystemClock.elapsedRealtimeNanos()
-        val references = if (kind == "checkpoint") ProfileCanvasAutomationBridge.lifecycleReferenceSnapshot() else null
+        val references = if (kind == "checkpoint") ProfileCanvasAutomationBridge.lifecycleReferenceSnapshot(cycle, stage) else null
         val diagnosticMemory = references?.let {
             val started = SystemClock.elapsedRealtimeNanos()
             val info = Debug.MemoryInfo()
             Debug.getMemoryInfo(info)
-            mapOf("scope" to "opt-in-diagnostic-only-not-acceptance;android-memory-info",
-                "collectionStartedAtNanos" to started,
-                "collectionEndedAtNanos" to SystemClock.elapsedRealtimeNanos(),
+            // Allocated bytes alone cannot distinguish retained native objects from
+            // freed malloc capacity / resident pages. Keep these later diagnostic
+            // reads separate from the original acceptance sample and its interval.
+            val values = mapOf(
                 "nativePssKb" to info.nativePss, "dalvikPssKb" to info.dalvikPss,
                 "otherPssKb" to info.otherPss, "summary" to info.memoryStats.toMap(),
+                "nativeHeapAllocatedBytes" to Debug.getNativeHeapAllocatedSize(),
+                "nativeHeapFreeBytes" to Debug.getNativeHeapFreeSize(),
+                "nativeHeapSizeBytes" to Debug.getNativeHeapSize(),
                 "javaUsedBytes" to (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()),
                 "javaCommittedBytes" to Runtime.getRuntime().totalMemory())
+            values + mapOf("scope" to "opt-in-diagnostic-only-not-acceptance;android-memory-info",
+                "collectionStartedAtNanos" to started,
+                "collectionEndedAtNanos" to SystemClock.elapsedRealtimeNanos())
         }
         val record = mapOf(
             "kind" to kind, "atNanos" to at, "cycle" to cycle, "stage" to stage,

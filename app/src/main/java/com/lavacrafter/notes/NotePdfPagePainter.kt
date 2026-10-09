@@ -59,9 +59,13 @@ internal interface NotePreviewPagePainter {
     ): PdfBackgroundRenderStatus
 }
 
-internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
+internal class NotePdfPagePainter(
+    context: Context,
+    private val retainInkCacheBetweenPages: Boolean = true,
+    private val inkRendererFactory: () -> com.lavacrafter.notes.ink.InkHistoryRenderer = { AndroidxInkHistoryRenderer() },
+) : NotePreviewPagePainter {
     private val applicationContext = context.applicationContext
-    private val inkRenderer by lazy { AndroidxInkHistoryRenderer() }
+    private val inkRenderer by lazy(inkRendererFactory)
     private val imageObjectRenderer = FileImageObjectRenderer()
     private val mathWidgetRenderer = MathWidgetRenderer()
     private val pdfiumBackend = PdfiumBackend(applicationContext)
@@ -332,34 +336,39 @@ internal class NotePdfPagePainter(context: Context) : NotePreviewPagePainter {
         if (drawingData.strokes.isEmpty()) {
             return
         }
-        val pageRect = pageLayout.pageRect(pageSpec)
-        val unusedBackgroundRenderer = PageBackgroundRenderer(applicationContext)
+        val renderer = if (retainInkCacheBetweenPages) inkRenderer else inkRendererFactory()
         try {
-            inkRenderer.render(
-                canvas = canvas,
-                state = InkHistoryRenderState(
-                    drawingData = drawingData,
-                    hiddenStrokeIds = emptySet(),
-                    canvasConfig = canvasConfig,
-                    canvasDimensions = Size(pageSpec.widthPx.roundToInt().coerceAtLeast(1), pageSpec.heightPx.roundToInt().coerceAtLeast(1)),
-                    pageLayout = pageLayout,
-                    pageGapPx = pageLayout.pageGapPx,
-                    viewportTransform = CanvasViewportTransform(
-                        scale = 1f,
-                        offsetX = -pageRect.left,
-                        offsetY = -pageRect.top,
+            val pageRect = pageLayout.pageRect(pageSpec)
+            val unusedBackgroundRenderer = PageBackgroundRenderer(applicationContext)
+            try {
+                renderer.render(
+                    canvas = canvas,
+                    state = InkHistoryRenderState(
+                        drawingData = drawingData,
+                        hiddenStrokeIds = emptySet(),
+                        canvasConfig = canvasConfig,
+                        canvasDimensions = Size(pageSpec.widthPx.roundToInt().coerceAtLeast(1), pageSpec.heightPx.roundToInt().coerceAtLeast(1)),
+                        pageLayout = pageLayout,
+                        pageGapPx = pageLayout.pageGapPx,
+                        viewportTransform = CanvasViewportTransform(
+                            scale = 1f,
+                            offsetX = -pageRect.left,
+                            offsetY = -pageRect.top,
+                        ),
+                        viewportRect = RectF(pageRect),
+                        contentRevision = drawingData.contentRevision,
+                        noteId = noteId,
+                        pageContents = pageContents,
+                        noteContentFileStore = noteContentFileStore,
+                        pageBackgroundRenderer = unusedBackgroundRenderer,
+                        renderPageBackgrounds = false,
                     ),
-                    viewportRect = RectF(pageRect),
-                    contentRevision = drawingData.contentRevision,
-                    noteId = noteId,
-                    pageContents = pageContents,
-                    noteContentFileStore = noteContentFileStore,
-                    pageBackgroundRenderer = unusedBackgroundRenderer,
-                    renderPageBackgrounds = false,
                 )
-            )
+            } finally {
+                unusedBackgroundRenderer.close()
+            }
         } finally {
-            unusedBackgroundRenderer.close()
+            if (!retainInkCacheBetweenPages) renderer.close()
         }
     }
 

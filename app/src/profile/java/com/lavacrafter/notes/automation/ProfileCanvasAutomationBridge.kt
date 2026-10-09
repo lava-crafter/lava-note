@@ -8,6 +8,7 @@ internal object ProfileCanvasAutomationBridge {
     private val sessions = ConcurrentHashMap<String, ProfileCanvasAutomationSession>()
     private val branchLoads = ProfileBranchLoadProbe(android.os.SystemClock::elapsedRealtimeNanos)
     @Volatile private var lifecycleReferences: ProfileLifecycleReferenceProbe? = null
+    @Volatile private var sdkBufferReferences: ProfileSdkBufferReferenceProbe? = null
     private val inkCreations = java.util.concurrent.atomic.AtomicLong()
     private val inkCreationCallers = linkedMapOf<String, Long>()
     private val persistenceJobs = java.util.concurrent.atomic.AtomicInteger()
@@ -17,9 +18,12 @@ internal object ProfileCanvasAutomationBridge {
     }
     fun pendingPersistenceJobs(): Int = persistenceJobs.get()
 
-    fun enableLifecycleReferenceDiagnostics() {
+    fun enableLifecycleReferenceDiagnostics(includeSdkBufferSamples: Boolean = false) {
         inkCreations.set(0)
         synchronized(inkCreationCallers) { inkCreationCallers.clear() }
+        // 043/044 did not support this owner hypothesis. Further diagnostics do
+        // not silently expunge SDK keys while observing natural close frames.
+        sdkBufferReferences = if (includeSdkBufferSamples) ProfileSdkBufferReferenceProbe() else null
         lifecycleReferences = ProfileLifecycleReferenceProbe(capacity = 4096)
     }
     fun lifecycleReferenceWindow(cycle: Int, stage: String) { lifecycleReferences?.setWindow(cycle.toLong(), stage) }
@@ -40,10 +44,16 @@ internal object ProfileCanvasAutomationBridge {
             }
         }
     }
-    fun lifecycleReferenceSnapshot(): Map<String, Any>? = lifecycleReferences?.snapshot()?.plus(
+    fun lifecycleReferenceSnapshot(cycle: Int, stage: String): Map<String, Any>? = lifecycleReferences?.snapshot()?.plus(
         mapOf("inkCreationCount" to inkCreations.get(), "inkSamplingStride" to 256,
             "inkCreationCallerSampleScope" to "opt-in-stack-samples-not-exact-call-counts;no-object-retention",
-            "inkCreationCallerSamples" to synchronized(inkCreationCallers) { inkCreationCallers.toMap() }))
+            "inkCreationCallerSamples" to synchronized(inkCreationCallers) { inkCreationCallers.toMap() }))?.let { snapshot ->
+        val buffers = ProfileSdkBufferReferenceProbe.capture(sdkBufferReferences, cycle, stage) {
+            val sdkClass = Class.forName("androidx.ink.geometry.JvmMeshExtensions")
+            sdkClass.getMethod("getMeshesReferencedByBuffers").invoke(null) as java.util.WeakHashMap<*, *>
+        }
+        snapshot + mapOf("sdkBufferReferences" to (buffers ?: emptyMap<String, Any>()))
+    }
 
     fun beginBranchLoad(noteId: Long) = branchLoads.begin(noteId)
     fun branchLoadStage(id: Long, stage: String) = branchLoads.stage(id, stage)
@@ -66,5 +76,7 @@ internal object ProfileCanvasAutomationBridge {
         sessions.clear()
         branchLoads.clear()
         lifecycleReferences = null
+        sdkBufferReferences?.clear()
+        sdkBufferReferences = null
     }
 }

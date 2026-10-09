@@ -2,7 +2,6 @@ package com.lavacrafter.notes
 
 import android.graphics.Color
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.RectF
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.PageBackgroundData
@@ -11,6 +10,16 @@ import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageSizeData
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.PageLayout
+import com.lavacrafter.notes.ink.InkHistoryRenderer
+import com.lavacrafter.notes.ink.InkHistoryRenderState
+import android.graphics.Canvas
+import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.manager.StrokePoint
+import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.ToolType
+import com.lavacrafter.notes.model.PageSpec
+import com.lavacrafter.notes.data.ImageObjectData
+import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.math.GeoObject
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetInteractionMode
@@ -18,6 +27,8 @@ import com.lavacrafter.notes.math.MathWidgetStorageRole
 import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -26,6 +37,92 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class NotePdfPagePainterTest {
+
+    @Test
+    fun previewRendererIsPerDrawAndClosedOnSuccessFailureAndCancellation() {
+        val renderers = mutableListOf<FakeInkRenderer>()
+        var nextFailure: RuntimeException? = null
+        val painter = NotePdfPagePainter(
+            org.robolectric.RuntimeEnvironment.getApplication(),
+            retainInkCacheBetweenPages = false,
+            inkRendererFactory = { FakeInkRenderer().also { it.failure = nextFailure; renderers.add(it) } },
+        )
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        val layout = PageLayout.build(listOf(PageContentData(pageId = 1L, pageIndex = 0, pageSize = PageSizeData(100f, 100f))), 100f, 100f, 0f)
+        try {
+            drawInk(painter, bitmap, layout, drawingDataWithStroke())
+            drawInk(painter, bitmap, layout, drawingDataWithStroke())
+            assertNotSame(renderers[0], renderers[1])
+            for (failure in listOf(IllegalStateException("render failed"), java.util.concurrent.CancellationException("cancelled"))) {
+                nextFailure = failure
+                val thrown = runCatching { drawInk(painter, bitmap, layout, drawingDataWithStroke()) }.exceptionOrNull()
+                assertTrue(thrown is java.lang.reflect.InvocationTargetException)
+                assertSame(failure, thrown?.cause)
+            }
+            assertEquals(4, renderers.size)
+            assertTrue(renderers.all { it.closed == 1 })
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    @Test
+    fun defaultRendererIsReusedAndNotClosedPerDraw() {
+        val renderers = mutableListOf<FakeInkRenderer>()
+        val painter = NotePdfPagePainter(
+            org.robolectric.RuntimeEnvironment.getApplication(),
+            inkRendererFactory = { FakeInkRenderer().also(renderers::add) },
+        )
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        val layout = PageLayout.build(listOf(PageContentData(pageId = 1L, pageIndex = 0, pageSize = PageSizeData(100f, 100f))), 100f, 100f, 0f)
+        try {
+            repeat(2) { drawInk(painter, bitmap, layout, drawingDataWithStroke()) }
+            assertEquals(1, renderers.size)
+            assertEquals(0, renderers.single().closed)
+            assertEquals(2, renderers.single().drawCalls)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun drawInk(painter: NotePdfPagePainter, bitmap: Bitmap, layout: PageLayout, data: DrawingData) {
+        val method = NotePdfPagePainter::class.java.getDeclaredMethod(
+            "drawInkPage", Canvas::class.java, Long::class.javaPrimitiveType, DrawingData::class.java,
+            PageLayout::class.java, PageSpec::class.java, CanvasConfig::class.java, List::class.java,
+            List::class.java, com.lavacrafter.notes.data.NoteContentFileStore::class.java,
+        ).apply { isAccessible = true }
+        com.lavacrafter.notes.ink.withBitmapCanvas(bitmap) { canvas ->
+            method.invoke(painter, canvas, 1L, data, layout, requireNotNull(layout.pageSpec(0)), CanvasConfig(), emptyList<Any>(), emptyList<ImageObjectData>(), null)
+        }
+    }
+
+    private fun fakeStroke(): Stroke = Stroke(
+        id = 1,
+        brush = Brush(type = ToolType.PEN, color = Color.BLACK, size = 1f),
+        inkStroke = allocateWithoutConstructor(androidx.ink.strokes.Stroke::class.java),
+        bounds = RectF(1f, 1f, 2f, 2f),
+        points = listOf(StrokePoint(1f, 1f, 1f, 0L)),
+        pageIndex = 0,
+    )
+
+    private fun drawingDataWithStroke() = DrawingData().also { data -> data.strokes.add(fakeStroke()) }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> allocateWithoutConstructor(clazz: Class<T>): T {
+        val field = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }
+        return (field.get(null) as sun.misc.Unsafe).allocateInstance(clazz) as T
+    }
+
+    private class FakeInkRenderer : InkHistoryRenderer {
+        var closed = 0
+        var drawCalls = 0
+        var failure: RuntimeException? = null
+        override fun render(canvas: Canvas, state: InkHistoryRenderState, strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?) {
+            drawCalls++
+            failure?.let { throw it }
+        }
+        override fun close() { closed++ }
+    }
 
     @Test
     fun drawPdfAndInkPage_doesNotDrawStandardPageTemplate() {
