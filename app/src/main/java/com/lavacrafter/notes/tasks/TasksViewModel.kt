@@ -88,4 +88,10 @@ class TasksViewModel(
     fun deleteTask(id: String) = execute { delete(setOf(id)) }
     fun restoreTask(id: String) = execute { restore(setOf(id)) }
     fun permanentlyDeleteTask(id: String) = execute { permanentlyDelete(setOf(id)) }
+    fun dropTask(command: TaskDrop) = execute { drop(command) }
+    fun batchTasks(ids: Set<String>, operations: List<TaskBatchOperation>) {
+        val selection = ids.toSet()
+        val commands = operations.toList()
+        if (selection.isNotEmpty() && commands.isNotEmpty()) execute { batch(selection, commands) }
+    }
 }

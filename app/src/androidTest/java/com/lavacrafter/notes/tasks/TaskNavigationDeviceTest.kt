@@ -90,6 +90,13 @@ class TaskNavigationDeviceTest {
 
     private fun tasks(): TasksViewModel = ViewModelProvider(nav.getBackStackEntry("tasks"), container.viewModelFactory)[TasksViewModel::class.java]
     private fun waitForRoute(route: String) { compose.waitUntil(15_000) { nav.currentDestination?.route == route }; compose.waitForIdle() }
+    private fun assertSystemBarsVisible(visible: Boolean) {
+        compose.waitUntil(10_000) {
+            val insets = androidx.core.view.ViewCompat.getRootWindowInsets(compose.activity.window.decorView)
+            insets != null && insets.isVisible(androidx.core.view.WindowInsetsCompat.Type.statusBars()) == visible &&
+                insets.isVisible(androidx.core.view.WindowInsetsCompat.Type.navigationBars()) == visible
+        }
+    }
     private fun enterTasks(): TasksViewModel {
         // Compact mode opens the app's modal drawer first; other modes expose the rail.
         if (compact) compose.onRoot().performTouchInput { swipeRight(startX = 1f, endX = width * .75f) }
@@ -98,6 +105,7 @@ class TaskNavigationDeviceTest {
         lateinit var vm: TasksViewModel
         compose.runOnIdle { vm = tasks() }
         compose.waitUntil(15_000) { !vm.state.value.loading }
+        assertSystemBarsVisible(false)
         compose.runOnIdle {
             vm.setSearch(suffix)
             vm.setRequiredTags(setOf("category-1"))
@@ -109,6 +117,7 @@ class TaskNavigationDeviceTest {
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("task-editor-title").fetchSemanticsNodes().isNotEmpty() }
         // Link resolution is asynchronous and may finish after the form's initial snapshot.
         compose.waitUntil(15_000) { compose.onAllNodesWithText(text(R.string.task_editor_open)).fetchSemanticsNodes().size == 2 }
+        assertSystemBarsVisible(false)
         return vm
     }
 
@@ -125,6 +134,7 @@ class TaskNavigationDeviceTest {
         compose.onAllNodesWithText(text(R.string.task_editor_open)).onFirst().performScrollTo().performClick()
         compose.onNodeWithTag("task-editor-leave-discard").performClick()
         waitForRoute("workspace")
+        assertSystemBarsVisible(false)
         assertTrue(workspace.managerState.value.workspaces.values.flatMap { it.tabs.values }.any { it.noteId == noteId })
         compose.runOnIdle {
             val state = workspace.state.value
@@ -133,6 +143,7 @@ class TaskNavigationDeviceTest {
             workspace.close(WorkspaceTabRef(state.workspaceId, pane.paneId, tab.tabId, tab.noteId))
         }
         waitForRoute("tasks")
+        assertSystemBarsVisible(false)
         assertSame(original, nav.currentBackStackEntry)
         assertEquals(before, vm.state.value.session)
         compose.onNodeWithTag("task-editor-title").assertTextContains("Phase4 task $suffix")
@@ -144,12 +155,14 @@ class TaskNavigationDeviceTest {
         val before = vm.state.value.session
         compose.onAllNodesWithText(text(R.string.task_editor_open)).onLast().performScrollTo().performClick()
         waitForRoute("task-folder/{folderId}")
+        assertSystemBarsVisible(true)
         lateinit var libraryVm: LibraryViewModel
         compose.runOnIdle { libraryVm = ViewModelProvider(nav.currentBackStackEntry!!, container.viewModelFactory)[LibraryViewModel::class.java] }
         compose.waitUntil(15_000) { libraryVm.selectedFolderId.value == folderId }
         capture("folder-open")
         compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
         waitForRoute("tasks")
+        assertSystemBarsVisible(false)
         assertEquals(before, vm.state.value.session)
         compose.onNodeWithTag("task-editor-title").assertTextContains("Phase4 task $suffix")
     }
@@ -170,6 +183,19 @@ class TaskNavigationDeviceTest {
         capture("keyboard-materials")
         compose.onNodeWithTag("task-editor-time").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("task-editor-save").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun taskBrowserAndDetailHideSystemBarsAndHomeRestoresThem() {
+        assertSystemBarsVisible(true)
+        val vm = enterTasks()
+        compose.onNodeWithText(text(R.string.task_editor_close)).performClick()
+        compose.waitUntil(15_000) { vm.state.value.session.editor == null }
+        assertSystemBarsVisible(false)
+        capture("browser-system-bars-hidden")
+        compose.onNodeWithText("‹").performClick()
+        waitForRoute("home")
+        assertSystemBarsVisible(true)
+        capture("home-system-bars-restored")
     }
 
     private fun capture(label: String) {

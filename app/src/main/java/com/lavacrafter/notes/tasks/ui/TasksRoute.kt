@@ -1,10 +1,12 @@
 package com.lavacrafter.notes.tasks.ui
 
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -17,6 +19,7 @@ import com.lavacrafter.notes.tasks.editor.*
 import com.lavacrafter.notes.tasks.editor.ui.TaskEditorRoute
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass
+import com.lavacrafter.notes.ui.system.WindowExperienceController
 
 @Composable
 fun TasksRoute(viewModel: TasksViewModel, factory: AppViewModelFactory, windowClass: LavaWindowClass,
@@ -34,6 +37,11 @@ fun TasksRoute(viewModel: TasksViewModel, factory: AppViewModelFactory, windowCl
     }
     val holder = rememberSaveableStateHolder()
     val owner = LocalLifecycleOwner.current
+    val activity = LocalContext.current as? ComponentActivity
+    DisposableEffect(activity) {
+        val immersive = activity?.let(WindowExperienceController::enterImmersive)
+        onDispose { immersive?.restore() }
+    }
     DisposableEffect(owner, viewModel) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) viewModel.refresh() }
         owner.lifecycle.addObserver(observer)
@@ -49,7 +57,8 @@ fun TasksRoute(viewModel: TasksViewModel, factory: AppViewModelFactory, windowCl
                 onComplete = viewModel::complete, onReopen = viewModel::reopen, onCopy = viewModel::copyTask,
                 onDelete = viewModel::deleteTask, onRestore = viewModel::restoreTask,
                 onPermanentDelete = viewModel::permanentlyDeleteTask, onManage = { manage = true },
-                onDismissError = viewModel::dismissError, time = viewModel.repository.time)
+                onDismissError = viewModel::dismissError, time = viewModel.repository.time,
+                onDrop = viewModel::dropTask, onBatch = viewModel::batchTasks)
         }
     }
     val detail: @Composable () -> Unit = {

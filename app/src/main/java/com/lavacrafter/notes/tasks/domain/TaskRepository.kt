@@ -304,9 +304,17 @@ class TaskRepository(
     suspend fun drop(drop: TaskDrop) = write {
         val board = board(drop.boardId)
         require(board.activeScope == drop.scope) { "Board classification changed" }
+        require(drop.expectedSort == null || board.sort == drop.expectedSort) { "Board sorting changed" }
+        require(drop.expectedColumns == null || state.columns.filter { it.boardId == board.id && TaskScopes.tags(it.groupId) == board.activeScope }.toSet() == drop.expectedColumns) { "Column configuration changed" }
+        require(drop.expectedZoneId == null || time.zone().id == drop.expectedZoneId) { "Time zone changed" }
+        require(drop.expectedHighlightDate == null || when (val highlight = drop.highlight) {
+            DateHighlight.None -> null
+            DateHighlight.Today -> time.today()
+            is DateHighlight.Selected -> highlight.date
+        } == drop.expectedHighlightDate) { "Highlighted date changed" }
         active(drop.taskId)
         val projection = TaskProjection(time)
-        val before = projection.board(state, board.id, highlight = drop.highlight)
+        val before = projection.board(state, board.id, filter = drop.filter, highlight = drop.highlight)
         val sourceColumn = before.firstOrNull { it.key == drop.sourceColumn } ?: error("Source column is no longer visible")
         require(sourceColumn.tasks.any { it.task.id == drop.taskId })
         require(drop.sourceColumn != drop.targetColumn || board.sort == TaskSort.MANUAL) { "Automatic sort forbids same-column reorder" }
@@ -318,8 +326,9 @@ class TaskRepository(
                     require(before.any { it.key == drop.targetColumn }) { "Target column is no longer visible" }
                     val targetId = drop.targetColumn.removePrefix("tag:")
                     require(tag(targetId).groupId == groupId)
-                    if (drop.sourceColumn.startsWith("tag:")) removeTag(drop.taskId, drop.sourceColumn.removePrefix("tag:"))
+                    // Capture the original single-select status before addTag replaces it.
                     addTag(drop.taskId, targetId)
+                    if (drop.sourceColumn.startsWith("tag:")) removeTag(drop.taskId, drop.sourceColumn.removePrefix("tag:"))
                 }
             } else applyColumn(drop.taskId, board, drop.targetColumn)
         }
@@ -327,6 +336,10 @@ class TaskRepository(
         val target = projected.firstOrNull { it.key == drop.targetColumn } ?: error("Target column is no longer visible")
         require(target.tasks.any { it.task.id == drop.taskId })
         if (board.sort == TaskSort.MANUAL) {
+            // A filtered-out neighbour is not a valid visual landing point. Reorder the full
+            // column below, so hidden tasks keep their relative order and are never discarded.
+            if (drop.beforeTaskId != null) require(projection.board(state, board.id, drop.filter, drop.highlight)
+                .firstOrNull { it.key == drop.targetColumn }?.tasks?.any { it.task.id == drop.beforeTaskId } == true) { "Drop neighbour is no longer visible" }
             val highlighted = target.tasks.first { it.task.id == drop.taskId }.highlighted
             if (drop.beforeTaskId != null) {
                 require(drop.beforeTaskId != drop.taskId)

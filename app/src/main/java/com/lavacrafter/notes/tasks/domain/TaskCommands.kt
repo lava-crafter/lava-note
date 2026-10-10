@@ -40,7 +40,9 @@ sealed interface TaskBatchOperation {
     data object Delete : TaskBatchOperation
 }
 
-/** Stable column identity and neighbour rather than a UI pixel position. */
+/** Stable column identity and neighbour rather than a UI pixel position.
+ * UI captures optional guards at gesture/menu admission; the transaction checks them again.
+ */
 data class TaskDrop(
     val taskId: String,
     val boardId: String,
@@ -49,4 +51,9 @@ data class TaskDrop(
     val targetColumn: String,
     val beforeTaskId: String? = null,
     val highlight: DateHighlight = DateHighlight.None,
+    val filter: TaskFilter = TaskFilter(),
+    val expectedSort: TaskSort? = null,
+    val expectedColumns: Set<TagColumn>? = null,
+    val expectedHighlightDate: LocalDate? = null,
+    val expectedZoneId: String? = null,
 )
