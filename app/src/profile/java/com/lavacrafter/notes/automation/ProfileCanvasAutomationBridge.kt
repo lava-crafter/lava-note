@@ -9,6 +9,8 @@ internal object ProfileCanvasAutomationBridge {
     private val branchLoads = ProfileBranchLoadProbe(android.os.SystemClock::elapsedRealtimeNanos)
     @Volatile private var lifecycleReferences: ProfileLifecycleReferenceProbe? = null
     @Volatile private var sdkBufferReferences: ProfileSdkBufferReferenceProbe? = null
+    @Volatile private var sdkNativePointers: ProfileSdkNativePointerProbe? = null
+    private var sdkNativePointerObserver: ProfileSdkNativePointerObserver? = null
     private val inkCreations = java.util.concurrent.atomic.AtomicLong()
     private val inkCreationCallers = linkedMapOf<String, Long>()
     private val persistenceJobs = java.util.concurrent.atomic.AtomicInteger()
@@ -18,7 +20,15 @@ internal object ProfileCanvasAutomationBridge {
     }
     fun pendingPersistenceJobs(): Int = persistenceJobs.get()
 
-    fun enableLifecycleReferenceDiagnostics(includeSdkBufferSamples: Boolean = false) {
+    fun enableLifecycleReferenceDiagnostics(includeSdkBufferSamples: Boolean = false,
+        includeSdkNativePointerCallbacks: Boolean = false) {
+        check(sdkNativePointerObserver == null) { "SDK native pointer observer already installed" }
+        if (includeSdkNativePointerCallbacks) {
+            val nativePointers = ProfileSdkNativePointerProbe()
+            nativePointers.enter(-3, "before-memory-cycles")
+            sdkNativePointerObserver = ProfileSdkNativePointerObserver.install(nativePointers)
+            sdkNativePointers = nativePointers
+        }
         inkCreations.set(0)
         synchronized(inkCreationCallers) { inkCreationCallers.clear() }
         // 043/044 did not support this owner hypothesis. Further diagnostics do
@@ -26,7 +36,10 @@ internal object ProfileCanvasAutomationBridge {
         sdkBufferReferences = if (includeSdkBufferSamples) ProfileSdkBufferReferenceProbe() else null
         lifecycleReferences = ProfileLifecycleReferenceProbe(capacity = 4096)
     }
-    fun lifecycleReferenceWindow(cycle: Int, stage: String) { lifecycleReferences?.setWindow(cycle.toLong(), stage) }
+    fun lifecycleReferenceWindow(cycle: Int, stage: String) {
+        lifecycleReferences?.setWindow(cycle.toLong(), stage)
+        sdkNativePointers?.enter(cycle, stage)
+    }
     fun observeLifecycleReference(kind: String, value: Any) { lifecycleReferences?.track(kind, value) }
     fun observeInkReference(value: Any) {
         val probe = lifecycleReferences ?: return
@@ -52,7 +65,9 @@ internal object ProfileCanvasAutomationBridge {
             val sdkClass = Class.forName("androidx.ink.geometry.JvmMeshExtensions")
             sdkClass.getMethod("getMeshesReferencedByBuffers").invoke(null) as java.util.WeakHashMap<*, *>
         }
-        snapshot + mapOf("sdkBufferReferences" to (buffers ?: emptyMap<String, Any>()))
+        sdkNativePointerObserver?.verifyInstalled()
+        snapshot + mapOf("sdkBufferReferences" to (buffers ?: emptyMap<String, Any>()),
+            "sdkNativePointerReferences" to (sdkNativePointers?.snapshot() ?: emptyMap<String, Any>()))
     }
 
     fun beginBranchLoad(noteId: Long) = branchLoads.begin(noteId)
@@ -73,6 +88,9 @@ internal object ProfileCanvasAutomationBridge {
         sessions.values.filter { it.noteId == noteId }.sortedBy(ProfileCanvasAutomationSession::sessionId)
 
     fun clear() {
+        sdkNativePointerObserver?.close()
+        sdkNativePointerObserver = null
+        sdkNativePointers = null
         sessions.clear()
         branchLoads.clear()
         lifecycleReferences = null

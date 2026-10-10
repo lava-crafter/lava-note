@@ -10,6 +10,19 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class ProfileSdkBufferReferenceSerializationTest {
+    @Test fun artGcSnapshotRoundTripsThroughRealAndroidJsonIncludingUnsupported() {
+        val supported = ProfileArtGcProgressProbe.capture(true, true, { 100L }, { "5" }, {
+            mapOf("art.gc.gc-count" to "5", "art.gc.bytes-freed" to "1024", "other" to "omitted")
+        })!!
+        val parsed = JSONObject(JSONObject(supported).toString())
+        assertEquals(5L, parsed.getLong("gcCount"))
+        assertEquals("1024", parsed.getJSONObject("runtimeStats").getString("art.gc.bytes-freed"))
+        assertEquals(false, parsed.getJSONObject("runtimeStats").has("other"))
+        assertEquals(true, parsed.isNull("readError"))
+        val unavailable = ProfileArtGcProgressProbe.capture(true, false, { 1L }, { null }, { emptyMap() })!!
+        assertEquals(true, JSONObject(JSONObject(unavailable).toString()).isNull("gcCount"))
+    }
+
     @Test fun nestedDiagnosticRoundTripsThroughAndroidJsonWithoutNonStringKeys() {
         val probe = ProfileSdkBufferReferenceProbe()
         val buffer = Any()
@@ -37,5 +50,21 @@ class ProfileSdkBufferReferenceSerializationTest {
         val committed = JSONObject(final).getJSONObject("naturalClosedFrameDiagnosticFinal").getJSONArray("history").getJSONObject(0)
         assertEquals(12L, committed.getLong("committedAtNanos"))
         assertEquals(0, committed.getInt("ownerCount"))
+    }
+
+    @Test fun sdkNativePointerAggregatesRoundTripWithoutAddressesOrNonStringKeys() {
+        val probe = ProfileSdkNativePointerProbe(sampleStride = 1)
+        probe.enter(-2, "scale10")
+        probe.labelSample(probe.onAlloc(123), "sdk.Mesh")
+        probe.enter(1, "closed")
+        probe.onCleanup(123)
+        val text = JSONObject(mapOf("sdkNativePointerReferences" to probe.snapshot())).toString()
+        val result = JSONObject(text).getJSONObject("sdkNativePointerReferences")
+        assertEquals(1L, result.getLong("allocCallbacks"))
+        assertEquals(1L, result.getLong("cleanupCallbacks"))
+        assertEquals(1L, result.getJSONObject("byCycle").getJSONObject("-2").getLong("matchedSampleCleanups"))
+        assertEquals(0, result.getJSONObject("types").getJSONObject("sdk.Mesh").getInt("liveSamples"))
+        assertEquals(false, text.contains("\"pointer\""))
+        assertEquals(true, result.getBoolean("pairingEvidenceComplete"))
     }
 }

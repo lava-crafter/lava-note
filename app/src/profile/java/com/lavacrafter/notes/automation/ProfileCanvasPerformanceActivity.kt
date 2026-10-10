@@ -1414,6 +1414,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             "acceptanceRevision" to if (revisedLifecycle) "phase41c-lifecycle-v3" else "legacy-joint",
             "lifecycleReferenceDiagnostics" to intent.getBooleanExtra("lifecycleReferenceDiagnostics", false),
             "sdkBufferReferenceDiagnostics" to false,
+            "sdkNativePointerObserverDiagnostics" to false,
+            "artGcProgressDiagnostics" to intent.getBooleanExtra("lifecycleReferenceDiagnostics", false),
             "naturalClosedFrameDiagnostics" to (closeFrameProbe != null),
             "naturalClosedFrameDiagnosticsSupported" to (android.os.Build.VERSION.SDK_INT >= 29),
             "persistenceCompletionScope" to "production-jobs-within-original-close-window-v1",

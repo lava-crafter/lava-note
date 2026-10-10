@@ -156,7 +156,11 @@ class StrokeManager {
         val progress = InProgressStroke()
         val inputs = MutableStrokeInputBatch()
         val predictions = MutableStrokeInputBatch()
-        fun clear() { progress.clear(); inputs.clear(); predictions.clear() }
+        val brushes = RebuildBrushMemo<InkBrush>()
+        fun clear() {
+            try { progress.clear(); inputs.clear(); predictions.clear() }
+            finally { brushes.clear() }
+        }
     }
 
     private fun buildStrokeFromData(
@@ -447,7 +451,11 @@ class StrokeManager {
             return null
         }
         val inProgressStroke = scratch?.progress ?: InProgressStroke()
-        inProgressStroke.start(createInkBrush(brush))
+        // Ink Brush is immutable; the resulting SDK Stroke retains the same
+        // brush reference. Reuse identical parameters within this one load,
+        // not thousands of duplicate native owners awaiting finalization.
+        val inkBrush = scratch?.brushes?.getOrCreate(brush, ::createInkBrush) ?: createInkBrush(brush)
+        inProgressStroke.start(inkBrush)
 
         val inputBatch = scratch?.inputs ?: MutableStrokeInputBatch()
         inputBatch.clear()

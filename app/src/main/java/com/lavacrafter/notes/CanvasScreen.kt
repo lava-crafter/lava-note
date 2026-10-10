@@ -1722,6 +1722,8 @@ internal fun CanvasScreen(
                     thumbCenterY = thumbBounds.center.y,
                     thumbHeight = thumbBounds.height,
                     observedUptimeMs = SystemClock.elapsedRealtime(),
+                    visible = fastScrollState.visible,
+                    interactive = fastScrollState.interactive,
                 ),
             )
         }
@@ -2456,6 +2458,18 @@ internal fun CanvasScreen(
                             mathOwnsDown = false,
                             isPalmLikeTouch = isPalmLikeTouch,
                         )
+                        if (BuildConfig.DEBUG && action == CanvasPointerAction.Down) {
+                            com.lavacrafter.notes.canvas.ui.CanvasFastScrollDebugDiagnostics.publishDown(
+                                com.lavacrafter.notes.canvas.ui.CanvasFastScrollDownDebugSnapshot(
+                                    noteId = noteId, x = rawEvent.x, y = rawEvent.y,
+                                    thumbHit = fastScrollTrack.containsThumb(Offset(rawEvent.x, rawEvent.y), scrollProgress),
+                                    interactive = fastScrollState.interactive,
+                                    twoFingerOnly = twoFingerScrollOnlyEnabledState.value,
+                                    stylus = isStylusOrEraser, palm = isPalmLikeTouch,
+                                    owner = inputOwner.name, observedUptimeMs = SystemClock.elapsedRealtime(),
+                                )
+                            )
+                        }
                         if (ProfileCanvasAutomationBridge.enabled) profileLastInputObservation.set(mapOf(
                             "rawX" to rawEvent.x, "rawY" to rawEvent.y, "action" to action.name,
                             "fastScrollGutterHit" to fastScrollGutterHit, "owner" to inputOwner.name,

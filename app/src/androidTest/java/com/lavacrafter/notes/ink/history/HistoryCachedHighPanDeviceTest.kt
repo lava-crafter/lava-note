@@ -118,7 +118,7 @@ class HistoryCachedHighPanDeviceTest {
             SystemClock.sleep(2_000L) // Lead-in for an external 10–20s screen recording.
             DebugTestDiagnostics.armHistoryShortTrace(noteId)
             injectFarThumbDragAndHold(screenLeft + thumb.thumbCenterX, screenTop + thumb.thumbCenterY, targetY) {
-                composeRule.waitUntil(5_000L) {
+                waitForPanCondition(noteId, 5_000L) {
                     actualViewport()?.top?.let { abs(it - initialViewport.top) > initialViewport.height() * 3f } == true
                 }
                 val farViewport = requireNotNull(actualViewport())
@@ -412,7 +412,7 @@ class HistoryCachedHighPanDeviceTest {
             val targetY = screenTop + thumb.trackTop + trackTravel * 0.82f + thumb.thumbHeight / 2f
             injectFarThumbDragAndHold(downX, downY, targetY)
             var farViewport: RectF? = null
-            composeRule.waitUntil(5_000L) {
+            waitForPanCondition(noteId, 5_000L) {
                 farViewport = actualViewport()
                 farViewport?.top?.let { it - initialViewport.top > initialViewport.height() * 3f } == true
             }
@@ -472,13 +472,62 @@ class HistoryCachedHighPanDeviceTest {
             }
         } catch (error: androidx.compose.ui.test.ComposeTimeoutException) {
             throw AssertionError("No exact HIGH after 30s. Last snapshot=$snapshot; recent=" +
-                DebugTestDiagnostics.historyRenderSnapshotHistory(noteId).takeLast(5), error)
+                DebugTestDiagnostics.historyRenderSnapshotHistory(noteId).takeLast(5) +
+                "; runtime=" + failureRuntimeContext(noteId), error)
         }
         return requireNotNull(snapshot)
     }
 
     private fun actualViewport(): RectF? {
         return historyState()?.viewportRect?.let(::RectF)
+    }
+
+    /** Failure-only scalar observations. No new draw, delay, wait, or altered predicate. */
+    private fun waitForPanCondition(noteId: Long, timeoutMs: Long, condition: () -> Boolean) {
+        try { composeRule.waitUntil(timeoutMs, condition) }
+        catch (error: androidx.compose.ui.test.ComposeTimeoutException) {
+            throw AssertionError("Pan condition timed out after ${timeoutMs}ms; runtime=" +
+                failureRuntimeContext(noteId), error)
+        }
+    }
+
+    private fun failureRuntimeContext(noteId: Long): Map<String, Any?> {
+        var result: Map<String, Any?> = emptyMap()
+        composeRule.runOnUiThread {
+            fun find(view: View): HistoryCanvasView? = when (view) {
+                is HistoryCanvasView -> view.takeIf { it.noteId == noteId }
+                is ViewGroup -> (view.childCount - 1 downTo 0).firstNotNullOfOrNull { find(view.getChildAt(it)) }
+                else -> null
+            }
+            fun field(owner: Any?, name: String): Any? = if (owner == null) null else runCatching {
+                owner.javaClass.getDeclaredField(name).run { isAccessible = true; get(owner) }
+            }.getOrNull()
+            val view = find(composeRule.activity.findViewById(android.R.id.content))
+            val renderer = field(view, "historyRenderer")
+            val coordinator = field(renderer, "coordinator")
+            val lock = field(coordinator, "lock") ?: Any()
+            val queue = synchronized(lock) {
+                val demand = field(coordinator, "currentDemand")
+                mapOf("coordinatorClosed" to field(coordinator, "closed"),
+                    "visibleHighRequests" to (field(demand, "visibleHigh") as? Collection<*>)?.size,
+                    "visiblePresentationKeys" to (field(demand, "visiblePresentationHighKeys") as? Collection<*>)?.size)
+            }
+            val state = view?.snapshotRenderState()
+            result = mapOf("noteId" to noteId, "viewPresent" to (view != null),
+                "attached" to view?.isAttachedToWindow, "shown" to view?.isShown,
+                "renderingActive" to field(view, "renderingActive"),
+                "rendererClass" to renderer?.javaClass?.name,
+                "rendererClosed" to field(renderer, "closed"),
+                "viewport" to state?.viewportRect?.toString(),
+                "liveScale" to state?.viewportTransform?.scale,
+                "interaction" to state?.viewportInteraction?.toString(),
+                "interacting" to state?.isInteracting,
+                "fastScrolling" to state?.isFastScrolling,
+                "fastScroll" to DebugTestDiagnostics.latestCanvasFastScrollSnapshot(noteId)?.toString(),
+                "lastDown" to com.lavacrafter.notes.canvas.ui.CanvasFastScrollDebugDiagnostics
+                    .latestDownForNote(noteId)?.toString()) + queue
+        }
+        return result
     }
 
     private fun historyState(): InkHistoryRenderState? {

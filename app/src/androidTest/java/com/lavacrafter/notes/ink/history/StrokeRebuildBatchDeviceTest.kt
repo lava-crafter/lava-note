@@ -12,6 +12,8 @@ import com.lavacrafter.notes.manager.StrokeManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertNotSame
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -41,6 +43,13 @@ class StrokeRebuildBatchDeviceTest {
             assertEquals(e.bounds, a.bounds)
             assertFalse(a.inkStroke === e.inkStroke)
         }
+        val sameParameters = actual.groupBy { it.brush }
+        sameParameters.values.forEach { strokes ->
+            strokes.forEach { assertSame(strokes.first().inkStroke.brush, it.inkStroke.brush) }
+        }
+        // Ended load scratch must not become a hidden cross-load brush owner.
+        val nextBatch = manager.rebuildStrokeBatch { rebuild -> checkNotNull(rebuild(data.first())) }
+        assertNotSame(actual.first().inkStroke.brush, nextBatch.inkStroke.brush)
         val expectedPixels = raster(expected)
         val actualPixels = raster(actual)
         assertTrue("comparison must contain actual Ink", expectedPixels.any { it != 0 })

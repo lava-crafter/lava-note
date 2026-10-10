@@ -15,11 +15,37 @@ data class CanvasFastScrollDebugSnapshot(
     val thumbCenterY: Float,
     val thumbHeight: Float,
     val observedUptimeMs: Long,
+    val visible: Boolean = false,
+    val interactive: Boolean = false,
+)
+
+/** Latest actual DOWN admission, not a synthesized input or geometry-only guess. */
+data class CanvasFastScrollDownDebugSnapshot(
+    val noteId: Long,
+    val x: Float,
+    val y: Float,
+    val thumbHit: Boolean,
+    val interactive: Boolean,
+    val twoFingerOnly: Boolean,
+    val stylus: Boolean,
+    val palm: Boolean,
+    val owner: String,
+    val observedUptimeMs: Long,
 )
 
 /** Read-only, bounded-free latest state; never consulted by the input or render paths. */
 object CanvasFastScrollDebugDiagnostics {
     private val latestByNoteId = mutableMapOf<Long, CanvasFastScrollDebugSnapshot>()
+    private val downByNoteId = mutableMapOf<Long, CanvasFastScrollDownDebugSnapshot>()
+
+    @Synchronized
+    fun publishDown(snapshot: CanvasFastScrollDownDebugSnapshot) {
+        if (BuildConfig.DEBUG) downByNoteId[snapshot.noteId] = snapshot
+    }
+
+    @Synchronized
+    fun latestDownForNote(noteId: Long): CanvasFastScrollDownDebugSnapshot? =
+        if (BuildConfig.DEBUG) downByNoteId[noteId] else null
 
     @Synchronized
     fun publish(snapshot: CanvasFastScrollDebugSnapshot) {
@@ -35,6 +61,7 @@ object CanvasFastScrollDebugDiagnostics {
     fun clear() {
         if (!BuildConfig.DEBUG) return
         latestByNoteId.clear()
+        downByNoteId.clear()
     }
 }
 

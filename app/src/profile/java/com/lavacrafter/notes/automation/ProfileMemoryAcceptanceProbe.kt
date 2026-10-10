@@ -84,6 +84,14 @@ internal class ProfileMemoryAcceptanceProbe(
         val native = Debug.getNativeHeapAllocatedSize()
         val totalPss = if (pss) Debug.getPss() else null
         val ended = SystemClock.elapsedRealtimeNanos()
+        // Opt-in observation after the original raw collection interval; never
+        // requests GC or claims a GC event implies finalizer/native completion.
+        val gcProgress = ProfileArtGcProgressProbe.capture(
+            enabled = header["lifecycleReferenceDiagnostics"] == true,
+            includeFullStats = kind == "checkpoint",
+            clock = SystemClock::elapsedRealtimeNanos,
+            gcCount = { Debug.getRuntimeStat("art.gc.gc-count") },
+            runtimeStats = Debug::getRuntimeStats)
         val references = if (kind == "checkpoint") ProfileCanvasAutomationBridge.lifecycleReferenceSnapshot(cycle, stage) else null
         val diagnosticMemory = references?.let {
             val started = SystemClock.elapsedRealtimeNanos()
@@ -109,6 +117,7 @@ internal class ProfileMemoryAcceptanceProbe(
             "collectionStartedAtNanos" to collectionStartedAtNanos,
             "collectionEndedAtNanos" to ended, "collectionWindowStable" to (window == (cycle to stage)),
             "nativeHeapAllocatedBytes" to native,
+            "artGcProgressDiagnostic" to gcProgress,
             "pssKb" to totalPss,
             "rssKb" to status.getValue("VmRSS").toLong(),
             "rssHighWaterKb" to status.getValue("VmHWM").toLong(),
