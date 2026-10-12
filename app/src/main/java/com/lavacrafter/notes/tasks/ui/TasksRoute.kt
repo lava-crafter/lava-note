@@ -1,12 +1,12 @@
 package com.lavacrafter.notes.tasks.ui
 
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -37,7 +37,7 @@ fun TasksRoute(viewModel: TasksViewModel, factory: AppViewModelFactory, windowCl
     }
     val holder = rememberSaveableStateHolder()
     val owner = LocalLifecycleOwner.current
-    val activity = LocalContext.current as? ComponentActivity
+    val activity = LocalActivity.current as? ComponentActivity
     DisposableEffect(activity) {
         val immersive = activity?.let(WindowExperienceController::enterImmersive)
         onDispose { immersive?.restore() }

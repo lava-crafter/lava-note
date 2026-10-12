@@ -11,7 +11,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.activity.compose.BackHandler
 import com.lavacrafter.notes.buildFolderTree
@@ -50,7 +49,6 @@ fun TaskEditorScreen(
     extensionContent: @Composable ColumnScope.() -> Unit = {},
 ) {
     var showReloadConfirm by remember { mutableStateOf(false) }
-    val context = LocalContext.current
     val session = state.session
     val value = session?.value
     val enabled = !state.loading && !state.busy && value != null
@@ -66,6 +64,7 @@ fun TaskEditorScreen(
     }
     val dateText = value?.dueDateInput ?: value?.dueAtUtcMillis?.let { time.dateOf(it).toString() }.orEmpty()
     val clockText = value?.dueTimeInput ?: value?.dueAtUtcMillis?.takeUnless { value.dueDateOnly }?.let { Instant.ofEpochMilli(it).atZone(time.zone()).toLocalTime().toString() }.orEmpty()
+    // Save an error marker, not localized text; older saved messages also remain valid markers.
     var dateError by rememberSaveable { mutableStateOf<String?>(null) }
     var pickerRole by remember { mutableStateOf<String?>(null) }
     var replacing by remember { mutableStateOf<EditorLink?>(null) }
@@ -109,12 +108,12 @@ fun TaskEditorScreen(
             Text(stringResource(com.lavacrafter.notes.R.string.task_editor_due), style = MaterialTheme.typography.titleMedium)
             OutlinedTextField(dateText, { text -> onEdit { it.copy(dueDateInput = text, dueTimeInput = clockText) }; dateError = null }, label = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_date)) }, enabled = enabled, isError = dateInvalid, modifier = Modifier.fillMaxWidth().testTag("task-editor-date"))
             OutlinedTextField(clockText, { text -> onEdit { it.copy(dueDateInput = dateText, dueTimeInput = text) }; dateError = null }, label = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_time)) }, enabled = enabled, isError = dateInvalid, modifier = Modifier.fillMaxWidth().testTag("task-editor-time"))
-            dateError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            dateError?.let { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_invalid_date), color = MaterialTheme.colorScheme.error) }
             if (dateInvalid && dateError == null) Text(stringResource(com.lavacrafter.notes.R.string.task_editor_invalid_date), color = MaterialTheme.colorScheme.error)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(enabled = enabled, onClick = {
                     try { val date = LocalDate.parse(dateText.trim()); val clock = clockText.trim().takeIf(String::isNotBlank)?.let(LocalTime::parse); onEdit { it.copy(dueAtUtcMillis = time.input(date, clock), dueDateOnly = clock == null, dueDateInput = null, dueTimeInput = null) }; dateError = null }
-                    catch (_: Exception) { dateError = context.getString(com.lavacrafter.notes.R.string.task_editor_invalid_date) }
+                    catch (_: Exception) { dateError = "invalid-date" }
                 }) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_apply_date)) }
                 TextButton(enabled = enabled, onClick = { dateError = null; onEdit { it.copy(dueAtUtcMillis = null, dueDateOnly = false, dueDateInput = null, dueTimeInput = null) } }) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_clear)) }
             }

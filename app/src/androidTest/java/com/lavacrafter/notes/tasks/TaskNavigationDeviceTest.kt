@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.tasks
 
 import android.graphics.Bitmap
+import android.content.ContextWrapper
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.lightColorScheme
@@ -8,6 +9,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
@@ -53,6 +55,7 @@ class TaskNavigationDeviceTest {
     private val suffix = UUID.randomUUID().toString().take(8)
     private fun text(id: Int) = compose.activity.getString(id)
     private val compact get() = args.getString("taskWindow") == "compact"
+    private var wrappedContext by mutableStateOf(false)
 
     @Before fun prepare() = runBlocking {
         val context = instrumentation.targetContext
@@ -75,7 +78,12 @@ class TaskNavigationDeviceTest {
         }
         compose.setContent {
             val baseDensity = LocalDensity.current
-            CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, args.getString("taskFontScale")?.toFloat() ?: baseDensity.fontScale)) {
+            val baseContext = LocalContext.current
+            val wrapper = remember(baseContext) { ContextWrapper(baseContext) }
+            CompositionLocalProvider(
+                LocalDensity provides Density(baseDensity.density, args.getString("taskFontScale")?.toFloat() ?: baseDensity.fontScale),
+                LocalContext provides if (wrappedContext) wrapper else baseContext,
+            ) {
                 LavaTheme(lavaColorScheme(args.getString("taskTheme") == "dark", ""), lavaThemeProfile(UiShapeProfile.EXPRESSIVE)) {
                     nav = rememberNavController()
                     val settings = remember { ViewModelProvider(compose.activity, container.viewModelFactory)[SettingsViewModel::class.java] }
@@ -196,6 +204,18 @@ class TaskNavigationDeviceTest {
         waitForRoute("home")
         assertSystemBarsVisible(true)
         capture("home-system-bars-restored")
+    }
+
+    @Test fun taskImmersionUsesActivityEvenWhenComposeContextIsWrapped() {
+        compose.runOnIdle { wrappedContext = true }
+        assertSystemBarsVisible(true)
+        val vm = enterTasks()
+        compose.onNodeWithText(text(R.string.task_editor_close)).performClick()
+        compose.waitUntil(15_000) { vm.state.value.session.editor == null }
+        assertSystemBarsVisible(false)
+        compose.onNodeWithText("‹").performClick()
+        waitForRoute("home")
+        assertSystemBarsVisible(true)
     }
 
     private fun capture(label: String) {
