@@ -5,6 +5,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.CreationExtras
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.lavacrafter.notes.tasks.editor.*
 import com.lavacrafter.notes.references.*
 import com.lavacrafter.notes.BackupViewModel
@@ -31,7 +34,7 @@ class AppViewModelFactory(
     private val taskDraftStore: TaskDraftStore,
     private val targetResolvers: TargetResolvers,
     private val targetChoiceSources: List<TargetChoiceSource>,
-    private val targetPresentations: TargetPresentations,
+    val targetPresentations: TargetPresentations,
 ) : ViewModelProvider.Factory {
     private fun editor(handle: SavedStateHandle) = TaskEditorViewModel(taskRepository, taskDraftStore, libraryRepository,
         targetResolvers, handle, targetChoiceSources, targetPresentations)
@@ -43,7 +46,11 @@ class AppViewModelFactory(
             com.lavacrafter.notes.tasks.TasksViewModel(taskRepository, taskViewPreferences, extras.createSavedStateHandle(), taskTimeSignals) as T
         else create(modelClass)
 
-    fun taskEditorFactory(request: com.lavacrafter.notes.tasks.TaskEditorRequest) = object : ViewModelProvider.Factory {
+    fun taskEditorFactory(request: com.lavacrafter.notes.tasks.TaskEditorRequest): ViewModelProvider.Factory = TaskEditorFactory(request)
+
+    private inner class TaskEditorFactory(
+        private val request: com.lavacrafter.notes.tasks.TaskEditorRequest,
+    ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
             val handle = extras.createSavedStateHandle()
@@ -52,6 +59,8 @@ class AppViewModelFactory(
                 handle["taskId"] = request.taskId
                 handle["boardId"] = request.boardId
                 handle["columnKey"] = request.columnKey
+                handle["prefillTargetKind"] = request.prefillTarget?.kind
+                handle["prefillTargetId"] = request.prefillTarget?.id
             }
             return editor(handle) as T
         }
@@ -59,6 +68,9 @@ class AppViewModelFactory(
 
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T = when {
+        modelClass.isAssignableFrom(com.lavacrafter.notes.tasks.sidebar.TaskSidebarViewModel::class.java) ->
+            com.lavacrafter.notes.tasks.sidebar.TaskSidebarViewModel(taskRepository, taskRepository, targetResolvers,
+                merge(taskTimeSignals, targetChoices(targetChoiceSources).distinctUntilChanged().map { Unit })) as T
         modelClass.isAssignableFrom(TaskEditorViewModel::class.java) -> editor(SavedStateHandle()) as T
         modelClass.isAssignableFrom(com.lavacrafter.notes.tasks.TasksViewModel::class.java) ->
             com.lavacrafter.notes.tasks.TasksViewModel(taskRepository, taskViewPreferences, timeSignals = taskTimeSignals) as T

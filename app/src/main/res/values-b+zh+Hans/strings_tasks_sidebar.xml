@@ -1,0 +1,15 @@
+<resources>
+    <string name="canvas_sidebar_tasks">任务</string>
+    <string name="task_sidebar_related">关联任务</string>
+    <string name="task_sidebar_remaining">全部剩余</string>
+    <string name="task_sidebar_include_completed">包含已完成</string>
+    <string name="task_sidebar_empty">暂无任务</string>
+    <string name="task_sidebar_new">新建任务</string>
+    <string name="task_sidebar_other_materials">其他材料</string>
+    <string name="task_sidebar_boards">看板：%1$s</string>
+    <string name="task_sidebar_role_description">描述</string>
+    <string name="task_sidebar_role_materials">材料</string>
+    <string name="task_sidebar_board_choice">创建到看板</string>
+    <string name="task_sidebar_board_hint">任务同时加入全局看板，当前笔记将关联为描述。</string>
+    <string name="task_sidebar_error">无法完成此操作。</string>
+</resources>

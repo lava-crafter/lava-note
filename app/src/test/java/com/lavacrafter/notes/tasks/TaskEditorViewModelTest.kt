@@ -65,6 +65,30 @@ class TaskEditorViewModelTest {
         assertEquals(first.state.value.session, restored.state.value.session)
         assertTrue(restored.state.value.dirty)
     }
+    @Test fun sidebarPrefillCreatesIndependentTaskInGlobalAndChosenBoardAndRecoversDraft() = runBlocking {
+        val noteId = library.createNote("Sidebar note", null)
+        val boardId = repo.createBoard("Sidebar board", TaskScopes.tags(repo.snapshot().roles.statusGroupId))
+        val handle = SavedStateHandle(mapOf("boardId" to boardId,
+            "prefillTargetKind" to ObjectKinds.NOTE, "prefillTargetId" to noteId.toString()))
+        val first = vm(handle); loaded(first)
+        val link = first.state.value.session!!.value.links.single()
+        assertEquals(ObjectIdentity(ObjectKinds.NOTE, noteId.toString()), link.target)
+        assertEquals(TaskLinkRoles.DESCRIPTION, link.role)
+        assertTrue(repo.snapshot().tasks.isEmpty())
+        first.edit { it.copy(title = "Created from note") }; first.flushDraft()
+        val restored = vm(SavedStateHandle(mapOf("editor.sessionId" to handle.get<String>("editor.sessionId"))))
+        loaded(restored)
+        assertEquals(first.state.value.session, restored.state.value.session)
+        restored.save()
+        await { !restored.state.value.busy && restored.state.value.session!!.taskId != null }
+        val id = restored.state.value.session!!.taskId!!
+        val snapshot = repo.snapshot()
+        assertEquals(setOf(snapshot.roles.globalBoardId, boardId), snapshot.memberships.filter { it.taskId == id }.map { it.boardId }.toSet())
+        assertEquals(link.target, snapshot.references.single().target)
+        repo.complete(id); assertTrue(repo.snapshot().isCompleted(id))
+        repo.reopen(id); assertFalse(repo.snapshot().isCompleted(id))
+        assertNotNull(db.noteDao().getNoteById(noteId))
+    }
     @Test fun leavingAndOpeningLinksRequireChoiceAndStayDoesNotWrite() = runBlocking {
         val note = library.createNote("Note", null)
         val id = repo.create(NewTask("Task", links = listOf(TaskLinkInput(ObjectIdentity(ObjectKinds.NOTE, "$note"), TaskLinkRoles.MATERIAL))))

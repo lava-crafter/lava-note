@@ -86,6 +86,7 @@ internal fun WorkspacePaneHost(
     onWorkspaceSidebarContent: (PaneId, CanvasSidebarContent?) -> Unit,
     readingTabId: TabId? = null,
     onReadingModeChanged: (TabId, Boolean) -> Unit = { _, _ -> },
+    taskSidebarContent: (@Composable (PaneId, Long) -> Unit)? = null,
 ) {
     val pane = state.panes[paneId] ?: return
     val tabId = pane.activeTabId
@@ -219,6 +220,9 @@ internal fun WorkspacePaneHost(
                                     },
                                 )
                             }
+                        } else null,
+                        tasksSidebarContent = if (canvasDestinationVisible && taskSidebarContent != null) {
+                            { taskSidebarContent(paneId, noteId) }
                         } else null,
                         retainedDocumentState = retainedDocument.branchDocumentState(viewState.activeBranchId),
                         retainedCanvasUiState = retainedPane.canvasUiState,

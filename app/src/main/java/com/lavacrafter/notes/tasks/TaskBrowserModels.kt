@@ -11,7 +11,13 @@ data class TaskViewPreference(val mode: TaskViewMode = TaskViewMode.BOARD, val g
 @Serializable
 data class TaskViewPreferences(val selectedBoardId: String? = null, val boards: Map<String, TaskViewPreference> = emptyMap())
 @Serializable
-data class TaskEditorRequest(val sessionId: String, val taskId: String? = null, val boardId: String? = null, val columnKey: String? = null)
+data class TaskEditorRequest(
+    val sessionId: String,
+    val taskId: String? = null,
+    val boardId: String? = null,
+    val columnKey: String? = null,
+    val prefillTarget: com.lavacrafter.notes.references.ObjectIdentity? = null,
+)
 @Serializable
 data class TaskBrowserSession(
     val boardId: String? = null,

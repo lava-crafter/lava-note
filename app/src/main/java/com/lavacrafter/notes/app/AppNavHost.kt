@@ -136,7 +136,10 @@ internal fun AppNavHost(
                     }
                 } },
                 onNavigateToSettings = { navController.navigate(SETTINGS_ROUTE) },
-                onNavigateToTasks = { navController.popBackStack(TASKS_ROUTE, inclusive = false) },
+                onNavigateToTasks = {
+                    if (!navController.popBackStack(TASKS_ROUTE, inclusive = false))
+                        navController.navigate(TASKS_ROUTE) { launchSingleTop = true }
+                },
             )
         }
         composable(SETTINGS_ROUTE) {
@@ -149,6 +152,8 @@ internal fun AppNavHost(
         }
         composable(WORKSPACE_ROUTE) {
             val libraryViewModel: WorkspaceLibraryViewModel = viewModel(factory = appContainer.viewModelFactory)
+            val taskOpeners = libraryTargetOpeners(appContainer.targetResolvers, workspaceViewModel,
+                showWorkspace = {}, showFolder = { id -> navController.navigate("task-folder/$id") { launchSingleTop = true } })
             WorkspaceRoute(
                 workspaceViewModel = workspaceViewModel,
                 strokeManager = appContainer.strokeManager,
@@ -162,6 +167,9 @@ internal fun AppNavHost(
                 onPlaceExternalNote = onPlaceExternalNote,
                 onDismissExternalNote = onDismissExternalNote,
                 windowClass = windowClass,
+                taskFactory = appContainer.viewModelFactory,
+                onOpenTaskTarget = { taskOpeners.open(it.identity) },
+                onOpenTaskReference = { taskOpeners.open(it) },
                 onWorkspaceEmpty = {
                     returnFromWorkspace(navController)
                 },

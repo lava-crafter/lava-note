@@ -25,6 +25,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.lavacrafter.notes.app.AppViewModelFactory
+import com.lavacrafter.notes.references.ObjectReference
+import com.lavacrafter.notes.references.ResolvedTarget
+import com.lavacrafter.notes.tasks.TaskEditorRequest
+import com.lavacrafter.notes.tasks.sidebar.TaskSidebarRoute
+import com.lavacrafter.notes.tasks.sidebar.WorkspaceTaskEditor
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
@@ -82,8 +93,10 @@ internal fun WorkspaceRoute(
     pendingPlacementNoteIds: Set<Long>,
     onPlaceExternalNote: (Long, Long?) -> Unit,
     onDismissExternalNote: (Long) -> Unit,
-    @Suppress("UNUSED_PARAMETER")
     windowClass: LavaWindowClass,
+    taskFactory: AppViewModelFactory? = null,
+    onOpenTaskTarget: suspend (ResolvedTarget) -> Unit = {},
+    onOpenTaskReference: suspend (ObjectReference) -> Unit = {},
 ) {
     CanvasBrushSettingsEffect(brushController)
     DisposableEffect(Unit) {
@@ -103,6 +116,8 @@ internal fun WorkspaceRoute(
     val workspaceChromeContents = remember { mutableStateMapOf<PaneId, WorkspaceChromeContent>() }
     val workspaceSidebarContents = remember { mutableStateMapOf<PaneId, CanvasSidebarContent>() }
     val workspaceSidebarState = remember { CanvasSidebarHostState() }
+    var taskEditorJson by rememberSaveable { mutableStateOf<String?>(null) }
+    val taskEditor = taskEditorJson?.let { Json.decodeFromString<TaskEditorRequest>(it) }
     var workspaceToolbarBounds by remember { mutableStateOf<Rect?>(null) }
     var workspaceToolbarLocalBounds by remember { mutableStateOf<Rect?>(null) }
     var workspaceToolbarRegionBounds by remember { mutableStateOf<Rect?>(null) }
@@ -383,6 +398,12 @@ internal fun WorkspaceRoute(
                 else workspaceSidebarContents[paneId] = content
             },
             readingTabId = readingTabId,
+            taskSidebarContent = taskFactory?.let { factory -> { paneId, noteId ->
+                key(paneId, noteId) {
+                    TaskSidebarRoute(noteId, factory,
+                        onEditor = { taskEditorJson = Json.encodeToString(it) }, onOpenTarget = onOpenTaskReference)
+                }
+            } },
             onReadingModeChanged = { tabId, enabled ->
                 readingTabId = tabId.takeIf { enabled }
                 if (enabled) {
@@ -409,6 +430,11 @@ internal fun WorkspaceRoute(
                 .padding(24.dp)
                 .zIndex(15f),
         )
+    }
+
+    if (taskEditor != null && taskFactory != null) {
+        WorkspaceTaskEditor(taskEditor, taskFactory, windowClass,
+            onClose = { taskEditorJson = null }, onOpenTarget = onOpenTaskTarget)
     }
 
     if (showBackChoiceDialog) {
