@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 
 MODULE_PATH = Path(__file__).with_name("run.py")
@@ -510,6 +510,22 @@ class PdfPerformanceParserTest(unittest.TestCase):
         self.assertEqual(live, sampler.last_valid("meminfo.txt"))
         self.assertEqual(5678, sampler.memory_samples()[0]["totalPssKb"])
         self.assertEqual(1, len(sampler.memory_samples()))
+
+    def test_sampler_freezes_the_selected_workload_package_not_the_import_default(self):
+        for package in (run.DEBUG_APP_PACKAGE, run.PROFILE_APP_PACKAGE):
+            with self.subTest(package=package):
+                with patch.object(run, "APP_PACKAGE", package):
+                    sampler = run.DeviceStatsSampler("adb", "serial")
+                other = run.PROFILE_APP_PACKAGE if package == run.DEBUG_APP_PACKAGE else run.DEBUG_APP_PACKAGE
+                result = type("Result", (), {"returncode": 0, "stdout": "No process found", "stderr": ""})()
+                with patch.object(run, "APP_PACKAGE", other), \
+                        patch.object(run, "command", return_value=result) as command, \
+                        patch.object(sampler._stop, "wait", side_effect=lambda _: sampler._stop.set()):
+                    sampler._run()
+                self.assertEqual([
+                    call("adb", "serial", "shell", "dumpsys", "gfxinfo", package, check=False),
+                    call("adb", "serial", "shell", "dumpsys", "meminfo", package, check=False),
+                ], command.call_args_list)
 
     def test_event_parser_aggregates_benchmark_samples_and_selects_policy(self):
         lines = []

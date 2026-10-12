@@ -30,12 +30,15 @@ M=1024*1024
 def lifecycle_batch():
     d = batch()
     d.update(contract="phase41c-memory-v2", acceptanceRevision="phase41c-lifecycle-v3",
-             fixturePreparationScope="isolated-before-measured-process;pdf-creator-not-workload")
+             fixturePreparationScope="isolated-before-measured-process;pdf-creator-not-workload",
+             persistenceCompletionScope="production-jobs-within-original-close-window-v1")
     d["fixture"].update(version="phase41c-memory-v2", pageWidth=1190, pageHeight=1684, tileFactor=2,
                         preparedByPid=100, preparedProcessStartTicks="100")
     for r in d["records"]:
         if r["kind"] != "checkpoint":
             continue
+        if r["stage"] == "closed":
+            r["pendingPersistenceJobs"] = 0
         r.update(accountingCoherent=True, collectionWindowStable=True,
                  collectionStartedAtNanos=r["atNanos"]-1, collectionEndedAtNanos=r["atNanos"]+1,
                  accountingSnapshotAttempts=1, accountingAfterGeneration=0)
@@ -51,14 +54,90 @@ def lifecycle_batch():
 class AnalyzerTest(unittest.TestCase):
     def test_registered_persistence_close_barrier_rejects_unfinished_work(self):
         d = lifecycle_batch()
-        d["persistenceCompletionScope"] = "production-jobs-within-original-close-window-v1"
-        for r in d["records"]:
-            r["pendingPersistenceJobs"] = 0
         self.assertTrue(m.analyze(d)["assessments"]["phase41cLifecycle"]["passed"])
-        d["records"][-1]["pendingPersistenceJobs"] = 1
+        for value in ("missing", None, True, False, 1.5, "0", -1, 1):
+            bad = copy.deepcopy(d)
+            row = next(r for r in bad["records"] if r["kind"] == "checkpoint" and r["stage"] == "closed")
+            if value == "missing": row.pop("pendingPersistenceJobs")
+            else: row["pendingPersistenceJobs"] = value
+            result = m.analyze(bad)
+            self.assertFalse(result["assessments"]["phase41cLifecycle"]["passed"])
+            if value == "missing" or value is None or type(value) is not int or value < 0:
+                self.assertTrue(result["evidenceInsufficient"], value)
+                self.assertNotIn("hardlimitfail: closed persistence work remains",
+                                 result["assessments"]["phase41cLifecycle"]["reasons"])
+        bad = copy.deepcopy(d); bad.pop("persistenceCompletionScope")
+        self.assertFalse(m.analyze(bad)["assessments"]["phase41cLifecycle"]["passed"])
+        bad = copy.deepcopy(d); bad["persistenceCompletionScope"] = "wrong"
+        self.assertFalse(m.analyze(bad)["assessments"]["phase41cLifecycle"]["passed"])
+        legacy = batch()
+        self.assertTrue(m.analyze(legacy)["passed"])
+        legacy["persistenceCompletionScope"] = "production-jobs-within-original-close-window-v1"
+        for row in legacy["records"]:
+            if row["kind"] == "checkpoint" and row["stage"] == "closed":
+                row["pendingPersistenceJobs"] = 0
+        self.assertTrue(m.analyze(legacy)["passed"])
+        close_row = next(r for r in legacy["records"] if r["kind"] == "checkpoint" and r["stage"] == "closed")
+        close_row["pendingPersistenceJobs"] = 1
+        self.assertFalse(m.analyze(legacy)["passed"])
+
+    def test_legacy_missing_growth_endpoint_is_not_newly_accepted(self):
+        for field in ("nativeHeapAllocatedBytes", "pssKb"):
+            for value in ("missing", None):
+                for cycle in (0, 25):
+                    d = batch()
+                    row = next(r for r in d["records"] if r["kind"] == "checkpoint" and r["stage"] == "closed" and r["cycle"] == cycle)
+                    if value == "missing": row.pop(field)
+                    else: row[field] = value
+                    result = m.analyze(d)
+                    self.assertFalse(result["passed"], (field, value, cycle))
+                    self.assertTrue(result["evidenceInsufficient"], (field, value, cycle))
+
+    def test_growth_thresholds_remain_inclusive_and_unchanged(self):
+        for native_delta, pss_delta, expected in ((8*M, 16*1024, True),
+                                                  (8*M+1, 16*1024, False),
+                                                  (8*M, 16*1024+1, False)):
+            d = lifecycle_batch()
+            for row in d["records"]:
+                if row["stage"] == "closed" and row["cycle"] >= 25:
+                    row["nativeHeapAllocatedBytes"] += native_delta
+                    row["pssKb"] += pss_delta
+            result = m.analyze(d)["assessments"]["phase41cLifecycle"]
+            self.assertEqual(expected, result["passed"], (native_delta, pss_delta))
+            self.assertFalse(result["evidenceInsufficient"])
+
+    def test_closed_growth_requires_all_valid_endpoint_checkpoints_even_with_samples(self):
+        for field in ("nativeHeapAllocatedBytes", "pssKb"):
+            for bad_value in ("missing", None, True, "invalid"):
+                for endpoint in (range(5), range(25, 30)):
+                    d = lifecycle_batch()
+                    row = next(r for r in d["records"] if r["kind"] == "checkpoint" and r["stage"] == "closed" and r["cycle"] in endpoint)
+                    if bad_value == "missing": row.pop(field)
+                    else: row[field] = bad_value
+                    self.assertFalse(m.analyze(d)["assessments"]["phase41cLifecycle"]["passed"], (field, bad_value, endpoint))
+        for endpoint in (range(5), range(25, 30)):
+            d = lifecycle_batch()
+            rows = [r for r in d["records"] if r["kind"] == "checkpoint" and r["stage"] == "closed" and r["cycle"] in endpoint]
+            for r in rows: r.pop("pssKb")
+            result = m.analyze(d)
+            self.assertFalse(result["assessments"]["phase41cLifecycle"]["passed"])
+            self.assertTrue(result["evidenceInsufficient"])
+        d = lifecycle_batch()
+        for r in d["records"]:
+            if r["kind"] == "checkpoint" and r["stage"] == "closed" and r["cycle"] >= 25:
+                r["nativeHeapAllocatedBytes"] += 20*M
+                r["pssKb"] += 30*1024
         self.assertFalse(m.analyze(d)["assessments"]["phase41cLifecycle"]["passed"])
-        d["records"][-1].pop("pendingPersistenceJobs")
-        self.assertFalse(m.analyze(d)["assessments"]["phase41cLifecycle"]["passed"])
+        # Even a real over-limit trajectory cannot pass when an endpoint PSS checkpoint is absent.
+        row = next(r for r in d["records"] if r["kind"] == "checkpoint" and r["stage"] == "closed" and r["cycle"] == 25)
+        row.pop("pssKb")
+        for r in d["records"]:
+            if r["kind"] == "sample" and r["stage"] == "closed" and r["cycle"] >= 25:
+                r["nativeHeapAllocatedBytes"] += 20*M
+                r["pssKb"] += 30*1024
+        result = m.analyze(d)
+        self.assertFalse(result["passed"])
+        self.assertTrue(result["evidenceInsufficient"])
 
     def test_disk_spooled_storage_does_not_relax_any_lifecycle_gate(self):
         d = lifecycle_batch()
@@ -153,6 +232,12 @@ class AnalyzerTest(unittest.TestCase):
         self.assertFalse(result["passed"])
         self.assertTrue(result["assessments"]["phase41cLifecycle"]["passed"], result)
         self.assertFalse(result["assessments"]["phase41dSystemBudget"]["passed"])
+        incomplete = copy.deepcopy(batches)
+        endpoint = next(r for r in incomplete[0]["records"] if r["kind"] == "checkpoint" and r["stage"] == "closed" and r["cycle"] == 0)
+        endpoint.pop("pssKb")
+        matrix_result = m.analyze_matrix(incomplete)
+        self.assertFalse(matrix_result["assessments"]["phase41cLifecycle"]["passed"])
+        self.assertTrue(matrix_result["evidenceInsufficient"])
         batches[1].update(processId=batches[0]["processId"], processStartTicks=batches[0]["processStartTicks"])
         self.assertFalse(m.analyze_matrix(batches)["assessments"]["phase41cLifecycle"]["passed"])
 

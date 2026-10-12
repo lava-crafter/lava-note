@@ -35,6 +35,9 @@ def _analyze(data):
     contract = data.get("contract")
     is_v2 = contract == "phase41c-memory-v2"
     revised = data.get("acceptanceRevision") == "phase41c-lifecycle-v3"
+    if revised:
+        need(data.get("persistenceCompletionScope") == "production-jobs-within-original-close-window-v1",
+             "evidenceInsufficient: revised lifecycle persistence completion scope is not registered", True)
     need(data.get("lifecycleReferenceDiagnostics", False) is False,
          "evidenceInsufficient: lifecycle reference diagnostic is not acceptance evidence", True)
     for k, v in (("schemaVersion", 1), ("contract", contract if contract in ("phase41c-memory-v1", "phase41c-memory-v2") else "phase41c-memory-v1"), ("completedCycles", 30)):
@@ -157,8 +160,11 @@ def _analyze(data):
                                     high=valid_content and (q.get("applicability")=="not-applicable" or sum(vals[:4])<=req*1e-6 and vals[4]>=req*(1-1e-6))
                                     need(high,f"evidenceInsufficient: {prefix}.{q.get('layer')} quality",True,scope="quality")
             if stage == "closed":
-                if data.get("persistenceCompletionScope") == "production-jobs-within-original-close-window-v1":
-                    need(r.get("pendingPersistenceJobs") == 0 and type(r.get("pendingPersistenceJobs")) is int,
+                job_count = r.get("pendingPersistenceJobs")
+                if revised and (type(job_count) is not int or job_count < 0):
+                    need(False, f"evidenceInsufficient: {prefix}.pendingPersistenceJobs must be a non-negative integer", True)
+                elif revised or data.get("persistenceCompletionScope") == "production-jobs-within-original-close-window-v1":
+                    need(type(job_count) is int and job_count == 0,
                          f"hardlimitfail: closed persistence work remains")
                 a, l = r.get("allocator", {}), r.get("allocationLifetime", {})
                 need(a.get("grantedBytes") == 0 and a.get("leaseCount") == 0 and a.get("retiredBytes") == 0 and l.get("actualAllocatedBytes") == 0 and l.get("delayedRetirementBytes") == 0 and l.get("allocationCount") == l.get("physicalReleaseCount"), f"hardlimitfail: closed resources remain")
@@ -223,9 +229,11 @@ def _analyze(data):
             if not isinstance(r, dict): continue
             value = r.get(metric)
             if _integer(value, True): need(value <= (cap//1024 if metric.endswith("Kb") else cap) + allowance, f"hardlimitfail: {metric} bound",scope="systemBudget")
-    closed = [r for c,s,k,r in valid if s == "closed" and k == "checkpoint" and "nativeHeapAllocatedBytes" in r and "pssKb" in r]
-    first = [r for r in closed if r.get("cycle") in range(5)]
-    last = [r for r in closed if r.get("cycle") in range(25,30)]
+    closed = [r for c,s,k,r in valid if s == "closed" and k == "checkpoint"]
+    first = [r for r in closed if r.get("cycle") in range(5) and _integer(r.get("nativeHeapAllocatedBytes"), True) and _integer(r.get("pssKb"), True)]
+    last = [r for r in closed if r.get("cycle") in range(25,30) and _integer(r.get("nativeHeapAllocatedBytes"), True) and _integer(r.get("pssKb"), True)]
+    need(len(first) == 5 and len(last) == 5,
+         "evidenceInsufficient: closed growth requires five valid native/PSS checkpoints at each endpoint", True)
     if len(first) == len(last) == 5:
         nd = _med([r["nativeHeapAllocatedBytes"] for r in last]) - _med([r["nativeHeapAllocatedBytes"] for r in first])
         pd = _med([r["pssKb"] for r in last]) - _med([r["pssKb"] for r in first])

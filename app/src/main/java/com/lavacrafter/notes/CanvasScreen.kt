@@ -66,6 +66,7 @@ import androidx.ink.authoring.InProgressStrokesView
 import com.lavacrafter.notes.*
 import com.lavacrafter.notes.canvas.logCanvasDebug
 import com.lavacrafter.notes.canvas.CanvasLifecyclePersistenceBridge
+import com.lavacrafter.notes.canvas.launchCanvasPersistenceWork
 import com.lavacrafter.notes.canvas.DocumentPageMotionTracker
 import com.lavacrafter.notes.data.DocumentPageDemandDebugDiagnostics
 import com.lavacrafter.notes.canvas.CanvasLoadUiResetController
@@ -1947,7 +1948,7 @@ internal fun CanvasScreen(
         DisposableEffect(retainedDocumentSession, documentDemandOwnerId) {
             onDispose {
                 retainedDocumentSession?.let { pageSession ->
-                    persistenceScope.launch {
+                    persistenceScope.launchCanvasPersistenceWork {
                         runCatching { persistenceController.flush().join() }
                         runCatching { pageSession.removeDemand(documentDemandOwnerId) }
                     }

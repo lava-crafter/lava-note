@@ -1343,14 +1343,17 @@ class DeviceStatsSampler:
     """Keep the last live gfxinfo/meminfo snapshot before the test process exits."""
 
     _COMMANDS = {
-        "gfxinfo.txt": ("shell", "dumpsys", "gfxinfo", APP_PACKAGE),
-        "meminfo.txt": ("shell", "dumpsys", "meminfo", APP_PACKAGE),
+        "gfxinfo.txt": ("shell", "dumpsys", "gfxinfo"),
+        "meminfo.txt": ("shell", "dumpsys", "meminfo"),
     }
 
     def __init__(self, adb: str, serial: str, interval_seconds: float = 0.5):
         self.adb = adb
         self.serial = serial
         self.interval_seconds = interval_seconds
+        # The workload selects Debug/Profile after module import. Freeze that selected
+        # package for this sampler, not the import-time Debug default or a later caller.
+        self._app_package = APP_PACKAGE
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._last_valid: dict[str, str] = {}
@@ -1383,7 +1386,7 @@ class DeviceStatsSampler:
     def _run(self) -> None:
         while not self._stop.is_set():
             for name, adb_args in self._COMMANDS.items():
-                result = command(self.adb, self.serial, *adb_args, check=False)
+                result = command(self.adb, self.serial, *adb_args, self._app_package, check=False)
                 text = result.stdout + result.stderr
                 if result.returncode == 0 and text.strip() and "No process found" not in text:
                     with self._lock:
