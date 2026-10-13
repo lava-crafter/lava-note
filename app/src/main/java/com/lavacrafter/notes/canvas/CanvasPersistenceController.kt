@@ -65,6 +65,11 @@ internal class CanvasPersistenceController(
     private val completionTracker: AndroidxInkCompletionTracker = AndroidxInkCompletionTracker(),
     private val callbackDispatcher: PersistenceCallbackDispatcher = MainThreadPersistenceCallbackDispatcher(),
     private val clock: () -> Long = { SystemClock.uptimeMillis() },
+    private val onPersistenceFailure: () -> Unit = {
+        if (com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge.enabled) {
+            com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge.persistenceWorkFailed()
+        }
+    },
 ) {
     val pendingOperationCount = AtomicInteger(0)
     val exitNavigationInProgress = AtomicBoolean(false)
@@ -94,6 +99,7 @@ internal class CanvasPersistenceController(
                 if (t is java.util.concurrent.CancellationException) {
                     throw t
                 }
+                onPersistenceFailure()
                 android.util.Log.e("CanvasScreen", "$label failed", t)
             }
         }.also(::observePersistenceJob)
@@ -238,16 +244,20 @@ internal class CanvasPersistenceController(
                 NotePreviewGenerationResult.Empty,
                 -> onPreviewPathUpdated(result)
 
-                is NotePreviewGenerationResult.Failed -> android.util.Log.e(
-                    "CanvasScreen",
-                    "preview refresh failed noteId=$noteId branchId=$branchId reason=$reason",
-                    result.cause,
-                )
+                is NotePreviewGenerationResult.Failed -> {
+                    onPersistenceFailure()
+                    android.util.Log.e(
+                        "CanvasScreen",
+                        "preview refresh failed noteId=$noteId branchId=$branchId reason=$reason",
+                        result.cause,
+                    )
+                }
             }
         } catch (throwable: Throwable) {
             if (throwable is java.util.concurrent.CancellationException) {
                 throw throwable
             }
+            onPersistenceFailure()
             android.util.Log.e(
                 "CanvasScreen",
                 "preview refresh failed noteId=$noteId branchId=$branchId reason=$reason",
@@ -406,6 +416,7 @@ internal class CanvasPersistenceController(
             var compactSucceeded = false
             try {
                 val previewResult = contentRepository.compact(noteId, branchId, currentStrokes)
+                if (previewResult is NotePreviewGenerationResult.Failed) onPersistenceFailure()
                 compactSucceeded = true
                 onPreviewPathUpdated(previewResult)
             } finally {

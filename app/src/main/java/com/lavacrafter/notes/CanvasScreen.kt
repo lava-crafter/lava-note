@@ -1522,6 +1522,18 @@ internal fun CanvasScreen(
                         lock.lock()
                         try { drawingData.strokes.any { it.id == id } } finally { lock.unlock() }
                     },
+                    strokeIdsForPage = { pageId ->
+                        val layout = viewportController.currentPageLayout()
+                        val page = layout?.orderedPageSpecs()?.firstOrNull { it.pageId == pageId }
+                        if (layout == null || page == null) null else {
+                            val lock = drawingData.lock.readLock()
+                            lock.lock()
+                            try {
+                                drawingData.strokes.strokesInPage(pageId, page.index,
+                                    pageRect = layout.pageRect(page)).mapTo(linkedSetOf()) { it.id }
+                            } finally { lock.unlock() }
+                        }
+                    },
                     writablePageBoundsInWindow = {
                         val layout = viewportController.currentPageLayout()
                         val bounds = profileSurfaceBoundsInWindow()

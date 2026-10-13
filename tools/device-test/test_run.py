@@ -16,6 +16,68 @@ SPEC.loader.exec_module(run)
 
 
 class PdfPerformanceParserTest(unittest.TestCase):
+    def test_memory_peak_excludes_fixture_wrong_pid_and_outside_measured_window(self):
+        identity = {"processId": 3009, "processStartTicks": "100", "measurementStartedAtNanos": 10_000_000_000,
+                    "measurementEndedAtNanos": 20_000_000_000}
+        def sample(pid, t, pss):
+            return {"totalPssKb": pss, "nativeHeapKb": pss // 2, "hostCommandDurationSeconds": .1,
+                    "attribution": {"identityAndClockValid": True, "processId": pid,
+                        "package": run.PROFILE_APP_PACKAGE, "deviceElapsedRealtimeMillis": t}}
+        samples = [sample(2768, 12000, 945421), sample(3009, 12000, 506952),
+                   sample(3009, 9000, 900000), sample(3009, 19950, 999000)]
+        self.assertEqual({"totalPssKb": 506952, "nativeHeapKb": 253476},
+                         run.measured_memory_peak(samples, [identity], run.PROFILE_APP_PACKAGE))
+        self.assertEqual(945421, samples[0]["totalPssKb"])  # No evidence discarded or rewritten.
+        empty = {"totalPssKb": None, "nativeHeapKb": None}
+        self.assertEqual(empty, run.measured_memory_peak(samples, [], run.PROFILE_APP_PACKAGE))
+        self.assertEqual(empty, run.measured_memory_peak(samples[:1], [identity], run.PROFILE_APP_PACKAGE))
+        for key, value in (("package", run.DEBUG_APP_PACKAGE), ("identityAndClockValid", False)):
+            s = sample(3009, 12000, 900000); s["attribution"][key] = value
+            self.assertEqual(empty, run.measured_memory_peak([s], [identity], run.PROFILE_APP_PACKAGE))
+
+    def test_memory_peak_identity_requires_real_pid_startticks_and_raw_intervals(self):
+        d = {"processId": 3009, "processStartTicks": "100", "records": [
+            {"collectionStartedAtNanos": 10, "atNanos": 11, "collectionEndedAtNanos": 12},
+            {"collectionStartedAtNanos": 20, "atNanos": 21, "collectionEndedAtNanos": 22}]}
+        self.assertEqual({"processId": 3009, "processStartTicks": "100", "measurementStartedAtNanos": 10,
+                          "measurementEndedAtNanos": 22}, run.memory_peak_identity(d))
+        for field, value in (("processId", True), ("processStartTicks", ""), ("records", []),
+                             ("records", [{"collectionStartedAtNanos": 20, "atNanos": 1, "collectionEndedAtNanos": 22}])):
+            bad = dict(d); bad[field] = value
+            self.assertIsNone(run.memory_peak_identity(bad))
+
+    def test_sampler_stop_detects_join_failure_and_preserves_error(self):
+        from unittest.mock import Mock
+        sampler = run.DeviceStatsSampler("adb", "serial")
+        sampler._thread = Mock()
+        sampler._thread.is_alive.return_value = True
+        with self.assertRaisesRegex(RuntimeError, "did not stop"):
+            sampler.stop()
+        sampler._thread.join.assert_called_once_with(timeout=run.DeviceStatsSampler.STOP_TIMEOUT_SECONDS)
+        sampler._thread.is_alive.return_value = False
+        sampler.error = "sampler command failed"
+        with self.assertRaisesRegex(RuntimeError, "command failed"):
+            sampler.stop()
+
+    def test_sampler_timeout_is_reported_and_does_not_start_the_next_command(self):
+        sampler = run.DeviceStatsSampler("adb", "serial")
+        with patch.object(run, "command", side_effect=run.subprocess.TimeoutExpired("adb", 5)) as cmd:
+            sampler._run()
+            self.assertEqual(1, cmd.call_count)
+            self.assertEqual(5.0, cmd.call_args.kwargs["timeout"])
+        with self.assertRaisesRegex(RuntimeError, "sampler command failed"):
+            sampler.stop()
+
+    def test_sampler_stop_between_commands_prevents_second_command(self):
+        sampler = run.DeviceStatsSampler("adb", "serial")
+        def stop_in_command(*args, **kwargs):
+            sampler._stop.set()
+            return run.subprocess.CompletedProcess(args, 0, "frames", "")
+        with patch.object(run, "command", side_effect=stop_in_command) as cmd:
+            sampler._run()
+        self.assertEqual(1, cmd.call_count)
+        self.assertEqual([], sampler.memory_samples())
+
     @staticmethod
     def demand(
         *,
@@ -486,6 +548,18 @@ class PdfPerformanceParserTest(unittest.TestCase):
                 patch.object(sys, "stderr"):
             with self.assertRaises(SystemExit): run.parse_args()
 
+    def test_memory_only_mode_requires_explicit_diagnostic_marker_and_memory_scope(self):
+        import sys
+        base = ["run.py", "--suite", "profile-canvas-performance", "--canvas-focused", "--canvas-focused-kind", "memory"]
+        with patch.object(sys, "argv", base + ["--memory-lifecycle-reference-probe", "--memory-diagnostic-mode", "memory-only"]):
+            args = run.parse_args()
+            self.assertTrue(args.memory_lifecycle_reference_probe)
+            self.assertEqual("memory-only", args.memory_diagnostic_mode)
+        for bad in (base + ["--memory-diagnostic-mode", "memory-only"],
+                    ["run.py", "--suite", "smoke", "--memory-lifecycle-reference-probe", "--memory-diagnostic-mode", "memory-only"]):
+            with patch.object(sys, "argv", bad), patch.object(sys, "stderr"):
+                with self.assertRaises(SystemExit): run.parse_args()
+
     def test_sampler_keeps_live_memory_evidence_after_process_exit(self):
         sampler = run.DeviceStatsSampler("adb", "serial")
         class Result:
@@ -497,7 +571,7 @@ class PdfPerformanceParserTest(unittest.TestCase):
         with patch.object(run, "command", side_effect=[Result("frames"), Result(live)]), \
                 patch.object(sampler._stop, "wait", side_effect=lambda _: sampler._stop.set()):
             sampler._run()
-        self.assertEqual({"totalPssKb": 5678, "nativeHeapKb": 1234}, sampler.peak_memory())
+        self.assertEqual({"totalPssKb": None, "nativeHeapKb": None}, sampler.peak_memory())
         samples = sampler.memory_samples()
         self.assertEqual(1, len(samples))
         self.assertEqual(5678, samples[0]["totalPssKb"])
@@ -523,9 +597,86 @@ class PdfPerformanceParserTest(unittest.TestCase):
                         patch.object(sampler._stop, "wait", side_effect=lambda _: sampler._stop.set()):
                     sampler._run()
                 self.assertEqual([
-                    call("adb", "serial", "shell", "dumpsys", "gfxinfo", package, check=False),
-                    call("adb", "serial", "shell", "dumpsys", "meminfo", package, check=False),
+                    call("adb", "serial", "shell", "dumpsys", "gfxinfo", package, check=False, timeout=5.0),
+                    call("adb", "serial", "shell", "dumpsys", "meminfo", "--local", package, check=False, timeout=5.0),
                 ], command.call_args_list)
+
+    def test_meminfo_collection_never_enters_the_measured_app_gc_path(self):
+        self.assertEqual(("shell", "dumpsys", "meminfo", "--local"), run.MEMINFO_DUMP_ARGS)
+        self.assertEqual(run.MEMINFO_DUMP_ARGS, run.DeviceStatsSampler._COMMANDS["meminfo.txt"])
+        # Final collection must use the same guarded mode as periodic sampling.
+        source = Path(run.__file__).read_text(encoding="utf-8")
+        self.assertIn('"meminfo.txt": (*MEMINFO_DUMP_ARGS, APP_PACKAGE)', source)
+        self.assertNotIn('("shell", "dumpsys", "meminfo", APP_PACKAGE)', source)
+
+    def test_local_meminfo_preserves_pss_without_treating_unavailable_heap_as_zero(self):
+        local = "Native Heap 70777 70752 8 10 74104 0 0 0\nTOTAL PSS: 222882 TOTAL RSS: 372904\n"
+        self.assertEqual({"totalPssKb": 222882, "nativeHeapKb": 70777}, run.parse_meminfo(local))
+
+    def _local_attribution_dump(self, package=None):
+        package = package or run.PROFILE_APP_PACKAGE
+        return ("Applications Memory Usage (in Kilobytes):\nUptime: 2000 Realtime: 3000\n"
+                f"** MEMINFO in pid 123 [{package}] **\n"
+                "Native Heap 70777 70752 8 10 74104 0 0 0\n"
+                "\n App Summary\n Pss(KB) Rss(KB)\n"
+                "Java Heap: 300 400\nNative Heap: 70752 74104\nCode: 10 20\n"
+                "Stack: 5 6\nGraphics: 200 200\nPrivate Other: 100\nSystem: 90\n"
+                "TOTAL PSS: 71457 TOTAL RSS: 74830 TOTAL SWAP PSS: 0\n")
+
+    def test_local_attribution_preserves_identity_elapsed_realtime_categories_and_zero_swap(self):
+        parsed = run.parse_local_meminfo_attribution(self._local_attribution_dump(), run.PROFILE_APP_PACKAGE)
+        self.assertTrue(parsed["identityAndClockValid"])
+        self.assertEqual((123, run.PROFILE_APP_PACKAGE, 2000, 3000), tuple(parsed[k] for k in
+            ("processId", "package", "deviceUptimeMillis", "deviceElapsedRealtimeMillis")))
+        self.assertEqual({"javaHeapPssKb": 300, "nativeHeapSummaryPssKb": 70752,
+            "codePssKb": 10, "stackPssKb": 5, "graphicsPssKb": 200,
+            "privateOtherPssKb": 100, "systemPssKb": 90, "totalPssKb": 71457,
+            "totalSwapPssKb": 0}, parsed["categories"])
+        self.assertEqual([], parsed["missingCategories"])
+        self.assertNotIn("nativeHeapAllocatedBytes", parsed)
+
+    def test_local_attribution_missing_identity_clock_and_categories_are_not_zero(self):
+        parsed = run.parse_local_meminfo_attribution("Native Heap 1 0 0\nTOTAL PSS: 2\n", run.PROFILE_APP_PACKAGE)
+        self.assertFalse(parsed["identityAndClockValid"])
+        self.assertIsNone(parsed["processId"])
+        self.assertIsNone(parsed["deviceElapsedRealtimeMillis"])
+        self.assertTrue(all(value is None for value in parsed["categories"].values()))
+
+    def test_local_attribution_rejects_wrong_package_multiple_processes_and_invalid_clock(self):
+        text = self._local_attribution_dump()
+        for changed in (text.replace(run.PROFILE_APP_PACKAGE, run.DEBUG_APP_PACKAGE),
+                        text + f"** MEMINFO in pid 124 [{run.PROFILE_APP_PACKAGE}] **\n",
+                        text.replace("Realtime: 3000", "Realtime: 1"),
+                        text + "Uptime: 2000 Realtime: 3000\n"):
+            with self.subTest(changed=changed):
+                parsed = run.parse_local_meminfo_attribution(changed, run.PROFILE_APP_PACKAGE)
+                self.assertFalse(parsed["identityAndClockValid"])
+
+    def test_local_attribution_never_uses_native_table_pss_as_summary_or_missing_swap(self):
+        text = self._local_attribution_dump().replace("Native Heap: 70752 74104\n", "")
+        text = text.replace(" TOTAL SWAP PSS: 0", "")
+        parsed = run.parse_local_meminfo_attribution(text, run.PROFILE_APP_PACKAGE)
+        self.assertIsNone(parsed["categories"]["nativeHeapSummaryPssKb"])
+        self.assertIsNone(parsed["categories"]["totalSwapPssKb"])
+        self.assertEqual(71457, parsed["categories"]["totalPssKb"])
+
+    def test_sampler_adds_local_attribution_without_extra_commands_and_returns_isolated_copy(self):
+        with patch.object(run, "APP_PACKAGE", run.PROFILE_APP_PACKAGE):
+            sampler = run.DeviceStatsSampler("adb", "serial")
+        results = [type("Result", (), {"returncode": 0, "stdout": value, "stderr": ""})()
+                   for value in ("frames", self._local_attribution_dump())]
+        with patch.object(run, "command", side_effect=results) as command, \
+                patch.object(sampler._stop, "wait", side_effect=lambda _: sampler._stop.set()):
+            sampler._run()
+        self.assertEqual(2, command.call_count)
+        self.assertEqual(call("adb", "serial", "shell", "dumpsys", "meminfo", "--local",
+                              run.PROFILE_APP_PACKAGE, check=False, timeout=5.0), command.call_args_list[-1])
+        samples = sampler.memory_samples()
+        self.assertGreaterEqual(samples[0]["hostCommandDurationSeconds"], 0)
+        self.assertEqual(123, samples[0]["attribution"]["processId"])
+        samples[0]["attribution"]["categories"]["totalPssKb"] = 0
+        self.assertEqual(71457, sampler.memory_samples()[0]["attribution"]["categories"]["totalPssKb"])
+        self.assertEqual({"totalPssKb": 71457, "nativeHeapKb": 70777}, sampler.peak_memory())
 
     def test_event_parser_aggregates_benchmark_samples_and_selects_policy(self):
         lines = []

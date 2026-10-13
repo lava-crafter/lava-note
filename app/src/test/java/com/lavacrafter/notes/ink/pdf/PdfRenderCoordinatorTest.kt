@@ -27,6 +27,39 @@ class PdfRenderCoordinatorTest {
     private lateinit var revision: PdfSourceRevision
     private lateinit var identity: PdfPageIdentity
 
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test
+    fun partialCanvasClipKeepsUndrawnOldContributionProtected() {
+        val page = PdfPageTileRect(0f, 0f, 64f, 64f)
+        val old = PdfRasterRequest.highTile(PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), 0, 0, 64), source, page)
+        val replacement = PdfRasterRequest.highTile(PdfHighTileKey(identity, revision, PdfScaleBucketId(2_000), 0, 0, 128), source, page)
+        val coordinator = PdfRenderCoordinator(object : PdfRasterizer {
+            override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult =
+                PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
+        }, 64L * 64 * 4, 64L * 64 * 4 + 128L * 128 * 4)
+        val output = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(old)))
+            assertTrue(eventually { coordinator.state(old.key) == PdfRasterState.CACHED })
+            coordinator.selectPresentation(1, identity, revision, page, page, PdfBaseKey(identity, revision), true)
+            coordinator.publishDemand(PdfTileDemand(2, visibleHigh = listOf(replacement)))
+            assertTrue(eventually { coordinator.state(replacement.key) == PdfRasterState.CACHED })
+            val canvas = android.graphics.Canvas(output)
+            canvas.clipRect(0f, 0f, 32f, 64f)
+            val regions = com.lavacrafter.notes.ink.pdfClippedDrawRegions(canvas,
+                android.graphics.RectF(0f, 0f, 64f, 64f), android.graphics.RectF(0f, 0f, 64f, 64f), emptyList())
+            assertEquals(listOf(com.lavacrafter.notes.performance.QualityRect(0.0, 0.0, 32.0, 64.0)), regions)
+            val token = coordinator.selectPresentation(2, identity, revision, page, page, PdfBaseKey(identity, revision), true)!!
+            val before = coordinator.displayProtectedBytes()
+            coordinator.acknowledgePresentationRegions(token, listOf(PdfRenderCoordinator.PresentationDraw(replacement.key, regions)))
+            assertEquals("undrawn right half cannot retire the old display", before, coordinator.displayProtectedBytes())
+            val full = coordinator.selectPresentation(2, identity, revision, page, page, PdfBaseKey(identity, revision), true)!!
+            coordinator.acknowledgePresentationRegions(full, listOf(PdfRenderCoordinator.PresentationDraw(replacement.key,
+                listOf(com.lavacrafter.notes.performance.QualityRect(0.0, 0.0, 64.0, 64.0)))))
+            assertTrue(coordinator.displayProtectedBytes() < before)
+        } finally { coordinator.close(); output.recycle() }
+    }
+
     @Test
     fun oneSourceTileKeepsEveryContributionUntilBothReplacementRegionsActuallyDraw() {
         val secondStarted = CountDownLatch(1)

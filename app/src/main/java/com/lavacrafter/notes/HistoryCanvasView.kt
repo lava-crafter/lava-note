@@ -200,6 +200,7 @@ class HistoryCanvasView : View {
     private var isFastScrolling: Boolean = false
     @Volatile
     private var pendingFastScrollSettle: Boolean = false
+    private var detachedFromWindow: Boolean = false
     private var lastViewportRectSample: RectF? = null
     private var lastViewportRectSampleUptimeMs: Long = 0L
     private var lastViewportMotionRectSample: RectF? = null
@@ -390,6 +391,7 @@ class HistoryCanvasView : View {
     }
     private val fastScrollSettleRunnable = Runnable {
         pendingFastScrollSettle = false
+        if (detachedFromWindow || !renderingActive) return@Runnable
         val elapsedMs = SystemClock.uptimeMillis() - lastViewportRectSampleUptimeMs
         if (!isFastScrolling || elapsedMs < FAST_SCROLL_IDLE_SETTLE_MS) {
             if (isFastScrolling) {
@@ -1727,6 +1729,7 @@ class HistoryCanvasView : View {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        detachedFromWindow = false
         if (renderingActive) {
             registerSnapshotListeners()
             schedulePdfViewportPlan()
@@ -1734,6 +1737,7 @@ class HistoryCanvasView : View {
     }
 
     override fun onDetachedFromWindow() {
+        detachedFromWindow = true
         historyFastScrollContactActive = false
         cancelHistoryHold()
         unregisterSnapshotListeners()
@@ -1742,6 +1746,7 @@ class HistoryCanvasView : View {
         cancelStableRenderScaleApply()
         cancelDeferredHistoryCatchUp()
         cancelRealtimeInputSettle()
+        cancelFastScrollSettle()
         cancelIdleHistoryPrefetch("detached")
         cancelPdfViewportPlan()
         pdfViewportMotionTracker.reset()
@@ -2338,6 +2343,7 @@ class HistoryCanvasView : View {
     }
 
     private fun scheduleFastScrollSettleIfNeeded() {
+        if (detachedFromWindow || !renderingActive) return
         if (pendingFastScrollSettle) {
             return
         }

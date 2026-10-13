@@ -194,7 +194,9 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
 
         appContainer = AppContainer(applicationContext)
         val memoryMode = intent.getStringExtra("focusedKind") == "memory"
-        if (memoryMode && intent.getBooleanExtra("lifecycleReferenceDiagnostics", false)) {
+        val memoryDiagnostics = ProfileMemoryDiagnosticMode.resolve(
+            intent.getBooleanExtra("lifecycleReferenceDiagnostics", false), intent.getStringExtra("lifecycleDiagnosticMode"))
+        if (memoryMode && memoryDiagnostics.referencesEnabled) {
             ProfileCanvasAutomationBridge.enableLifecycleReferenceDiagnostics()
         }
         val fixtures = withContext(Dispatchers.IO) { if (memoryMode) prepareMemoryFixtures() else prepareFixtures() }
@@ -849,13 +851,15 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         }
     }
 
-    private suspend fun eraseThenMove(session: ProfileCanvasAutomationSession, index: Int): Map<String, Any?> {
+    private suspend fun eraseThenMove(session: ProfileCanvasAutomationSession, index: Int,
+        beforeEdit: suspend (ProfileEditTarget) -> Unit = {}): Map<String, Any?> {
         val beforeCount = session.strokeCountOnMain()
         withContext(Dispatchers.Main) { session.selectTool(ToolType.ERASER) }
         val toolReady = awaitCondition(1_000L) {
             withContext(Dispatchers.Main) { session.inputStateSnapshot()["selectedToolType"] == ToolType.ERASER.name }
         }
         val target = withContext(Dispatchers.Main) { session.eraseTargetInWindow() }
+        if (target != null) beforeEdit(target)
         val beforeRevision = withContext(Dispatchers.Main) { session.contentRevision() }
         val editStarted = System.nanoTime()
         withContext(Dispatchers.Main) { CanvasPerformanceMetrics.editFrames?.let {
@@ -1396,7 +1400,9 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val panes = intent.getIntExtra("memoryPanes", 1)
         val density = intent.getIntExtra("memoryDensity", 1_000)
         val acceptance = intent.getStringExtra("memoryAcceptance") ?: "joint"
-        val closeFrameProbe = if (intent.getBooleanExtra("lifecycleReferenceDiagnostics", false) &&
+        val memoryDiagnostics = ProfileMemoryDiagnosticMode.resolve(
+            intent.getBooleanExtra("lifecycleReferenceDiagnostics", false), intent.getStringExtra("lifecycleDiagnosticMode"))
+        val closeFrameProbe = if (memoryDiagnostics.closeFrameEnabled &&
             android.os.Build.VERSION.SDK_INT >= 29) {
             ProfileClosedFrameProbe()
         } else null
@@ -1413,12 +1419,15 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             "trajectoryVersion" to "phase41c-memory-programmatic-v2", "warmupCycles" to 2,
             "acceptanceRevision" to if (revisedLifecycle) "phase41c-lifecycle-v3" else "legacy-joint",
             "lifecycleReferenceDiagnostics" to intent.getBooleanExtra("lifecycleReferenceDiagnostics", false),
+            "lifecycleDiagnosticMode" to memoryDiagnostics.wireName,
+            "lifecycleWeakReferenceDiagnostics" to memoryDiagnostics.referencesEnabled,
             "sdkBufferReferenceDiagnostics" to false,
             "sdkNativePointerObserverDiagnostics" to false,
-            "artGcProgressDiagnostics" to intent.getBooleanExtra("lifecycleReferenceDiagnostics", false),
+            "artGcProgressDiagnostics" to memoryDiagnostics.gcProgressEnabled,
             "naturalClosedFrameDiagnostics" to (closeFrameProbe != null),
             "naturalClosedFrameDiagnosticsSupported" to (android.os.Build.VERSION.SDK_INT >= 29),
             "persistenceCompletionScope" to "production-jobs-within-original-close-window-v1",
+            "persistenceOutcomeScope" to "process-cumulative-observed-failure-events-v1",
         ) + ProfileMemoryAcceptanceProbe.processIdentity())
         memoryProbe = probe
         probe.publish(0)
@@ -1439,6 +1448,9 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                     ProfileCanvasAutomationBridge.pendingPersistenceJobs() == 0 &&
                     RenderAllocationProbe.snapshot()["actualAllocatedBytes"] == 0L
             }) { "close did not physically release controlled resources" }
+            check(ProfileCanvasAutomationBridge.persistenceOutcomeSnapshot().values.all { it == 0L }) {
+                "observed production persistence failure/cancellation; Job completion is not success"
+            }
         }
         suspend fun identity(sessions: List<ProfileCanvasAutomationSession>) = withContext(Dispatchers.Main) {
             sessions.map { session -> mapOf("ownerId" to session.sessionId, "noteId" to noteId,
@@ -1530,6 +1542,10 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                     (it["visibleStrokeCount"] as? Number)?.toInt() == density }
                 checkpoint(sessions, valid, mapOf("requestedScale" to scale, "actualVisibleDensity" to states.map { it["visibleStrokeCount"] }))
             }
+            // A full visible cycle can exceed the recorder's bounded task queue.
+            // Spool every pre-edit task before the real edit burst; the existing
+            // segment exporter retains pending targets and the current committed frame.
+            writeMeasurementCheckpoint()
             probe.enter(cycle, "edit")
             // Edit the displayed high-scale content before returning to the 1x lifecycle.
             // This is a real stylus edit, not a synthetic repository mutation.
@@ -1543,15 +1559,33 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 .singleOrNull { it.sessionId == first.sessionId }
                 ?: error("Edit owner is no longer registered")
             val beforeRevision = editSession.contentRevision()
-            val beforeStrokeCount = editSession.strokeCountOnMain()
-            val edit = eraseThenMove(editSession, cycle + 2)
+            var editedPageId: Long? = null
+            var beforeEditIds: Set<Int> = emptySet()
+            val editResult = eraseThenMove(editSession, cycle + 2) { target ->
+                withContext(Dispatchers.Main) {
+                    beforeEditIds = requireNotNull(editSession.strokeIdsForPage(target.pageId)) {
+                        "Cannot observe the real edited page's stroke IDs"
+                    }
+                    check(target.strokeId in beforeEditIds) { "Edit target is not on the observed page" }
+                    editedPageId = target.pageId
+                }
+            }
+            val pageId = requireNotNull(editedPageId) { "No observed edit page" }
+            suspend fun currentEditedPageIds(): Set<Int> = withContext(Dispatchers.Main) {
+                requireNotNull(editSession.strokeIdsForPage(pageId)) { "Edited page is no longer observable" }
+            }
+            val beforeStrokeCount = beforeEditIds.size
+            val edit = editResult + mapOf("erasedStrokeCount" to (beforeStrokeCount - currentEditedPageIds().size),
+                "strokeCountScope" to "edited-page-stroke-ids-v1")
             val removed = edit["inputAccepted"] == true && editSession.contentRevision() > beforeRevision
             val maxUndoSteps = ((edit["editInput"] as? Map<*, *>)?.get("inputDispatchCount") as? Number)?.toInt() ?: 0
             // A drag can publish several real erase transactions. Undo only those new
             // deletions, stopping at the exact pre-edit count; never undo old fixture history.
-            val restoration = restoreProfileErasedStrokes(removed, beforeStrokeCount, maxUndoSteps,
-                currentStrokeCount = { editSession.strokeCountOnMain() }, undo = { editSession.undo() },
-                awaitProgress = { beforeUndo -> awaitCondition(STROKE_COMMIT_TIMEOUT_MS) { editSession.strokeCountOnMain() > beforeUndo } })
+            val restoration = restoreProfileErasedStrokeIds(removed, beforeEditIds, maxUndoSteps,
+                currentStrokeIds = { currentEditedPageIds() }, undo = { editSession.undo() },
+                awaitProgress = { beforeUndo -> awaitCondition(STROKE_COMMIT_TIMEOUT_MS) {
+                    currentEditedPageIds().intersect(beforeEditIds).size > beforeUndo.size
+                } })
             resetScale(1f)
             val restored = restoration.complete
             val complete = removed && restored && settle(sessions) && sessions.all {
@@ -1559,6 +1593,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             }
             checkpoint(sessions, complete, mapOf("edit" to edit, "beforeContentRevision" to beforeRevision,
                 "beforeStrokeCount" to beforeStrokeCount, "restoredStrokeCount" to restoration.strokeCount, "undoSteps" to restoration.undoSteps,
+                "restorationScope" to "edited-page-stroke-ids-v1", "restoredExactStrokeIds" to restoration.complete,
+                "restoredPageId" to pageId,
                 "editSessionRebound" to (editSession !== first), "editOwnerId" to editSession.sessionId))
             probe.enter(cycle, "hidden")
             val paneIds = workspaceViewModel.state.value.panes.keys.toList()

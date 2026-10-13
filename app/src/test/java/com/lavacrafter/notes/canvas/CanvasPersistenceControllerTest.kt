@@ -444,6 +444,65 @@ class CanvasPersistenceControllerTest {
         assertEquals(listOf("main", "main"), repository.refreshPreviewCalls)
     }
 
+    @Test
+    fun swallowedAppendFailureIsReportedEvenWhenQueueAndRetirementComplete() = runBlocking {
+        val repository = RecordingDocumentSource().apply { appendFailure = IllegalStateException("disk write failed") }
+        var failures = 0
+        val controller = controller(repository, FakePersistenceCallbackDispatcher(),
+            onPersistenceFailure = { failures++ })
+        controller.persistStrokesRemoved("main", listOf(7))
+        controller.retire().join()
+        assertEquals(1, failures)
+        assertFalse(controller.hasUnflushedChanges())
+        // Existing production recovery policy remains logging/returning, but tests
+        // and Profile can no longer mistake the normal Job completion for success.
+    }
+
+    @Test
+    fun previewFailedAndThrownExceptionBothReportFailureWithoutPublishing() = runBlocking {
+        val repository = RecordingDocumentSource()
+        var failures = 0
+        val published = mutableListOf<NotePreviewGenerationResult>()
+        val controller = controller(repository, FakePersistenceCallbackDispatcher(),
+            onPreviewPathUpdated = published::add, onPersistenceFailure = { failures++ })
+        repository.previewResult = NotePreviewGenerationResult.Failed(IllegalStateException("render"))
+        controller.refreshPreviewForCurrentBranch("failed result")
+        repository.previewFailure = IllegalStateException("read")
+        controller.refreshPreviewForCurrentBranch("thrown")
+        assertEquals(2, failures)
+        assertTrue(published.isEmpty())
+    }
+
+    @Test
+    fun compactPreviewFailureRemainsObservableAfterSuccessfulJournalCompletion() = runBlocking {
+        val repository = RecordingDocumentSource().apply {
+            compactResult = NotePreviewGenerationResult.Failed(IllegalStateException("preview"))
+        }
+        var failures = 0
+        val controller = controller(repository, FakePersistenceCallbackDispatcher(),
+            onPersistenceFailure = { failures++ })
+        controller.setPendingOperationCount(1)
+        controller.compactNow()?.join()
+        assertEquals(1, failures)
+        assertEquals(0, controller.pendingOperationCount.get())
+    }
+
+    @Test
+    fun compactExceptionAndPreviewPublicationExceptionAreObserved() = runBlocking {
+        val repository = RecordingDocumentSource().apply {
+            compactFailure = IllegalStateException("compact write")
+        }
+        var failures = 0
+        val controller = controller(repository, FakePersistenceCallbackDispatcher(),
+            onPreviewPathUpdated = { throw IllegalStateException("publication") }, onPersistenceFailure = { failures++ })
+        controller.setPendingOperationCount(1)
+        controller.compactNow()?.join()
+        assertEquals(1, failures)
+        assertEquals(1, controller.pendingOperationCount.get())
+        controller.refreshPreviewForCurrentBranch("callback throws")
+        assertEquals(2, failures)
+    }
+
     private fun controller(
         contentRepository: DocumentSource,
         callbackDispatcher: FakePersistenceCallbackDispatcher,
@@ -451,6 +510,7 @@ class CanvasPersistenceControllerTest {
         currentBranchId: () -> String = { "main" },
         onPreviewPathUpdated: (NotePreviewGenerationResult) -> Unit = {},
         snapshotCurrentStrokes: () -> List<Stroke> = { emptyList() },
+        onPersistenceFailure: () -> Unit = {},
     ): CanvasPersistenceController {
         return CanvasPersistenceController(
             noteId = 1L,
@@ -463,6 +523,7 @@ class CanvasPersistenceControllerTest {
             completionTracker = completionTracker,
             callbackDispatcher = callbackDispatcher,
             clock = callbackDispatcher::currentTimeMillis,
+            onPersistenceFailure = onPersistenceFailure,
         )
     }
 
@@ -485,6 +546,9 @@ class CanvasPersistenceControllerTest {
         var compactResult: NotePreviewGenerationResult = NotePreviewGenerationResult.Empty
         var compactStartedBarrier: CompletableDeferred<Unit>? = null
         var allowCompactToFinishBarrier: CompletableDeferred<Unit>? = null
+        var appendFailure: Exception? = null
+        var previewFailure: Exception? = null
+        var compactFailure: Exception? = null
 
         override suspend fun loadNote(noteId: Long): NoteLoadResult = throw UnsupportedOperationException()
 
@@ -499,6 +563,7 @@ class CanvasPersistenceControllerTest {
         override suspend fun appendAdd(noteId: Long, stroke: Stroke) = Unit
 
         override suspend fun appendMutations(noteId: Long, mutations: List<BranchNoteMutation>) {
+            appendFailure?.let { throw it }
             appendMutationCalls += mutations
             events += "append:${mutations.size}"
         }
@@ -515,6 +580,7 @@ class CanvasPersistenceControllerTest {
             branchId: String,
             strokes: List<Stroke>,
         ): NotePreviewGenerationResult {
+            compactFailure?.let { throw it }
             compactCalls += branchId to strokes
             events += "compact:${strokes.size}"
             compactStartedBarrier?.complete(Unit)
@@ -523,6 +589,7 @@ class CanvasPersistenceControllerTest {
         }
 
         override suspend fun refreshPreview(noteId: Long, branchId: String): NotePreviewGenerationResult {
+            previewFailure?.let { throw it }
             refreshPreviewCalls += branchId
             return previewResult
         }

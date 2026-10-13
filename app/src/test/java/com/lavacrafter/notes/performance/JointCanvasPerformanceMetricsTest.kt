@@ -310,6 +310,27 @@ class JointCanvasPerformanceMetricsTest {
         assertTrue((r.snapshot()["stops"] as List<*>).isEmpty())
     }
 
+    @Test fun splittingBeforeTheEditBurstPreservesEveryTaskAtTheOriginalCapacity() {
+        val r = recorder(identity())
+        repeat(12_000) { r.task("pdf", "owner", 1, it.toLong(), "queued") }
+        val visible = r.exportSegment()["tasks"] as List<*>
+        repeat(8_000) { r.task("pdf", "owner", 1, (12_000 + it).toLong(), "queued") }
+        val edited = r.exportSegment()["tasks"] as List<*>
+        val ids = (visible + edited).map { (it as Map<*, *>)["taskId"] }
+        assertEquals((0L until 20_000L).toList(), ids)
+        assertEquals(0L, r.evidenceOverflowCount())
+        assertTrue((r.snapshot()["tasks"] as List<*>).isEmpty())
+    }
+
+    @Test fun anUnsplitOverfullTaskQueueStillFailsInsteadOfSilentlyRelaxingTheGate() {
+        val r = recorder(identity())
+        repeat(20_000) { r.task("pdf", "owner", 1, it.toLong(), "queued") }
+        assertEquals(16_384, (r.snapshot()["tasks"] as List<*>).size)
+        assertEquals(3_616L, r.evidenceOverflowCount())
+        r.exportSegment()
+        assertEquals(3_616L, r.evidenceOverflowCount())
+    }
+
     @Test fun sweepUnionDoesNotDoubleCountDenseDuplicatesOrOverlap() {
         val repeated = List(10_000) { full }
         assertEquals(listOf(full), disjointQualityRects(repeated))

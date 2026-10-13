@@ -509,6 +509,46 @@ class HistoryCanvasViewTest {
     }
 
     @Test
+    fun fastScrollSettleRunnableAfterDetachDoesNotScheduleViewportWork() {
+        val view = testHistoryCanvasView()
+        view.initData(DrawingData())
+        view.canvasDimensions = Size(100, 10_000)
+        view.viewportRect = RectF(0f, 0f, 100f, 100f)
+        view.viewportRect = RectF(0f, 10_000f, 100f, 10_100f)
+        setPrivateLong(view, "lastViewportRectSampleUptimeMs", SystemClock.uptimeMillis() - 200L)
+
+        HistoryCanvasView::class.java.getDeclaredMethod("onDetachedFromWindow").apply {
+            isAccessible = true
+        }.invoke(view)
+        assertFalse(getPrivateBoolean(view, "pendingFastScrollSettle"))
+        assertFalse(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
+
+        runPrivateRunnable(view, "fastScrollSettleRunnable")
+
+        assertFalse(getPrivateBoolean(view, "pendingFastScrollSettle"))
+        assertFalse(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
+    }
+
+    @Test
+    fun fastScrollSettleRunnableAfterRenderingDeactivationDoesNotScheduleViewportWork() {
+        val view = testHistoryCanvasView()
+        view.initData(DrawingData())
+        view.canvasDimensions = Size(100, 10_000)
+        view.viewportRect = RectF(0f, 0f, 100f, 100f)
+        view.viewportRect = RectF(0f, 10_000f, 100f, 10_100f)
+        setPrivateLong(view, "lastViewportRectSampleUptimeMs", SystemClock.uptimeMillis() - 200L)
+
+        view.setRenderingActive(false)
+        assertFalse(getPrivateBoolean(view, "pendingFastScrollSettle"))
+        assertFalse(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
+
+        runPrivateRunnable(view, "fastScrollSettleRunnable")
+
+        assertFalse(getPrivateBoolean(view, "pendingFastScrollSettle"))
+        assertFalse(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
+    }
+
+    @Test
     fun stableRenderScaleApplyRunnableDefersWithoutPollingWhileHoldRemainsActive() {
         val view = testHistoryCanvasView()
 

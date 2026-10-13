@@ -6,6 +6,7 @@ internal object ProfileCanvasAutomationBridge {
     fun observeLifecycleReference(kind: String, value: Any) = Unit
     fun observeInkReference(value: Any) = Unit
     fun observePersistenceJob(job: kotlinx.coroutines.Job) = Unit
+    fun persistenceWorkFailed() = Unit
     fun attach(session: ProfileCanvasAutomationSession) = Unit
     fun detach(sessionId: String, session: ProfileCanvasAutomationSession) = Unit
     fun beginBranchLoad(noteId: Long) = 0L

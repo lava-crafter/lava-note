@@ -21,6 +21,7 @@ import android.graphics.RectF
 import android.util.Log
 import android.util.Size
 import androidx.ink.brush.ExperimentalInkCustomBrushApi
+import androidx.ink.nativeloader.InkInternalOnlyApi
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
@@ -352,7 +353,7 @@ internal interface TileLocalStrokeAppender {
     ): Set<Int>
 }
 
-@OptIn(ExperimentalInkCustomBrushApi::class)
+@OptIn(ExperimentalInkCustomBrushApi::class, InkInternalOnlyApi::class)
 class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRenderer, TileLocalStrokeAppender {
     private companion object {
         private const val VERBOSE_STROKE_DRAW_LOG_SAMPLE_RATE = 16
@@ -364,7 +365,14 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
         }
     }
 
-    private val strokeRenderer = CanvasStrokeRenderer.create()
+    // Preview and PDF callers use software canvases. Select the same SDK Path
+    // fallback directly, avoiding default mesh-support probing allocations.
+    // A hardware Canvas must still use the SDK's default mesh-capable strategy.
+    private val strokeRenderers = CanvasInkRendererCache { forcePath ->
+        CanvasStrokeRenderer.create(forcePathRendering = forcePath)
+    }
+
+    override fun close() = strokeRenderers.clear()
     override fun render(
         canvas: Canvas,
         state: InkHistoryRenderState,
@@ -836,7 +844,8 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
             }
             // Canvas is already transformed; this tells Ink the real screen scale for sampling.
             // textureAnimationProgress=0f means no animation
-            strokeRenderer.draw(canvas, stroke.inkStroke, strokeToScreenMatrix)
+            strokeRenderers.renderer(canvas.isHardwareAccelerated)
+                .draw(canvas, stroke.inkStroke, strokeToScreenMatrix)
             logStrokeDraw(
                 drawStage = drawStage,
                 stroke = stroke,

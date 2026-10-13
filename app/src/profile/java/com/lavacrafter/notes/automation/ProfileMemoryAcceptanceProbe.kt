@@ -23,6 +23,8 @@ internal class ProfileMemoryAcceptanceProbe(
     private val lock = Any()
     private val executor = Executors.newSingleThreadScheduledExecutor()
     private val evidenceStore = ProfileMemoryEvidenceStore(file)
+    private val diagnosticMode = ProfileMemoryDiagnosticMode.resolve(
+        header["lifecycleReferenceDiagnostics"] == true, header["lifecycleDiagnosticMode"] as? String)
     @Volatile private var window = -2 to "open"
     private var failure: String? = null
     private var lastPssAt = 0L
@@ -87,13 +89,15 @@ internal class ProfileMemoryAcceptanceProbe(
         // Opt-in observation after the original raw collection interval; never
         // requests GC or claims a GC event implies finalizer/native completion.
         val gcProgress = ProfileArtGcProgressProbe.capture(
-            enabled = header["lifecycleReferenceDiagnostics"] == true,
+            enabled = diagnosticMode.gcProgressEnabled,
             includeFullStats = kind == "checkpoint",
             clock = SystemClock::elapsedRealtimeNanos,
             gcCount = { Debug.getRuntimeStat("art.gc.gc-count") },
             runtimeStats = Debug::getRuntimeStats)
-        val references = if (kind == "checkpoint") ProfileCanvasAutomationBridge.lifecycleReferenceSnapshot(cycle, stage) else null
-        val diagnosticMemory = references?.let {
+        val references = diagnosticMode.captureReferences(kind) {
+            ProfileCanvasAutomationBridge.lifecycleReferenceSnapshot(cycle, stage)
+        }
+        val diagnosticMemory = diagnosticMode.captureMemory(kind, stage) {
             val started = SystemClock.elapsedRealtimeNanos()
             val info = Debug.MemoryInfo()
             Debug.getMemoryInfo(info)
@@ -130,8 +134,8 @@ internal class ProfileMemoryAcceptanceProbe(
             "accountingAfterGeneration" to accounting.afterGeneration,
             "measurementOverflowCount" to CanvasPerformanceMetrics.measurement?.evidenceOverflowCount(),
             "pendingPersistenceJobs" to ProfileCanvasAutomationBridge.pendingPersistenceJobs(),
-        ) + extra + (references?.let { mapOf("lifecycleReferences" to it,
-            "lifecycleDiagnosticMemory" to diagnosticMemory) }.orEmpty())
+        ) + ProfileCanvasAutomationBridge.persistenceOutcomeSnapshot() + extra + (references?.let { mapOf("lifecycleReferences" to it) }.orEmpty()) +
+            (diagnosticMemory?.let { mapOf("lifecycleDiagnosticMemory" to it) }.orEmpty())
         evidenceStore.append(JSONObject(record).toString())
     }
 

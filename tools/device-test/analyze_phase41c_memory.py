@@ -33,6 +33,13 @@ def _analyze(data):
     if not isinstance(data, dict):
         return {"passed": False, "evidenceInsufficient": True, "reasons": ["schema: batch must be object"], "metrics": {}}
     contract = data.get("contract")
+    outcome_scope = data.get("persistenceOutcomeScope")
+    if "persistenceOutcomeScope" in data:
+        need(outcome_scope == "process-cumulative-observed-failure-events-v1",
+             "schema: persistence outcome scope")
+    elif any(isinstance(r, dict) and (r.get("persistenceFailureEvents", 0) != 0 or r.get("persistenceCancellationEvents", 0) != 0)
+             for r in (data.get("records", []) if isinstance(data.get("records", []), list) else [])):
+        need(False, "evidenceInsufficient: persistence outcome events lack scope", True)
     is_v2 = contract == "phase41c-memory-v2"
     revised = data.get("acceptanceRevision") == "phase41c-lifecycle-v3"
     if revised:
@@ -40,6 +47,28 @@ def _analyze(data):
              "evidenceInsufficient: revised lifecycle persistence completion scope is not registered", True)
     need(data.get("lifecycleReferenceDiagnostics", False) is False,
          "evidenceInsufficient: lifecycle reference diagnostic is not acceptance evidence", True)
+    if "lifecycleDiagnosticMode" in data:
+        mode = data["lifecycleDiagnosticMode"]
+        need(mode in ("none", "full", "memory-only"), "schema: lifecycle diagnostic mode")
+        need(data.get("lifecycleReferenceDiagnostics", False) is (mode != "none"),
+             "schema: diagnostic mode/marker mismatch")
+        need(data.get("lifecycleWeakReferenceDiagnostics") is (mode == "full") and
+             data.get("artGcProgressDiagnostics") is (mode == "full"), "schema: diagnostic probe flags")
+        need(mode == "none", "evidenceInsufficient: memory diagnostic mode is not acceptance evidence", True)
+    else:
+        mode = "none"
+    for flag in ("lifecycleReferenceDiagnostics", "lifecycleWeakReferenceDiagnostics", "artGcProgressDiagnostics",
+                 "sdkBufferReferenceDiagnostics", "sdkNativePointerObserverDiagnostics", "naturalClosedFrameDiagnostics"):
+        value = data.get(flag, False)
+        need(type(value) is bool, f"schema: {flag}")
+        need(value is False, f"evidenceInsufficient: {flag} diagnostic is not acceptance evidence", True)
+    for i, record in enumerate(data.get("records", []) if isinstance(data.get("records", []), list) else []):
+        if isinstance(record, dict):
+            for field in ("diagnostic", "lifecycleReferences", "lifecycleDiagnosticMemory", "artGcProgressDiagnostic",
+                          "sdkBufferReferences", "sdkNativePointers", "naturalClosedFrameDiagnostic", "naturalClosedFrameDiagnosticFinal"):
+                diagnostic = record.get(field)
+                need(diagnostic is None or diagnostic == "" or diagnostic == {} or diagnostic == [],
+                     f"evidenceInsufficient: record[{i}].{field} diagnostic is not acceptance evidence", True)
     for k, v in (("schemaVersion", 1), ("contract", contract if contract in ("phase41c-memory-v1", "phase41c-memory-v2") else "phase41c-memory-v1"), ("completedCycles", 30)):
         need(data.get(k) == v and type(data.get(k)) is type(v), f"schema: {k}")
     need(type(data.get("runId")) is str and bool(data.get("runId")), "schema: runId")
@@ -101,6 +130,11 @@ def _analyze(data):
             if isinstance(obj, dict):
                 for f in fields: need(_integer(obj.get(f)), f"schema: {prefix}.{objname}.{f}")
         if kind == "checkpoint":
+            if outcome_scope == "process-cumulative-observed-failure-events-v1" and stage == "closed":
+                for field in ("persistenceFailureEvents", "persistenceCancellationEvents"):
+                    value = r.get(field)
+                    need(_integer(value), f"evidenceInsufficient: {prefix}.{field} missing or invalid", True)
+                    if _integer(value): need(value == 0, f"hardlimitfail: {prefix}.{field} nonzero")
             need(r.get("valid") is True, f"hardlimitfail: {prefix} invalid checkpoint")
             need(r.get("accountingCoherent", True) is True, f"evidenceInsufficient: {prefix} accounting snapshot raced", True)
             if revised:

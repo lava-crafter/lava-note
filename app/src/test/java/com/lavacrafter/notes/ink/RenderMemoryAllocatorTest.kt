@@ -13,6 +13,45 @@ import org.junit.Test
 
 class RenderMemoryAllocatorTest {
     @Test
+    fun protectedInfeasibleHeadDoesNotBlockSmallerFeasibleWaiter() {
+        val allocator = RenderMemoryAllocator(100, transitionHeadroomBytes = 0)
+        val holder = allocator.registerConsumer("protected")
+        val protected = (holder.reserve(request("protected", 80).copy(
+            residency = RenderMemoryAllocator.Residency.RESIDENT, reclaimable = false)) as
+            RenderMemoryAllocator.Reservation.Granted).lease
+        val notifications = AtomicLong()
+        val first = allocator.registerConsumer("large", RenderMemoryAllocator.ConsumerCallbacks(
+            onBudgetAvailable = { notifications.incrementAndGet() }))
+        val second = allocator.registerConsumer("small")
+        assertTrue(first.reserve(request("large", 40)) is RenderMemoryAllocator.Reservation.Denied)
+        val small = second.reserve(request("small", 10)) as RenderMemoryAllocator.Reservation.Granted
+        assertEquals(90L, allocator.snapshot().grantedBytes)
+        assertEquals(0L, notifications.get())
+        holder.release(protected)
+        assertEquals(1L, notifications.get())
+        val large = first.reserve(request("large", 40)) as RenderMemoryAllocator.Reservation.Granted
+        first.release(large.lease); second.release(small.lease)
+        holder.close(); first.close(); second.close()
+        assertEquals(0L, allocator.snapshot().grantedBytes)
+    }
+
+    @Test
+    fun temporarilyInFlightHeadRemainsQueuedAndRegainsTurnAfterRelease() {
+        val allocator = RenderMemoryAllocator(100, transitionHeadroomBytes = 0)
+        val holder = allocator.registerConsumer("worker")
+        val inFlight = (holder.reserve(request("worker", 80)) as RenderMemoryAllocator.Reservation.Granted).lease
+        val first = allocator.registerConsumer("large")
+        val second = allocator.registerConsumer("small")
+        assertTrue(first.reserve(request("large", 40)) is RenderMemoryAllocator.Reservation.Denied)
+        val small = second.reserve(request("small", 10)) as RenderMemoryAllocator.Reservation.Granted
+        holder.release(inFlight)
+        assertTrue(second.reserve(request("small", 10)) is RenderMemoryAllocator.Reservation.Denied)
+        val large = first.reserve(request("large", 40)) as RenderMemoryAllocator.Reservation.Granted
+        first.release(large.lease); second.release(small.lease)
+        first.close(); second.close(); holder.close()
+    }
+
+    @Test
     fun observedReservationPeakSurvivesResizeAndPhysicalRelease() {
         val allocator = RenderMemoryAllocator(100)
         val owner = allocator.registerConsumer("peak")

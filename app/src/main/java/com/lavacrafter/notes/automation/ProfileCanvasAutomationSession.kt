@@ -34,6 +34,8 @@ internal class ProfileCanvasAutomationSession(
     val contentRevision: () -> Long = { -1L },
     val branchId: () -> String? = { null },
     val readinessSnapshot: () -> Map<String, Any?> = { emptyMap() },
+    /** Read-only IDs on one physical page; unrelated page materialization is not undo progress. */
+    val strokeIdsForPage: (Long) -> Set<Int>? = { null },
 )
 
 internal data class ProfileAccountingCapture<A, L>(
@@ -172,4 +174,26 @@ internal suspend fun restoreProfileErasedStrokes(
     }
     val after = currentStrokeCount()
     return ProfileEditRestorationResult(initiallyDeleted && after == beforeStrokeCount, after, steps)
+}
+
+/** Identity-exact restoration on the edited page; never substitute newly loaded/created strokes. */
+internal suspend fun restoreProfileErasedStrokeIds(
+    acceptedDeletion: Boolean,
+    beforeStrokeIds: Set<Int>,
+    maxUndoSteps: Int,
+    currentStrokeIds: suspend () -> Set<Int>,
+    undo: suspend () -> Unit,
+    awaitProgress: suspend (Set<Int>) -> Boolean,
+): ProfileEditRestorationResult {
+    require(beforeStrokeIds.isNotEmpty() && maxUndoSteps >= 0)
+    val initiallyDeleted = acceptedDeletion && !currentStrokeIds().containsAll(beforeStrokeIds)
+    var steps = 0
+    while (initiallyDeleted && !currentStrokeIds().containsAll(beforeStrokeIds) && steps < maxUndoSteps) {
+        val beforeUndo = currentStrokeIds().intersect(beforeStrokeIds)
+        undo()
+        steps++
+        if (!awaitProgress(beforeUndo)) break
+    }
+    val after = currentStrokeIds()
+    return ProfileEditRestorationResult(initiallyDeleted && after == beforeStrokeIds, after.size, steps)
 }

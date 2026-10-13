@@ -34,11 +34,12 @@ def lifecycle_batch():
              persistenceCompletionScope="production-jobs-within-original-close-window-v1")
     d["fixture"].update(version="phase41c-memory-v2", pageWidth=1190, pageHeight=1684, tileFactor=2,
                         preparedByPid=100, preparedProcessStartTicks="100")
+    d["persistenceOutcomeScope"] = "process-cumulative-observed-failure-events-v1"
     for r in d["records"]:
         if r["kind"] != "checkpoint":
             continue
         if r["stage"] == "closed":
-            r["pendingPersistenceJobs"] = 0
+            r.update(pendingPersistenceJobs=0, persistenceFailureEvents=0, persistenceCancellationEvents=0)
         r.update(accountingCoherent=True, collectionWindowStable=True,
                  collectionStartedAtNanos=r["atNanos"]-1, collectionEndedAtNanos=r["atNanos"]+1,
                  accountingSnapshotAttempts=1, accountingAfterGeneration=0)
@@ -52,6 +53,74 @@ def lifecycle_batch():
 
 
 class AnalyzerTest(unittest.TestCase):
+    def test_all_diagnostic_flags_and_actual_record_fields_reject_with_or_without_mode(self):
+        for mode in (None, "none"):
+            base = lifecycle_batch()
+            if mode is not None:
+                base.update(lifecycleDiagnosticMode=mode, lifecycleWeakReferenceDiagnostics=False, artGcProgressDiagnostics=False)
+            for flag in ("sdkBufferReferenceDiagnostics", "sdkNativePointerObserverDiagnostics", "naturalClosedFrameDiagnostics",
+                         "lifecycleWeakReferenceDiagnostics", "artGcProgressDiagnostics"):
+                for value in (True, 1, "false"):
+                    with self.subTest(mode=mode, flag=flag, value=value):
+                        bad = copy.deepcopy(base); bad[flag] = value
+                        self.assertFalse(m.analyze(bad)["assessments"]["phase41cLifecycle"]["passed"])
+            for field in ("lifecycleReferences", "lifecycleDiagnosticMemory", "artGcProgressDiagnostic",
+                          "naturalClosedFrameDiagnostic", "naturalClosedFrameDiagnosticFinal"):
+                bad = copy.deepcopy(base); bad["records"][0][field] = {"scope": "diagnostic"}
+                self.assertFalse(m.analyze(bad)["assessments"]["phase41cLifecycle"]["passed"])
+            good = copy.deepcopy(base); good["sdkBufferReferenceDiagnostics"] = False
+            good["records"][0]["artGcProgressDiagnostic"] = None
+            self.assertTrue(m.analyze(good)["assessments"]["phase41cLifecycle"]["passed"])
+
+    def test_missing_outcome_scope_and_malformed_records_fail_without_exception(self):
+        d = lifecycle_batch(); d.pop("persistenceOutcomeScope"); d["records"] = None
+        self.assertFalse(m.analyze(d)["passed"])
+
+    def test_persistence_outcome_scope_is_fail_closed(self):
+        self.assertTrue(m.analyze(lifecycle_batch())["passed"])
+        for field, value in (("persistenceFailureEvents", 1), ("persistenceCancellationEvents", 1),
+                             ("persistenceFailureEvents", True), ("persistenceCancellationEvents", -1),
+                             ("persistenceFailureEvents", "missing")):
+            bad = lifecycle_batch()
+            row = next(r for r in bad["records"] if r["kind"] == "checkpoint" and r["stage"] == "closed")
+            if value == "missing": row.pop(field)
+            else: row[field] = value
+            self.assertFalse(m.analyze(bad)["assessments"]["phase41cLifecycle"]["passed"])
+        for scope in ("unknown", None):
+            bad = lifecycle_batch(); bad["persistenceOutcomeScope"] = scope
+            self.assertFalse(m.analyze(bad)["passed"])
+        bad = lifecycle_batch(); bad.pop("persistenceOutcomeScope")
+        row = next(r for r in bad["records"] if r["kind"] == "checkpoint" and r["stage"] == "closed")
+        row["persistenceFailureEvents"] = 1
+        self.assertFalse(m.analyze(bad)["passed"])
+
+    def test_legacy_missing_diagnostic_mode_and_record_diagnostic(self):
+        d = lifecycle_batch(); d["lifecycleDiagnosticMode"] = "none"
+        d.pop("lifecycleDiagnosticMode")
+        self.assertTrue(m.analyze(d)["passed"])
+        d["records"][0]["diagnostic"] = "probe"
+        self.assertFalse(m.analyze(d)["passed"])
+
+    def test_memory_only_mode_remains_rejected_even_if_marker_is_removed(self):
+        for marker in (True, False):
+            d = lifecycle_batch()
+            d.update(lifecycleDiagnosticMode="memory-only", lifecycleReferenceDiagnostics=marker,
+                     lifecycleWeakReferenceDiagnostics=False, artGcProgressDiagnostics=False)
+            result = m.analyze(d)["assessments"]["phase41cLifecycle"]
+            self.assertFalse(result["passed"])
+            self.assertTrue(result["evidenceInsufficient"])
+            self.assertIn("evidenceInsufficient: memory diagnostic mode is not acceptance evidence", result["reasons"])
+
+    def test_none_mode_preserves_growth_gate_and_rejects_inconsistent_probe_flags(self):
+        d = lifecycle_batch()
+        d.update(lifecycleDiagnosticMode="none", lifecycleReferenceDiagnostics=False,
+                 lifecycleWeakReferenceDiagnostics=False, artGcProgressDiagnostics=False)
+        self.assertTrue(m.analyze(d)["assessments"]["phase41cLifecycle"]["passed"])
+        for key, value in (("lifecycleDiagnosticMode", "unknown"), ("lifecycleWeakReferenceDiagnostics", True),
+                           ("artGcProgressDiagnostics", True), ("lifecycleReferenceDiagnostics", True)):
+            bad = copy.deepcopy(d); bad[key] = value
+            self.assertFalse(m.analyze(bad)["assessments"]["phase41cLifecycle"]["passed"])
+
     def test_registered_persistence_close_barrier_rejects_unfinished_work(self):
         d = lifecycle_batch()
         self.assertTrue(m.analyze(d)["assessments"]["phase41cLifecycle"]["passed"])

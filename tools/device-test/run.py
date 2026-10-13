@@ -8,6 +8,7 @@ and optionally guides a physical-stylus session. It never records video.
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime as dt
 import hashlib
 import json
@@ -1305,13 +1306,14 @@ def validate_pdf_benchmark(
     }
 
 
-def command(adb: str, serial: str, *args: str, check: bool = True, text: bool = True):
+def command(adb: str, serial: str, *args: str, check: bool = True, text: bool = True, timeout: float | None = None):
     return subprocess.run(
         [adb, "-s", serial, *args],
         cwd=ROOT,
         check=check,
         text=text,
         capture_output=True,
+        timeout=timeout,
     )
 
 
@@ -1329,7 +1331,7 @@ def select_serial(adb: str, requested: str | None) -> str:
 
 
 def capture_text(adb: str, serial: str, output: Path, *args: str) -> str:
-    result = command(adb, serial, *args, check=False)
+    result = command(adb, serial, *args, check=False, timeout=15.0)
     text = result.stdout + result.stderr
     output.write_text(text, encoding="utf-8")
     return text
@@ -1339,13 +1341,70 @@ def should_sample_device_stats(suite: str) -> bool:
     return suite in {"pdf-performance", "render-memory", *PROFILE_SUITES}
 
 
+# Detailed meminfo enters ActivityThread.dumpMemInfo, which calls Runtime.gc().
+# --local reads memory from system_server without invoking the measured app.
+# Its Native Heap first column is PSS; zero Heap Size/Alloc/Free are unavailable,
+# not evidence of an empty native heap. Native allocation remains app raw evidence.
+MEMINFO_DUMP_ARGS = ("shell", "dumpsys", "meminfo", "--local")
+
+
+def parse_local_meminfo_attribution(text: str, expected_package: str) -> dict:
+    """Descriptive fields from the SAME local dump, never a growth/peak verdict.
+
+    Realtime is elapsedRealtime, unlike Uptime (which excludes deep sleep).
+    It marks the dump's start, not an atomic reading or native allocation time.
+    Missing/ambiguous identity or categories must not become zero or be pooled.
+    """
+    headers = re.findall(r"^\s*\*\* MEMINFO in pid (\d+) \[([^\]\n]+)\] \*\*\s*$", text, re.M)
+    times = re.findall(r"Uptime:\s*(\d+)\s+Realtime:\s*(\d+)", text)
+    summaries = re.split(r"\n\s*App Summary\s*\n", text)
+    reasons = []
+    pid = package = uptime = realtime = None
+    if len(headers) == 1:
+        pid, package = int(headers[0][0]), headers[0][1]
+        if pid <= 0 or package != expected_package:
+            reasons.append("target process/package mismatch")
+    else:
+        reasons.append("single process identity unavailable")
+    if len(times) == 1:
+        uptime, realtime = map(int, times[0])
+        if realtime < uptime or realtime <= 0:
+            reasons.append("invalid device clock")
+    else:
+        reasons.append("device clock unavailable")
+    labels = {
+        "javaHeapPssKb": "Java Heap", "nativeHeapSummaryPssKb": "Native Heap",
+        "codePssKb": "Code", "stackPssKb": "Stack", "graphicsPssKb": "Graphics",
+        "privateOtherPssKb": "Private Other", "systemPssKb": "System",
+        "totalPssKb": "TOTAL PSS", "totalSwapPssKb": "TOTAL SWAP PSS",
+    }
+    categories = {key: None for key in labels}
+    if len(summaries) == 2 and len(headers) == 1:
+        for key, label in labels.items():
+            # App Summary can place TOTAL PSS/RSS/SWAP PSS on one line.
+            values = re.findall(r"(?:^|\s)" + re.escape(label) + r":\s*(\d+)(?=\s|$)", summaries[1], re.M)
+            if len(values) == 1:
+                categories[key] = int(values[0])
+    missing = [key for key, value in categories.items() if value is None]
+    # Keep a small source excerpt; never retain every full dump or infer heap
+    # allocated/free from --local's unavailable zero columns.
+    excerpt = ("App Summary\n" + summaries[1])[:4096] if len(summaries) == 2 else None
+    return {"scope": "local-host-descriptive-not-atomic-checkpoint-or-allocation",
+            "identityAndClockValid": not reasons, "reasons": reasons,
+            "processId": pid, "package": package, "deviceUptimeMillis": uptime,
+            "deviceElapsedRealtimeMillis": realtime, "categories": categories,
+            "missingCategories": missing, "summaryExcerpt": excerpt}
+
+
 class DeviceStatsSampler:
     """Keep the last live gfxinfo/meminfo snapshot before the test process exits."""
 
     _COMMANDS = {
         "gfxinfo.txt": ("shell", "dumpsys", "gfxinfo"),
-        "meminfo.txt": ("shell", "dumpsys", "meminfo"),
+        "meminfo.txt": MEMINFO_DUMP_ARGS,
     }
+    COMMAND_TIMEOUT_SECONDS = 5.0
+    STOP_TIMEOUT_SECONDS = 6.0  # One in-flight command plus teardown; no next command.
 
     def __init__(self, adb: str, serial: str, interval_seconds: float = 0.5):
         self.adb = adb
@@ -1361,15 +1420,20 @@ class DeviceStatsSampler:
         self._memory_samples: list[dict] = []
         self._started = time.monotonic()
         self._thread: threading.Thread | None = None
+        self.error: str | None = None
 
     def start(self) -> None:
-        self._thread = threading.Thread(target=self._run, name="pdf-device-stats", daemon=True)
+        self._thread = threading.Thread(target=self._run, name="pdf-device-stats", daemon=False)
         self._thread.start()
 
     def stop(self) -> None:
         self._stop.set()
         if self._thread is not None:
-            self._thread.join(timeout=5)
+            self._thread.join(timeout=self.STOP_TIMEOUT_SECONDS)
+            if self._thread.is_alive():
+                raise RuntimeError("device stats sampler did not stop within its bounded deadline")
+        if self.error:
+            raise RuntimeError(self.error)
 
     def last_valid(self, name: str) -> str | None:
         with self._lock:
@@ -1381,13 +1445,27 @@ class DeviceStatsSampler:
 
     def memory_samples(self) -> list[dict]:
         with self._lock:
-            return [dict(sample) for sample in self._memory_samples]
+            return copy.deepcopy(self._memory_samples)
 
     def _run(self) -> None:
         while not self._stop.is_set():
             for name, adb_args in self._COMMANDS.items():
-                result = command(self.adb, self.serial, *adb_args, self._app_package, check=False)
+                if self._stop.is_set():
+                    return
+                command_started = time.monotonic()
+                try:
+                    result = command(self.adb, self.serial, *adb_args, self._app_package, check=False,
+                        timeout=self.COMMAND_TIMEOUT_SECONDS)
+                except Exception as error:
+                    self.error = f"sampler command failed: {error}"
+                    self._stop.set()
+                    return
+                command_ended = time.monotonic()
                 text = result.stdout + result.stderr
+                if result.returncode != 0 and "No process found" not in text:
+                    self.error = f"sampler {name} exited {result.returncode}: {text[:512]}"
+                    self._stop.set()
+                    return
                 if result.returncode == 0 and text.strip() and "No process found" not in text:
                     with self._lock:
                         self._last_valid[name] = text
@@ -1395,14 +1473,66 @@ class DeviceStatsSampler:
                             parsed = parse_meminfo(text)
                             if any(value is not None for value in parsed.values()):
                                 self._memory_samples.append({
-                                    "elapsedSeconds": round(time.monotonic() - self._started, 6),
+                                    "elapsedSeconds": round(command_ended - self._started, 6),
                                     **parsed,
+                                    "hostCommandDurationSeconds": round(command_ended - command_started, 6),
+                                    "attribution": parse_local_meminfo_attribution(text, self._app_package),
                                 })
-                            for metric, value in parsed.items():
-                                current = self._peak_memory.get(metric)
-                                if value is not None and (current is None or value > current):
-                                    self._peak_memory[metric] = value
+                            attribution = parse_local_meminfo_attribution(text, self._app_package)
+                            if attribution and attribution["identityAndClockValid"]:
+                                for metric, value in parsed.items():
+                                    current = self._peak_memory.get(metric)
+                                    if value is not None and (current is None or value > current):
+                                        self._peak_memory[metric] = value
             self._stop.wait(self.interval_seconds)
+
+
+def memory_peak_identity(data: dict) -> dict | None:
+    """Called only after runner header identity comparison, even for a growth failure.
+    Host dumps lack startticks: PID + the raw measured elapsed-time window is the
+    strongest attribution from existing commands, not independent startticks proof.
+    """
+    pid, ticks, records = data.get("processId"), data.get("processStartTicks"), data.get("records")
+    if type(pid) is not int or pid <= 0 or not isinstance(ticks, str) or not ticks.isdigit() or int(ticks) <= 0:
+        return None
+    if not isinstance(records, list) or not records:
+        return None
+    windows = []
+    for r in records:
+        if not isinstance(r, dict): return None
+        start, at, end = (r.get(k) for k in ("collectionStartedAtNanos", "atNanos", "collectionEndedAtNanos"))
+        if not all(type(t) is int and t > 0 for t in (start, at, end)) or not start <= at <= end:
+            return None
+        windows.append((start, end))
+    return {"processId": pid, "processStartTicks": ticks,
+            "measurementStartedAtNanos": min(w[0] for w in windows),
+            "measurementEndedAtNanos": max(w[1] for w in windows)}
+
+
+def measured_memory_peak(samples: list[dict], identities: list[dict], package: str) -> dict:
+    """No identity/no qualifying poll is Unknown (None), never a fixture peak or 0.
+    Retain all original samples separately. Do not merge a final post-workload dump.
+    """
+    peak = {"totalPssKb": None, "nativeHeapKb": None}
+    for sample in samples:
+        a = sample.get("attribution", {})
+        t, duration = a.get("deviceElapsedRealtimeMillis"), sample.get("hostCommandDurationSeconds")
+        if a.get("identityAndClockValid") is not True or a.get("package") != package or type(t) is not int:
+            continue
+        if type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0:
+            continue
+        # The millisecond timestamp is rounded down; include its uncertainty and
+        # entire host command duration for conservative measured-window inclusion.
+        if not any(a.get("processId") == ident["processId"] and
+                   t * 1_000_000 >= ident["measurementStartedAtNanos"] and
+                   (t + 1 + duration * 1000) * 1_000_000 <= ident["measurementEndedAtNanos"]
+                   for ident in identities):
+            continue
+        for metric in peak:
+            value = sample.get(metric)
+            if type(value) is int and value >= 0 and (peak[metric] is None or value > peak[metric]):
+                peak[metric] = value
+    return peak
 
 
 def device_metadata(adb: str, serial: str) -> dict[str, str]:
@@ -1988,6 +2118,7 @@ def run_profile_workload(
     memory_density: int = 1000,
     memory_acceptance: str = "joint",
     lifecycle_reference_diagnostics: bool = False,
+    memory_diagnostic_mode: str = "full",
 ) -> bool:
     """Start a profile-only workload and wait for its structured completion marker."""
     if suite not in PROFILE_SUITES:
@@ -2010,6 +2141,8 @@ def run_profile_workload(
     memory_mode = focused and focused_kind == "memory"
     if lifecycle_reference_diagnostics and not memory_mode:
         raise ValueError("Lifecycle reference diagnostics require the focused memory workload")
+    if memory_diagnostic_mode not in ("full", "memory-only") or (memory_diagnostic_mode == "memory-only" and not lifecycle_reference_diagnostics):
+        raise ValueError("Memory-only classification requires explicit lifecycle diagnostics")
     if memory_acceptance not in ("joint", "phase41c-lifecycle") or (memory_acceptance != "joint" and not memory_mode):
         raise ValueError("Revised memory acceptance requires the focused memory workload")
     fixture_prep_mode = focused and focused_kind == "memory-fixture-prep"
@@ -2096,7 +2229,8 @@ def run_profile_workload(
                     start_args += ["--ei", "memoryPanes", str(memory_panes), "--ei", "memoryDensity", str(memory_density),
                                    "--es", "memoryAcceptance", memory_acceptance]
                     if lifecycle_reference_diagnostics:
-                        start_args += ["--ez", "lifecycleReferenceDiagnostics", "true"]
+                        start_args += ["--ez", "lifecycleReferenceDiagnostics", "true",
+                                       "--es", "lifecycleDiagnosticMode", memory_diagnostic_mode]
             if phase1_evidence:
                 start_args += ["--ez", "phase1Evidence", "true"]
         started = command(adb, serial, *start_args, check=False)
@@ -2171,6 +2305,7 @@ def run_profile_workload(
         if suite == "profile-canvas-performance":
             iteration_passed = iteration_passed and (focused or phase1_evidence or (backgrounded and resumed))
             if memory_mode:
+                peak_identity = None
                 remote = f"/sdcard/Android/data/{PROFILE_APP_PACKAGE}/files/phase41c-memory-{run_id}-{iteration}.json"
                 fetched = command(adb, serial, "shell", "cat", remote, check=False)
                 local = output.with_name(f"phase41c-memory-{iteration}.json")
@@ -2181,8 +2316,13 @@ def run_profile_workload(
                     memory_result = analyze(memory_data)
                     if memory_data.get("contract") != "phase41c-memory-v2" or memory_data.get("runId") != run_id or memory_data.get("iteration") != iteration or \
                             memory_data.get("paneCount") != memory_panes or memory_data.get("density") != memory_density or \
-                            memory_data.get("lifecycleReferenceDiagnostics", False) is not lifecycle_reference_diagnostics:
+                            memory_data.get("persistenceOutcomeScope") != "process-cumulative-observed-failure-events-v1" or \
+                            memory_data.get("lifecycleReferenceDiagnostics", False) is not lifecycle_reference_diagnostics or \
+                            memory_data.get("lifecycleDiagnosticMode") != \
+                            (memory_diagnostic_mode if lifecycle_reference_diagnostics else "none"):
                         memory_result = {"passed": False, "evidenceInsufficient": True, "reasons": ["retrieved identity mismatch"]}
+                    elif fetched.returncode == 0:
+                        peak_identity = memory_peak_identity(memory_data)
                 except (ValueError, TypeError, KeyError):
                     memory_result = {"passed": False, "evidenceInsufficient": True, "reasons": ["malformed_or_missing_memory_evidence"]}
                 local.with_suffix(".analysis.json").write_text(json.dumps(memory_result, indent=2), encoding="utf-8")
@@ -2193,6 +2333,8 @@ def run_profile_workload(
                     "iteration": iteration, "measurementFile": local.name, "measurementSha256": _file_sha256(local),
                     "valid": selected_passed, "acceptanceScope": memory_acceptance,
                     "lifecycleReferenceDiagnostics": lifecycle_reference_diagnostics,
+                    "lifecycleDiagnosticMode": memory_diagnostic_mode if lifecycle_reference_diagnostics else "none",
+                    "measuredProcess": peak_identity,
                     "legacyJointPassed": memory_result["passed"], "assessments": memory_result.get("assessments", {}),
                     "reasons": selected.get("reasons", [])})
             measurement_events = [event for event in iteration_events if event.get("event") == "measurement-file"]
@@ -3167,7 +3309,9 @@ def parse_args() -> argparse.Namespace:
                         help="Select lifecycle-only runner verdict; retains legacy joint and system-budget results")
     parser.add_argument("--phase1-evidence", action="store_true", help="One predeclared descriptive baseline; not a final performance gate")
     parser.add_argument("--memory-lifecycle-reference-probe", action="store_true",
-                        help="Bounded weak-reference diagnostic; never accepted as lifecycle evidence")
+                         help="Bounded weak-reference diagnostic; never accepted as lifecycle evidence")
+    parser.add_argument("--memory-diagnostic-mode", choices=("full", "memory-only"), default="full",
+                        help="Diagnostic-only: full existing probes or one category read per closed checkpoint")
     parser.add_argument("--expected-physical-serial")
     parser.add_argument("--expected-build-fingerprint")
     parser.add_argument("--artifacts")
@@ -3190,6 +3334,8 @@ def parse_args() -> argparse.Namespace:
     if args.memory_lifecycle_reference_probe and not (args.suite == "profile-canvas-performance" and
             args.canvas_focused and args.canvas_focused_kind == "memory"):
         parser.error("--memory-lifecycle-reference-probe requires the focused memory workload")
+    if args.memory_diagnostic_mode == "memory-only" and not args.memory_lifecycle_reference_probe:
+        parser.error("--memory-diagnostic-mode memory-only requires --memory-lifecycle-reference-probe")
     args.orientation = orientation_for_suite(args.suite, args.orientation)
     return args
 
@@ -3332,6 +3478,7 @@ def main() -> int:
                 memory_density=getattr(args, "memory_density", 1000),
                 memory_acceptance=getattr(args, "memory_acceptance", "joint"),
                 lifecycle_reference_diagnostics=getattr(args, "memory_lifecycle_reference_probe", False),
+                memory_diagnostic_mode=getattr(args, "memory_diagnostic_mode", "full"),
             )
             if profile_workload else
             run_cold_start_suite(args.adb, serial, run_id, artifacts, *cold_start_suites[args.suite])
@@ -3346,11 +3493,17 @@ def main() -> int:
         if stats_sampler is not None:
             try:
                 stats_sampler.stop()
+            except Exception as error:
+                note_error("stats collection", error)
+            try:
                 (artifacts / "dumpsys" / "meminfo-samples.json").write_text(
                     json.dumps({
                         "scope": "poll-observed-lower-bound-not-continuous-peak",
                         "pollDelaySeconds": stats_sampler.interval_seconds,
                         "thresholdsEvaluated": False,
+                        "collectionMode": "system-server-local-no-app-dump",
+                        "nativeHeapScope": "native-heap-pss-kib-not-allocated-bytes",
+                        "attributionScope": "same-local-dump-pid/device-realtime/categories;descriptive-only-not-atomic-checkpoint",
                         "samples": stats_sampler.memory_samples(),
                     }, indent=2), encoding="utf-8",
                 )
@@ -3362,7 +3515,7 @@ def main() -> int:
             "window.txt": ("shell", "dumpsys", "window", "windows"),
             "display.txt": ("shell", "dumpsys", "display"),
             "gfxinfo.txt": ("shell", "dumpsys", "gfxinfo", APP_PACKAGE),
-            "meminfo.txt": ("shell", "dumpsys", "meminfo", APP_PACKAGE),
+            "meminfo.txt": (*MEMINFO_DUMP_ARGS, APP_PACKAGE),
             "cpuinfo.txt": ("shell", "dumpsys", "cpuinfo"),
         }.items():
             try:
@@ -3553,10 +3706,16 @@ def main() -> int:
     }
     # A short profile workload can finish before the asynchronous sampler's first polling cycle.
     # The final live dumpsys sample remains a valid lower bound for the observed peak.
-    for metric, value in meminfo.items():
-        peak_value = peak_meminfo.get(metric)
-        if value is not None and (peak_value is None or value > peak_value):
-            peak_meminfo[metric] = value
+    if profile_canvas_performance and memory_mode:
+        peak_meminfo = measured_memory_peak(
+            stats_sampler.memory_samples() if stats_sampler is not None else [],
+            [e["measuredProcess"] for e in memory_results if isinstance(e.get("measuredProcess"), dict)],
+            PROFILE_APP_PACKAGE)
+    else:
+        for metric, value in meminfo.items():
+            peak_value = peak_meminfo.get(metric)
+            if value is not None and (peak_value is None or value > peak_value):
+                peak_meminfo[metric] = value
     process_cpu_percent = parse_process_cpu_percent(cpuinfo_text, APP_PACKAGE)
     parsed_log["metrics"]["frame"]["gfxinfoJankyFrames"] = gfxinfo["jankyFrames"]
     parsed_log["metrics"]["frame"]["gfxinfoTotalFrames"] = gfxinfo["totalFrames"]
@@ -3567,7 +3726,7 @@ def main() -> int:
     instrumentation_passed = passed
     if args.suite == "pdf-performance":
         benchmark_valid = bool(benchmark_validity and benchmark_validity.get("benchmarkValid"))
-        final_passed = instrumentation_passed and benchmark_valid and not has_crash and anr_count == 0
+        final_passed = instrumentation_passed and benchmark_valid and not has_crash and anr_count == 0 and run_error is None
     elif profile_workload:
         profile_result = (
             profile_baseline_result if profile_baseline
@@ -3618,6 +3777,7 @@ def main() -> int:
         "gfxinfo": gfxinfo,
         "meminfo": meminfo,
         "peakMeminfo": peak_meminfo,
+        "peakMeminfoScope": "validated-measurement-pid-and-raw-time-window;poll-lower-bound" if profile_canvas_performance and memory_mode else "package-run-poll-lower-bound",
         "processCpuPercent": process_cpu_percent,
         "metrics": parsed_log["metrics"],
         "benchmark": benchmark if args.suite == "pdf-performance" else None,

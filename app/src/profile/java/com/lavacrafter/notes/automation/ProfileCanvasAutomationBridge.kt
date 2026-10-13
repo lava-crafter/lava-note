@@ -14,9 +14,14 @@ internal object ProfileCanvasAutomationBridge {
     private val inkCreations = java.util.concurrent.atomic.AtomicLong()
     private val inkCreationCallers = linkedMapOf<String, Long>()
     private val persistenceJobs = java.util.concurrent.atomic.AtomicInteger()
+    private val persistenceOutcomes = ProfilePersistenceOutcomeProbe()
+    fun persistenceWorkFailed() = persistenceOutcomes.failed()
+    fun persistenceOutcomeSnapshot(): Map<String, Long> = persistenceOutcomes.snapshot()
     fun observePersistenceJob(job: kotlinx.coroutines.Job) {
         persistenceJobs.incrementAndGet()
-        job.invokeOnCompletion { persistenceJobs.decrementAndGet() }
+        persistenceOutcomes.observe(job) {
+            persistenceJobs.decrementAndGet()
+        }
     }
     fun pendingPersistenceJobs(): Int = persistenceJobs.get()
 

@@ -12,8 +12,19 @@ from test_analyze_phase41c_memory import lifecycle_batch
 
 
 class MemoryAcceptanceScopesTest(unittest.TestCase):
+    def test_runner_requires_new_outcome_scope_and_explicit_none_mode(self):
+        for mutate in (lambda d: d.pop("persistenceOutcomeScope"),
+                       lambda d: d.update(persistenceOutcomeScope="unknown")):
+            passed, analysis, _, _ = self.invoke("phase41c-lifecycle", mutate)
+            self.assertFalse(passed)
+            self.assertIn("retrieved identity mismatch", analysis["reasons"])
+        passed, analysis, _, _ = self.invoke("phase41c-lifecycle", lambda d: d.pop("lifecycleDiagnosticMode", None))
+        self.assertFalse(passed)
+        self.assertIn("retrieved identity mismatch", analysis["reasons"])
+
     def invoke(self, scope, mutate=lambda d: None, retrieval_code=0, terminal="measurement-focused-complete", diagnostics=False):
         d = lifecycle_batch()
+        d.update(lifecycleDiagnosticMode="none", lifecycleWeakReferenceDiagnostics=False, artGcProgressDiagnostics=False)
         for row in d["records"]:
             row["pssKb"] = 10**9  # Deliberate 4.1D failure with stable growth.
         mutate(d)
@@ -52,7 +63,8 @@ class MemoryAcceptanceScopesTest(unittest.TestCase):
 
     def test_weak_reference_diagnostic_never_accepted_and_mode_echo_required(self):
         passed, analysis, events, calls = self.invoke("phase41c-lifecycle",
-            lambda d: d.update(lifecycleReferenceDiagnostics=True), diagnostics=True)
+            lambda d: d.update(lifecycleReferenceDiagnostics=True, lifecycleDiagnosticMode="full",
+                               lifecycleWeakReferenceDiagnostics=True, artGcProgressDiagnostics=True), diagnostics=True)
         self.assertFalse(passed)
         self.assertFalse(analysis["assessments"]["phase41cLifecycle"]["passed"])
         self.assertTrue(any("lifecycleReferenceDiagnostics" in call for call in calls))

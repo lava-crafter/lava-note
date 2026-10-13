@@ -514,7 +514,16 @@ internal class RenderMemoryAllocator(
     }
 
     private fun firstEligibleWaiterLocked() = waitingConsumers.entries
-        .filter { it.value.bytes <= effectiveCapFor(it.value.priority) }
+        .filter { (_, request) ->
+            val reclaimable = leases.values.fold(0L) { total, record ->
+                if (record.consumerId in consumers && record.request.reclaimable &&
+                    record.request.priority.order > request.priority.order)
+                    saturatedAdd(total, record.request.bytes) else total
+            }
+            // FIFO applies among requests that can make progress. A protected or
+            // in-flight charge cannot be reclaimed to satisfy an impossible head.
+            request.bytes <= (effectiveCapFor(request.priority) - (grantedBytes - reclaimable)).coerceAtLeast(0L)
+        }
         .minByOrNull { it.value.priority.order }
 
     private fun notifyNextWaiter() = invokeCallbacks(synchronized(lock) { budgetCallbacksLocked() })
