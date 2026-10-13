@@ -87,4 +87,21 @@ class TaskEditorProcessRecoveryTest {
             metadata.delete()
         }
     }
+
+    @Test fun cleanupFailedDraftRecovery() = runBlocking {
+        assumeTrue(args.getString("draftRecoveryStep") == "cleanup")
+        FileTaskDraftStore(File(context.noBackupFilesDir, "tasks/drafts")).clear(sessionId, Long.MAX_VALUE)
+        if (metadata.exists()) {
+            val id = metadata.readText().trim()
+            val db = AppDatabase.getDatabase(context)
+            val repository = TaskRepository(RoomTaskStore(db), targets = libraryTargetResolvers(db.noteDao()))
+            val task = repository.snapshot().tasks[id]
+            if (task != null) {
+                check(task.title == "Process recovery baseline") { "Refusing to clean unrelated task $id" }
+                if (task.deletedAtUtcMillis == null) repository.delete(setOf(id))
+                repository.permanentlyDelete(setOf(id))
+            }
+            metadata.delete()
+        }
+    }
 }

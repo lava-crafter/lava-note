@@ -33,7 +33,7 @@ fun BackupSettingsGroup(
     SettingsGroup(title = stringResource(R.string.settings_backup)) {
         SettingsClickableItem(
             title = "Export Note Library",
-            description = "Create a .zip backup of notes and folders",
+            description = "Back up notes, folders, tasks, boards, links, and both recycle bins to .zip",
             icon = Icons.Default.Download,
             enabled = !uiState.isBusy,
             tag = com.lavacrafter.notes.automation.AutomationTags.settingsExportBackup,
@@ -41,7 +41,7 @@ fun BackupSettingsGroup(
         )
         SettingsClickableItem(
             title = "Import Note Library",
-            description = "Add notes and folders from a .zip backup",
+            description = "Append notes, folders, tasks, boards, links, and recycle bins from .zip",
             icon = Icons.Default.Upload,
             enabled = !uiState.isBusy,
             tag = com.lavacrafter.notes.automation.AutomationTags.settingsImportBackup,

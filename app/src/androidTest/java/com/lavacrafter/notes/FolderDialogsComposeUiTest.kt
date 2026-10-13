@@ -27,6 +27,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -278,9 +280,12 @@ class FolderDialogsComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithContentDescription(
-            composeRule.activity.getString(R.string.home_add_folder),
-        ).performScrollTo().performClick()
+        // The compact expanded sidebar owns a LazyColumn; its header is not composed
+        // until that list scrolls. performScrollTo() cannot discover an absent lazy item.
+        val addFolder = composeRule.activity.getString(R.string.home_add_folder)
+        composeRule.onNodeWithTag(com.lavacrafter.notes.automation.AutomationTags.homeFolderList)
+            .performScrollToNode(hasContentDescription(addFolder))
+        composeRule.onNodeWithContentDescription(addFolder).performClick()
         composeRule.onNodeWithContentDescription(
             composeRule.activity.getString(R.string.home_folder_color_description, "#7B1FA2"),
         ).performScrollTo().performClick()

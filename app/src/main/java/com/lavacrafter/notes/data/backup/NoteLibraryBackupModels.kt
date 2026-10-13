@@ -1,62 +1,79 @@
 package com.lavacrafter.notes.data.backup
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.protobuf.ProtoNumber
 
-internal const val NOTE_LIBRARY_BACKUP_VERSION = 2
+internal const val NOTE_LIBRARY_BACKUP_VERSION = 3
 internal const val NOTE_LIBRARY_BACKUP_MANIFEST_ENTRY = "manifest.pb"
 internal const val NOTE_LIBRARY_BACKUP_NOTES_ROOT = "notes"
 internal const val NOTE_LIBRARY_BACKUP_PREVIEW_FILE_NAME = "preview.png"
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class NoteLibraryBackupManifest(
-    val version: Int = NOTE_LIBRARY_BACKUP_VERSION,
-    val exportedAt: Long,
-    val folders: List<ArchivedFolder>,
-    val notes: List<ArchivedNote>,
-    val pinnedWorkspaces: List<ArchivedWorkspace> = emptyList(),
-    val noteLastSessions: List<ArchivedNoteLastSession> = emptyList(),
+    // Numbers and wire types 1..6 are the original v1/v2 protocol; never reuse them.
+    // An omitted version in legacy protobuf means v2, not the latest writer version.
+    @ProtoNumber(1) val version: Int = 2,
+    @ProtoNumber(2) val exportedAt: Long,
+    @ProtoNumber(3) val folders: List<ArchivedFolder>,
+    @ProtoNumber(4) val notes: List<ArchivedNote>,
+    @ProtoNumber(5) val pinnedWorkspaces: List<ArchivedWorkspace> = emptyList(),
+    @ProtoNumber(6) val noteLastSessions: List<ArchivedNoteLastSession> = emptyList(),
+    @ProtoNumber(7) val taskLibrary: ArchivedTaskLibrary? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ArchivedWorkspace(
-    val snapshotBlob: ByteArray,
+    @ProtoNumber(1) val snapshotBlob: ByteArray,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ArchivedNoteLastSession(
-    val noteId: Long,
-    val stateBlob: ByteArray,
-    val updatedAtUtcMillis: Long,
+    @ProtoNumber(1) val noteId: Long,
+    @ProtoNumber(2) val stateBlob: ByteArray,
+    @ProtoNumber(3) val updatedAtUtcMillis: Long,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ArchivedFolder(
-    val id: Long,
-    val name: String,
-    val parentId: Long? = null,
-    val iconName: String = "folder",
-    val iconColor: String = "#1976D2",
+    @ProtoNumber(1) val id: Long,
+    @ProtoNumber(2) val name: String,
+    @ProtoNumber(3) val parentId: Long? = null,
+    @ProtoNumber(4) val iconName: String = "folder",
+    @ProtoNumber(5) val iconColor: String = "#1976D2",
+    @ProtoNumber(6) val deletedAt: Long? = null,
+    @ProtoNumber(7) val deletionBatchId: String? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ArchivedNote(
-    val id: Long,
-    val title: String,
-    val folderId: Long? = null,
-    val createdAt: Long,
-    val deletedAt: Long? = null,
-    val previewFileName: String? = null,
-    val canvasWidth: Float? = null,
-    val canvasHeight: Float? = null,
-    val canvasPageHeight: Float? = null,
+    @ProtoNumber(1) val id: Long,
+    @ProtoNumber(2) val title: String,
+    @ProtoNumber(3) val folderId: Long? = null,
+    @ProtoNumber(4) val createdAt: Long,
+    @ProtoNumber(5) val deletedAt: Long? = null,
+    @ProtoNumber(6) val previewFileName: String? = null,
+    @ProtoNumber(7) val canvasWidth: Float? = null,
+    @ProtoNumber(8) val canvasHeight: Float? = null,
+    @ProtoNumber(9) val canvasPageHeight: Float? = null,
+    @ProtoNumber(10) val deletionBatchId: String? = null,
 )
 
 data class NoteLibraryBackupExportResult(
     val folderCount: Int,
     val noteCount: Int,
+    val taskCount: Int = 0,
+    val trashedFolderCount: Int = 0,
 )
 
 data class NoteLibraryBackupImportResult(
     val folderCount: Int,
     val noteCount: Int,
+    val taskCount: Int = 0,
+    val trashedFolderCount: Int = 0,
 )

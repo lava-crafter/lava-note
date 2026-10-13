@@ -10,7 +10,29 @@ Room metadata
  -> protobuf / kotlinx.serialization payloads
 ```
 
-Room currently stores note/folder metadata. Heavy note content stays in the note directory owned by `NoteContentFileStore`.
+Room stores note/folder/workspace metadata and the task domain (records, tags, roles,
+boards, classification configuration, memberships, manual orders and references).
+Heavy note content stays in the note directory owned by `NoteContentFileStore`.
+
+## Whole-library backup
+
+The portable ZIP contains `manifest.pb` and `notes/<sourceNoteId>/...`. The current
+writer emits manifest version **3**; readers retain versions 1 and 2, including old
+archives with an omitted default version field. Protobuf field numbers/types from
+the earlier versions are frozen, with new fields appended rather than reordered.
+
+Manifest metadata is read in one Room transaction before streaming files. It includes
+task and directory recycle bins, directory deletion batches, and a versioned task
+library whose references explicitly separate source identity, target kind/identity,
+role and invalidation. Drafts under `noBackupFilesDir` are excluded. Unknown reference
+kinds fail explicitly; attachment files and note-source relationships are not yet
+implemented. Future protocol additions must use new numbered fields/ZIP namespaces.
+
+Import appends new identities, reuses compatible named groups/tags without changing
+local metadata, maps completion meaning to local roles, and protects existing global
+configuration. Invalidated references receive missing identities and cannot reconnect
+to local objects by numeric-ID coincidence. See [`tasks-phase7.md`](./tasks-phase7.md)
+for detailed merge rules, validation and release boundaries.
 
 ## Current note directory layout
 
