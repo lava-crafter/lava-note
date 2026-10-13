@@ -93,7 +93,7 @@
     <string name="home_folder_color_description">文件夹颜色：%1$s</string>
     <string name="home_move_folder">移动文件夹</string>
     <string name="home_delete_folder_title">删除 %1$s？</string>
-    <string name="home_delete_folder_message">此文件夹、所有子文件夹及其中的笔记都将被移除。笔记会移至回收站。</string>
+    <string name="home_delete_folder_message">此文件夹及所有子文件夹将移至回收站，之后可以恢复。</string>
     <string name="home_select_target_folder">选择目标文件夹</string>
     <string name="home_none_all_notes">无（所有笔记）</string>
     <string name="home_folder_icon_folder">文件夹</string>

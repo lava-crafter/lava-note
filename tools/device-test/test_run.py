@@ -14,6 +14,74 @@ run = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(run)
 
 
+class TaskDraftRecoveryRunnerTest(unittest.TestCase):
+    def test_suite_dispatches_exact_steps_and_requires_distinct_pids(self):
+        with tempfile.TemporaryDirectory() as directory:
+            artifacts = Path(directory)
+            calls = []
+
+            def instrument(_adb, _serial, _run_id, suite, output, extra=None):
+                calls.append((suite, extra))
+                output.write_text("OK (1 test)\n" + (
+                    "PHASE3_DRAFT_PREPARED pid=101" if extra["draftRecoveryStep"] == "prepare"
+                    else "PHASE3_DRAFT_RECOVERED pid=202"
+                ))
+                return True
+
+            with patch.object(run, "run_instrumentation", side_effect=instrument), patch.object(run, "command", return_value=SimpleNamespace(returncode=0)) as command:
+                self.assertTrue(run.run_task_draft_recovery_suite("adb", "serial", "run-1", artifacts))
+            self.assertEqual([item[0].split("#")[-1] for item in calls[:2]], [
+                "prepareDraftBeforeHostTerminatesProcess", "assertDraftAfterHostRestartsProcess",
+            ])
+            self.assertEqual(calls[0][1]["draftRunId"], calls[1][1]["draftRunId"])
+            command.assert_called_once()
+            report = json.loads((artifacts / "draft-recovery.json").read_text())
+            self.assertFalse(report["clearBetweenSteps"])
+
+    def test_same_pid_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def instrument(_adb, _serial, _run_id, _suite, output, extra=None):
+                marker = "PREPARED" if extra["draftRecoveryStep"] == "prepare" else "RECOVERED"
+                output.write_text(f"OK (1 test) PHASE3_DRAFT_{marker} pid=101")
+                return True
+
+            with patch.object(run, "run_instrumentation", side_effect=instrument), patch.object(run, "command", return_value=SimpleNamespace(returncode=0)):
+                self.assertFalse(run.run_task_draft_recovery_suite("adb", "serial", "run-1", Path(directory)))
+
+    def test_partial_prepare_failure_still_cleans_up(self):
+        with tempfile.TemporaryDirectory() as directory:
+            steps = []
+            def instrument(_adb, _serial, _run_id, _suite, output, extra=None):
+                steps.append(extra["draftRecoveryStep"])
+                output.write_text("FAILURES!!!" if extra["draftRecoveryStep"] == "prepare" else "OK (1 test)")
+                return extra["draftRecoveryStep"] == "cleanup"
+            with patch.object(run, "run_instrumentation", side_effect=instrument), patch.object(run, "command", return_value=SimpleNamespace(returncode=0)) as command:
+                self.assertFalse(run.run_task_draft_recovery_suite("adb", "serial", "run-1", Path(directory)))
+            self.assertEqual(steps, ["prepare", "cleanup"])
+            command.assert_not_called()
+
+    def test_force_stop_and_cleanup_failures_fail_suite(self):
+        for fail_command, fail_cleanup in ((True, False), (False, True)):
+            with self.subTest(fail_command=fail_command, fail_cleanup=fail_cleanup), tempfile.TemporaryDirectory() as directory:
+                def instrument(_adb, _serial, _run_id, _suite, output, extra=None):
+                    step = extra["draftRecoveryStep"]
+                    output.write_text("FAILURES!!!" if step == "cleanup" and fail_cleanup else
+                                      "OK (1 test) PHASE3_DRAFT_PREPARED pid=1" if step == "prepare" else
+                                      "OK (1 test) PHASE3_DRAFT_RECOVERED pid=2")
+                    return not (step == "cleanup" and fail_cleanup)
+                rc = 1 if fail_command else 0
+                with patch.object(run, "run_instrumentation", side_effect=instrument), patch.object(run, "command", return_value=SimpleNamespace(returncode=rc)):
+                    self.assertFalse(run.run_task_draft_recovery_suite("adb", "serial", "run-1", Path(directory)))
+
+    def test_missing_pid_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def instrument(_adb, _serial, _run_id, _suite, output, extra=None):
+                output.write_text("OK (1 test)")
+                return True
+            with patch.object(run, "run_instrumentation", side_effect=instrument), patch.object(run, "command", return_value=SimpleNamespace(returncode=0)):
+                self.assertFalse(run.run_task_draft_recovery_suite("adb", "serial", "run-1", Path(directory)))
+
+
 class PdfPerformanceParserTest(unittest.TestCase):
     @staticmethod
     def demand(
@@ -527,6 +595,31 @@ class PdfPerformanceParserTest(unittest.TestCase):
 
 
 class DeviceEnvironmentTest(unittest.TestCase):
+    def test_phase8_navigation_exercises_shared_editor_with_compact_large_font_dark_theme(self):
+        args = run.instrumentation_args("run-visual", "tasks-navigation-phase8")
+        self.assertEqual("com.lavacrafter.notes.tasks.TaskNavigationDeviceTest", args[args.index("class") + 1])
+        for key, value in {"taskWindow": "compact", "taskFontScale": "1.8", "taskTheme": "dark", "taskVisualRun": "run-visual"}.items():
+            self.assertEqual(value, args[args.index(key) + 1])
+
+    def test_task_timezone_restoration_is_verified_even_after_test_process_failure(self):
+        original = {"timezone": "Asia/Seoul", "autoTimeZone": "1"}
+        with patch.object(run, "command", return_value=SimpleNamespace(returncode=0)), \
+                patch.object(run, "snapshot_task_timezone", return_value=original):
+            self.assertEqual({"timezoneRestored": True, "autoTimeZoneRestored": True}, run.restore_task_timezone("adb", "serial", original))
+        with patch.object(run, "command", return_value=SimpleNamespace(returncode=1)), \
+                patch.object(run, "snapshot_task_timezone", return_value=original):
+            self.assertFalse(all(run.restore_task_timezone("adb", "serial", original).values()))
+        with patch.object(run, "command", return_value=SimpleNamespace(returncode=0)), \
+                patch.object(run, "snapshot_task_timezone", return_value={"timezone": "UTC", "autoTimeZone": "0"}):
+            self.assertFalse(all(run.restore_task_timezone("adb", "serial", original).values()))
+
+    def test_phase8_tasks_suite_selects_real_scale_tests_and_opts_into_timezone_changes(self):
+        args = run.instrumentation_args("run", "tasks-phase8")
+        self.assertIn("com.lavacrafter.notes.tasks.TaskPhase8DeviceTest", args[args.index("class") + 1])
+        self.assertIn("com.lavacrafter.notes.tasks.TaskScaleBoardDeviceTest", args[args.index("class") + 1])
+        self.assertEqual("true", args[args.index("phase8DeviceSettings") + 1])
+        self.assertNotIn("clearPackageData", args)
+
     def test_suite_orientation_defaults_and_landscape_mapping(self):
         self.assertEqual("portrait", run.orientation_for_suite("all"))
         self.assertEqual("portrait", run.orientation_for_suite("smoke"))

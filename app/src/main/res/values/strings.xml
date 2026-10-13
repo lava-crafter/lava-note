@@ -24,4 +24,13 @@
     <string name="lava_menu_submenu_collapsed">Collapsed</string>
     <string name="canvas_pull_to_add_page">Pull up to add a page</string>
     <string name="canvas_release_to_add_page">Release to add a page</string>
+    <string name="trash_restore_to">Restore to…</string>
+    <string name="trash_delete_folder_title">Delete folder permanently?</string>
+    <string name="trash_delete_folder_message">Permanently delete %1$s and all contents, including items already in Trash?</string>
+    <string name="trash_restore_default_prompt">Restore to the original location when available, otherwise to the root?</string>
+    <string name="trash_parent">Parent</string>
+    <string name="home_cleanup_committed_failure">Deletion committed, but file or cache cleanup failed. You can retry cleanup.</string>
+    <string name="workspace_note_unavailable">This note is in Trash or has been deleted and cannot be opened.</string>
+    <string name="home_retry_cleanup">Retry cleanup</string>
+    <string name="home_operation_failed">Operation failed.</string>
 </resources>

@@ -29,6 +29,7 @@ import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.BrushSettingsSnapshot
 import com.lavacrafter.notes.data.MathPageStateStore
 import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.data.tasks.TaskTargetLifecycle
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.NotePageDefaults
 import com.lavacrafter.notes.data.PageMetadataStore
@@ -90,14 +91,19 @@ class WorkspaceBrushSettingsDeviceTest {
         val repository = WorkspaceRepository(database.workspaceDao())
         workspace = WorkspaceViewModel(database.noteDao(), container.appPreferences, repository,
             MathPageStateStore(container.noteContentRepository, repository))
-        library = WorkspaceLibraryViewModel(LibraryRepository(database.noteDao(), fileStore, container.appPreferences))
+        library = WorkspaceLibraryViewModel(
+            LibraryRepository(
+                database.noteDao(), fileStore, container.appPreferences,
+                database, TaskTargetLifecycle(database),
+            ),
+        )
         viewModels.put("workspace", workspace)
         viewModels.put("library", library)
-        compose.runOnUiThread {
+        runBlocking { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
             workspace.openStandaloneNote(noteIds[0])
             paneA = workspace.state.value.focusedPaneId
             paneB = checkNotNull(workspace.splitPaneWithNote(paneA, SplitDirection.Right, noteIds[1]))
-        }
+        } }
     }
 
     @After
@@ -159,8 +165,10 @@ class WorkspaceBrushSettingsDeviceTest {
             val pen = container.canvasBrushController.state.penPresets[0]
             pen.rename("新分屏")
             container.canvasBrushController.state.markPenEdited(pen.id)
-            checkNotNull(workspace.splitPaneWithNote(paneB, SplitDirection.Bottom, noteIds[2]))
         }
+        runBlocking { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            checkNotNull(workspace.splitPaneWithNote(paneB, SplitDirection.Bottom, noteIds[2]))
+        } }
         waitForCanvasCount(3)
         openPenPanel()
         compose.onNodeWithTag("pen-preset-${BrushPresetId.DefaultPen1.value}").assertTextContains("新分屏")

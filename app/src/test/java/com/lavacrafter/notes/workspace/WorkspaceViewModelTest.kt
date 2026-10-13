@@ -47,6 +47,7 @@ class WorkspaceViewModelTest {
             .build()
         blockingDao = BlockingWorkspaceDao(database.workspaceDao())
         repository = WorkspaceRepository(blockingDao) { currentTimeMillis }
+        runBlocking { insertNotes(1L, 2L, 3L, 4L, 5L, 6L) }
         viewModel = createViewModel(context)
     }
 
@@ -65,7 +66,7 @@ class WorkspaceViewModelTest {
     }
 
     @Test
-    fun returningFromMathWithoutSelectionRefreshesCanvasAsDoesConfirmingAnEmbed() {
+    fun returningFromMathWithoutSelectionRefreshesCanvasAsDoesConfirmingAnEmbed() = runBlocking {
         assertEquals(OpenNoteResult.Opened, viewModel.openNote(1L))
         val target = MathEmbedReturnTarget(
             noteId = 1L,
@@ -710,6 +711,75 @@ class WorkspaceViewModelTest {
         }
 
         assertTrue(viewModel.managerState.value.workspaces.isEmpty())
+    }
+
+    @Test fun newOpenStandaloneAndSplitRejectTrashAndMissingNotesWithoutChangingWorkspace() = runBlocking {
+        val note = requireNotNull(database.noteDao().getNoteById(1))
+        database.noteDao().updateNote(note.copy(deletedAt = 100))
+        val before = viewModel.managerState.value
+        assertEquals(OpenNoteResult.Unavailable, viewModel.openStandaloneNote(1))
+        assertEquals(OpenNoteResult.Unavailable, viewModel.openNote(1))
+        assertEquals(OpenNoteResult.Unavailable, viewModel.openStandaloneNote(9999))
+        assertEquals(before, viewModel.managerState.value)
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(2))
+        val active = viewModel.state.value
+        assertEquals(null, viewModel.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 1))
+        assertEquals(active, viewModel.state.value)
+    }
+
+    @Test fun restoredTrashTabsStayPresentAndRefreshAfterRestoreButPermanentRemovalClosesOnlyMissingTab() = runBlocking {
+        val note = requireNotNull(database.noteDao().getNoteById(1))
+        database.noteDao().updateNote(note.copy(deletedAt = 100))
+        val persisted = workspaceWithNotes(1, 2)
+        repository.save(persisted)
+        awaitMain { viewModel.catalogWorkspaces.value.any { it.workspaceId == persisted.workspaceId } }
+        viewModel.activateWorkspace(persisted.workspaceId)
+        val tab = viewModel.state.value.tabs.values.first { it.noteId == 1L }
+        assertEquals(WorkspaceTabAvailability.InTrash, tab.availability)
+        assertEquals(OpenNoteResult.Unavailable, viewModel.openNote(1))
+        assertTrue(tab.tabId in viewModel.state.value.tabs)
+        database.noteDao().updateNote(note)
+        awaitMain { viewModel.state.value.tabs[tab.tabId]?.availability == WorkspaceTabAvailability.Available }
+        assertEquals(2, viewModel.state.value.tabs.size)
+        database.noteDao().deleteNote(note)
+        awaitMain { tab.tabId !in viewModel.state.value.tabs }
+        assertEquals(listOf(2L), viewModel.state.value.tabs.values.map { it.noteId })
+    }
+
+    @Test fun newOpenRejectsAnActiveNoteUnderDeletedFolderUntilItIsExtracted() = runBlocking {
+        val folderId = database.noteDao().insertFolder(com.lavacrafter.notes.data.FolderEntity(name = "Trash", deletedAt = 100))
+        val note = requireNotNull(database.noteDao().getNoteById(1))
+        database.noteDao().updateNote(note.copy(folderId = folderId))
+        assertEquals(OpenNoteResult.Unavailable, viewModel.openNote(1))
+        database.noteDao().updateNote(note.copy(folderId = null))
+        assertEquals(OpenNoteResult.Opened, viewModel.openNote(1))
+    }
+
+    @Test fun suspendedSidebarOpenCannotOpenIntoAnotherWorkspaceAfterFocusSwitch() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val dao = object : com.lavacrafter.notes.data.NoteDao by database.noteDao() {
+            override suspend fun getNoteById(id: Long): NoteEntity? {
+                if (id == 2L) { entered.complete(Unit); release.await() }
+                return database.noteDao().getNoteById(id)
+            }
+        }
+        val context = RuntimeEnvironment.getApplication()
+        val guarded = WorkspaceViewModel(dao, AppPreferences(context), repository,
+            com.lavacrafter.notes.data.MathPageStateStore(
+                com.lavacrafter.notes.data.NoteContentRepository(context, com.lavacrafter.notes.manager.StrokeManager()), repository))
+        val store = androidx.lifecycle.ViewModelStore().also { it.put("guarded", guarded) }
+        try {
+            assertEquals(OpenNoteResult.Opened, guarded.openStandaloneNote(1))
+            val pending = async { guarded.openNote(2) }
+            entered.await()
+            assertEquals(OpenNoteResult.Opened, guarded.openStandaloneNote(3))
+            val switched = guarded.state.value
+            release.complete(Unit)
+            assertEquals(OpenNoteResult.Unavailable, pending.await())
+            assertEquals(switched, guarded.state.value)
+            assertEquals(listOf(3L), guarded.state.value.tabs.values.map { it.noteId })
+        } finally { release.complete(Unit); store.clear() }
     }
 
     private fun workspaceWithNotes(vararg noteIds: Long): WorkspaceState {

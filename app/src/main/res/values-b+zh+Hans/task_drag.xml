@@ -1,0 +1,15 @@
+<resources>
+    <string name="task_drag_invalid">没有有效落点</string>
+    <string name="task_drag_ready">松开以移动</string>
+    <string name="task_drag_move">移动 / 排序</string>
+    <string name="task_drag_end">此分区底部</string>
+    <string name="task_drag_before">放在之前：%1$s</string>
+    <string name="task_selection_start">多选任务</string>
+    <string name="task_selection_end">退出多选</string>
+    <string name="task_selection_all">全选当前可见任务</string>
+    <string name="task_selection_clear">清空选择</string>
+    <string name="task_selection_count">已选 %1$d / 可见 %2$d（含弱化任务）</string>
+    <string name="task_selection_actions">批量操作</string>
+    <string name="task_member_actions">标签 / 看板 / 截止时间</string>
+    <string name="task_selection_toggle">选择任务：%1$s</string>
+</resources>

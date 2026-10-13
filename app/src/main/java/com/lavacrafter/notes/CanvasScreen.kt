@@ -193,6 +193,7 @@ internal fun CanvasScreen(
     onNavigateBack: () -> Unit = {},
     handleSystemBack: Boolean = true,
     notesSidebarContent: (@Composable () -> Unit)? = null,
+    tasksSidebarContent: (@Composable () -> Unit)? = null,
     retainedDocumentState: com.lavacrafter.notes.canvas.CanvasDocumentState? = null,
     retainedCanvasUiState: com.lavacrafter.notes.canvas.CanvasUiState? = null,
     initialCanvasViewport: com.lavacrafter.notes.workspace.CanvasViewportSnapshot? = null,
@@ -2763,6 +2764,7 @@ internal fun CanvasScreen(
                     }
                 },
                 notesContent = notesSidebarContent,
+                tasksContent = tasksSidebarContent,
                 showSidebarToggle = !hostWorkspaceChrome && !isHorizontalToolbarDocked,
                 readingModeActive = readingMode,
                 workspaceSidebarState = workspaceSidebarState,

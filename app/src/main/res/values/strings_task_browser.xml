@@ -1,0 +1,20 @@
+<resources>
+    <string name="task_browser_manage">Manage</string><string name="task_browser_new">New task</string>
+    <string name="task_browser_search">Search title and description</string><string name="task_browser_all">All</string>
+    <string name="task_browser_open">Open</string><string name="task_browser_completed">Completed</string>
+    <string name="task_browser_today">Today</string><string name="task_browser_clear">Clear date</string>
+    <string name="task_browser_dismiss">Dismiss</string><string name="task_browser_copy">Copy</string>
+    <string name="task_browser_restore">Restore</string><string name="task_browser_permanent_delete">Delete forever</string>
+    <string name="task_browser_delete">Delete</string><string name="task_browser_confirm_title">Delete permanently?</string>
+    <string name="task_browser_confirm_delete">This task cannot be recovered after permanent deletion.</string>
+    <string name="task_browser_cancel">Cancel</string>
+    <string name="task_browser_title">Tasks</string><string name="task_browser_filters">Filters</string>
+    <string name="task_browser_hide_filters">Hide filters</string><string name="task_browser_date">Date (YYYY-MM-DD)</string>
+    <string name="task_browser_set">Set</string><string name="task_browser_invalid_date">Enter a valid date in YYYY-MM-DD format.</string>
+    <string name="task_browser_board">Board</string><string name="task_browser_grouped">Grouped</string>
+    <string name="task_browser_trash">Trash</string><string name="task_browser_sort">Sort</string>
+    <string name="task_browser_sort_manual">Manual</string><string name="task_browser_sort_due">Due date</string>
+    <string name="task_browser_sort_created">Created</string><string name="task_browser_sort_modified">Modified</string>
+    <string name="task_browser_sort_title">Title</string><string name="task_browser_disabled">disabled</string>
+    <string name="task_browser_highlight_label">Highlighted date: %1$s (other tasks remain visible)</string>
+</resources>

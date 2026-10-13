@@ -270,6 +270,7 @@ internal fun BoxScope.CanvasOverlayLayer(
     onCreateNoteBranchFromCurrent: (String) -> Unit,
     onCreateEmptyNoteBranch: (String) -> Unit,
     notesContent: (@Composable () -> Unit)? = null,
+    tasksContent: (@Composable () -> Unit)? = null,
     showSidebarToggle: Boolean = true,
     readingModeActive: Boolean = false,
     workspaceSidebarState: CanvasSidebarHostState? = null,
@@ -313,6 +314,7 @@ internal fun BoxScope.CanvasOverlayLayer(
                 if (workspaceSidebarState != null) workspaceSidebarState.mode = mode else localSidebarMode = mode
             },
             notesContent = notesContent,
+            tasksContent = tasksContent,
             onPageSelected = onPageSelected,
             onInsertPageAfter = onInsertPageAfter,
             onDuplicatePage = onDuplicatePage,
@@ -614,6 +616,7 @@ internal fun BoxScope.CanvasSidebarLayer(
     sidebarMode: CanvasSidebarMode,
     onSidebarModeChange: (CanvasSidebarMode) -> Unit,
     notesContent: (@Composable () -> Unit)?,
+    tasksContent: (@Composable () -> Unit)?,
     onPageSelected: (Int) -> Unit,
     onInsertPageAfter: (pageId: Long, pageIndex: Int) -> Unit,
     onDuplicatePage: (pageId: Long, pageIndex: Int) -> Unit,
@@ -662,6 +665,7 @@ internal fun BoxScope.CanvasSidebarLayer(
                     mode = sidebarMode,
                     onModeChange = onSidebarModeChange,
                     notesContent = notesContent ?: {},
+                    tasksContent = tasksContent ?: {},
                     pagesContent = {
                         if (sidebarVisible && sidebarMode == CanvasSidebarMode.Pages) {
                             PageThumbnailList(

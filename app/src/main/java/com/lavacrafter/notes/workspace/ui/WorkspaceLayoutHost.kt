@@ -88,6 +88,7 @@ internal fun WorkspaceLayoutHost(
     onWorkspaceSidebarContent: (PaneId, CanvasSidebarContent?) -> Unit,
     readingTabId: TabId? = null,
     onReadingModeChanged: (TabId, Boolean) -> Unit = { _, _ -> },
+    taskSidebarContent: (@Composable (PaneId, Long) -> Unit)? = null,
 ) {
     when (node) {
         is WorkspaceLayoutNode.Pane -> WorkspacePaneHost(
@@ -95,7 +96,7 @@ internal fun WorkspaceLayoutHost(
             brushController, noteDao, folders, notes, selectedFolderId, onFolderSelected, onPreviewPathUpdated,
             onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
             workspaceSidebarState, workspaceToolbarBounds, onWorkspaceToolbarBoundsChanged,
-            onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged,
+            onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged, taskSidebarContent,
         )
         is WorkspaceLayoutNode.Split -> {
             val first: @Composable BoxScope.() -> Unit = {
@@ -104,7 +105,7 @@ internal fun WorkspaceLayoutHost(
                     strokeManager, contentRepository, appPreferences, brushController, noteDao, folders, notes, selectedFolderId,
                     onFolderSelected, onPreviewPathUpdated, onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
                     workspaceSidebarState, workspaceToolbarBounds, onWorkspaceToolbarBoundsChanged,
-                    onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged,
+                    onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged, taskSidebarContent,
                 )
             }
             val second: @Composable BoxScope.() -> Unit = {
@@ -113,7 +114,7 @@ internal fun WorkspaceLayoutHost(
                     strokeManager, contentRepository, appPreferences, brushController, noteDao, folders, notes, selectedFolderId,
                     onFolderSelected, onPreviewPathUpdated, onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
                     workspaceSidebarState, workspaceToolbarBounds, onWorkspaceToolbarBoundsChanged,
-                    onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged,
+                    onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged, taskSidebarContent,
                 )
             }
             WorkspaceSplitContainer(

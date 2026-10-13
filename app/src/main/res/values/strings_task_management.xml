@@ -1,0 +1,21 @@
+<resources>
+    <string name="task_management_title">Task management</string><string name="task_management_boards">Boards</string><string name="task_management_groups">Tag groups</string><string name="task_management_roles">Status roles</string>
+    <string name="task_management_rename">Rename</string><string name="task_management_delete">Delete</string><string name="task_management_dates">Dates</string><string name="task_management_apply">Apply</string>
+    <string name="task_management_columns">Visible columns (edit name or hide)</string><string name="task_management_save_column">Save name</string><string name="task_management_hide_column">Hide</string><string name="task_management_default_column">Default new-task column key (blank for none)</string>
+    <string name="task_management_new_board">New board name</string><string name="task_management_create">Create</string><string name="task_management_name">Name</string><string name="task_management_multiple">Allow multiple selections</string><string name="task_management_new_group">Create tag group</string>
+    <string name="task_management_new_tag">New tag name</string><string name="task_management_color_optional">Optional color</string><string name="task_management_save">Save</string><string name="task_management_disable">Disable</string><string name="task_management_enable">Enable</string>
+    <string name="task_management_completed">Completed tag</string><string name="task_management_default_status">Default status tag</string>
+    <string name="task_management_single">Single selection (type is fixed)</string>
+    <string name="task_management_protected_role">Choose a replacement in Status roles before disabling or deleting.</string>
+    <string name="task_management_fixed_roles">The global board and status group identities are fixed. Completion is assigned by the selected tag.</string>
+    <string name="task_management_keep">Keep</string>
+    <string name="task_management_delete_message">Remove this configuration? Tasks are not deleted. Referenced groups require reclassification first.</string>
+    <string name="task_management_none">No default column</string>
+    <string name="task_management_fallback">Unclassified (always available)</string>
+    <string name="task_management_up">Move up</string>
+    <string name="task_management_down">Move down</string>
+    <string name="task_management_show_column">Show column: %1$s</string>
+    <string name="task_management_default_label">Default new-task column</string>
+    <string name="task_management_undated">No due date</string>
+    <string name="task_management_date_input">Default date (YYYY-MM-DD)</string>
+</resources>

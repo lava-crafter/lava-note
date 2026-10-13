@@ -13,6 +13,9 @@ There is no active roadmap or long-term implementation plan in this repository.
 - [`testing.md`](./testing.md) — test strategy and coverage boundaries.
 - [`test-guide.md`](./test-guide.md) — executable local and device-test commands.
 - [`ui-semantic-naming.md`](./ui-semantic-naming.md) — stable UI automation naming contract.
+- [`tasks-phase6.md`](./tasks-phase6.md) — note Tasks sidebar, reverse references and validation boundaries (#109).
+- [`tasks-phase7.md`](./tasks-phase7.md) — v3 whole-library backup, legacy compatibility and identity-safe append import (#109).
+- [`tasks-phase8.md`](./tasks-phase8.md) — scale/device acceptance, cross-process draft recovery and explicit release gate (#109).
 
 ## Detailed manuals
 

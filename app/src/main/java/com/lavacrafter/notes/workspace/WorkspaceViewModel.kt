@@ -23,6 +23,7 @@ private const val NOTE_ID_QUERY_BATCH_SIZE = 900
 
 sealed interface WorkspaceEvent {
     data object MaxDocuments : WorkspaceEvent
+    data object NoteUnavailable : WorkspaceEvent
 }
 
 class WorkspaceViewModel(
@@ -87,15 +88,9 @@ class WorkspaceViewModel(
         viewModelScope.launch {
             workspaceRepository.cleanupLegacySingleTabWorkspaces()
             launch {
-                workspaceRepository.observeAll().collect { workspaces ->
-                    val noteIds = workspaces.flatMap { workspace ->
-                        workspace.tabs.values.map { it.noteId }
-                    }.distinct()
-                    val notesById = if (noteIds.isEmpty()) {
-                        emptyMap()
-                    } else {
-                        loadNotesByIds(noteIds)
-                    }
+                kotlinx.coroutines.flow.combine(workspaceRepository.observeAll(), noteDao.observeAllNoteMetadata()) { workspaces, notes ->
+                    workspaces to notes.associateBy { it.id }
+                }.collect { (workspaces, notesById) ->
                     val reconciled = workspaces.map { reconcileNotes(it, notesById) }
                     _catalogWorkspaces.value = reconciled
                     workspacePersistenceMutex.withLock {
@@ -114,6 +109,25 @@ class WorkspaceViewModel(
                     reconcileNotes(workspace, notesById)
                 }
             }
+            launch {
+                noteDao.observeAllNoteMetadata().collect {
+                    // Reload referenced identities on a signal, and rebase onto current runtime state.
+                    // A stale initial Flow snapshot must not close a note opened after it was queried.
+                    val checkedIds = _managerState.value.workspaces.values.flatMap { workspace -> workspace.tabs.values.map { it.noteId } }.toSet()
+                    if (checkedIds.isEmpty()) return@collect
+                    val notes = loadNotesByIds(checkedIds.toList())
+                    val manager = _managerState.value
+                    val updated = manager.workspaces.mapValues { (_, workspace) -> reconcileNotes(workspace, notes, checkedIds) }
+                    if (updated != manager.workspaces) {
+                        _managerState.value = WorkspaceManagerState(manager.activeWorkspaceId, updated)
+                        updated[controller.state.workspaceId]?.let {
+                            controller = WorkspaceController(it)
+                            _state.value = it
+                        }
+                        reconcileSessionRegistry()
+                    }
+                }
+            }
         }
     }
 
@@ -127,7 +141,21 @@ class WorkspaceViewModel(
             .flatMap { batch -> noteDao.getNotesByIds(batch) }
             .associateBy(NoteEntity::id)
 
-    fun openNote(noteId: Long): OpenNoteResult {
+    private val noteTargets = com.lavacrafter.notes.data.tasks.libraryTargetResolvers(noteDao)
+
+    private suspend fun availableNote(noteId: Long): com.lavacrafter.notes.references.ResolvedTarget? {
+        val target = noteTargets.resolve(com.lavacrafter.notes.references.ObjectIdentity(com.lavacrafter.notes.references.ObjectKinds.NOTE, noteId.toString()))
+        if (target.availability == com.lavacrafter.notes.references.TargetAvailability.ACTIVE) return target
+        _events.tryEmit(WorkspaceEvent.NoteUnavailable)
+        return null
+    }
+
+    suspend fun openNote(noteId: Long): OpenNoteResult {
+        val workspaceId = controller.state.workspaceId
+        val paneId = controller.state.focusedPaneId
+        val note = availableNote(noteId) ?: return OpenNoteResult.Unavailable
+        // Resolution suspends. Do not redirect an old sidebar click into a newly focused workspace/pane.
+        if (controller.state.workspaceId != workspaceId || controller.state.focusedPaneId != paneId) return OpenNoteResult.Unavailable
         val existingInPane = controller.state.panes[controller.state.focusedPaneId]
             ?.tabIds
             ?.any { controller.state.tabs[it]?.noteId == noteId } == true
@@ -136,22 +164,16 @@ class WorkspaceViewModel(
             return OpenNoteResult.MaxDocuments
         }
         val result = controller.openNoteInFocusedPane(noteId)
+        note.title?.let { controller.updateDocumentTitle(noteId, it) }
         publish()
         if (result == OpenNoteResult.MaxDocuments) _events.tryEmit(WorkspaceEvent.MaxDocuments)
-        if (result == OpenNoteResult.Opened) {
-            viewModelScope.launch {
-                noteDao.getNoteById(noteId)?.title?.let {
-                    controller.updateDocumentTitle(noteId, it)
-                    publish()
-                }
-            }
-        }
         return result
     }
-    fun openStandaloneNote(
+    suspend fun openStandaloneNote(
         noteId: Long,
         notifyOnMaxDocuments: Boolean = true,
     ): OpenNoteResult {
+        val note = availableNote(noteId) ?: return OpenNoteResult.Unavailable
         if (_managerState.value.globalTabCount >= MAX_OPEN_TABS) {
             if (notifyOnMaxDocuments) _events.tryEmit(WorkspaceEvent.MaxDocuments)
             return OpenNoteResult.MaxDocuments
@@ -165,6 +187,7 @@ class WorkspaceViewModel(
         )
         val result = standalone.createNewTab(noteId)
         if (result != OpenNoteResult.Opened) return result
+        note.title?.let { standalone.updateDocumentTitle(noteId, it) }
         controller = standalone
         val workspace = standalone.state
         _state.value = workspace
@@ -173,29 +196,19 @@ class WorkspaceViewModel(
             _managerState.value.workspaces + (workspace.workspaceId to workspace),
         )
         sessionRegistry.workspaceRuntime(workspace.workspaceId)
-        viewModelScope.launch {
-            noteDao.getNoteById(noteId)?.title?.let { title ->
-                controller.updateDocumentTitle(noteId, title)
-                publish()
-            }
-        }
         return result
     }
     fun focusPane(paneId: PaneId) {
         if (controller.focusPane(paneId)) publish()
     }
-    fun splitPaneWithNote(paneId: PaneId, direction: SplitDirection, noteId: Long): PaneId? {
+    suspend fun splitPaneWithNote(paneId: PaneId, direction: SplitDirection, noteId: Long): PaneId? {
+        val workspaceId = controller.state.workspaceId
+        val note = availableNote(noteId) ?: return null
+        if (controller.state.workspaceId != workspaceId) return null
         if (_managerState.value.globalTabCount >= MAX_OPEN_TABS) return null
         val newPaneId = controller.splitPaneWithNote(paneId, direction, noteId)
+        note.title?.let { controller.updateDocumentTitle(noteId, it) }
         publish()
-        if (newPaneId != null) {
-            viewModelScope.launch {
-                noteDao.getNoteById(noteId)?.title?.let {
-                    controller.updateDocumentTitle(noteId, it)
-                    publish()
-                }
-            }
-        }
         return newPaneId
     }
     fun allowedDropTargets(paneId: PaneId, noteId: Long): Set<SplitDirection> =
@@ -209,12 +222,13 @@ class WorkspaceViewModel(
         return targetWorkspace.layout.allowedSplitDirections(paneId)
     }
 
-    fun moveStandaloneTabIntoWorkspace(
+    suspend fun moveStandaloneTabIntoWorkspace(
         source: WorkspaceTabRef,
         targetWorkspaceId: WorkspaceId,
         targetPaneId: PaneId,
         direction: SplitDirection,
     ): PaneId? {
+        availableNote(source.noteId) ?: return null
         val manager = _managerState.value
         val sourceWorkspace = manager.workspaces[source.workspaceId] ?: return null
         val targetWorkspace = manager.workspaces[targetWorkspaceId] ?: return null
@@ -525,9 +539,10 @@ class WorkspaceViewModel(
         val pending = _recoveryWorkspace.value ?: return
         viewModelScope.launch {
             if (restore) {
-                controller = WorkspaceController(pending)
-                _state.value = pending
-                _managerState.value = WorkspaceManagerState(pending.workspaceId, mapOf(pending.workspaceId to pending))
+                val restored = reconcileNotes(pending, loadNotesByIds(pending.tabs.values.map { it.noteId }.distinct()))
+                controller = WorkspaceController(restored)
+                _state.value = restored
+                _managerState.value = WorkspaceManagerState(restored.workspaceId, mapOf(restored.workspaceId to restored))
             }
             workspaceRepository.markForegroundDirty(pending.workspaceId, false)
             _recoveryWorkspace.value = null
@@ -1006,9 +1021,11 @@ class WorkspaceViewModel(
     private fun reconcileNotes(
         restored: WorkspaceState,
         notesById: Map<Long, com.lavacrafter.notes.data.NoteEntity>,
+        checkedIds: Set<Long> = restored.tabs.values.map { it.noteId }.toSet(),
     ): WorkspaceState {
         val restoredController = WorkspaceController(restored)
         restored.tabs.values.toList().forEach { tab ->
+            if (tab.noteId !in checkedIds) return@forEach
             val note = notesById[tab.noteId]
             val paneId = restoredController.state.panes.values
                 .firstOrNull { tab.tabId in it.tabIds }

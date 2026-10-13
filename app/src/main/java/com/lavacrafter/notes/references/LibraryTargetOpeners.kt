@@ -1,0 +1,30 @@
+package com.lavacrafter.notes.references
+
+import com.lavacrafter.notes.workspace.OpenNoteResult
+import com.lavacrafter.notes.workspace.WorkspaceViewModel
+
+/** UI-scoped current adapters. Navigation/back-stack ownership remains with the parent screen. */
+fun libraryTargetOpeners(
+    resolvers: TargetResolvers,
+    workspace: WorkspaceViewModel,
+    showWorkspace: () -> Unit,
+    showFolder: (Long) -> Unit,
+): TargetOpeners = TargetOpeners(resolvers, listOf(
+    object : TargetOpener {
+        override val kind = ObjectKinds.NOTE
+        override suspend fun open(target: ResolvedTarget) {
+            val id = requireNotNull(target.identity.id.toLongOrNull())
+            val result = if (workspace.managerState.value.activeWorkspaceId == null) workspace.openStandaloneNote(id)
+                else workspace.openNote(id)
+            when (result) {
+                OpenNoteResult.Opened, OpenNoteResult.Activated -> showWorkspace()
+                OpenNoteResult.Unavailable -> error("Note is unavailable")
+                OpenNoteResult.MaxDocuments -> error("Maximum open notes reached")
+            }
+        }
+    },
+    object : TargetOpener {
+        override val kind = ObjectKinds.FOLDER
+        override suspend fun open(target: ResolvedTarget) { showFolder(requireNotNull(target.identity.id.toLongOrNull())) }
+    },
+))

@@ -162,4 +162,5 @@ sealed interface OpenNoteResult {
     data object Opened : OpenNoteResult
     data object Activated : OpenNoteResult
     data object MaxDocuments : OpenNoteResult
+    data object Unavailable : OpenNoteResult
 }

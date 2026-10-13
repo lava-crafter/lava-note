@@ -98,6 +98,7 @@ fun AppSidebar(
     onFolderSelected: (Long?) -> Unit,
     onAddFolder: (String, Long?, String, String) -> Unit,
     onSettingsClick: () -> Unit,
+    onTasksClick: () -> Unit = {},
     onFolderLongClick: (FolderEntity) -> Unit = {},
 ) {
     var showAddFolderDialog by remember { mutableStateOf(false) }
@@ -163,6 +164,7 @@ fun AppSidebar(
                 isExpanded = isExpanded,
                 selectedFolderId = selectedFolderId,
                 onFolderSelected = onFolderSelected,
+                onTasksClick = onTasksClick,
                 itemsPadding = itemsPadding,
             )
         }
@@ -192,6 +194,7 @@ fun AppSidebar(
                             isExpanded = true,
                             selectedFolderId = selectedFolderId,
                             onFolderSelected = onFolderSelected,
+                            onTasksClick = onTasksClick,
                             itemsPadding = itemsPadding,
                         )
                     }
@@ -301,7 +304,17 @@ private fun SidebarDestinations(
     selectedFolderId: Long?,
     onFolderSelected: (Long?) -> Unit,
     itemsPadding: Modifier,
+    onTasksClick: () -> Unit,
 ) {
+    LavaTooltip(text = stringResource(R.string.task_entry_title)) {
+        NavigationDrawerItem(
+            label = { if (isExpanded) Text(stringResource(R.string.task_entry_title)) },
+            selected = false,
+            onClick = onTasksClick,
+            icon = { Icon(Icons.Default.Schedule, contentDescription = stringResource(R.string.task_entry_title)) },
+            modifier = itemsPadding.heightIn(min = 48.dp),
+        )
+    }
     LavaTooltip(text = stringResource(R.string.home_folder)) {
         NavigationDrawerItem(
             label = { if (isExpanded) Text(stringResource(R.string.home_folder)) },

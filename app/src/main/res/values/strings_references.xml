@@ -1,0 +1,4 @@
+<resources>
+    <string name="reference_kind_note">Note</string>
+    <string name="reference_kind_folder">Folder</string>
+</resources>

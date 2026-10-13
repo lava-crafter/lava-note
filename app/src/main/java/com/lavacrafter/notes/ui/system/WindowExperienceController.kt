@@ -21,6 +21,7 @@ import androidx.activity.ComponentActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import java.util.WeakHashMap
 
 class WindowExperienceSession(
     private val restoreAction: () -> Unit,
@@ -31,8 +32,12 @@ class WindowExperienceSession(
 }
 
 object WindowExperienceController {
+    // Navigation transitions can briefly compose two immersive routes in the same window.
+    // Releasing the outgoing route must not show bars over the incoming route.
+    private val immersiveOwners = WeakHashMap<ComponentActivity, Int>()
 
     fun enterImmersive(activity: ComponentActivity): WindowExperienceSession {
+        immersiveOwners[activity] = (immersiveOwners[activity] ?: 0) + 1
         val window = activity.window
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val controller = WindowInsetsControllerCompat(window, window.decorView)
@@ -40,10 +45,20 @@ object WindowExperienceController {
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller.hide(WindowInsetsCompat.Type.systemBars())
 
+        var restored = false
         return WindowExperienceSession {
-            WindowCompat.setDecorFitsSystemWindows(window, true)
-            WindowInsetsControllerCompat(window, window.decorView)
-                .show(WindowInsetsCompat.Type.systemBars())
+            if (!restored) {
+                restored = true
+                val remaining = (immersiveOwners[activity] ?: 1) - 1
+                if (remaining > 0) {
+                    immersiveOwners[activity] = remaining
+                } else {
+                    immersiveOwners.remove(activity)
+                    WindowCompat.setDecorFitsSystemWindows(window, true)
+                    WindowInsetsControllerCompat(window, window.decorView)
+                        .show(WindowInsetsCompat.Type.systemBars())
+                }
+            }
         }
     }
 

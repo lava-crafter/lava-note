@@ -29,7 +29,7 @@ class BackupViewModel(
         }
         runBackupOperation("Export") {
             val result = backupService.exportTo(uri)
-            "Exported ${result.noteCount} notes and ${result.folderCount} folders."
+            "Exported ${result.noteCount} notes, ${result.folderCount} folders (${result.trashedFolderCount} in trash), and ${result.taskCount} tasks (including trash)."
         }
     }
 
@@ -40,7 +40,7 @@ class BackupViewModel(
         }
         runBackupOperation("Import") {
             val result = backupService.importFrom(uri)
-            "Imported ${result.noteCount} notes and ${result.folderCount} folders."
+            "Imported ${result.noteCount} notes, ${result.folderCount} folders (${result.trashedFolderCount} in trash), and ${result.taskCount} tasks (including trash)."
         }
     }
 

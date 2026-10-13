@@ -1,0 +1,20 @@
+<resources>
+    <string name="task_browser_manage">管理</string><string name="task_browser_new">新建任务</string>
+    <string name="task_browser_search">搜索标题和描述</string><string name="task_browser_all">全部</string>
+    <string name="task_browser_open">未完成</string><string name="task_browser_completed">已完成</string>
+    <string name="task_browser_today">今天</string><string name="task_browser_clear">清除日期</string>
+    <string name="task_browser_dismiss">关闭</string><string name="task_browser_copy">复制</string>
+    <string name="task_browser_restore">恢复</string><string name="task_browser_permanent_delete">永久删除</string>
+    <string name="task_browser_delete">删除</string><string name="task_browser_confirm_title">永久删除？</string>
+    <string name="task_browser_confirm_delete">永久删除后将无法恢复此任务。</string>
+    <string name="task_browser_cancel">取消</string>
+    <string name="task_browser_title">任务</string><string name="task_browser_filters">筛选</string>
+    <string name="task_browser_hide_filters">隐藏筛选</string><string name="task_browser_date">日期 (YYYY-MM-DD)</string>
+    <string name="task_browser_set">设置</string><string name="task_browser_invalid_date">请输入有效的 YYYY-MM-DD 日期。</string>
+    <string name="task_browser_board">看板</string><string name="task_browser_grouped">分组</string>
+    <string name="task_browser_trash">回收站</string><string name="task_browser_sort">排序</string>
+    <string name="task_browser_sort_manual">手动</string><string name="task_browser_sort_due">截止日期</string>
+    <string name="task_browser_sort_created">创建时间</string><string name="task_browser_sort_modified">修改时间</string>
+    <string name="task_browser_sort_title">标题</string><string name="task_browser_disabled">已停用</string>
+    <string name="task_browser_highlight_label">突出日期：%1$s（其他任务仍显示）</string>
+</resources>

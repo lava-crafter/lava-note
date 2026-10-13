@@ -109,6 +109,14 @@ class AdvancedPressureSettingsComposeUiTest {
         assertEquals(0.2f, saved().minPressure, 0f)
         assertEquals(AdvancedPressureSettings(), brushState.penPresets[0].pressureSettings)
         assertEquals(BrushPresetId.DefaultPen1, brushState.selectedPenPresetId)
+        // A default 0.68..1 dp preview can be subpixel at its midpoint; its RGB is
+        // then coverage-composited with the background, not the opaque pen color.
+        // Exercise real width controls and make an interior color sample unambiguous.
+        setEndpoint("pressure-width-max-handle", 8f)
+        setEndpoint("pressure-width-min-handle", 4f)
+        assertEquals(4f, saved().minWidth, 0f)
+        assertEquals(8f, saved().maxWidth, 0f)
+        assertEquals(AdvancedPressureSettings(), brushState.penPresets[0].pressureSettings)
         composeRule.onNodeWithTag("pressure-width-preview").performScrollTo()
         capture("pen-blue-width")
         val preview = composeRule.onNodeWithTag("pressure-width-preview").captureToImage().toPixelMap()
