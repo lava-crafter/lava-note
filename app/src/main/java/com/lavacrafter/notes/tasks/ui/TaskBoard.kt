@@ -121,7 +121,7 @@ internal fun TaskBoard(state: TaskBrowserState, columns: List<ProjectedColumn>, 
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         Text(taskColumnTitle(column), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                             color = if (column.highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-                        if (state.view.mode != TaskViewMode.TRASH) TextButton(onClick = { onNew(column.key) }) { Text(stringResource(R.string.task_browser_new)) }
+                        if (state.view.mode != TaskViewMode.TRASH) OutlinedButton(onClick = { onNew(column.key) }) { Text(stringResource(R.string.task_browser_new)) }
                     }
                     LazyColumn(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { controller.listBounds[column.key] = it.boundsInRoot() },
                         state = list, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -150,7 +150,7 @@ internal fun TaskBoard(state: TaskBrowserState, columns: List<ProjectedColumn>, 
                 Column(Modifier.padding(8.dp)) {
                     Text(drag.baseline.snapshot?.tasks?.get(drag.taskId)?.title.orEmpty(), maxLines = 2)
                     Text(stringResource(if (controller.landing == null) R.string.task_drag_invalid else R.string.task_drag_ready), style = MaterialTheme.typography.labelMedium)
-                    TextButton(onClick = controller::cancel, modifier = Modifier.testTag("task-drag-cancel")) { Text(stringResource(R.string.task_browser_cancel)) }
+                    OutlinedButton(onClick = controller::cancel, modifier = Modifier.testTag("task-drag-cancel")) { Text(stringResource(R.string.task_browser_cancel)) }
                 }
             }
         }

@@ -6,6 +6,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -19,6 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.assertCountEquals
@@ -55,6 +59,45 @@ import org.junit.Test
 class WorkspaceChromeHostComposeUiTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun collapsedTabsStayAtRightEdgeAndAvoidDockedToolbars() {
+        var edge by mutableStateOf(ToolbarDockEdge.NONE)
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                WorkspaceChromeHost(
+                    sidebarContent = null,
+                    chromeContent = CanvasHostedChromeContent(
+                        dockEdge = edge, dockedRegionThickness = 64.dp,
+                        toolbarContent = {
+                            Box(if (edge == ToolbarDockEdge.RIGHT) {
+                                Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(64.dp).testTag("phase1-docked-toolbar")
+                            } else {
+                                Modifier.fillMaxWidth().height(64.dp).testTag("phase1-docked-toolbar")
+                            })
+                        }, overlayContent = {},
+                    ),
+                    workspaceTabsOverlayVisible = true,
+                    workspaceTabsOverlayContent = { Box(Modifier.size(48.dp).testTag("phase1-reveal")) },
+                    modifier = Modifier.fillMaxSize().testTag("phase1-chrome-host"),
+                    content = {},
+                )
+            }
+        }
+        for (dock in listOf(ToolbarDockEdge.NONE, ToolbarDockEdge.TOP, ToolbarDockEdge.RIGHT)) {
+            composeRule.runOnIdle { edge = dock }
+            val reveal = composeRule.onNodeWithTag("phase1-reveal").getUnclippedBoundsInRoot()
+            val host = composeRule.onNodeWithTag("phase1-chrome-host").getUnclippedBoundsInRoot()
+            assertTrue(reveal.left >= host.left && reveal.right <= host.right)
+            assertTrue(reveal.top >= host.top && reveal.bottom <= host.bottom)
+            assertTrue(reveal.left > host.left + (host.right - host.left) / 2)
+            if (dock != ToolbarDockEdge.NONE) {
+                val toolbar = composeRule.onNodeWithTag("phase1-docked-toolbar").getUnclippedBoundsInRoot()
+                if (dock == ToolbarDockEdge.TOP) assertTrue(reveal.top >= toolbar.bottom)
+                else assertTrue(reveal.right <= toolbar.left)
+            }
+        }
+    }
 
     @Test
     fun focusChangeRebindsSingleSidebarAndChromeInstance() {

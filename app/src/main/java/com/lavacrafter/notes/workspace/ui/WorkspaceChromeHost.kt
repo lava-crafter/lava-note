@@ -12,6 +12,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -220,8 +225,12 @@ internal fun WorkspaceChromeHost(
         if (workspaceTabsOverlayVisible) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = if (dockEdge == ToolbarDockEdge.TOP) dockedRegionThickness else 0.dp),
+                    .align(Alignment.TopEnd)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End))
+                    .padding(
+                        top = 6.dp + if (dockEdge == ToolbarDockEdge.TOP) dockedRegionThickness else 0.dp,
+                        end = 6.dp + if (dockEdge == ToolbarDockEdge.RIGHT) dockedRegionThickness else 0.dp,
+                    ),
                 content = workspaceTabsOverlayContent,
             )
         }

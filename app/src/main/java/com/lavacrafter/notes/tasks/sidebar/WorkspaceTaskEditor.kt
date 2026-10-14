@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.tasks.sidebar
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
@@ -46,7 +47,8 @@ internal fun WorkspaceTaskEditor(
         BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             val sideDetail = windowClass.width == LavaWindowWidthClass.EXPANDED && maxWidth >= 960.dp
             Surface(modifier = Modifier.align(if (sideDetail) Alignment.CenterEnd else Alignment.Center)
-                .width(if (sideDetail) 640.dp else maxWidth).fillMaxHeight(), color = MaterialTheme.colorScheme.surface) {
+                .width(if (sideDetail) 640.dp else maxWidth).fillMaxHeight(), color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
                 TaskEditorRoute(editor, windowClass, onClose = onClose, onSaved = {}, onOpenTarget = {
                     onOpenTarget(it)
                     // Opening a material already passed the shared Save / Discard / Stay guard.

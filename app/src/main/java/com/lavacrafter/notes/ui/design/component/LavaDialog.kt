@@ -1,10 +1,11 @@
 package com.lavacrafter.notes.ui.design.component
 
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -41,7 +42,7 @@ fun LavaDialog(
         },
         dismissButton = resolvedDismissLabel.let { label ->
             {
-                TextButton(
+                OutlinedButton(
                     onClick = onDismissRequest,
                     shape = MaterialTheme.shapes.small,
                 ) {
@@ -50,16 +51,17 @@ fun LavaDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            Button(
                 onClick = onConfirm,
                 enabled = confirmEnabled,
                 shape = MaterialTheme.shapes.small,
                 colors = if (destructive) {
-                    ButtonDefaults.textButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error,
+                    ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
                     )
                 } else {
-                    ButtonDefaults.textButtonColors()
+                    ButtonDefaults.buttonColors()
                 },
             ) {
                 Text(resolvedConfirmLabel)

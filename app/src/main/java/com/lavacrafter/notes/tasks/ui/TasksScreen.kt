@@ -45,23 +45,24 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
   LaunchedEffect(visibleIds, state.loading) { if (!state.loading) selected = selected.filter { it in visibleIds } }
   LaunchedEffect(session.boardId, state.view) { batchIds = null; move = null }
   fun toggle(id: String) { selected = if (id in selected) selected - id else selected + id }
+ Surface(Modifier.fillMaxSize(), color=MaterialTheme.colorScheme.surface) {
  BoxWithConstraints(Modifier.fillMaxSize()) {
  val cardWidth=when { maxWidth<300.dp -> maxWidth; windowClass.width.name=="COMPACT" -> (maxWidth*.85f).coerceAtLeast(280.dp); else -> maxWidth.coerceIn(300.dp,360.dp) }
  Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement=Arrangement.spacedBy(8.dp)) {
   FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp),verticalArrangement=Arrangement.Center) {
-   TextButton(onClick=onBack){Text("‹")}
+   OutlinedButton(onClick=onBack){Text("‹")}
    var boardMenu by remember { mutableStateOf(false) }
-   Box { TextButton(onClick={boardMenu=true}){Text(state.board?.name ?: stringResource(R.string.task_browser_title))}; DropdownMenu(boardMenu,{boardMenu=false}) { snap?.boards?.values?.forEach { b -> DropdownMenuItem(text={Text(b.name)},onClick={boardMenu=false;onSelectBoard(b.id)}) } } }
-   TextButton(onClick=onManage){Text(stringResource(R.string.task_browser_manage))}; if(state.view.mode!=TaskViewMode.TRASH) TextButton(onClick={onNew(null)}){Text(stringResource(R.string.task_browser_new))}
-    TextButton(onClick={filtersOpen=!filtersOpen}){Text(stringResource(if(filtersOpen) R.string.task_browser_hide_filters else R.string.task_browser_filters))}
-    if(state.view.mode != TaskViewMode.TRASH) TextButton(onClick={selecting=!selecting;selected=emptyList()}, modifier=Modifier.testTag("task-select-mode")) { Text(stringResource(if(selecting) R.string.task_selection_end else R.string.task_selection_start)) }
+   Box { OutlinedButton(onClick={boardMenu=true}){Text(state.board?.name ?: stringResource(R.string.task_browser_title))}; DropdownMenu(boardMenu,{boardMenu=false}) { snap?.boards?.values?.forEach { b -> DropdownMenuItem(text={Text(b.name)},onClick={boardMenu=false;onSelectBoard(b.id)}) } } }
+   OutlinedButton(onClick=onManage){Text(stringResource(R.string.task_browser_manage))}; if(state.view.mode!=TaskViewMode.TRASH) Button(onClick={onNew(null)}, modifier=Modifier.testTag("task-new")){Text(stringResource(R.string.task_browser_new))}
+    OutlinedButton(onClick={filtersOpen=!filtersOpen}){Text(stringResource(if(filtersOpen) R.string.task_browser_hide_filters else R.string.task_browser_filters))}
+    if(state.view.mode != TaskViewMode.TRASH) OutlinedButton(onClick={selecting=!selecting;selected=emptyList()}, modifier=Modifier.testTag("task-select-mode")) { Text(stringResource(if(selecting) R.string.task_selection_end else R.string.task_selection_start)) }
   }
   if(selecting && state.view.mode != TaskViewMode.TRASH) {
    Text(stringResource(R.string.task_selection_count, selectedIds.size, visibleIds.size), modifier=Modifier.testTag("task-selection-count"))
    FlowRow {
-    TextButton(onClick={selected=visibleIds.toList()}, enabled=!state.busy, modifier=Modifier.testTag("task-select-all")) { Text(stringResource(R.string.task_selection_all)) }
-    TextButton(onClick={selected=emptyList()}) { Text(stringResource(R.string.task_selection_clear)) }
-    TextButton(onClick={batchIds=selectedIds}, enabled=selectedIds.isNotEmpty() && !state.busy, modifier=Modifier.testTag("task-batch-actions")) { Text(stringResource(R.string.task_selection_actions)) }
+    OutlinedButton(onClick={selected=visibleIds.toList()}, enabled=!state.busy, modifier=Modifier.testTag("task-select-all")) { Text(stringResource(R.string.task_selection_all)) }
+    OutlinedButton(onClick={selected=emptyList()}) { Text(stringResource(R.string.task_selection_clear)) }
+    Button(onClick={batchIds=selectedIds}, enabled=selectedIds.isNotEmpty() && !state.busy, modifier=Modifier.testTag("task-batch-actions")) { Text(stringResource(R.string.task_selection_actions)) }
    }
   }
   if(filtersOpen) OutlinedTextField(session.search,onSearch,Modifier.fillMaxWidth(),label={Text(stringResource(R.string.task_browser_search))},singleLine=true)
@@ -70,20 +71,20 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
    FilterChip(session.completed==null,{onCompleted(null)},label={Text(stringResource(R.string.task_browser_all))})
    FilterChip(session.completed==false,{onCompleted(false)},label={Text(stringResource(R.string.task_browser_open))})
    FilterChip(session.completed==true,{onCompleted(true)},label={Text(stringResource(R.string.task_browser_completed))})
-   TextButton(onClick={onHighlight(DateHighlight.Today)}){Text(stringResource(R.string.task_browser_today))}
+   OutlinedButton(onClick={onHighlight(DateHighlight.Today)}){Text(stringResource(R.string.task_browser_today))}
    OutlinedTextField(dateInput,{dateInput=it;dateError=false},Modifier.width(145.dp),label={Text(stringResource(R.string.task_browser_date))},isError=dateError,singleLine=true)
-   TextButton(onClick={val date=runCatching { LocalDate.parse(dateInput) }.getOrNull(); if(date==null) dateError=true else {dateError=false;onHighlight(DateHighlight.Selected(date))}}){Text(stringResource(R.string.task_browser_set))}
-   TextButton(onClick={onHighlight(DateHighlight.None)}){Text(stringResource(R.string.task_browser_clear))}
+   Button(onClick={val date=runCatching { LocalDate.parse(dateInput) }.getOrNull(); if(date==null) dateError=true else {dateError=false;onHighlight(DateHighlight.Selected(date))}}){Text(stringResource(R.string.task_browser_set))}
+   OutlinedButton(onClick={onHighlight(DateHighlight.None)}){Text(stringResource(R.string.task_browser_clear))}
    if(dateError) Text(stringResource(R.string.task_browser_invalid_date),color=MaterialTheme.colorScheme.error)
   }
   }
   Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement=Arrangement.spacedBy(4.dp)) {
     if(filtersOpen) snap?.tags?.values?.forEach { tag -> FilterChip(tag.id in session.requiredTagIds,{onTags(if(tag.id in session.requiredTagIds) session.requiredTagIds-tag.id else session.requiredTagIds+tag.id)},label={Text(tag.name + if(tag.enabled) "" else " · " + stringResource(R.string.task_browser_disabled))}) }
-   var viewMenu by remember { mutableStateOf(false) }; Box { TextButton(onClick={viewMenu=true}){Text(stringResource(when(state.view.mode){TaskViewMode.BOARD->R.string.task_browser_board;TaskViewMode.GROUPED->R.string.task_browser_grouped;TaskViewMode.TRASH->R.string.task_browser_trash}))}; DropdownMenu(viewMenu,{viewMenu=false}) { TaskViewMode.entries.forEach { m -> DropdownMenuItem(text={Text(stringResource(when(m){TaskViewMode.BOARD->R.string.task_browser_board;TaskViewMode.GROUPED->R.string.task_browser_grouped;TaskViewMode.TRASH->R.string.task_browser_trash}))},onClick={viewMenu=false;if(m==TaskViewMode.GROUPED) groupMenu=true else onView(m,null)}) } } }
+   var viewMenu by remember { mutableStateOf(false) }; Box { OutlinedButton(onClick={viewMenu=true}){Text(stringResource(when(state.view.mode){TaskViewMode.BOARD->R.string.task_browser_board;TaskViewMode.GROUPED->R.string.task_browser_grouped;TaskViewMode.TRASH->R.string.task_browser_trash}))}; DropdownMenu(viewMenu,{viewMenu=false}) { TaskViewMode.entries.forEach { m -> DropdownMenuItem(text={Text(stringResource(when(m){TaskViewMode.BOARD->R.string.task_browser_board;TaskViewMode.GROUPED->R.string.task_browser_grouped;TaskViewMode.TRASH->R.string.task_browser_trash}))},onClick={viewMenu=false;if(m==TaskViewMode.GROUPED) groupMenu=true else onView(m,null)}) } } }
    if(groupMenu) DropdownMenu(true,{groupMenu=false}) { snap?.groups?.values?.forEach { g -> DropdownMenuItem(text={Text(g.name)},onClick={groupMenu=false;onView(TaskViewMode.GROUPED,g.id)}) } }
-   var sortMenu by remember { mutableStateOf(false) }; Box { TextButton(onClick={sortMenu=true}){Text(stringResource(R.string.task_browser_sort))}; DropdownMenu(sortMenu,{sortMenu=false}) { TaskSort.entries.forEach { s -> DropdownMenuItem(text={Text(stringResource(when(s){TaskSort.MANUAL->R.string.task_browser_sort_manual;TaskSort.DUE->R.string.task_browser_sort_due;TaskSort.CREATED->R.string.task_browser_sort_created;TaskSort.MODIFIED->R.string.task_browser_sort_modified;TaskSort.TITLE->R.string.task_browser_sort_title}))},onClick={sortMenu=false;onSort(s)}) } } }
+   var sortMenu by remember { mutableStateOf(false) }; Box { OutlinedButton(onClick={sortMenu=true}){Text(stringResource(R.string.task_browser_sort))}; DropdownMenu(sortMenu,{sortMenu=false}) { TaskSort.entries.forEach { s -> DropdownMenuItem(text={Text(stringResource(when(s){TaskSort.MANUAL->R.string.task_browser_sort_manual;TaskSort.DUE->R.string.task_browser_sort_due;TaskSort.CREATED->R.string.task_browser_sort_created;TaskSort.MODIFIED->R.string.task_browser_sort_modified;TaskSort.TITLE->R.string.task_browser_sort_title}))},onClick={sortMenu=false;onSort(s)}) } } }
   }
-  state.error?.let { Text(it,color=MaterialTheme.colorScheme.error); TextButton(onClick=onDismissError){Text(stringResource(R.string.task_browser_dismiss))} }
+  state.error?.let { Text(it,color=MaterialTheme.colorScheme.error); OutlinedButton(onClick=onDismissError){Text(stringResource(R.string.task_browser_dismiss))} }
    if(state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
    if(session.highlight != null) Text(stringResource(R.string.task_browser_highlight_label,
        if(session.highlight == "today") time.today().toString() else session.highlight), style = MaterialTheme.typography.labelMedium)
@@ -113,6 +114,7 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
    confirm?.let { id -> LavaDialog(title=stringResource(R.string.task_browser_confirm_title),text=stringResource(R.string.task_browser_confirm_delete),confirmLabel=stringResource(R.string.task_browser_delete),dismissLabel=stringResource(R.string.task_browser_cancel),destructive=true,onDismissRequest={confirm=null},onConfirm={confirm=null;onPermanentDelete(id)}) }
    batchIds?.let { ids -> TaskBatchDialog(state, ids, { operations -> onBatch(ids, operations); batchIds=null }, { batchIds=null }, time) }
    move?.let { (id, column) -> TaskMoveDialog(state, id, column, time, onDrop, { move=null }) }
+ }
  }
 }
 
@@ -144,14 +146,14 @@ private fun TaskBrowserCard(item: ProjectedTask, state: TaskBrowserState, time: 
                 " · " + stringResource(R.string.task_browser_disabled), style = MaterialTheme.typography.labelSmall) }
             Row(Modifier.horizontalScroll(rememberScrollState())) {
                 if (trash) {
-                    TextButton(enabled = !state.busy, onClick = { onRestore(task.id) }) { Text(stringResource(R.string.task_browser_restore)) }
-                    TextButton(enabled = !state.busy, onClick = { onConfirmDelete(task.id) }) { Text(stringResource(R.string.task_browser_permanent_delete)) }
+                    OutlinedButton(enabled = !state.busy, onClick = { onRestore(task.id) }) { Text(stringResource(R.string.task_browser_restore)) }
+                    OutlinedButton(enabled = !state.busy, onClick = { onConfirmDelete(task.id) }) { Text(stringResource(R.string.task_browser_permanent_delete)) }
                 } else {
                     if (!selecting) {
-                        TextButton(enabled = !state.busy, onClick = { onCopy(task.id) }) { Text(stringResource(R.string.task_browser_copy)) }
-                        TextButton(enabled = !state.busy, onClick = { onDelete(task.id) }) { Text(stringResource(R.string.task_browser_delete)) }
-                        TextButton(enabled = !state.busy, onClick = onActions) { Text(stringResource(R.string.task_member_actions)) }
-                        onMove?.let { action -> TextButton(enabled = !state.busy, onClick = action) { Text(stringResource(R.string.task_drag_move)) } }
+                        OutlinedButton(enabled = !state.busy, onClick = { onCopy(task.id) }) { Text(stringResource(R.string.task_browser_copy)) }
+                        OutlinedButton(enabled = !state.busy, onClick = { onDelete(task.id) }) { Text(stringResource(R.string.task_browser_delete)) }
+                        OutlinedButton(enabled = !state.busy, onClick = onActions) { Text(stringResource(R.string.task_member_actions)) }
+                        onMove?.let { action -> OutlinedButton(enabled = !state.busy, onClick = action) { Text(stringResource(R.string.task_drag_move)) } }
                     }
                 }
             }

@@ -3,6 +3,8 @@ package com.lavacrafter.notes.tasks.ui
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -69,7 +71,7 @@ fun TasksRoute(viewModel: TasksViewModel, factory: AppViewModelFactory, windowCl
                 onLeaveCancelled = { afterClose = null })
         }
     }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         val availableWidth = maxWidth
         if (editor == null) browser()
         else if (windowClass.width == LavaWindowWidthClass.EXPANDED && maxWidth >= 960.dp) {

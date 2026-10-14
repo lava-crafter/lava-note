@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.tasks.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -32,7 +33,8 @@ fun TaskManagementDialog(state: TaskBrowserState, onExecute: (suspend TaskReposi
         if (selectedGroup !in data.groups) selectedGroup = data.roles.statusGroupId
     }
     Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = MaterialTheme.shapes.extraLarge, tonalElevation = 6.dp) {
+        Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), tonalElevation = 0.dp) {
             Column(Modifier.fillMaxWidth().imePadding().heightIn(max = (LocalConfiguration.current.screenHeightDp * .8f).dp)
                 .verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.task_management_title), style = MaterialTheme.typography.headlineSmall)
@@ -49,8 +51,8 @@ fun TaskManagementDialog(state: TaskBrowserState, onExecute: (suspend TaskReposi
                             var name by rememberSaveable(board.name) { mutableStateOf(board.name) }
                             OutlinedTextField(name, { name = it }, label = { Text(stringResource(R.string.task_management_name)) }, enabled = enabled, modifier = Modifier.fillMaxWidth())
                             FlowRow {
-                                TextButton(enabled = enabled && name.isNotBlank(), onClick = { onExecute { renameBoard(board.id, name) } }) { Text(stringResource(R.string.task_management_rename)) }
-                                if (board.id != data.roles.globalBoardId) TextButton(enabled = enabled, onClick = { confirmedAction = { deleteBoard(board.id) } }) { Text(stringResource(R.string.task_management_delete)) }
+                                OutlinedButton(enabled = enabled && name.isNotBlank(), onClick = { onExecute { renameBoard(board.id, name) } }) { Text(stringResource(R.string.task_management_rename)) }
+                                if (board.id != data.roles.globalBoardId) OutlinedButton(enabled = enabled, onClick = { confirmedAction = { deleteBoard(board.id) } }) { Text(stringResource(R.string.task_management_delete)) }
                             }
                             val scopes = listOf(TaskScopes.DATES to stringResource(R.string.task_management_dates)) + data.groups.values.map { TaskScopes.tags(it.id) to it.name }
                             ManagementChoice(scopes, board.activeScope, enabled) { scope -> onExecute { classifyBoard(board.id, scope) } }
@@ -61,7 +63,7 @@ fun TaskManagementDialog(state: TaskBrowserState, onExecute: (suspend TaskReposi
                         var scope by rememberSaveable { mutableStateOf(TaskScopes.DATES) }
                         OutlinedTextField(name, { name = it }, label = { Text(stringResource(R.string.task_management_new_board)) }, enabled = enabled, modifier = Modifier.fillMaxWidth())
                         ManagementChoice(listOf(TaskScopes.DATES to stringResource(R.string.task_management_dates)) + data.groups.values.map { TaskScopes.tags(it.id) to it.name }, scope, enabled) { scope = it }
-                        TextButton(enabled = enabled && name.isNotBlank(), onClick = { onExecute { createBoard(name, scope) } }) { Text(stringResource(R.string.task_management_create)) }
+                        Button(enabled = enabled && name.isNotBlank(), onClick = { onExecute { createBoard(name, scope) } }) { Text(stringResource(R.string.task_management_create)) }
                     }
                     1 -> {
                         ManagementChoice(data.groups.values.map { it.id to it.name }, selectedGroup, enabled) { selectedGroup = it }
@@ -70,8 +72,8 @@ fun TaskManagementDialog(state: TaskBrowserState, onExecute: (suspend TaskReposi
                             var name by rememberSaveable(group.name) { mutableStateOf(group.name) }
                             OutlinedTextField(name, { name = it }, enabled = enabled, modifier = Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.task_management_name)) })
                             FlowRow {
-                                TextButton(enabled = enabled && name.isNotBlank(), onClick = { onExecute { renameGroup(group.id, name) } }) { Text(stringResource(R.string.task_management_rename)) }
-                                if (group.id != data.roles.statusGroupId) TextButton(enabled = enabled, onClick = { confirmedAction = { deleteGroup(group.id) } }) { Text(stringResource(R.string.task_management_delete)) }
+                                OutlinedButton(enabled = enabled && name.isNotBlank(), onClick = { onExecute { renameGroup(group.id, name) } }) { Text(stringResource(R.string.task_management_rename)) }
+                                if (group.id != data.roles.statusGroupId) OutlinedButton(enabled = enabled, onClick = { confirmedAction = { deleteGroup(group.id) } }) { Text(stringResource(R.string.task_management_delete)) }
                             }
                             data.tags.values.filter { it.groupId == group.id }.forEach { tag -> key(tag.id) {
                                 var tagName by rememberSaveable(tag.name) { mutableStateOf(tag.name) }
@@ -80,22 +82,22 @@ fun TaskManagementDialog(state: TaskBrowserState, onExecute: (suspend TaskReposi
                                 OutlinedTextField(color, { color = it }, enabled = enabled, modifier = Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.task_management_color_optional)) })
                                 val protected = tag.id == data.roles.completedTagId || tag.id == data.roles.defaultTagId
                                 FlowRow {
-                                    TextButton(enabled = enabled && tagName.isNotBlank(), onClick = { onExecute { updateTag(tag.id, tagName, tag.enabled, color.ifBlank { null }) } }) { Text(stringResource(R.string.task_management_save)) }
-                                    TextButton(enabled = enabled && !protected, onClick = { onExecute { updateTag(tag.id, tag.name, !tag.enabled, tag.color) } }) { Text(stringResource(if (tag.enabled) R.string.task_management_disable else R.string.task_management_enable)) }
-                                    TextButton(enabled = enabled && !protected, onClick = { confirmedAction = { deleteTag(tag.id) } }) { Text(stringResource(R.string.task_management_delete)) }
+                                    Button(enabled = enabled && tagName.isNotBlank(), onClick = { onExecute { updateTag(tag.id, tagName, tag.enabled, color.ifBlank { null }) } }) { Text(stringResource(R.string.task_management_save)) }
+                                    OutlinedButton(enabled = enabled && !protected, onClick = { onExecute { updateTag(tag.id, tag.name, !tag.enabled, tag.color) } }) { Text(stringResource(if (tag.enabled) R.string.task_management_disable else R.string.task_management_enable)) }
+                                    OutlinedButton(enabled = enabled && !protected, onClick = { confirmedAction = { deleteTag(tag.id) } }) { Text(stringResource(R.string.task_management_delete)) }
                                 }
                                 if (protected) Text(stringResource(R.string.task_management_protected_role), style = MaterialTheme.typography.labelMedium)
                             } }
                             var newTag by rememberSaveable { mutableStateOf("") }
                             OutlinedTextField(newTag, { newTag = it }, enabled = enabled, modifier = Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.task_management_new_tag)) })
-                            TextButton(enabled = enabled && newTag.isNotBlank(), onClick = { onExecute { createTag(group.id, newTag) } }) { Text(stringResource(R.string.task_management_create)) }
+                            Button(enabled = enabled && newTag.isNotBlank(), onClick = { onExecute { createTag(group.id, newTag) } }) { Text(stringResource(R.string.task_management_create)) }
                         } }
                         HorizontalDivider()
                         var groupName by rememberSaveable { mutableStateOf("") }
                         var multiple by rememberSaveable { mutableStateOf(false) }
                         OutlinedTextField(groupName, { groupName = it }, enabled = enabled, modifier = Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.task_management_new_group)) })
                         Row { Checkbox(multiple, { multiple = it }, enabled = enabled); Text(stringResource(R.string.task_management_multiple)) }
-                        TextButton(enabled = enabled && groupName.isNotBlank(), onClick = { onExecute { createGroup(groupName, if (multiple) TagSelection.MULTIPLE else TagSelection.SINGLE) } }) { Text(stringResource(R.string.task_management_create)) }
+                        Button(enabled = enabled && groupName.isNotBlank(), onClick = { onExecute { createGroup(groupName, if (multiple) TagSelection.MULTIPLE else TagSelection.SINGLE) } }) { Text(stringResource(R.string.task_management_create)) }
                     }
                     2 -> {
                         Text(stringResource(R.string.task_management_fixed_roles))
@@ -112,7 +114,7 @@ fun TaskManagementDialog(state: TaskBrowserState, onExecute: (suspend TaskReposi
                             Text(data.tags[id]?.name.orEmpty())
                             ManagementChoice(listOf("keep" to stringResource(R.string.task_management_keep), "disable" to stringResource(R.string.task_management_disable), "delete" to stringResource(R.string.task_management_delete)), fates[id] ?: "keep", enabled) { fates = fates + (id to it) }
                         }
-                        TextButton(enabled = enabled, onClick = {
+                        OutlinedButton(enabled = enabled, onClick = {
                             val deletion = oldRoles.filterTo(mutableSetOf()) { fates[it] == "delete" }
                             val disable = oldRoles.filterTo(mutableSetOf()) { fates[it] == "disable" }
                             val operation: suspend TaskRepository.() -> Unit = { replaceRoles(completed, defaultTag, deletion, disable) }
@@ -120,7 +122,7 @@ fun TaskManagementDialog(state: TaskBrowserState, onExecute: (suspend TaskReposi
                         }) { Text(stringResource(R.string.task_management_save)) }
                     }
                 }
-                TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+                OutlinedButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
             }
         }
     }
@@ -158,14 +160,14 @@ private fun BoardColumns(data: TaskSnapshot, board: TaskBoard, enabled: Boolean,
             var label by rememberSaveable(column.displayName) { mutableStateOf(column.displayName.orEmpty()) }
             OutlinedTextField(label, { label = it }, enabled = enabled, modifier = Modifier.fillMaxWidth(), label = { Text(tag.name) })
             FlowRow {
-                TextButton(enabled = enabled, onClick = { save(columns.map { it.tagId to if (it.tagId == column.tagId) label.ifBlank { null } else it.displayName }) }) { Text(stringResource(R.string.task_management_save_column)) }
-                TextButton(enabled = enabled, onClick = { save(columns.filterNot { it.tagId == column.tagId }.map { it.tagId to it.displayName }) }) { Text(stringResource(R.string.task_management_hide_column)) }
-                TextButton(enabled = enabled && index > 0, onClick = { val reordered = columns.toMutableList(); reordered[index] = columns[index - 1]; reordered[index - 1] = column; save(reordered.map { it.tagId to it.displayName }) }, modifier = Modifier.testTag("column-up-${column.tagId}")) { Text(stringResource(R.string.task_management_up)) }
-                TextButton(enabled = enabled && index < columns.lastIndex, onClick = { val reordered = columns.toMutableList(); reordered[index] = columns[index + 1]; reordered[index + 1] = column; save(reordered.map { it.tagId to it.displayName }) }) { Text(stringResource(R.string.task_management_down)) }
+                Button(enabled = enabled, onClick = { save(columns.map { it.tagId to if (it.tagId == column.tagId) label.ifBlank { null } else it.displayName }) }) { Text(stringResource(R.string.task_management_save_column)) }
+                OutlinedButton(enabled = enabled, onClick = { save(columns.filterNot { it.tagId == column.tagId }.map { it.tagId to it.displayName }) }) { Text(stringResource(R.string.task_management_hide_column)) }
+                OutlinedButton(enabled = enabled && index > 0, onClick = { val reordered = columns.toMutableList(); reordered[index] = columns[index - 1]; reordered[index - 1] = column; save(reordered.map { it.tagId to it.displayName }) }, modifier = Modifier.testTag("column-up-${column.tagId}")) { Text(stringResource(R.string.task_management_up)) }
+                OutlinedButton(enabled = enabled && index < columns.lastIndex, onClick = { val reordered = columns.toMutableList(); reordered[index] = columns[index + 1]; reordered[index + 1] = column; save(reordered.map { it.tagId to it.displayName }) }) { Text(stringResource(R.string.task_management_down)) }
             }
         } }
         data.tags.values.filter { it.groupId == group && it.enabled && columns.none { column -> column.tagId == it.id } }.forEach { tag ->
-            TextButton(enabled = enabled, onClick = { save(columns.map { it.tagId to it.displayName } + (tag.id to null)) }) { Text(stringResource(R.string.task_management_show_column, tag.name)) }
+            OutlinedButton(enabled = enabled, onClick = { save(columns.map { it.tagId to it.displayName } + (tag.id to null)) }) { Text(stringResource(R.string.task_management_show_column, tag.name)) }
         }
         Text(fallback)
     }
@@ -178,6 +180,6 @@ private fun BoardColumns(data: TaskSnapshot, board: TaskBoard, enabled: Boolean,
         var date by rememberSaveable { mutableStateOf("") }
         val parsed = runCatching { LocalDate.parse(date) }.getOrNull()
         OutlinedTextField(date, { date = it }, enabled = enabled, modifier = Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.task_management_date_input)) }, isError = date.isNotBlank() && parsed == null)
-        TextButton(enabled = enabled && parsed != null, onClick = { onExecute { setDefaultColumn(board.id, board.activeScope, TaskScopes.date(requireNotNull(parsed))) } }) { Text(stringResource(R.string.task_management_apply)) }
+        OutlinedButton(enabled = enabled && parsed != null, onClick = { onExecute { setDefaultColumn(board.id, board.activeScope, TaskScopes.date(requireNotNull(parsed))) } }) { Text(stringResource(R.string.task_management_apply)) }
     }
 }

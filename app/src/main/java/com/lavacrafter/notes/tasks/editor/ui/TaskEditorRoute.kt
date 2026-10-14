@@ -3,6 +3,8 @@ package com.lavacrafter.notes.tasks.editor.ui
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -58,7 +60,7 @@ fun TaskEditorRoute(
             }
         }
     }
-    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.TopCenter) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface), contentAlignment = androidx.compose.ui.Alignment.TopCenter) {
         val max = when (windowClass.width) { LavaWindowWidthClass.COMPACT -> maxWidth; LavaWindowWidthClass.MEDIUM -> 760.dp; LavaWindowWidthClass.EXPANDED -> 920.dp }
         TaskEditorScreen(state, choices, folders, viewModel.presentations, viewModel.time,
             onEdit = viewModel::edit, onSave = viewModel::save,
