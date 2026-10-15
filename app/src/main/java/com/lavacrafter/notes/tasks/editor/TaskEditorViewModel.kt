@@ -23,6 +23,7 @@ class TaskEditorViewModel(
     private val handle: SavedStateHandle,
     choiceSources: List<TargetChoiceSource>,
     val presentations: TargetPresentations,
+    recentOpenedNoteIds: Flow<List<Long>> = flowOf(emptyList()),
 ) : ViewModel() {
     val time = repository.time
     val linkPolicy = repository.linkPolicy
@@ -31,6 +32,8 @@ class TaskEditorViewModel(
     private val _events = Channel<TaskEditorEvent>(Channel.BUFFERED)
     val events = _events.receiveAsFlow()
     val folders: StateFlow<List<FolderEntity>> = library.folders.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val notes = library.allNotes.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val recentNoteIds = recentOpenedNoteIds.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val choices = targetChoices(choiceSources).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     private var sessionId = handle.get<String>("editor.sessionId") ?: UUID.randomUUID().toString().also { handle["editor.sessionId"] = it }
     private val initialCreationId = handle.get<String>("editor.creationId") ?: UUID.randomUUID().toString().also { handle["editor.creationId"] = it }

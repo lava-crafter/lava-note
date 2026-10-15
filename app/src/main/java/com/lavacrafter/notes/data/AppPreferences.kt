@@ -157,7 +157,7 @@ enum class PaperStyle(val storageId: String, val displayName: String) {
     }
 }
 
-class AppPreferences(private val context: Context) {
+class AppPreferences(context: Context, private val preferencesStore: DataStore<Preferences> = context.dataStore) {
 
     internal fun saveBrushSettings(settings: BrushSettingsSnapshot, immediate: Boolean = false) = synchronized(brushSaveLock) {
         pendingBrushSave?.cancel()
@@ -203,6 +203,7 @@ class AppPreferences(private val context: Context) {
         val UI_SHAPE_PROFILE = stringPreferencesKey("ui_shape_profile")
         val TOOLBAR_DOCK_POLICY = stringPreferencesKey("toolbar_dock_policy")
         val HOME_LANDING = stringPreferencesKey("home_landing")
+        private val RECENT_OPENED_NOTES = stringPreferencesKey("recent_opened_notes")
         val MATH_DECIMAL_PLACES = intPreferencesKey("math_decimal_places")
         val LAST_MATH_ELEMENT_COLOR = intPreferencesKey("last_math_element_color")
         val READING_KEEP_SCREEN_ON_ENABLED = booleanPreferencesKey("reading_keep_screen_on_enabled")
@@ -210,27 +211,38 @@ class AppPreferences(private val context: Context) {
         private const val LIBRARY_VIEW_MODE_PREFIX = "library_view_mode:"
     }
 
-    val isStylusOnly: Flow<Boolean> = context.dataStore.data
+    val recentOpenedNoteIds: Flow<List<Long>> = preferencesStore.data.map {
+        it[RECENT_OPENED_NOTES].orEmpty().split(',').mapNotNull(String::toLongOrNull).distinct().take(20)
+    }
+
+    suspend fun recordNoteOpened(noteId: Long) {
+        preferencesStore.edit { preferences ->
+            val ids = preferences[RECENT_OPENED_NOTES].orEmpty().split(',').mapNotNull(String::toLongOrNull)
+            preferences[RECENT_OPENED_NOTES] = com.lavacrafter.notes.library.updatedRecentNoteIds(ids, noteId).joinToString(",")
+        }
+    }
+
+    val isStylusOnly: Flow<Boolean> = preferencesStore.data
         .map { preferences ->
             preferences[IS_STYLUS_ONLY] ?: true
         }
 
-    val isDarkMode: Flow<Boolean> = context.dataStore.data
+    val isDarkMode: Flow<Boolean> = preferencesStore.data
         .map { preferences ->
             preferences[IS_DARK_MODE] ?: false
         }
 
-    val gridType: Flow<String> = context.dataStore.data
+    val gridType: Flow<String> = preferencesStore.data
         .map { preferences ->
             PaperStyle.fromStored(preferences[GRID_TYPE]).displayName
         }
 
-    val defaultCanvasConfig: Flow<CanvasConfig> = context.dataStore.data
+    val defaultCanvasConfig: Flow<CanvasConfig> = preferencesStore.data
         .map { preferences ->
             canvasConfigFromPreference(preferences[DEFAULT_CANVAS_CONFIG])
         }
 
-    val brushSettings: Flow<BrushSettingsSnapshot> = context.dataStore.data.map { preferences ->
+    val brushSettings: Flow<BrushSettingsSnapshot> = preferencesStore.data.map { preferences ->
         val snapshot = decodeBrushSettings(preferences[BRUSH_SETTINGS])
         if (snapshot.version >= 3) snapshot else {
             val legacyPressure = runCatching {
@@ -245,90 +257,90 @@ class AppPreferences(private val context: Context) {
         }
     }
 
-    val quickColorSettings: Flow<QuickColorSettingsSnapshot> = context.dataStore.data
+    val quickColorSettings: Flow<QuickColorSettingsSnapshot> = preferencesStore.data
         .map { preferences ->
             decodeQuickColorSettings(preferences[QUICK_COLOR_SETTINGS])
         }
 
-    val toolbarConfig: Flow<ToolbarLayoutConfig> = context.dataStore.data
+    val toolbarConfig: Flow<ToolbarLayoutConfig> = preferencesStore.data
         .map { preferences ->
             decodeToolbarConfig(preferences[TOOLBAR_CONFIG])
         }
 
-    val accentColor: Flow<String> = context.dataStore.data
+    val accentColor: Flow<String> = preferencesStore.data
         .map { preferences ->
             preferences[ACCENT_COLOR] ?: "#1976D2"
         }
 
-    val workspaceBackAction: Flow<WorkspaceBackAction?> = context.dataStore.data.map { preferences ->
+    val workspaceBackAction: Flow<WorkspaceBackAction?> = preferencesStore.data.map { preferences ->
         preferences[WORKSPACE_BACK_ACTION]?.let { stored ->
             WorkspaceBackAction.entries.firstOrNull { it.name == stored }
         }
     }
 
-    val postStrokeCorrectionEnabled: Flow<Boolean> = context.dataStore.data
+    val postStrokeCorrectionEnabled: Flow<Boolean> = preferencesStore.data
         .map { preferences -> preferences[POST_STROKE_CORRECTION_ENABLED] ?: false }
 
-    val strokePredictionEnabled: Flow<Boolean> = context.dataStore.data
+    val strokePredictionEnabled: Flow<Boolean> = preferencesStore.data
         .map { preferences -> preferences[STROKE_PREDICTION_ENABLED] ?: true }
 
-    val uiShapeProfile: Flow<UiShapeProfile> = context.dataStore.data
+    val uiShapeProfile: Flow<UiShapeProfile> = preferencesStore.data
         .map { preferences -> UiShapeProfile.fromStored(preferences[UI_SHAPE_PROFILE]) }
 
-    val toolbarDockPolicy: Flow<ToolbarDockPolicy> = context.dataStore.data
+    val toolbarDockPolicy: Flow<ToolbarDockPolicy> = preferencesStore.data
         .map { preferences -> ToolbarDockPolicy.fromStored(preferences[TOOLBAR_DOCK_POLICY]) }
 
-    val homeLanding: Flow<HomeLanding> = context.dataStore.data
+    val homeLanding: Flow<HomeLanding> = preferencesStore.data
         .map { preferences -> HomeLanding.fromStored(preferences[HOME_LANDING]) }
 
-    val mathDecimalPlaces: Flow<Int> = context.dataStore.data.map { preferences ->
+    val mathDecimalPlaces: Flow<Int> = preferencesStore.data.map { preferences ->
         (preferences[MATH_DECIMAL_PLACES] ?: DEFAULT_MATH_DECIMAL_PLACES)
             .coerceIn(MIN_MATH_DECIMAL_PLACES, MAX_MATH_DECIMAL_PLACES)
     }
 
-    val lastMathElementColor: Flow<Int> = context.dataStore.data.map { preferences ->
+    val lastMathElementColor: Flow<Int> = preferencesStore.data.map { preferences ->
         (preferences[LAST_MATH_ELEMENT_COLOR] ?: QuickColorSettingsSnapshot.DefaultPenColors.first()) or 0xFF000000.toInt()
     }
 
-    val readingKeepScreenOnEnabled: Flow<Boolean> = context.dataStore.data
+    val readingKeepScreenOnEnabled: Flow<Boolean> = preferencesStore.data
         .map { preferences -> preferences[READING_KEEP_SCREEN_ON_ENABLED] ?: true }
 
-    val readingScreenOnTimeoutMinutes: Flow<Int> = context.dataStore.data.map { preferences ->
+    val readingScreenOnTimeoutMinutes: Flow<Int> = preferencesStore.data.map { preferences ->
         (preferences[READING_SCREEN_ON_TIMEOUT_MINUTES] ?: DEFAULT_READING_SCREEN_ON_TIMEOUT_MINUTES)
             .coerceIn(MIN_READING_SCREEN_ON_TIMEOUT_MINUTES, MAX_READING_SCREEN_ON_TIMEOUT_MINUTES)
     }
 
-    fun libraryContentMode(location: LibraryLocationKey): Flow<LibraryContentMode> = context.dataStore.data
+    fun libraryContentMode(location: LibraryLocationKey): Flow<LibraryContentMode> = preferencesStore.data
         .map { preferences ->
             LibraryContentMode.fromStored(preferences[libraryViewModeKey(location)])
         }
 
     suspend fun setStylusOnly(enabled: Boolean) {
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             preferences[IS_STYLUS_ONLY] = enabled
         }
     }
 
     suspend fun setDarkMode(enabled: Boolean) {
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             preferences[IS_DARK_MODE] = enabled
         }
     }
 
     suspend fun setGridType(type: String) {
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             preferences[GRID_TYPE] = PaperStyle.fromStored(type).storageId
         }
     }
 
     suspend fun setDefaultCanvasConfig(config: CanvasConfig) {
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             preferences[DEFAULT_CANVAS_CONFIG] = config.toPreferenceValue()
         }
     }
 
     suspend fun setBrushSettings(settings: BrushSettingsSnapshot) {
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             preferences[BRUSH_SETTINGS] = encodeBrushSettings(settings)
             if (settings.version >= 3) {
                 preferences.remove(MIN_PRESSURE)
@@ -340,60 +352,60 @@ class AppPreferences(private val context: Context) {
     }
 
     suspend fun setQuickColorSettings(settings: QuickColorSettingsSnapshot) {
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             preferences[QUICK_COLOR_SETTINGS] = encodeQuickColorSettings(settings.sanitized())
         }
     }
 
     suspend fun setToolbarConfig(config: ToolbarLayoutConfig) {
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             preferences[TOOLBAR_CONFIG] = encodeToolbarConfig(config)
         }
     }
 
     suspend fun setAccentColor(color: String) {
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             preferences[ACCENT_COLOR] = color
         }
     }
 
     suspend fun setWorkspaceBackAction(action: WorkspaceBackAction?) {
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             if (action == null) preferences.remove(WORKSPACE_BACK_ACTION)
             else preferences[WORKSPACE_BACK_ACTION] = action.name
         }
     }
 
     suspend fun setPostStrokeCorrectionEnabled(enabled: Boolean) {
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             preferences[POST_STROKE_CORRECTION_ENABLED] = enabled
         }
     }
 
     suspend fun setStrokePredictionEnabled(enabled: Boolean) {
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             preferences[STROKE_PREDICTION_ENABLED] = enabled
         }
     }
 
     suspend fun setMathDecimalPlaces(decimalPlaces: Int) {
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             preferences[MATH_DECIMAL_PLACES] = decimalPlaces.coerceIn(MIN_MATH_DECIMAL_PLACES, MAX_MATH_DECIMAL_PLACES)
         }
     }
 
     suspend fun setLastMathElementColor(colorArgb: Int) {
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             preferences[LAST_MATH_ELEMENT_COLOR] = colorArgb or 0xFF000000.toInt()
         }
     }
 
     suspend fun setReadingKeepScreenOnEnabled(enabled: Boolean) {
-        context.dataStore.edit { preferences -> preferences[READING_KEEP_SCREEN_ON_ENABLED] = enabled }
+        preferencesStore.edit { preferences -> preferences[READING_KEEP_SCREEN_ON_ENABLED] = enabled }
     }
 
     suspend fun setReadingScreenOnTimeoutMinutes(minutes: Int) {
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             preferences[READING_SCREEN_ON_TIMEOUT_MINUTES] = minutes.coerceIn(
                 MIN_READING_SCREEN_ON_TIMEOUT_MINUTES,
                 MAX_READING_SCREEN_ON_TIMEOUT_MINUTES,
@@ -402,25 +414,25 @@ class AppPreferences(private val context: Context) {
     }
 
     suspend fun setUiShapeProfile(profile: UiShapeProfile) {
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             preferences[UI_SHAPE_PROFILE] = profile.name
         }
     }
 
     suspend fun setToolbarDockPolicy(policy: ToolbarDockPolicy) {
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             preferences[TOOLBAR_DOCK_POLICY] = policy.name
         }
     }
 
     suspend fun setHomeLanding(landing: HomeLanding) {
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             preferences[HOME_LANDING] = landing.name
         }
     }
 
     suspend fun setLibraryContentMode(location: LibraryLocationKey, mode: LibraryContentMode) {
-        context.dataStore.edit { preferences ->
+        preferencesStore.edit { preferences ->
             preferences[libraryViewModeKey(location)] = mode.name
         }
     }

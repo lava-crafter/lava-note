@@ -11,6 +11,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -98,6 +100,8 @@ internal fun WorkspacePaneHost(
         if (focused) R.string.workspace_pane_focused else R.string.workspace_pane_not_focused,
     )
     val scope = rememberCoroutineScope()
+    val recentNoteIds by appPreferences.recentOpenedNoteIds.collectAsState(initial = emptyList())
+    val noteBrowserState = rememberSaveableStateHolder()
     val color = with(androidx.compose.material3.MaterialTheme.colorScheme) {
         listOf(primary, tertiary, secondary)[pane.colorSlot.mod(3)]
     }
@@ -202,23 +206,25 @@ internal fun WorkspacePaneHost(
                         handleSystemBack = false,
                         notesSidebarContent = if (viewState.destination is PaneDestination.Canvas) {
                             {
-                                NotesSidebarContent(
-                                    folders = folders,
-                                    notes = notes,
-                                    selectedFolderId = selectedFolderId,
-                                    onFolderSelected = onFolderSelected,
-                                    onNoteSelected = { selectedNoteId -> scope.launch { workspaceViewModel.openNote(selectedNoteId) } },
-                                    onNoteDragStart = { draggedNoteId, title, pointer ->
-                                        onDragStart(draggedNoteId, title, pointer)
-                                    },
-                                    onNoteDrag = onDrag,
-                                    onNoteDragEnd = {
-                                        onDragEnd()
-                                    },
-                                    onNoteDragCancel = {
-                                        onDragCancel()
-                                    },
-                                )
+                                noteBrowserState.SaveableStateProvider("notes") {
+                                    NotesSidebarContent(
+                                        folders = folders,
+                                        notes = notes,
+                                        currentNoteId = noteId,
+                                        recentNoteIds = recentNoteIds,
+                                        onNoteSelected = { selectedNoteId -> scope.launch { workspaceViewModel.openNote(selectedNoteId) } },
+                                        onNoteDragStart = { draggedNoteId, title, pointer ->
+                                            onDragStart(draggedNoteId, title, pointer)
+                                        },
+                                        onNoteDrag = onDrag,
+                                        onNoteDragEnd = {
+                                            onDragEnd()
+                                        },
+                                        onNoteDragCancel = {
+                                            onDragCancel()
+                                        },
+                                    )
+                                }
                             }
                         } else null,
                         tasksSidebarContent = if (canvasDestinationVisible && taskSidebarContent != null) {

@@ -79,6 +79,17 @@ class WorkspaceViewModel(
     private val viewportSessionByTab = mutableMapOf<TabId, ViewportSessionOwner>()
     private val persistedNoteViewports = mutableMapOf<Long, CanvasViewportSnapshot>()
     private val memoryPressureOwner = Any()
+    private var lastRecentTab: WorkspaceTabRef? = null
+
+    private fun setWorkspaceState(workspace: WorkspaceState) {
+        _state.value = workspace
+        val activeTabId = workspace.panes[workspace.focusedPaneId]?.activeTabId
+        val tab = activeTabId?.let(workspace.tabs::get)?.takeIf { it.availability == WorkspaceTabAvailability.Available }
+        val active = tab?.let { WorkspaceTabRef(workspace.workspaceId, workspace.focusedPaneId, it.tabId, it.noteId) }
+        if (active == lastRecentTab) return
+        lastRecentTab = active
+        active?.let { viewModelScope.launch { appPreferences.recordNoteOpened(it.noteId) } }
+    }
 
     init {
         WorkspaceSessionMemoryPressure.register(memoryPressureOwner) { level ->
@@ -122,7 +133,7 @@ class WorkspaceViewModel(
                         _managerState.value = WorkspaceManagerState(manager.activeWorkspaceId, updated)
                         updated[controller.state.workspaceId]?.let {
                             controller = WorkspaceController(it)
-                            _state.value = it
+                            setWorkspaceState(it)
                         }
                         reconcileSessionRegistry()
                     }
@@ -190,7 +201,7 @@ class WorkspaceViewModel(
         note.title?.let { standalone.updateDocumentTitle(noteId, it) }
         controller = standalone
         val workspace = standalone.state
-        _state.value = workspace
+        setWorkspaceState(workspace)
         _managerState.value = WorkspaceManagerState(
             workspace.workspaceId,
             _managerState.value.workspaces + (workspace.workspaceId to workspace),
@@ -240,7 +251,7 @@ class WorkspaceViewModel(
         val updatedTarget = targetController.state
         val updatedWorkspaces = (manager.workspaces - source.workspaceId) + (targetWorkspaceId to updatedTarget)
         controller = WorkspaceController(updatedTarget)
-        _state.value = updatedTarget
+        setWorkspaceState(updatedTarget)
         _managerState.value = WorkspaceManagerState(targetWorkspaceId, updatedWorkspaces)
         reconcileSessionRegistry()
         viewModelScope.launch {
@@ -426,7 +437,7 @@ class WorkspaceViewModel(
                         controller.state.workspaceId == workspaceId
                     ) {
                         controller = targetController
-                        _state.value = nextWorkspace
+                        setWorkspaceState(nextWorkspace)
                     }
                     nextWorkspace
                 }
@@ -526,7 +537,7 @@ class WorkspaceViewModel(
             ?: return false
         if (manager.activeWorkspaceId != null) captureCurrentWorkspaceBeforeSwitch()
         controller = WorkspaceController(workspace)
-        _state.value = workspace
+        setWorkspaceState(workspace)
         _managerState.value = WorkspaceManagerState(
             activeWorkspaceId = workspaceId,
             workspaces = _managerState.value.workspaces + (workspaceId to workspace),
@@ -541,7 +552,7 @@ class WorkspaceViewModel(
             if (restore) {
                 val restored = reconcileNotes(pending, loadNotesByIds(pending.tabs.values.map { it.noteId }.distinct()))
                 controller = WorkspaceController(restored)
-                _state.value = restored
+                setWorkspaceState(restored)
                 _managerState.value = WorkspaceManagerState(restored.workspaceId, mapOf(restored.workspaceId to restored))
             }
             workspaceRepository.markForegroundDirty(pending.workspaceId, false)
@@ -594,7 +605,7 @@ class WorkspaceViewModel(
             )
             if (controller.state.workspaceId == workspaceId) {
                 controller = WorkspaceController(updated)
-                _state.value = updated
+                setWorkspaceState(updated)
             }
         }
         viewModelScope.launch {
@@ -623,7 +634,7 @@ class WorkspaceViewModel(
             )
             if (controller.state.workspaceId == workspaceId) {
                 controller = WorkspaceController(updated)
-                _state.value = updated
+                setWorkspaceState(updated)
             }
         }
         cancelScheduledSave(workspaceId)
@@ -730,7 +741,7 @@ class WorkspaceViewModel(
     }
 
     private fun publish(schedule: Boolean = true) {
-        _state.value = controller.state
+        setWorkspaceState(controller.state)
         val manager = _managerState.value
         val isRuntimeWorkspace = controller.state.workspaceId in manager.workspaces || controller.state.tabs.isNotEmpty()
         val workspaces = if (isRuntimeWorkspace) {
@@ -768,7 +779,7 @@ class WorkspaceViewModel(
         if (controller.state.workspaceId == workspaceId) {
             val replacement = nextId?.let(remaining::get) ?: WorkspaceState()
             controller = WorkspaceController(replacement)
-            _state.value = replacement
+            setWorkspaceState(replacement)
         }
         return removed
     }
@@ -854,7 +865,7 @@ class WorkspaceViewModel(
                 )
                 if (controller.state.workspaceId == workspaceId) {
                     controller = WorkspaceController(updatedWorkspace)
-                    _state.value = updatedWorkspace
+                    setWorkspaceState(updatedWorkspace)
                 }
             }
         }

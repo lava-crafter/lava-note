@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -12,8 +14,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.activity.compose.BackHandler
-import com.lavacrafter.notes.buildFolderTree
+import com.lavacrafter.notes.library.BrowserNote
+import com.lavacrafter.notes.library.ui.NoteBrowser
+import com.lavacrafter.notes.data.NoteEntity
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import com.lavacrafter.notes.ui.design.component.LavaDialog
 import com.lavacrafter.notes.ui.design.component.LavaSegment
 import com.lavacrafter.notes.ui.design.component.LavaSegmentedSelector
@@ -46,6 +54,8 @@ fun TaskEditorScreen(
     onCreateLinkedNote: (String, Long?, String) -> Unit,
     modifier: Modifier = Modifier,
     linkPolicy: TaskLinkPolicy = TaskLinkPolicy.library(),
+    notes: List<NoteEntity> = emptyList(),
+    recentNoteIds: List<Long> = emptyList(),
     extensionContent: @Composable ColumnScope.() -> Unit = {},
 ) {
     var showReloadConfirm by remember { mutableStateOf(false) }
@@ -71,6 +81,7 @@ fun TaskEditorScreen(
     var createRole by remember { mutableStateOf<String?>(null) }
     var newTitle by remember { mutableStateOf("") }
     var folderId by remember { mutableStateOf<Long?>(null) }
+    val browserState = rememberSaveableStateHolder()
     val dateDirty = value?.dueDateInput != null || value?.dueTimeInput != null
     val dateInvalid = dateDirty && runCatching {
         if (dateText.isBlank()) require(clockText.isBlank())
@@ -139,15 +150,42 @@ fun TaskEditorScreen(
              LinkSection(TaskLinkRoles.MATERIAL, state, presentations, enabled, { requestLeaveSafely(EditorAction.OpenTarget(it)) },
                 onPick = { pickerRole = TaskLinkRoles.MATERIAL; replacing = it }, onRemove = onRemoveLink, onCreate = { createRole = TaskLinkRoles.MATERIAL })
             if (pickerRole != null) AlertDialog(onDismissRequest = { pickerRole = null }, title = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_choose_target)) },
-                text = { Column(Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.65f).dp).verticalScroll(rememberScrollState())) { choices.filter { linkPolicy.supports(pickerRole!!, it.identity.kind) }.forEach { target -> val p = presentations.present(target); TextButton(enabled = p.availability == TargetAvailability.ACTIVE, onClick = { onAddTarget(target.identity, pickerRole!!, replacing); pickerRole = null }) { Text("${p.label} · ${p.kindLabel} · ${availabilityLabel(p.availability)}") } } } },
+                text = {
+                    val role = pickerRole!!
+                    val supported = choices.filter { it.availability == TargetAvailability.ACTIVE && linkPolicy.supports(role, it.identity.kind) }
+                    val metadata = notes.associateBy { it.id.toString() }
+                    Column(Modifier.height((LocalConfiguration.current.screenHeightDp * 0.6f).dp)) {
+                        browserState.SaveableStateProvider("link-$role") {
+                            NoteBrowser(
+                                folders = folders,
+                                notes = supported.filter { it.identity.kind == ObjectKinds.NOTE }.map { BrowserNote(it.identity.id, presentations.present(it).label, metadata[it.identity.id]?.folderId) },
+                                onNoteSelected = { id -> onAddTarget(ObjectIdentity(ObjectKinds.NOTE, id), role, replacing); pickerRole = null },
+                                recentNoteIds = recentNoteIds,
+                                modifier = Modifier.weight(1f),
+                                onFolderSelected = if (!linkPolicy.supports(role, ObjectKinds.FOLDER)) null else { id ->
+                                    supported.firstOrNull { it.identity == ObjectIdentity(ObjectKinds.FOLDER, id.toString()) }?.let {
+                                        onAddTarget(it.identity, role, replacing); pickerRole = null
+                                    }
+                                },
+                            )
+                        }
+                        supported.filter { it.identity.kind !in setOf(ObjectKinds.NOTE, ObjectKinds.FOLDER) }.forEach { target ->
+                            TextButton(onClick = { onAddTarget(target.identity, role, replacing); pickerRole = null }) { Text(presentations.present(target).label) }
+                        }
+                    }
+                },
                 confirmButton = { OutlinedButton(onClick = { pickerRole = null }) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_cancel)) } })
             createRole?.let { role -> AlertDialog(onDismissRequest = { createRole = null; newTitle = "" }, title = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_create_note)) }, text = {
-                Column(Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.65f).dp).verticalScroll(rememberScrollState())) {
-                    OutlinedTextField(newTitle, { newTitle = it }, label = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_note_title)) }, singleLine = true)
-                    TextButton(onClick = { folderId = null }) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_library_root)) }
-                    buildFolderTree(folders.filter { it.deletedAt == null }).forEach { node ->
-                        val folder = node.folder
-                        TextButton(onClick = { folderId = folder.id }) { Text("${"  ".repeat(node.depth)}${folder.name}" + if (folder.id == folderId) " ✓" else "") }
+                val focusManager = LocalFocusManager.current
+                val keyboard = LocalSoftwareKeyboardController.current
+                Column(Modifier.height((LocalConfiguration.current.screenHeightDp * 0.6f).dp)) {
+                    OutlinedTextField(newTitle, { newTitle = it }, label = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_note_title)) }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus(); keyboard?.hide() }))
+                    browserState.SaveableStateProvider("create-folder") {
+                        NoteBrowser(folders = folders, notes = emptyList(), onNoteSelected = {},
+                            foldersOnly = true, selectedFolderId = folderId, onFolderSelected = { folderId = it },
+                            modifier = Modifier.weight(1f))
                     }
                 }
             }, confirmButton = { Button(enabled = enabled && newTitle.isNotBlank(), onClick = { onCreateLinkedNote(newTitle, folderId, role); createRole = null; newTitle = "" }) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_create)) } }, dismissButton = { Button(onClick = { createRole = null; newTitle = "" }) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_cancel)) } })

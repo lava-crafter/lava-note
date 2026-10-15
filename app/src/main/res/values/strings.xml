@@ -33,4 +33,11 @@
     <string name="workspace_note_unavailable">This note is in Trash or has been deleted and cannot be opened.</string>
     <string name="home_retry_cleanup">Retry cleanup</string>
     <string name="home_operation_failed">Operation failed.</string>
+    <string name="note_browser_search">Find a note</string>
+    <string name="note_browser_recent">Recently opened</string>
+    <string name="note_browser_empty">No matching notes</string>
+    <string name="note_browser_expand">Expand %1$s</string>
+    <string name="note_browser_collapse">Collapse %1$s</string>
+    <string name="note_browser_select_folder">Select folder %1$s</string>
+    <string name="pages_scrollbar">Scroll pages</string>
 </resources>

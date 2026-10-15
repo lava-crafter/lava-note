@@ -29,6 +29,8 @@ fun TaskEditorRoute(
     val state by viewModel.state.collectAsState()
     val choices by viewModel.choices.collectAsState()
     val folders by viewModel.folders.collectAsState()
+    val notes by viewModel.notes.collectAsState()
+    val recentNoteIds by viewModel.recentNoteIds.collectAsState()
     val context = LocalContext.current
     val currentOnClose by rememberUpdatedState(onClose)
     val currentOnSaved by rememberUpdatedState(onSaved)
@@ -73,6 +75,7 @@ fun TaskEditorRoute(
             onRemoveLink = viewModel::removeLink,
             onCreateLinkedNote = viewModel::createLinkedNote,
             linkPolicy = viewModel.linkPolicy,
+            notes = notes, recentNoteIds = recentNoteIds,
             modifier = Modifier.widthIn(max = max).fillMaxWidth())
     }
 }
