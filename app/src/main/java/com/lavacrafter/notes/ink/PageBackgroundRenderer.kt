@@ -22,6 +22,8 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import com.lavacrafter.notes.BuildConfig
@@ -68,6 +70,7 @@ class PageBackgroundRenderer internal constructor(
     })
     companion object {
         private const val TAG: String = "PageBackgroundRenderer"
+        private val callbackHandler by lazy { Handler(Looper.getMainLooper()) }
     }
 
     private data class ScheduledPdfPage(
@@ -111,6 +114,9 @@ class PageBackgroundRenderer internal constructor(
     private val pdfDiagnosticsEnabled = BuildConfig.DEBUG && BuildConfig.ENABLE_PDF_DEBUG_DIAGNOSTICS
 
     private val applicationContext: Context = context.applicationContext
+    private val callbackGate = Any()
+    private val callbackToken = Any()
+    @Volatile private var callbacksClosed = false
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val paperFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -238,6 +244,7 @@ class PageBackgroundRenderer internal constructor(
     }
 
     fun setRenderingActive(active: Boolean) {
+        if (callbacksClosed) return
         if (renderingActive == active) return
         if (active) {
             renderingActive = true
@@ -294,6 +301,18 @@ class PageBackgroundRenderer internal constructor(
     }
 
     fun close() {
+        // Admission/removal are atomic: a racing IO completion cannot enqueue
+        // another callback that retains this disposed renderer and its View bridge.
+        synchronized(callbackGate) {
+            if (callbacksClosed) return
+            callbacksClosed = true
+            renderingActive = false
+            callbackHandler.removeCallbacksAndMessages(callbackToken)
+        }
+        onPdfResourceReady = null
+        onPdfDemandPublished = null
+        onPdfPressureReplan = null
+        lastPdfDemandSignature = null
         invalidatePdfDrawPlans()
         pdfCoordinator?.removeOnResourceReadyListener(pdfReadyListener)
         pdfCoordinator?.close()
@@ -305,6 +324,7 @@ class PageBackgroundRenderer internal constructor(
      * HistoryCanvasView input/snapshot events, never from Canvas.onDraw().
      */
     fun scheduleViewport(state: InkHistoryRenderState) {
+        if (callbacksClosed) return
         if (!state.renderPageBackgrounds) {
             invalidatePdfDrawPlans()
             clearPdfDemand()
@@ -587,6 +607,28 @@ class PageBackgroundRenderer internal constructor(
     private fun onPdfResourceReady(event: PdfResourceReady) {
         CanvasPerformanceMetrics.recordPdfRasterCompletion(suspended = !renderingActive)
         if (!renderingActive) return
+        dispatchPdfCallback { applyPdfResourceReady(event) }
+    }
+
+    /** Renderer state and the host's identity lookup both belong to Main. */
+    private fun dispatchPdfCallback(callback: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            if (!callbacksClosed) callback()
+            return
+        }
+        val notification = com.lavacrafter.notes.performance.RenderNotificationProbe.current()
+        synchronized(callbackGate) {
+            if (callbacksClosed) return
+            callbackHandler.postAtTime(Runnable {
+                if (!callbacksClosed) {
+                    com.lavacrafter.notes.performance.RenderNotificationProbe.trace(notification, callback)
+                }
+            }, callbackToken, SystemClock.uptimeMillis())
+        }
+    }
+
+    private fun applyPdfResourceReady(event: PdfResourceReady) {
+        if (!renderingActive) return
         pdfCacheRevision += 1L
         if (pdfDiagnosticsEnabled && event.key is PdfHighTileKey) {
             val identity = event.key.identity
@@ -614,6 +656,10 @@ class PageBackgroundRenderer internal constructor(
     }
 
     private fun onPdfPressureReplan(replan: PdfPressureReplan) {
+        dispatchPdfCallback { applyPdfPressureReplan(replan) }
+    }
+
+    private fun applyPdfPressureReplan(replan: PdfPressureReplan) {
         if (!renderingActive) {
             CanvasPerformanceMetrics.recordSuspendedRetry()
             return

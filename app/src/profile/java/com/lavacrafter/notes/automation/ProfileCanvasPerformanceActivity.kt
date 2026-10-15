@@ -196,8 +196,17 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val memoryMode = intent.getStringExtra("focusedKind") == "memory"
         val memoryDiagnostics = ProfileMemoryDiagnosticMode.resolve(
             intent.getBooleanExtra("lifecycleReferenceDiagnostics", false), intent.getStringExtra("lifecycleDiagnosticMode"))
+        val graphicsRetirementRequested = intent.getBooleanExtra("inkGraphicsRetirementDiagnostics", false)
+        require(!graphicsRetirementRequested || memoryMode) { "Graphics retirement diagnostics require memory workload" }
+        memoryDiagnostics.graphicsRetirementEnabled(graphicsRetirementRequested)
+        val sdkNativePointerObserverDiagnostics = intent.getBooleanExtra("sdkNativePointerObserverDiagnostics", false)
+        require(!sdkNativePointerObserverDiagnostics || memoryMode) {
+            "Native pointer observer diagnostics require memory workload"
+        }
+        val nativePointerObserverDiagnostics = memoryDiagnostics.nativePointerObserverEnabled(sdkNativePointerObserverDiagnostics)
         if (memoryMode && memoryDiagnostics.referencesEnabled) {
-            ProfileCanvasAutomationBridge.enableLifecycleReferenceDiagnostics()
+            ProfileCanvasAutomationBridge.enableLifecycleReferenceDiagnostics(
+                includeSdkNativePointerCallbacks = nativePointerObserverDiagnostics)
         }
         val fixtures = withContext(Dispatchers.IO) { if (memoryMode) prepareMemoryFixtures() else prepareFixtures() }
         withContext(Dispatchers.Main) {
@@ -1402,6 +1411,11 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val acceptance = intent.getStringExtra("memoryAcceptance") ?: "joint"
         val memoryDiagnostics = ProfileMemoryDiagnosticMode.resolve(
             intent.getBooleanExtra("lifecycleReferenceDiagnostics", false), intent.getStringExtra("lifecycleDiagnosticMode"))
+        val nativePointerObserverDiagnostics = memoryDiagnostics.nativePointerObserverEnabled(
+            intent.getBooleanExtra("sdkNativePointerObserverDiagnostics", false))
+        val graphicsRetirementEnabled = memoryDiagnostics.graphicsRetirementEnabled(
+            intent.getBooleanExtra("inkGraphicsRetirementDiagnostics", false))
+        val graphicsRetirementProbe = if (graphicsRetirementEnabled) ProfileInkGraphicsRetirementProbe() else null
         val closeFrameProbe = if (memoryDiagnostics.closeFrameEnabled &&
             android.os.Build.VERSION.SDK_INT >= 29) {
             ProfileClosedFrameProbe()
@@ -1410,8 +1424,11 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val revisedLifecycle = acceptance == "phase41c-lifecycle"
         require(panes in 1..3)
         val file = File(requireNotNull(getExternalFilesDir(null)), "phase41c-memory-$runId-$iteration.json")
+        val measuredProcessIdentity = ProfileMemoryAcceptanceProbe.processIdentity()
         val probe = ProfileMemoryAcceptanceProbe(applicationContext, file, mapOf(
             "schemaVersion" to 1, "contract" to "phase41c-memory-v2", "runId" to runId,
+            "profileAppDebuggable" to ((applicationInfo.flags and
+                android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0),
             "iteration" to iteration, "paneCount" to panes, "density" to density,
             "productionCapBytes" to RenderMemoryCoordinator.allocatorSnapshot(this).capBytes,
             "fixturePreparationScope" to "isolated-before-measured-process;pdf-creator-not-workload",
@@ -1422,13 +1439,14 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             "lifecycleDiagnosticMode" to memoryDiagnostics.wireName,
             "lifecycleWeakReferenceDiagnostics" to memoryDiagnostics.referencesEnabled,
             "sdkBufferReferenceDiagnostics" to false,
-            "sdkNativePointerObserverDiagnostics" to false,
+            "sdkNativePointerObserverDiagnostics" to nativePointerObserverDiagnostics,
+            "inkGraphicsRetirementDiagnostics" to graphicsRetirementEnabled,
             "artGcProgressDiagnostics" to memoryDiagnostics.gcProgressEnabled,
             "naturalClosedFrameDiagnostics" to (closeFrameProbe != null),
             "naturalClosedFrameDiagnosticsSupported" to (android.os.Build.VERSION.SDK_INT >= 29),
             "persistenceCompletionScope" to "production-jobs-within-original-close-window-v1",
             "persistenceOutcomeScope" to "process-cumulative-observed-failure-events-v1",
-        ) + ProfileMemoryAcceptanceProbe.processIdentity())
+        ) + measuredProcessIdentity)
         memoryProbe = probe
         probe.publish(0)
         event("memory-file", mapOf("measurementPath" to file.absolutePath))
@@ -1614,6 +1632,28 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             checkpoint(sessions, settle(sessions))
         }
         val decor = window.decorView
+        suspend fun observeGraphicsBeforeClose(cycle: Int) {
+            val observer = graphicsRetirementProbe ?: return
+            withContext(Dispatchers.Main) {
+                // One bounded, read-only traversal of our existing View tree. Never
+                // invoke SDK cleanup, create a renderer, request frames, or retain Views.
+                val stack = java.util.ArrayDeque<android.view.View>()
+                val targets = mutableListOf<Any>()
+                stack.add(decor)
+                var visited = 0
+                var complete = true
+                while (stack.isNotEmpty()) {
+                    if (++visited > 512) { complete = false; break }
+                    val view = stack.removeLast()
+                    if (view.javaClass.name == "androidx.ink.authoring.InProgressStrokesView") targets.add(view)
+                    if (view is android.view.ViewGroup) {
+                        if (stack.size + view.childCount > 512) { complete = false; break }
+                        for (index in 0 until view.childCount) stack.add(view.getChildAt(index))
+                    }
+                }
+                observer.capture(cycle, targets, panes, complete)
+            }
+        }
         val closeFrameListener = closeFrameProbe?.let { frames ->
             android.view.ViewTreeObserver.OnDrawListener {
                 val ticket = frames.onRootDraw(SystemClock.elapsedRealtimeNanos(),
@@ -1635,6 +1675,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         try {
             for (cycle in -2 until 30) {
                 exerciseVisibleCycle(cycle)
+                observeGraphicsBeforeClose(cycle)
                 probe.enter(cycle, "closed")
                 closeFrameProbe?.beginClose(cycle, SystemClock.elapsedRealtimeNanos())
                 closeTabs()
@@ -1642,6 +1683,19 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                     "naturalClosedFrameDiagnostic" to (frames.snapshot() + mapOf(
                         "snapshotAtNanos" to SystemClock.elapsedRealtimeNanos()))) }.orEmpty())
                 closeFrameProbe?.endClose(cycle)
+                graphicsRetirementProbe?.let { observer ->
+                    // Original closed checkpoint is already written. State access
+                    // is on Main; no wait for a transaction/GC and no extra draw.
+                    val snapshot = withContext(Dispatchers.Main) {
+                        val started = SystemClock.elapsedRealtimeNanos()
+                        observer.snapshot(cycle) + mapOf("collectionStartedAtNanos" to started,
+                            "collectionEndedAtNanos" to SystemClock.elapsedRealtimeNanos())
+                    }
+                    event("memory-graphics-retirement-diagnostic", mapOf(
+                        "cycle" to cycle, "stage" to "closed", "diagnosticMode" to memoryDiagnostics.wireName,
+                        "scope" to "incremental-graphics-retirement-not-acceptance",
+                        "retirement" to snapshot.filterKeys { it != "byCycle" && it != "captures" }) + measuredProcessIdentity)
+                }
                 if (cycle >= 0) memoryCompletedCycles = cycle + 1
                 probe.publish(memoryCompletedCycles)
                 writeMeasurementCheckpoint()
@@ -1649,9 +1703,11 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             }
             withContext(Dispatchers.IO) { probe.close() }
             // Preserve late commit times separately; never rewrite prior raw reads.
-            probe.publish(memoryCompletedCycles, extraHeader = closeFrameProbe?.let {
+            probe.publish(memoryCompletedCycles, extraHeader = (closeFrameProbe?.let {
                 mapOf("naturalClosedFrameDiagnosticFinal" to (it.snapshot() + mapOf(
-                    "snapshotAtNanos" to SystemClock.elapsedRealtimeNanos()))) }.orEmpty())
+                    "snapshotAtNanos" to SystemClock.elapsedRealtimeNanos()))) }.orEmpty()) +
+                (graphicsRetirementProbe?.let { observer -> mapOf("inkGraphicsRetirementDiagnosticFinal" to
+                    withContext(Dispatchers.Main) { observer.snapshot(29) }) }.orEmpty()))
             memoryProbe = null
             event("measurement-focused-complete", mapOf("focusedKind" to "memory", "completedCycles" to memoryCompletedCycles,
                 "baselineEligible" to false, "paneCount" to panes, "density" to density))

@@ -10,6 +10,11 @@ class ProfileMemoryDiagnosticModeTest {
         assertFalse(mode.referencesEnabled)
         assertFalse(mode.gcProgressEnabled)
         assertFalse(mode.closeFrameEnabled)
+        assertFalse(mode.nativePointerObserverEnabled(false))
+        try {
+            mode.nativePointerObserverEnabled(true)
+            fail("Accepted native pointer diagnostics in NONE mode")
+        } catch (_: IllegalArgumentException) { }
         assertNull(mode.captureMemory("checkpoint", "closed") { error("disabled") })
         assertNull(mode.captureReferences("checkpoint") { error("disabled") })
     }
@@ -30,6 +35,10 @@ class ProfileMemoryDiagnosticModeTest {
         assertEquals(0, referenceReads)
         assertFalse(mode.gcProgressEnabled)
         assertFalse(mode.closeFrameEnabled)
+        try {
+            mode.nativePointerObserverEnabled(true)
+            fail("Accepted native pointer diagnostics in MEMORY_ONLY mode")
+        } catch (_: IllegalArgumentException) { }
     }
 
     @Test fun fullPreservesExistingCheckpointReadersAndGcFrameFlags() {
@@ -41,6 +50,8 @@ class ProfileMemoryDiagnosticModeTest {
         assertNull(mode.captureReferences("sample") { error("sample") })
         assertTrue(mode.gcProgressEnabled)
         assertTrue(mode.closeFrameEnabled)
+        assertTrue(mode.nativePointerObserverEnabled(true))
+        assertFalse(mode.nativePointerObserverEnabled(false))
     }
 
     @Test fun unknownModesOrMemoryOnlyWithoutDiagnosticMarkerAreRejected() {
@@ -50,5 +61,15 @@ class ProfileMemoryDiagnosticModeTest {
                 fail("Accepted incompatible diagnostic mode $enabled/$requested")
             } catch (_: IllegalArgumentException) { }
         }
+    }
+
+    @Test fun graphicsRetirementRequiresExplicitDiagnosticsButNotFullReferenceReaders() {
+        for (mode in ProfileMemoryDiagnosticMode.entries) assertFalse(mode.graphicsRetirementEnabled(false))
+        assertTrue(ProfileMemoryDiagnosticMode.FULL.graphicsRetirementEnabled(true))
+        assertTrue(ProfileMemoryDiagnosticMode.MEMORY_ONLY.graphicsRetirementEnabled(true))
+        try {
+            ProfileMemoryDiagnosticMode.NONE.graphicsRetirementEnabled(true)
+            fail("Accepted Graphics observer without diagnostics")
+        } catch (_: IllegalArgumentException) { }
     }
 }

@@ -8,6 +8,16 @@ internal enum class ProfileMemoryDiagnosticMode(val wireName: String) {
     val gcProgressEnabled: Boolean get() = this == FULL
     val closeFrameEnabled: Boolean get() = this == FULL
 
+    fun nativePointerObserverEnabled(requested: Boolean): Boolean {
+        require(!requested || this == FULL) { "Native pointer observer diagnostics require full memory diagnostics" }
+        return requested
+    }
+
+    fun graphicsRetirementEnabled(requested: Boolean): Boolean {
+        require(!requested || this != NONE) { "Graphics retirement observation requires explicit memory diagnostics" }
+        return requested
+    }
+
     fun <T> captureReferences(kind: String, read: () -> T): T? =
         if (referencesEnabled && kind == "checkpoint") read() else null
 

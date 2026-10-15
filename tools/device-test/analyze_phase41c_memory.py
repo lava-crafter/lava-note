@@ -47,6 +47,12 @@ def _analyze(data):
              "evidenceInsufficient: revised lifecycle persistence completion scope is not registered", True)
     need(data.get("lifecycleReferenceDiagnostics", False) is False,
          "evidenceInsufficient: lifecycle reference diagnostic is not acceptance evidence", True)
+    # Older registered APKs predate this marker. New diagnostic clones must
+    # report their actual ApplicationInfo flag, not a requested CLI mode.
+    debuggable = data.get("profileAppDebuggable", False)
+    need(type(debuggable) is bool, "schema: profileAppDebuggable")
+    need(debuggable is False,
+         "evidenceInsufficient: debuggable Profile clone is not acceptance evidence", True)
     if "lifecycleDiagnosticMode" in data:
         mode = data["lifecycleDiagnosticMode"]
         need(mode in ("none", "full", "memory-only"), "schema: lifecycle diagnostic mode")
@@ -58,10 +64,13 @@ def _analyze(data):
     else:
         mode = "none"
     for flag in ("lifecycleReferenceDiagnostics", "lifecycleWeakReferenceDiagnostics", "artGcProgressDiagnostics",
-                 "sdkBufferReferenceDiagnostics", "sdkNativePointerObserverDiagnostics", "naturalClosedFrameDiagnostics"):
+                 "sdkBufferReferenceDiagnostics", "sdkNativePointerObserverDiagnostics", "naturalClosedFrameDiagnostics",
+                 "inkGraphicsRetirementDiagnostics"):
         value = data.get(flag, False)
         need(type(value) is bool, f"schema: {flag}")
         need(value is False, f"evidenceInsufficient: {flag} diagnostic is not acceptance evidence", True)
+    need(not data.get("inkGraphicsRetirementDiagnosticFinal"),
+         "evidenceInsufficient: Graphics retirement diagnostic is not acceptance evidence", True)
     for i, record in enumerate(data.get("records", []) if isinstance(data.get("records", []), list) else []):
         if isinstance(record, dict):
             for field in ("diagnostic", "lifecycleReferences", "lifecycleDiagnosticMemory", "artGcProgressDiagnostic",

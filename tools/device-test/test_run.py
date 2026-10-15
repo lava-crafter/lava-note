@@ -1,6 +1,7 @@
 import importlib.util
 import copy
 import json
+import subprocess
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -1575,6 +1576,31 @@ class ProfileDeviceIdentityGuardTest(unittest.TestCase):
 
 
 class ProfileMeasurementJournalTest(unittest.TestCase):
+    def test_partial_pull_keeps_valid_downloaded_parts_and_does_not_reuse_stale_parts(self):
+        original = ProfileCanvasPerformanceParserTest.measurement()
+        source = f"/sdcard/Android/data/{run.PROFILE_APP_PACKAGE}/files/joint-measurement-r-1.json"
+        calls = []
+        def collect(_adb, _serial, *args, **kwargs):
+            calls.append(args)
+            self.assertIn("timeout", kwargs)
+            self.assertLessEqual(kwargs["timeout"], 30)
+            if args[0] == "shell": self.assertLessEqual(kwargs["timeout"], 15)
+            if args == ("shell", "cat", source):
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"checkpointVersion": 1, "segmentCount": 2}), stderr="")
+            if args[0] == "pull":
+                (Path(args[-1]) / source.replace(".json", "-part-00001.json").rsplit("/", 1)[-1]).write_text(json.dumps(original))
+                return SimpleNamespace(returncode=1, stdout="one copied", stderr="device disconnected")
+            self.assertEqual(source.replace(".json", "-part-00002.json"), args[-1])
+            return SimpleNamespace(returncode=1, stdout="", stderr="device offline")
+        with tempfile.TemporaryDirectory() as directory, patch.object(run, "command", side_effect=collect):
+            artifact = Path(directory) / "measurement.json"
+            journal = artifact.with_name("measurement-journal"); journal.mkdir()
+            (journal / source.replace(".json", "-part-00002.json").rsplit("/", 1)[-1]).write_text(json.dumps(original))
+            merged, error = run._retrieve_profile_measurement("adb", "serial", {"measurementPath": source}, "r", 1, artifact)
+            self.assertEqual("missing_measurement_part_00002", error)
+            self.assertEqual(original["frames"], merged["frames"])
+            self.assertTrue(artifact.with_name("measurement-part-00001.json").is_file())
+
     def test_mixed_schema_versions_cannot_be_merged_into_one_measurement(self):
         first = ProfileCanvasPerformanceParserTest.measurement()
         second = json.loads(json.dumps(first)); second["schemaVersion"] = 2
@@ -1662,6 +1688,83 @@ class ProfileMeasurementJournalTest(unittest.TestCase):
                 )
             self.assertIsNone(value)
             self.assertEqual("malformed_measurement_manifest", error)
+
+    def test_manifest_timeout_is_explicit_and_bounded(self):
+        event = {"measurementPath": f"/sdcard/Android/data/{run.PROFILE_APP_PACKAGE}/files/joint-measurement-r-1.json"}
+        def timeout(*_args, **kwargs):
+            self.assertEqual(15, kwargs["timeout"])
+            raise subprocess.TimeoutExpired("adb", kwargs["timeout"])
+        with patch.object(run, "command", side_effect=timeout):
+            value, error = run._retrieve_profile_measurement("adb", "serial", event, "r", 1, Path(tempfile.gettempdir()) / "timeout.json")
+        self.assertIsNone(value)
+        self.assertEqual("measurement_manifest_retrieval_timeout", error)
+
+    def test_pull_timeout_preserves_arrived_parts_and_stops_further_commands(self):
+        original = ProfileCanvasPerformanceParserTest.measurement()
+        source = f"/sdcard/Android/data/{run.PROFILE_APP_PACKAGE}/files/joint-measurement-r-1.json"
+        calls = []
+        def collect(_adb, _serial, *args, **kwargs):
+            calls.append(args)
+            if args[0] == "shell":
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"checkpointVersion": 1, "segmentCount": 2}), stderr="")
+            self.assertEqual(30, kwargs["timeout"])
+            (Path(args[-1]) / source.replace(".json", "-part-00001.json").rsplit("/", 1)[-1]).write_text(json.dumps(original))
+            raise subprocess.TimeoutExpired("adb", kwargs["timeout"])
+        with tempfile.TemporaryDirectory() as directory, patch.object(run, "command", side_effect=collect):
+            artifact = Path(directory) / "timeout.json"
+            value, error = run._retrieve_profile_measurement("adb", "serial", {"measurementPath": source}, "r", 1, artifact)
+            self.assertEqual("measurement_part_00002_retrieval_timeout", error)
+            self.assertEqual(original["frames"], value["frames"])
+            self.assertTrue(artifact.is_file())
+        self.assertEqual(2, len(calls))
+
+    def test_total_budget_exhaustion_prevents_next_adb_command(self):
+        source = f"/sdcard/Android/data/{run.PROFILE_APP_PACKAGE}/files/joint-measurement-r-1.json"
+        response = SimpleNamespace(returncode=0, stdout=json.dumps({"checkpointVersion": 1, "segmentCount": 2}), stderr="")
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(run, "command", return_value=response) as command, \
+                patch.object(run.time, "monotonic", side_effect=[0, 1, 121]):
+            value, error = run._retrieve_profile_measurement("adb", "serial", {"measurementPath": source}, "r", 1, Path(directory) / "timeout.json")
+            self.assertIsNone(value)
+            self.assertEqual("measurement_part_00001_retrieval_timeout", error)
+            self.assertEqual(1, command.call_count)
+
+    def test_pull_timeout_is_not_success_even_when_all_parts_arrive(self):
+        original = ProfileCanvasPerformanceParserTest.measurement()
+        source = f"/sdcard/Android/data/{run.PROFILE_APP_PACKAGE}/files/joint-measurement-r-1.json"
+        def collect(_adb, _serial, *args, **kwargs):
+            if args[0] == "shell":
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"checkpointVersion": 1, "segmentCount": 1}), stderr="")
+            (Path(args[-1]) / source.replace(".json", "-part-00001.json").rsplit("/", 1)[-1]).write_text(json.dumps(original))
+            raise subprocess.TimeoutExpired("adb", kwargs["timeout"])
+        with tempfile.TemporaryDirectory() as directory, patch.object(run, "command", side_effect=collect):
+            value, error = run._retrieve_profile_measurement("adb", "serial", {"measurementPath": source}, "r", 1, Path(directory) / "timeout.json")
+            self.assertEqual(original["frames"], value["frames"])
+            self.assertEqual("measurement_journal_retrieval_timeout", error)
+
+    def test_large_journal_uses_bounded_compressed_transport_with_original_validation(self):
+        import io
+        import tarfile
+        original = ProfileCanvasPerformanceParserTest.measurement()
+        source = f"/sdcard/Android/data/{run.PROFILE_APP_PACKAGE}/files/joint-measurement-r-1.json"
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+            for index in range(1, 33):
+                data = json.dumps(original).encode()
+                member = tarfile.TarInfo(f"joint-measurement-r-1-part-{index:05d}.json")
+                member.size = len(data)
+                archive.addfile(member, io.BytesIO(data))
+        def collect(_adb, _serial, *args, **kwargs):
+            if args[0] == "shell":
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"checkpointVersion": 1, "segmentCount": 32}), stderr="")
+            self.assertEqual(("exec-out", "tar", "-czf"), args[:3])
+            self.assertFalse(kwargs["text"])
+            self.assertLessEqual(kwargs["timeout"], 90)
+            return SimpleNamespace(returncode=0, stdout=buffer.getvalue(), stderr=b"")
+        with tempfile.TemporaryDirectory() as directory, patch.object(run, "command", side_effect=collect):
+            value, error = run._retrieve_profile_measurement("adb", "s", {"measurementPath": source}, "r", 1, Path(directory) / "large.json")
+            self.assertIsNone(error)
+            self.assertEqual(original["frames"], value["frames"])
 
 
 if __name__ == "__main__":

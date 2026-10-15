@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.canvas.render
 
 import android.util.Log
+import android.os.Looper
 import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.canvas.scene.CanvasSceneLayerKind
 import com.lavacrafter.notes.canvas.scene.CanvasSceneSnapshot
@@ -35,6 +36,18 @@ internal class CanvasRenderCoordinator(
     }
 
     fun dispatch(event: CanvasRenderEvent, motionInput: CanvasViewportMotionInput? = null, immediate: Boolean = false) {
+        // PDF completion/pressure callbacks can originate on Dispatchers.IO.
+        // The entire control plane (not just list insertion) belongs to Main:
+        // identity validation must also happen after queued viewport/detach work.
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            val token = com.lavacrafter.notes.performance.RenderNotificationProbe.current()
+            postToUi(Runnable {
+                com.lavacrafter.notes.performance.RenderNotificationProbe.trace(token) {
+                    dispatch(event, motionInput, immediate)
+                }
+            })
+            return
+        }
         if (detached) return
         when (event) {
             is CanvasRenderEvent.ScenePublished -> latestScene = event.snapshot

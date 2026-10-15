@@ -53,6 +53,18 @@ def lifecycle_batch():
 
 
 class AnalyzerTest(unittest.TestCase):
+    def test_debuggable_profile_clone_never_becomes_acceptance(self):
+        for fixture in (batch, lifecycle_batch):
+            for value in (True, 1, "false", None):
+                with self.subTest(fixture=fixture.__name__, value=value):
+                    d = fixture(); d["profileAppDebuggable"] = value
+                    result = m.analyze(d)
+                    self.assertFalse(result["passed"])
+                    self.assertFalse(result["assessments"]["phase41cLifecycle"]["passed"])
+                    self.assertIn("evidenceInsufficient: debuggable Profile clone is not acceptance evidence", result["reasons"])
+            d = fixture(); d["profileAppDebuggable"] = False
+            self.assertTrue(m.analyze(d)["passed"])
+
     def test_all_diagnostic_flags_and_actual_record_fields_reject_with_or_without_mode(self):
         for mode in (None, "none"):
             base = lifecycle_batch()
@@ -120,6 +132,15 @@ class AnalyzerTest(unittest.TestCase):
                            ("artGcProgressDiagnostics", True), ("lifecycleReferenceDiagnostics", True)):
             bad = copy.deepcopy(d); bad[key] = value
             self.assertFalse(m.analyze(bad)["assessments"]["phase41cLifecycle"]["passed"])
+
+    def test_graphics_retirement_evidence_never_becomes_acceptance_when_mode_markers_removed(self):
+        for values in ({"inkGraphicsRetirementDiagnostics": True},
+                       {"inkGraphicsRetirementDiagnosticFinal": {"totalCloseObservedCount": 192}}):
+            data = lifecycle_batch()
+            data.update(values)
+            result = m.analyze(data)["assessments"]["phase41cLifecycle"]
+            self.assertFalse(result["passed"])
+            self.assertTrue(result["evidenceInsufficient"])
 
     def test_registered_persistence_close_barrier_rejects_unfinished_work(self):
         d = lifecycle_batch()

@@ -21,6 +21,7 @@ import statistics
 import subprocess
 import sys
 import threading
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 import re
@@ -74,6 +75,16 @@ PROFILE_SUITES = frozenset(("profile-baseline", "profile-performance", "profile-
 def _measurement_contract():
     path = Path(__file__).with_name("canvas_measurement_contract.py")
     spec = importlib.util.spec_from_file_location("canvas_measurement_contract", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _profile_artifact_transport():
+    path = Path(__file__).with_name("profile_artifact_transport.py")
+    spec = importlib.util.spec_from_file_location("profile_artifact_transport", path)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot load {path}")
     module = importlib.util.module_from_spec(spec)
@@ -1406,10 +1417,12 @@ class DeviceStatsSampler:
     COMMAND_TIMEOUT_SECONDS = 5.0
     STOP_TIMEOUT_SECONDS = 6.0  # One in-flight command plus teardown; no next command.
 
-    def __init__(self, adb: str, serial: str, interval_seconds: float = 0.5):
+    def __init__(self, adb: str, serial: str, interval_seconds: float = 0.5, *, sample_gfxinfo: bool = True):
         self.adb = adb
         self.serial = serial
         self.interval_seconds = interval_seconds
+        self._commands = {name: args for name, args in self._COMMANDS.items()
+                          if sample_gfxinfo or name != "gfxinfo.txt"}
         # The workload selects Debug/Profile after module import. Freeze that selected
         # package for this sampler, not the import-time Debug default or a later caller.
         self._app_package = APP_PACKAGE
@@ -1449,7 +1462,7 @@ class DeviceStatsSampler:
 
     def _run(self) -> None:
         while not self._stop.is_set():
-            for name, adb_args in self._COMMANDS.items():
+            for name, adb_args in self._commands.items():
                 if self._stop.is_set():
                     return
                 command_started = time.monotonic()
@@ -1977,14 +1990,53 @@ def _measurement_file_path(path: object, run_id: str, iteration: int) -> bool:
     return any(path.startswith(prefix) and path[len(prefix):] == expected for prefix in prefixes)
 
 
+def memory_stats_policy(suite: str, focused: bool, focused_kind: str) -> dict:
+    memory = suite == "profile-canvas-performance" and focused and focused_kind == "memory"
+    return {"gfxinfoEnabled": not memory,
+            "gfxinfoSkipReason": "memory-lifecycle-avoid-app-main-thread-dump" if memory else None,
+            "meminfoCollectionMode": "system-server-local-no-app-dump"}
+
+
+def _collect_memory_frame_evidence(adb: str, serial: str, events: list[dict], run_id: str,
+                                   iteration: int, output: Path) -> dict:
+    """Auxiliary triage evidence only; never replaces the memory lifecycle verdict."""
+    announced = [e for e in events if e.get("event") == "measurement-file"]
+    artifact = output.with_name(f"joint-measurement-{iteration}.json")
+    error = "missing_or_duplicate_measurement_file_event"
+    value = None
+    if len(announced) == 1:
+        try:
+            value, error = _retrieve_profile_measurement(adb, serial, announced[0], run_id, iteration, artifact)
+        except Exception as exc:
+            error = f"frame_evidence_retrieval_failed:{type(exc).__name__}:{exc}"
+    return {"runId": run_id, "step": "profile-canvas-performance", "event": "memory-frame-evidence",
+            "iteration": iteration, "scope": "auxiliary-joint-frame-triage-not-lifecycle-verdict",
+            "valid": isinstance(value, dict) and error is None, "measurementError": error,
+            "measurementFile": artifact.name if artifact.is_file() else None,
+            "measurementSha256": _file_sha256(artifact) if artifact.is_file() else None}
+
+
 def _retrieve_profile_measurement(
     adb: str, serial: str, event: dict[str, object], run_id: str, iteration: int, artifact: Path,
 ) -> tuple[dict[str, object] | None, str | None]:
     """Retrieve either a legacy report or the bounded checkpoint journal."""
+    budget_seconds = 120.0
+    deadline = time.monotonic() + budget_seconds
+
+    def retrieve(*args: str) -> subprocess.CompletedProcess:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("measurement_retrieval_budget_exhausted")
+        timeout = min(15.0 if args[0] == "shell" else 30.0, remaining)
+        return command(adb, serial, *args, check=False, timeout=timeout)
+
     path = event.get("measurementPath")
     if not _measurement_file_path(path, run_id, iteration):
         return None, "malformed_measurement_path"
-    result = command(adb, serial, "shell", "cat", path, check=False)
+    try:
+        result = retrieve("shell", "cat", path)
+    except (subprocess.TimeoutExpired, TimeoutError):
+        return None, "measurement_manifest_retrieval_timeout"
     artifact.write_text(result.stdout, encoding="utf-8")
     if result.returncode != 0:
         return None, "measurement_file_retrieval_failed"
@@ -2010,17 +2062,55 @@ def _retrieve_profile_measurement(
         journal_directory = artifact.with_name(f"{artifact.stem}-journal")
         journal_directory.mkdir(parents=True, exist_ok=True)
         pulled_indexes: set[int] = set()
-        for first in range(1, count + 1, 64):
+        retrieval_interrupted = False
+        if count >= 32:
+            try:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None, "measurement_journal_retrieval_timeout"
+                pulled_indexes = _profile_artifact_transport().pull_gzip_journal(
+                    command, adb, serial, path, count, journal_directory, timeout=min(90.0, remaining))
+            except (RuntimeError, subprocess.TimeoutExpired):
+                return None, "compressed_measurement_journal_retrieval_failed"
+        for first in range(1, count + 1, 64) if count < 32 else ():
             indexes = list(range(first, min(first + 64, count + 1)))
             sources = [path[:-5] + f"-part-{index:05d}.json" for index in indexes]
-            copied = command(adb, serial, "pull", *sources, str(journal_directory), check=False)
-            if copied.returncode == 0: pulled_indexes.update(indexes)
+            # A failed multi-file pull can still deliver valid earlier parts.
+            # Use a fresh destination so leftovers from an older retrieval cannot
+            # fill gaps, then validate every delivered part below as usual.
+            pull_timed_out = False
+            with tempfile.TemporaryDirectory(prefix=f"pull-{first:05d}-", dir=journal_directory) as batch_directory:
+                try:
+                    retrieve("pull", *sources, batch_directory)
+                except (subprocess.TimeoutExpired, TimeoutError):
+                    pull_timed_out = True
+                for index, source in zip(indexes, sources):
+                    name = source.rsplit("/", 1)[-1]
+                    delivered = Path(batch_directory) / name
+                    if delivered.is_file():
+                        shutil.copyfile(delivered, journal_directory / name)
+                        shutil.copyfile(delivered, artifact.with_name(f"{artifact.stem}-part-{index:05d}.json"))
+                        pulled_indexes.add(index)
+            if pull_timed_out or time.monotonic() >= deadline:
+                retrieval_interrupted = True
+                break
         segments: list[dict[str, object]] = []
         for index in range(1, count + 1):
             segment_path = path[:-5] + f"-part-{index:05d}.json"
             pulled = journal_directory / segment_path.rsplit("/", 1)[-1]
-            part = (subprocess.CompletedProcess([], 0, stdout=pulled.read_text(encoding="utf-8"), stderr="")
-                if index in pulled_indexes and pulled.is_file() else command(adb, serial, "shell", "cat", segment_path, check=False))
+            if retrieval_interrupted and (index not in pulled_indexes or not pulled.is_file()):
+                partial, _ = _merge_measurement_segments(segments, artifact, None)
+                if partial is not None:
+                    artifact.write_text(json.dumps(partial, ensure_ascii=False), encoding="utf-8")
+                return partial, f"measurement_part_{index:05d}_retrieval_timeout"
+            try:
+                part = (subprocess.CompletedProcess([], 0, stdout=pulled.read_text(encoding="utf-8"), stderr="")
+                    if index in pulled_indexes and pulled.is_file() else retrieve("shell", "cat", segment_path))
+            except (subprocess.TimeoutExpired, TimeoutError):
+                partial, _ = _merge_measurement_segments(segments, artifact, None)
+                if partial is not None:
+                    artifact.write_text(json.dumps(partial, ensure_ascii=False), encoding="utf-8")
+                return partial, f"measurement_part_{index:05d}_retrieval_timeout"
             if part.returncode != 0:
                 partial, _ = _merge_measurement_segments(segments, artifact, None)
                 if partial is not None:
@@ -2049,6 +2139,8 @@ def _retrieve_profile_measurement(
                 artifact.write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
             return merged, merge_error
         value = merged
+        if retrieval_interrupted:
+            return value, "measurement_journal_retrieval_timeout"
     else:
         artifact.write_text(result.stdout, encoding="utf-8")
     errors = _measurement_contract().validate_measurement(value)
@@ -2119,6 +2211,8 @@ def run_profile_workload(
     memory_acceptance: str = "joint",
     lifecycle_reference_diagnostics: bool = False,
     memory_diagnostic_mode: str = "full",
+    memory_sdk_native_pointer_observer: bool = False,
+    memory_ink_graphics_retirement: bool = False,
 ) -> bool:
     """Start a profile-only workload and wait for its structured completion marker."""
     if suite not in PROFILE_SUITES:
@@ -2143,6 +2237,10 @@ def run_profile_workload(
         raise ValueError("Lifecycle reference diagnostics require the focused memory workload")
     if memory_diagnostic_mode not in ("full", "memory-only") or (memory_diagnostic_mode == "memory-only" and not lifecycle_reference_diagnostics):
         raise ValueError("Memory-only classification requires explicit lifecycle diagnostics")
+    if memory_sdk_native_pointer_observer and not (memory_mode and lifecycle_reference_diagnostics and memory_diagnostic_mode == "full"):
+        raise ValueError("SDK native pointer observer requires focused memory full diagnostics")
+    if memory_ink_graphics_retirement and not (memory_mode and lifecycle_reference_diagnostics):
+        raise ValueError("Ink Graphics retirement requires explicit focused memory diagnostics")
     if memory_acceptance not in ("joint", "phase41c-lifecycle") or (memory_acceptance != "joint" and not memory_mode):
         raise ValueError("Revised memory acceptance requires the focused memory workload")
     fixture_prep_mode = focused and focused_kind == "memory-fixture-prep"
@@ -2230,7 +2328,11 @@ def run_profile_workload(
                                    "--es", "memoryAcceptance", memory_acceptance]
                     if lifecycle_reference_diagnostics:
                         start_args += ["--ez", "lifecycleReferenceDiagnostics", "true",
-                                       "--es", "lifecycleDiagnosticMode", memory_diagnostic_mode]
+                                        "--es", "lifecycleDiagnosticMode", memory_diagnostic_mode]
+                    if memory_sdk_native_pointer_observer:
+                        start_args += ["--ez", "sdkNativePointerObserverDiagnostics", "true"]
+                    if memory_ink_graphics_retirement:
+                        start_args += ["--ez", "inkGraphicsRetirementDiagnostics", "true"]
             if phase1_evidence:
                 start_args += ["--ez", "phase1Evidence", "true"]
         started = command(adb, serial, *start_args, check=False)
@@ -2307,7 +2409,13 @@ def run_profile_workload(
             if memory_mode:
                 peak_identity = None
                 remote = f"/sdcard/Android/data/{PROFILE_APP_PACKAGE}/files/phase41c-memory-{run_id}-{iteration}.json"
-                fetched = command(adb, serial, "shell", "cat", remote, check=False)
+                retrieval_error = None
+                try:
+                    payload = _profile_artifact_transport().read_gzip_file(command, adb, serial, remote, timeout=90.0)
+                    fetched = subprocess.CompletedProcess([], 0, stdout=payload, stderr="")
+                except (RuntimeError, subprocess.TimeoutExpired) as error:
+                    retrieval_error = f"{type(error).__name__}:{error}"
+                    fetched = subprocess.CompletedProcess([], 1, stdout="", stderr=retrieval_error)
                 local = output.with_name(f"phase41c-memory-{iteration}.json")
                 local.write_text(fetched.stdout, encoding="utf-8")
                 try:
@@ -2319,7 +2427,9 @@ def run_profile_workload(
                             memory_data.get("persistenceOutcomeScope") != "process-cumulative-observed-failure-events-v1" or \
                             memory_data.get("lifecycleReferenceDiagnostics", False) is not lifecycle_reference_diagnostics or \
                             memory_data.get("lifecycleDiagnosticMode") != \
-                            (memory_diagnostic_mode if lifecycle_reference_diagnostics else "none"):
+                            (memory_diagnostic_mode if lifecycle_reference_diagnostics else "none") or \
+                            memory_data.get("sdkNativePointerObserverDiagnostics", False) is not memory_sdk_native_pointer_observer or \
+                            memory_data.get("inkGraphicsRetirementDiagnostics", False) is not memory_ink_graphics_retirement:
                         memory_result = {"passed": False, "evidenceInsufficient": True, "reasons": ["retrieved identity mismatch"]}
                     elif fetched.returncode == 0:
                         peak_identity = memory_peak_identity(memory_data)
@@ -2334,10 +2444,17 @@ def run_profile_workload(
                     "valid": selected_passed, "acceptanceScope": memory_acceptance,
                     "lifecycleReferenceDiagnostics": lifecycle_reference_diagnostics,
                     "lifecycleDiagnosticMode": memory_diagnostic_mode if lifecycle_reference_diagnostics else "none",
+                    "sdkNativePointerObserverDiagnostics": memory_sdk_native_pointer_observer,
+                    "inkGraphicsRetirementDiagnostics": memory_ink_graphics_retirement,
                     "measuredProcess": peak_identity,
+                    "retrievalError": retrieval_error,
+                    "retrievalTransport": "gzip-read-only-bounded",
                     "legacyJointPassed": memory_result["passed"], "assessments": memory_result.get("assessments", {}),
                     "reasons": selected.get("reasons", [])})
             measurement_events = [event for event in iteration_events if event.get("event") == "measurement-file"]
+            if memory_mode:
+                all_events.append(_collect_memory_frame_evidence(
+                    adb, serial, iteration_events, run_id, iteration, output))
             measurement, measurement_error = (None, None) if memory_mode or fixture_prep_mode else (
                 _retrieve_profile_measurement(
                     adb, serial, measurement_events[0], run_id, iteration,
@@ -3189,30 +3306,83 @@ def run_cold_start_suite(
 
 
 def collect_run_as_artifacts(adb: str, serial: str, artifacts: Path) -> None:
+    if APP_PACKAGE == PROFILE_APP_PACKAGE:
+        (artifacts / "collection-status.json").write_text(
+            json.dumps({"status": "unsupported_profile_non_debuggable"}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        return
+
+    missing = []
+
+    def checked_output(result, label: str) -> bytes | None:
+        output = result.stdout or b""
+        if isinstance(output, str):
+            output = output.encode("utf-8")
+        error_text = (result.stderr or b"").decode("utf-8", errors="replace") if isinstance(result.stderr or b"", bytes) else (result.stderr or "")
+        # Some Debug suites never create these optional files. Keep that legacy
+        # case explicit, without treating permission/dump/format failures as success.
+        combined = output[:512].decode("utf-8", errors="replace") + error_text
+        # exec-out can merge remote stderr into stdout and report exit zero.
+        # Recognize only this optional artifact's exact missing-path diagnostic;
+        # do not strip an error prefix and accept the remaining bytes as a tar.
+        optional_path = {"events": ("cat", "files/test-artifacts/events.jsonl"),
+                         "performance events": ("cat", "files/test-artifacts/pdf-performance.jsonl"),
+                         "artifact archive": ("tar", "files/test-artifacts"),
+                         "database": ("cat", "databases/lava_note_database")}[label]
+        missing_line = f"{optional_path[0]}: {optional_path[1]}: No such file or directory"
+        if combined.splitlines() and combined.splitlines()[0] == missing_line and not error_text.strip():
+            missing.append(label)
+            return None
+        if result.returncode != 0 and "No such file or directory" in combined and "run-as:" not in combined:
+            missing.append(label)
+            return None
+        if result.returncode != 0 or error_text.strip() or b"run-as: package not debuggable" in output.lower() or "run-as: package not debuggable" in error_text.lower():
+            raise RuntimeError(f"Failed to collect {label}: {error_text or output[:200]!r}")
+        return output
+
     events = command(
         adb, serial, "exec-out", "run-as", APP_PACKAGE,
         "cat", "files/test-artifacts/events.jsonl", check=False,
     )
-    if events.returncode == 0 and events.stdout:
-        (artifacts / "events.jsonl").write_text(events.stdout, encoding="utf-8")
+    event_data = checked_output(events, "events")
+    if event_data:
+        (artifacts / "events.jsonl").write_bytes(event_data)
     performance_events = command(
         adb, serial, "exec-out", "run-as", APP_PACKAGE,
         "cat", "files/test-artifacts/pdf-performance.jsonl", check=False,
     )
-    if performance_events.returncode == 0 and performance_events.stdout:
-        (artifacts / "pdf-performance.jsonl").write_text(performance_events.stdout, encoding="utf-8")
+    performance_data = checked_output(performance_events, "performance events")
+    if performance_data:
+        (artifacts / "pdf-performance.jsonl").write_bytes(performance_data)
     archive = command(
         adb, serial, "exec-out", "run-as", APP_PACKAGE,
         "tar", "-cf", "-", "files/test-artifacts", check=False, text=False,
     )
-    if archive.returncode == 0 and archive.stdout:
-        (artifacts / "app-test-artifacts.tar").write_bytes(archive.stdout)
+    import io
+    import tarfile
+    archive_data = checked_output(archive, "artifact archive")
+    if archive_data is not None:
+        try:
+            with tarfile.open(fileobj=io.BytesIO(archive_data), mode="r:") as tar:
+                tar.getmembers()
+        except (tarfile.TarError, OSError) as exc:
+            raise RuntimeError("Invalid app-test-artifacts tar archive") from exc
+        if not archive_data:
+            raise RuntimeError("Empty app-test-artifacts tar archive")
+        (artifacts / "app-test-artifacts.tar").write_bytes(archive_data)
     database = command(
         adb, serial, "exec-out", "run-as", APP_PACKAGE,
         "cat", "databases/lava_note_database", check=False, text=False,
     )
-    if database.returncode == 0 and database.stdout:
-        (artifacts / "lava_note_database.sqlite").write_bytes(database.stdout)
+    database_data = checked_output(database, "database")
+    if database_data:
+        if not database_data.startswith(b"SQLite format 3\x00"):
+            raise RuntimeError("Invalid SQLite database header")
+        (artifacts / "lava_note_database.sqlite").write_bytes(database_data)
+    (artifacts / "collection-status.json").write_text(json.dumps({
+        "status": "partial_missing_optional" if missing else "collected",
+        "missingOptionalArtifacts": missing}, indent=2) + "\n", encoding="utf-8")
 
 
 def tap_text(adb: str, serial: str, text: str, timeout_seconds: float = 15) -> bool:
@@ -3312,6 +3482,10 @@ def parse_args() -> argparse.Namespace:
                          help="Bounded weak-reference diagnostic; never accepted as lifecycle evidence")
     parser.add_argument("--memory-diagnostic-mode", choices=("full", "memory-only"), default="full",
                         help="Diagnostic-only: full existing probes or one category read per closed checkpoint")
+    parser.add_argument("--memory-sdk-native-pointer-observer", action="store_true",
+                        help="Explicit full diagnostic only: bounded SDK native allocation/cleanup observer")
+    parser.add_argument("--memory-ink-graphics-retirement", action="store_true",
+                        help="Diagnostic only: bounded weak Ink V33 renderer retirement status, no cleanup calls")
     parser.add_argument("--expected-physical-serial")
     parser.add_argument("--expected-build-fingerprint")
     parser.add_argument("--artifacts")
@@ -3336,6 +3510,10 @@ def parse_args() -> argparse.Namespace:
         parser.error("--memory-lifecycle-reference-probe requires the focused memory workload")
     if args.memory_diagnostic_mode == "memory-only" and not args.memory_lifecycle_reference_probe:
         parser.error("--memory-diagnostic-mode memory-only requires --memory-lifecycle-reference-probe")
+    if args.memory_sdk_native_pointer_observer and not (args.memory_lifecycle_reference_probe and args.memory_diagnostic_mode == "full"):
+        parser.error("--memory-sdk-native-pointer-observer requires --memory-lifecycle-reference-probe and full mode")
+    if args.memory_ink_graphics_retirement and not args.memory_lifecycle_reference_probe:
+        parser.error("--memory-ink-graphics-retirement requires --memory-lifecycle-reference-probe")
     args.orientation = orientation_for_suite(args.suite, args.orientation)
     return args
 
@@ -3443,7 +3621,9 @@ def main() -> int:
             stderr=subprocess.STDOUT,
         )
         if should_sample_device_stats(args.suite):
-            stats_sampler = DeviceStatsSampler(args.adb, serial)
+            policy = memory_stats_policy(args.suite, getattr(args, "canvas_focused", False),
+                                         getattr(args, "canvas_focused_kind", "joint"))
+            stats_sampler = DeviceStatsSampler(args.adb, serial, sample_gfxinfo=policy["gfxinfoEnabled"])
             stats_sampler.start()
         requested_suite = (
             "com.lavacrafter.notes.automation.DeviceFixtureGuidedStylusPrepareTest"
@@ -3479,6 +3659,8 @@ def main() -> int:
                 memory_acceptance=getattr(args, "memory_acceptance", "joint"),
                 lifecycle_reference_diagnostics=getattr(args, "memory_lifecycle_reference_probe", False),
                 memory_diagnostic_mode=getattr(args, "memory_diagnostic_mode", "full"),
+                memory_sdk_native_pointer_observer=getattr(args, "memory_sdk_native_pointer_observer", False),
+                memory_ink_graphics_retirement=getattr(args, "memory_ink_graphics_retirement", False),
             )
             if profile_workload else
             run_cold_start_suite(args.adb, serial, run_id, artifacts, *cold_start_suites[args.suite])
@@ -3510,6 +3692,12 @@ def main() -> int:
             except Exception as error:
                 note_error("stats collection", error)
 
+        policy = memory_stats_policy(args.suite, getattr(args, "canvas_focused", False),
+                                     getattr(args, "canvas_focused_kind", "joint"))
+        try:
+            (artifacts / "dumpsys" / "collection-policy.json").write_text(json.dumps(policy, indent=2), encoding="utf-8")
+        except Exception as error:
+            note_error("stats policy collection", error)
         for name, adb_args in {
             "activity.txt": ("shell", "dumpsys", "activity", "activities"),
             "window.txt": ("shell", "dumpsys", "window", "windows"),
@@ -3518,6 +3706,8 @@ def main() -> int:
             "meminfo.txt": (*MEMINFO_DUMP_ARGS, APP_PACKAGE),
             "cpuinfo.txt": ("shell", "dumpsys", "cpuinfo"),
         }.items():
+            if name == "gfxinfo.txt" and not policy["gfxinfoEnabled"]:
+                continue
             try:
                 captured = capture_text(args.adb, serial, artifacts / "dumpsys" / name, *adb_args)
                 sampled = stats_sampler.last_valid(name) if stats_sampler is not None else None
@@ -3774,6 +3964,9 @@ def main() -> int:
         "error": run_error,
         "debugLogTagsRestored": log_tags_restored,
         "deviceSettingsRestored": device_settings_restored,
+        "statsCollectionPolicy": policy,
+        "memoryFrameEvidence": [e for e in memory_events if e.get("event") == "memory-frame-evidence"]
+            if profile_canvas_performance and memory_mode else None,
         "gfxinfo": gfxinfo,
         "meminfo": meminfo,
         "peakMeminfo": peak_meminfo,

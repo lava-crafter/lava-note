@@ -137,6 +137,11 @@ internal class ProfileMemoryAcceptanceProbe(
         ) + ProfileCanvasAutomationBridge.persistenceOutcomeSnapshot() + extra + (references?.let { mapOf("lifecycleReferences" to it) }.orEmpty()) +
             (diagnosticMemory?.let { mapOf("lifecycleDiagnosticMemory" to it) }.orEmpty())
         evidenceStore.append(JSONObject(record).toString())
+        // Preserve only already-collected late diagnostic scalars incrementally.
+        // NONE emits nothing; original raw reads and acceptance remain untouched.
+        profileClosedMemoryDiagnosticEvent(diagnosticMode, kind, stage, cycle, header, diagnosticMemory)?.let {
+            android.util.Log.i("LavaProfileCanvas", JSONObject(it).toString())
+        }
     }
 
     override fun close() {
