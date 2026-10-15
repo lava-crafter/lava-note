@@ -1,7 +1,13 @@
 # Documentation
 
-This directory contains documentation for the currently implemented application.
-There is no active roadmap or long-term implementation plan in this repository.
+This directory contains documentation for the currently implemented application
+and the active, scoped PDF/ink optimization roadmap below. Historical plans are
+not current execution requirements.
+
+## Active optimization roadmap
+
+- [`performance/canvas-joint-optimization-plan.md`](./performance/canvas-joint-optimization-plan.md) — the single sequential execution plan, including prerequisites, scope, validation, and stop conditions for each phase.
+- [`performance/README.md`](./performance/README.md) — evidence and historical-method index; it does not define a second execution contract.
 
 ## Current system documentation
 
