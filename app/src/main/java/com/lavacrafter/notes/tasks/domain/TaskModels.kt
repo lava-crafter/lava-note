@@ -17,7 +17,7 @@ data class TaskRecord(
     val createdAtUtcMillis: Long,
     val updatedAtUtcMillis: Long,
     val description: String = "",
-    val descriptionFormat: TextFormat = TextFormat.PLAIN,
+    val descriptionFormat: TextFormat = TextFormat.MARKDOWN,
     val materials: String = "",
     val materialsFormat: TextFormat = TextFormat.PLAIN,
     val dueAtUtcMillis: Long? = null,
@@ -26,6 +26,7 @@ data class TaskRecord(
     // Null previous tag + history=true means the user explicitly had no status.
     val hasCompletionHistory: Boolean = false,
     val previousStatusTagId: String? = null,
+    val materialsEnabled: Boolean = false,
 )
 data class TagGroup(val id: String, val name: String, val selection: TagSelection)
 data class TaskTag(val id: String, val groupId: String, val name: String, val enabled: Boolean = true, val color: String? = null)

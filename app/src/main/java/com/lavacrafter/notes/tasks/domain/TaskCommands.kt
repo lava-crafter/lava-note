@@ -11,13 +11,14 @@ object TaskLinkRoles {
 data class NewTask(
     val title: String,
     val description: String = "",
-    val descriptionFormat: TextFormat = TextFormat.PLAIN,
+    val descriptionFormat: TextFormat = TextFormat.MARKDOWN,
     val materials: String = "",
     val materialsFormat: TextFormat = TextFormat.PLAIN,
     val dueAtUtcMillis: Long? = null,
     val dueDateOnly: Boolean = false,
     val tagIds: Set<String> = emptySet(),
     val links: List<TaskLinkInput> = emptyList(),
+    val materialsEnabled: Boolean = false,
 )
 /** Explicit full-content update. Later editors must compare their baseline before calling this. */
 data class TaskContent(
@@ -26,6 +27,7 @@ data class TaskContent(
     val descriptionFormat: TextFormat,
     val materials: String,
     val materialsFormat: TextFormat,
+    val materialsEnabled: Boolean,
 )
 sealed interface TaskBatchOperation {
     data class SetGroupTags(val groupId: String, val tagIds: Set<String>) : TaskBatchOperation

@@ -28,7 +28,7 @@ class TaskEditorRepositoryTest {
     @Test fun editedFieldsMergeWithIndependentExternalChanges() = runBlocking {
         val id = create(TaskEditValues(title = "base", description = "d", materials = "m"))
         val edit = session(id).let { it.copy(value = it.value.copy(title = "mine")) }
-        repository.updateContent(id, TaskContent("base", "external", TextFormat.PLAIN, "external materials", TextFormat.PLAIN))
+        repository.updateContent(id, TaskContent("base", "external", TextFormat.PLAIN, "external materials", TextFormat.PLAIN, false))
         val result = save(edit) as EditorCommit.Saved
         assertEquals("mine", result.value.title)
         assertEquals("external", result.value.description)
@@ -38,7 +38,7 @@ class TaskEditorRepositoryTest {
     @Test fun sameFieldConflictLeavesSnapshotUnchanged() = runBlocking {
         val id = create()
         val edit = session(id).let { it.copy(value = it.value.copy(title = "mine")) }
-        repository.updateContent(id, TaskContent("theirs", "", TextFormat.PLAIN, "", TextFormat.PLAIN))
+        repository.updateContent(id, TaskContent("theirs", "", TextFormat.PLAIN, "", TextFormat.PLAIN, false))
         val before = store.value
         assertEquals(EditorCommit.Conflict(setOf("title")), save(edit))
         assertEquals(before, store.value)
@@ -57,7 +57,7 @@ class TaskEditorRepositoryTest {
         val id = create(TaskEditValues(title="x", description="old", descriptionFormat=TextFormat.PLAIN,
             materials="material", materialsFormat=TextFormat.PLAIN))
         val base = session(id)
-        repository.updateContent(id, TaskContent("x", "outside", TextFormat.MARKDOWN, "material", TextFormat.PLAIN))
+        repository.updateContent(id, TaskContent("x", "outside", TextFormat.MARKDOWN, "material", TextFormat.PLAIN, false))
         val result = save(base.copy(value=base.value.copy(materials="edited", materialsFormat=TextFormat.MARKDOWN))) as EditorCommit.Saved
         assertEquals("outside", result.value.description)
         assertEquals(TextFormat.MARKDOWN, result.value.descriptionFormat)

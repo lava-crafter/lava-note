@@ -12,7 +12,7 @@ data class EditorLink(val id: String? = null, val target: ObjectIdentity, val ro
 data class TaskEditValues(
     val title: String = "",
     val description: String = "",
-    val descriptionFormat: TextFormat = TextFormat.PLAIN,
+    val descriptionFormat: TextFormat = TextFormat.MARKDOWN,
     val materials: String = "",
     val materialsFormat: TextFormat = TextFormat.PLAIN,
     val dueAtUtcMillis: Long? = null,
@@ -22,16 +22,18 @@ data class TaskEditValues(
     /** Unapplied form inputs are draft state too; invalid input must survive process recovery. */
     val dueDateInput: String? = null,
     val dueTimeInput: String? = null,
+    val materialsEnabled: Boolean = false,
 ) {
     companion object {
         fun from(snapshot: TaskSnapshot, id: String): TaskEditValues {
             val task = requireNotNull(snapshot.tasks[id]) { "Task no longer exists" }
             require(task.deletedAtUtcMillis == null) { "Task is in Trash" }
-            return TaskEditValues(task.title, task.description, task.descriptionFormat, task.materials,
+            return TaskEditValues(task.title, task.description, TextFormat.MARKDOWN, task.materials,
                 task.materialsFormat, task.dueAtUtcMillis, task.dueDateOnly,
                 snapshot.assignments.filter { it.taskId == id }.mapTo(linkedSetOf()) { it.tagId },
                 snapshot.references.filter { it.source == ObjectIdentity(ObjectKinds.TASK, id) }
-                    .sortedWith(compareBy({ it.role }, { it.id })).map { EditorLink(it.id, it.target, it.role, it.invalidated) })
+                    .sortedWith(compareBy({ it.role }, { it.id })).map { EditorLink(it.id, it.target, it.role, it.invalidated) },
+                materialsEnabled = task.materialsEnabled)
         }
     }
 }

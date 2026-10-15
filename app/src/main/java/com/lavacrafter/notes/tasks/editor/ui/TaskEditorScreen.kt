@@ -66,8 +66,8 @@ fun TaskEditorScreen(
     var materialsPreview by remember { mutableStateOf(false) }
     var descriptionDoc by remember(value?.description) { mutableStateOf<MarkdownDocument?>(null) }
     var materialsDoc by remember(value?.materials) { mutableStateOf<MarkdownDocument?>(null) }
-    LaunchedEffect(value?.description, value?.descriptionFormat, descriptionPreview) {
-        descriptionDoc = if (descriptionPreview && value?.descriptionFormat == TextFormat.MARKDOWN) MarkdownEngine.parse(value.description) else null
+    LaunchedEffect(value?.description, descriptionPreview) {
+        descriptionDoc = if (descriptionPreview && value != null) MarkdownEngine.parse(value.description) else null
     }
     LaunchedEffect(value?.materials, value?.materialsFormat, materialsPreview) {
         materialsDoc = if (materialsPreview && value?.materialsFormat == TextFormat.MARKDOWN) MarkdownEngine.parse(value.materials) else null
@@ -108,10 +108,9 @@ fun TaskEditorScreen(
         if (value != null) {
             OutlinedTextField(value.title, { text -> onEdit { it.copy(title = text) } }, label = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_title_label)) }, singleLine = true, enabled = enabled, modifier = Modifier.fillMaxWidth().testTag("task-editor-title"))
             Text(stringResource(com.lavacrafter.notes.R.string.task_editor_description), style = MaterialTheme.typography.titleMedium)
-            FormatPicker(value.descriptionFormat, { format -> onEdit { it.copy(descriptionFormat = format) } }, enabled)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { OutlinedButton(onClick = { descriptionPreview = false }, modifier = Modifier.testTag("task-editor-source")) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_source)) }; OutlinedButton(onClick = { descriptionPreview = true }, modifier = Modifier.testTag("task-editor-preview")) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_preview)) } }
             if (!descriptionPreview) OutlinedTextField(value.description, { text -> onEdit { it.copy(description = text) } }, label = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_description_text)) }, enabled = enabled, minLines = 3, modifier = Modifier.fillMaxWidth())
-             else if (value.descriptionFormat == TextFormat.MARKDOWN) descriptionDoc?.let { MarkdownContent(it, { requestLeaveSafely(EditorAction.OpenWebLink(it)) }, Modifier.fillMaxWidth()) } else PlainTextContent(value.description, { requestLeaveSafely(EditorAction.OpenWebLink(it)) }, Modifier.fillMaxWidth())
+             else descriptionDoc?.let { MarkdownContent(it, { requestLeaveSafely(EditorAction.OpenWebLink(it)) }, Modifier.fillMaxWidth()) }
             Text(stringResource(com.lavacrafter.notes.R.string.task_editor_materials), style = MaterialTheme.typography.titleMedium)
             FormatPicker(value.materialsFormat, { format -> onEdit { it.copy(materialsFormat = format) } }, enabled)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { OutlinedButton(onClick = { materialsPreview = false }) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_source)) }; OutlinedButton(onClick = { materialsPreview = true }) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_preview)) } }

@@ -123,7 +123,7 @@ class TaskEditorViewModelTest {
         val id = repo.create(NewTask("Original"))
         val editor = vm(SavedStateHandle(mapOf("taskId" to id))); loaded(editor)
         editor.edit { it.copy(title = "Mine") }
-        repo.updateContent(id, TaskContent("Other", "", TextFormat.PLAIN, "", TextFormat.PLAIN))
+        repo.updateContent(id, TaskContent("Other", "", TextFormat.PLAIN, "", TextFormat.PLAIN, false))
         editor.requestLeave(EditorAction.Close)
         editor.resolveLeave(LeaveChoice.SAVE)
         await { "title" in editor.state.value.conflicts }

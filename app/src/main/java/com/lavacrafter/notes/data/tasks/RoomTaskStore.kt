@@ -28,8 +28,8 @@ class RoomTaskStore(private val database: com.lavacrafter.notes.data.AppDatabase
     private suspend fun readSnapshot(): TaskSnapshot {
         val role = requireNotNull(dao.roles()) { "Task bootstrap is missing; refusing to silently recreate user configuration" }
         val tasks = dao.tasks().associate { it.id to TaskRecord(it.id, it.title, it.createdAtUtcMillis, it.updatedAtUtcMillis,
-            it.description, TextFormat.valueOf(it.descriptionFormat), it.materials, TextFormat.valueOf(it.materialsFormat),
-            it.dueAtUtcMillis, it.dueDateOnly, it.deletedAtUtcMillis, it.hasCompletionHistory, it.previousStatusTagId) }
+            it.description, TextFormat.MARKDOWN, it.materials, TextFormat.valueOf(it.materialsFormat),
+            it.dueAtUtcMillis, it.dueDateOnly, it.deletedAtUtcMillis, it.hasCompletionHistory, it.previousStatusTagId, it.materialsEnabled) }
         return TaskSnapshot(
             roles = TaskRoles(role.statusGroupId, role.completedTagId, role.defaultTagId, role.globalBoardId), tasks = tasks,
             groups = dao.groups().associate { it.id to TagGroup(it.id, it.name, TagSelection.valueOf(it.selection)) },
@@ -50,8 +50,8 @@ class RoomTaskStore(private val database: com.lavacrafter.notes.data.AppDatabase
         dao.putRoles(TaskRoleEntity(statusGroupId = role.statusGroupId, completedTagId = role.completedTagId,
             defaultTagId = role.defaultTagId, globalBoardId = role.globalBoardId))
         sync(old.tasks.values, value.tasks.values, { it.id }, dao::putTasks, dao::updateTasks, { dao.deleteTask(it.id) }) { r -> TaskEntity(r.id, r.title,
-            r.createdAtUtcMillis, r.updatedAtUtcMillis, r.description, r.descriptionFormat.name, r.materials,
-            r.materialsFormat.name, r.dueAtUtcMillis, r.dueDateOnly, r.deletedAtUtcMillis, r.hasCompletionHistory, r.previousStatusTagId) }
+            r.createdAtUtcMillis, r.updatedAtUtcMillis, r.description, TextFormat.MARKDOWN.name, r.materials,
+            r.materialsFormat.name, r.dueAtUtcMillis, r.dueDateOnly, r.deletedAtUtcMillis, r.hasCompletionHistory, r.previousStatusTagId, r.materialsEnabled) }
         sync(old.groups.values, value.groups.values, { it.id }, dao::putGroups, dao::updateGroups, { dao.deleteGroup(it.id) }) { g ->
             TaskTagGroupEntity(g.id, g.name, normalize(g.name), g.selection.name) }
         sync(old.tags.values, value.tags.values, { it.id }, dao::putTags, dao::updateTags, { dao.deleteTag(it.id) }) { t ->

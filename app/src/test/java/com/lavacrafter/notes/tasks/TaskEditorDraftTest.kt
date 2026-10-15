@@ -11,6 +11,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import kotlinx.serialization.json.*
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [24])
@@ -21,6 +22,44 @@ class TaskEditorDraftTest {
         value = TaskEditValues(title = "Draft", description = "# Unicode 📝\n".repeat(10_000), descriptionFormat = TextFormat.MARKDOWN,
             links = listOf(EditorLink(target = ObjectIdentity("attachment.future", "identity"), role = "future.role"))), revision = revision)
     @After fun after() { root.deleteRecursively() }
+    private fun removeVisibilityFromOldWire() {
+        val file = root.listFiles()!!.single()
+        val fields = Json.parseToJsonElement(file.readText()).jsonObject
+        fun oldValue(value: JsonElement) = JsonObject(value.jsonObject - "materialsEnabled" +
+            ("descriptionFormat" to JsonPrimitive("PLAIN")))
+        file.writeText(JsonObject(fields + ("value" to oldValue(fields.getValue("value"))) +
+            fields["baseline"]?.takeUnless { it == JsonNull }?.let { mapOf("baseline" to oldValue(it)) }.orEmpty()).toString())
+    }
+
+    @Test fun oldDraftInfersBodyAndMaterialLinksForValueAndBaselineWithoutChangingText() = runBlocking {
+        val raw = "# old plain text\n**preserved** 📝  \n"
+        val baseline = TaskEditValues(title = "Old", links = listOf(EditorLink(target = ObjectIdentity(ObjectKinds.NOTE, "9"),
+            role = com.lavacrafter.notes.tasks.domain.TaskLinkRoles.MATERIAL, invalidated = true)))
+        val legacy = TaskEditorSession("legacy", creationId = "c", baseline = baseline,
+            value = TaskEditValues(title = "Draft", description = raw, materials = "guide"), revision = 7)
+        store.save(legacy)
+        removeVisibilityFromOldWire()
+        val restored = FileTaskDraftStore(root).load("legacy")!!
+        assertTrue(restored.value.materialsEnabled)
+        assertTrue(restored.baseline!!.materialsEnabled)
+        assertEquals(TextFormat.MARKDOWN, restored.value.descriptionFormat)
+        assertEquals(TextFormat.MARKDOWN, restored.baseline!!.descriptionFormat)
+        assertEquals(raw, restored.value.description)
+        assertEquals(7L, restored.revision)
+        assertEquals(baseline.links, restored.baseline!!.links)
+    }
+
+    @Test fun oldDraftWithoutMaterialsStaysDisabledAndExplicitFalseIsNeverReinferred() = runBlocking {
+        val original = TaskEditorSession("legacy", creationId = "c", value = TaskEditValues(title = "Old",
+            links = listOf(EditorLink(target = ObjectIdentity(ObjectKinds.NOTE, "1"), role = "description"))))
+        store.save(original)
+        removeVisibilityFromOldWire()
+        assertFalse(FileTaskDraftStore(root).load("legacy")!!.value.materialsEnabled)
+        val hidden = original.copy(revision = 1, value = original.value.copy(materials = "retained body", materialsEnabled = false,
+            links = listOf(EditorLink(target = ObjectIdentity(ObjectKinds.NOTE, "1"), role = "material"))))
+        store.save(hidden)
+        assertEquals(hidden, FileTaskDraftStore(root).load("legacy"))
+    }
     @Test fun longDraftBaselineAndExtensibleIdentitySurviveIndependentStoreRecreation() = runBlocking {
         val initial = session().copy(baseline = TaskEditValues(title = "Original"))
         store.save(initial)

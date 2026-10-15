@@ -25,9 +25,10 @@ object TaskEditorMerge {
         return Result(TaskEditValues(
             field("title", base.title, draft.title, current.title),
             field("description", base.description, draft.description, current.description),
-            field("descriptionFormat", base.descriptionFormat, draft.descriptionFormat, current.descriptionFormat),
+            com.lavacrafter.notes.tasks.domain.TextFormat.MARKDOWN,
             field("materials", base.materials, draft.materials, current.materials),
             field("materialsFormat", base.materialsFormat, draft.materialsFormat, current.materialsFormat),
-            due.first, due.second, tags, links), conflicts)
+            due.first, due.second, tags, links,
+            materialsEnabled = field("materialsEnabled", base.materialsEnabled, draft.materialsEnabled, current.materialsEnabled)), conflicts)
     }
 }

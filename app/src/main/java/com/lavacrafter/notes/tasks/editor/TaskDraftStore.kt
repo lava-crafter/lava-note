@@ -11,7 +11,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.*
+import com.lavacrafter.notes.tasks.domain.TaskLinkRoles
+import com.lavacrafter.notes.tasks.domain.TextFormat
 
 interface TaskDraftStore {
     suspend fun load(sessionId: String): TaskEditorSession?
@@ -33,6 +35,16 @@ class FileTaskDraftStore(private val directory: File) : TaskDraftStore {
     private val mutex get() = coordination.mutex
     private val clearedThrough get() = coordination.clearedThrough
     private val json = Json { encodeDefaults = true }
+    private fun legacyValues(element: JsonElement): JsonElement {
+        if (element == JsonNull) return element
+        val fields = element.jsonObject
+        fields["descriptionFormat"]?.jsonPrimitive?.content?.let { TextFormat.valueOf(it) }
+        val enabled = fields["materialsEnabled"] ?: JsonPrimitive(
+            fields["materials"]?.jsonPrimitive?.content.orEmpty().isNotEmpty() ||
+                fields["links"]?.jsonArray.orEmpty().any { it.jsonObject["role"]?.jsonPrimitive?.content == TaskLinkRoles.MATERIAL },
+        )
+        return JsonObject(fields + ("materialsEnabled" to enabled) + ("descriptionFormat" to JsonPrimitive(TextFormat.MARKDOWN.name)))
+    }
     private fun file(id: String): File {
         require(id.isNotBlank())
         val name = MessageDigest.getInstance("SHA-256").digest(id.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
@@ -45,7 +57,10 @@ class FileTaskDraftStore(private val directory: File) : TaskDraftStore {
                 if (file.exists() || File(file.path + ".bak").exists()) throw missing
                 return null
             }
-        return json.decodeFromString<TaskEditorSession>(text).also {
+        val fields = json.parseToJsonElement(text).jsonObject
+        val compatible = JsonObject(fields + ("value" to legacyValues(fields.getValue("value"))) +
+            fields["baseline"]?.let { mapOf("baseline" to legacyValues(it)) }.orEmpty())
+        return json.decodeFromJsonElement<TaskEditorSession>(compatible).also {
             require(it.schemaVersion == 1) { "Unsupported task draft version: ${it.schemaVersion}" }
             require(it.sessionId == id && it.creationId.isNotBlank() && it.revision >= 0) { "Invalid task draft identity/revision" }
         }
@@ -60,7 +75,11 @@ class FileTaskDraftStore(private val directory: File) : TaskDraftStore {
             val atomic = AtomicFile(file(session.sessionId))
             val output = atomic.startWrite()
             try {
-                output.write(json.encodeToString(session).toByteArray(Charsets.UTF_8))
+                val normalized = session.copy(
+                    baseline = session.baseline?.copy(descriptionFormat = TextFormat.MARKDOWN),
+                    value = session.value.copy(descriptionFormat = TextFormat.MARKDOWN),
+                )
+                output.write(json.encodeToString(normalized).toByteArray(Charsets.UTF_8))
                 atomic.finishWrite(output)
             } catch (failure: Throwable) { atomic.failWrite(output); throw failure }
         }

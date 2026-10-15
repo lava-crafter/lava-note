@@ -17,6 +17,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import com.lavacrafter.notes.references.*
 import com.lavacrafter.notes.tasks.domain.*
@@ -32,6 +33,23 @@ class TaskEditorComposeUiTest {
     @org.junit.After fun verifyOrientation() = com.lavacrafter.notes.assertUiPhase2Orientation()
     private val time = TaskTime()
     private val presentations = TargetPresentations(emptyList())
+    @Test fun legacyPlainDescriptionRendersMarkdownAndKeepsOriginalSource() {
+        val raw = "# Rendered heading\n\n**Body** 📝"
+        val legacy = state(TaskEditValues(description = raw, descriptionFormat = TextFormat.PLAIN))
+        compose.setContent {
+            TaskEditorScreen(legacy, emptyList(), emptyList(), presentations, time,
+                onEdit = {}, onSave = {}, onRequestLeave = {}, onResolveLeave = {}, onReloadLatest = {}, onDismissError = {},
+                onAddTarget = { _, _, _ -> }, onRemoveLink = {}, onCreateLinkedNote = { _, _, _ -> })
+        }
+        compose.onAllNodesWithText(compose.activity.getString(R.string.task_editor_markdown)).assertCountEquals(1)
+        compose.onNodeWithTag("task-editor-preview").performClick()
+        compose.onNodeWithText("Rendered heading").assertIsDisplayed()
+        val instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+        val screenshots = java.io.File(instrumentation.targetContext.getExternalFilesDir(null), "ui-phase3").apply { mkdirs() }
+        check(androidx.test.uiautomator.UiDevice.getInstance(instrumentation).takeScreenshot(java.io.File(screenshots, "legacy-markdown-preview.png")))
+        compose.onNodeWithTag("task-editor-source").performClick()
+        assertEquals(raw, legacy.session!!.value.description)
+    }
     @Test fun sharedBrowserLinksNestedNoteAndSelectsFolderForCreationAndMaterials() {
         val folders = listOf(com.lavacrafter.notes.data.FolderEntity(1, "Root"),
             com.lavacrafter.notes.data.FolderEntity(2, "Second", 1), com.lavacrafter.notes.data.FolderEntity(3, "Deep", 2))
@@ -73,7 +91,7 @@ class TaskEditorComposeUiTest {
     private fun state(value: TaskEditValues = TaskEditValues(description = "**raw**"), pending: EditorAction? = null, links: List<EditorResolvedLink> = emptyList()) =
         TaskEditorUiState(TaskEditorSession("s", null, "c", value = value), TaskSnapshot(TaskRoles("status", "done", "default", "board")), loading = false, resolvedLinks = links, pendingAction = pending)
 
-    @Test fun formatToggleKeepsRawSourceAndLeaveChoicesDispatch() {
+    @Test fun markdownDescriptionKeepsRawSourceAndLeaveChoicesDispatch() {
         val current = mutableStateOf(state())
         var choice: LeaveChoice? = null
         compose.setContent {
@@ -82,7 +100,6 @@ class TaskEditorComposeUiTest {
                 onSave = {}, onRequestLeave = {}, onResolveLeave = { choice = it }, onReloadLatest = {}, onDismissError = {},
                 onAddTarget = { _, _, _ -> }, onRemoveLink = {}, onCreateLinkedNote = { _, _, _ -> })
         }
-        compose.onAllNodesWithText(compose.activity.getString(R.string.task_editor_markdown)).onFirst().performClick()
         assertEquals("**raw**", current.value.session!!.value.description)
         assertEquals(TextFormat.MARKDOWN, current.value.session!!.value.descriptionFormat)
         compose.onNodeWithTag("task-editor-preview").performClick()
