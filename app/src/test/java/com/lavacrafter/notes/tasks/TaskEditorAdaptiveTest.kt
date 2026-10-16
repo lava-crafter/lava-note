@@ -33,7 +33,7 @@ class TaskEditorAdaptiveTest {
                 MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
                     Box(Modifier.requiredSize(width.dp, height.dp)) {
                         TaskEditorScreen(state, emptyList(), emptyList(), TargetPresentations(emptyList()), TaskTime(),
-                            onEdit = {}, onSave = {}, onRequestLeave = {}, onResolveLeave = {}, onReloadLatest = {}, onDismissError = {},
+                            onEdit = {}, onRequestLeave = {}, onReloadLatest = {}, onDismissError = {},
                             onAddTarget = { _, _, _ -> }, onRemoveLink = {}, onCreateLinkedNote = { _, _, _ -> })
                     }
                 }
@@ -41,7 +41,7 @@ class TaskEditorAdaptiveTest {
         }
         compose.onNodeWithTag("task-editor-create-material").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("task-editor-time").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithTag("task-editor-save").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("task-editor-save-status").performScrollTo().assertIsDisplayed()
     }
     @Test fun narrowDarkLargeFontReducedHeightKeepsCompleteDetailReachable() = form(360, 320, true)
     @Test

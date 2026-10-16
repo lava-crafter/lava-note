@@ -49,6 +49,7 @@ data class TaskEditorSession(
     val value: TaskEditValues,
     val revision: Long = 0,
     val schemaVersion: Int = 1,
+    val prefillTarget: ObjectIdentity? = null,
 )
 
 data class EditorResolvedLink(val link: EditorLink, val target: ResolvedTarget)
@@ -57,9 +58,10 @@ sealed interface EditorAction {
     data class OpenTarget(val link: EditorLink) : EditorAction
     data class OpenWebLink(val url: String) : EditorAction
 }
-enum class LeaveChoice { SAVE, DISCARD, STAY }
+enum class EditorSaveStatus { SAVED, PENDING, INVALID, FAILED, CONFLICT }
 sealed interface TaskEditorEvent {
     data class Saved(val taskId: String) : TaskEditorEvent
+    data object DraftRetained : TaskEditorEvent
     data object Closed : TaskEditorEvent
     data class OpenTarget(val target: ResolvedTarget) : TaskEditorEvent
     data class OpenWebLink(val url: String) : TaskEditorEvent
@@ -72,7 +74,8 @@ data class TaskEditorUiState(
     val error: String? = null,
     val conflicts: Set<String> = emptySet(),
     val resolvedLinks: List<EditorResolvedLink> = emptyList(),
-    val pendingAction: EditorAction? = null,
+    val saving: Boolean = false,
+    val saveStatus: EditorSaveStatus = EditorSaveStatus.SAVED,
 ) {
     val dirty: Boolean get() = session?.let { it.baseline == null || it.value != it.baseline } ?: false
 }

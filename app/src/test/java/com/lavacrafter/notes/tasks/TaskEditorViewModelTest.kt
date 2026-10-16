@@ -44,8 +44,8 @@ class TaskEditorViewModelTest {
         draftStore = FileTaskDraftStore(root.resolve("drafts"))
     }
     @After fun after() { vms.clear(); db.close(); root.deleteRecursively() }
-    private fun vm(handle: SavedStateHandle = SavedStateHandle(), store: TaskDraftStore = draftStore) =
-        TaskEditorViewModel(repo, store, library, targets, handle, libraryTargetChoices(db.noteDao()), TargetPresentations(emptyList()))
+    private fun vm(handle: SavedStateHandle = SavedStateHandle(), store: TaskDraftStore = draftStore, repository: TaskRepository = repo) =
+        TaskEditorViewModel(repository, store, library, targets, handle, libraryTargetChoices(db.noteDao()), TargetPresentations(emptyList()))
             .also { vms.put("vm-${next++}", it) }
     private suspend fun await(condition: suspend () -> Boolean) {
         withTimeout(10_000) { while (!condition()) { shadowOf(Looper.getMainLooper()).idleFor(20, TimeUnit.MILLISECONDS); delay(1) } }
@@ -79,7 +79,7 @@ class TaskEditorViewModelTest {
         val restored = vm(SavedStateHandle(mapOf("editor.sessionId" to handle.get<String>("editor.sessionId"))))
         loaded(restored)
         assertEquals(first.state.value.session, restored.state.value.session)
-        restored.save()
+        restored.flushPending()
         await { !restored.state.value.busy && restored.state.value.session!!.taskId != null }
         val id = restored.state.value.session!!.taskId!!
         val snapshot = repo.snapshot()
@@ -89,43 +89,43 @@ class TaskEditorViewModelTest {
         repo.reopen(id); assertFalse(repo.snapshot().isCompleted(id))
         assertNotNull(db.noteDao().getNoteById(noteId))
     }
-    @Test fun leavingAndOpeningLinksRequireChoiceAndStayDoesNotWrite() = runBlocking {
+    @Test fun navigationImmediatelySavesAndCloseNeedsNoConfirmation() = runBlocking {
         val note = library.createNote("Note", null)
         val id = repo.create(NewTask("Task", links = listOf(TaskLinkInput(ObjectIdentity(ObjectKinds.NOTE, "$note"), TaskLinkRoles.MATERIAL))))
         val editor = vm(SavedStateHandle(mapOf("taskId" to id))); loaded(editor)
         editor.edit { it.copy(description = "Draft") }
-        val link = editor.state.value.session!!.value.links.single()
-        editor.requestLeave(EditorAction.OpenTarget(link))
-        assertEquals(EditorAction.OpenTarget(link), editor.state.value.pendingAction)
-        editor.resolveLeave(LeaveChoice.STAY)
-        assertNull(editor.state.value.pendingAction)
-        assertEquals("", repo.snapshot().tasks[id]!!.description)
+        editor.requestLeave(EditorAction.OpenTarget(editor.state.value.session!!.value.links.single()))
+        val opened = async { editor.events.first { it is TaskEditorEvent.OpenTarget } }
+        await { opened.isCompleted }
+        assertEquals("Draft", repo.snapshot().tasks.getValue(id).description)
+        editor.edit { it.copy(title = "Immediate close") }
         editor.requestLeave(EditorAction.Close)
-        editor.resolveLeave(LeaveChoice.SAVE)
-        await { repo.snapshot().tasks[id]!!.description == "Draft" && !editor.state.value.busy }
+        val closed = async { editor.events.first { it == TaskEditorEvent.Closed } }
+        await { closed.isCompleted }
+        assertEquals("Immediate close", repo.snapshot().tasks.getValue(id).title)
         assertNull(draftStore.load(editor.state.value.session!!.sessionId))
         assertFalse(editor.state.value.dirty)
     }
-    @Test fun discardLeavesCreatedLibraryNoteAliveWithoutCreatingTask() = runBlocking {
+    @Test fun closingUncreatedTaskKeepsItsLinkedLibraryNoteAndDraft() = runBlocking {
         val editor = vm(); loaded(editor)
         editor.createLinkedNote("Independent", null, TaskLinkRoles.DESCRIPTION)
         await { editor.state.value.session!!.value.links.size == 1 && !editor.state.value.busy }
         val link = editor.state.value.session!!.value.links.single()
         val id = link.target.id.toLong()
         editor.requestLeave(EditorAction.Close)
-        editor.resolveLeave(LeaveChoice.DISCARD)
-        await { draftStore.load(editor.state.value.session!!.sessionId) == null }
+        val closed = async { editor.events.first { it == TaskEditorEvent.Closed } }
+        await { closed.isCompleted }
+        assertNotNull(draftStore.load(editor.state.value.session!!.sessionId))
         assertTrue(repo.snapshot().tasks.isEmpty())
         assertNotNull(db.noteDao().getNoteById(id))
         assertTrue(root.resolve("notes/$id").exists())
     }
-    @Test fun conflictKeepsDraftBlocksLeavingAndExplicitReloadUsesLatest() = runBlocking {
+    @Test fun conflictStopsFormalWritesAndExplicitReloadUsesLatest() = runBlocking {
         val id = repo.create(NewTask("Original"))
         val editor = vm(SavedStateHandle(mapOf("taskId" to id))); loaded(editor)
         editor.edit { it.copy(title = "Mine") }
         repo.updateContent(id, TaskContent("Other", "", TextFormat.PLAIN, "", TextFormat.PLAIN, false))
-        editor.requestLeave(EditorAction.Close)
-        editor.resolveLeave(LeaveChoice.SAVE)
+        editor.flushPending()
         await { "title" in editor.state.value.conflicts }
         assertEquals("Mine", editor.state.value.session!!.value.title)
         assertEquals("Other", repo.snapshot().tasks[id]!!.title)
@@ -138,6 +138,7 @@ class TaskEditorViewModelTest {
         val broken = object : TaskDraftStore {
             var cleared = false
             override suspend fun load(sessionId: String): TaskEditorSession? { if (!cleared) error("Corrupt draft"); return null }
+            override suspend fun recover(taskId: String?, boardId: String?, prefillTarget: ObjectIdentity?): TaskEditorSession? = null
             override suspend fun save(session: TaskEditorSession) = Unit
             override suspend fun clear(sessionId: String, throughRevision: Long) { cleared = true }
         }
@@ -166,6 +167,7 @@ class TaskEditorViewModelTest {
         var cleared = false
         val broken = object : TaskDraftStore {
             override suspend fun load(sessionId: String): TaskEditorSession? = error("Unknown draft version")
+            override suspend fun recover(taskId: String?, boardId: String?, prefillTarget: ObjectIdentity?): TaskEditorSession? = null
             override suspend fun save(session: TaskEditorSession) = Unit
             override suspend fun clear(sessionId: String, throughRevision: Long) { cleared = true }
         }
@@ -177,4 +179,193 @@ class TaskEditorViewModelTest {
         assertEquals(TaskEditorEvent.Closed, event.await())
         assertFalse(cleared)
     }
+    private class ControlledStore(private val delegate: TaskStore) : TaskStore by delegate {
+        var pause = false
+        var fail = false
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var writes = 0
+        var active = 0
+        var maxActive = 0
+        override suspend fun <T> transaction(block: suspend (TaskSnapshot) -> Pair<TaskSnapshot, T>): T {
+            active++; maxActive = maxOf(active, maxActive)
+            try {
+                writes++
+                if (fail) error("Injected storage failure")
+                val result = delegate.transaction(block)
+                if (pause) { started.complete(Unit); release.await() }
+                return result
+            } finally { active-- }
+        }
+    }
+    @Test fun debounceWaits500msAndContinuousInputResetsIt() = runBlocking {
+        val id = repo.create(NewTask("Original"))
+        val controlled = ControlledStore(RoomTaskStore(db))
+        val editor = vm(SavedStateHandle(mapOf("taskId" to id)), repository = TaskRepository(controlled, targets = targets)); loaded(editor)
+        editor.edit { it.copy(title = "First") }
+        shadowOf(Looper.getMainLooper()).idleFor(499, TimeUnit.MILLISECONDS)
+        assertEquals(0, controlled.writes)
+        editor.edit { it.copy(title = "Latest") }
+        shadowOf(Looper.getMainLooper()).idleFor(499, TimeUnit.MILLISECONDS)
+        assertEquals(0, controlled.writes)
+        await { repo.snapshot().tasks.getValue(id).title == "Latest" && !editor.state.value.saving }
+        assertEquals(1, controlled.writes)
+    }
+    @Test fun typingDuringSlowSavePreservesNewTitleDateLinksAndMaterialsThenSerializesNextSave() = runBlocking {
+        val id = repo.create(NewTask("Original"))
+        val note = library.createNote("Linked during save", null)
+        val controlled = ControlledStore(RoomTaskStore(db)).apply { pause = true }
+        val editor = vm(SavedStateHandle(mapOf("taskId" to id)), repository = TaskRepository(controlled, targets = targets)); loaded(editor)
+        editor.edit { it.copy(title = "First") }
+        await { controlled.started.isCompleted }
+        assertTrue(editor.state.value.saving)
+        assertFalse(editor.state.value.busy)
+        editor.edit { it.copy(title = "Second", description = "**new**", materials = "hidden", materialsEnabled = false,
+            dueDateInput = "2026-10-20", dueTimeInput = "09:15",
+            links = listOf(EditorLink(target = ObjectIdentity(ObjectKinds.NOTE, note.toString()), role = TaskLinkRoles.MATERIAL))) }
+        shadowOf(Looper.getMainLooper()).idleFor(600, TimeUnit.MILLISECONDS)
+        assertEquals("Second", editor.state.value.session!!.value.title)
+        controlled.release.complete(Unit)
+        await { repo.snapshot().tasks.getValue(id).title == "Second" && !editor.state.value.dirty && !editor.state.value.saving }
+        val task = repo.snapshot().tasks.getValue(id)
+        assertEquals("**new**", task.description)
+        assertEquals("hidden", task.materials)
+        assertFalse(task.materialsEnabled)
+        assertEquals("2026-10-20", repo.time.dateOf(task.dueAtUtcMillis!!).toString())
+        assertEquals(ObjectIdentity(ObjectKinds.NOTE, note.toString()), repo.snapshot().references.single().target)
+        assertEquals(1, controlled.maxActive)
+        assertEquals(2, controlled.writes)
+    }
+    @Test fun closeDuringFirstSaveKeepsNewestInputAndNeverCreatesTwice() = runBlocking {
+        val controlled = ControlledStore(RoomTaskStore(db)).apply { pause = true }
+        val editor = vm(repository = TaskRepository(controlled, targets = targets)); loaded(editor)
+        editor.edit { it.copy(title = "First new") }
+        await { controlled.started.isCompleted }
+        editor.edit { it.copy(title = "Newest before close") }
+        editor.requestLeave(EditorAction.Close)
+        controlled.release.complete(Unit)
+        val closed = async { editor.events.first { it == TaskEditorEvent.Closed } }
+        await { closed.isCompleted }
+        assertEquals("Newest before close", repo.snapshot().tasks.values.single().title)
+        assertNull(draftStore.load(editor.state.value.session!!.sessionId))
+        assertEquals(1, controlled.maxActive)
+    }
+    @Test fun emptyTitleAndInvalidDateCloseAndRecoverThroughFreshNormalEntry() = runBlocking {
+        val id = repo.create(NewTask("Original"))
+        val editor = vm(SavedStateHandle(mapOf("taskId" to id))); loaded(editor)
+        editor.edit { it.copy(title = "", description = "Keep all text", dueDateInput = "2026-", dueTimeInput = "bad") }
+        editor.requestLeave(EditorAction.Close)
+        val closed = async { editor.events.first { it == TaskEditorEvent.Closed } }
+        await { closed.isCompleted }
+        val fresh = vm(SavedStateHandle(mapOf("taskId" to id))); loaded(fresh)
+        assertNotEquals(editor.state.value.session!!.creationId, id)
+        assertEquals(editor.state.value.session, fresh.state.value.session)
+        assertEquals("Original", repo.snapshot().tasks.getValue(id).title)
+        fresh.edit { it.copy(title = "Valid title") }
+        fresh.flushPending()
+        assertEquals(EditorSaveStatus.INVALID, fresh.state.value.saveStatus)
+        assertEquals("Original", repo.snapshot().tasks.getValue(id).title)
+    }
+    @Test fun failureAllowsCloseAndDraftCanBeSavedAfterFreshEntry() = runBlocking {
+        val id = repo.create(NewTask("Original"))
+        val controlled = ControlledStore(RoomTaskStore(db)).apply { fail = true }
+        val editor = vm(SavedStateHandle(mapOf("taskId" to id)), repository = TaskRepository(controlled, targets = targets)); loaded(editor)
+        editor.edit { it.copy(description = "Survive failure") }
+        editor.requestLeave(EditorAction.Close)
+        val closed = async { editor.events.first { it == TaskEditorEvent.Closed } }
+        await { closed.isCompleted }
+        assertEquals(EditorSaveStatus.FAILED, editor.state.value.saveStatus)
+        val fresh = vm(SavedStateHandle(mapOf("taskId" to id))); loaded(fresh)
+        fresh.flushPending()
+        assertEquals("Survive failure", repo.snapshot().tasks.getValue(id).description)
+    }
+    @Test fun conflictAllowsCloseAndRestoresDraftWithoutOverwritingOtherWriter() = runBlocking {
+        val id = repo.create(NewTask("Original"))
+        val editor = vm(SavedStateHandle(mapOf("taskId" to id))); loaded(editor)
+        editor.edit { it.copy(title = "Mine") }
+        repo.updateContent(id, TaskContent("Other", "", TextFormat.MARKDOWN, "", TextFormat.PLAIN, false))
+        editor.requestLeave(EditorAction.Close)
+        val closed = async { editor.events.first { it == TaskEditorEvent.Closed } }
+        await { closed.isCompleted }
+        val fresh = vm(SavedStateHandle(mapOf("taskId" to id))); loaded(fresh)
+        fresh.flushPending()
+        assertEquals("Mine", fresh.state.value.session!!.value.title)
+        assertEquals(setOf("title"), fresh.state.value.conflicts)
+        assertEquals("Other", repo.snapshot().tasks.getValue(id).title)
+    }
+    @Test fun sameBoardResumesUncreatedDraftOtherBoardAndPrefillStayIndependentAndBlankIsDiscarded() = runBlocking {
+        val board = repo.createBoard("Other", TaskScopes.tags(repo.snapshot().roles.statusGroupId))
+        val first = vm(SavedStateHandle(mapOf("boardId" to board))); loaded(first)
+        first.edit { it.copy(description = "Unfinished without title") }
+        first.requestLeave(EditorAction.Close)
+        val closed = async { first.events.first { it == TaskEditorEvent.Closed } }
+        await { closed.isCompleted }
+        val blank = vm(); loaded(blank)
+        assertEquals("", blank.state.value.session!!.value.description)
+        blank.requestLeave(EditorAction.Close)
+        val blankClosed = async { blank.events.first { it == TaskEditorEvent.Closed } }
+        await { blankClosed.isCompleted }
+        assertNull(draftStore.load(blank.state.value.session!!.sessionId))
+        val note = library.createNote("Context", null)
+        val sidebar = vm(SavedStateHandle(mapOf("boardId" to board, "prefillTargetKind" to ObjectKinds.NOTE, "prefillTargetId" to note.toString()))); loaded(sidebar)
+        assertEquals("", sidebar.state.value.session!!.value.description)
+        val fresh = vm(SavedStateHandle(mapOf("boardId" to board))); loaded(fresh)
+        assertEquals(first.state.value.session!!.creationId, fresh.state.value.session!!.creationId)
+        assertEquals("Unfinished without title", fresh.state.value.session!!.value.description)
+        fresh.edit { it.copy(title = "Created once") }
+        fresh.flushPending()
+        fresh.edit { it.copy(description = "Saved update") }
+        fresh.flushPending()
+        assertEquals(1, repo.snapshot().tasks.size)
+        val another = vm(SavedStateHandle(mapOf("boardId" to board))); loaded(another)
+        assertEquals("", another.state.value.session!!.value.title)
+    }
+
+    @Test fun cleanCloseAndCleanProcessRecoveryReadLatestFormalValues() = runBlocking {
+        val id = repo.create(NewTask("Original"))
+        val editor = vm(SavedStateHandle(mapOf("taskId" to id))); loaded(editor)
+        // Simulate a clean draft written by the previous app version or a lifecycle callback.
+        draftStore.save(editor.state.value.session!!)
+        repo.updateContent(id, TaskContent("Newer", "updated elsewhere", TextFormat.MARKDOWN, "", TextFormat.PLAIN, false))
+        val fresh = vm(SavedStateHandle(mapOf("taskId" to id))); loaded(fresh)
+        assertEquals("Newer", fresh.state.value.session!!.value.title)
+        assertFalse(fresh.state.value.dirty)
+        fresh.requestLeave(EditorAction.Close)
+        val closed = async { fresh.events.first { it == TaskEditorEvent.Closed } }
+        await { closed.isCompleted }
+        assertNull(draftStore.load(fresh.state.value.session!!.sessionId))
+    }
+
+    @Test fun newerInvalidInputSurvivesAnOlderSaveResultAndClosing() = runBlocking {
+        val id = repo.create(NewTask("Original"))
+        val controlled = ControlledStore(RoomTaskStore(db)).apply { pause = true }
+        val editor = vm(SavedStateHandle(mapOf("taskId" to id)), repository = TaskRepository(controlled, targets = targets)); loaded(editor)
+        editor.edit { it.copy(title = "Submitted", dueDateInput = "2026-10-20", dueTimeInput = "") }
+        await { controlled.started.isCompleted }
+        editor.edit { it.copy(title = "", dueDateInput = "2026-", dueTimeInput = "not a time", description = "new input") }
+        editor.requestLeave(EditorAction.Close)
+        controlled.release.complete(Unit)
+        val closed = async { editor.events.first { it == TaskEditorEvent.Closed } }
+        await { closed.isCompleted }
+        val draft = draftStore.load(editor.state.value.session!!.sessionId)!!
+        assertEquals("", draft.value.title)
+        assertEquals("2026-", draft.value.dueDateInput)
+        assertEquals("not a time", draft.value.dueTimeInput)
+        assertEquals("new input", draft.value.description)
+        assertEquals("Submitted", draft.baseline!!.title)
+        assertEquals("Submitted", repo.snapshot().tasks.getValue(id).title)
+        assertEquals(1, controlled.writes)
+    }
+    @Test fun deletedCreationBoardDoesNotPreventClosingWithDraft() = runBlocking {
+        val board = repo.createBoard("Deleted", TaskScopes.tags("status"))
+        val editor = vm(SavedStateHandle(mapOf("boardId" to board))); loaded(editor)
+        editor.edit { it.copy(title = "Keep after board deletion") }
+        repo.deleteBoard(board)
+        editor.requestLeave(EditorAction.Close)
+        val closed = async { editor.events.first { it == TaskEditorEvent.Closed } }
+        await { closed.isCompleted }
+        assertNotNull(draftStore.load(editor.state.value.session!!.sessionId))
+        assertTrue(repo.snapshot().tasks.isEmpty())
+    }
+
 }

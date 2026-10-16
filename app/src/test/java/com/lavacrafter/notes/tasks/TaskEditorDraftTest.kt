@@ -104,4 +104,36 @@ class TaskEditorDraftTest {
         file.writeText("incomplete")
         assertEquals(original, FileTaskDraftStore(root).load(original.sessionId))
     }
+    @Test fun freshEntryDiscoveryKeepsBoardAndPrefilledTargetContextsSeparate() = runBlocking {
+        val board = TaskEditorSession("board", creationId = "board-creation", boardId = "b", value = TaskEditValues(description = "unfinished"))
+        val prefill = ObjectIdentity(ObjectKinds.NOTE, "42")
+        val sidebar = board.copy(sessionId = "sidebar", creationId = "sidebar-creation", prefillTarget = prefill)
+        val existing = board.copy(sessionId = "existing", taskId = "task", baseline = TaskEditValues(title = "Old"))
+        store.save(board); store.save(sidebar); store.save(existing)
+        val fresh = FileTaskDraftStore(root)
+        assertEquals(board, fresh.recover(null, "b", null))
+        assertEquals(sidebar, fresh.recover(null, "b", prefill))
+        assertEquals(existing, fresh.recover("task", "different-board", null))
+        assertNull(fresh.recover(null, "other-board", null))
+    }
+    @Test fun freshEntryDiscoveryRecoversInterruptedAtomicFileAndRejectsUnknownSchema() = runBlocking {
+        val original = session().copy(boardId = "b")
+        store.save(original)
+        val file = root.listFiles()!!.single()
+        assertTrue(file.renameTo(java.io.File(file.path + ".bak")))
+        file.writeText("incomplete")
+        assertEquals(original, FileTaskDraftStore(root).recover(null, "b", null))
+        file.writeText(file.readText().replace("\"schemaVersion\":1", "\"schemaVersion\":99"))
+        assertTrue(runCatching { FileTaskDraftStore(root).recover(null, "b", null) }.isFailure)
+        assertTrue(file.readText().contains("\"schemaVersion\":99"))
+    }
+
+    @Test fun newerCleanLegacySessionCannotHideAnUnfinishedDraft() = runBlocking {
+        val baseline = TaskEditValues(title = "Formal")
+        val dirty = TaskEditorSession("unfinished", taskId = "task", creationId = "c", baseline = baseline, value = baseline.copy(description = "Keep me"))
+        store.save(dirty)
+        store.save(dirty.copy(sessionId = "newer-clean", value = baseline))
+        assertEquals(dirty, FileTaskDraftStore(root).recover("task", null, null))
+    }
+
 }

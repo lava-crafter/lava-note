@@ -23,4 +23,10 @@
     <string name="task_editor_description_link">Description note</string>
     <string name="task_editor_apply_or_clear_date">Apply or clear the due date before leaving.</string>
     <string name="task_editor_dismiss">Dismiss</string><string name="task_editor_active">Active</string><string name="task_editor_in_trash">In Trash</string><string name="task_editor_missing">Missing</string><string name="task_editor_unsupported">Unsupported</string>
+    <string name="task_editor_saving">Saving…</string>
+    <string name="task_editor_saved">Saved</string>
+    <string name="task_editor_save_pending">Waiting to save</string>
+    <string name="task_editor_save_invalid">Fix title or date · draft kept</string>
+    <string name="task_editor_save_failed">Not saved · draft kept</string>
+    <string name="task_editor_draft_retained">Changes kept as a draft; not saved to the task yet.</string>
 </resources>

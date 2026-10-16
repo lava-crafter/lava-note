@@ -25,7 +25,7 @@ import com.lavacrafter.notes.tasks.editor.ui.TaskEditorRoute
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass
 
-/** Shared explicit-save editor above the workspace; never a workspace task pane. */
+/** Shared task editor above the workspace; never a workspace task pane. */
 @Composable
 internal fun WorkspaceTaskEditor(
     request: TaskEditorRequest,
@@ -51,7 +51,7 @@ internal fun WorkspaceTaskEditor(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
                 TaskEditorRoute(editor, windowClass, onClose = onClose, onSaved = {}, onOpenTarget = {
                     onOpenTarget(it)
-                    // Opening a material already passed the shared Save / Discard / Stay guard.
+                    // Navigation follows the shared draft flush and automatic save.
                     onClose()
                 })
             }

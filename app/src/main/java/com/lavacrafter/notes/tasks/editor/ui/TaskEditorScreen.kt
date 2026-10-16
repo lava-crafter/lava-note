@@ -44,9 +44,7 @@ fun TaskEditorScreen(
     presentations: TargetPresentations,
     time: TaskTime,
     onEdit: ((TaskEditValues) -> TaskEditValues) -> Unit,
-    onSave: () -> Unit,
     onRequestLeave: (EditorAction) -> Unit,
-    onResolveLeave: (LeaveChoice) -> Unit,
     onReloadLatest: () -> Unit,
     onDismissError: () -> Unit,
     onAddTarget: (ObjectIdentity, String, EditorLink?) -> Unit,
@@ -88,13 +86,19 @@ fun TaskEditorScreen(
         else { LocalDate.parse(dateText.trim()); if (clockText.isNotBlank()) LocalTime.parse(clockText.trim()) }
     }.isFailure
     val requestLeaveSafely = onRequestLeave
-    androidx.activity.compose.BackHandler(enabled = !state.busy) { requestLeaveSafely(EditorAction.Close) }
+    BackHandler { requestLeaveSafely(EditorAction.Close) }
     Surface(modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(stringResource(com.lavacrafter.notes.R.string.task_editor_title), style = MaterialTheme.typography.headlineSmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { onRequestLeave(EditorAction.Close) }, enabled = !state.busy) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_close)) }
-            Button(onClick = onSave, enabled = enabled && value!!.title.isNotBlank() && !dateInvalid, modifier = Modifier.testTag("task-editor-save")) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_save)) }
+            Text(stringResource(when {
+                state.saving -> com.lavacrafter.notes.R.string.task_editor_saving
+                state.saveStatus == EditorSaveStatus.SAVED -> com.lavacrafter.notes.R.string.task_editor_saved
+                state.saveStatus == EditorSaveStatus.PENDING -> com.lavacrafter.notes.R.string.task_editor_save_pending
+                state.saveStatus == EditorSaveStatus.INVALID -> com.lavacrafter.notes.R.string.task_editor_save_invalid
+                else -> com.lavacrafter.notes.R.string.task_editor_save_failed
+            }), modifier = Modifier.testTag("task-editor-save-status"))
         }
         if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         state.error?.let { message -> Row { Text(message, Modifier.weight(1f), color = MaterialTheme.colorScheme.error); OutlinedButton(onClick = onDismissError) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_dismiss)) } } }
@@ -109,7 +113,7 @@ fun TaskEditorScreen(
             OutlinedTextField(value.title, { text -> onEdit { it.copy(title = text) } }, label = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_title_label)) }, singleLine = true, enabled = enabled, modifier = Modifier.fillMaxWidth().testTag("task-editor-title"))
             Text(stringResource(com.lavacrafter.notes.R.string.task_editor_description), style = MaterialTheme.typography.titleMedium)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { OutlinedButton(onClick = { descriptionPreview = false }, modifier = Modifier.testTag("task-editor-source")) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_source)) }; OutlinedButton(onClick = { descriptionPreview = true }, modifier = Modifier.testTag("task-editor-preview")) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_preview)) } }
-            if (!descriptionPreview) OutlinedTextField(value.description, { text -> onEdit { it.copy(description = text) } }, label = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_description_text)) }, enabled = enabled, minLines = 3, modifier = Modifier.fillMaxWidth())
+            if (!descriptionPreview) OutlinedTextField(value.description, { text -> onEdit { it.copy(description = text) } }, label = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_description_text)) }, enabled = enabled, minLines = 3, modifier = Modifier.fillMaxWidth().testTag("task-editor-description"))
              else descriptionDoc?.let { MarkdownContent(it, { requestLeaveSafely(EditorAction.OpenWebLink(it)) }, Modifier.fillMaxWidth()) }
             Text(stringResource(com.lavacrafter.notes.R.string.task_editor_materials), style = MaterialTheme.typography.titleMedium)
             FormatPicker(value.materialsFormat, { format -> onEdit { it.copy(materialsFormat = format) } }, enabled)
@@ -191,12 +195,9 @@ fun TaskEditorScreen(
             }
         }
         extensionContent()
-        if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (state.busy || state.saving) LinearProgressIndicator(Modifier.fillMaxWidth())
     }
     }
-    state.pendingAction?.let { AlertDialog(onDismissRequest = { onResolveLeave(LeaveChoice.STAY) }, title = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_leave_title)) }, text = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_leave_message)) },
-        confirmButton = { Button(enabled = !state.busy, onClick = { onResolveLeave(LeaveChoice.SAVE) }, modifier = Modifier.testTag("task-editor-leave-save")) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_leave_save)) } },
-        dismissButton = { Row { OutlinedButton(enabled = !state.busy, onClick = { onResolveLeave(LeaveChoice.DISCARD) }, modifier = Modifier.testTag("task-editor-leave-discard")) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_leave_discard)) }; OutlinedButton(onClick = { onResolveLeave(LeaveChoice.STAY) }, modifier = Modifier.testTag("task-editor-leave-stay")) { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_leave_stay)) } } }) }
     if (showReloadConfirm) LavaDialog(
         onDismissRequest = { showReloadConfirm = false },
         title = stringResource(com.lavacrafter.notes.R.string.task_editor_reload_title),

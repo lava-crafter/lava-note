@@ -49,8 +49,7 @@ class TaskEditorLocaleTest {
             CompositionLocalProvider(LocalContext provides context, LocalConfiguration provides context.resources.configuration) {
                 MaterialTheme {
                     TaskEditorScreen(state, emptyList(), emptyList(), TargetPresentations(emptyList()), TaskTime(),
-                        onEdit = {}, onSave = {}, onRequestLeave = {}, onResolveLeave = {},
-                        onReloadLatest = {}, onDismissError = {}, onAddTarget = { _, _, _ -> },
+                        onEdit = {}, onRequestLeave = {}, onReloadLatest = {}, onDismissError = {}, onAddTarget = { _, _, _ -> },
                         onRemoveLink = {}, onCreateLinkedNote = { _, _, _ -> })
                 }
             }

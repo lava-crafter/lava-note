@@ -38,7 +38,7 @@ class TaskEditorComposeUiTest {
         val legacy = state(TaskEditValues(description = raw, descriptionFormat = TextFormat.PLAIN))
         compose.setContent {
             TaskEditorScreen(legacy, emptyList(), emptyList(), presentations, time,
-                onEdit = {}, onSave = {}, onRequestLeave = {}, onResolveLeave = {}, onReloadLatest = {}, onDismissError = {},
+                onEdit = {}, onRequestLeave = {}, onReloadLatest = {}, onDismissError = {},
                 onAddTarget = { _, _, _ -> }, onRemoveLink = {}, onCreateLinkedNote = { _, _, _ -> })
         }
         compose.onAllNodesWithText(compose.activity.getString(R.string.task_editor_markdown)).assertCountEquals(1)
@@ -61,7 +61,7 @@ class TaskEditorComposeUiTest {
         var creationCalls = 0
         compose.setContent {
             TaskEditorScreen(state(), choices, folders, presentations, time,
-                onEdit = {}, onSave = {}, onRequestLeave = {}, onResolveLeave = {}, onReloadLatest = {}, onDismissError = {},
+                onEdit = {}, onRequestLeave = {}, onReloadLatest = {}, onDismissError = {},
                 onAddTarget = { id, _, _ -> linked = id }, onRemoveLink = {}, onCreateLinkedNote = { _, folder, _ -> creationCalls++; createdIn = folder }, notes = notes)
         }
         compose.onNodeWithTag("task-editor-add-description").performScrollTo().performClick()
@@ -88,16 +88,15 @@ class TaskEditorComposeUiTest {
         compose.onNodeWithTag("note-browser-select-folder:3").assertIsDisplayed().performClick()
         assertEquals(ObjectIdentity(ObjectKinds.FOLDER, "3"), linked)
     }
-    private fun state(value: TaskEditValues = TaskEditValues(description = "**raw**"), pending: EditorAction? = null, links: List<EditorResolvedLink> = emptyList()) =
-        TaskEditorUiState(TaskEditorSession("s", null, "c", value = value), TaskSnapshot(TaskRoles("status", "done", "default", "board")), loading = false, resolvedLinks = links, pendingAction = pending)
+    private fun state(value: TaskEditValues = TaskEditValues(description = "**raw**"), links: List<EditorResolvedLink> = emptyList()) =
+        TaskEditorUiState(TaskEditorSession("s", null, "c", value = value), TaskSnapshot(TaskRoles("status", "done", "default", "board")), loading = false, resolvedLinks = links)
 
-    @Test fun markdownDescriptionKeepsRawSourceAndLeaveChoicesDispatch() {
+    @Test fun markdownDescriptionKeepsRawSourceWithoutManualSaveOrLeaveDialog() {
         val current = mutableStateOf(state())
-        var choice: LeaveChoice? = null
         compose.setContent {
             TaskEditorScreen(current.value, emptyList(), emptyList(), presentations, time,
                 onEdit = { transform -> current.value = current.value.copy(session = current.value.session!!.copy(value = transform(current.value.session!!.value))) },
-                onSave = {}, onRequestLeave = {}, onResolveLeave = { choice = it }, onReloadLatest = {}, onDismissError = {},
+                onRequestLeave = {}, onReloadLatest = {}, onDismissError = {},
                 onAddTarget = { _, _, _ -> }, onRemoveLink = {}, onCreateLinkedNote = { _, _, _ -> })
         }
         assertEquals("**raw**", current.value.session!!.value.description)
@@ -107,13 +106,9 @@ class TaskEditorComposeUiTest {
         assertEquals("**raw**", current.value.session!!.value.description)
         compose.onNodeWithTag("task-editor-source").performClick()
         assertEquals("**raw**", current.value.session!!.value.description)
-        compose.runOnIdle { current.value = current.value.copy(pendingAction = EditorAction.Close) }
-        compose.onNodeWithTag("task-editor-leave-stay").performClick()
-        assertEquals(LeaveChoice.STAY, choice)
-        compose.onNodeWithTag("task-editor-leave-discard").performClick()
-        assertEquals(LeaveChoice.DISCARD, choice)
-        compose.onNodeWithTag("task-editor-leave-save").performClick()
-        assertEquals(LeaveChoice.SAVE, choice)
+        compose.onNodeWithTag("task-editor-save").assertDoesNotExist()
+        compose.onNodeWithTag("task-editor-leave-save").assertDoesNotExist()
+        compose.onNodeWithTag("task-editor-save-status").assertIsDisplayed()
     }
 
     @Test fun invalidatedLinkCannotOpenButCanBeRemovedOrReconnected() {
@@ -122,7 +117,7 @@ class TaskEditorComposeUiTest {
         var removed = false
         compose.setContent {
             TaskEditorScreen(state(links = listOf(EditorResolvedLink(link, ResolvedTarget(link.target, "Gone", TargetAvailability.MISSING)))), emptyList(), emptyList(), presentations, time,
-                onEdit = {}, onSave = {}, onRequestLeave = { if (it is EditorAction.OpenTarget) opened = true }, onResolveLeave = {}, onReloadLatest = {}, onDismissError = {}, onAddTarget = { _, _, _ -> }, onRemoveLink = { removed = true }, onCreateLinkedNote = { _, _, _ -> })
+                onEdit = {}, onRequestLeave = { if (it is EditorAction.OpenTarget) opened = true }, onReloadLatest = {}, onDismissError = {}, onAddTarget = { _, _, _ -> }, onRemoveLink = { removed = true }, onCreateLinkedNote = { _, _, _ -> })
         }
         compose.onNodeWithText("Gone · note.v1 · ${compose.activity.getString(R.string.task_editor_missing)}").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(compose.activity.getString(R.string.task_editor_open)).assertDoesNotExist()
@@ -138,7 +133,7 @@ class TaskEditorComposeUiTest {
         var createCalls = 0
         compose.setContent {
             TaskEditorScreen(state(), emptyList(), emptyList(), presentations, time,
-                onEdit = {}, onSave = {}, onRequestLeave = {}, onResolveLeave = {}, onReloadLatest = {}, onDismissError = {},
+                onEdit = {}, onRequestLeave = {}, onReloadLatest = {}, onDismissError = {},
                 onAddTarget = { _, _, _ -> }, onRemoveLink = {}, onCreateLinkedNote = { _, _, _ -> createCalls++ })
         }
         compose.onNodeWithTag("task-editor-create-description").performScrollTo().performClick()
@@ -156,7 +151,7 @@ class TaskEditorComposeUiTest {
         var selected: ObjectIdentity? = null
         compose.setContent {
             TaskEditorScreen(state(), choices, emptyList(), presentations, time,
-                onEdit = {}, onSave = {}, onRequestLeave = {}, onResolveLeave = {}, onReloadLatest = {}, onDismissError = {},
+                onEdit = {}, onRequestLeave = {}, onReloadLatest = {}, onDismissError = {},
                 onAddTarget = { identity, _, _ -> selected = identity }, onRemoveLink = {}, onCreateLinkedNote = { _, _, _ -> })
         }
         compose.onNodeWithTag("task-editor-add-description").performScrollTo().performClick()

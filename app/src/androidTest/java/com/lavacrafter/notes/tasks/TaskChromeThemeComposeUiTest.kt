@@ -68,14 +68,13 @@ class TaskChromeThemeComposeUiTest {
                 LavaNoteTheme(SettingsUiState(isDarkMode = true)) {
                     Box(Modifier.requiredSize(360.dp, 320.dp)) {
                         TaskEditorScreen(detail, emptyList(), emptyList(), TargetPresentations(emptyList()), TaskTime(),
-                            onEdit = {}, onSave = {}, onRequestLeave = {}, onResolveLeave = {},
-                            onReloadLatest = {}, onDismissError = {}, onAddTarget = { _, _, _ -> },
+                            onEdit = {}, onRequestLeave = {}, onReloadLatest = {}, onDismissError = {}, onAddTarget = { _, _, _ -> },
                             onRemoveLink = {}, onCreateLinkedNote = { _, _, _ -> })
                     }
                 }
             }
         }
-        compose.onNodeWithTag("task-editor-save").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("task-editor-save-status").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("task-editor-time").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("task-editor-create-material").performScrollTo().assertIsDisplayed()
         captureUiPhase1Screenshot("editor-large-font")
@@ -104,8 +103,7 @@ class TaskChromeThemeComposeUiTest {
                         SideEffect { surface = appSurface; onSurface = appOnSurface }
                         if (editor) {
                             TaskEditorScreen(detail, emptyList(), emptyList(), TargetPresentations(emptyList()), TaskTime(),
-                                onEdit = {}, onSave = {}, onRequestLeave = {}, onResolveLeave = {},
-                                onReloadLatest = {}, onDismissError = {}, onAddTarget = { _, _, _ -> },
+                                onEdit = {}, onRequestLeave = {}, onReloadLatest = {}, onDismissError = {}, onAddTarget = { _, _, _ -> },
                                 onRemoveLink = {}, onCreateLinkedNote = { _, _, _ -> })
                         } else {
                             TasksScreen(browser, LavaWindowClass(LavaWindowWidthClass.EXPANDED), {}, {}, {}, {}, {}, {},

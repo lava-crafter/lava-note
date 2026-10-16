@@ -136,11 +136,6 @@ class TaskNavigationDeviceTest {
         val before = vm.state.value.session
         compose.onNodeWithTag("task-editor-title").performTextReplacement("Unsaved $suffix")
         compose.onAllNodesWithText(text(R.string.task_editor_open)).onFirst().performScrollTo().performClick()
-        compose.onNodeWithTag("task-editor-leave-stay").performClick()
-        assertEquals("tasks", nav.currentDestination?.route)
-        compose.onNodeWithTag("task-editor-title").assertTextContains("Unsaved $suffix")
-        compose.onAllNodesWithText(text(R.string.task_editor_open)).onFirst().performScrollTo().performClick()
-        compose.onNodeWithTag("task-editor-leave-discard").performClick()
         waitForRoute("workspace")
         assertSystemBarsVisible(false)
         assertTrue(workspace.managerState.value.workspaces.values.flatMap { it.tabs.values }.any { it.noteId == noteId })
@@ -154,7 +149,8 @@ class TaskNavigationDeviceTest {
         assertSystemBarsVisible(false)
         assertSame(original, nav.currentBackStackEntry)
         assertEquals(before, vm.state.value.session)
-        compose.onNodeWithTag("task-editor-title").assertTextContains("Phase4 task $suffix")
+        compose.onNodeWithTag("task-editor-title").assertTextContains("Unsaved $suffix")
+        assertEquals("Unsaved $suffix", runBlocking { container.taskRepository.snapshot().tasks.getValue(taskId!!).title })
         capture("note-return")
     }
 
@@ -190,7 +186,7 @@ class TaskNavigationDeviceTest {
         compose.onNodeWithTag("task-editor-create-material").performScrollTo().assertIsDisplayed()
         capture("keyboard-materials")
         compose.onNodeWithTag("task-editor-time").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithTag("task-editor-save").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("task-editor-save-status").performScrollTo().assertIsDisplayed()
     }
 
     @Test fun taskBrowserAndDetailHideSystemBarsAndHomeRestoresThem() {

@@ -131,7 +131,6 @@ class TaskSidebarDeviceTest {
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("task-editor-title").fetchSemanticsNodes().isNotEmpty() }
         val title = "Sidebar created $suffix"
         compose.onNodeWithTag("task-editor-title").performTextInput(title)
-        compose.onNodeWithTag("task-editor-save").performClick()
         compose.waitUntil(15_000) { runBlocking { container.taskRepository.snapshot().tasks.values.any { it.title == title } } }
         val created = runBlocking { container.taskRepository.snapshot().tasks.values.single { it.title == title }.id }
         tasks += created

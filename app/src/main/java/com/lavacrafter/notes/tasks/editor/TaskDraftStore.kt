@@ -12,11 +12,13 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
+import com.lavacrafter.notes.references.ObjectIdentity
 import com.lavacrafter.notes.tasks.domain.TaskLinkRoles
 import com.lavacrafter.notes.tasks.domain.TextFormat
 
 interface TaskDraftStore {
     suspend fun load(sessionId: String): TaskEditorSession?
+    suspend fun recover(taskId: String?, boardId: String?, prefillTarget: ObjectIdentity?): TaskEditorSession?
     suspend fun save(session: TaskEditorSession)
     suspend fun clear(sessionId: String, throughRevision: Long)
 }
@@ -66,6 +68,21 @@ class FileTaskDraftStore(private val directory: File) : TaskDraftStore {
         }
     }
     override suspend fun load(sessionId: String) = withContext(Dispatchers.IO) { mutex.withLock { read(sessionId) } }
+    override suspend fun recover(taskId: String?, boardId: String?, prefillTarget: ObjectIdentity?) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            directory.listFiles().orEmpty().map { File(it.path.removeSuffix(".bak")) }
+                .filter { it.extension == "json" }.distinctBy { it.path }
+                .sortedByDescending { maxOf(it.lastModified(), File(it.path + ".bak").lastModified()) }
+                .firstNotNullOfOrNull { candidate ->
+                    val fields = AtomicFile(candidate).openRead().bufferedReader().use { json.parseToJsonElement(it.readText()).jsonObject }
+                    val candidateTask = fields["taskId"]?.takeUnless { it == JsonNull }?.jsonPrimitive?.content
+                    val candidateBoard = fields["boardId"]?.takeUnless { it == JsonNull }?.jsonPrimitive?.content
+                    val candidatePrefill = fields["prefillTarget"]?.takeUnless { it == JsonNull }?.let { json.decodeFromJsonElement<ObjectIdentity>(it) }
+                    if (candidateTask == taskId && (taskId != null || (candidateBoard == boardId && candidatePrefill == prefillTarget)))
+                        read(fields.getValue("sessionId").jsonPrimitive.content)?.takeIf { it.baseline == null || it.value != it.baseline } else null
+                }
+        }
+    }
     override suspend fun save(session: TaskEditorSession) = withContext(NonCancellable + Dispatchers.IO) {
         mutex.withLock {
             require(session.schemaVersion == 1 && session.revision >= 0 && session.creationId.isNotBlank()) { "Invalid task draft version/identity/revision" }

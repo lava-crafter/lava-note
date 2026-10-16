@@ -52,7 +52,7 @@ fun TasksRoute(viewModel: TasksViewModel, factory: AppViewModelFactory, windowCl
     val browser: @Composable () -> Unit = {
         holder.SaveableStateProvider("task-browser") {
             TasksScreen(state, windowClass,
-                onBack = { switchEditor(onBack) }, onSelectBoard = viewModel::selectBoard,
+                onBack = { switchEditor(onBack) }, onSelectBoard = { id -> switchEditor { viewModel.selectBoard(id) } },
                 onSearch = viewModel::setSearch, onTags = viewModel::setRequiredTags, onCompleted = viewModel::setCompleted,
                 onHighlight = viewModel::setHighlight, onView = viewModel::setView, onSort = viewModel::setSort,
                 onNew = { column -> switchEditor { viewModel.newTask(column) } }, onEdit = { id -> switchEditor { viewModel.openTask(id) } },
@@ -67,8 +67,7 @@ fun TasksRoute(viewModel: TasksViewModel, factory: AppViewModelFactory, windowCl
         if (editor != null && request != null) holder.SaveableStateProvider("task-detail:${request.sessionId}") {
             TaskEditorRoute(editor, windowClass,
                 onClose = { viewModel.closeEditor(); val next = afterClose; afterClose = null; next?.invoke() },
-                onSaved = { viewModel.refresh() }, onOpenTarget = onOpenTarget,
-                onLeaveCancelled = { afterClose = null })
+                onSaved = { viewModel.refresh() }, onOpenTarget = onOpenTarget)
         }
     }
     BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {

@@ -23,4 +23,10 @@
     <string name="task_editor_description_link">描述笔记</string>
     <string name="task_editor_apply_or_clear_date">离开前请应用或清除截止日期。</string>
     <string name="task_editor_dismiss">关闭</string><string name="task_editor_active">正常</string><string name="task_editor_in_trash">在回收站</string><string name="task_editor_missing">缺失</string><string name="task_editor_unsupported">不支持</string>
+    <string name="task_editor_saving">正在保存…</string>
+    <string name="task_editor_saved">已保存</string>
+    <string name="task_editor_save_pending">等待保存</string>
+    <string name="task_editor_save_invalid">请修正标题或日期 · 草稿已保留</string>
+    <string name="task_editor_save_failed">尚未保存 · 草稿已保留</string>
+    <string name="task_editor_draft_retained">修改已保留为草稿，尚未正式保存到任务。</string>
 </resources>

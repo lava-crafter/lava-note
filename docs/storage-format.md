@@ -44,6 +44,15 @@ description markers normalize to Markdown while text, links and revisions remain
 unchanged. New draft writes include explicit visibility and remain excluded from
 whole-library backups.
 
+UI Phase 4 discovers unfinished drafts by task identity, or by board and optional
+prefilled target for an uncreated task. The additive `prefillTarget` draft field
+keeps note-sidebar creation separate from ordinary board creation; draft schema
+version remains 1. The creation UUID is written before the first Room commit and
+reused on retry. A serial save updates the formal baseline while retaining input
+from newer revisions. Dirty drafts survive close/navigation; clean and completely
+blank uncreated drafts are cleared through their revision. Legacy clean drafts
+reload current formal values instead of presenting an old snapshot.
+
 Manifest metadata is read in one Room transaction before streaming files. It includes
 task and directory recycle bins, directory deletion batches, and a versioned task
 library whose references explicitly separate source identity, target kind/identity,

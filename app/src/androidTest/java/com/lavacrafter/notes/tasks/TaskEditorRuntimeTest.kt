@@ -75,14 +75,13 @@ class TaskEditorRuntimeTest {
         assertEquals("", repo.snapshot().tasks.getValue(task).description)
         assertTrue(recreated.state.value.dirty)
     }
-    @Test fun libraryNoteSurvivesDiscardedTaskDraft() = runBlocking {
+    @Test fun libraryNoteSurvivesClosingUncreatedTaskDraft() = runBlocking {
         val editor = editor(SavedStateHandle()); loaded(editor)
         withContext(Dispatchers.Main) { editor.createLinkedNote("Independent note", null, TaskLinkRoles.DESCRIPTION) }
         val linked = withTimeout(10_000) { editor.state.first { !it.busy && it.session?.value?.links?.size == 1 } }
         val noteId = linked.session!!.value.links.single().target.id.toLong()
         withContext(Dispatchers.Main) {
             editor.requestLeave(EditorAction.Close)
-            editor.resolveLeave(LeaveChoice.DISCARD)
         }
         withTimeout(10_000) { editor.events.first { it == TaskEditorEvent.Closed } }
         assertNotNull(db.noteDao().getNoteById(noteId))

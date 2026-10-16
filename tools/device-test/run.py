@@ -2533,7 +2533,8 @@ def main() -> int:
             settings=device_settings,
             applied_settings=applied_device_settings,
         )
-        command(args.adb, serial, "shell", "pm", "clear", APP_PACKAGE, check=False)
+        if args.suite != "task-draft-recovery":
+            command(args.adb, serial, "shell", "pm", "clear", APP_PACKAGE, check=False)
         command(args.adb, serial, "logcat", "-c", check=False)
         uid = resolve_uid(args.adb, serial)
 
