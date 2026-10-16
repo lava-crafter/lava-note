@@ -154,6 +154,21 @@ internal fun visibleWritablePageBoundsInRoot(
 
 internal data class ProfileEditRestorationResult(val complete: Boolean, val strokeCount: Int, val undoSteps: Int)
 
+/** Undo admission belongs to the edit, not the later, independently fallible navigation. */
+internal fun profileAcceptedEraseDeletion(editAndNavigation: Map<String, Any?>,
+    beforeRevision: Long, afterRevision: Long): Boolean {
+    val edit = editAndNavigation["editInput"] as? Map<*, *> ?: return false
+    return edit["inputAccepted"] == true && edit["targetRemoved"] == true && afterRevision > beforeRevision
+}
+
+/** Keep the terminal control marker below logcat's payload limit; raw artifacts retain details. */
+internal fun profileFailureEventValues(error: String): Map<String, Any> = mapOf(
+    "error" to error.take(256),
+    "errorCharacters" to error.length,
+    "errorTruncated" to (error.length > 256),
+    "errorDetailScope" to "measurement-artifacts",
+)
+
 /** Restore only the accepted edit's new transactions, waiting for every real undo commit. */
 internal suspend fun restoreProfileErasedStrokes(
     acceptedDeletion: Boolean,

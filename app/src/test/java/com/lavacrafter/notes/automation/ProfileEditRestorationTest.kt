@@ -7,6 +7,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProfileEditRestorationTest {
+    @Test fun rejectedNavigationMustNotPreventRestoringAnAcceptedRealDeletion() = runBlocking {
+        val erase = mapOf<String, Any?>("inputAccepted" to true, "targetRemoved" to true,
+            "inputDispatchCount" to 6, "startedAtNanos" to 1L)
+        val combined = profileEditThenNavigation(erase,
+            mapOf("inputAccepted" to false, "inputDispatchCount" to 3, "finishedAtNanos" to 2L,
+                "failureReason" to "viewport-did-not-move"), "erase-neighbours")
+        val original = setOf(1, 2, 3)
+        var current = setOf(1)
+        val restored = restoreProfileErasedStrokeIds(profileAcceptedEraseDeletion(combined, 10L, 11L),
+            original, 6, { current }, { current = original }, { current.size > it.size })
+        assertTrue("The accepted deletion must be undone even when navigation failed", restored.complete)
+        assertEquals(1, restored.undoSteps)
+        assertEquals(false, combined["inputAccepted"]) // Never turn failed navigation into acceptance.
+    }
+
+    @Test fun deletionEffectOrNavigationAloneCannotAuthorizeUndo() {
+        fun result(accepted: Boolean, removed: Boolean) = mapOf<String, Any?>(
+            "inputAccepted" to true, "editInput" to mapOf("inputAccepted" to accepted, "targetRemoved" to removed))
+        assertFalse(profileAcceptedEraseDeletion(result(false, true), 10L, 11L))
+        assertFalse(profileAcceptedEraseDeletion(result(true, false), 10L, 11L))
+        assertFalse(profileAcceptedEraseDeletion(result(true, true), 10L, 10L))
+    }
+
     @Test fun waitsForEachTransactionAndStopsBeforeOldHistory() = runBlocking {
         var count = 550
         var calls = 0

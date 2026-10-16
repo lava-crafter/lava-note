@@ -134,7 +134,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                         runCatching { writeMeasurementCheckpoint(error.message ?: error::class.java.simpleName) }
                         event(
                             "profile-canvas-performance-failed",
-                            mapOf("error" to (error.message ?: error::class.java.simpleName)),
+                            profileFailureEventValues(error.message ?: error::class.java.simpleName),
                         )
                     }
                 }
@@ -1595,7 +1595,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             val beforeStrokeCount = beforeEditIds.size
             val edit = editResult + mapOf("erasedStrokeCount" to (beforeStrokeCount - currentEditedPageIds().size),
                 "strokeCountScope" to "edited-page-stroke-ids-v1")
-            val removed = edit["inputAccepted"] == true && editSession.contentRevision() > beforeRevision
+            val removed = profileAcceptedEraseDeletion(edit, beforeRevision, editSession.contentRevision())
             val maxUndoSteps = ((edit["editInput"] as? Map<*, *>)?.get("inputDispatchCount") as? Number)?.toInt() ?: 0
             // A drag can publish several real erase transactions. Undo only those new
             // deletions, stopping at the exact pre-edit count; never undo old fixture history.
@@ -1603,17 +1603,22 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 currentStrokeIds = { currentEditedPageIds() }, undo = { editSession.undo() },
                 awaitProgress = { beforeUndo -> awaitCondition(STROKE_COMMIT_TIMEOUT_MS) {
                     currentEditedPageIds().intersect(beforeEditIds).size > beforeUndo.size
-                } })
-            resetScale(1f)
-            val restored = restoration.complete
-            val complete = removed && restored && settle(sessions) && sessions.all {
-                (it.inputSnapshot()["visibleStrokeCount"] as? Number)?.toInt() == density
-            }
-            checkpoint(sessions, complete, mapOf("edit" to edit, "beforeContentRevision" to beforeRevision,
-                "beforeStrokeCount" to beforeStrokeCount, "restoredStrokeCount" to restoration.strokeCount, "undoSteps" to restoration.undoSteps,
+                 } })
+            val restorationEvidence = mapOf("edit" to edit, "beforeContentRevision" to beforeRevision,
+                "beforeStrokeCount" to beforeStrokeCount, "restoredStrokeCount" to restoration.strokeCount,
+                "undoSteps" to restoration.undoSteps, "maxUndoSteps" to maxUndoSteps,
                 "restorationScope" to "edited-page-stroke-ids-v1", "restoredExactStrokeIds" to restoration.complete,
                 "restoredPageId" to pageId,
-                "editSessionRebound" to (editSession !== first), "editOwnerId" to editSession.sessionId))
+                "editSessionRebound" to (editSession !== first), "editOwnerId" to editSession.sessionId)
+            // Preserve the actual edit/restoration failure before the density readiness
+            // gate in resetScale can replace it with a generic session timeout.
+            if (!restoration.complete) checkpoint(sessions, false, restorationEvidence)
+            resetScale(1f)
+            val restored = restoration.complete
+            val complete = edit["inputAccepted"] == true && removed && restored && settle(sessions) && sessions.all {
+                (it.inputSnapshot()["visibleStrokeCount"] as? Number)?.toInt() == density
+            }
+            checkpoint(sessions, complete, restorationEvidence)
             probe.enter(cycle, "hidden")
             val paneIds = workspaceViewModel.state.value.panes.keys.toList()
             paneIds.forEach { pane -> workspaceViewModel.openMath(pane, noteId,
