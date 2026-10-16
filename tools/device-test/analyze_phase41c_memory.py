@@ -32,6 +32,14 @@ def _analyze(data):
             scoped[scope].append(message)
     if not isinstance(data, dict):
         return {"passed": False, "evidenceInsufficient": True, "reasons": ["schema: batch must be object"], "metrics": {}}
+    calibration_mode = data.get("memoryCalibrationMode", "none")
+    calibration_diagnostics = data.get("memoryCalibrationDiagnostics", False)
+    need(type(calibration_mode) is str and calibration_mode == "none",
+         "evidenceInsufficient: memory calibration is not acceptance evidence", True)
+    need(type(calibration_diagnostics) is bool and calibration_diagnostics is False,
+         "evidenceInsufficient: memory calibration diagnostics are not acceptance evidence", True)
+    need(data.get("calibrationTotals") in (None, {}),
+         "evidenceInsufficient: calibration totals are not acceptance evidence", True)
     contract = data.get("contract")
     outcome_scope = data.get("persistenceOutcomeScope")
     if "persistenceOutcomeScope" in data:
@@ -59,7 +67,8 @@ def _analyze(data):
         need(data.get("lifecycleReferenceDiagnostics", False) is (mode != "none"),
              "schema: diagnostic mode/marker mismatch")
         need(data.get("lifecycleWeakReferenceDiagnostics") is (mode == "full") and
-             data.get("artGcProgressDiagnostics") is (mode == "full"), "schema: diagnostic probe flags")
+             data.get("artGcProgressDiagnostics") is (mode == "full" or calibration_mode in ("standard", "checkpoints-only")),
+             "schema: diagnostic probe flags")
         need(mode == "none", "evidenceInsufficient: memory diagnostic mode is not acceptance evidence", True)
     else:
         mode = "none"
@@ -73,6 +82,8 @@ def _analyze(data):
          "evidenceInsufficient: Graphics retirement diagnostic is not acceptance evidence", True)
     for i, record in enumerate(data.get("records", []) if isinstance(data.get("records", []), list) else []):
         if isinstance(record, dict):
+            if "calibrationCost" in record and record["calibrationCost"] not in (None, "", {}, []):
+                need(False, f"evidenceInsufficient: record[{i}].calibrationCost is not acceptance evidence", True)
             for field in ("diagnostic", "lifecycleReferences", "lifecycleDiagnosticMemory", "artGcProgressDiagnostic",
                           "sdkBufferReferences", "sdkNativePointers", "naturalClosedFrameDiagnostic", "naturalClosedFrameDiagnosticFinal"):
                 diagnostic = record.get(field)

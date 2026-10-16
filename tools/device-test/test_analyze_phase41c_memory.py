@@ -123,6 +123,20 @@ class AnalyzerTest(unittest.TestCase):
             self.assertTrue(result["evidenceInsufficient"])
             self.assertIn("evidenceInsufficient: memory diagnostic mode is not acceptance evidence", result["reasons"])
 
+    def test_calibration_flags_and_unstripped_costs_fail_closed(self):
+        for key, value in (("memoryCalibrationMode", True), ("memoryCalibrationMode", "standard"),
+                           ("memoryCalibrationDiagnostics", "true"), ("memoryCalibrationDiagnostics", [])):
+            d = lifecycle_batch(); d[key] = value
+            self.assertFalse(m.analyze(d)["passed"], (key, value))
+        for header, row in (({"calibrationTotals": {"reads": 1}}, None),
+                            ({}, {"calibrationCost": {"bytes": 1}})):
+            d = lifecycle_batch(); d.update(header)
+            if row is not None: d["records"][0].update(row)
+            self.assertFalse(m.analyze(d)["passed"])
+        for totals in ([1], [], "unknown", "", True, 1):
+            d = lifecycle_batch(); d["calibrationTotals"] = totals
+            self.assertFalse(m.analyze(d)["passed"])
+
     def test_none_mode_preserves_growth_gate_and_rejects_inconsistent_probe_flags(self):
         d = lifecycle_batch()
         d.update(lifecycleDiagnosticMode="none", lifecycleReferenceDiagnostics=False,

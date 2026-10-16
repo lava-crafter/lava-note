@@ -2213,6 +2213,7 @@ def run_profile_workload(
     memory_diagnostic_mode: str = "full",
     memory_sdk_native_pointer_observer: bool = False,
     memory_ink_graphics_retirement: bool = False,
+    memory_calibration: str = "none",
 ) -> bool:
     """Start a profile-only workload and wait for its structured completion marker."""
     if suite not in PROFILE_SUITES:
@@ -2232,7 +2233,11 @@ def run_profile_workload(
         ),
     }
     activity, event_tag, event_step, complete_event, failed_event, timeout_seconds = configurations[suite]
+    if memory_calibration not in ("none", "standard", "checkpoints-only"):
+        raise ValueError("Invalid memory calibration mode")
     memory_mode = focused and focused_kind == "memory"
+    if memory_calibration != "none" and not (memory_mode and lifecycle_reference_diagnostics and memory_diagnostic_mode == "memory-only"):
+        raise ValueError("Memory calibration requires focused memory with memory-only lifecycle diagnostics")
     if lifecycle_reference_diagnostics and not memory_mode:
         raise ValueError("Lifecycle reference diagnostics require the focused memory workload")
     if memory_diagnostic_mode not in ("full", "memory-only") or (memory_diagnostic_mode == "memory-only" and not lifecycle_reference_diagnostics):
@@ -2329,6 +2334,8 @@ def run_profile_workload(
                     if lifecycle_reference_diagnostics:
                         start_args += ["--ez", "lifecycleReferenceDiagnostics", "true",
                                         "--es", "lifecycleDiagnosticMode", memory_diagnostic_mode]
+                    if memory_calibration != "none":
+                        start_args += ["--es", "memoryCalibrationMode", memory_calibration]
                     if memory_sdk_native_pointer_observer:
                         start_args += ["--ez", "sdkNativePointerObserverDiagnostics", "true"]
                     if memory_ink_graphics_retirement:
@@ -2431,6 +2438,10 @@ def run_profile_workload(
                             memory_data.get("sdkNativePointerObserverDiagnostics", False) is not memory_sdk_native_pointer_observer or \
                             memory_data.get("inkGraphicsRetirementDiagnostics", False) is not memory_ink_graphics_retirement:
                         memory_result = {"passed": False, "evidenceInsufficient": True, "reasons": ["retrieved identity mismatch"]}
+                    elif memory_calibration != "none" and (memory_data.get("memoryCalibrationMode") != memory_calibration or memory_data.get("memoryCalibrationDiagnostics") is not True):
+                        memory_result = {"passed": False, "evidenceInsufficient": True, "reasons": ["retrieved calibration identity mismatch"]}
+                    elif memory_calibration == "none" and (memory_data.get("memoryCalibrationMode", "none") != "none" or memory_data.get("memoryCalibrationDiagnostics", False) is not False):
+                        memory_result = {"passed": False, "evidenceInsufficient": True, "reasons": ["unexpected calibration identity"]}
                     elif fetched.returncode == 0:
                         peak_identity = memory_peak_identity(memory_data)
                 except (ValueError, TypeError, KeyError):
@@ -2444,6 +2455,9 @@ def run_profile_workload(
                     "valid": selected_passed, "acceptanceScope": memory_acceptance,
                     "lifecycleReferenceDiagnostics": lifecycle_reference_diagnostics,
                     "lifecycleDiagnosticMode": memory_diagnostic_mode if lifecycle_reference_diagnostics else "none",
+                    "memoryCalibrationMode": memory_calibration,
+                    "acceptanceEligible": memory_calibration == "none" and not lifecycle_reference_diagnostics and
+                        selected.get("evidenceInsufficient") is False,
                     "sdkNativePointerObserverDiagnostics": memory_sdk_native_pointer_observer,
                     "inkGraphicsRetirementDiagnostics": memory_ink_graphics_retirement,
                     "measuredProcess": peak_identity,
@@ -3482,6 +3496,7 @@ def parse_args() -> argparse.Namespace:
                          help="Bounded weak-reference diagnostic; never accepted as lifecycle evidence")
     parser.add_argument("--memory-diagnostic-mode", choices=("full", "memory-only"), default="full",
                         help="Diagnostic-only: full existing probes or one category read per closed checkpoint")
+    parser.add_argument("--memory-calibration", choices=("none", "standard", "checkpoints-only"), default="none")
     parser.add_argument("--memory-sdk-native-pointer-observer", action="store_true",
                         help="Explicit full diagnostic only: bounded SDK native allocation/cleanup observer")
     parser.add_argument("--memory-ink-graphics-retirement", action="store_true",
@@ -3510,6 +3525,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("--memory-lifecycle-reference-probe requires the focused memory workload")
     if args.memory_diagnostic_mode == "memory-only" and not args.memory_lifecycle_reference_probe:
         parser.error("--memory-diagnostic-mode memory-only requires --memory-lifecycle-reference-probe")
+    if args.memory_calibration != "none" and not (args.suite == "profile-canvas-performance" and args.canvas_focused and args.canvas_focused_kind == "memory" and args.memory_lifecycle_reference_probe and args.memory_diagnostic_mode == "memory-only"):
+        parser.error("--memory-calibration requires focused memory and memory-only lifecycle diagnostics")
     if args.memory_sdk_native_pointer_observer and not (args.memory_lifecycle_reference_probe and args.memory_diagnostic_mode == "full"):
         parser.error("--memory-sdk-native-pointer-observer requires --memory-lifecycle-reference-probe and full mode")
     if args.memory_ink_graphics_retirement and not args.memory_lifecycle_reference_probe:
@@ -3661,6 +3678,7 @@ def main() -> int:
                 memory_diagnostic_mode=getattr(args, "memory_diagnostic_mode", "full"),
                 memory_sdk_native_pointer_observer=getattr(args, "memory_sdk_native_pointer_observer", False),
                 memory_ink_graphics_retirement=getattr(args, "memory_ink_graphics_retirement", False),
+                memory_calibration=getattr(args, "memory_calibration", "none"),
             )
             if profile_workload else
             run_cold_start_suite(args.adb, serial, run_id, artifacts, *cold_start_suites[args.suite])

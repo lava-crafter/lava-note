@@ -13,6 +13,44 @@ from test_analyze_phase41c_memory import lifecycle_batch
 
 
 class MemoryAcceptanceScopesTest(unittest.TestCase):
+    def test_calibration_cli_scope_mode_and_valid_configuration(self):
+        base = ["run.py", "--suite", "profile-canvas-performance", "--canvas-focused", "--canvas-focused-kind", "memory", "--memory-calibration", "standard"]
+        for extra in ([], ["--memory-lifecycle-reference-probe"], ["--memory-lifecycle-reference-probe", "--memory-diagnostic-mode", "full"]):
+            with patch.object(sys, "argv", base + extra), patch.object(sys, "stderr"), self.assertRaises(SystemExit):
+                run.parse_args()
+        with patch.object(sys, "argv", base + ["--memory-lifecycle-reference-probe", "--memory-diagnostic-mode", "memory-only"]):
+            self.assertEqual("standard", run.parse_args().memory_calibration)
+        with patch.object(sys, "argv", base[:-2] + ["--memory-calibration", "bogus"]), patch.object(sys, "stderr"), self.assertRaises(SystemExit):
+            run.parse_args()
+
+    def test_calibration_requires_scope_before_adb(self):
+        for kwargs in ({"memory_calibration": "bad"}, {"memory_calibration": "standard"},
+                       {"memory_calibration": "standard", "focused": True, "focused_kind": "memory"}):
+            with patch.object(run, "command") as cmd, self.assertRaises(ValueError):
+                run.run_profile_workload("adb", "s", "r", Path("unused"), "profile-canvas-performance", **kwargs)
+            cmd.assert_not_called()
+
+    def test_calibration_echo_is_exact_and_never_acceptance_eligible(self):
+        def echo(d):
+            d.update(memoryCalibrationMode="standard", memoryCalibrationDiagnostics=True,
+                     lifecycleDiagnosticMode="memory-only", lifecycleReferenceDiagnostics=True,
+                     lifecycleWeakReferenceDiagnostics=False, artGcProgressDiagnostics=False)
+        passed, _, events, calls = self.invoke("phase41c-lifecycle", echo, diagnostics=True,
+            memory_calibration="standard", diagnostic_mode="memory-only")
+        self.assertFalse(passed)
+        self.assertTrue(any("memoryCalibrationMode" in c and "standard" in c for c in calls))
+        event = next(e for e in events if e["event"] == "memory-analysis")
+        self.assertEqual("standard", event["memoryCalibrationMode"])
+        self.assertFalse(event["acceptanceEligible"])
+        for mutate in (lambda d: d.pop("memoryCalibrationMode"),
+                       lambda d: d.update(memoryCalibrationMode="checkpoints-only"),
+                       lambda d: d.update(memoryCalibrationDiagnostics=False)):
+            def changed(d, mutate=mutate):
+                echo(d); mutate(d)
+            self.assertFalse(self.invoke("phase41c-lifecycle", changed, diagnostics=True,
+                memory_calibration="standard", diagnostic_mode="memory-only")[0])
+        self.assertTrue(self.invoke("phase41c-lifecycle")[0])
+
     def test_runner_requires_new_outcome_scope_and_explicit_none_mode(self):
         for mutate in (lambda d: d.pop("persistenceOutcomeScope"),
                        lambda d: d.update(persistenceOutcomeScope="unknown")):
@@ -23,7 +61,7 @@ class MemoryAcceptanceScopesTest(unittest.TestCase):
         self.assertFalse(passed)
         self.assertIn("retrieved identity mismatch", analysis["reasons"])
 
-    def invoke(self, scope, mutate=lambda d: None, retrieval_code=0, terminal="measurement-focused-complete", diagnostics=False, sdk_observer=False, graphics_retirement=False):
+    def invoke(self, scope, mutate=lambda d: None, retrieval_code=0, terminal="measurement-focused-complete", diagnostics=False, sdk_observer=False, graphics_retirement=False, memory_calibration="none", diagnostic_mode="full"):
         d = lifecycle_batch()
         d.update(lifecycleDiagnosticMode="none", lifecycleWeakReferenceDiagnostics=False, artGcProgressDiagnostics=False)
         for row in d["records"]:
@@ -45,6 +83,7 @@ class MemoryAcceptanceScopesTest(unittest.TestCase):
             passed = outer("adb", "device", "r", output, "profile-canvas-performance",
                            focused=True, focused_kind="memory", memory_acceptance=scope,
                             lifecycle_reference_diagnostics=diagnostics,
+                            memory_diagnostic_mode=diagnostic_mode, memory_calibration=memory_calibration,
                             memory_sdk_native_pointer_observer=sdk_observer,
                             memory_ink_graphics_retirement=graphics_retirement)
             analysis = json.loads((Path(tmp)/"phase41c-memory-1.analysis.json").read_text())

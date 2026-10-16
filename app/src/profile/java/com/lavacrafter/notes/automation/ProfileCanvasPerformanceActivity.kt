@@ -1411,6 +1411,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val acceptance = intent.getStringExtra("memoryAcceptance") ?: "joint"
         val memoryDiagnostics = ProfileMemoryDiagnosticMode.resolve(
             intent.getBooleanExtra("lifecycleReferenceDiagnostics", false), intent.getStringExtra("lifecycleDiagnosticMode"))
+        val memoryCalibration = ProfileMemoryCalibrationMode.resolve(
+            intent.getStringExtra("memoryCalibrationMode"), memoryDiagnostics)
         val nativePointerObserverDiagnostics = memoryDiagnostics.nativePointerObserverEnabled(
             intent.getBooleanExtra("sdkNativePointerObserverDiagnostics", false))
         val graphicsRetirementEnabled = memoryDiagnostics.graphicsRetirementEnabled(
@@ -1434,6 +1436,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             "fixturePreparationScope" to "isolated-before-measured-process;pdf-creator-not-workload",
             "fixture" to fixtureCatalog.getValue(noteId), "refreshRateHz" to display?.refreshRate,
             "trajectoryVersion" to "phase41c-memory-programmatic-v2", "warmupCycles" to 2,
+            "memoryCalibrationMode" to memoryCalibration.wireName,
             "acceptanceRevision" to if (revisedLifecycle) "phase41c-lifecycle-v3" else "legacy-joint",
             "lifecycleReferenceDiagnostics" to intent.getBooleanExtra("lifecycleReferenceDiagnostics", false),
             "lifecycleDiagnosticMode" to memoryDiagnostics.wireName,
@@ -1441,7 +1444,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             "sdkBufferReferenceDiagnostics" to false,
             "sdkNativePointerObserverDiagnostics" to nativePointerObserverDiagnostics,
             "inkGraphicsRetirementDiagnostics" to graphicsRetirementEnabled,
-            "artGcProgressDiagnostics" to memoryDiagnostics.gcProgressEnabled,
+            "artGcProgressDiagnostics" to (memoryDiagnostics.gcProgressEnabled || memoryCalibration.enabled),
             "naturalClosedFrameDiagnostics" to (closeFrameProbe != null),
             "naturalClosedFrameDiagnosticsSupported" to (android.os.Build.VERSION.SDK_INT >= 29),
             "persistenceCompletionScope" to "production-jobs-within-original-close-window-v1",
@@ -1682,11 +1685,12 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 exerciseVisibleCycle(cycle)
                 observeGraphicsBeforeClose(cycle)
                 probe.enter(cycle, "closed")
-                closeFrameProbe?.beginClose(cycle, SystemClock.elapsedRealtimeNanos())
+                val closeRequestedAtNanos = SystemClock.elapsedRealtimeNanos()
+                closeFrameProbe?.beginClose(cycle, closeRequestedAtNanos)
                 closeTabs()
-                checkpoint(emptyList(), extra = closeFrameProbe?.let { frames -> mapOf(
+                checkpoint(emptyList(), extra = mapOf("closeRequestedAtNanos" to closeRequestedAtNanos) + (closeFrameProbe?.let { frames -> mapOf(
                     "naturalClosedFrameDiagnostic" to (frames.snapshot() + mapOf(
-                        "snapshotAtNanos" to SystemClock.elapsedRealtimeNanos()))) }.orEmpty())
+                         "snapshotAtNanos" to SystemClock.elapsedRealtimeNanos()))) }.orEmpty()))
                 closeFrameProbe?.endClose(cycle)
                 graphicsRetirementProbe?.let { observer ->
                     // Original closed checkpoint is already written. State access

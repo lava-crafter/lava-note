@@ -25,12 +25,21 @@ internal class ProfileMemoryAcceptanceProbe(
     private val evidenceStore = ProfileMemoryEvidenceStore(file)
     private val diagnosticMode = ProfileMemoryDiagnosticMode.resolve(
         header["lifecycleReferenceDiagnostics"] == true, header["lifecycleDiagnosticMode"] as? String)
+    private val calibration = ProfileMemoryCalibrationMode.resolve(header["memoryCalibrationMode"] as? String, diagnosticMode)
     @Volatile private var window = -2 to "open"
     private var failure: String? = null
     private var lastPssAt = 0L
+    private var collectionNanos = 0L
+    private var diagnosticNanos = 0L
+    private var encodeNanos = 0L
+    private var appendNanos = 0L
+    private var publishNanos = 0L
+    private var publishCount = 0L
+    private var recordCount = 0L
+    private var encodedChars = 0L
 
     init {
-        executor.scheduleWithFixedDelay({
+        if (calibration.periodicSamples) executor.scheduleWithFixedDelay({
             try {
                 synchronized(lock) {
                     val now = SystemClock.elapsedRealtimeNanos()
@@ -66,8 +75,23 @@ internal class ProfileMemoryAcceptanceProbe(
                 "peakScope" to "controlled-lifetime;native-pss-sampled;rss-kernel-high-water",
                 "nativePollDelayMs" to 50, "pssPollTargetMs" to 500,
                 "evidenceStorageVersion" to "disk-spooled-raw-json-v1",
-            )
+                "clockScope" to "android-elapsed-realtime-nanos",
+                "memoryCalibrationMode" to calibration.wireName,
+                "memoryCalibrationDiagnostics" to calibration.enabled,
+                "periodicSamplingEnabled" to calibration.periodicSamples,
+            ) + (if (calibration.enabled) mapOf("calibrationTotals" to mapOf(
+                "scope" to "serialized-probe-wall-time-not-ui-cpu;publication-excludes-current-call",
+                "collectionNanos" to collectionNanos, "diagnosticNanos" to diagnosticNanos,
+                "encodeNanos" to encodeNanos, "appendNanos" to appendNanos,
+                "publishNanos" to publishNanos, "publishCount" to publishCount,
+                "recordCount" to recordCount, "encodedChars" to encodedChars,
+            )) else emptyMap())
+            val started = if (calibration.enabled) SystemClock.elapsedRealtimeNanos() else 0L
             evidenceStore.publish(JSONObject(value).toString())
+            if (calibration.enabled) {
+                publishNanos += SystemClock.elapsedRealtimeNanos() - started
+                publishCount++
+            }
         }
     }
 
@@ -89,7 +113,7 @@ internal class ProfileMemoryAcceptanceProbe(
         // Opt-in observation after the original raw collection interval; never
         // requests GC or claims a GC event implies finalizer/native completion.
         val gcProgress = ProfileArtGcProgressProbe.capture(
-            enabled = diagnosticMode.gcProgressEnabled,
+            enabled = diagnosticMode.gcProgressEnabled || calibration.enabled && kind == "checkpoint",
             includeFullStats = kind == "checkpoint",
             clock = SystemClock::elapsedRealtimeNanos,
             gcCount = { Debug.getRuntimeStat("art.gc.gc-count") },
@@ -116,6 +140,7 @@ internal class ProfileMemoryAcceptanceProbe(
                 "collectionStartedAtNanos" to started,
                 "collectionEndedAtNanos" to SystemClock.elapsedRealtimeNanos())
         }
+        val diagnosticEnded = if (calibration.enabled) SystemClock.elapsedRealtimeNanos() else 0L
         val record = mapOf(
             "kind" to kind, "atNanos" to at, "cycle" to cycle, "stage" to stage,
             "collectionStartedAtNanos" to collectionStartedAtNanos,
@@ -135,8 +160,22 @@ internal class ProfileMemoryAcceptanceProbe(
             "measurementOverflowCount" to CanvasPerformanceMetrics.measurement?.evidenceOverflowCount(),
             "pendingPersistenceJobs" to ProfileCanvasAutomationBridge.pendingPersistenceJobs(),
         ) + ProfileCanvasAutomationBridge.persistenceOutcomeSnapshot() + extra + (references?.let { mapOf("lifecycleReferences" to it) }.orEmpty()) +
-            (diagnosticMemory?.let { mapOf("lifecycleDiagnosticMemory" to it) }.orEmpty())
-        evidenceStore.append(JSONObject(record).toString())
+            (diagnosticMemory?.let { mapOf("lifecycleDiagnosticMemory" to it) }.orEmpty()) +
+            (if (calibration.enabled) mapOf("calibrationCost" to mapOf(
+                "collectionNanos" to ended - collectionStartedAtNanos,
+                "diagnosticNanos" to diagnosticEnded - ended)) else emptyMap())
+        val encodeStarted = if (calibration.enabled) SystemClock.elapsedRealtimeNanos() else 0L
+        val encoded = JSONObject(record).toString()
+        val appendStarted = if (calibration.enabled) SystemClock.elapsedRealtimeNanos() else 0L
+        evidenceStore.append(encoded)
+        if (calibration.enabled) {
+            collectionNanos += ended - collectionStartedAtNanos
+            diagnosticNanos += diagnosticEnded - ended
+            encodeNanos += appendStarted - encodeStarted
+            appendNanos += SystemClock.elapsedRealtimeNanos() - appendStarted
+            recordCount++
+            encodedChars += encoded.length
+        }
         // Preserve only already-collected late diagnostic scalars incrementally.
         // NONE emits nothing; original raw reads and acceptance remain untouched.
         profileClosedMemoryDiagnosticEvent(diagnosticMode, kind, stage, cycle, header, diagnosticMemory)?.let {
