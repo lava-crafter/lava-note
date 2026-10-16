@@ -109,11 +109,46 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     private var measurementSegmentCount = 0
     private var memoryProbe: ProfileMemoryAcceptanceProbe? = null
     private var memoryCompletedCycles = 0
+    private var nativeAllocationHealth: ProfileNativeAllocationHealth? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         runId = intent.getStringExtra(EXTRA_RUN_ID).orEmpty()
         iteration = intent.getIntExtra(EXTRA_ITERATION, 1)
+        if (intent.getBooleanExtra("phase6NativeAllocationHealth", false)) {
+            check(BuildConfig.APPLICATION_ID.endsWith(".profile"))
+            check((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+            setContent { androidx.compose.material3.Text("Native allocation health control; diagnostic only") }
+            lifecycleScope.launch {
+                val started = SystemClock.elapsedRealtimeNanos()
+                val result = runCatching {
+                    withContext(Dispatchers.Default) { ProfileNativeAllocationHealth.allocate() }
+                }
+                nativeAllocationHealth = result.getOrNull()
+                val metadata = (nativeAllocationHealth?.metadata() ?: mapOf(
+                    "diagnosticOnly" to true, "acceptanceEligible" to false,
+                    "error" to (result.exceptionOrNull()?.javaClass?.name ?: "unknown"))) +
+                    ProfileMemoryAcceptanceProbe.processIdentity() + mapOf(
+                        "runId" to runId, "startedAtNanos" to started,
+                        "endedAtNanos" to SystemClock.elapsedRealtimeNanos())
+                File(cacheDir, "phase6-native-allocation-health.json").writeText(JSONObject(metadata).toString())
+                event("native-allocation-health-control", metadata)
+            }
+            return
+        }
+        // Explicit health-only entry: no database, fixture preparation, or workload.
+        // The helper is never invoked during measured lifecycle stages.
+        if (intent.getBooleanExtra("phase6RenderNodeHealth", false)) {
+            check((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+            check(android.os.Build.VERSION.SDK_INT >= 29)
+            ProfileRenderNodeUsageSnapshot.initialize(cacheDir)
+            File(cacheDir, "phase6-rendernode-health.json").writeText(JSONObject(
+                ProfileMemoryAcceptanceProbe.processIdentity() + mapOf(
+                    "healthOnly" to true, "acceptanceEligible" to false,
+                )).toString())
+            setContent { androidx.compose.material3.Text("Phase 6 RenderNode method health; diagnostic only") }
+            return
+        }
         if (intent.getBooleanExtra(EXTRA_RESUME_EXISTING, false)) {
             event(
                 "profile-canvas-performance-failed",
@@ -166,6 +201,11 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             event("memory-fixture-prepared", mapOf("fixture" to metadata, "measurementProcess" to false))
             return
         }
+        if (intent.getStringExtra("focusedKind") == "memory-fixture-import") {
+            val metadata = withContext(Dispatchers.IO) { prepareFrozenMemoryPdfFixture() }
+            event("memory-fixture-prepared", mapOf("fixture" to metadata, "measurementProcess" to false))
+            return
+        }
         val overheadProbe = intent.getBooleanExtra("measurementOverheadProbe", false)
         CanvasPerformanceMetrics.reset(measurementDetails = !overheadProbe || !intent.getBooleanExtra("measurementDisabled", false))
         ProfileCanvasAutomationBridge.clear()
@@ -196,6 +236,17 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val memoryMode = intent.getStringExtra("focusedKind") == "memory"
         val memoryDiagnostics = ProfileMemoryDiagnosticMode.resolve(
             intent.getBooleanExtra("lifecycleReferenceDiagnostics", false), intent.getStringExtra("lifecycleDiagnosticMode"))
+        // Reject a malformed diagnostic request before fixture/database preparation.
+        val diagnosticWindow = ProfileMemoryDiagnosticWindow.resolve(
+            intent.getStringExtra("memoryDiagnosticWindow"), memoryDiagnostics,
+            (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+        require(diagnosticWindow.wireName == "none" || memoryMode) {
+            "A shortened diagnostic window requires the memory workload"
+        }
+        require(diagnosticWindow.wireName == "none" ||
+            !ProfileMemoryCalibrationMode.resolve(intent.getStringExtra("memoryCalibrationMode"), memoryDiagnostics).enabled) {
+            "A native-owner window cannot be combined with memory calibration"
+        }
         val graphicsRetirementRequested = intent.getBooleanExtra("inkGraphicsRetirementDiagnostics", false)
         require(!graphicsRetirementRequested || memoryMode) { "Graphics retirement diagnostics require memory workload" }
         memoryDiagnostics.graphicsRetirementEnabled(graphicsRetirementRequested)
@@ -1346,6 +1397,12 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         return metadata
     }
 
+    /** Verify existing frozen bytes in a separate process, without authoring a replacement PDF. */
+    private fun prepareFrozenMemoryPdfFixture(): Map<String, Any> {
+        check(BuildConfig.APPLICATION_ID.endsWith(".profile"))
+        return ProfileFrozenMemoryFixture.prepare(cacheDir, ProfileMemoryAcceptanceProbe.processIdentity())
+    }
+
     private suspend fun prepareMemoryFixtures(): Fixtures {
         check(applicationContext.packageName == "${BuildConfig.APPLICATION_ID}" &&
             applicationContext.packageName.endsWith(".profile")) { "Memory fixtures require isolated profile storage" }
@@ -1413,6 +1470,16 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             intent.getBooleanExtra("lifecycleReferenceDiagnostics", false), intent.getStringExtra("lifecycleDiagnosticMode"))
         val memoryCalibration = ProfileMemoryCalibrationMode.resolve(
             intent.getStringExtra("memoryCalibrationMode"), memoryDiagnostics)
+        val diagnosticWindow = ProfileMemoryDiagnosticWindow.resolve(
+            intent.getStringExtra("memoryDiagnosticWindow"), memoryDiagnostics,
+            (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+        require(diagnosticWindow.wireName == "none" || !memoryCalibration.enabled) {
+            "A native-owner window cannot be combined with memory calibration"
+        }
+        val renderNodeHelperInitialized = memoryDiagnostics.wireName == "memory-only" &&
+            (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0 &&
+            android.os.Build.VERSION.SDK_INT >= 29
+        if (renderNodeHelperInitialized) ProfileRenderNodeUsageSnapshot.initialize(cacheDir)
         val nativePointerObserverDiagnostics = memoryDiagnostics.nativePointerObserverEnabled(
             intent.getBooleanExtra("sdkNativePointerObserverDiagnostics", false))
         val graphicsRetirementEnabled = memoryDiagnostics.graphicsRetirementEnabled(
@@ -1435,8 +1502,10 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             "productionCapBytes" to RenderMemoryCoordinator.allocatorSnapshot(this).capBytes,
             "fixturePreparationScope" to "isolated-before-measured-process;pdf-creator-not-workload",
             "fixture" to fixtureCatalog.getValue(noteId), "refreshRateHz" to display?.refreshRate,
-            "trajectoryVersion" to "phase41c-memory-programmatic-v2", "warmupCycles" to 2,
+            "trajectoryVersion" to "phase41c-memory-programmatic-v2", "warmupCycles" to diagnosticWindow.warmupCycles,
+            "memoryDiagnosticWindow" to diagnosticWindow.wireName,
             "memoryCalibrationMode" to memoryCalibration.wireName,
+            "renderNodeTerminalHelperInitialized" to renderNodeHelperInitialized,
             "acceptanceRevision" to if (revisedLifecycle) "phase41c-lifecycle-v3" else "legacy-joint",
             "lifecycleReferenceDiagnostics" to intent.getBooleanExtra("lifecycleReferenceDiagnostics", false),
             "lifecycleDiagnosticMode" to memoryDiagnostics.wireName,
@@ -1681,7 +1750,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             decor.viewTreeObserver.addOnDrawListener(closeFrameListener)
         }
         try {
-            for (cycle in -2 until 30) {
+            for (cycle in diagnosticWindow.firstCycle until diagnosticWindow.endExclusive) {
                 exerciseVisibleCycle(cycle)
                 observeGraphicsBeforeClose(cycle)
                 probe.enter(cycle, "closed")

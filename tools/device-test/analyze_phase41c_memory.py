@@ -34,6 +34,9 @@ def _analyze(data):
         return {"passed": False, "evidenceInsufficient": True, "reasons": ["schema: batch must be object"], "metrics": {}}
     calibration_mode = data.get("memoryCalibrationMode", "none")
     calibration_diagnostics = data.get("memoryCalibrationDiagnostics", False)
+    need(data.get("memoryDiagnosticWindow", "none") == "none" and
+         type(data.get("memoryDiagnosticWindow", "none")) is str,
+         "evidenceInsufficient: shortened native-owner window is not acceptance evidence", True)
     need(type(calibration_mode) is str and calibration_mode == "none",
          "evidenceInsufficient: memory calibration is not acceptance evidence", True)
     need(type(calibration_diagnostics) is bool and calibration_diagnostics is False,
@@ -74,7 +77,7 @@ def _analyze(data):
         mode = "none"
     for flag in ("lifecycleReferenceDiagnostics", "lifecycleWeakReferenceDiagnostics", "artGcProgressDiagnostics",
                  "sdkBufferReferenceDiagnostics", "sdkNativePointerObserverDiagnostics", "naturalClosedFrameDiagnostics",
-                 "inkGraphicsRetirementDiagnostics"):
+                 "inkGraphicsRetirementDiagnostics", "renderNodeTerminalHelperInitialized"):
         value = data.get(flag, False)
         need(type(value) is bool, f"schema: {flag}")
         need(value is False, f"evidenceInsufficient: {flag} diagnostic is not acceptance evidence", True)

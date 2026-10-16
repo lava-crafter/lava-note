@@ -53,6 +53,13 @@ def lifecycle_batch():
 
 
 class AnalyzerTest(unittest.TestCase):
+    def test_short_native_window_cannot_be_disguised_as_full_acceptance(self):
+        for value in ("single-cycle", "", True, None):
+            d = lifecycle_batch(); d["memoryDiagnosticWindow"] = value
+            result = m.analyze(d)
+            self.assertFalse(result["assessments"]["phase41cLifecycle"]["passed"])
+            self.assertIn("evidenceInsufficient: shortened native-owner window is not acceptance evidence", result["reasons"])
+
     def test_debuggable_profile_clone_never_becomes_acceptance(self):
         for fixture in (batch, lifecycle_batch):
             for value in (True, 1, "false", None):
@@ -71,7 +78,7 @@ class AnalyzerTest(unittest.TestCase):
             if mode is not None:
                 base.update(lifecycleDiagnosticMode=mode, lifecycleWeakReferenceDiagnostics=False, artGcProgressDiagnostics=False)
             for flag in ("sdkBufferReferenceDiagnostics", "sdkNativePointerObserverDiagnostics", "naturalClosedFrameDiagnostics",
-                         "lifecycleWeakReferenceDiagnostics", "artGcProgressDiagnostics"):
+                         "lifecycleWeakReferenceDiagnostics", "artGcProgressDiagnostics", "renderNodeTerminalHelperInitialized"):
                 for value in (True, 1, "false"):
                     with self.subTest(mode=mode, flag=flag, value=value):
                         bad = copy.deepcopy(base); bad[flag] = value

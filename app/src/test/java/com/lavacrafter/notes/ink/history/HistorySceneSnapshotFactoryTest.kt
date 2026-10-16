@@ -95,6 +95,28 @@ class HistorySceneSnapshotFactoryTest {
     }
 
     @Test
+    fun independentPaneCapturesKeepTheSameSdkStrokeReference() {
+        val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val original = testStroke(id = 13, bounds = RectF(10f, 20f, 30f, 40f))
+        val drawingData = DrawingData().apply { strokes += original }
+        try {
+            val first = checkNotNull(HistorySceneSnapshotFactory.capture(state(drawingData, backgroundRenderer)))
+                .pages.single().strokes.single().stroke
+            val second = checkNotNull(HistorySceneSnapshotFactory.capture(
+                state(drawingData, backgroundRenderer).copy(viewportRect = RectF(0f, 0f, 50f, 50f))))
+                .pages.single().strokes.single().stroke
+            assertNotSame(original, first)
+            assertNotSame(first, second)
+            assertSame(original.inkStroke, first.inkStroke)
+            assertSame(original.inkStroke, second.inkStroke)
+            assertTrue(first.points.isEmpty())
+            assertTrue(second.points.isEmpty())
+        } finally {
+            backgroundRenderer.close()
+        }
+    }
+
+    @Test
     fun captureReusesOnlyUnchangedStrokeInstancesAcrossContentRevisions() {
         val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
         val original = testStroke(id = 12, bounds = RectF(10f, 20f, 30f, 40f))
