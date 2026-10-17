@@ -110,11 +110,31 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     private var memoryProbe: ProfileMemoryAcceptanceProbe? = null
     private var memoryCompletedCycles = 0
     private var nativeAllocationHealth: ProfileNativeAllocationHealth? = null
+    private var nativeModelIsolationSpec: ProfileNativeModelIsolationSpec? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         runId = intent.getStringExtra(EXTRA_RUN_ID).orEmpty()
         iteration = intent.getIntExtra(EXTRA_ITERATION, 1)
+        if (intent.getStringExtra("focusedKind") == "native-model-isolation") {
+            check(BuildConfig.APPLICATION_ID.endsWith(".profile"))
+            require(!intent.getBooleanExtra("sdkNativePointerObserverDiagnostics", false) &&
+                !intent.getBooleanExtra("inkGraphicsRetirementDiagnostics", false) &&
+                !intent.getBooleanExtra("measurementOverheadProbe", false)) {
+                "Model isolation cannot be combined with another diagnostic intervention"
+            }
+            nativeModelIsolationSpec = ProfileNativeModelIsolationSpec.resolve(
+                arm = intent.getStringExtra("nativeModelIsolationArm"), runId = runId,
+                mode = ProfileMemoryDiagnosticMode.resolve(
+                    intent.getBooleanExtra("lifecycleReferenceDiagnostics", false),
+                    intent.getStringExtra("lifecycleDiagnosticMode")),
+                debuggable = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0,
+                density = intent.getIntExtra("memoryDensity", 1_000),
+                calibration = intent.getStringExtra("memoryCalibrationMode"),
+                window = intent.getStringExtra("memoryDiagnosticWindow"),
+                healthRequested = intent.getBooleanExtra("phase6NativeAllocationHealth", false) ||
+                    intent.getBooleanExtra("phase6RenderNodeHealth", false))
+        }
         if (intent.getBooleanExtra("phase6NativeAllocationHealth", false)) {
             check(BuildConfig.APPLICATION_ID.endsWith(".profile"))
             check((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
@@ -196,6 +216,10 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
 
     private suspend fun runWorkload() {
         check(BuildConfig.APPLICATION_ID.endsWith(".profile")) { "Fixtures require an isolated profile package" }
+        nativeModelIsolationSpec?.let {
+            runNativeModelIsolation(it)
+            return
+        }
         if (intent.getStringExtra("focusedKind") == "memory-fixture-prep") {
             val metadata = withContext(Dispatchers.IO) { prepareMemoryPdfFixture() }
             event("memory-fixture-prepared", mapOf("fixture" to metadata, "measurementProcess" to false))
@@ -1459,6 +1483,166 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val math = repository.ensureDefaultMathWorkspacePage(noteId)
         return Fixtures(mapOf(1_000 to noteId), emptyMap(), noteId, math.workspaceId, math.workspacePageId,
             listOf(JointFixture(noteId, "mixed", "dense")))
+    }
+
+    /** No Workspace, Canvas host, renderer, periodic sampler, or allocation profiler is started. */
+    private suspend fun runNativeModelIsolation(spec: ProfileNativeModelIsolationSpec) {
+        check(BuildConfig.ENABLE_CANVAS_PERFORMANCE_METRICS)
+        // The output lifetime probe is recorder-gated: keep its real observer enabled rather
+        // than treating a disabled observer's zero counters as evidence of no raster output.
+        CanvasPerformanceMetrics.reset(measurementDetails = true)
+        check(CanvasPerformanceMetrics.measurement != null)
+        ProfileCanvasAutomationBridge.clear()
+        withContext(Dispatchers.IO) {
+            val file = File(requireNotNull(getExternalFilesDir(null)), spec.fileName)
+            check(!file.exists()) { "Refusing to overwrite model isolation evidence" }
+            val records = mutableListOf<Map<String, Any?>>()
+            var input: Map<String, Any?>? = null
+            var failure: String? = null
+            var completed = false
+            var owner: ProfileNativeModelIsolationOwner? = null
+            val process = ProfileMemoryAcceptanceProbe.processIdentity()
+
+            fun publish() {
+                val value = mapOf(
+                    "schemaVersion" to 1, "contract" to ProfileNativeModelIsolationSpec.CONTRACT,
+                    "diagnosticOnly" to true, "nativeModelIsolationDiagnostics" to true,
+                    "acceptanceEligible" to false, "passed" to false,
+                    "runId" to spec.runId, "arm" to spec.arm.wireName, "density" to spec.density,
+                    "clockScope" to "android-elapsed-realtime-nanos",
+                    "profileAppDebuggable" to true, "canvasCountersEnabled" to true,
+                    "outputObserverEnabled" to (CanvasPerformanceMetrics.measurement != null),
+                    "packageName" to packageName, "fingerprint" to android.os.Build.FINGERPRINT,
+                    "bootId" to File("/proc/sys/kernel/random/boot_id").readText().trim(),
+                    "preparationScope" to "same-process-raw-fixture-plus-Pdfium-metadata;not-cold;no-raster",
+                    "input" to input, "records" to records, "completed" to completed, "failure" to failure,
+                    "scope" to "one-page decode-vs-production-model;no-canvas;not-native-byte-owner-or-acceptance",
+                ) + process
+                val temporary = File(file.parentFile, file.name + ".tmp")
+                temporary.writeText(JSONObject(value).toString())
+                check(temporary.renameTo(file)) { "Cannot publish model isolation evidence" }
+            }
+            fun gcCount(): Long? = runCatching {
+                android.os.Debug.getRuntimeStat("art.gc.gc-count")?.toLongOrNull()
+            }.getOrNull()
+            fun nativePoint(): Map<String, Any> {
+                val started = SystemClock.elapsedRealtimeNanos()
+                val bytes = android.os.Debug.getNativeHeapAllocatedSize()
+                return mapOf("startedAtNanos" to started, "endedAtNanos" to SystemClock.elapsedRealtimeNanos(),
+                    "nativeAllocatedBytes" to bytes)
+            }
+            fun snapshot(stage: String): Map<String, Any?> {
+                val started = SystemClock.elapsedRealtimeNanos()
+                val gcBefore = gcCount()
+                val allocated = android.os.Debug.getNativeHeapAllocatedSize()
+                val free = android.os.Debug.getNativeHeapFreeSize()
+                val size = android.os.Debug.getNativeHeapSize()
+                val nativeEnded = SystemClock.elapsedRealtimeNanos()
+                val info = android.os.Debug.MemoryInfo()
+                android.os.Debug.getMemoryInfo(info)
+                val counters = CanvasPerformanceMetrics.snapshot()
+                val allocator = RenderMemoryCoordinator.allocatorSnapshot(this@ProfileCanvasPerformanceActivity)
+                val lifetime = RenderAllocationProbe.snapshot()
+                return mapOf(
+                    "stage" to stage, "startedAtNanos" to started, "nativeReadEndedAtNanos" to nativeEnded,
+                    "nativeAllocatedBytes" to allocated, "nativeFreeBytes" to free, "nativeSizeBytes" to size,
+                    "pssKiB" to info.totalPss, "memoryCategories" to info.memoryStats.toMap(),
+                    "javaUsedBytes" to (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()),
+                    "gcBefore" to gcBefore, "gcAfter" to gcCount(),
+                    "canvasCounters" to mapOf("workspaceRouteEntries" to counters.workspaceRouteEntries,
+                        "canvasScreenEntries" to counters.canvasScreenEntries,
+                        "persistentLayerHostCreations" to counters.persistentLayerHostCreations,
+                        "pdfDraws" to counters.pdfDraws, "pdfRasterCompletions" to counters.pdfRasterCompletions,
+                        "historyHighRasterStarts" to counters.historyHighRasterStarts),
+                    "controlledGrantedBytes" to allocator.grantedBytes,
+                    "controlledLeaseCount" to allocator.leaseCount,
+                    "observedOutputAllocationCount" to lifetime["allocationCount"],
+                    "observedOutputBytes" to lifetime["actualAllocatedBytes"],
+                    "observedPendingPersistenceJobs" to ProfileCanvasAutomationBridge.pendingPersistenceJobs(),
+                    "endedAtNanos" to SystemClock.elapsedRealtimeNanos(),
+                )
+            }
+            try {
+                appContainer = AppContainer(applicationContext)
+                records += snapshot("bootstrap")
+                publish()
+                val fixtures = prepareMemoryFixtures()
+                val store = BranchPageStore(NoteContentFileStore(applicationContext), appContainer.strokeManager, ProtoBuf)
+                val manifest = store.readManifest(fixtures.mixedNoteId, DEFAULT_NOTE_BRANCH_ID)
+                val page = manifest.pages.minBy { it.pageIndex }
+                check(manifest.pages.size == 100 && page.pageKind == NotePageKind.PDF)
+                // Fixed in BOTH arms: one data-only read validates input and primes disk/decode,
+                // not the SDK model. Do not call this a cold-open or rendering performance test.
+                fun inputFacts(): Map<String, Any?> {
+                    val data = store.readPageStrokeData(fixtures.mixedNoteId, DEFAULT_NOTE_BRANCH_ID, page.pageId)
+                    check(data.size == spec.density && data.all { it.pageId == page.pageId && it.points.size == 2 })
+                    check(data.map { it.id }.sorted() == (1..spec.density).toList())
+                    val encoded = ProtoBuf.encodeToByteArray(
+                        kotlinx.serialization.builtins.ListSerializer(StrokeData.serializer()), data.sortedBy { it.id })
+                    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(encoded)
+                        .joinToString("") { "%02x".format(it) }
+                    return mapOf("noteId" to fixtures.mixedNoteId, "branchId" to DEFAULT_NOTE_BRANCH_ID,
+                        "pageId" to page.pageId, "pageIndex" to page.pageIndex,
+                        "manifestRevision" to manifest.revision, "storageGeneration" to manifest.storageGeneration,
+                        "strokeRows" to data.size, "pointCount" to data.sumOf { it.points.size },
+                        "strokeIdsSha256" to ProfileNativeModelIsolationOwner.idsSha256(data.map { it.id }),
+                        "strokeDataSha256" to digest,
+                        "fixtureSha256" to fixtureCatalog.getValue(fixtures.mixedNoteId)["sha256"],
+                        "fixturePreparedByPid" to fixtureCatalog.getValue(fixtures.mixedNoteId)["preparedByPid"],
+                        "fixturePreparedStartTicks" to fixtureCatalog.getValue(fixtures.mixedNoteId)["preparedProcessStartTicks"],
+                        "dataOnlyPrimingReads" to 1)
+                }
+                input = inputFacts() // Only scalars/digests leave the validation function.
+                records += snapshot("prepared")
+                publish()
+                val gcBefore = gcCount()
+                val before = nativePoint()
+                owner = ProfileNativeModelIsolationOwner.acquire(
+                    arm = spec.arm, noteId = fixtures.mixedNoteId, branchId = DEFAULT_NOTE_BRANCH_ID,
+                    pageId = page.pageId, expectedCount = spec.density,
+                    expectedIdsSha256 = input.getValue("strokeIdsSha256") as String,
+                    ownerId = "model-isolation-${spec.runId}",
+                    decode = { store.readPageStrokeData(fixtures.mixedNoteId, DEFAULT_NOTE_BRANCH_ID, page.pageId) },
+                    openSession = { appContainer.noteContentRepository.openDocumentSession(
+                        fixtures.mixedNoteId, DEFAULT_NOTE_BRANCH_ID) })
+                val after = nativePoint() // Before JSON, ID inspection, PSS, or journal publication.
+                val gcAfter = gcCount()
+                records += snapshot("held") + mapOf("operation" to mapOf(
+                    "before" to before, "after" to after, "gcBefore" to gcBefore, "gcAfter" to gcAfter),
+                    "owner" to owner.describe())
+                publish()
+                owner.close()
+                val readyAfterClose = owner.sessionReadyPagesAfterClose
+                check(!owner.retainsPayload())
+                owner = null
+                records += snapshot("released") + mapOf("driverPayloadRetained" to false,
+                    "sessionReadyPagesAfterClose" to readyAfterClose,
+                    "nativePhysicalReleaseKnown" to false)
+                val now = store.readManifest(fixtures.mixedNoteId, DEFAULT_NOTE_BRANCH_ID)
+                check(now.revision == manifest.revision && now.storageGeneration == manifest.storageGeneration)
+                val preparedCounters = records[1].getValue("canvasCounters")
+                check(records.drop(2).all { it["canvasCounters"] == preparedCounters }) {
+                    "Rendering counters changed during isolated model operation"
+                }
+                check(records.all { (it.getValue("canvasCounters") as Map<*, *>).values.all { value -> value == 0L } })
+                check(records.all { it["controlledGrantedBytes"] == 0L && it["controlledLeaseCount"] == 0 &&
+                    it["observedOutputAllocationCount"] == 0L && it["observedOutputBytes"] == 0L &&
+                    it["observedPendingPersistenceJobs"] == 0 })
+                completed = true
+            } catch (error: Throwable) {
+                failure = error.message ?: error.javaClass.name
+            } finally {
+                runCatching { owner?.close() }.exceptionOrNull()?.let {
+                    failure = (failure?.plus("; ") ?: "") + "owner-close: ${it.javaClass.name}"
+                    completed = false
+                }
+                owner = null
+                publish()
+            }
+            event("native-model-isolation-complete", mapOf("arm" to spec.arm.wireName,
+                "observationCompleted" to completed, "failure" to failure,
+                "evidencePath" to file.absolutePath, "acceptanceEligible" to false))
+        }
     }
 
     private suspend fun runMemoryAcceptance(fixtures: Fixtures) {

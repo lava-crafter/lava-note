@@ -78,7 +78,8 @@ class AnalyzerTest(unittest.TestCase):
             if mode is not None:
                 base.update(lifecycleDiagnosticMode=mode, lifecycleWeakReferenceDiagnostics=False, artGcProgressDiagnostics=False)
             for flag in ("sdkBufferReferenceDiagnostics", "sdkNativePointerObserverDiagnostics", "naturalClosedFrameDiagnostics",
-                         "lifecycleWeakReferenceDiagnostics", "artGcProgressDiagnostics", "renderNodeTerminalHelperInitialized"):
+                         "lifecycleWeakReferenceDiagnostics", "artGcProgressDiagnostics", "renderNodeTerminalHelperInitialized",
+                         "nativeModelIsolationDiagnostics"):
                 for value in (True, 1, "false"):
                     with self.subTest(mode=mode, flag=flag, value=value):
                         bad = copy.deepcopy(base); bad[flag] = value
