@@ -78,7 +78,7 @@ def _analyze(data):
     for flag in ("lifecycleReferenceDiagnostics", "lifecycleWeakReferenceDiagnostics", "artGcProgressDiagnostics",
                  "sdkBufferReferenceDiagnostics", "sdkNativePointerObserverDiagnostics", "naturalClosedFrameDiagnostics",
                   "inkGraphicsRetirementDiagnostics", "renderNodeTerminalHelperInitialized",
-                  "nativeModelIsolationDiagnostics"):
+                  "nativeModelIsolationDiagnostics", "meshFormatCopyDiagnostics"):
         value = data.get(flag, False)
         need(type(value) is bool, f"schema: {flag}")
         need(value is False, f"evidenceInsufficient: {flag} diagnostic is not acceptance evidence", True)

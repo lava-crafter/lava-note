@@ -63,6 +63,7 @@ class ProfileNativeModelIsolationOwnerTest {
         assertEquals(1, calls)
         assertEquals(2, owner.describe()["decodedRows"])
         assertEquals(0, owner.describe()["sdkModelRows"])
+        try { owner.modelStrokesForDiagnostic(); fail("raw arm must not expose SDK models") } catch (_: IllegalStateException) { }
         assertTrue(owner.retainsPayload())
         owner.close(); owner.close()
         assertFalse(owner.retainsPayload())
@@ -77,11 +78,13 @@ class ProfileNativeModelIsolationOwnerTest {
         assertEquals(2, owner.describe()["sdkModelRows"])
         assertEquals(0, owner.describe()["decodedRows"])
         assertEquals(digest, owner.describe()["strokeIdsSha256"])
+        assertSame(session.page.strokes, owner.modelStrokesForDiagnostic())
         owner.close(); owner.close()
         assertFalse(owner.retainsPayload())
         assertEquals(1, session.closed)
         assertEquals(0, owner.sessionReadyPagesAfterClose)
         try { owner.describe(); fail("closed results must not be readable") } catch (_: IllegalStateException) { }
+        try { owner.modelStrokesForDiagnostic(); fail("closed model must not be borrowed") } catch (_: IllegalStateException) { }
     }
 
     @Test fun wrongOrDuplicateIdsAreRejectedWithoutSkippingClose() = runBlocking {

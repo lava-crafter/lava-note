@@ -7,12 +7,22 @@ internal enum class ProfileNativeModelIsolationArm(val wireName: String) {
 internal data class ProfileNativeModelIsolationSpec(
     val arm: ProfileNativeModelIsolationArm,
     val runId: String,
-    val density: Int = 5000
+    val density: Int = 5000,
+    val preparedInputId: String? = null,
 ) {
-    val fileName: String = "phase6-native-model-isolation-$runId-${arm.wireName}.json"
+    val contract: String get() = if (preparedInputId == null) CONTRACT else CONTRACT_V2
+    val fileName: String = "phase6-native-model-isolation${if (preparedInputId == null) "" else "-v2"}-$runId-${arm.wireName}.json"
+
+    fun withPreparedInput(id: String?): ProfileNativeModelIsolationSpec {
+        require(id != null && id.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,95}"))) {
+            "Independent prepared input requires a safe explicit ID"
+        }
+        return copy(preparedInputId = id)
+    }
 
     companion object {
         const val CONTRACT = "phase6-native-model-isolation-v1"
+        const val CONTRACT_V2 = "phase6-native-model-isolation-v2"
 
         fun resolve(
             arm: String?,

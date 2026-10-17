@@ -60,6 +60,12 @@ internal class ProfileNativeModelIsolationOwner private constructor(
 
     fun retainsPayload(): Boolean = decoded != null || materialization != null || session != null
 
+    /** Only synchronous Profile diagnostics may borrow this list; never persist it in evidence. */
+    fun modelStrokesForDiagnostic(): List<com.lavacrafter.notes.manager.Stroke> {
+        check(!closed && arm == ProfileNativeModelIsolationArm.MATERIALIZED_MODEL)
+        return checkNotNull(materialization).readyPages.single().strokes
+    }
+
     override fun close() {
         if (closed) return
         try {

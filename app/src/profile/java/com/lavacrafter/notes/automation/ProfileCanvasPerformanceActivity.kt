@@ -111,13 +111,28 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     private var memoryCompletedCycles = 0
     private var nativeAllocationHealth: ProfileNativeAllocationHealth? = null
     private var nativeModelIsolationSpec: ProfileNativeModelIsolationSpec? = null
+    private var nativeModelPreparationRequested = false
+    private var meshFormatCopyProbeRequested = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         runId = intent.getStringExtra(EXTRA_RUN_ID).orEmpty()
         iteration = intent.getIntExtra(EXTRA_ITERATION, 1)
-        if (intent.getStringExtra("focusedKind") == "native-model-isolation") {
+        val isolationKind = intent.getStringExtra("focusedKind")
+        meshFormatCopyProbeRequested = isolationKind == "native-mesh-format-copy-probe"
+        require(isolationKind?.startsWith("native-mesh-") != true || meshFormatCopyProbeRequested) {
+            "Unknown format-copy diagnostic; refusing workload fallback"
+        }
+        if (isolationKind?.startsWith("native-model-") == true) {
+            require(isolationKind in setOf("native-model-isolation", "native-model-isolation-v2", "native-model-prepare-v2")) {
+                "Unknown native model entry; refusing fallback to a workload"
+            }
+        }
+        if (isolationKind in setOf("native-model-isolation", "native-model-isolation-v2", "native-model-prepare-v2") || meshFormatCopyProbeRequested) {
             check(BuildConfig.APPLICATION_ID.endsWith(".profile"))
+            require(isolationKind != "native-model-isolation" || !intent.hasExtra("nativeModelPreparedInputId")) {
+                "Independent preparation cannot fall back to the v1 in-process builder"
+            }
             require(!intent.getBooleanExtra("sdkNativePointerObserverDiagnostics", false) &&
                 !intent.getBooleanExtra("inkGraphicsRetirementDiagnostics", false) &&
                 !intent.getBooleanExtra("measurementOverheadProbe", false)) {
@@ -134,6 +149,15 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 window = intent.getStringExtra("memoryDiagnosticWindow"),
                 healthRequested = intent.getBooleanExtra("phase6NativeAllocationHealth", false) ||
                     intent.getBooleanExtra("phase6RenderNodeHealth", false))
+            if (isolationKind != "native-model-isolation") {
+                nativeModelIsolationSpec = nativeModelIsolationSpec!!.withPreparedInput(
+                    intent.getStringExtra("nativeModelPreparedInputId"))
+                nativeModelPreparationRequested = isolationKind == "native-model-prepare-v2"
+                require(nativeModelIsolationSpec!!.arm == if (nativeModelPreparationRequested)
+                    ProfileNativeModelIsolationArm.DECODED_DATA else ProfileNativeModelIsolationArm.MATERIALIZED_MODEL) {
+                    "v2 permits only one setup then one production-model observation; no extra A arm"
+                }
+            }
         }
         if (intent.getBooleanExtra("phase6NativeAllocationHealth", false)) {
             check(BuildConfig.APPLICATION_ID.endsWith(".profile"))
@@ -217,7 +241,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     private suspend fun runWorkload() {
         check(BuildConfig.APPLICATION_ID.endsWith(".profile")) { "Fixtures require an isolated profile package" }
         nativeModelIsolationSpec?.let {
-            runNativeModelIsolation(it)
+            if (nativeModelPreparationRequested) prepareNativeModelInput(it) else runNativeModelIsolation(it)
             return
         }
         if (intent.getStringExtra("focusedKind") == "memory-fixture-prep") {
@@ -1427,7 +1451,12 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         return ProfileFrozenMemoryFixture.prepare(cacheDir, ProfileMemoryAcceptanceProbe.processIdentity())
     }
 
-    private suspend fun prepareMemoryFixtures(): Fixtures {
+    private suspend fun prepareMemoryFixtures(pdfVerifiedBySetupProcess: Boolean = false): Fixtures {
+        require(!pdfVerifiedBySetupProcess || (nativeModelPreparationRequested &&
+            nativeModelIsolationSpec?.preparedInputId != null &&
+            (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)) {
+            "Same-process PDF verification is restricted to the independent v2 setup process"
+        }
         check(applicationContext.packageName == "${BuildConfig.APPLICATION_ID}" &&
             applicationContext.packageName.endsWith(".profile")) { "Memory fixtures require isolated profile storage" }
         val density = intent.getIntExtra("memoryDensity", 1_000)
@@ -1446,7 +1475,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val metadata = saved.keys().asSequence().associateWith { saved.get(it) }
         val preparedByPid = (metadata["preparedByPid"] as? Number)?.toInt()
         val preparedStart = metadata["preparedProcessStartTicks"] as? String
-        check(preparedByPid != null && preparedByPid > 0 && preparedByPid != android.os.Process.myPid() &&
+        check(preparedByPid != null && preparedByPid > 0 &&
+            (preparedByPid != android.os.Process.myPid() || pdfVerifiedBySetupProcess) &&
             !preparedStart.isNullOrBlank()) { "PDF creator cannot be the measured process" }
         val digest = java.security.MessageDigest.getInstance("SHA-256")
         source.inputStream().use { input ->
@@ -1485,6 +1515,64 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             listOf(JointFixture(noteId, "mixed", "dense")))
     }
 
+    /** Standalone preparation process. Its native/Java lifetimes never enter a v2 measurement PID. */
+    private suspend fun prepareNativeModelInput(spec: ProfileNativeModelIsolationSpec) = withContext(Dispatchers.IO) {
+        val id = requireNotNull(spec.preparedInputId)
+        ProfilePreparedNativeModelInput.requireNewArtifact(cacheDir, id)
+        appContainer = AppContainer(applicationContext)
+        // This process does ONLY setup, so its PDF verification and note authoring share one
+        // truthful PID. It must terminate before measurement; no extra "free" setup epoch.
+        prepareFrozenMemoryPdfFixture()
+        val fixtures = prepareMemoryFixtures(pdfVerifiedBySetupProcess = true)
+        val store = BranchPageStore(NoteContentFileStore(applicationContext), appContainer.strokeManager, ProtoBuf)
+        // Exercise only L0 in preparation, settling branch registry/readiness before freezing.
+        val session = appContainer.noteContentRepository.openDocumentSession(fixtures.mixedNoteId, DEFAULT_NOTE_BRANCH_ID)
+        try { session.manifest() } finally { session.close() }
+        val manifest = store.readManifest(fixtures.mixedNoteId, DEFAULT_NOTE_BRANCH_ID)
+        val page = manifest.pages.minBy { it.pageIndex }
+        check(manifest.pages.size == 100 && page.pageKind == NotePageKind.PDF && page.pageIndex == 0)
+        val data = store.readPageStrokeData(fixtures.mixedNoteId, DEFAULT_NOTE_BRANCH_ID, page.pageId)
+        check(data.size == 5000 && data.all { it.pageId == page.pageId && it.points.size == 2 })
+        check(data.map { it.id }.sorted() == (1..5000).toList())
+        val encoded = ProtoBuf.encodeToByteArray(
+            kotlinx.serialization.builtins.ListSerializer(StrokeData.serializer()), data.sortedBy { it.id })
+        val dataSha = java.security.MessageDigest.getInstance("SHA-256").digest(encoded)
+            .joinToString("") { "%02x".format(it) }
+        val pdf = fixtureCatalog.getValue(fixtures.mixedNoteId)
+        check(pdf["sha256"] == ProfilePreparedNativeModelInput.FIXTURE_SHA)
+        val identity = ProfileMemoryAcceptanceProbe.processIdentity()
+        val frozen = ProfilePreparedNativeModelInput(
+            id, fixtures.mixedNoteId, page.pageId, manifest.revision, manifest.storageGeneration,
+            ProfileNativeModelIsolationOwner.idsSha256(data.map { it.id }), dataSha,
+            identity.getValue("processId") as Int, identity.getValue("processStartTicks") as String,
+            (pdf.getValue("preparedByPid") as Number).toInt(), pdf.getValue("preparedProcessStartTicks") as String,
+            File("/proc/sys/kernel/random/boot_id").readText().trim(), android.os.Build.FINGERPRINT,
+            ProfileNativeModelFileSnapshot.capture(NoteContentFileStore(applicationContext).noteDir(fixtures.mixedNoteId)))
+        frozen.publish(cacheDir)
+        event("native-model-input-prepared", mapOf("preparedInputId" to id,
+            "inputArtifactSha256" to ProfilePreparedNativeModelInput.artifactSha256(cacheDir, id),
+            "noteFilesSha256" to frozen.filesSha256, "measurementProcess" to false,
+            "acceptanceEligible" to false) + identity)
+    }
+
+    @OptIn(androidx.ink.nativeloader.InkInternalOnlyApi::class)
+    private fun captureMeshFormatCopies(owner: ProfileNativeModelIsolationOwner): Map<String, Any?> {
+        val strokes = owner.modelStrokesForDiagnostic()
+        check(strokes.size == 5000 && strokes.all { it.inkStroke.shape.getRenderGroupCount() == 1 })
+        // Mesh.format is constructed once with the immutable mesh; unlike renderGroupFormat(),
+        // this read does not allocate a new native format. Do not cache/fork production SDK code.
+        val existing = strokes.map { stroke -> stroke.inkStroke.shape.renderGroupMeshes(0).first().format }
+        val probe = ProfileMeshFormatCopyProbe.capture(existingFormats = existing,
+            freshCopy = { index -> strokes[index % strokes.size].inkStroke.shape.renderGroupFormat(0) },
+            equivalent = { cached, copied -> cached.isPackedEquivalent(copied) && cached.isUnpackedEquivalent(copied) },
+            read = {
+                val allocated = android.os.Debug.getNativeHeapAllocatedSize()
+                val gc = runCatching { android.os.Debug.getRuntimeStat("art.gc.gc-count")?.toLongOrNull() }.getOrNull()
+                ProfileMeshFormatCopyProbe.Point(SystemClock.elapsedRealtimeNanos(), allocated, gc)
+            })
+        try { return probe.describe() } finally { probe.close(); check(!probe.retainsPayload()) }
+    }
+
     /** No Workspace, Canvas host, renderer, periodic sampler, or allocation profiler is started. */
     private suspend fun runNativeModelIsolation(spec: ProfileNativeModelIsolationSpec) {
         check(BuildConfig.ENABLE_CANVAS_PERFORMANCE_METRICS)
@@ -1494,29 +1582,47 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         check(CanvasPerformanceMetrics.measurement != null)
         ProfileCanvasAutomationBridge.clear()
         withContext(Dispatchers.IO) {
-            val file = File(requireNotNull(getExternalFilesDir(null)), spec.fileName)
+            val evidenceName = if (meshFormatCopyProbeRequested) "phase6-mesh-format-copy-${spec.runId}.json" else spec.fileName
+            val file = File(requireNotNull(getExternalFilesDir(null)), evidenceName)
             check(!file.exists()) { "Refusing to overwrite model isolation evidence" }
             val records = mutableListOf<Map<String, Any?>>()
             var input: Map<String, Any?>? = null
             var failure: String? = null
             var completed = false
             var owner: ProfileNativeModelIsolationOwner? = null
+            var preparedInput: ProfilePreparedNativeModelInput? = null
+            var inputArtifactSha256: String? = null
+            var noteFilesUnchanged = false
+            var meshFormatCopyEvidence: Map<String, Any?>? = null
             val process = ProfileMemoryAcceptanceProbe.processIdentity()
 
             fun publish() {
                 val value = mapOf(
-                    "schemaVersion" to 1, "contract" to ProfileNativeModelIsolationSpec.CONTRACT,
+                    "schemaVersion" to 1, "contract" to if (meshFormatCopyProbeRequested) "phase6-mesh-format-copy-v1" else spec.contract,
                     "diagnosticOnly" to true, "nativeModelIsolationDiagnostics" to true,
                     "acceptanceEligible" to false, "passed" to false,
+                    "meshFormatCopyDiagnostics" to meshFormatCopyProbeRequested,
+                    "meshFormatCopyEvidence" to meshFormatCopyEvidence,
+                    "meshFormatProbeReferencesCleared" to (meshFormatCopyEvidence != null),
+                    "sdkVersion" to "1.1.0-alpha06",
+                    "meshFormatProbeFactory" to "PartitionedMesh.renderGroupFormat(0);reuse=Mesh.format",
                     "runId" to spec.runId, "arm" to spec.arm.wireName, "density" to spec.density,
                     "clockScope" to "android-elapsed-realtime-nanos",
-                    "profileAppDebuggable" to true, "canvasCountersEnabled" to true,
+                    "profileAppDebuggable" to ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0),
+                    "canvasCountersEnabled" to BuildConfig.ENABLE_CANVAS_PERFORMANCE_METRICS,
                     "outputObserverEnabled" to (CanvasPerformanceMetrics.measurement != null),
                     "packageName" to packageName, "fingerprint" to android.os.Build.FINGERPRINT,
                     "bootId" to File("/proc/sys/kernel/random/boot_id").readText().trim(),
-                    "preparationScope" to "same-process-raw-fixture-plus-Pdfium-metadata;not-cold;no-raster",
+                    "preparationScope" to if (spec.preparedInputId == null)
+                        "same-process-raw-fixture-plus-Pdfium-metadata;not-cold;no-raster" else
+                        "independent-process-frozen-note;no-import-no-data-prime;no-raster",
+                    "inputArtifactSha256" to inputArtifactSha256,
+                    "noteFilesUnchanged" to noteFilesUnchanged,
+                    "measurementPreparedNote" to (spec.preparedInputId == null),
                     "input" to input, "records" to records, "completed" to completed, "failure" to failure,
-                    "scope" to "one-page decode-vs-production-model;no-canvas;not-native-byte-owner-or-acceptance",
+                    "scope" to if (meshFormatCopyProbeRequested)
+                        "retained-format-copy-cohort;no-render;not-exact-owner-or-acceptance" else
+                        "one-page decode-vs-production-model;no-canvas;not-native-byte-owner-or-acceptance",
                 ) + process
                 val temporary = File(file.parentFile, file.name + ".tmp")
                 temporary.writeText(JSONObject(value).toString())
@@ -1566,51 +1672,73 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 appContainer = AppContainer(applicationContext)
                 records += snapshot("bootstrap")
                 publish()
-                val fixtures = prepareMemoryFixtures()
                 val store = BranchPageStore(NoteContentFileStore(applicationContext), appContainer.strokeManager, ProtoBuf)
-                val manifest = store.readManifest(fixtures.mixedNoteId, DEFAULT_NOTE_BRANCH_ID)
+                val noteId = if (spec.preparedInputId == null) prepareMemoryFixtures().mixedNoteId else {
+                    val frozen = ProfilePreparedNativeModelInput.load(cacheDir, spec.preparedInputId,
+                        process.getValue("processId") as Int,
+                        File("/proc/sys/kernel/random/boot_id").readText().trim(), android.os.Build.FINGERPRINT)
+                    check(frozen.preparedStartTicks.toLong() < (process.getValue("processStartTicks") as String).toLong()) {
+                        "Prepared input must precede the fresh measurement process"
+                    }
+                    preparedInput = frozen
+                    inputArtifactSha256 = ProfilePreparedNativeModelInput.artifactSha256(cacheDir, frozen.id)
+                    check(ProfileNativeModelFileSnapshot.verify(NoteContentFileStore(applicationContext).noteDir(frozen.noteId), frozen.noteFiles)) {
+                        "Prepared note file identity changed"
+                    }
+                    check(appContainer.noteDao.getNoteById(frozen.noteId) != null &&
+                        store.isActive(frozen.noteId, DEFAULT_NOTE_BRANCH_ID)) { "Prepared note is not active" }
+                    frozen.noteId
+                }
+                val manifest = store.readManifest(noteId, DEFAULT_NOTE_BRANCH_ID)
                 val page = manifest.pages.minBy { it.pageIndex }
                 check(manifest.pages.size == 100 && page.pageKind == NotePageKind.PDF)
+                preparedInput?.let {
+                    check(it.pageId == page.pageId && it.revision == manifest.revision && it.generation == manifest.storageGeneration)
+                }
                 // Fixed in BOTH arms: one data-only read validates input and primes disk/decode,
                 // not the SDK model. Do not call this a cold-open or rendering performance test.
                 fun inputFacts(): Map<String, Any?> {
-                    val data = store.readPageStrokeData(fixtures.mixedNoteId, DEFAULT_NOTE_BRANCH_ID, page.pageId)
+                    val data = store.readPageStrokeData(noteId, DEFAULT_NOTE_BRANCH_ID, page.pageId)
                     check(data.size == spec.density && data.all { it.pageId == page.pageId && it.points.size == 2 })
                     check(data.map { it.id }.sorted() == (1..spec.density).toList())
                     val encoded = ProtoBuf.encodeToByteArray(
                         kotlinx.serialization.builtins.ListSerializer(StrokeData.serializer()), data.sortedBy { it.id })
                     val digest = java.security.MessageDigest.getInstance("SHA-256").digest(encoded)
                         .joinToString("") { "%02x".format(it) }
-                    return mapOf("noteId" to fixtures.mixedNoteId, "branchId" to DEFAULT_NOTE_BRANCH_ID,
+                    return mapOf("noteId" to noteId, "branchId" to DEFAULT_NOTE_BRANCH_ID,
                         "pageId" to page.pageId, "pageIndex" to page.pageIndex,
                         "manifestRevision" to manifest.revision, "storageGeneration" to manifest.storageGeneration,
                         "strokeRows" to data.size, "pointCount" to data.sumOf { it.points.size },
                         "strokeIdsSha256" to ProfileNativeModelIsolationOwner.idsSha256(data.map { it.id }),
                         "strokeDataSha256" to digest,
-                        "fixtureSha256" to fixtureCatalog.getValue(fixtures.mixedNoteId)["sha256"],
-                        "fixturePreparedByPid" to fixtureCatalog.getValue(fixtures.mixedNoteId)["preparedByPid"],
-                        "fixturePreparedStartTicks" to fixtureCatalog.getValue(fixtures.mixedNoteId)["preparedProcessStartTicks"],
+                        "fixtureSha256" to fixtureCatalog.getValue(noteId)["sha256"],
+                        "fixturePreparedByPid" to fixtureCatalog.getValue(noteId)["preparedByPid"],
+                        "fixturePreparedStartTicks" to fixtureCatalog.getValue(noteId)["preparedProcessStartTicks"],
                         "dataOnlyPrimingReads" to 1)
                 }
-                input = inputFacts() // Only scalars/digests leave the validation function.
+                input = preparedInput?.inputFacts() ?: inputFacts() // v2 never decodes/primes the target here.
                 records += snapshot("prepared")
                 publish()
                 val gcBefore = gcCount()
                 val before = nativePoint()
                 owner = ProfileNativeModelIsolationOwner.acquire(
-                    arm = spec.arm, noteId = fixtures.mixedNoteId, branchId = DEFAULT_NOTE_BRANCH_ID,
+                    arm = spec.arm, noteId = noteId, branchId = DEFAULT_NOTE_BRANCH_ID,
                     pageId = page.pageId, expectedCount = spec.density,
                     expectedIdsSha256 = input.getValue("strokeIdsSha256") as String,
                     ownerId = "model-isolation-${spec.runId}",
-                    decode = { store.readPageStrokeData(fixtures.mixedNoteId, DEFAULT_NOTE_BRANCH_ID, page.pageId) },
+                    decode = { store.readPageStrokeData(noteId, DEFAULT_NOTE_BRANCH_ID, page.pageId) },
                     openSession = { appContainer.noteContentRepository.openDocumentSession(
-                        fixtures.mixedNoteId, DEFAULT_NOTE_BRANCH_ID) })
+                        noteId, DEFAULT_NOTE_BRANCH_ID) })
                 val after = nativePoint() // Before JSON, ID inspection, PSS, or journal publication.
                 val gcAfter = gcCount()
                 records += snapshot("held") + mapOf("operation" to mapOf(
                     "before" to before, "after" to after, "gcBefore" to gcBefore, "gcAfter" to gcAfter),
                     "owner" to owner.describe())
                 publish()
+                if (meshFormatCopyProbeRequested) {
+                    meshFormatCopyEvidence = captureMeshFormatCopies(owner)
+                    publish()
+                }
                 owner.close()
                 val readyAfterClose = owner.sessionReadyPagesAfterClose
                 check(!owner.retainsPayload())
@@ -1618,8 +1746,15 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 records += snapshot("released") + mapOf("driverPayloadRetained" to false,
                     "sessionReadyPagesAfterClose" to readyAfterClose,
                     "nativePhysicalReleaseKnown" to false)
-                val now = store.readManifest(fixtures.mixedNoteId, DEFAULT_NOTE_BRANCH_ID)
+                val now = store.readManifest(noteId, DEFAULT_NOTE_BRANCH_ID)
                 check(now.revision == manifest.revision && now.storageGeneration == manifest.storageGeneration)
+                preparedInput?.let {
+                    check(inputArtifactSha256 == ProfilePreparedNativeModelInput.artifactSha256(cacheDir, it.id))
+                    check(ProfileNativeModelFileSnapshot.verify(NoteContentFileStore(applicationContext).noteDir(noteId), it.noteFiles)) {
+                        "Readiness recovery, migration, or content write changed prepared note"
+                    }
+                    noteFilesUnchanged = true
+                }
                 val preparedCounters = records[1].getValue("canvasCounters")
                 check(records.drop(2).all { it["canvasCounters"] == preparedCounters }) {
                     "Rendering counters changed during isolated model operation"
@@ -1639,8 +1774,10 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 owner = null
                 publish()
             }
-            event("native-model-isolation-complete", mapOf("arm" to spec.arm.wireName,
+            event(if (meshFormatCopyProbeRequested) "mesh-format-copy-probe-complete" else "native-model-isolation-complete",
+                mapOf("arm" to spec.arm.wireName,
                 "observationCompleted" to completed, "failure" to failure,
+                "probeCohortCompleted" to meshFormatCopyEvidence?.get("observationCompleted"),
                 "evidencePath" to file.absolutePath, "acceptanceEligible" to false))
         }
     }

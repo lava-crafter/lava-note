@@ -47,4 +47,16 @@ class ProfileNativeModelIsolationSpecTest {
             assertThrows(IllegalArgumentException::class.java) { resolve(runId = runId) }
         }
     }
+
+    @Test fun independentInputRequiresExplicitSafeIdAndKeepsOldContractSeparate() {
+        val old = resolve()
+        assertEquals(ProfileNativeModelIsolationSpec.CONTRACT, old.contract)
+        assertEquals(null, old.preparedInputId)
+        val current = old.withPreparedInput("frozen-note-1")
+        assertEquals(ProfileNativeModelIsolationSpec.CONTRACT_V2, current.contract)
+        assertEquals("phase6-native-model-isolation-v2-run-1-decoded-data.json", current.fileName)
+        listOf(null, "", "../escape", "x\n", "a".repeat(97)).forEach {
+            assertThrows(IllegalArgumentException::class.java) { old.withPreparedInput(it) }
+        }
+    }
 }
