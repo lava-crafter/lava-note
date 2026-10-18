@@ -23,7 +23,7 @@ def _med(xs):
     return statistics.median(xs) if xs else None
 
 
-def _analyze(data):
+def _analyze(data, include_all_reasons=False):
     reasons, missing = [], []
     scoped = {name: [] for name in ("shared", "quality", "systemBudget")}
     def need(ok, message, absent=False, scope="shared"):
@@ -78,10 +78,12 @@ def _analyze(data):
     for flag in ("lifecycleReferenceDiagnostics", "lifecycleWeakReferenceDiagnostics", "artGcProgressDiagnostics",
                  "sdkBufferReferenceDiagnostics", "sdkNativePointerObserverDiagnostics", "naturalClosedFrameDiagnostics",
                   "inkGraphicsRetirementDiagnostics", "renderNodeTerminalHelperInitialized",
-                  "nativeModelIsolationDiagnostics", "meshFormatCopyDiagnostics"):
+                   "nativeModelIsolationDiagnostics", "meshFormatCopyDiagnostics", "sdkFormatVariantDiagnostics"):
         value = data.get(flag, False)
         need(type(value) is bool, f"schema: {flag}")
         need(value is False, f"evidenceInsufficient: {flag} diagnostic is not acceptance evidence", True)
+    need(data.get("sdkFormatVariant") in (None, ""),
+         "evidenceInsufficient: SDK format variant is not acceptance evidence", True)
     need(not data.get("inkGraphicsRetirementDiagnosticFinal"),
          "evidenceInsufficient: Graphics retirement diagnostic is not acceptance evidence", True)
     for i, record in enumerate(data.get("records", []) if isinstance(data.get("records", []), list) else []):
@@ -313,7 +315,7 @@ def _analyze(data):
         if measurement_only:
             failures = [r for r in failures if r.startswith(("schema:", "evidenceInsufficient:"))]
         return {"passed": not failures, "evidenceInsufficient": any(r.startswith(("schema:", "evidenceInsufficient:")) for r in failures),
-                "reasons": failures[:15]}
+                "reasons": failures if include_all_reasons else failures[:15]}
     registration = [] if revised and is_v2 else ["evidenceInsufficient: revised lifecycle contract not registered in this batch"]
     return {"passed": not reasons, "evidenceInsufficient": insufficient, "missingCount":len(missing),
             "assessments": {"measurementValidity": result_for(scoped["systemBudget"], measurement_only=True),
@@ -323,7 +325,7 @@ def _analyze(data):
                     stageAcceptanceAsserted=False),
                 "fullHighQuality": result_for(scoped["quality"])},
             "acceptanceRevision": data.get("acceptanceRevision", "legacy-joint"),
-            "reasons": reasons[:15], "metrics": {"nativeGrowthBytes": nd, "pssGrowthKb": pd,
+             "reasons": reasons if include_all_reasons else reasons[:15], "metrics": {"nativeGrowthBytes": nd, "pssGrowthKb": pd,
             "observedMax":maxima,"pssScope": "sampled-upper-observation", "rssScope": "rss-kernel-high-water", "allocationScope": "controlled-lifetime"}}
 
 

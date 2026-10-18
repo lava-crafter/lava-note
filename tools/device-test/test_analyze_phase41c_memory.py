@@ -79,7 +79,7 @@ class AnalyzerTest(unittest.TestCase):
                 base.update(lifecycleDiagnosticMode=mode, lifecycleWeakReferenceDiagnostics=False, artGcProgressDiagnostics=False)
             for flag in ("sdkBufferReferenceDiagnostics", "sdkNativePointerObserverDiagnostics", "naturalClosedFrameDiagnostics",
                          "lifecycleWeakReferenceDiagnostics", "artGcProgressDiagnostics", "renderNodeTerminalHelperInitialized",
-                         "nativeModelIsolationDiagnostics", "meshFormatCopyDiagnostics"):
+                         "nativeModelIsolationDiagnostics", "meshFormatCopyDiagnostics", "sdkFormatVariantDiagnostics"):
                 for value in (True, 1, "false"):
                     with self.subTest(mode=mode, flag=flag, value=value):
                         bad = copy.deepcopy(base); bad[flag] = value

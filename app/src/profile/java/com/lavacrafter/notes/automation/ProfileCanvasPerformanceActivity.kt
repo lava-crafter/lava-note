@@ -113,12 +113,29 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     private var nativeModelIsolationSpec: ProfileNativeModelIsolationSpec? = null
     private var nativeModelPreparationRequested = false
     private var meshFormatCopyProbeRequested = false
+    private var sdkFormatVariant: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         runId = intent.getStringExtra(EXTRA_RUN_ID).orEmpty()
         iteration = intent.getIntExtra(EXTRA_ITERATION, 1)
         val isolationKind = intent.getStringExtra("focusedKind")
+        val installedFormatVariant = try {
+            Class.forName("androidx.ink.rendering.android.canvas.internal.Phase6MeshFormatAccess")
+                .getField("VARIANT_ID").get(null) as String
+        } catch (_: ClassNotFoundException) { null }
+        sdkFormatVariant = ProfileSdkFormatDiagnostic.resolve(
+            actual = installedFormatVariant, requested = intent.getStringExtra("sdkFormatVariantExpected"),
+            applicationId = BuildConfig.APPLICATION_ID,
+            debuggable = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0,
+            kind = isolationKind, referencesRequested = intent.getBooleanExtra("lifecycleReferenceDiagnostics", false),
+            mode = intent.getStringExtra("lifecycleDiagnosticMode"), panes = intent.getIntExtra("memoryPanes", 1),
+            density = intent.getIntExtra("memoryDensity", 1000), acceptance = intent.getStringExtra("memoryAcceptance"),
+            calibration = intent.getStringExtra("memoryCalibrationMode"), window = intent.getStringExtra("memoryDiagnosticWindow"),
+            interfering = listOf("sdkNativePointerObserverDiagnostics", "inkGraphicsRetirementDiagnostics",
+                "measurementOverheadProbe", "phase6NativeAllocationHealth", "phase6RenderNodeHealth").any {
+                intent.getBooleanExtra(it, false)
+            })
         meshFormatCopyProbeRequested = isolationKind == "native-mesh-format-copy-probe"
         require(isolationKind?.startsWith("native-mesh-") != true || meshFormatCopyProbeRequested) {
             "Unknown format-copy diagnostic; refusing workload fallback"
@@ -1833,6 +1850,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             "lifecycleWeakReferenceDiagnostics" to memoryDiagnostics.referencesEnabled,
             "sdkBufferReferenceDiagnostics" to false,
             "sdkNativePointerObserverDiagnostics" to nativePointerObserverDiagnostics,
+            "sdkFormatVariantDiagnostics" to (sdkFormatVariant != null),
+            "sdkFormatVariant" to sdkFormatVariant,
             "inkGraphicsRetirementDiagnostics" to graphicsRetirementEnabled,
             "artGcProgressDiagnostics" to (memoryDiagnostics.gcProgressEnabled || memoryCalibration.enabled),
             "naturalClosedFrameDiagnostics" to (closeFrameProbe != null),
