@@ -55,6 +55,18 @@ def pull_gzip_journal(command, adb, serial, path, count, destination: Path, *, t
     result = command(adb, serial, "exec-out", "tar", "-czf", "-", "-C", parent,
                      *sorted(expected), check=False, text=False, timeout=timeout)
     packed = _checked_output(result, "journal tar read")
+    files = decode_gzip_journal(packed, expected)
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    for basename, data in files.items():
+        (destination / basename).write_bytes(data)
+    return set(range(1, count + 1))
+
+
+def decode_gzip_journal(packed, expected):
+    """Validate the entire bounded archive before exposing any member bytes."""
+    if not isinstance(packed, bytes) or len(packed) > MAX_COMPRESSED_BYTES:
+        raise RuntimeError("journal tar failed: invalid or oversized packed data")
     files = {}
     total = 0
     try:
@@ -72,7 +84,10 @@ def pull_gzip_journal(command, adb, serial, path, count, destination: Path, *, t
                 if total > MAX_JOURNAL_BYTES:
                     raise RuntimeError(f"journal tar failed: decoded journal exceeds {MAX_JOURNAL_BYTES} bytes")
                 source = archive.extractfile(member)
-                data = source.read(MAX_PART_BYTES + 1) if source else b""
+                if source is None:
+                    raise RuntimeError(f"journal tar failed: unreadable member {member.name!r}")
+                with source:
+                    data = source.read(MAX_PART_BYTES + 1)
                 if len(data) != member.size or len(data) > MAX_PART_BYTES:
                     raise RuntimeError(f"journal tar failed: invalid size for {member.name!r}")
                 files[member.name] = data
@@ -81,8 +96,4 @@ def pull_gzip_journal(command, adb, serial, path, count, destination: Path, *, t
     missing = expected - files.keys()
     if missing:
         raise RuntimeError(f"journal tar failed: missing parts: {', '.join(sorted(missing))}")
-    destination = Path(destination)
-    destination.mkdir(parents=True, exist_ok=True)
-    for basename, data in files.items():
-        (destination / basename).write_bytes(data)
-    return set(range(1, count + 1))
+    return files
