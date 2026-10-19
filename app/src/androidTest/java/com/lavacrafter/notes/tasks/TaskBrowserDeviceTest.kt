@@ -42,10 +42,24 @@ class TaskBrowserDeviceTest {
         lavaColorScheme(false, ""), lavaThemeProfile(UiShapeProfile.EXPRESSIVE), content,
     )
     private fun show(mode: TaskViewMode = TaskViewMode.BOARD, highlighted: Boolean = false,
-                    edit: () -> Unit = {}, restore: () -> Unit = {}, permanent: () -> Unit = {}) {
+                    edit: () -> Unit = {}) {
         compose.setContent { themed {
-            TasksScreen(state(mode, highlighted), LavaWindowClass.Compact, {}, {}, {}, {}, {}, {}, { _, _ -> }, {}, {},
-                { edit() }, {}, {}, {}, {}, { restore() }, { permanent() }, {}, {})
+            TasksScreen(
+                state(mode, highlighted),
+                LavaWindowClass.Compact,
+                {},
+                {},
+                {},
+                {},
+                {},
+                {},
+                { _, _ -> },
+                {},
+                {},
+                { edit() },
+                {},
+                {}
+            )
         } }
     }
 
@@ -62,7 +76,22 @@ class TaskBrowserDeviceTest {
     @Test fun switchingBoardsRestoresHorizontalPosition() {
         val initial = state().copy(columns = (1..5).map { ProjectedColumn("c$it", "Column $it", emptyList()) })
         val current = mutableStateOf(initial)
-        compose.setContent { themed { TasksScreen(current.value, LavaWindowClass.Compact, {}, {}, {}, {}, {}, {}, { _, _ -> }, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}) } }
+        compose.setContent { themed { TasksScreen(
+            current.value,
+            LavaWindowClass.Compact,
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            { _, _ -> },
+            {},
+            {},
+            {},
+            {},
+            {}
+        ) } }
         compose.onNodeWithTag("task-columns").performScrollToIndex(2)
         compose.onNodeWithText("Column 3").assertIsDisplayed()
         compose.runOnIdle { current.value = initial.copy(session = initial.session.copy(boardId = "other")) }
@@ -73,24 +102,35 @@ class TaskBrowserDeviceTest {
 
     @Test fun groupedViewIsVerticalAndCardsRemainEditable() {
         var edited = false
-        compose.setContent { themed { TasksScreen(state(TaskViewMode.GROUPED), LavaWindowClass.Compact, {}, {}, {}, {}, {}, {}, { _, _ -> }, {}, {}, { edited = true }, {}, {}, {}, {}, {}, {}, {}, {}) } }
+        compose.setContent { themed { TasksScreen(
+            state(TaskViewMode.GROUPED),
+            LavaWindowClass.Compact,
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            { _, _ -> },
+            {},
+            {},
+            { edited = true },
+            {},
+            {}
+        ) } }
         compose.onNodeWithTag("task-grouped-list").assertExists()
         compose.onNodeWithText("Column two").assertExists()
         compose.onNodeWithTag("task-card-t").performClick()
         assertTrue(edited)
     }
 
-    @Test fun trashDisablesEditAndRequiresConfirmationForPermanentDelete() {
-        var edits = 0; var deletes = 0; var restores = 0
-        show(TaskViewMode.TRASH, edit = { edits++ }, restore = { restores++ }, permanent = { deletes++ })
-        compose.onNodeWithTag("task-card-t").assertIsNotEnabled()
-        assertEquals(0, edits)
-        compose.onNodeWithText(compose.activity.getString(R.string.task_browser_restore)).performClick()
-        assertEquals(1, restores)
-        compose.onNodeWithText(compose.activity.getString(R.string.task_browser_permanent_delete)).performClick()
-        assertEquals(0, deletes)
-        compose.onNodeWithText(compose.activity.getString(R.string.task_browser_delete)).performClick()
-        assertEquals(1, deletes)
+    @Test fun trashCardOpensDetailWithoutInlineDestructiveActions() {
+        var opened = 0
+        show(TaskViewMode.TRASH, edit = { opened++ })
+        compose.onNodeWithTag("task-card-t").performClick()
+        assertEquals(1, opened)
+        compose.onNodeWithText(compose.activity.getString(R.string.task_browser_restore)).assertDoesNotExist()
+        compose.onNodeWithText(compose.activity.getString(R.string.task_browser_permanent_delete)).assertDoesNotExist()
     }
 
     @Test fun movingColumnUpPreservesDefaultAndTaskSnapshot() = runBlocking {

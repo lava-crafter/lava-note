@@ -17,4 +17,6 @@
     <string name="task_browser_sort_created">创建时间</string><string name="task_browser_sort_modified">修改时间</string>
     <string name="task_browser_sort_title">标题</string><string name="task_browser_disabled">已停用</string>
     <string name="task_browser_highlight_label">突出日期：%1$s（其他任务仍显示）</string>
+    <string name="task_drag_cancel_here">拖到此处取消</string>
+    <string name="task_drag_cancel_release">松手取消</string>
 </resources>

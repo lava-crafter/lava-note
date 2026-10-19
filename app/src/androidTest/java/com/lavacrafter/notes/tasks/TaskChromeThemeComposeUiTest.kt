@@ -106,8 +106,22 @@ class TaskChromeThemeComposeUiTest {
                                 onEdit = {}, onRequestLeave = {}, onReloadLatest = {}, onDismissError = {}, onAddTarget = { _, _, _ -> },
                                 onRemoveLink = {}, onCreateLinkedNote = { _, _, _ -> })
                         } else {
-                            TasksScreen(browser, LavaWindowClass(LavaWindowWidthClass.EXPANDED), {}, {}, {}, {}, {}, {},
-                                { _, _ -> }, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+                            TasksScreen(
+                                browser,
+                                LavaWindowClass(LavaWindowWidthClass.EXPANDED),
+                                {},
+                                {},
+                                {},
+                                {},
+                                {},
+                                {},
+                                { _, _ -> },
+                                {},
+                                {},
+                                {},
+                                {},
+                                {}
+                            )
                         }
                     }
                 }

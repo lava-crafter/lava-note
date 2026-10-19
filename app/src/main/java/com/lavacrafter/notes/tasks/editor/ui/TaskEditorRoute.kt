@@ -72,6 +72,7 @@ fun TaskEditorRoute(
             onRemoveLink = viewModel::removeLink,
             onCreateLinkedNote = viewModel::createLinkedNote,
             linkPolicy = viewModel.linkPolicy,
+            onBeginEdit = viewModel::beginEditing, onFinishEdit = viewModel::finishEditing, onAction = viewModel::performTaskAction,
             notes = notes, recentNoteIds = recentNoteIds,
             modifier = Modifier.widthIn(max = max).fillMaxWidth())
     }

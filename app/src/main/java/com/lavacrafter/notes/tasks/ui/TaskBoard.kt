@@ -35,10 +35,9 @@ import com.lavacrafter.notes.tasks.domain.*
 import kotlin.math.roundToInt
 
 @Composable
-internal fun TaskBoard(state: TaskBrowserState, columns: List<ProjectedColumn>, cardWidth: Dp,
+internal fun TaskBoard(state: TaskBrowserState, controller: TaskDragController, columns: List<ProjectedColumn>, cardWidth: Dp,
     time: TaskTime, enabled: Boolean, onNew: (String) -> Unit, onDrop: (TaskDrop) -> Unit,
     modifier: Modifier = Modifier, card: @Composable (String, ProjectedTask, Modifier) -> Unit) {
-    val controller = remember { TaskDragController() }
     val row = rememberLazyListState()
     val slop = LocalViewConfiguration.current.touchSlop
     val density = LocalDensity.current
@@ -58,7 +57,7 @@ internal fun TaskBoard(state: TaskBrowserState, columns: List<ProjectedColumn>, 
             val seconds = ((now - previous) / 1_000_000_000f).coerceAtMost(.05f)
             previous = now
             val drag = controller.active ?: break
-            if (!drag.moved) continue
+            if (!controller.canAutoScroll) continue
             val pointer = drag.pointer
             val viewport = controller.viewport
             if (viewport.contains(pointer)) {
@@ -150,7 +149,6 @@ internal fun TaskBoard(state: TaskBrowserState, columns: List<ProjectedColumn>, 
                 Column(Modifier.padding(8.dp)) {
                     Text(drag.baseline.snapshot?.tasks?.get(drag.taskId)?.title.orEmpty(), maxLines = 2)
                     Text(stringResource(if (controller.landing == null) R.string.task_drag_invalid else R.string.task_drag_ready), style = MaterialTheme.typography.labelMedium)
-                    OutlinedButton(onClick = controller::cancel, modifier = Modifier.testTag("task-drag-cancel")) { Text(stringResource(R.string.task_browser_cancel)) }
                 }
             }
         }

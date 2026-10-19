@@ -1,0 +1,53 @@
+package com.lavacrafter.notes.tasks.editor.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
+import com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass
+
+@Composable
+internal fun TaskDetailHost(windowClass: LavaWindowClass, onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    val density = LocalDensity.current
+    Dialog(onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        val window = (LocalView.current.parent as DialogWindowProvider).window
+        DisposableEffect(window) {
+            window.setDimAmount(0f)
+            val controller = WindowInsetsControllerCompat(window, window.decorView)
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            onDispose { }
+        }
+        CompositionLocalProvider(LocalDensity provides density) {
+            BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                val side = windowClass.width == LavaWindowWidthClass.EXPANDED && maxWidth >= 960.dp
+                if (side) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .32f))
+                    .clickable(onClick = onDismiss).testTag("task-detail-scrim"))
+                Surface(Modifier.align(if (side) Alignment.CenterEnd else Alignment.Center)
+                    .width(if (side) (maxWidth * .46f).coerceIn(420.dp, 640.dp) else maxWidth)
+                    .fillMaxHeight().testTag("task-detail-panel"),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) { content() }
+            }
+        }
+    }
+}

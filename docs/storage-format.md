@@ -18,7 +18,7 @@ The Room database is version **10**. Migration 9→10 adds `tasks.materialsEnabl
 with a default of `false`. Existing tasks with nonempty materials text or a material
 reference (including an invalidated reference or a trashed task) are initialized to
 `true`. Changing this flag preserves materials text and references. New tasks default
-to `false`; the editor visibility controls are scheduled for UI Phase 5.
+to `false`; the editor exposes a per-task visibility switch while retaining hidden content.
 
 Task descriptions are interpreted and written as Markdown. Legacy `PLAIN` metadata
 remains readable; migration and subsequent writes normalize the format marker without

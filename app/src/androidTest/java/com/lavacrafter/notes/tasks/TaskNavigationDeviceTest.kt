@@ -66,7 +66,7 @@ class TaskNavigationDeviceTest {
         library = LibraryRepository(container.noteDao, NoteContentFileStore(context), container.appPreferences, database, TaskTargetLifecycle(database))
         folderId = library.ensureRootFolder("Phase4 folder $suffix")
         noteId = library.createNote("Phase4 note $suffix", folderId)
-        taskId = container.taskRepository.create(NewTask("Phase4 task $suffix", description = "Context preservation", tagIds = setOf("category-1"), links = listOf(
+        taskId = container.taskRepository.create(NewTask("Phase4 task $suffix", description = "Context preservation", tagIds = setOf("category-1"), materialsEnabled = true, links = listOf(
             TaskLinkInput(ObjectIdentity(ObjectKinds.NOTE, noteId.toString()), TaskLinkRoles.DESCRIPTION),
             TaskLinkInput(ObjectIdentity(ObjectKinds.FOLDER, folderId.toString()), TaskLinkRoles.MATERIAL))))
         container.taskViewPreferences.selectBoard("global")
@@ -122,7 +122,8 @@ class TaskNavigationDeviceTest {
         }
         capture("browser")
         compose.onNodeWithTag("task-card-$taskId").performClick()
-        compose.waitUntil(15_000) { compose.onAllNodesWithTag("task-editor-title").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(15_000) { compose.onAllNodesWithTag("task-detail-title").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("task-editor-edit").performClick()
         // Link resolution is asynchronous and may finish after the form's initial snapshot.
         compose.waitUntil(15_000) { compose.onAllNodesWithText(text(R.string.task_editor_open)).fetchSemanticsNodes().size == 2 }
         assertSystemBarsVisible(false)

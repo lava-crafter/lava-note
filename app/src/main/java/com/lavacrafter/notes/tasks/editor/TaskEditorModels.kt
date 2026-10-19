@@ -25,9 +25,9 @@ data class TaskEditValues(
     val materialsEnabled: Boolean = false,
 ) {
     companion object {
-        fun from(snapshot: TaskSnapshot, id: String): TaskEditValues {
+        fun from(snapshot: TaskSnapshot, id: String, includeDeleted: Boolean = false): TaskEditValues {
             val task = requireNotNull(snapshot.tasks[id]) { "Task no longer exists" }
-            require(task.deletedAtUtcMillis == null) { "Task is in Trash" }
+            require(includeDeleted || task.deletedAtUtcMillis == null) { "Task is in Trash" }
             return TaskEditValues(task.title, task.description, TextFormat.MARKDOWN, task.materials,
                 task.materialsFormat, task.dueAtUtcMillis, task.dueDateOnly,
                 snapshot.assignments.filter { it.taskId == id }.mapTo(linkedSetOf()) { it.tagId },
@@ -58,6 +58,16 @@ sealed interface EditorAction {
     data class OpenTarget(val link: EditorLink) : EditorAction
     data class OpenWebLink(val url: String) : EditorAction
 }
+sealed interface TaskDetailAction {
+    data object Complete : TaskDetailAction
+    data object Reopen : TaskDetailAction
+    data object Copy : TaskDetailAction
+    data object Delete : TaskDetailAction
+    data object Restore : TaskDetailAction
+    data object PermanentlyDelete : TaskDetailAction
+    data class Membership(val operation: TaskBatchOperation) : TaskDetailAction
+    data class Move(val drop: TaskDrop) : TaskDetailAction
+}
 enum class EditorSaveStatus { SAVED, PENDING, INVALID, FAILED, CONFLICT }
 sealed interface TaskEditorEvent {
     data class Saved(val taskId: String) : TaskEditorEvent
@@ -74,9 +84,11 @@ data class TaskEditorUiState(
     val error: String? = null,
     val conflicts: Set<String> = emptySet(),
     val resolvedLinks: List<EditorResolvedLink> = emptyList(),
+    val editing: Boolean = true,
     val saving: Boolean = false,
     val saveStatus: EditorSaveStatus = EditorSaveStatus.SAVED,
 ) {
+    val trashed: Boolean get() = snapshot?.tasks?.get(session?.taskId)?.deletedAtUtcMillis != null
     val dirty: Boolean get() = session?.let { it.baseline == null || it.value != it.baseline } ?: false
 }
 

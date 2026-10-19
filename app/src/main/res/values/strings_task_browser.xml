@@ -17,4 +17,6 @@
     <string name="task_browser_sort_created">Created</string><string name="task_browser_sort_modified">Modified</string>
     <string name="task_browser_sort_title">Title</string><string name="task_browser_disabled">disabled</string>
     <string name="task_browser_highlight_label">Highlighted date: %1$s (other tasks remain visible)</string>
+    <string name="task_drag_cancel_here">Drag here to cancel</string>
+    <string name="task_drag_cancel_release">Release to cancel</string>
 </resources>

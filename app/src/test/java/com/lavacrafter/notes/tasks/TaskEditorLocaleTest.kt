@@ -41,7 +41,7 @@ class TaskEditorLocaleTest {
         assertNotEquals(englishError, chineseError)
         val locale = mutableStateOf("en")
         val state = TaskEditorUiState(
-            session = TaskEditorSession("locale", creationId = "new", value = TaskEditValues(title = "Title")),
+            session = TaskEditorSession("locale", creationId = "new", value = TaskEditValues(title = "Title", dueDateInput = "bad")),
             snapshot = TaskDefaults.snapshot(), loading = false,
         )
         compose.setContent {
@@ -54,10 +54,8 @@ class TaskEditorLocaleTest {
                 }
             }
         }
-        // Blank inputs become an apply error, rather than an already visible validation error.
-        compose.onNodeWithText(englishError).assertDoesNotExist()
-        compose.onNodeWithText(english.getString(R.string.task_editor_apply_date)).performScrollTo().performClick()
-        compose.onNodeWithText(englishError).assertIsDisplayed()
+        compose.onNodeWithText(englishError).performScrollTo().assertIsDisplayed()
+        // Switch to a stored invalid form value and verify localization after recreation.
         compose.runOnIdle { locale.value = "zh-Hans" }
         compose.onNodeWithText(chineseError).assertIsDisplayed()
         compose.onNodeWithText(englishError).assertDoesNotExist()

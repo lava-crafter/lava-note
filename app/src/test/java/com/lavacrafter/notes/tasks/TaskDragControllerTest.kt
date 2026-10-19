@@ -104,4 +104,23 @@ class TaskDragControllerTest {
         assertEquals(0f, taskEdgeVelocity(401f, 0f, 400f, 56f, 700f))
         assertTrue(taskEdgeVelocity(390f, 0f, 400f, 56f, 700f) in 0f..700f)
     }
+    @Test fun cancelZoneWinsOverColumnPausesScrollingAndReleaseProducesNoCommand() = runBlocking {
+        val id = repo.create(NewTask("Cancel")); val original = store.value
+        val drag = controller(state(), id)
+        drag.cancelBounds = Rect(300f, 0f, 450f, 150f)
+        drag.start(id, source, Offset(50f, 50f))
+        drag.move(Offset(300f, 0f), 10f)
+        assertTrue(drag.overCancel); assertFalse(drag.canAutoScroll); assertNull(drag.landing)
+        assertNull(drag.finish()); assertEquals(original, store.value)
+    }
+    @Test fun leavingCancelZoneRestoresLandingAndScrollingWithoutRestartingDrag() = runBlocking {
+        val id = repo.create(NewTask("Resume"))
+        val drag = controller(state(), id)
+        drag.cancelBounds = Rect(300f, 0f, 450f, 150f)
+        drag.start(id, source, Offset(50f, 50f)); drag.move(Offset(300f, 0f), 10f)
+        drag.move(Offset(150f, 180f), 10f)
+        assertFalse(drag.overCancel); assertTrue(drag.canAutoScroll)
+        assertEquals(target, drag.finish()?.targetColumn)
+    }
+
 }

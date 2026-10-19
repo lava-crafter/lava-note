@@ -18,6 +18,9 @@ internal class TaskDragController {
         private set
     var landing by mutableStateOf<TaskDrop?>(null)
         private set
+    var cancelBounds by mutableStateOf(Rect.Zero)
+    val overCancel: Boolean get() = active?.let { cancelBounds.contains(it.pointer) } == true
+    val canAutoScroll: Boolean get() = active?.moved == true && !overCancel
     var viewport: Rect = Rect.Zero
     val lists = mutableMapOf<String, LazyListState>()
     val columnBounds = mutableMapOf<String, Rect>()
@@ -54,7 +57,7 @@ internal class TaskDragController {
     }
     fun refreshLanding() {
         val drag = active ?: return
-        if (!drag.moved || !viewport.contains(drag.pointer)) { landing = null; return }
+        if (overCancel || !drag.moved || !viewport.contains(drag.pointer)) { landing = null; return }
         val column = current.columns.firstOrNull { columnBounds[it.key]?.contains(drag.pointer) == true }
         if (column == null) { landing = null; return }
         val cards = column.tasks.filter { it.task.id != drag.taskId }

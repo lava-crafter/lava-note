@@ -368,4 +368,74 @@ class TaskEditorViewModelTest {
         assertTrue(repo.snapshot().tasks.isEmpty())
     }
 
+    @Test fun existingStartsReadingNewStartsEditingAndDoneOnlyReturnsToReadingAfterValidSave() = runBlocking {
+        val id = repo.create(NewTask("Read by default", description = "# Heading"))
+        val editor = vm(SavedStateHandle(mapOf("taskId" to id))); loaded(editor)
+        assertFalse(editor.state.value.editing)
+        val fresh = vm(); loaded(fresh); assertTrue(fresh.state.value.editing)
+        editor.beginEditing(); assertTrue(editor.state.value.editing)
+        editor.edit { it.copy(title = "", description = "**draft**") }
+        editor.finishEditing()
+        await { editor.state.value.saveStatus == EditorSaveStatus.INVALID }
+        assertTrue(editor.state.value.editing)
+        editor.edit { it.copy(title = "Saved", materials = "retained", materialsEnabled = false) }
+        editor.finishEditing()
+        await { !editor.state.value.editing }
+        assertEquals("**draft**", repo.snapshot().tasks.getValue(id).description)
+        assertEquals("retained", repo.snapshot().tasks.getValue(id).materials)
+        assertFalse(repo.snapshot().tasks.getValue(id).materialsEnabled)
+    }
+    @Test fun detailCompletionMembershipMoveAndTrashActionsUseRepositoryAndRefreshBaseline() = runBlocking {
+        val id = repo.create(NewTask("Actions"))
+        val editor = vm(SavedStateHandle(mapOf("taskId" to id))); loaded(editor)
+        editor.performTaskAction(TaskDetailAction.Complete)
+        await { !editor.state.value.busy && repo.snapshot().isCompleted(id) }
+        editor.performTaskAction(TaskDetailAction.Reopen)
+        await { !editor.state.value.busy && !repo.snapshot().isCompleted(id) }
+        val board = repo.createBoard("Target", TaskScopes.tags("status"))
+        editor.performTaskAction(TaskDetailAction.Membership(TaskBatchOperation.AddToBoard(board)))
+        await { !editor.state.value.busy && BoardMembership(board, id) in repo.snapshot().memberships }
+        editor.performTaskAction(TaskDetailAction.Move(TaskDrop(id, "global", TaskScopes.tags("status"), "tag:status-0", "tag:status-1")))
+        await { !editor.state.value.busy && "status-1" in editor.state.value.session!!.value.tagIds }
+        editor.performTaskAction(TaskDetailAction.Membership(TaskBatchOperation.RemoveFromBoard(board)))
+        await { !editor.state.value.busy && BoardMembership(board, id) !in repo.snapshot().memberships }
+        editor.performTaskAction(TaskDetailAction.Delete)
+        val closed = async { editor.events.first { it == TaskEditorEvent.Closed } }; await { closed.isCompleted }
+        val trash = vm(SavedStateHandle(mapOf("taskId" to id))); loaded(trash)
+        assertTrue(trash.state.value.trashed); assertFalse(trash.state.value.editing)
+        trash.performTaskAction(TaskDetailAction.Restore)
+        await { !trash.state.value.busy && !trash.state.value.trashed }
+        repo.delete(setOf(id))
+        val destroyed = vm(SavedStateHandle(mapOf("taskId" to id))); loaded(destroyed)
+        destroyed.performTaskAction(TaskDetailAction.PermanentlyDelete)
+        val ended = async { destroyed.events.first { it == TaskEditorEvent.Closed } }; await { ended.isCompleted }
+        assertFalse(id in repo.snapshot().tasks)
+    }
+    @Test fun copyingFromDetailPreservesHiddenMaterialsAndClosesOriginal() = runBlocking {
+        val id = repo.create(NewTask("Copy source", materials = "hidden", materialsEnabled = false))
+        val editor = vm(SavedStateHandle(mapOf("taskId" to id))); loaded(editor)
+        editor.performTaskAction(TaskDetailAction.Copy)
+        val closed = async { editor.events.first { it == TaskEditorEvent.Closed } }; await { closed.isCompleted }
+        val copy = repo.snapshot().tasks.values.single { it.id != id }
+        assertEquals("hidden", copy.materials); assertFalse(copy.materialsEnabled)
+    }
+
+    @Test fun finishEditingFailureAndConflictKeepEditingUntilSuccessfulRetryOrExplicitReload() = runBlocking {
+        val id = repo.create(NewTask("Original"))
+        val controlled = ControlledStore(RoomTaskStore(db)).apply { fail = true }
+        val editor = vm(SavedStateHandle(mapOf("taskId" to id)), repository = TaskRepository(controlled, targets = targets)); loaded(editor)
+        editor.edit { it.copy(description = "Keep editing") }; editor.finishEditing()
+        await { editor.state.value.saveStatus == EditorSaveStatus.FAILED }
+        assertTrue(editor.state.value.editing); assertFalse(editor.state.value.busy)
+        controlled.fail = false; editor.finishEditing()
+        await { !editor.state.value.editing }
+        editor.edit { it.copy(title = "Mine") }
+        repo.updateContent(id, TaskContent("Other", "Keep editing", TextFormat.MARKDOWN, "", TextFormat.PLAIN, false))
+        editor.finishEditing()
+        await { editor.state.value.conflicts.isNotEmpty() }
+        assertTrue(editor.state.value.editing)
+        assertEquals("Mine", editor.state.value.session!!.value.title)
+        assertEquals("Other", repo.snapshot().tasks.getValue(id).title)
+    }
+
 }

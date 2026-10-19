@@ -14,6 +14,11 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.semantics.semantics
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.tasks.*
@@ -28,27 +33,28 @@ import com.lavacrafter.notes.ui.design.component.LavaDialog
 fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()->Unit, onSelectBoard:(String)->Unit,
  onSearch:(String)->Unit, onTags:(Set<String>)->Unit, onCompleted:(Boolean?)->Unit, onHighlight:(DateHighlight)->Unit,
  onView:(TaskViewMode,String?)->Unit, onSort:(TaskSort)->Unit, onNew:(String?)->Unit, onEdit:(String)->Unit,
- onComplete:(String)->Unit, onReopen:(String)->Unit, onCopy:(String)->Unit, onDelete:(String)->Unit,
- onRestore:(String)->Unit, onPermanentDelete:(String)->Unit, onManage:()->Unit, onDismissError:()->Unit,
+ onManage:()->Unit, onDismissError:()->Unit,
   time: TaskTime = TaskTime(), onDrop: (TaskDrop) -> Unit = {},
   onBatch: (Set<String>, List<TaskBatchOperation>) -> Unit = { _, _ -> }) {
  val snap=state.snapshot; val session=state.session
- var dateInput by rememberSaveable { mutableStateOf("") }; var dateError by rememberSaveable { mutableStateOf(false) }; var confirm by remember { mutableStateOf<String?>(null) }
+ val dragController = remember { TaskDragController() }
+ var dateInput by rememberSaveable { mutableStateOf("") }; var dateError by rememberSaveable { mutableStateOf(false) }
  var filtersOpen by rememberSaveable { mutableStateOf(false) }; val states=rememberSaveableStateHolder()
   var groupMenu by remember { mutableStateOf(false) }
   var selecting by rememberSaveable(session.boardId, state.view.mode) { mutableStateOf(false) }
   var selected by rememberSaveable(session.boardId, state.view.mode) { mutableStateOf(emptyList<String>()) }
   var batchIds by remember { mutableStateOf<Set<String>?>(null) }
-  var move by remember { mutableStateOf<Pair<String, String>?>(null) }
   val visibleIds = state.columns.flatMap { it.tasks }.map { it.task.id }.toSet()
   val selectedIds = selected.toSet().intersect(visibleIds)
   LaunchedEffect(visibleIds, state.loading) { if (!state.loading) selected = selected.filter { it in visibleIds } }
-  LaunchedEffect(session.boardId, state.view) { batchIds = null; move = null }
+  LaunchedEffect(session.boardId, state.view) { batchIds = null }
   fun toggle(id: String) { selected = if (id in selected) selected - id else selected + id }
  Surface(Modifier.fillMaxSize(), color=MaterialTheme.colorScheme.surface) {
  BoxWithConstraints(Modifier.fillMaxSize()) {
  val cardWidth=when { maxWidth<300.dp -> maxWidth; windowClass.width.name=="COMPACT" -> (maxWidth*.85f).coerceAtLeast(280.dp); else -> maxWidth.coerceIn(300.dp,360.dp) }
+ val toolbarMaxHeight = maxHeight * .45f
  Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement=Arrangement.spacedBy(8.dp)) {
+  Column(Modifier.fillMaxWidth().heightIn(max = toolbarMaxHeight).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
   FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp),verticalArrangement=Arrangement.Center) {
    OutlinedButton(onClick=onBack){Text("‹")}
    var boardMenu by remember { mutableStateOf(false) }
@@ -88,12 +94,12 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
    if(state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
    if(session.highlight != null) Text(stringResource(R.string.task_browser_highlight_label,
        if(session.highlight == "today") time.today().toString() else session.highlight), style = MaterialTheme.typography.labelMedium)
+  }
   val columns=if(state.view.mode==TaskViewMode.TRASH) listOf(ProjectedColumn("trash",stringResource(R.string.task_browser_trash),state.trash.map{ProjectedTask(it,false,emptySet())})) else state.columns
    states.SaveableStateProvider("${session.boardId}:${state.view.mode}:${state.view.groupId}:${if(state.view.mode == TaskViewMode.BOARD) state.board?.activeScope else ""}") {
      val card: @Composable (String, ProjectedTask, Modifier) -> Unit = { column, item, modifier ->
-         TaskBrowserCard(item, state, time, onEdit, onComplete, onReopen, onCopy, onDelete, onRestore, { confirm = it },
-             modifier, selecting, item.task.id in selectedIds, { toggle(item.task.id) },
-             { batchIds = setOf(item.task.id) }, if(state.view.mode == TaskViewMode.BOARD) ({ move = item.task.id to column }) else null)
+         TaskBrowserCard(item, state, time, onEdit, modifier, selecting,
+             item.task.id in selectedIds, { toggle(item.task.id) })
     }
     if(state.view.mode == TaskViewMode.GROUPED) {
         LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("task-grouped-list"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -106,57 +112,49 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
             }
         }
     } else {
-     TaskBoard(state, columns, cardWidth, time, !selecting && !state.busy && state.view.mode == TaskViewMode.BOARD,
+     TaskBoard(state, dragController, columns, cardWidth, time, !selecting && !state.busy && state.view.mode == TaskViewMode.BOARD,
          onNew, onDrop, Modifier.weight(1f).fillMaxWidth(), card)
    }
   }
   }
-   confirm?.let { id -> LavaDialog(title=stringResource(R.string.task_browser_confirm_title),text=stringResource(R.string.task_browser_confirm_delete),confirmLabel=stringResource(R.string.task_browser_delete),dismissLabel=stringResource(R.string.task_browser_cancel),destructive=true,onDismissRequest={confirm=null},onConfirm={confirm=null;onPermanentDelete(id)}) }
    batchIds?.let { ids -> TaskBatchDialog(state, ids, { operations -> onBatch(ids, operations); batchIds=null }, { batchIds=null }, time) }
-   move?.let { (id, column) -> TaskMoveDialog(state, id, column, time, onDrop, { move=null }) }
+   if (dragController.active != null) {
+       DisposableEffect(dragController) { onDispose { dragController.cancelBounds = Rect.Zero } }
+       val label = stringResource(if (dragController.overCancel) R.string.task_drag_cancel_release else R.string.task_drag_cancel_here)
+       Surface(Modifier.align(Alignment.TopStart).padding(16.dp).width(176.dp).height(80.dp)
+           .onGloballyPositioned { dragController.cancelBounds = it.boundsInRoot(); dragController.refreshLanding() }
+           .semantics { contentDescription = label; this.selected = dragController.overCancel }
+           .testTag("task-drag-cancel-zone"), shape = MaterialTheme.shapes.medium,
+           color = if (dragController.overCancel) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+           border = BorderStroke(2.dp, if (dragController.overCancel) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline)) {
+           Box(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) { Text(label, style = MaterialTheme.typography.labelLarge) }
+       }
+   }
  }
  }
 }
 
 @Composable
 private fun TaskBrowserCard(item: ProjectedTask, state: TaskBrowserState, time: TaskTime,
-    onEdit: (String) -> Unit, onComplete: (String) -> Unit, onReopen: (String) -> Unit,
-    onCopy: (String) -> Unit, onDelete: (String) -> Unit, onRestore: (String) -> Unit, onConfirmDelete: (String) -> Unit,
-    modifier: Modifier = Modifier, selecting: Boolean = false, selected: Boolean = false, onSelect: () -> Unit = {},
-    onActions: () -> Unit = {}, onMove: (() -> Unit)? = null) {
+    onEdit: (String) -> Unit, modifier: Modifier = Modifier, selecting: Boolean = false,
+    selected: Boolean = false, onSelect: () -> Unit = {}) {
     val task = item.task
     val trash = state.view.mode == TaskViewMode.TRASH
     val selectDescription = stringResource(R.string.task_selection_toggle, task.title)
     Card(modifier = modifier.fillMaxWidth().alpha(if (!trash && state.highlighting && !item.highlighted) .68f else 1f)
-        .testTag("task-card-${task.id}"), onClick = { if(selecting) onSelect() else onEdit(task.id) }, enabled = !trash && !state.busy) {
+        .testTag("task-card-${task.id}"), onClick = { if(selecting) onSelect() else onEdit(task.id) }, enabled = !state.busy) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 if (!trash && selecting) Checkbox(selected, { onSelect() }, enabled = !state.busy,
                     modifier = Modifier.semantics { contentDescription = selectDescription })
-                else if (!trash) Checkbox(state.snapshot?.isCompleted(task.id) == true,
-                    { if (it) onComplete(task.id) else onReopen(task.id) }, enabled = !state.busy)
                 Text(task.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
             }
             task.dueAtUtcMillis?.let { due ->
                 Text(if (task.dueDateOnly) time.dateOf(due).toString() else java.time.Instant.ofEpochMilli(due)
                     .atZone(time.zone()).toLocalDateTime().toString().replace('T', ' '), style = MaterialTheme.typography.labelMedium)
             }
-            if (task.description.isNotBlank()) Text(task.description.take(180), style = MaterialTheme.typography.bodyMedium)
             state.snapshot?.tagsFor(task.id)?.forEach { tag -> Text(tag.name + if (tag.enabled) "" else
                 " · " + stringResource(R.string.task_browser_disabled), style = MaterialTheme.typography.labelSmall) }
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                if (trash) {
-                    OutlinedButton(enabled = !state.busy, onClick = { onRestore(task.id) }) { Text(stringResource(R.string.task_browser_restore)) }
-                    OutlinedButton(enabled = !state.busy, onClick = { onConfirmDelete(task.id) }) { Text(stringResource(R.string.task_browser_permanent_delete)) }
-                } else {
-                    if (!selecting) {
-                        OutlinedButton(enabled = !state.busy, onClick = { onCopy(task.id) }) { Text(stringResource(R.string.task_browser_copy)) }
-                        OutlinedButton(enabled = !state.busy, onClick = { onDelete(task.id) }) { Text(stringResource(R.string.task_browser_delete)) }
-                        OutlinedButton(enabled = !state.busy, onClick = onActions) { Text(stringResource(R.string.task_member_actions)) }
-                        onMove?.let { action -> OutlinedButton(enabled = !state.busy, onClick = action) { Text(stringResource(R.string.task_drag_move)) } }
-                    }
-                }
-            }
         }
     }
 }

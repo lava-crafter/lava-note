@@ -71,14 +71,23 @@ class TaskScaleBoardDeviceTest {
                     val state by vm.state.collectAsState()
                     Surface(if (compact) Modifier.width(390.dp).fillMaxHeight() else Modifier.fillMaxSize()) {
                         TasksScreen(
-                            state, if (compact) LavaWindowClass.Compact else calculateLavaWindowClass(compose.activity),
-                            onBack = {}, onSelectBoard = vm::selectBoard, onSearch = vm::setSearch,
-                            onTags = vm::setRequiredTags, onCompleted = vm::setCompleted, onHighlight = vm::setHighlight,
-                            onView = vm::setView, onSort = vm::setSort, onNew = vm::newTask, onEdit = { edited = it },
-                            onComplete = vm::complete, onReopen = vm::reopen, onCopy = vm::copyTask,
-                            onDelete = vm::deleteTask, onRestore = vm::restoreTask, onPermanentDelete = vm::permanentlyDeleteTask,
-                            onManage = {}, onDismissError = vm::dismissError, time = repo.time,
-                            onDrop = vm::dropTask, onBatch = vm::batchTasks,
+                            state,
+                            if (compact) LavaWindowClass.Compact else calculateLavaWindowClass(compose.activity),
+                            onBack = {},
+                            onSelectBoard = vm::selectBoard,
+                            onSearch = vm::setSearch,
+                            onTags = vm::setRequiredTags,
+                            onCompleted = vm::setCompleted,
+                            onHighlight = vm::setHighlight,
+                            onView = vm::setView,
+                            onSort = vm::setSort,
+                            onNew = vm::newTask,
+                            onEdit = { edited = it },
+                            onManage = {},
+                            onDismissError = vm::dismissError,
+                            time = repo.time,
+                            onDrop = vm::dropTask,
+                            onBatch = vm::batchTasks
                         )
                     }
                 }

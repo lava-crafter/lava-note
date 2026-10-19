@@ -29,4 +29,16 @@
     <string name="task_editor_save_invalid">Fix title or date · draft kept</string>
     <string name="task_editor_save_failed">Not saved · draft kept</string>
     <string name="task_editor_draft_retained">Changes kept as a draft; not saved to the task yet.</string>
+    <string name="task_editor_edit">Edit</string>
+    <string name="task_editor_done">Done editing</string>
+    <string name="task_editor_calendar">Calendar</string>
+    <string name="task_editor_clock">Clock</string>
+    <string name="task_editor_complete">Complete task</string>
+    <string name="task_editor_reopen">Reopen task</string>
+    <string name="task_editor_boards">Board memberships</string>
+    <string name="task_editor_source_column">Choose source column</string>
+    <string name="task_editor_move_source">Move from board</string>
+    <string name="task_editor_remove_board">Remove from board</string>
+    <string name="task_editor_add_board">Add to board</string>
+    <string name="task_editor_transfer_board">Move to board</string>
 </resources>

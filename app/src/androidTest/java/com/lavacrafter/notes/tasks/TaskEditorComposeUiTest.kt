@@ -35,19 +35,18 @@ class TaskEditorComposeUiTest {
     private val presentations = TargetPresentations(emptyList())
     @Test fun legacyPlainDescriptionRendersMarkdownAndKeepsOriginalSource() {
         val raw = "# Rendered heading\n\n**Body** 📝"
-        val legacy = state(TaskEditValues(description = raw, descriptionFormat = TextFormat.PLAIN))
+        val legacy = state(TaskEditValues(description = raw, descriptionFormat = TextFormat.PLAIN)).copy(editing = false)
         compose.setContent {
             TaskEditorScreen(legacy, emptyList(), emptyList(), presentations, time,
                 onEdit = {}, onRequestLeave = {}, onReloadLatest = {}, onDismissError = {},
                 onAddTarget = { _, _, _ -> }, onRemoveLink = {}, onCreateLinkedNote = { _, _, _ -> })
         }
-        compose.onAllNodesWithText(compose.activity.getString(R.string.task_editor_markdown)).assertCountEquals(1)
-        compose.onNodeWithTag("task-editor-preview").performClick()
+        compose.onAllNodesWithText(compose.activity.getString(R.string.task_editor_markdown)).assertCountEquals(0)
         compose.onNodeWithText("Rendered heading").assertIsDisplayed()
         val instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
         val screenshots = java.io.File(instrumentation.targetContext.getExternalFilesDir(null), "ui-phase3").apply { mkdirs() }
         check(androidx.test.uiautomator.UiDevice.getInstance(instrumentation).takeScreenshot(java.io.File(screenshots, "legacy-markdown-preview.png")))
-        compose.onNodeWithTag("task-editor-source").performClick()
+        compose.onNodeWithTag("task-editor-title").assertDoesNotExist()
         assertEquals(raw, legacy.session!!.value.description)
     }
     @Test fun sharedBrowserLinksNestedNoteAndSelectsFolderForCreationAndMaterials() {
@@ -88,27 +87,28 @@ class TaskEditorComposeUiTest {
         compose.onNodeWithTag("note-browser-select-folder:3").assertIsDisplayed().performClick()
         assertEquals(ObjectIdentity(ObjectKinds.FOLDER, "3"), linked)
     }
-    private fun state(value: TaskEditValues = TaskEditValues(description = "**raw**"), links: List<EditorResolvedLink> = emptyList()) =
+    private fun state(value: TaskEditValues = TaskEditValues(description = "**raw**", materialsEnabled = true), links: List<EditorResolvedLink> = emptyList()) =
         TaskEditorUiState(TaskEditorSession("s", null, "c", value = value), TaskSnapshot(TaskRoles("status", "done", "default", "board")), loading = false, resolvedLinks = links)
 
-    @Test fun markdownDescriptionKeepsRawSourceWithoutManualSaveOrLeaveDialog() {
-        val current = mutableStateOf(state())
+    @Test fun markdownReadingAndWholeEditingKeepRawSourceWithoutManualSave() {
+        val current = mutableStateOf(state().copy(editing = false))
         compose.setContent {
             TaskEditorScreen(current.value, emptyList(), emptyList(), presentations, time,
                 onEdit = { transform -> current.value = current.value.copy(session = current.value.session!!.copy(value = transform(current.value.session!!.value))) },
+                onBeginEdit = { current.value = current.value.copy(editing = true) },
+                onFinishEdit = { current.value = current.value.copy(editing = false) },
                 onRequestLeave = {}, onReloadLatest = {}, onDismissError = {},
                 onAddTarget = { _, _, _ -> }, onRemoveLink = {}, onCreateLinkedNote = { _, _, _ -> })
         }
+        compose.onNodeWithText("raw").assertIsDisplayed()
+        compose.onNodeWithTag("task-editor-description").assertDoesNotExist()
+        compose.onNodeWithTag("task-editor-edit").performClick()
+        compose.onNodeWithTag("task-editor-description").assertIsDisplayed()
         assertEquals("**raw**", current.value.session!!.value.description)
-        assertEquals(TextFormat.MARKDOWN, current.value.session!!.value.descriptionFormat)
-        compose.onNodeWithTag("task-editor-preview").performClick()
-        compose.waitForIdle()
-        assertEquals("**raw**", current.value.session!!.value.description)
-        compose.onNodeWithTag("task-editor-source").performClick()
-        assertEquals("**raw**", current.value.session!!.value.description)
+        compose.onNodeWithTag("task-editor-done").performClick()
+        compose.onNodeWithText("raw").assertIsDisplayed()
         compose.onNodeWithTag("task-editor-save").assertDoesNotExist()
         compose.onNodeWithTag("task-editor-leave-save").assertDoesNotExist()
-        compose.onNodeWithTag("task-editor-save-status").assertIsDisplayed()
     }
 
     @Test fun invalidatedLinkCannotOpenButCanBeRemovedOrReconnected() {

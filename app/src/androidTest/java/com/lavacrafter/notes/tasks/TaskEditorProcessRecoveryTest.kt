@@ -71,7 +71,9 @@ class TaskEditorProcessRecoveryTest {
     }
     private fun openExisting(id: String) {
         compose.onNodeWithTag("task-card-$id").performScrollTo().performClick()
-        compose.waitUntil(15_000) { compose.onAllNodesWithTag("task-editor-title").fetchSemanticsNodes().isNotEmpty() && editor().state.value.session != null }
+        compose.waitUntil(15_000) { editor().state.value.session != null &&
+            (compose.onAllNodesWithTag("task-detail-title").fetchSemanticsNodes().isNotEmpty() || compose.onAllNodesWithTag("task-editor-title").fetchSemanticsNodes().isNotEmpty()) }
+        if (!editor().state.value.editing) compose.onNodeWithTag("task-editor-edit").performClick()
     }
     private fun close() {
         compose.onNodeWithText(text(R.string.task_editor_close)).performScrollTo().performClick()

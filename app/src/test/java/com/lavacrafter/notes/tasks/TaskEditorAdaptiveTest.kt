@@ -26,7 +26,7 @@ import org.robolectric.annotation.Config
 class TaskEditorAdaptiveTest {
     @get:Rule val compose = createComposeRule()
     private fun form(width: Int, height: Int, dark: Boolean) {
-        val value = TaskEditValues(title = "Title", description = "Long text\n".repeat(25), materials = "Materials")
+        val value = TaskEditValues(title = "Title", description = "Long text\n".repeat(25), materials = "Materials", materialsEnabled = true)
         val state = TaskEditorUiState(TaskEditorSession("session", creationId = "creation", value = value), snapshot = TaskDefaults.snapshot(), loading = false)
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f, 1.8f)) {
