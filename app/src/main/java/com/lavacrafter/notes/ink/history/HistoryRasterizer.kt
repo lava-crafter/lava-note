@@ -25,11 +25,22 @@ internal class AndroidHistoryRasterizer(
     @Volatile private var closed = false
     private var activeRasterCalls = 0
     private var strokeRendererCache: CanvasStrokeRenderer? = null
+    private var constructionDiagnostic: com.lavacrafter.notes.performance.NativeConstructionDiagnosticSink? = null
+    private var constructionTicket: Long? = null
+
+    private fun releaseConstructionDiagnostic() {
+        constructionTicket?.let { constructionDiagnostic?.rendererClosed(it) }
+        constructionTicket = null
+        constructionDiagnostic = null
+    }
 
     override fun close() {
         synchronized(lifecycleLock) {
             closed = true
-            if (activeRasterCalls == 0) strokeRendererCache = null
+            if (activeRasterCalls == 0) {
+                strokeRendererCache = null
+                releaseConstructionDiagnostic()
+            }
         }
     }
 
@@ -40,7 +51,11 @@ internal class AndroidHistoryRasterizer(
         // This worker owns only ordinary software canvases; select the SAME SDK Path
         // renderer directly. Do not use this factory for screen/hardware canvases.
         else strokeRendererCache ?: CanvasStrokeRenderer.create(forcePathRendering = true)
-            .also { strokeRendererCache = it }
+            .also {
+                strokeRendererCache = it
+                constructionDiagnostic = com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer
+                constructionTicket = constructionDiagnostic?.rendererCreated("worker-path")
+            }
     }
 
     override fun rasterize(request: HistoryRasterRequest, isCanceled: () -> Boolean): HistoryRasterResult {
@@ -55,7 +70,10 @@ internal class AndroidHistoryRasterizer(
             synchronized(lifecycleLock) {
                 activeRasterCalls--
                 // The local draw finishes before releasing its SDK native/Path cache references.
-                if (closed && activeRasterCalls == 0) strokeRendererCache = null
+                if (closed && activeRasterCalls == 0) {
+                    strokeRendererCache = null
+                    releaseConstructionDiagnostic()
+                }
             }
         }
     }

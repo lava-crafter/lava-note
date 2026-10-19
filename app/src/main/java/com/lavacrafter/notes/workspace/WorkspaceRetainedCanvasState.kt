@@ -99,6 +99,7 @@ internal class WorkspaceRetainedDocumentState {
         branchLoadCoordinators.clear()
         branchHistories.keys.toList().forEach(historyCoordinator::clearBranch)
         branchHistories.clear()
+        mathWorkspaceSessions.values.forEach(MathWorkspacePageSession::retirePreview)
         mathWorkspaceSessions.clear()
         branchDocumentSessions.values.forEach(DocumentSession::close)
         branchDocumentSessions.clear()

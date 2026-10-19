@@ -7,7 +7,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -28,6 +33,8 @@ internal class MathWorkspacePageSession {
     private var previewWriterActive = false
     private var pendingPreview: PendingPreview? = null
     private val previewWaiters = mutableListOf<PreviewWaiter>()
+    private var previewRetired = false
+    private var previewWriterJob: Job? = null
 
     private data class PendingSave(
         val revision: Long,
@@ -78,6 +85,7 @@ internal class MathWorkspacePageSession {
     ): NotePreviewGenerationResult {
         val completion = CompletableDeferred<NotePreviewGenerationResult>()
         val shouldRunWriter = synchronized(previewStateLock) {
+            checkPreviewOpen()
             val revision = ++nextPreviewRevision
             pendingPreview = PendingPreview(revision, generator)
             previewWaiters += PreviewWaiter(revision, completion)
@@ -116,15 +124,60 @@ internal class MathWorkspacePageSession {
         }
     }
 
+    /** Stop disposable preview work only. Started durable content writes remain independent. */
+    fun retirePreview() {
+        val (job, waiters) = synchronized(previewStateLock) {
+            previewRetired = true
+            pendingPreview = null
+            previewWriterJob to previewWaiters.toList().also { previewWaiters.clear() }
+        }
+        val reason = CancellationException("Math preview owner retired")
+        // No cancellation callback runs under previewStateLock.
+        job?.cancel(reason)
+        waiters.forEach { it.completion.completeExceptionally(reason) }
+    }
+
+    private fun checkPreviewOpen() {
+        if (previewRetired) throw CancellationException("Math preview owner retired")
+    }
+
     private suspend fun runPreviewWriter() = withContext(NonCancellable) {
+        try {
+            // The writer survives an individual pane's disposal, but NOT the shared note owner.
+            coroutineScope {
+                val job = currentCoroutineContext().job
+                synchronized(previewStateLock) {
+                    checkPreviewOpen()
+                    previewWriterJob = job
+                }
+                try { drainPreviewWriter() } finally {
+                    synchronized(previewStateLock) {
+                        if (previewWriterJob === job) previewWriterJob = null
+                    }
+                }
+            }
+        } catch (failure: Throwable) {
+            val waiters = synchronized(previewStateLock) {
+                pendingPreview = null
+                previewWriterActive = false
+                previewWaiters.toList().also { previewWaiters.clear() }
+            }
+            waiters.forEach { it.completion.completeExceptionally(failure) }
+            throw failure
+        }
+    }
+
+    private suspend fun drainPreviewWriter() {
         while (true) {
             val next = synchronized(previewStateLock) {
+                checkPreviewOpen()
                 pendingPreview.also {
                     pendingPreview = null
                     if (it == null) previewWriterActive = false
                 }
-            } ?: return@withContext
+            } ?: return
             val outcome = runCatching { next.generator() }
+            outcome.exceptionOrNull()?.let { if (it is CancellationException) throw it }
             val completions = synchronized(previewStateLock) {
                 if (pendingPreview != null) {
                     emptyList()

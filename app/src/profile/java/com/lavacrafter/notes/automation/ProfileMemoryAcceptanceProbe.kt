@@ -159,6 +159,9 @@ internal class ProfileMemoryAcceptanceProbe(
             "accountingAfterGeneration" to accounting.afterGeneration,
             "measurementOverflowCount" to CanvasPerformanceMetrics.measurement?.evidenceOverflowCount(),
             "pendingPersistenceJobs" to ProfileCanvasAutomationBridge.pendingPersistenceJobs(),
+            "nativeConstructionDiagnostic" to if (kind == "checkpoint")
+                (com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer as? ProfileNativeConstructionCounter)?.snapshot()
+                else null,
         ) + ProfileCanvasAutomationBridge.persistenceOutcomeSnapshot() + extra + (references?.let { mapOf("lifecycleReferences" to it) }.orEmpty()) +
             (diagnosticMemory?.let { mapOf("lifecycleDiagnosticMemory" to it) }.orEmpty()) +
             (if (calibration.enabled) mapOf("calibrationCost" to mapOf(

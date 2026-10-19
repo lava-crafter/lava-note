@@ -20,6 +20,9 @@ import com.lavacrafter.notes.model.ToolType
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeout
 import androidx.ink.strokes.Stroke as InkStroke
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -63,6 +66,30 @@ class NotePreviewGeneratorTest {
 
         assertEquals(NotePreviewGenerationResult.Empty, result)
         assertFalse(fileStore.previewFile(noteId).exists())
+        assertEquals(0, painter.callCount)
+    }
+
+    @Test
+    fun cancelledPreviewDoesNotPublishOverExistingImage() = runBlocking {
+        val noteId = 120L
+        val target = fileStore.previewFile(noteId)
+        target.parentFile!!.mkdirs()
+        target.writeBytes(byteArrayOf(1, 2, 3, 4))
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val cancellableGenerator = NotePreviewGenerator(RuntimeEnvironment.getApplication(), fileStore, painter) {
+            entered.complete(Unit)
+            release.await()
+            MathRenderConfig.Default
+        }
+        val work = async { cancellableGenerator.generate(noteId,
+            NotePreviewContent(listOf(testStroke(0, 1L)), listOf(standardPage()))) }
+        entered.await()
+        work.cancel()
+        withTimeout(2_000) { work.join() }
+        release.complete(Unit)
+        assertTrue(work.isCancelled)
+        assertEquals(listOf<Byte>(1, 2, 3, 4), target.readBytes().toList())
         assertEquals(0, painter.callCount)
     }
 

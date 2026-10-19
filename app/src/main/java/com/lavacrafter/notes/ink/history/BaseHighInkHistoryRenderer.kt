@@ -74,8 +74,14 @@ internal class BaseHighInkHistoryRenderer(
     private val stableScaleBucket = HistoryStableScaleBucket()
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private var vectorRendererCache: CanvasStrokeRenderer? = null
+    private var constructionDiagnostic: com.lavacrafter.notes.performance.NativeConstructionDiagnosticSink? = null
+    private var constructionTicket: Long? = null
     private val vectorRenderer: CanvasStrokeRenderer
-        get() = vectorRendererCache ?: CanvasStrokeRenderer.create().also { vectorRendererCache = it }
+        get() = vectorRendererCache ?: CanvasStrokeRenderer.create().also {
+            vectorRendererCache = it
+            constructionDiagnostic = com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer
+            constructionTicket = constructionDiagnostic?.rendererCreated("screen-vector-default")
+        }
     private var closed = false
     private val coordinator = HistoryRenderCoordinator(
         rasterizer = rasterizer,
@@ -906,6 +912,9 @@ internal class BaseHighInkHistoryRenderer(
         measuredBoundsIdentity = null
         measuredBoundsByPage = emptyMap()
         vectorRendererCache = null
+        constructionTicket?.let { constructionDiagnostic?.rendererClosed(it) }
+        constructionTicket = null
+        constructionDiagnostic = null
         readyCallback = null
         coordinator.close()
         RenderMemoryCoordinator.unregisterHistoryRenderer(this)

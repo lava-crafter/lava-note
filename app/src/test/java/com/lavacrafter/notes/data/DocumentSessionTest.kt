@@ -7,9 +7,19 @@ import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.ToolType
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
@@ -224,6 +234,7 @@ class DocumentSessionTest {
         val load = async { runCatching { session.manifest() } }
         entered.await()
         session.close()
+        assertTrue(withTimeout(2_000) { load.await() }.exceptionOrNull() is DocumentSessionClosedException)
         release.complete(Unit)
         assertTrue(load.await().exceptionOrNull() is DocumentSessionClosedException)
         assertTrue(session.pageStates().isEmpty())
@@ -243,6 +254,7 @@ class DocumentSessionTest {
         val load = async { runCatching { session.updateDemand(DocumentPageDemand("pane", setOf(1L), adjacentPageCount = 0)) } }
         entered.await()
         session.close()
+        assertTrue(withTimeout(2_000) { load.await() }.exceptionOrNull() is DocumentSessionClosedException)
         release.complete(Unit)
         assertTrue(load.await().exceptionOrNull() is DocumentSessionClosedException)
         assertTrue(session.pageStates().isEmpty())
@@ -257,7 +269,9 @@ class DocumentSessionTest {
             { NoteManifest(9L, "main", 1L, pages, emptyList(), 0) },
             { _, _ -> entered.complete(Unit); release.await(); throw IOException("disk") })
         val load = async { runCatching { session.updateDemand(DocumentPageDemand("pane", setOf(1L), adjacentPageCount = 0)) } }
-        entered.await(); session.close(); release.complete(Unit)
+        entered.await(); session.close()
+        assertTrue(withTimeout(2_000) { load.await() }.exceptionOrNull() is DocumentSessionClosedException)
+        release.complete(Unit)
         assertTrue(load.await().exceptionOrNull() is DocumentSessionClosedException)
         assertTrue(session.pageStates().isEmpty())
     }
@@ -270,7 +284,9 @@ class DocumentSessionTest {
             { NoteManifest(9L, "main", 1L, pages, emptyList(), 0) },
             { _, _ -> entered.complete(Unit); release.await(); throw kotlinx.coroutines.CancellationException("loader") })
         val load = async { runCatching { session.updateDemand(DocumentPageDemand("pane", setOf(1L), adjacentPageCount = 0)) } }
-        entered.await(); session.close(); release.complete(Unit)
+        entered.await(); session.close()
+        assertTrue(withTimeout(2_000) { load.await() }.exceptionOrNull() is DocumentSessionClosedException)
+        release.complete(Unit)
         assertTrue(load.await().exceptionOrNull() is kotlinx.coroutines.CancellationException)
         assertTrue(session.pageStates().isEmpty())
     }
@@ -289,6 +305,79 @@ class DocumentSessionTest {
         assertTrue(refresh.await().exceptionOrNull() is DocumentSessionClosedException)
         assertTrue(session.pageStates().isEmpty())
         assertEquals(0L, session.estimatedMaterializedBytes())
+    }
+
+    @Test
+    fun `retirement stops a synchronous native row batch without cancelling consumer scope`() = runBlocking {
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val rebuilt = AtomicInteger()
+        val session = PageBackedDocumentSession(9L, "main",
+            { NoteManifest(9L, "main", 1L, pages, emptyList(), 0) },
+            { _, pageId ->
+                val context = currentCoroutineContext()
+                val result = mutableListOf<Int>()
+                rebuildCancellablePageRows((1..5000).toList(), result, { context.ensureActive() }) { row ->
+                    if (rebuilt.incrementAndGet() == 17) {
+                        entered.countDown()
+                        check(resume.await(2, TimeUnit.SECONDS))
+                    }
+                    row
+                }
+                DocumentPageSnapshot(pageId = pageId, pageIndex = 0)
+            })
+        val load = async(Dispatchers.Default) { runCatching {
+            session.updateDemand(DocumentPageDemand("pane", setOf(1L), adjacentPageCount = 0))
+        } }
+        try {
+            assertTrue(withContext(Dispatchers.IO) { entered.await(2, TimeUnit.SECONDS) })
+            session.close()
+        } finally { resume.countDown() }
+        val failure = withTimeout(2_000) { load.await() }.exceptionOrNull()
+        assertTrue(failure is DocumentSessionClosedException)
+        assertTrue((failure as DocumentSessionClosedException).cancelledInFlight)
+        assertTrue(rebuilt.get() in 17..32)
+        assertTrue(currentCoroutineContext().isActive)
+        assertTrue(session.pageStates().isEmpty())
+    }
+
+    @Test
+    fun `retirement cancels a queued operation without starting its page load`() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var pageLoads = 0
+        val session = PageBackedDocumentSession(9L, "main", {
+            entered.complete(Unit); release.await()
+            NoteManifest(9L, "main", 1L, pages, emptyList(), 0)
+        }, { _, id -> pageLoads++; DocumentPageSnapshot(pageId = id, pageIndex = 0) })
+        val metadata = async { runCatching { session.manifest() } }
+        entered.await()
+        val queued = async { runCatching { session.updateDemand(DocumentPageDemand("pane", setOf(1L))) } }
+        yield()
+        session.close()
+        try {
+            assertTrue(withTimeout(2_000) { metadata.await() }.exceptionOrNull() is DocumentSessionClosedException)
+            assertTrue(withTimeout(2_000) { queued.await() }.exceptionOrNull() is DocumentSessionClosedException)
+            assertEquals(0, pageLoads)
+            assertTrue(currentCoroutineContext().isActive)
+        } finally { release.complete(Unit) }
+    }
+
+    @Test
+    fun `caller cancellation remains independent of session lifetime`() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val session = PageBackedDocumentSession(9L, "main", {
+            entered.complete(Unit); release.await()
+            NoteManifest(9L, "main", 1L, pages, emptyList(), 0)
+        }, { _, id -> DocumentPageSnapshot(pageId = id, pageIndex = 0) })
+        val load = async { session.manifest() }
+        entered.await(); load.cancel()
+        withTimeout(2_000) { load.join() }
+        release.complete(Unit)
+        assertEquals(9L, session.manifest().noteId)
+        assertTrue(currentCoroutineContext().isActive)
+        session.close()
     }
 
     @Suppress("UNCHECKED_CAST")

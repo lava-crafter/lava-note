@@ -78,12 +78,16 @@ def _analyze(data, include_all_reasons=False):
     for flag in ("lifecycleReferenceDiagnostics", "lifecycleWeakReferenceDiagnostics", "artGcProgressDiagnostics",
                  "sdkBufferReferenceDiagnostics", "sdkNativePointerObserverDiagnostics", "naturalClosedFrameDiagnostics",
                   "inkGraphicsRetirementDiagnostics", "renderNodeTerminalHelperInitialized",
-                   "nativeModelIsolationDiagnostics", "meshFormatCopyDiagnostics", "sdkFormatVariantDiagnostics"):
+                    "nativeModelIsolationDiagnostics", "meshFormatCopyDiagnostics", "sdkFormatVariantDiagnostics",
+                    "nativeConstructionDiagnostics"):
         value = data.get(flag, False)
         need(type(value) is bool, f"schema: {flag}")
         need(value is False, f"evidenceInsufficient: {flag} diagnostic is not acceptance evidence", True)
     need(data.get("sdkFormatVariant") in (None, ""),
          "evidenceInsufficient: SDK format variant is not acceptance evidence", True)
+    need(data.get("nativeConstructionDiagnosticContract") in (None, "") and
+         not data.get("nativeConstructionDiagnosticFinal"),
+         "evidenceInsufficient: native construction diagnostic is not acceptance evidence", True)
     need(not data.get("inkGraphicsRetirementDiagnosticFinal"),
          "evidenceInsufficient: Graphics retirement diagnostic is not acceptance evidence", True)
     for i, record in enumerate(data.get("records", []) if isinstance(data.get("records", []), list) else []):
@@ -91,7 +95,8 @@ def _analyze(data, include_all_reasons=False):
             if "calibrationCost" in record and record["calibrationCost"] not in (None, "", {}, []):
                 need(False, f"evidenceInsufficient: record[{i}].calibrationCost is not acceptance evidence", True)
             for field in ("diagnostic", "lifecycleReferences", "lifecycleDiagnosticMemory", "artGcProgressDiagnostic",
-                          "sdkBufferReferences", "sdkNativePointers", "naturalClosedFrameDiagnostic", "naturalClosedFrameDiagnosticFinal"):
+                          "sdkBufferReferences", "sdkNativePointers", "naturalClosedFrameDiagnostic", "naturalClosedFrameDiagnosticFinal",
+                          "nativeConstructionDiagnostic"):
                 diagnostic = record.get(field)
                 need(diagnostic is None or diagnostic == "" or diagnostic == {} or diagnostic == [],
                      f"evidenceInsufficient: record[{i}].{field} diagnostic is not acceptance evidence", True)

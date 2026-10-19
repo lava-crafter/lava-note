@@ -5,6 +5,10 @@ import java.io.Closeable
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -76,7 +80,8 @@ interface DocumentSession : Closeable {
     fun estimatedMaterializedBytes(): Long
 }
 
-internal class DocumentSessionClosedException : IllegalStateException("DocumentSession is closed")
+internal class DocumentSessionClosedException(val cancelledInFlight: Boolean = false) :
+    CancellationException("DocumentSession is closed")
 
 /**
  * One instance is retained per note/branch and shared by every pane. It merges owner demands,
@@ -94,6 +99,7 @@ internal class PageBackedDocumentSession(
     // close() is synchronous and may race a suspending loader holding mutex.
     // Only publication is locked here; never hold this monitor across I/O.
     private val retirementLock = Any()
+    private val activeOperations = linkedSetOf<Job>()
     private val demands = ConcurrentHashMap<String, DocumentPageDemand>()
     private val states = ConcurrentHashMap<Long, DocumentPageState>()
     @Volatile private var currentManifest: NoteManifest? = null
@@ -101,26 +107,26 @@ internal class PageBackedDocumentSession(
     private var accessSequence = 0L
     @Volatile private var closed = false
 
-    override suspend fun manifest(refresh: Boolean): NoteManifest = mutex.withLock {
+    override suspend fun manifest(refresh: Boolean): NoteManifest = whileOpen { mutex.withLock {
         checkOpen()
         loadManifestLocked(refresh)
-    }
+    } }
 
-    override suspend fun updateDemand(demand: DocumentPageDemand): DocumentMaterialization = mutex.withLock {
+    override suspend fun updateDemand(demand: DocumentPageDemand): DocumentMaterialization = whileOpen { mutex.withLock {
         checkOpen()
         publishIfOpen { demands[demand.ownerId] = demand }
         demandRevision += 1L
         materializeLocked(loadManifestLocked(refresh = true))
-    }
+    } }
 
-    override suspend fun removeDemand(ownerId: String): DocumentMaterialization = mutex.withLock {
+    override suspend fun removeDemand(ownerId: String): DocumentMaterialization = whileOpen { mutex.withLock {
         checkOpen()
         publishIfOpen { demands.remove(ownerId) }
         demandRevision += 1L
         materializeLocked(loadManifestLocked(refresh = false))
-    }
+    } }
 
-    override suspend fun loadPagesForAggregate(pageIds: Set<Long>): List<DocumentPageSnapshot> = mutex.withLock {
+    override suspend fun loadPagesForAggregate(pageIds: Set<Long>): List<DocumentPageSnapshot> = whileOpen { mutex.withLock {
         checkOpen()
         val manifest = loadManifestLocked(refresh = false)
         val validIds = manifest.pages.asSequence().map(PageContentData::pageId).filter(pageIds::contains).toList()
@@ -128,9 +134,9 @@ internal class PageBackedDocumentSession(
             val ready = states[pageId] as? DocumentPageState.Ready
             (ready?.snapshot ?: pageLoader(manifest, pageId)).also { checkOpen() }
         }
-    }
+    } }
 
-    override suspend fun refreshMathWidgets(pageIds: Set<Long>): List<DocumentPageSnapshot> = mutex.withLock {
+    override suspend fun refreshMathWidgets(pageIds: Set<Long>): List<DocumentPageSnapshot> = whileOpen { mutex.withLock {
         checkOpen()
         val manifest = loadManifestLocked(refresh = false)
         val validIds = manifest.pages.map(PageContentData::pageId).filter(pageIds::contains)
@@ -162,9 +168,9 @@ internal class PageBackedDocumentSession(
                 }
             }
         }
-    }
+    } }
 
-    override suspend fun evictUnpinned(): Set<Long> = mutex.withLock {
+    override suspend fun evictUnpinned(): Set<Long> = whileOpen { mutex.withLock {
         checkOpen()
         val protected = protectedPageIds(loadManifestLocked(refresh = false))
         val evicted = states.entries
@@ -172,7 +178,7 @@ internal class PageBackedDocumentSession(
             .mapTo(linkedSetOf()) { it.key }
         publishIfOpen { evicted.forEach { states[it] = DocumentPageState.Unloaded } }
         evicted
-    }
+    } }
 
     override fun pageStates(): Map<Long, DocumentPageState> = states.toMap()
 
@@ -180,12 +186,35 @@ internal class PageBackedDocumentSession(
         states.values.sumOf { (it as? DocumentPageState.Ready)?.estimatedBytes ?: 0L }
 
     override fun close() {
-        synchronized(retirementLock) {
+        val cancel = synchronized(retirementLock) {
             closed = true
             states.clear()
             demands.clear()
             currentManifest = null
+            activeOperations.toList()
         }
+        // Cancel only session-owned children, never the consumer's scope or under our lock.
+        cancel.forEach { it.cancel(DocumentSessionClosedException(cancelledInFlight = true)) }
+    }
+
+    private suspend fun <T> whileOpen(block: suspend () -> T): T {
+        val result = coroutineScope {
+            val operation = currentCoroutineContext().job
+            synchronized(retirementLock) {
+                checkOpen(cancelledInFlight = false)
+                activeOperations += operation
+            }
+            try {
+                Result.success(block())
+            } catch (failure: Throwable) {
+                if (failure is CancellationException) throw failure
+                // Keep original loader failure identity; coroutine recovery may otherwise copy it.
+                Result.failure(failure)
+            } finally {
+                synchronized(retirementLock) { activeOperations -= operation }
+            }
+        }
+        return result.getOrThrow()
     }
 
     private inline fun <T> publishIfOpen(block: () -> T): T = synchronized(retirementLock) {
@@ -320,8 +349,8 @@ internal class PageBackedDocumentSession(
         )
     }
 
-    private fun checkOpen() {
-        if (closed) throw DocumentSessionClosedException()
+    private fun checkOpen(cancelledInFlight: Boolean = true) {
+        if (closed) throw DocumentSessionClosedException(cancelledInFlight)
     }
 }
 

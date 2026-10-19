@@ -31,6 +31,8 @@ import java.io.IOException
 import java.io.SyncFailedException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -229,7 +231,10 @@ class NoteContentRepository(
                             require(stored.revision >= manifest.revision) {
                                 "Page manifest revision moved backwards"
                             }
-                            loadResolvedPageLocked(noteId, branchId, stored, pageId)
+                            val loadContext = currentCoroutineContext()
+                            loadResolvedPageLocked(noteId, branchId, stored, pageId) {
+                                loadContext.ensureActive()
+                            }
                         } else {
                             val pageIndex = manifest.pages.firstOrNull { it.pageId == pageId }?.pageIndex
                                 ?: throw IndexOutOfBoundsException("Unknown legacy pageId=$pageId")
@@ -769,13 +774,17 @@ class NoteContentRepository(
     }
 
     override suspend fun refreshPreview(noteId: Long, branchId: String): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
+        val previewContext = currentCoroutineContext()
         mutexFor(noteId).withLock {
+            previewContext.ensureActive()
             initializeEmptyNoteIfNeeded(noteId)
             if (pageStoreReadyLocked(noteId, branchId)) {
                 val manifest = branchPageStore.readManifest(noteId, branchId)
                 val firstPage = manifest.pages.minByOrNull(PageContentData::pageIndex)
                     ?: return@withLock NotePreviewGenerationResult.Empty
-                val page = loadResolvedPageLocked(noteId, branchId, manifest, firstPage.pageId)
+                val page = loadResolvedPageLocked(noteId, branchId, manifest, firstPage.pageId) {
+                    previewContext.ensureActive()
+                }
                 return@withLock generatePreviewSafely(
                     noteId = noteId,
                     branchId = branchId,
@@ -962,8 +971,9 @@ class NoteContentRepository(
         branchId: String,
         manifest: PageStoreManifestSnapshot,
         pageId: Long,
+        checkActive: () -> Unit = {},
     ): DocumentPageSnapshot {
-        val page = branchPageStore.readPage(noteId, branchId, manifest, pageId)
+        val page = branchPageStore.readPage(noteId, branchId, manifest, pageId, checkActive)
         val resolved = resolveMathEmbedWidgets(sharedContentStore.readMathWorkspaceWidgets(noteId) + page.mathWidgets)
             .filter { widget -> widget.isRenderableOnMainNote() && widget.matchesCanvasNotePage(page.pageIndex) }
         return page.copy(mathWidgets = resolved)

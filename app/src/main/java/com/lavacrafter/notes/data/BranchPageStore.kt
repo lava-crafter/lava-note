@@ -200,13 +200,32 @@ internal class BranchPageStore(
         branchId: String,
         manifest: PageStoreManifestSnapshot,
         pageId: Long,
+        checkActive: () -> Unit = {},
     ): DocumentPageSnapshot {
         val page = manifest.pages.firstOrNull { it.pageId == pageId }
             ?: throw IOException("Unknown pageId=$pageId noteId=$noteId branchId=$branchId")
         val directory = pageGenerationDir(noteId, branchId, pageId, manifest.storageGeneration)
-        val strokes = strokeManager.rebuildStrokeBatch { rebuild ->
-            readPageStrokeData(noteId, branchId, manifest, pageId).mapNotNull { data ->
-                rebuild(data.copy(pageId = pageId, pageIndex = page.pageIndex))
+        val diagnostic = com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer
+        val diagnosticTicket = diagnostic?.pageStarted(noteId, branchId, pageId)
+        val strokes = mutableListOf<Stroke>()
+        var rebuildFailed = false
+        var rebuildCancelled = false
+        try {
+            checkActive()
+            strokeManager.rebuildStrokeBatch { rebuild ->
+                rebuildCancellablePageRows(readPageStrokeData(noteId, branchId, manifest, pageId), strokes, checkActive) { data ->
+                    rebuild(data.copy(pageId = pageId, pageIndex = page.pageIndex))
+                }
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            rebuildCancelled = true
+            throw cancelled
+        } catch (failure: Throwable) {
+            rebuildFailed = true
+            throw failure
+        } finally {
+            if (diagnostic != null && diagnosticTicket != null) {
+                diagnostic.pageFinished(diagnosticTicket, strokes.size, rebuildFailed, rebuildCancelled)
             }
         }
         val widgets = readPageMathWidgets(noteId, branchId, manifest, pageId)

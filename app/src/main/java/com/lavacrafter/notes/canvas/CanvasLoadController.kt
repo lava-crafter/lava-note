@@ -73,7 +73,9 @@ internal class CanvasLoadController(
                         true,
                     )
                 }
-            } catch (_: DocumentSessionClosedException) {
+            } catch (closed: DocumentSessionClosedException) {
+                // Retiring an in-flight load must not start an aggregate rebuild as a fallback.
+                if (closed.cancelledInFlight) throw closed
                 // Retained-document eviction can finish while a replacement Canvas is entering
                 // composition. Do not publish an empty document from that stale session: the
                 // aggregate source remains authoritative and keeps this load complete until the

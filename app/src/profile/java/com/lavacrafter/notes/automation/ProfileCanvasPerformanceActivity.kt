@@ -114,6 +114,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     private var nativeModelPreparationRequested = false
     private var meshFormatCopyProbeRequested = false
     private var sdkFormatVariant: String? = null
+    private var nativeConstructionCounter: ProfileNativeConstructionCounter? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -136,6 +137,30 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 "measurementOverheadProbe", "phase6NativeAllocationHealth", "phase6RenderNodeHealth").any {
                 intent.getBooleanExtra(it, false)
             })
+        val constructionCandidate = packageManager.getApplicationInfo(packageName,
+            android.content.pm.PackageManager.GET_META_DATA).metaData?.getString("phase6NativeConstructionCandidate")
+        val constructionEnabled = ProfileNativeConstructionDiagnostic.resolve(
+            installed = constructionCandidate, requested = intent.getBooleanExtra("nativeConstructionDiagnostics", false),
+            applicationId = BuildConfig.APPLICATION_ID,
+            debuggable = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0,
+            kind = isolationKind, panes = intent.getIntExtra("memoryPanes", 1),
+            density = intent.getIntExtra("memoryDensity", 1000), acceptance = intent.getStringExtra("memoryAcceptance"),
+            references = intent.getBooleanExtra("lifecycleReferenceDiagnostics", false),
+            mode = intent.getStringExtra("lifecycleDiagnosticMode"), calibration = intent.getStringExtra("memoryCalibrationMode"),
+            window = intent.getStringExtra("memoryDiagnosticWindow"), interfering = sdkFormatVariant != null ||
+                listOf("sdkNativePointerObserverDiagnostics", "inkGraphicsRetirementDiagnostics", "measurementOverheadProbe",
+                    "phase6NativeAllocationHealth", "phase6RenderNodeHealth").any { intent.getBooleanExtra(it, false) })
+        if (constructionEnabled) {
+            check(com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer == null)
+            nativeConstructionCounter = ProfileNativeConstructionCounter(clockNanos = SystemClock::elapsedRealtimeNanos, readMemory = {
+                ProfileNativeConstructionMemory(android.os.Debug.getNativeHeapAllocatedSize(),
+                    requireNotNull(android.os.Debug.getRuntimeStat("art.gc.gc-count")?.toLongOrNull()),
+                    SystemClock.elapsedRealtimeNanos())
+            }).also {
+                it.enter(-3, "fixture-preparation")
+                com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer = it
+            }
+        }
         meshFormatCopyProbeRequested = isolationKind == "native-mesh-format-copy-probe"
         require(isolationKind?.startsWith("native-mesh-") != true || meshFormatCopyProbeRequested) {
             "Unknown format-copy diagnostic; refusing workload fallback"
@@ -225,7 +250,10 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                     withContext(NonCancellable) {
                         memoryProbe?.let { probe ->
                             withContext(Dispatchers.IO) { probe.close() }
-                            probe.publish(memoryCompletedCycles, error.message ?: error::class.java.simpleName)
+                            probe.publish(memoryCompletedCycles, error.message ?: error::class.java.simpleName,
+                                extraHeader = nativeConstructionCounter?.let {
+                                    mapOf("nativeConstructionDiagnosticFinal" to it.snapshot(includeEvents = true))
+                                }.orEmpty())
                         }
                         runCatching { writeMeasurementCheckpoint(error.message ?: error::class.java.simpleName) }
                         event(
@@ -248,6 +276,13 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         if (backgroundExpected) backgroundStopped.complete(Unit)
+    }
+
+    override fun onDestroy() {
+        if (com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer === nativeConstructionCounter) {
+            com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer = null
+        }
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -1852,6 +1887,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             "sdkNativePointerObserverDiagnostics" to nativePointerObserverDiagnostics,
             "sdkFormatVariantDiagnostics" to (sdkFormatVariant != null),
             "sdkFormatVariant" to sdkFormatVariant,
+            "nativeConstructionDiagnostics" to (nativeConstructionCounter != null),
+            "nativeConstructionDiagnosticContract" to nativeConstructionCounter?.let { ProfileNativeConstructionDiagnostic.CONTRACT },
             "inkGraphicsRetirementDiagnostics" to graphicsRetirementEnabled,
             "artGcProgressDiagnostics" to (memoryDiagnostics.gcProgressEnabled || memoryCalibration.enabled),
             "naturalClosedFrameDiagnostics" to (closeFrameProbe != null),
@@ -1940,6 +1977,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         // extend a disposed pane's native lifetime while measuring its release.
         suspend fun exerciseVisibleCycle(cycle: Int) {
             probe.enter(cycle, "open")
+            nativeConstructionCounter?.enter(cycle, "open")
             val first = switchToSingleNote(noteId, requireLoadedStrokes = true)
             for (p in 2..panes) {
                 val target = workspaceViewModel.state.value.focusedPaneId
@@ -1963,6 +2001,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             checkpoint(sessions, settle(sessions) && sessions.all { profileScaleMatches(it.inputSnapshot()["scale"], 1.0) })
             for (stage in listOf("cold", "warm", "scale675", "scale10")) {
                 probe.enter(cycle, stage)
+                nativeConstructionCounter?.enter(cycle, stage)
                 if (stage == "cold") sessions.forEach { it.clearRasterCaches() }
                 val scale = when (stage) { "scale675" -> 6.75f; "scale10" -> 10f; else -> 1f }
                 resetScale(scale)
@@ -1977,6 +2016,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             // segment exporter retains pending targets and the current committed frame.
             writeMeasurementCheckpoint()
             probe.enter(cycle, "edit")
+            nativeConstructionCounter?.enter(cycle, "edit")
             // Edit the displayed high-scale content before returning to the 1x lifecycle.
             // This is a real stylus edit, not a synthetic repository mutation.
             check(sessions.all { profileScaleMatches(it.inputSnapshot()["scale"], 10.0) }) {
@@ -2032,6 +2072,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             }
             checkpoint(sessions, complete, restorationEvidence)
             probe.enter(cycle, "hidden")
+            nativeConstructionCounter?.enter(cycle, "hidden")
             val paneIds = workspaceViewModel.state.value.panes.keys.toList()
             paneIds.forEach { pane -> workspaceViewModel.openMath(pane, noteId,
                 MathEmbedReturnTarget(noteId = noteId, workspaceId = fixtures.mathWorkspaceId,
@@ -2041,10 +2082,12 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 ProfileCanvasAutomationBridge.sessionsForNote(noteId).all { !it.isRuntimeActiveOnMain() }
             })
             probe.enter(cycle, "restored")
+            nativeConstructionCounter?.enter(cycle, "restored")
             paneIds.forEach { workspaceViewModel.showCanvas(it, noteId) }
             sessions = awaitReadySessions(noteId, panes, minimumStrokeCount = density)
             checkpoint(sessions, settle(sessions))
             probe.enter(cycle, "trim")
+            nativeConstructionCounter?.enter(cycle, "trim")
             RenderMemoryCoordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
             checkpoint(sessions, settle(sessions))
         }
@@ -2094,6 +2137,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 exerciseVisibleCycle(cycle)
                 observeGraphicsBeforeClose(cycle)
                 probe.enter(cycle, "closed")
+                nativeConstructionCounter?.enter(cycle, "closed")
                 val closeRequestedAtNanos = SystemClock.elapsedRealtimeNanos()
                 closeFrameProbe?.beginClose(cycle, closeRequestedAtNanos)
                 closeTabs()
@@ -2121,12 +2165,17 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             }
             withContext(Dispatchers.IO) { probe.close() }
             // Preserve late commit times separately; never rewrite prior raw reads.
-            probe.publish(memoryCompletedCycles, extraHeader = (closeFrameProbe?.let {
+            probe.publish(memoryCompletedCycles, extraHeader = (nativeConstructionCounter?.let {
+                mapOf("nativeConstructionDiagnosticFinal" to it.snapshot(includeEvents = true))
+            }.orEmpty()) + (closeFrameProbe?.let {
                 mapOf("naturalClosedFrameDiagnosticFinal" to (it.snapshot() + mapOf(
                     "snapshotAtNanos" to SystemClock.elapsedRealtimeNanos()))) }.orEmpty()) +
                 (graphicsRetirementProbe?.let { observer -> mapOf("inkGraphicsRetirementDiagnosticFinal" to
                     withContext(Dispatchers.Main) { observer.snapshot(29) }) }.orEmpty()))
             memoryProbe = null
+            if (com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer === nativeConstructionCounter) {
+                com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer = null
+            }
             event("measurement-focused-complete", mapOf("focusedKind" to "memory", "completedCycles" to memoryCompletedCycles,
                 "baselineEligible" to false, "paneCount" to panes, "density" to density))
         } finally {
