@@ -33,7 +33,7 @@ import com.lavacrafter.notes.ui.adaptive.calculateLavaWindowClass
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 
-class MainActivity : AppCompatActivity() {
+open class MainActivity : AppCompatActivity() {
     private val externalPdfOpenRequests = Channel<ExternalPdfOpenRequest>(Channel.UNLIMITED)
     private val externalPdfOpenRequestFlow = externalPdfOpenRequests.receiveAsFlow()
 
@@ -67,6 +67,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         Log.d("LavaNote", "MainActivity: onCreate")
         val appContainer = AppContainer(applicationContext)
+        onAppContainerCreated(appContainer)
         val initialExternalPdfOpenRequest = intent.externalPdfOpenRequestOrNull()
         initialExternalPdfOpenRequest?.let(externalPdfOpenRequests::trySend)
 
@@ -89,6 +90,9 @@ class MainActivity : AppCompatActivity() {
         setIntent(intent)
         enqueueExternalPdfOpenRequest(intent)
     }
+
+    /** Profile may observe startup without replacing the normal HOME navigation/UI. */
+    protected open fun onAppContainerCreated(appContainer: AppContainer) = Unit
 
     private fun enqueueExternalPdfOpenRequest(intent: Intent) {
         intent.externalPdfOpenRequestOrNull()?.let(externalPdfOpenRequests::trySend)

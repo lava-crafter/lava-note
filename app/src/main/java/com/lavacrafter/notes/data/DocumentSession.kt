@@ -107,6 +107,8 @@ internal class PageBackedDocumentSession(
     private var accessSequence = 0L
     @Volatile private var closed = false
 
+    init { com.lavacrafter.notes.performance.StartupStateObservation.observer?.event("session-open") }
+
     override suspend fun manifest(refresh: Boolean): NoteManifest = whileOpen { mutex.withLock {
         checkOpen()
         loadManifestLocked(refresh)

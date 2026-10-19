@@ -7,8 +7,8 @@ import java.security.MessageDigest
 /** Verifies and publishes the immutable, host-frozen phase 4.1C PDF. Never authors PDF bytes. */
 internal object ProfileFrozenMemoryFixture {
     private const val FILE_NAME = "phase41c-memory-v2.pdf"
-    private const val SIZE = 38_640_614L
-    private const val SHA = "2099276802a49982c7a7d050111020c0a278acb1def264046187a65aa84b05bc"
+    const val SIZE = 38_640_614L
+    const val SHA = "2099276802a49982c7a7d050111020c0a278acb1def264046187a65aa84b05bc"
 
     fun prepare(cacheDir: File, processIdentity: Map<String, Any>): Map<String, Any> {
         val cache = cacheDir.canonicalFile

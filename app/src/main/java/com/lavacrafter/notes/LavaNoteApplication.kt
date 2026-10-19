@@ -17,16 +17,24 @@ limitations under the License.
 
 
 import android.app.Application
+import android.content.Context
 import com.lavacrafter.notes.ink.RenderMemoryCoordinator
 import com.lavacrafter.notes.workspace.WorkspaceSessionMemoryPressure
 
 class LavaNoteApplication : Application() {
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        // Profile starts numeric observation before ContentProviders or any activity can open notes.
+        com.lavacrafter.notes.automation.ProfileBaselineBootstrap.initialize(this)
+    }
+
     override fun onCreate() {
         super.onCreate()
     }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        com.lavacrafter.notes.performance.StartupStateObservation.observer?.event("interruption")
         RenderMemoryCoordinator.trimMemory(level)
         WorkspaceSessionMemoryPressure.dispatch(level)
     }

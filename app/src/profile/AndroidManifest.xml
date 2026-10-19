@@ -9,6 +9,12 @@
             android:name="com.lavacrafter.notes.automation.ProfileBaselineActivity"
             android:exported="true" />
         <activity
+            android:name="com.lavacrafter.notes.automation.ProfileLibraryMemoryBaselineActivity"
+            android:exported="true" />
+        <activity
+            android:name="com.lavacrafter.notes.automation.ProfileLibraryBaselinePreparationActivity"
+            android:exported="true" />
+        <activity
             android:name="com.lavacrafter.notes.automation.ProfilePerformanceActivity"
             android:exported="true" />
         <activity

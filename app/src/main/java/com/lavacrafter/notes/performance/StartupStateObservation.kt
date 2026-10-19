@@ -1,0 +1,22 @@
+package com.lavacrafter.notes.performance
+
+/** Optional numeric startup observation. No observer is installed in Debug or Release. */
+internal object StartupStateObservation {
+    interface Observer {
+        val observeLibraryFrames: Boolean get() = false
+        fun event(name: String)
+        fun ready(part: String)
+        fun foldersLoaded(revision: String)
+        fun notesLoaded(selection: String, revision: String)
+        fun libraryState(selection: String, ready: Boolean, openTabs: Int, importing: Int,
+                         notesRevision: String, foldersRevision: String)
+        fun routeChanged(value: String)
+        fun libraryDrawn()
+    }
+
+    @Volatile var observer: Observer? = null
+
+    /** Metadata-only identity; called only when a Profile observer is installed. */
+    fun revision(value: Any): String = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(value.toString().toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
+}

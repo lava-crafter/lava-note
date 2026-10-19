@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 
 class LibraryViewModel(
@@ -36,6 +37,9 @@ class LibraryViewModel(
     private val appPreferences: AppPreferences,
 ) : ViewModel() {
     val folders: StateFlow<List<FolderEntity>> = repository.folders
+        .onEach { folders -> com.lavacrafter.notes.performance.StartupStateObservation.observer?.let {
+            it.foldersLoaded(com.lavacrafter.notes.performance.StartupStateObservation.revision(folders))
+        } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _selectedFolderId = MutableStateFlow<Long?>(HOME_FOLDER_ID)
@@ -64,7 +68,11 @@ class LibraryViewModel(
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val notes: StateFlow<List<NoteEntity>> = _selectedFolderId
-        .flatMapLatest(repository::notesForSelection)
+        .flatMapLatest { selection -> repository.notesForSelection(selection).onEach {
+            com.lavacrafter.notes.performance.StartupStateObservation.observer?.let { observer ->
+                observer.notesLoaded(selection.toString(), com.lavacrafter.notes.performance.StartupStateObservation.revision(it))
+            }
+        } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)

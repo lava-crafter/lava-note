@@ -101,6 +101,7 @@ class WorkspaceViewModel(
                         persistedWorkspaceIds.clear()
                         persistedWorkspaceIds.addAll(workspaces.map { it.workspaceId })
                     }
+                    com.lavacrafter.notes.performance.StartupStateObservation.observer?.ready("workspace-catalog")
                 }
             }
             launch {
@@ -112,6 +113,7 @@ class WorkspaceViewModel(
                     }
                     reconcileNotes(workspace, notesById)
                 }
+                com.lavacrafter.notes.performance.StartupStateObservation.observer?.ready("workspace-recovery")
             }
         }
     }
@@ -127,6 +129,7 @@ class WorkspaceViewModel(
             .associateBy(NoteEntity::id)
 
     fun openNote(noteId: Long): OpenNoteResult {
+        com.lavacrafter.notes.performance.StartupStateObservation.observer?.event("session-open")
         val existingInPane = controller.state.panes[controller.state.focusedPaneId]
             ?.tabIds
             ?.any { controller.state.tabs[it]?.noteId == noteId } == true
@@ -151,6 +154,7 @@ class WorkspaceViewModel(
         noteId: Long,
         notifyOnMaxDocuments: Boolean = true,
     ): OpenNoteResult {
+        com.lavacrafter.notes.performance.StartupStateObservation.observer?.event("session-open")
         if (_managerState.value.globalTabCount >= MAX_OPEN_TABS) {
             if (notifyOnMaxDocuments) _events.tryEmit(WorkspaceEvent.MaxDocuments)
             return OpenNoteResult.MaxDocuments
@@ -504,6 +508,7 @@ class WorkspaceViewModel(
         viewModelScope.launch { finalizeWorkspaceClose(workspaceId) }
     }
     fun activateWorkspace(workspaceId: WorkspaceId): Boolean {
+        com.lavacrafter.notes.performance.StartupStateObservation.observer?.event("session-open")
         val manager = _managerState.value
         if (workspaceId == manager.activeWorkspaceId) return false
         val workspace = manager.workspaces[workspaceId]

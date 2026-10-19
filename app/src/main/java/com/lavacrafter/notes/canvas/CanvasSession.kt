@@ -63,4 +63,6 @@ internal data class CanvasSession(
     val mathController: CanvasMathController,
     val pdfExportController: CanvasPdfExportController,
     val canvasInputRouter: CanvasInputRouter,
-)
+) {
+    init { com.lavacrafter.notes.performance.StartupStateObservation.observer?.event("session-open") }
+}

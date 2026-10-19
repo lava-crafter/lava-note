@@ -315,6 +315,7 @@ tasks.register<Exec>("verifyReleaseIsolation") {
         "python3",
         rootProject.file("tools/device-test/verify_release_isolation.py").absolutePath,
         layout.buildDirectory.file("outputs/apk/release/app-release.apk").get().asFile.absolutePath,
+        "--release",
     )
 }
 

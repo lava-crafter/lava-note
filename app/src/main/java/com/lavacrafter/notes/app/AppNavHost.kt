@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -79,6 +80,10 @@ internal fun AppNavHost(
         },
     ) {
         composable(HOME_ROUTE) {
+            DisposableEffect(Unit) {
+                com.lavacrafter.notes.performance.StartupStateObservation.observer?.routeChanged("home")
+                onDispose { com.lavacrafter.notes.performance.StartupStateObservation.observer?.routeChanged("not-home") }
+            }
             val libraryViewModel: LibraryViewModel = viewModel(factory = appContainer.viewModelFactory)
             HomeRoute(
                 windowClass = windowClass,
