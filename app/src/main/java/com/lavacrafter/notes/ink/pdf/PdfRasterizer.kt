@@ -18,15 +18,24 @@ internal interface PdfRasterizer : AutoCloseable {
     override fun close() = Unit
 }
 
+/** Documents shared by every pane's rasterizer in this process; see [SharedDocumentRegistry]. */
+internal object PdfSharedDocuments {
+    val registry = SharedDocumentRegistry<PdfSourceRevision, PdfiumDocumentHandle>(PdfiumDocumentHandle::close)
+}
+
 /** Typed Pdfium implementation used only by the one-worker PDF Tile coordinator. */
-internal class PdfPdfiumRasterizer(context: Context) : PdfRasterizer {
+internal class PdfPdfiumRasterizer(
+    context: Context,
+    private val documents: SharedDocumentRegistry<PdfSourceRevision, PdfiumDocumentHandle> = PdfSharedDocuments.registry,
+) : PdfRasterizer {
     private companion object {
+        /** Per-pane lease limit; panes on the same revision share one document. */
         const val DOCUMENT_HOLD_LIMIT: Int = 4
     }
 
     private val backend = PdfiumBackend(context.applicationContext)
     private val handleLock = Any()
-    private val handles = LinkedHashMap<PdfSourceRevision, PdfiumDocumentHandle>(8, 0.75f, true)
+    private val leases = LinkedHashMap<PdfSourceRevision, SharedDocumentRegistry<PdfSourceRevision, PdfiumDocumentHandle>.Lease>(8, 0.75f, true)
     private var closed = false
 
     override fun rasterize(
@@ -57,48 +66,57 @@ internal class PdfPdfiumRasterizer(context: Context) : PdfRasterizer {
     }
 
     override fun closeSource(sourceRevision: PdfSourceRevision) {
-        val handle = synchronized(handleLock) { handles.remove(sourceRevision) }
-        handle?.close()
+        val lease = synchronized(handleLock) { leases.remove(sourceRevision) }
+        lease?.release()
     }
 
     override fun close() {
-        val toClose = synchronized(handleLock) {
+        val toRelease = synchronized(handleLock) {
             if (closed) return
             closed = true
-            handles.values.toList().also { handles.clear() }
+            leases.values.toList().also { leases.clear() }
         }
-        toClose.forEach(PdfiumDocumentHandle::close)
+        toRelease.forEach { it.release() }
     }
 
     private fun obtainHandle(request: PdfRasterRequest): PdfiumDocumentOpenResult {
-        val evicted = ArrayList<PdfiumDocumentHandle>()
+        val evicted = ArrayList<SharedDocumentRegistry<PdfSourceRevision, PdfiumDocumentHandle>.Lease>()
         val result = synchronized(handleLock) {
             if (closed) {
                 PdfiumDocumentOpenResult.InvalidSource
             } else {
-                val existing = handles[request.key.sourceRevision]
+                val revision = request.key.sourceRevision
+                val existing = leases[revision]
                 if (existing != null) {
-                    PdfiumDocumentOpenResult.Success(existing)
+                    PdfiumDocumentOpenResult.Success(existing.handle)
                 } else {
-                    when (val opened = backend.openDocumentResult(request.sourceFile)) {
-                        is PdfiumDocumentOpenResult.Success -> {
-                            handles[request.key.sourceRevision] = opened.handle
-                            while (handles.size > DOCUMENT_HOLD_LIMIT) {
-                                val eldestKey = handles.entries.first().key
-                                handles.remove(eldestKey)?.let(evicted::add)
+                    var failure: PdfiumDocumentOpenResult? = null
+                    val lease = documents.acquire(revision) {
+                        when (val opened = backend.openDocumentResult(request.sourceFile)) {
+                            is PdfiumDocumentOpenResult.Success -> opened.handle
+                            PdfiumDocumentOpenResult.InvalidSource,
+                            PdfiumDocumentOpenResult.OutOfMemory,
+                            is PdfiumDocumentOpenResult.RenderError,
+                            -> {
+                                failure = opened
+                                null
                             }
-                            opened
                         }
-
-                        PdfiumDocumentOpenResult.InvalidSource,
-                        PdfiumDocumentOpenResult.OutOfMemory,
-                        is PdfiumDocumentOpenResult.RenderError,
-                        -> opened
+                    }
+                    if (lease == null) {
+                        checkNotNull(failure)
+                    } else {
+                        leases[revision] = lease
+                        while (leases.size > DOCUMENT_HOLD_LIMIT) {
+                            val eldestKey = leases.entries.first().key
+                            leases.remove(eldestKey)?.let(evicted::add)
+                        }
+                        PdfiumDocumentOpenResult.Success(lease.handle)
                     }
                 }
             }
         }
-        evicted.forEach(PdfiumDocumentHandle::close)
+        evicted.forEach { it.release() }
         return result
     }
 }
