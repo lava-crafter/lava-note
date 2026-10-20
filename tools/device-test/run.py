@@ -2199,14 +2199,18 @@ CLOSED_SETTLE_DUMP_TIMEOUT_SECONDS = 6.0
 
 def dump_closed_settle(adb: str, serial: str, event: dict[str, object], out_dir: Path,
                        package: str) -> dict[str, object]:
-    """Host-side read-only dumps for one held closed cycle; never GC, trim or am commands."""
+    """Host-side read-only dumps for one held closed cycle; never GC, trim or am commands.
+
+    meminfo uses --local (system_server reads; ActivityThread.dumpMemInfo would run
+    Runtime.gc()). gfxinfo is posted to the app main thread, so reads after it are post-dump.
+    """
     cycle, pid = event.get("cycle"), event.get("processId")
     if type(cycle) is not int or type(pid) is not int or pid <= 0:
         return {"cycle": cycle, "processId": pid, "error": "malformed dump-ready event"}
     out_dir.mkdir(parents=True, exist_ok=True)
     result: dict[str, object] = {"cycle": cycle, "processId": pid, "readyAtNanos": event.get("readyAtNanos"),
                                  "holdEndsAtNanos": event.get("holdEndsAtNanos"), "dumps": []}
-    for name, args in (("meminfo", ("dumpsys", "meminfo", str(pid))), ("gfxinfo", ("dumpsys", "gfxinfo", package))):
+    for name, args in (("meminfo", ("dumpsys", "meminfo", "--local", str(pid))), ("gfxinfo", ("dumpsys", "gfxinfo", package))):
         path = out_dir / f"cycle-{cycle:02d}-{name}.txt"
         started = time.monotonic()
         try:
@@ -2242,6 +2246,7 @@ def run_profile_workload(
     memory_ink_graphics_retirement: bool = False,
     memory_calibration: str = "none",
     memory_closed_settle: bool = False,
+    screen_vector_arm: str | None = None,
 ) -> bool:
     """Start a profile-only workload and wait for its structured completion marker."""
     if suite not in PROFILE_SUITES:
@@ -2278,6 +2283,9 @@ def run_profile_workload(
             memory_diagnostic_mode == "memory-only" and memory_calibration == "none" and
             not memory_sdk_native_pointer_observer and not memory_ink_graphics_retirement):
         raise ValueError("Closed settle hold requires focused memory-only diagnostics without other interventions")
+    if screen_vector_arm is not None and (screen_vector_arm not in ("default", "path") or not focused or
+            focused_kind not in ("memory", "edit-cost", "motion")):
+        raise ValueError("Screen vector A/B arm requires a focused memory, edit-cost or motion workload")
     if memory_acceptance not in ("joint", "phase41c-lifecycle") or (memory_acceptance != "joint" and not memory_mode):
         raise ValueError("Revised memory acceptance requires the focused memory workload")
     fixture_prep_mode = focused and focused_kind == "memory-fixture-prep"
@@ -2360,6 +2368,8 @@ def run_profile_workload(
             start_args += ["--ei", "iteration", str(iteration)]
             if focused:
                 start_args += ["--ez", "measurementFocused", "true", "--es", "focusedKind", focused_kind]
+                if screen_vector_arm is not None:
+                    start_args += ["--ez", "screenVectorForcePath", "true" if screen_vector_arm == "path" else "false"]
                 if memory_mode:
                     start_args += ["--ei", "memoryPanes", str(memory_panes), "--ei", "memoryDensity", str(memory_density),
                                    "--es", "memoryAcceptance", memory_acceptance]
@@ -2446,6 +2456,11 @@ def run_profile_workload(
                     break
             time.sleep(0.25)
 
+        if screen_vector_arm is not None and not any(
+                event.get("event") == "screen-vector-policy" and
+                event.get("forcePathRendering") is (screen_vector_arm == "path") for event in iteration_events):
+            transcripts.append("screen vector A/B arm was not echoed by the app\n")
+            all_passed = False
         all_events.extend(iteration_events)
         if suite == "profile-canvas-performance":
             iteration_path = output.with_name(f"{suite}-iteration-{iteration:02d}.jsonl")
@@ -2481,7 +2496,8 @@ def run_profile_workload(
                             (memory_diagnostic_mode if lifecycle_reference_diagnostics else "none") or \
                             memory_data.get("sdkNativePointerObserverDiagnostics", False) is not memory_sdk_native_pointer_observer or \
                             memory_data.get("inkGraphicsRetirementDiagnostics", False) is not memory_ink_graphics_retirement or \
-                            memory_data.get("closedSettleDiagnostics", False) is not memory_closed_settle:
+                            memory_data.get("closedSettleDiagnostics", False) is not memory_closed_settle or \
+                            memory_data.get("screenVectorForcePathRendering", False) is not (screen_vector_arm == "path"):
                         memory_result = {"passed": False, "evidenceInsufficient": True, "reasons": ["retrieved identity mismatch"]}
                     elif memory_calibration != "none" and (memory_data.get("memoryCalibrationMode") != memory_calibration or memory_data.get("memoryCalibrationDiagnostics") is not True):
                         memory_result = {"passed": False, "evidenceInsufficient": True, "reasons": ["retrieved calibration identity mismatch"]}
@@ -3550,6 +3566,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--memory-closed-settle", action="store_true",
                         help="Diagnostic only: hold formal closed cycles 0-4/25-29 for 20s, read categories, "
                              "host dumpsys meminfo/gfxinfo at 12s; no GC/trim/release")
+    parser.add_argument("--screen-vector-arm", choices=("default", "path"),
+                        help="Diagnostic A/B only: screen history vector fallback default Mesh-capable or forced Path")
     parser.add_argument("--expected-physical-serial")
     parser.add_argument("--expected-build-fingerprint")
     parser.add_argument("--artifacts")
@@ -3584,6 +3602,9 @@ def parse_args() -> argparse.Namespace:
             args.memory_diagnostic_mode == "memory-only" and args.memory_calibration == "none" and
             not args.memory_ink_graphics_retirement and not args.memory_sdk_native_pointer_observer):
         parser.error("--memory-closed-settle requires memory-only lifecycle diagnostics without other interventions")
+    if args.screen_vector_arm is not None and not (args.suite == "profile-canvas-performance" and
+            args.canvas_focused and args.canvas_focused_kind in ("memory", "edit-cost", "motion")):
+        parser.error("--screen-vector-arm requires a focused memory, edit-cost or motion workload")
     args.orientation = orientation_for_suite(args.suite, args.orientation)
     return args
 
@@ -3733,6 +3754,7 @@ def main() -> int:
                 memory_ink_graphics_retirement=getattr(args, "memory_ink_graphics_retirement", False),
                 memory_calibration=getattr(args, "memory_calibration", "none"),
                 memory_closed_settle=getattr(args, "memory_closed_settle", False),
+                screen_vector_arm=getattr(args, "screen_vector_arm", None),
             )
             if profile_workload else
             run_cold_start_suite(args.adb, serial, run_id, artifacts, *cold_start_suites[args.suite])

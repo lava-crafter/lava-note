@@ -79,7 +79,7 @@ def _analyze(data, include_all_reasons=False):
                  "sdkBufferReferenceDiagnostics", "sdkNativePointerObserverDiagnostics", "naturalClosedFrameDiagnostics",
                   "inkGraphicsRetirementDiagnostics", "renderNodeTerminalHelperInitialized",
                     "nativeModelIsolationDiagnostics", "meshFormatCopyDiagnostics", "sdkFormatVariantDiagnostics",
-                    "nativeConstructionDiagnostics", "closedSettleDiagnostics"):
+                    "nativeConstructionDiagnostics", "closedSettleDiagnostics", "screenVectorForcePathRendering"):
         value = data.get(flag, False)
         need(type(value) is bool, f"schema: {flag}")
         need(value is False, f"evidenceInsufficient: {flag} diagnostic is not acceptance evidence", True)

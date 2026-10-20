@@ -121,6 +121,15 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         runId = intent.getStringExtra(EXTRA_RUN_ID).orEmpty()
         iteration = intent.getIntExtra(EXTRA_ITERATION, 1)
         val isolationKind = intent.getStringExtra("focusedKind")
+        if (intent.hasExtra("screenVectorForcePath")) {
+            // Explicit A/B arm only; set before any canvas creates its screen vector renderer.
+            val forcePath = intent.getBooleanExtra("screenVectorForcePath", false)
+            require(isolationKind in setOf("memory", "edit-cost", "motion")) {
+                "Screen vector Path A/B is limited to focused memory, edit-cost and motion workloads"
+            }
+            com.lavacrafter.notes.performance.ScreenVectorRenderingDiagnostics.forcePathRendering = forcePath
+            event("screen-vector-policy", mapOf("forcePathRendering" to forcePath, "focusedKind" to isolationKind))
+        }
         val installedFormatVariant = try {
             Class.forName("androidx.ink.rendering.android.canvas.internal.Phase6MeshFormatAccess")
                 .getField("VARIANT_ID").get(null) as String
@@ -467,6 +476,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                             .put("runId", runId).put("iteration", iteration)
                             .put("refreshRateHz", refresh).put("thermalStatusBefore", before.thermalStatus)
                             .put("thermalStatusAfter", afterThermal).put("failure", failure ?: JSONObject.NULL)
+                            .put("screenVectorForcePathRendering",
+                                com.lavacrafter.notes.performance.ScreenVectorRenderingDiagnostics.forcePathRendering)
                         File(requireNotNull(getExternalFilesDir(null)), "edit-frame-calibration-$runId-$iteration.json")
                             .writeText(evidence.toString())
                     }
@@ -1905,6 +1916,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             "nativeConstructionDiagnosticContract" to nativeConstructionCounter?.let { ProfileNativeConstructionDiagnostic.CONTRACT },
             "inkGraphicsRetirementDiagnostics" to graphicsRetirementEnabled,
             "closedSettleDiagnostics" to (closedSettle != null),
+            "screenVectorForcePathRendering" to
+                com.lavacrafter.notes.performance.ScreenVectorRenderingDiagnostics.forcePathRendering,
             "closedSettleDiagnosticContract" to closedSettle?.let { ProfileClosedSettleDiagnostic.CONTRACT },
             "artGcProgressDiagnostics" to (memoryDiagnostics.gcProgressEnabled || memoryCalibration.enabled),
             "naturalClosedFrameDiagnostics" to (closeFrameProbe != null),

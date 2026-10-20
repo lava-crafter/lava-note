@@ -61,7 +61,7 @@ class MemoryAcceptanceScopesTest(unittest.TestCase):
         self.assertFalse(passed)
         self.assertIn("retrieved identity mismatch", analysis["reasons"])
 
-    def invoke(self, scope, mutate=lambda d: None, retrieval_code=0, terminal="measurement-focused-complete", diagnostics=False, sdk_observer=False, graphics_retirement=False, memory_calibration="none", diagnostic_mode="full", closed_settle=False, extra_events=()):
+    def invoke(self, scope, mutate=lambda d: None, retrieval_code=0, terminal="measurement-focused-complete", diagnostics=False, sdk_observer=False, graphics_retirement=False, memory_calibration="none", diagnostic_mode="full", closed_settle=False, extra_events=(), screen_vector_arm=None):
         d = lifecycle_batch()
         d.update(lifecycleDiagnosticMode="none", lifecycleWeakReferenceDiagnostics=False, artGcProgressDiagnostics=False)
         for row in d["records"]:
@@ -87,7 +87,7 @@ class MemoryAcceptanceScopesTest(unittest.TestCase):
                             memory_diagnostic_mode=diagnostic_mode, memory_calibration=memory_calibration,
                             memory_sdk_native_pointer_observer=sdk_observer,
                             memory_ink_graphics_retirement=graphics_retirement,
-                            memory_closed_settle=closed_settle)
+                            memory_closed_settle=closed_settle, screen_vector_arm=screen_vector_arm)
             analysis = json.loads((Path(tmp)/"phase41c-memory-1.analysis.json").read_text())
             events = [json.loads(line) for line in output.with_name("profile-canvas-performance.jsonl").read_text().splitlines()]
         return passed, analysis, events, calls
@@ -179,7 +179,7 @@ class MemoryAcceptanceScopesTest(unittest.TestCase):
             diagnostic_mode="memory-only", closed_settle=True, extra_events=ready)
         self.assertFalse(passed)
         self.assertTrue(any("closedSettleDiagnostics" in c for c in calls))
-        self.assertEqual(2, sum(1 for c in calls if c[-3:] == ("dumpsys", "meminfo", "4242")))
+        self.assertEqual(2, sum(1 for c in calls if c[-4:] == ("dumpsys", "meminfo", "--local", "4242")))
         self.assertEqual(2, sum(1 for c in calls if c[-2:] == ("gfxinfo", run.APP_PACKAGE)))
         dumps = [e for e in events if e["event"] == "memory-closed-settle-host-dump"]
         self.assertEqual([0, 25], [e["cycle"] for e in dumps])
@@ -198,6 +198,36 @@ class MemoryAcceptanceScopesTest(unittest.TestCase):
             with patch.object(run, "command", side_effect=subprocess.TimeoutExpired("adb", 6)):
                 result = run.dump_closed_settle("adb", "s", {"cycle": 1, "processId": 7}, Path(tmp), "pkg")
         self.assertEqual(["timeout", "timeout"], [d["error"] for d in result["dumps"]])
+
+    def test_screen_vector_arm_is_explicit_echoed_and_never_acceptance(self):
+        for kwargs in ({"screen_vector_arm": "path"}, {"screen_vector_arm": "bogus", "focused": True, "focused_kind": "memory"},
+                       {"screen_vector_arm": "path", "focused": True, "focused_kind": "joint"}):
+            with patch.object(run, "command") as cmd, self.assertRaises(ValueError):
+                run.run_profile_workload("adb", "s", "r", Path("unused"), "profile-canvas-performance", **kwargs)
+            cmd.assert_not_called()
+        with patch.object(sys, "argv", ["run.py", "--suite", "profile-canvas-performance", "--screen-vector-arm", "path"]), \
+                patch.object(sys, "stderr"), self.assertRaises(SystemExit):
+            run.parse_args()
+        with patch.object(sys, "argv", ["run.py", "--suite", "profile-canvas-performance", "--canvas-focused",
+                                        "--canvas-focused-kind", "edit-cost", "--screen-vector-arm", "path"]):
+            self.assertEqual("path", run.parse_args().screen_vector_arm)
+        echo = {"runId": "r", "step": "profile-canvas-performance", "iteration": 1,
+                "event": "screen-vector-policy", "forcePathRendering": True}
+        passed, analysis, _, calls = self.invoke("phase41c-lifecycle", lambda d: d.update(screenVectorForcePathRendering=True),
+                                                 screen_vector_arm="path", extra_events=[echo])
+        self.assertFalse(passed)
+        self.assertTrue(any("screenVectorForcePath" in c and "true" in c for c in calls))
+        self.assertTrue(analysis["assessments"]["phase41cLifecycle"]["evidenceInsufficient"])
+        # Default arm echoes false and stays byte-for-byte on the default renderer path.
+        passed, _, _, calls = self.invoke("phase41c-lifecycle", screen_vector_arm="default",
+                                          extra_events=[dict(echo, forcePathRendering=False)])
+        self.assertTrue(passed)
+        self.assertTrue(any("screenVectorForcePath" in c and "false" in c for c in calls))
+        # Missing app echo or a raw header that disagrees with the arm is rejected.
+        self.assertFalse(self.invoke("phase41c-lifecycle", screen_vector_arm="default")[0])
+        passed, analysis, _, _ = self.invoke("phase41c-lifecycle", lambda d: d.update(screenVectorForcePathRendering=True),
+                                             screen_vector_arm="default", extra_events=[dict(echo, forcePathRendering=False)])
+        self.assertIn("retrieved identity mismatch", analysis["reasons"])
 
     def test_default_joint_result_still_fails_absolute_budget(self):
         self.assertFalse(self.invoke("joint")[0])
