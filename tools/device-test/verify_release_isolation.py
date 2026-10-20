@@ -22,7 +22,7 @@ FORBIDDEN = (
 )
 if args.release:
     FORBIDDEN += (b"ProfileLibraryMemoryBaselineActivity", b"ProfileLibraryBaselinePreparationActivity", b"ProfileLibraryBaselineState",
-                  b"ProfileLibraryBaselineWindow", b"phase6-library-baseline-v1")
+                  b"ProfileLibraryBaselineWindow", b"ProfileLibraryBaselineReadiness", b"phase6-library-baseline-v1")
 
 if not APK.is_file():
     raise SystemExit(f"Release-like APK not found: {APK}")

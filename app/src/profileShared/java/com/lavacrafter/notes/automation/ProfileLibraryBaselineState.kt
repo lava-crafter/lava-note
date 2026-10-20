@@ -11,7 +11,7 @@ internal class ProfileLibraryBaselineState : StartupStateObservation.Observer {
             "pdf-import" to "pdfImportEvents", "output-allocation" to "outputAllocationEvents",
             "input" to "inputEvents", "interruption" to "interruptionEvents", "new-intent" to "newIntentEvents",
         )
-        const val METHOD = "b1-library-method-v1"
+        const val METHOD = "b1-library-method-v2"
         const val READINESS_TIMEOUT = 10_000_000_000L
         const val SETTLE = 2_000_000_000L
         const val WINDOW = 5_000_000_000L

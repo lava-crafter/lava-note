@@ -20,7 +20,7 @@ class BaselineIsolationTest(unittest.TestCase):
 
     def test_release_rejects_every_profile_baseline_marker(self):
         for marker in (b"ProfileLibraryMemoryBaselineActivity", b"ProfileLibraryBaselinePreparationActivity", b"ProfileLibraryBaselineState",
-                       b"ProfileLibraryBaselineWindow", b"phase6-library-baseline-v1"):
+                       b"ProfileLibraryBaselineWindow", b"ProfileLibraryBaselineReadiness", b"phase6-library-baseline-v1"):
             with self.subTest(marker=marker):
                 self.assertNotEqual(self.run_check(marker, release=True).returncode, 0)
 

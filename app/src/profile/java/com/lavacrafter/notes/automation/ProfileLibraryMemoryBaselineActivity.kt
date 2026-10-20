@@ -25,9 +25,9 @@ import com.lavacrafter.notes.performance.RenderAllocationProbe
 import com.lavacrafter.notes.performance.StartupStateObservation
 import java.io.File
 import java.security.MessageDigest
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -44,7 +44,8 @@ open class ProfileLibraryMemoryBaselineActivity : MainActivity() {
     private var runId = ""
     private var fixtureSha = ""
     private var fixtureInputName = ""
-    private val libraryFrame = CompletableDeferred<Map<String, Long>>()
+    @Volatile private var libraryFrame: Map<String, Long>? = null
+    private lateinit var readiness: ProfileLibraryBaselineReadiness
     private val currentDisplay get() = if (Build.VERSION.SDK_INT >= 30) display else windowManager.defaultDisplay
     private var collectionReady = false
     @Volatile private var disposed = false
@@ -53,6 +54,7 @@ open class ProfileLibraryMemoryBaselineActivity : MainActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         activityStartedAtNanos = SystemClock.elapsedRealtimeNanos()
+        readiness = ProfileLibraryBaselineReadiness(activityStartedAtNanos)
         require(BuildConfig.APPLICATION_ID == "com.lavacrafter.notes.profile")
         require(applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0)
         require(Build.VERSION.SDK_INT >= 29) { "B1 needs actual hardware frame commit evidence" }
@@ -76,14 +78,14 @@ open class ProfileLibraryMemoryBaselineActivity : MainActivity() {
         startup.claim()
         startup.onLibraryDraw = {
             val drawnState = startup.snapshot()
-            if (!libraryFrame.isCompleted && startup.pristine(drawnState) && window.decorView.isHardwareAccelerated) {
+            if (!collectionReady && startup.pristine(drawnState) && window.decorView.isHardwareAccelerated) {
                 val drawn = SystemClock.elapsedRealtimeNanos()
                 window.decorView.viewTreeObserver.registerFrameCommitCallback {
                     val committedState = startup.snapshot()
-                    if (!disposed && !libraryFrame.isCompleted && startup.pristine(committedState) && drawnState == committedState) {
-                        libraryFrame.complete(mapOf("drawnAtNanos" to drawn,
+                    if (!disposed && !collectionReady && startup.pristine(committedState) && drawnState == committedState) {
+                        libraryFrame = mapOf("drawnAtNanos" to drawn,
                             "committedAtNanos" to SystemClock.elapsedRealtimeNanos(),
-                            "generation" to (committedState.getValue("generation") as Long)))
+                            "generation" to (committedState.getValue("generation") as Long))
                     }
                 }
             }
@@ -104,9 +106,19 @@ open class ProfileLibraryMemoryBaselineActivity : MainActivity() {
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean { startup.event("input"); return true }
     override fun dispatchKeyEvent(event: KeyEvent): Boolean { startup.event("input"); return true }
     override fun onNewIntent(intent: Intent) { startup.event("new-intent") }
+    override fun onResume() {
+        super.onResume()
+        readiness.onResume(SystemClock.elapsedRealtimeNanos())
+    }
+    override fun onPause() {
+        readiness.onPause(SystemClock.elapsedRealtimeNanos())
+        super.onPause()
+    }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (collectionReady && !hasFocus) startup.event("interruption")
+        if (::readiness.isInitialized && readiness.onFocusChanged(SystemClock.elapsedRealtimeNanos(), hasFocus)) {
+            startup.event("interruption")
+        }
     }
     override fun onDestroy() {
         disposed = true
@@ -164,39 +176,80 @@ open class ProfileLibraryMemoryBaselineActivity : MainActivity() {
         )
         var store: ProfileMemoryEvidenceStore? = null
         var failure: String? = null
+        var phase = "readiness-entry"
         try {
-            // Catalog reads precede readiness/settling; no PDF, note content or fixture builder is invoked.
-            withTimeout(10_000L) {
-                if (preparationOnly) header.putAll(withContext(Dispatchers.IO) { prepareFrozenInput() })
-                while (!libraryFrame.isCompleted) {
-                    check(SystemClock.elapsedRealtimeNanos() - activityStartedAtNanos <= ProfileLibraryBaselineState.READINESS_TIMEOUT)
+            // One original activity-start deadline, not separate HOME/focus/setup timeout windows.
+            val remaining = readiness.deadlineAtNanos - SystemClock.elapsedRealtimeNanos()
+            check(remaining > 0) { "Readiness deadline exhausted before entry" }
+            val ready = withTimeout((remaining / 1_000_000L).coerceAtLeast(1L)) {
+                fun observeForeground(frameReady: Boolean): Boolean {
+                    val value = foreground()
+                    header["foregroundLastObserved"] = value
+                    return readiness.observe(SystemClock.elapsedRealtimeNanos(), value, frameReady)
+                }
+                // Fail for lock/sleep immediately; lack of INITIAL focus/resume is allowed to wait.
+                observeForeground(false)
+                if (preparationOnly) {
+                    phase = "frozen-input"
+                    header.putAll(withContext(Dispatchers.IO) { prepareFrozenInput() })
+                }
+                var result: Map<String, Any?>? = null
+                while (result == null) {
+                    phase = "await-home-resume-focus"
+                    val state = startup.snapshot()
+                    check(state["activityCount"] == 1L && ProfileLibraryBaselineState.eventFields.values.all { state[it] == 0L }) {
+                        "Startup event contamination during readiness"
+                    }
+                    val frame = libraryFrame
+                    if (frame != null) header["libraryFrame"] = frame
+                    val frameReady = frame != null && startup.pristine(state) && frame["generation"] == state["generation"]
+                    if (observeForeground(frameReady)) {
+                        phase = "catalog-and-resources"
+                        val (catalog, snapshot) = withContext(Dispatchers.IO) { libraryCatalog() to stateSnapshot() }
+                        header["stateLastObserved"] = snapshot
+                        // HOME can change while initial focus is pending. Wait for a matching new
+                        // commit, never reuse the earlier generation or restart the 10s deadline.
+                        if (startup.pristine(snapshot) && frame!!["generation"] == snapshot["generation"] &&
+                            snapshot["generation"] == startup.snapshot()["generation"]) {
+                            requirePristine(snapshot)
+                            header["libraryCatalog"] = catalog
+                            header["libraryContentSha256"] = MessageDigest.getInstance("SHA-256")
+                                .digest(catalog.toByteArray(Charsets.UTF_8))
+                                .joinToString("") { "%02x".format(it.toInt() and 255) }
+                            header["productionCapBytes"] = RenderMemoryCoordinator.allocatorSnapshot(applicationContext).capBytes
+                            header["refreshRateHz"] = currentDisplay?.refreshRate
+                            check(kotlin.math.abs((currentDisplay?.refreshRate ?: 0f) - 120f) < .1f) { "Actual 120Hz required" }
+                            phase = "ready-foreground"
+                            header["environment"] = environment()
+                            val value = foreground()
+                            header["foregroundAtReady"] = value // Preserve all three even on failure.
+                            val at = SystemClock.elapsedRealtimeNanos()
+                            if (readiness.observe(at, value, true)) {
+                                header["readyAtNanos"] = at
+                                header["stateAtReady"] = snapshot
+                                header["readinessEvidence"] = readiness.snapshot()
+                                collectionReady = true
+                                startup.onLibraryDraw = null
+                                result = snapshot
+                            }
+                        }
+                    }
+                    if (result != null) break
                     window.decorView.postInvalidateOnAnimation()
                     delay(16)
                 }
-                header["libraryFrame"] = libraryFrame.await()
-                val catalog = withContext(Dispatchers.IO) { libraryCatalog() }
-                header["libraryCatalog"] = catalog
-                header["libraryContentSha256"] = MessageDigest.getInstance("SHA-256").digest(catalog.toByteArray(Charsets.UTF_8))
-                    .joinToString("") { "%02x".format(it.toInt() and 255) }
+                checkNotNull(result)
             }
-            startup.onLibraryDraw = null
-            header["readyAtNanos"] = SystemClock.elapsedRealtimeNanos()
-            check((header.getValue("readyAtNanos") as Long) - activityStartedAtNanos <= ProfileLibraryBaselineState.READINESS_TIMEOUT)
-            val ready = withContext(Dispatchers.IO) { stateSnapshot() }
-            requirePristine(ready)
-            check(ready["generation"] == libraryFrame.await().getValue("generation")) { "Library changed after committed frame" }
-            header["stateAtReady"] = ready
-            header["productionCapBytes"] = RenderMemoryCoordinator.allocatorSnapshot(applicationContext).capBytes
-            header["refreshRateHz"] = currentDisplay?.refreshRate
-            check(kotlin.math.abs((currentDisplay?.refreshRate ?: 0f) - 120f) < .1f) { "Actual 120Hz required" }
-            header["environment"] = environment()
-            header["foregroundAtReady"] = foreground().also { check(it.values.all { value -> value }) }
-            collectionReady = true
+            phase = "settle"
             withContext(Dispatchers.IO) { store = ProfileMemoryEvidenceStore(file) }
             val target = (header.getValue("readyAtNanos") as Long) + ProfileLibraryBaselineState.SETTLE
             delayUntil(target)
+            phase = if (preparationOnly) "preparation-end-state" else "sample-window"
             if (preparationOnly) withContext(Dispatchers.IO) {
-                header["stateAtEnd"] = stateSnapshot().also { requirePristine(it); check(it == ready) }
+                val endState = stateSnapshot()
+                header["stateAtEnd"] = endState
+                requirePristine(endState)
+                check(endState == ready) { "Startup changed during preparation settle" }
                 header["finishedAtNanos"] = SystemClock.elapsedRealtimeNanos()
             } else withContext(Dispatchers.IO) {
                 val begin = SystemClock.elapsedRealtimeNanos()
@@ -232,23 +285,50 @@ open class ProfileLibraryMemoryBaselineActivity : MainActivity() {
                     delay(50)
                 }
                 delayUntil(end)
-                header["stateAtEnd"] = stateSnapshot().also { requirePristine(it); check(it == ready) }
+                val endState = stateSnapshot()
+                header["stateAtEnd"] = endState
+                requirePristine(endState)
+                check(endState == ready) { "Startup changed at window end" }
                 header["finishedAtNanos"] = SystemClock.elapsedRealtimeNanos()
                 check(timing.validFinish(header.getValue("finishedAtNanos") as Long)) { "Baseline finish missed fixed window" }
             }
+            phase = "end-environment"
             check(kotlin.math.abs((currentDisplay?.refreshRate ?: 0f) - 120f) < .1f) { "Actual refresh rate changed" }
             header["refreshRateHzAfter"] = currentDisplay?.refreshRate
-            header["environmentAfter"] = environment().also { check(it == header["environment"]) { "Display/settings changed" } }
-            header["foregroundAtEnd"] = foreground().also { check(it.values.all { value -> value }) }
+            header["environmentAfter"] = environment()
+            check(header["environmentAfter"] == header["environment"]) { "Display/settings changed" }
+            phase = "end-foreground"
+            header["foregroundAtEnd"] = foreground()
+            check((header["foregroundAtEnd"] as Map<*, *>).values.all { it == true }) { "End foreground check failed" }
+            phase = "final-state-and-catalog"
             check(withContext(Dispatchers.IO) { stateSnapshot() } == ready) { "Startup changed before final publication" }
             check(withContext(Dispatchers.IO) { libraryCatalog() } == header["libraryCatalog"]) { "Library catalog changed" }
+            check(readiness.snapshot()["failure"] == null) { "Lifecycle interrupted before publication" }
+            phase = "complete"
         } catch (error: Throwable) {
+            if (error is TimeoutCancellationException) readiness.timedOut()
             failure = "${error.javaClass.simpleName}: ${error.message}"
+            header["failurePhase"] = phase
+            header["failureAtNanos"] = SystemClock.elapsedRealtimeNanos()
+            header["failureStackTrace"] = error.stackTrace.take(32).map { it.toString() }
         } finally {
             startup.onLibraryDraw = null
             collectionReady = false
+            // All lifecycle state is owned/read on Main. Publication IO gets an immutable copy.
+            header["readinessEvidence"] = readiness.snapshot()
             withContext(NonCancellable + Dispatchers.IO) {
-                if (disposed && failure == null) failure = "Activity destroyed before publication"
+                if (disposed && failure == null) {
+                    failure = "Activity destroyed before publication"
+                    header["failurePhase"] = "publication"
+                    header["failureAtNanos"] = SystemClock.elapsedRealtimeNanos()
+                    header["failureStackTrace"] = emptyList<String>()
+                }
+                header["collectorPhase"] = phase
+                if (failure == null) {
+                    header["failurePhase"] = null
+                    header["failureAtNanos"] = null
+                    header["failureStackTrace"] = emptyList<String>()
+                }
                 header.putAll(ProfileMemoryAcceptanceProbe.processIdentity())
                 header["failure"] = failure
                 header["publicationScope"] = "raw-preservation-even-on-cancellation;not-a-success-event"
