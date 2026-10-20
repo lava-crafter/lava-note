@@ -164,6 +164,15 @@ class AnalyzerTest(unittest.TestCase):
             self.assertFalse(result["passed"])
             self.assertTrue(result["evidenceInsufficient"])
 
+    def test_closed_settle_hold_never_becomes_acceptance_when_mode_markers_removed(self):
+        for values in ({"closedSettleDiagnostics": True}, {"closedSettleDiagnosticContract": "phase6-closed-settle-v1"},
+                       {"closedSettleDiagnosticFinal": {"captures": []}}):
+            data = lifecycle_batch()
+            data.update(values)
+            result = m.analyze(data)["assessments"]["phase41cLifecycle"]
+            self.assertFalse(result["passed"])
+            self.assertTrue(result["evidenceInsufficient"])
+
     def test_registered_persistence_close_barrier_rejects_unfinished_work(self):
         d = lifecycle_batch()
         self.assertTrue(m.analyze(d)["assessments"]["phase41cLifecycle"]["passed"])

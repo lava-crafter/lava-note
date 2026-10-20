@@ -79,7 +79,7 @@ def _analyze(data, include_all_reasons=False):
                  "sdkBufferReferenceDiagnostics", "sdkNativePointerObserverDiagnostics", "naturalClosedFrameDiagnostics",
                   "inkGraphicsRetirementDiagnostics", "renderNodeTerminalHelperInitialized",
                     "nativeModelIsolationDiagnostics", "meshFormatCopyDiagnostics", "sdkFormatVariantDiagnostics",
-                    "nativeConstructionDiagnostics"):
+                    "nativeConstructionDiagnostics", "closedSettleDiagnostics"):
         value = data.get(flag, False)
         need(type(value) is bool, f"schema: {flag}")
         need(value is False, f"evidenceInsufficient: {flag} diagnostic is not acceptance evidence", True)
@@ -88,6 +88,8 @@ def _analyze(data, include_all_reasons=False):
     need(data.get("nativeConstructionDiagnosticContract") in (None, "") and
          not data.get("nativeConstructionDiagnosticFinal"),
          "evidenceInsufficient: native construction diagnostic is not acceptance evidence", True)
+    need(data.get("closedSettleDiagnosticContract") in (None, "") and not data.get("closedSettleDiagnosticFinal"),
+         "evidenceInsufficient: closed settle hold is not acceptance evidence", True)
     need(not data.get("inkGraphicsRetirementDiagnosticFinal"),
          "evidenceInsufficient: Graphics retirement diagnostic is not acceptance evidence", True)
     for i, record in enumerate(data.get("records", []) if isinstance(data.get("records", []), list) else []):

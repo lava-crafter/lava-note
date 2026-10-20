@@ -61,7 +61,7 @@ class MemoryAcceptanceScopesTest(unittest.TestCase):
         self.assertFalse(passed)
         self.assertIn("retrieved identity mismatch", analysis["reasons"])
 
-    def invoke(self, scope, mutate=lambda d: None, retrieval_code=0, terminal="measurement-focused-complete", diagnostics=False, sdk_observer=False, graphics_retirement=False, memory_calibration="none", diagnostic_mode="full"):
+    def invoke(self, scope, mutate=lambda d: None, retrieval_code=0, terminal="measurement-focused-complete", diagnostics=False, sdk_observer=False, graphics_retirement=False, memory_calibration="none", diagnostic_mode="full", closed_settle=False, extra_events=()):
         d = lifecycle_batch()
         d.update(lifecycleDiagnosticMode="none", lifecycleWeakReferenceDiagnostics=False, artGcProgressDiagnostics=False)
         for row in d["records"]:
@@ -72,7 +72,8 @@ class MemoryAcceptanceScopesTest(unittest.TestCase):
         event = {"runId": "r", "step": "profile-canvas-performance", "iteration": 1, "event": terminal}
         def command(*args, **kwargs):
             calls.append(args)
-            output = gzip.compress(json.dumps(d).encode()) if "gzip" in args else json.dumps(event) if "logcat" in args else json.dumps(d) if "cat" in args else "OK"
+            logcat = "\n".join(json.dumps(e) for e in [*extra_events, event])
+            output = gzip.compress(json.dumps(d).encode()) if "gzip" in args else logcat if "logcat" in args else json.dumps(d) if "cat" in args else "OK"
             return subprocess.CompletedProcess(args, retrieval_code if "gzip" in args or "cat" in args else 0, output, b"" if "gzip" in args else "")
         outer = run.run_profile_workload
         with tempfile.TemporaryDirectory() as tmp, patch.object(run, "command", side_effect=command), \
@@ -85,7 +86,8 @@ class MemoryAcceptanceScopesTest(unittest.TestCase):
                             lifecycle_reference_diagnostics=diagnostics,
                             memory_diagnostic_mode=diagnostic_mode, memory_calibration=memory_calibration,
                             memory_sdk_native_pointer_observer=sdk_observer,
-                            memory_ink_graphics_retirement=graphics_retirement)
+                            memory_ink_graphics_retirement=graphics_retirement,
+                            memory_closed_settle=closed_settle)
             analysis = json.loads((Path(tmp)/"phase41c-memory-1.analysis.json").read_text())
             events = [json.loads(line) for line in output.with_name("profile-canvas-performance.jsonl").read_text().splitlines()]
         return passed, analysis, events, calls
@@ -144,6 +146,58 @@ class MemoryAcceptanceScopesTest(unittest.TestCase):
         with patch.object(sys, 'argv', ['run.py', '--memory-ink-graphics-retirement']), \
                 patch.object(sys, 'stderr'), self.assertRaises(SystemExit):
             run.parse_args()
+
+    def test_closed_settle_requires_memory_only_without_other_interventions(self):
+        for kwargs in ({}, {"lifecycle_reference_diagnostics": True},
+                       {"lifecycle_reference_diagnostics": True, "memory_diagnostic_mode": "memory-only",
+                        "memory_calibration": "standard"},
+                       {"lifecycle_reference_diagnostics": True, "memory_diagnostic_mode": "memory-only",
+                        "memory_ink_graphics_retirement": True}):
+            with patch.object(run, "command") as cmd, self.assertRaises(ValueError):
+                run.run_profile_workload("adb", "s", "r", Path("unused"), "profile-canvas-performance",
+                    focused=True, focused_kind="memory", memory_closed_settle=True, **kwargs)
+            cmd.assert_not_called()
+        base = ["run.py", "--suite", "profile-canvas-performance", "--canvas-focused", "--canvas-focused-kind",
+                "memory", "--memory-closed-settle", "--memory-lifecycle-reference-probe"]
+        for extra in ([], ["--memory-diagnostic-mode", "full"],
+                      ["--memory-diagnostic-mode", "memory-only", "--memory-calibration", "standard"],
+                      ["--memory-diagnostic-mode", "memory-only", "--memory-ink-graphics-retirement"]):
+            with patch.object(sys, "argv", base + extra), patch.object(sys, "stderr"), self.assertRaises(SystemExit):
+                run.parse_args()
+        with patch.object(sys, "argv", base + ["--memory-diagnostic-mode", "memory-only"]):
+            self.assertTrue(run.parse_args().memory_closed_settle)
+
+    def test_closed_settle_dumps_once_per_ready_cycle_and_is_never_acceptance(self):
+        def echo(d):
+            d.update(lifecycleDiagnosticMode="memory-only", lifecycleReferenceDiagnostics=True,
+                     lifecycleWeakReferenceDiagnostics=False, artGcProgressDiagnostics=False,
+                     closedSettleDiagnostics=True)
+        ready = [{"runId": "r", "step": "profile-canvas-performance", "iteration": 1,
+                  "event": "memory-closed-settle-dump-ready", "cycle": cycle, "processId": 4242,
+                  "readyAtNanos": 1, "holdEndsAtNanos": 2} for cycle in (0, 0, 25)]
+        passed, _, events, calls = self.invoke("phase41c-lifecycle", echo, diagnostics=True,
+            diagnostic_mode="memory-only", closed_settle=True, extra_events=ready)
+        self.assertFalse(passed)
+        self.assertTrue(any("closedSettleDiagnostics" in c for c in calls))
+        self.assertEqual(2, sum(1 for c in calls if c[-3:] == ("dumpsys", "meminfo", "4242")))
+        self.assertEqual(2, sum(1 for c in calls if c[-2:] == ("gfxinfo", run.APP_PACKAGE)))
+        dumps = [e for e in events if e["event"] == "memory-closed-settle-host-dump"]
+        self.assertEqual([0, 25], [e["cycle"] for e in dumps])
+        self.assertTrue(all(len(d["sha256"]) == 64 for e in dumps for d in e["dumps"]))
+        analysis_event = next(e for e in events if e["event"] == "memory-analysis")
+        self.assertTrue(analysis_event["closedSettleDiagnostics"])
+        self.assertFalse(analysis_event["acceptanceEligible"])
+        passed, analysis, _, calls = self.invoke("phase41c-lifecycle", lambda d: d.update(closedSettleDiagnostics=True))
+        self.assertFalse(passed)
+        self.assertIn("retrieved identity mismatch", analysis["reasons"])
+        self.assertFalse(any("dumpsys" in c for c in calls))
+
+    def test_closed_settle_dump_records_timeout_and_rejects_malformed_ready(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIn("error", run.dump_closed_settle("adb", "s", {"cycle": 1, "processId": "x"}, Path(tmp), "pkg"))
+            with patch.object(run, "command", side_effect=subprocess.TimeoutExpired("adb", 6)):
+                result = run.dump_closed_settle("adb", "s", {"cycle": 1, "processId": 7}, Path(tmp), "pkg")
+        self.assertEqual(["timeout", "timeout"], [d["error"] for d in result["dumps"]])
 
     def test_default_joint_result_still_fails_absolute_budget(self):
         self.assertFalse(self.invoke("joint")[0])

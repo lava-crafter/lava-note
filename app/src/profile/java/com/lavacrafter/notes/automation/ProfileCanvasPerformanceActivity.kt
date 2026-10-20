@@ -134,7 +134,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             density = intent.getIntExtra("memoryDensity", 1000), acceptance = intent.getStringExtra("memoryAcceptance"),
             calibration = intent.getStringExtra("memoryCalibrationMode"), window = intent.getStringExtra("memoryDiagnosticWindow"),
             interfering = listOf("sdkNativePointerObserverDiagnostics", "inkGraphicsRetirementDiagnostics",
-                "measurementOverheadProbe", "phase6NativeAllocationHealth", "phase6RenderNodeHealth").any {
+                "measurementOverheadProbe", "phase6NativeAllocationHealth", "phase6RenderNodeHealth",
+                "closedSettleDiagnostics").any {
                 intent.getBooleanExtra(it, false)
             })
         val constructionCandidate = packageManager.getApplicationInfo(packageName,
@@ -149,7 +150,9 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             mode = intent.getStringExtra("lifecycleDiagnosticMode"), calibration = intent.getStringExtra("memoryCalibrationMode"),
             window = intent.getStringExtra("memoryDiagnosticWindow"), interfering = sdkFormatVariant != null ||
                 listOf("sdkNativePointerObserverDiagnostics", "inkGraphicsRetirementDiagnostics", "measurementOverheadProbe",
-                    "phase6NativeAllocationHealth", "phase6RenderNodeHealth").any { intent.getBooleanExtra(it, false) })
+                    "phase6NativeAllocationHealth", "phase6RenderNodeHealth", "closedSettleDiagnostics").any {
+                    intent.getBooleanExtra(it, false)
+                })
         if (constructionEnabled) {
             check(com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer == null)
             nativeConstructionCounter = ProfileNativeConstructionCounter(clockNanos = SystemClock::elapsedRealtimeNanos, readMemory = {
@@ -349,6 +352,9 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         }
         val graphicsRetirementRequested = intent.getBooleanExtra("inkGraphicsRetirementDiagnostics", false)
         require(!graphicsRetirementRequested || memoryMode) { "Graphics retirement diagnostics require memory workload" }
+        require(!intent.getBooleanExtra("closedSettleDiagnostics", false) || memoryMode) {
+            "Closed settle diagnostics require memory workload"
+        }
         memoryDiagnostics.graphicsRetirementEnabled(graphicsRetirementRequested)
         val sdkNativePointerObserverDiagnostics = intent.getBooleanExtra("sdkNativePointerObserverDiagnostics", false)
         require(!sdkNativePointerObserverDiagnostics || memoryMode) {
@@ -1862,6 +1868,14 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             android.os.Build.VERSION.SDK_INT >= 29) {
             ProfileClosedFrameProbe()
         } else null
+        val closedSettle = ProfileClosedSettleDiagnostic.resolve(
+            requested = intent.getBooleanExtra("closedSettleDiagnostics", false), mode = memoryDiagnostics,
+            calibrationEnabled = memoryCalibration.enabled, window = diagnosticWindow.wireName,
+            interfering = nativePointerObserverDiagnostics || graphicsRetirementEnabled || closeFrameProbe != null ||
+                nativeConstructionCounter != null || sdkFormatVariant != null ||
+                listOf("measurementOverheadProbe", "phase6NativeAllocationHealth", "phase6RenderNodeHealth").any {
+                    intent.getBooleanExtra(it, false)
+                })
         require(acceptance in setOf("joint", "phase41c-lifecycle"))
         val revisedLifecycle = acceptance == "phase41c-lifecycle"
         require(panes in 1..3)
@@ -1890,6 +1904,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             "nativeConstructionDiagnostics" to (nativeConstructionCounter != null),
             "nativeConstructionDiagnosticContract" to nativeConstructionCounter?.let { ProfileNativeConstructionDiagnostic.CONTRACT },
             "inkGraphicsRetirementDiagnostics" to graphicsRetirementEnabled,
+            "closedSettleDiagnostics" to (closedSettle != null),
+            "closedSettleDiagnosticContract" to closedSettle?.let { ProfileClosedSettleDiagnostic.CONTRACT },
             "artGcProgressDiagnostics" to (memoryDiagnostics.gcProgressEnabled || memoryCalibration.enabled),
             "naturalClosedFrameDiagnostics" to (closeFrameProbe != null),
             "naturalClosedFrameDiagnosticsSupported" to (android.os.Build.VERSION.SDK_INT >= 29),
@@ -2158,6 +2174,32 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                         "scope" to "incremental-graphics-retirement-not-acceptance",
                         "retirement" to snapshot.filterKeys { it != "byCycle" && it != "captures" }) + measuredProcessIdentity)
                 }
+                if (closedSettle?.selected(cycle) == true) {
+                    // Original closed checkpoint is already written. Hold the closed state and
+                    // read categories only; the host may dump meminfo/gfxinfo after dumpReady.
+                    val capture = closedSettle.hold(cycle, closeRequestedAtNanos,
+                        clock = SystemClock::elapsedRealtimeNanos,
+                        delayUntil = { target ->
+                            val waitMs = (target - SystemClock.elapsedRealtimeNanos() + 999_999L) / 1_000_000L
+                            if (waitMs > 0) kotlinx.coroutines.delay(waitMs)
+                        },
+                        read = {
+                            val info = android.os.Debug.MemoryInfo()
+                            android.os.Debug.getMemoryInfo(info)
+                            info.memoryStats.mapValues { it.value.toLongOrNull() } + mapOf(
+                                "nativeHeapAllocatedBytes" to android.os.Debug.getNativeHeapAllocatedSize(),
+                                "gcCount" to android.os.Debug.getRuntimeStat("art.gc.gc-count")?.toLongOrNull())
+                        },
+                        dumpReady = { readyAt ->
+                            event("memory-closed-settle-dump-ready", mapOf("cycle" to cycle,
+                                "closeRequestedAtNanos" to closeRequestedAtNanos, "readyAtNanos" to readyAt,
+                                "holdEndsAtNanos" to closeRequestedAtNanos +
+                                    ProfileClosedSettleDiagnostic.HOLD_END_MS * 1_000_000L,
+                                "contract" to ProfileClosedSettleDiagnostic.CONTRACT) + measuredProcessIdentity)
+                        })
+                    event("memory-closed-settle-diagnostic", mapOf("scope" to ProfileClosedSettleDiagnostic.SCOPE,
+                        "contract" to ProfileClosedSettleDiagnostic.CONTRACT) + capture + measuredProcessIdentity)
+                }
                 if (cycle >= 0) memoryCompletedCycles = cycle + 1
                 probe.publish(memoryCompletedCycles)
                 writeMeasurementCheckpoint()
@@ -2170,6 +2212,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             }.orEmpty()) + (closeFrameProbe?.let {
                 mapOf("naturalClosedFrameDiagnosticFinal" to (it.snapshot() + mapOf(
                     "snapshotAtNanos" to SystemClock.elapsedRealtimeNanos()))) }.orEmpty()) +
+                (closedSettle?.let { mapOf("closedSettleDiagnosticFinal" to it.snapshot()) }.orEmpty()) +
                 (graphicsRetirementProbe?.let { observer -> mapOf("inkGraphicsRetirementDiagnosticFinal" to
                     withContext(Dispatchers.Main) { observer.snapshot(29) }) }.orEmpty()))
             memoryProbe = null
