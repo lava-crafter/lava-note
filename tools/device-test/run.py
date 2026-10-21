@@ -2247,6 +2247,7 @@ def run_profile_workload(
     memory_calibration: str = "none",
     memory_closed_settle: bool = False,
     screen_vector_arm: str | None = None,
+    memory_closed_policy: str = "immediate",
 ) -> bool:
     """Start a profile-only workload and wait for its structured completion marker."""
     if suite not in PROFILE_SUITES:
@@ -2269,6 +2270,11 @@ def run_profile_workload(
     if memory_calibration not in ("none", "standard", "checkpoints-only"):
         raise ValueError("Invalid memory calibration mode")
     memory_mode = focused and focused_kind == "memory"
+    if memory_closed_policy not in ("immediate", "stable-v1") or (memory_closed_policy != "immediate" and not (
+            memory_mode and memory_acceptance == "phase41c-lifecycle" and not lifecycle_reference_diagnostics and
+            memory_calibration == "none" and not memory_closed_settle and not memory_sdk_native_pointer_observer and
+            not memory_ink_graphics_retirement and screen_vector_arm is None)):
+        raise ValueError("Stable closed policy requires non-diagnostic full lifecycle memory without interventions")
     if memory_calibration != "none" and not (memory_mode and lifecycle_reference_diagnostics and memory_diagnostic_mode == "memory-only"):
         raise ValueError("Memory calibration requires focused memory with memory-only lifecycle diagnostics")
     if lifecycle_reference_diagnostics and not memory_mode:
@@ -2373,6 +2379,8 @@ def run_profile_workload(
                 if memory_mode:
                     start_args += ["--ei", "memoryPanes", str(memory_panes), "--ei", "memoryDensity", str(memory_density),
                                    "--es", "memoryAcceptance", memory_acceptance]
+                    if memory_closed_policy != "immediate":
+                        start_args += ["--es", "closedMeasurementPolicy", memory_closed_policy]
                     if lifecycle_reference_diagnostics:
                         start_args += ["--ez", "lifecycleReferenceDiagnostics", "true",
                                         "--es", "lifecycleDiagnosticMode", memory_diagnostic_mode]
@@ -2497,7 +2505,8 @@ def run_profile_workload(
                             memory_data.get("sdkNativePointerObserverDiagnostics", False) is not memory_sdk_native_pointer_observer or \
                             memory_data.get("inkGraphicsRetirementDiagnostics", False) is not memory_ink_graphics_retirement or \
                             memory_data.get("closedSettleDiagnostics", False) is not memory_closed_settle or \
-                            memory_data.get("screenVectorForcePathRendering", False) is not (screen_vector_arm == "path"):
+                            memory_data.get("screenVectorForcePathRendering", False) is not (screen_vector_arm == "path") or \
+                            memory_data.get("closedMeasurementPolicy", "immediate") != memory_closed_policy:
                         memory_result = {"passed": False, "evidenceInsufficient": True, "reasons": ["retrieved identity mismatch"]}
                     elif memory_calibration != "none" and (memory_data.get("memoryCalibrationMode") != memory_calibration or memory_data.get("memoryCalibrationDiagnostics") is not True):
                         memory_result = {"passed": False, "evidenceInsufficient": True, "reasons": ["retrieved calibration identity mismatch"]}
@@ -2522,6 +2531,7 @@ def run_profile_workload(
                     "sdkNativePointerObserverDiagnostics": memory_sdk_native_pointer_observer,
                     "inkGraphicsRetirementDiagnostics": memory_ink_graphics_retirement,
                     "closedSettleDiagnostics": memory_closed_settle,
+                    "closedMeasurementPolicy": memory_closed_policy,
                     "measuredProcess": peak_identity,
                     "retrievalError": retrieval_error,
                     "retrievalTransport": "gzip-read-only-bounded",
@@ -3566,6 +3576,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--memory-closed-settle", action="store_true",
                         help="Diagnostic only: hold formal closed cycles 0-4/25-29 for 20s, read categories, "
                              "host dumpsys meminfo/gfxinfo at 12s; no GC/trim/release")
+    parser.add_argument("--memory-closed-policy", choices=("immediate", "stable-v1"), default="immediate",
+                        help="Future-only closed growth endpoints: preserve immediate checkpoint, require native/PSS/Graphics stability within 5s")
     parser.add_argument("--screen-vector-arm", choices=("default", "path"),
                         help="Diagnostic A/B only: screen history vector fallback default Mesh-capable or forced Path")
     parser.add_argument("--expected-physical-serial")
@@ -3605,6 +3617,12 @@ def parse_args() -> argparse.Namespace:
     if args.screen_vector_arm is not None and not (args.suite == "profile-canvas-performance" and
             args.canvas_focused and args.canvas_focused_kind in ("memory", "edit-cost", "motion")):
         parser.error("--screen-vector-arm requires a focused memory, edit-cost or motion workload")
+    if args.memory_closed_policy != "immediate" and not (args.suite == "profile-canvas-performance" and
+            args.canvas_focused and args.canvas_focused_kind == "memory" and args.memory_acceptance == "phase41c-lifecycle" and
+            not args.memory_lifecycle_reference_probe and args.memory_calibration == "none" and
+            not args.memory_closed_settle and not args.memory_sdk_native_pointer_observer and
+            not args.memory_ink_graphics_retirement and args.screen_vector_arm is None):
+        parser.error("--memory-closed-policy stable-v1 requires non-diagnostic full lifecycle memory without interventions")
     args.orientation = orientation_for_suite(args.suite, args.orientation)
     return args
 
@@ -3754,6 +3772,7 @@ def main() -> int:
                 memory_ink_graphics_retirement=getattr(args, "memory_ink_graphics_retirement", False),
                 memory_calibration=getattr(args, "memory_calibration", "none"),
                 memory_closed_settle=getattr(args, "memory_closed_settle", False),
+                memory_closed_policy=getattr(args, "memory_closed_policy", "immediate"),
                 screen_vector_arm=getattr(args, "screen_vector_arm", None),
             )
             if profile_workload else

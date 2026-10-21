@@ -121,6 +121,19 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         runId = intent.getStringExtra(EXTRA_RUN_ID).orEmpty()
         iteration = intent.getIntExtra(EXTRA_ITERATION, 1)
         val isolationKind = intent.getStringExtra("focusedKind")
+        // Reject incompatible policies before fixture/database preparation, not after a canvas opens.
+        ProfileClosedStability.resolve(intent.getStringExtra("closedMeasurementPolicy"),
+            allowed = isolationKind == "memory" && intent.getStringExtra("memoryAcceptance") == "phase41c-lifecycle" &&
+                intent.getStringExtra("lifecycleDiagnosticMode") in listOf(null, "none") &&
+                intent.getStringExtra("memoryCalibrationMode") in listOf(null, "none") &&
+                intent.getStringExtra("memoryDiagnosticWindow") in listOf(null, "none") &&
+                !intent.hasExtra("screenVectorForcePath") &&
+                (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0 &&
+                !listOf("lifecycleReferenceDiagnostics", "closedSettleDiagnostics", "nativeConstructionDiagnostics",
+                    "sdkNativePointerObserverDiagnostics", "inkGraphicsRetirementDiagnostics",
+                    "measurementOverheadProbe", "phase6NativeAllocationHealth", "phase6RenderNodeHealth").any {
+                    intent.getBooleanExtra(it, false)
+                } && !intent.hasExtra("sdkFormatVariantExpected"))
         if (intent.hasExtra("screenVectorForcePath")) {
             // Explicit A/B arm only; set before any canvas creates its screen vector renderer.
             val forcePath = intent.getBooleanExtra("screenVectorForcePath", false)
@@ -1889,6 +1902,10 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 })
         require(acceptance in setOf("joint", "phase41c-lifecycle"))
         val revisedLifecycle = acceptance == "phase41c-lifecycle"
+        val closedStability = ProfileClosedStability.resolve(intent.getStringExtra("closedMeasurementPolicy"),
+            allowed = revisedLifecycle && memoryDiagnostics == ProfileMemoryDiagnosticMode.NONE &&
+                !memoryCalibration.enabled && diagnosticWindow.wireName == "none" &&
+                closedSettle == null && nativeConstructionCounter == null && sdkFormatVariant == null)
         require(panes in 1..3)
         val file = File(requireNotNull(getExternalFilesDir(null)), "phase41c-memory-$runId-$iteration.json")
         val measuredProcessIdentity = ProfileMemoryAcceptanceProbe.processIdentity()
@@ -1904,7 +1921,12 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             "memoryDiagnosticWindow" to diagnosticWindow.wireName,
             "memoryCalibrationMode" to memoryCalibration.wireName,
             "renderNodeTerminalHelperInitialized" to renderNodeHelperInitialized,
-            "acceptanceRevision" to if (revisedLifecycle) "phase41c-lifecycle-v3" else "legacy-joint",
+            "acceptanceRevision" to if (closedStability != null) ProfileClosedStability.REVISION
+                else if (revisedLifecycle) "phase41c-lifecycle-v3" else "legacy-joint",
+            "closedMeasurementPolicy" to if (closedStability != null) ProfileClosedStability.POLICY else "immediate",
+            "closedStabilityContract" to closedStability?.let { ProfileClosedStability.CONTRACT },
+            "hwuiPurgeableAccounting" to ProfileClosedStability.PURGEABLE_ACCOUNTING,
+            "purgeableDeductedBytes" to 0L,
             "lifecycleReferenceDiagnostics" to intent.getBooleanExtra("lifecycleReferenceDiagnostics", false),
             "lifecycleDiagnosticMode" to memoryDiagnostics.wireName,
             "lifecycleWeakReferenceDiagnostics" to memoryDiagnostics.referencesEnabled,
@@ -2174,6 +2196,17 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                     "naturalClosedFrameDiagnostic" to (frames.snapshot() + mapOf(
                          "snapshotAtNanos" to SystemClock.elapsedRealtimeNanos()))) }.orEmpty()))
                 closeFrameProbe?.endClose(cycle)
+                closedStability?.let { stable ->
+                    val capture = stable.capture(cycle, closeRequestedAtNanos,
+                        clock = SystemClock::elapsedRealtimeNanos,
+                        delayUntil = { target ->
+                            val waitMs = (target - SystemClock.elapsedRealtimeNanos() + 999_999L) / 1_000_000L
+                            if (waitMs > 0) kotlinx.coroutines.delay(waitMs)
+                        }, read = { sequence -> probe.closedStabilitySample(sequence, closeRequestedAtNanos) })
+                    probe.preserveClosedStability(stable.snapshot())
+                    probe.publish(memoryCompletedCycles)
+                    check(capture["stable"] == true) { "Closed stability failed: ${capture["failureReason"]}" }
+                }
                 graphicsRetirementProbe?.let { observer ->
                     // Original closed checkpoint is already written. State access
                     // is on Main; no wait for a transaction/GC and no extra draw.

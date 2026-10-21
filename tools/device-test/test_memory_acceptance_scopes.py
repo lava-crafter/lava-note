@@ -61,7 +61,7 @@ class MemoryAcceptanceScopesTest(unittest.TestCase):
         self.assertFalse(passed)
         self.assertIn("retrieved identity mismatch", analysis["reasons"])
 
-    def invoke(self, scope, mutate=lambda d: None, retrieval_code=0, terminal="measurement-focused-complete", diagnostics=False, sdk_observer=False, graphics_retirement=False, memory_calibration="none", diagnostic_mode="full", closed_settle=False, extra_events=(), screen_vector_arm=None):
+    def invoke(self, scope, mutate=lambda d: None, retrieval_code=0, terminal="measurement-focused-complete", diagnostics=False, sdk_observer=False, graphics_retirement=False, memory_calibration="none", diagnostic_mode="full", closed_settle=False, extra_events=(), screen_vector_arm=None, closed_policy="immediate"):
         d = lifecycle_batch()
         d.update(lifecycleDiagnosticMode="none", lifecycleWeakReferenceDiagnostics=False, artGcProgressDiagnostics=False)
         for row in d["records"]:
@@ -87,10 +87,40 @@ class MemoryAcceptanceScopesTest(unittest.TestCase):
                             memory_diagnostic_mode=diagnostic_mode, memory_calibration=memory_calibration,
                             memory_sdk_native_pointer_observer=sdk_observer,
                             memory_ink_graphics_retirement=graphics_retirement,
-                            memory_closed_settle=closed_settle, screen_vector_arm=screen_vector_arm)
+                             memory_closed_settle=closed_settle, screen_vector_arm=screen_vector_arm,
+                             memory_closed_policy=closed_policy)
             analysis = json.loads((Path(tmp)/"phase41c-memory-1.analysis.json").read_text())
             events = [json.loads(line) for line in output.with_name("profile-canvas-performance.jsonl").read_text().splitlines()]
         return passed, analysis, events, calls
+
+    def test_stable_policy_cli_scope_and_interventions_fail_before_adb(self):
+        base = ["run.py", "--suite", "profile-canvas-performance", "--canvas-focused", "--canvas-focused-kind", "memory",
+                "--memory-acceptance", "phase41c-lifecycle", "--memory-closed-policy", "stable-v1"]
+        with patch.object(sys, "argv", base):
+            self.assertEqual("stable-v1", run.parse_args().memory_closed_policy)
+        for extra in (["--screen-vector-arm", "default"], ["--memory-lifecycle-reference-probe"],
+                      ["--memory-acceptance", "joint"], ["--memory-closed-policy", "unknown"]):
+            with patch.object(sys, "argv", base + extra), patch.object(sys, "stderr"), self.assertRaises(SystemExit):
+                run.parse_args()
+        for kwargs in ({"memory_acceptance": "joint"}, {"screen_vector_arm": "default"},
+                       {"lifecycle_reference_diagnostics": True}, {"memory_closed_settle": True}):
+            options = dict(focused=True, focused_kind="memory", memory_acceptance="phase41c-lifecycle",
+                           memory_closed_policy="stable-v1") | kwargs
+            with patch.object(run, "command") as cmd, self.assertRaises(ValueError):
+                run.run_profile_workload("adb", "s", "r", Path("unused"), "profile-canvas-performance", **options)
+            cmd.assert_not_called()
+
+    def test_stable_policy_really_launched_and_retrieved_exactly_no_legacy_fallback(self):
+        from test_closed_memory_policy import stable_batch
+        def stable(d):
+            d.clear(); d.update(stable_batch())
+            d.update(lifecycleDiagnosticMode="none", lifecycleWeakReferenceDiagnostics=False, artGcProgressDiagnostics=False)
+        passed, analysis, events, calls = self.invoke("phase41c-lifecycle", stable, closed_policy="stable-v1")
+        self.assertTrue(passed, analysis)
+        self.assertTrue(any("closedMeasurementPolicy" in c and "stable-v1" in c for c in calls))
+        self.assertEqual("stable-v1", next(e for e in events if e["event"] == "memory-analysis")["closedMeasurementPolicy"])
+        self.assertFalse(self.invoke("phase41c-lifecycle", closed_policy="stable-v1")[0])
+        self.assertFalse(self.invoke("phase41c-lifecycle", stable)[0])
 
     def test_lifecycle_selection_keeps_joint_failure_and_absolute_budget_evidence(self):
         passed, analysis, events, calls = self.invoke("phase41c-lifecycle")

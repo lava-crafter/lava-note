@@ -31,6 +31,11 @@ class BaselineIsolationTest(unittest.TestCase):
     def test_release_without_automation_allowed(self):
         self.assertEqual(self.run_check(b"production-only", release=True).returncode, 0)
 
+    def test_stable_closed_collectors_are_profile_only(self):
+        for marker in (b"ProfileClosedStability", b"phase6-closed-stability-v1", b"phase41c-lifecycle-stable-closed-v1"):
+            self.assertEqual(self.run_check(marker).returncode, 0)
+            self.assertNotEqual(self.run_check(marker, release=True).returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

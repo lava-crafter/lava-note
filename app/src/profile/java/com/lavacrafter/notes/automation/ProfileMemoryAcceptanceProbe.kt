@@ -37,6 +37,7 @@ internal class ProfileMemoryAcceptanceProbe(
     private var publishCount = 0L
     private var recordCount = 0L
     private var encodedChars = 0L
+    private var closedStabilityEvidence: Map<String, Any?>? = null
 
     init {
         if (calibration.periodicSamples) executor.scheduleWithFixedDelay({
@@ -66,11 +67,39 @@ internal class ProfileMemoryAcceptanceProbe(
         }
     }
 
+    suspend fun closedStabilitySample(sequence: Int, closeRequestedAtNanos: Long): ProfileClosedStability.Sample =
+        withContext(Dispatchers.IO) {
+            synchronized(lock) {
+                val row = append("closed-stability-sample", true, mapOf(
+                    "stabilitySequence" to sequence, "closeRequestedAtNanos" to closeRequestedAtNanos))
+                fun number(value: Any?) = (value as? Number)?.toLong()
+                @Suppress("UNCHECKED_CAST") val a = row["allocator"] as Map<String, Any?>
+                @Suppress("UNCHECKED_CAST") val l = row["allocationLifetime"] as Map<String, Any?>
+                val closed = window.second == "closed" && row["accountingCoherent"] == true &&
+                    row["collectionWindowStable"] == true &&
+                    listOf("grantedBytes", "retiredBytes", "leaseCount").all { number(a[it]) == 0L } &&
+                    listOf("actualAllocatedBytes", "delayedRetirementBytes").all { number(l[it]) == 0L } &&
+                    number(l["allocationCount"]) != null && number(l["allocationCount"]) == number(l["physicalReleaseCount"]) &&
+                    listOf("pendingPersistenceJobs", "persistenceFailureEvents", "persistenceCancellationEvents",
+                        "measurementOverflowCount").all { number(row[it]) == 0L }
+                ProfileClosedStability.Sample(
+                    row.getValue("collectionStartedAtNanos") as Long,
+                    row.getValue("collectionEndedAtNanos") as Long,
+                    row.getValue("nativeHeapAllocatedBytes") as Long,
+                    row.getValue("pssKb") as Long, row.getValue("graphicsKb") as Long, closed)
+            }
+        }
+
+    fun preserveClosedStability(snapshot: Map<String, Any?>) {
+        synchronized(lock) { closedStabilityEvidence = snapshot }
+    }
+
     suspend fun publish(completedCycles: Int, error: String? = null,
         extraHeader: Map<String, Any?> = emptyMap()) = withContext(Dispatchers.IO) {
         synchronized(lock) {
             if (error != null) failure = error
-            val value = header + extraHeader + mapOf(
+            val value = header + extraHeader +
+                (closedStabilityEvidence?.let { mapOf("closedStabilityFinal" to it) }.orEmpty()) + mapOf(
                 "completedCycles" to completedCycles, "failure" to failure,
                 "peakScope" to "controlled-lifetime;native-pss-sampled;rss-kernel-high-water",
                 "nativePollDelayMs" to 50, "pssPollTargetMs" to 500,
@@ -95,7 +124,7 @@ internal class ProfileMemoryAcceptanceProbe(
         }
     }
 
-    private fun append(kind: String, pss: Boolean, extra: Map<String, Any?> = emptyMap()) {
+    private fun append(kind: String, pss: Boolean, extra: Map<String, Any?> = emptyMap()): Map<String, Any?> {
         val (cycle, stage) = window
         val collectionStartedAtNanos = SystemClock.elapsedRealtimeNanos()
         val status = File("/proc/self/status").readLines().associate { line ->
@@ -109,6 +138,13 @@ internal class ProfileMemoryAcceptanceProbe(
         val at = SystemClock.elapsedRealtimeNanos()
         val native = Debug.getNativeHeapAllocatedSize()
         val totalPss = if (pss) Debug.getPss() else null
+        // Only the explicit future measurement policy reads categories here. Full PSS remains
+        // unmodified; Graphics is an additional, non-atomic Android accounting observation.
+        val graphics = if (kind == "closed-stability-sample") {
+            val info = Debug.MemoryInfo()
+            Debug.getMemoryInfo(info)
+            requireNotNull(info.getMemoryStat("summary.graphics")?.toLongOrNull())
+        } else null
         val ended = SystemClock.elapsedRealtimeNanos()
         // Opt-in observation after the original raw collection interval; never
         // requests GC or claims a GC event implies finalizer/native completion.
@@ -162,7 +198,8 @@ internal class ProfileMemoryAcceptanceProbe(
             "nativeConstructionDiagnostic" to if (kind == "checkpoint")
                 (com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer as? ProfileNativeConstructionCounter)?.snapshot()
                 else null,
-        ) + ProfileCanvasAutomationBridge.persistenceOutcomeSnapshot() + extra + (references?.let { mapOf("lifecycleReferences" to it) }.orEmpty()) +
+        ) + (graphics?.let { mapOf("graphicsKb" to it) }.orEmpty()) +
+            ProfileCanvasAutomationBridge.persistenceOutcomeSnapshot() + extra + (references?.let { mapOf("lifecycleReferences" to it) }.orEmpty()) +
             (diagnosticMemory?.let { mapOf("lifecycleDiagnosticMemory" to it) }.orEmpty()) +
             (if (calibration.enabled) mapOf("calibrationCost" to mapOf(
                 "collectionNanos" to ended - collectionStartedAtNanos,
@@ -184,6 +221,7 @@ internal class ProfileMemoryAcceptanceProbe(
         profileClosedMemoryDiagnosticEvent(diagnosticMode, kind, stage, cycle, header, diagnosticMemory)?.let {
             android.util.Log.i("LavaProfileCanvas", JSONObject(it).toString())
         }
+        return record
     }
 
     override fun close() {

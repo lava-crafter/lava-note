@@ -10,6 +10,7 @@ import json
 import math
 import statistics
 from pathlib import Path
+from closed_memory_policy import POLICY, REVISION as STABILITY_REVISION, PURGEABLE_ACCOUNTING, audit_closed_stability
 
 STAGES = ("open", "cold", "warm", "scale675", "scale10", "edit", "hidden", "restored", "trim", "closed")
 MIB = 1024 * 1024
@@ -52,7 +53,24 @@ def _analyze(data, include_all_reasons=False):
              for r in (data.get("records", []) if isinstance(data.get("records", []), list) else [])):
         need(False, "evidenceInsufficient: persistence outcome events lack scope", True)
     is_v2 = contract == "phase41c-memory-v2"
-    revised = data.get("acceptanceRevision") == "phase41c-lifecycle-v3"
+    policy = data.get("closedMeasurementPolicy", "immediate")
+    stable = policy == POLICY
+    need(type(policy) is str and policy in ("immediate", POLICY), "schema: closed measurement policy")
+    revised = data.get("acceptanceRevision") in ("phase41c-lifecycle-v3", STABILITY_REVISION)
+    need((data.get("acceptanceRevision") == STABILITY_REVISION) is stable,
+         "evidenceInsufficient: closed policy/revision mismatch", True)
+    need(data.get("hwuiPurgeableAccounting", PURGEABLE_ACCOUNTING) == PURGEABLE_ACCOUNTING,
+         "schema: HWUI purgeable must remain included without deduction")
+    need(type(data.get("purgeableDeductedBytes", 0)) is int and data.get("purgeableDeductedBytes", 0) == 0,
+         "schema: HWUI purgeable deduction must be zero")
+    stable_closed = []
+    if stable:
+        stability_errors, stable_closed = audit_closed_stability(data)
+        for error in stability_errors:
+            need(False, error, True)
+    else:
+        need(data.get("closedStabilityContract") in (None, "") and not data.get("closedStabilityFinal"),
+             "evidenceInsufficient: stable closed evidence lacks selected method", True)
     if revised:
         need(data.get("persistenceCompletionScope") == "production-jobs-within-original-close-window-v1",
              "evidenceInsufficient: revised lifecycle persistence completion scope is not registered", True)
@@ -139,7 +157,7 @@ def _analyze(data, include_all_reasons=False):
         prefix = f"record[{i}]"
         if not isinstance(r, dict): reasons.append(f"schema: {prefix} object"); continue
         kind, cyc, stage, t = r.get("kind"), r.get("cycle"), r.get("stage"), r.get("atNanos")
-        need(kind in ("sample", "checkpoint"), f"schema: {prefix}.kind")
+        need(kind in (("sample", "checkpoint", "closed-stability-sample") if stable else ("sample", "checkpoint")), f"schema: {prefix}.kind")
         need(_integer(t, True), f"schema: {prefix}.atNanos")
         need(type(cyc) is int and cyc in (-2, -1, *range(30)), f"schema: {prefix}.cycle")
         need(type(stage) is str and stage in STAGES, f"schema: {prefix}.stage")
@@ -296,7 +314,8 @@ def _analyze(data, include_all_reasons=False):
             if not isinstance(r, dict): continue
             value = r.get(metric)
             if _integer(value, True): need(value <= (cap//1024 if metric.endswith("Kb") else cap) + allowance, f"hardlimitfail: {metric} bound",scope="systemBudget")
-    closed = [r for c,s,k,r in valid if s == "closed" and k == "checkpoint"]
+    immediate_closed = [r for c,s,k,r in valid if s == "closed" and k == "checkpoint"]
+    closed = stable_closed if stable else immediate_closed
     first = [r for r in closed if r.get("cycle") in range(5) and _integer(r.get("nativeHeapAllocatedBytes"), True) and _integer(r.get("pssKb"), True)]
     last = [r for r in closed if r.get("cycle") in range(25,30) and _integer(r.get("nativeHeapAllocatedBytes"), True) and _integer(r.get("pssKb"), True)]
     need(len(first) == 5 and len(last) == 5,
@@ -332,6 +351,8 @@ def _analyze(data, include_all_reasons=False):
                     stageAcceptanceAsserted=False),
                 "fullHighQuality": result_for(scoped["quality"])},
             "acceptanceRevision": data.get("acceptanceRevision", "legacy-joint"),
+            **({"closedMeasurementPolicy": policy, "hwuiPurgeableAccounting": PURGEABLE_ACCOUNTING, "purgeableDeductedBytes": 0}
+               if "closedMeasurementPolicy" in data or "hwuiPurgeableAccounting" in data else {}),
              "reasons": reasons if include_all_reasons else reasons[:15], "metrics": {"nativeGrowthBytes": nd, "pssGrowthKb": pd,
             "observedMax":maxima,"pssScope": "sampled-upper-observation", "rssScope": "rss-kernel-high-water", "allocationScope": "controlled-lifetime"}}
 
@@ -348,12 +369,13 @@ def _analyze_matrix(batches):
     reasons=[]
     if not isinstance(batches, list): batches=[]; reasons.append("schema: matrix must be list")
     keys, runs, processes, fixtures = set(), set(), set(), {}
-    contracts, geometries = set(), {}
+    contracts, geometries, policies = set(), {}, set()
     results=[]
     for b in batches:
         if not isinstance(b, dict): reasons.append("schema: batch object"); continue
         result=analyze(b); results.append(result)
         contracts.add(b.get("contract"))
+        policies.add(b.get("closedMeasurementPolicy", "immediate"))
         key=(b.get("paneCount"),b.get("density"))
         try: keys.add(key)
         except TypeError: reasons.append("schema: malformed pane/density key"); continue
@@ -373,6 +395,7 @@ def _analyze_matrix(batches):
     expected={(p,d) for p in (1,2,3) for d in (1000,5000)}
     if keys != expected: reasons.append("evidenceInsufficient: matrix groups must be six pane/density pairs")
     if len(contracts) > 1: reasons.append("schema: matrix contracts must not be mixed")
+    if len(policies) > 1: reasons.append("schema: matrix closed measurement policies must not be mixed")
     for key in expected:
         if sum(isinstance(b,dict) and (b.get("paneCount"),b.get("density"))==key for b in batches) != 3:
             reasons.append(f"evidenceInsufficient: group {key} requires three batches")
