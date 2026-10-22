@@ -21,6 +21,8 @@ class ProfileClosedSettleDiagnosticTest {
             { ProfileClosedSettleDiagnostic.resolve(true, ProfileMemoryDiagnosticMode.FULL, false, "none", false) },
             { ProfileClosedSettleDiagnostic.resolve(true, ProfileMemoryDiagnosticMode.MEMORY_ONLY, true, "none", false) },
             { ProfileClosedSettleDiagnostic.resolve(true, ProfileMemoryDiagnosticMode.MEMORY_ONLY, false, "native-owner", false) },
+            { ProfileClosedSettleDiagnostic.resolve(true, ProfileMemoryDiagnosticMode.MEMORY_ONLY, false, "single-cycle", false) },
+            { ProfileClosedSettleDiagnostic.resolve(true, ProfileMemoryDiagnosticMode.MEMORY_ONLY, false, "extended-60", true) },
             { ProfileClosedSettleDiagnostic.resolve(true, ProfileMemoryDiagnosticMode.MEMORY_ONLY, false, "none", true) },
         )
         rejected.forEach { attempt ->
@@ -38,6 +40,21 @@ class ProfileClosedSettleDiagnosticTest {
             plan.hold(0, 0L, { now }, { now = maxOf(now, it) }, { values(1L) }, { })
             fail("Captured the same cycle twice")
         } catch (_: IllegalArgumentException) { }
+    }
+
+    @Test fun extendedWindowUsesV2StrideAndLastCycleOnly() = runBlocking {
+        val plan = requireNotNull(ProfileClosedSettleDiagnostic.resolve(
+            requested = true, mode = ProfileMemoryDiagnosticMode.MEMORY_ONLY,
+            calibrationEnabled = false, window = "extended-60", interfering = false))
+        assertEquals(ProfileClosedSettleDiagnostic.EXTENDED_CONTRACT, plan.contract)
+        assertEquals(listOf(0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 59), (-2 until 60).filter(plan::selected))
+        var now = 0L
+        plan.hold(55, 0L, { now }, { now = maxOf(now, it) }, { values(1L) }, { })
+        val snapshot = plan.snapshot()
+        assertEquals("phase6-closed-settle-v2", snapshot["contract"])
+        assertEquals(ProfileClosedSettleDiagnostic.OFFSETS_MS, snapshot["offsetsMs"])
+        assertEquals(ProfileClosedSettleDiagnostic.HOLD_END_MS, snapshot["holdEndMs"])
+        assertEquals(ProfileClosedSettleDiagnostic.CONTRACT, plan().contract)
     }
 
     @Test fun skipsPastOffsetsSignalsDumpAfterTwelveSecondReadAndHoldsToTwenty() = runBlocking {

@@ -377,6 +377,14 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         require(!intent.getBooleanExtra("closedSettleDiagnostics", false) || memoryMode) {
             "Closed settle diagnostics require memory workload"
         }
+        require(diagnosticWindow.wireName != ProfileMemoryDiagnosticWindow.EXTENDED_60 ||
+            intent.getBooleanExtra("closedSettleDiagnostics", false)) {
+            "The extended window exists only for the closed settle trend"
+        }
+        if (diagnosticWindow.keepsScreenOn) withContext(Dispatchers.Main) {
+            // Injected stylus input is not user activity, so the screen timeout would end the run.
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
         memoryDiagnostics.graphicsRetirementEnabled(graphicsRetirementRequested)
         val sdkNativePointerObserverDiagnostics = intent.getBooleanExtra("sdkNativePointerObserverDiagnostics", false)
         require(!sdkNativePointerObserverDiagnostics || memoryMode) {
@@ -1919,6 +1927,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             "fixture" to fixtureCatalog.getValue(noteId), "refreshRateHz" to display?.refreshRate,
             "trajectoryVersion" to "phase41c-memory-programmatic-v2", "warmupCycles" to diagnosticWindow.warmupCycles,
             "memoryDiagnosticWindow" to diagnosticWindow.wireName,
+            "keepScreenOnFlag" to diagnosticWindow.keepsScreenOn,
             "memoryCalibrationMode" to memoryCalibration.wireName,
             "renderNodeTerminalHelperInitialized" to renderNodeHelperInitialized,
             "acceptanceRevision" to if (closedStability != null) ProfileClosedStability.REVISION
@@ -1940,7 +1949,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             "closedSettleDiagnostics" to (closedSettle != null),
             "screenVectorForcePathRendering" to
                 com.lavacrafter.notes.performance.ScreenVectorRenderingDiagnostics.forcePathRendering,
-            "closedSettleDiagnosticContract" to closedSettle?.let { ProfileClosedSettleDiagnostic.CONTRACT },
+            "closedSettleDiagnosticContract" to closedSettle?.contract,
             "artGcProgressDiagnostics" to (memoryDiagnostics.gcProgressEnabled || memoryCalibration.enabled),
             "naturalClosedFrameDiagnostics" to (closeFrameProbe != null),
             "naturalClosedFrameDiagnosticsSupported" to (android.os.Build.VERSION.SDK_INT >= 29),
@@ -2241,10 +2250,10 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                                 "closeRequestedAtNanos" to closeRequestedAtNanos, "readyAtNanos" to readyAt,
                                 "holdEndsAtNanos" to closeRequestedAtNanos +
                                     ProfileClosedSettleDiagnostic.HOLD_END_MS * 1_000_000L,
-                                "contract" to ProfileClosedSettleDiagnostic.CONTRACT) + measuredProcessIdentity)
+                                "contract" to closedSettle.contract) + measuredProcessIdentity)
                         })
                     event("memory-closed-settle-diagnostic", mapOf("scope" to ProfileClosedSettleDiagnostic.SCOPE,
-                        "contract" to ProfileClosedSettleDiagnostic.CONTRACT) + capture + measuredProcessIdentity)
+                        "contract" to closedSettle.contract) + capture + measuredProcessIdentity)
                 }
                 if (cycle >= 0) memoryCompletedCycles = cycle + 1
                 probe.publish(memoryCompletedCycles)

@@ -6,7 +6,10 @@ package com.lavacrafter.notes.automation
  * a cache purge or any release. Holding delays the next cycle, so a run that enables it is
  * diagnostic only. Offsets already past when the hold starts are skipped, not read late.
  */
-internal class ProfileClosedSettleDiagnostic private constructor(private val cycles: Set<Int>) {
+internal class ProfileClosedSettleDiagnostic private constructor(
+    private val cycles: Set<Int>,
+    val contract: String,
+) {
     private val captures = linkedMapOf<Int, Map<String, Any?>>()
 
     fun selected(cycle: Int): Boolean = cycle in cycles && cycle !in captures
@@ -56,13 +59,14 @@ internal class ProfileClosedSettleDiagnostic private constructor(private val cyc
     }
 
     fun snapshot(): Map<String, Any?> = mapOf(
-        "contract" to CONTRACT, "scope" to SCOPE, "selectedCycles" to cycles.sorted(),
+        "contract" to contract, "scope" to SCOPE, "selectedCycles" to cycles.sorted(),
         "offsetsMs" to OFFSETS_MS, "dumpReadyMs" to DUMP_READY_MS, "holdEndMs" to HOLD_END_MS,
         "captures" to captures.values.toList(),
     )
 
     companion object {
         const val CONTRACT = "phase6-closed-settle-v1"
+        const val EXTENDED_CONTRACT = "phase6-closed-settle-v2"
         const val SCOPE = "opt-in-closed-hold;reads-only;no-gc-trim-draw-or-release;delays-next-cycle;not-acceptance"
         const val DUMP_READY_MS = 12_000L
         const val HOLD_END_MS = 20_000L
@@ -75,6 +79,8 @@ internal class ProfileClosedSettleDiagnostic private constructor(private val cyc
             "summary.private-other", "summary.total-pss", "nativeHeapAllocatedBytes", "gcCount")
         val ROW_COLUMNS = listOf("targetOffsetMs", "readStartedOffsetNanos", "readDurationNanos") + COLUMNS
         val CYCLES: Set<Int> = (0..4).toSet() + (25..29)
+        // Same hold at a fixed stride over 0..59, plus the last cycle, for a saturation trend.
+        val EXTENDED_CYCLES: Set<Int> = (0 until 60 step 5).toSet() + 59
 
         fun resolve(
             requested: Boolean,
@@ -86,9 +92,12 @@ internal class ProfileClosedSettleDiagnostic private constructor(private val cyc
             if (!requested) return null
             require(mode == ProfileMemoryDiagnosticMode.MEMORY_ONLY) { "Closed settle hold requires memory-only diagnostics" }
             require(!calibrationEnabled) { "Closed settle hold cannot be combined with memory calibration" }
-            require(window == "none") { "Closed settle hold requires the full 2+30 cycle window" }
             require(!interfering) { "Closed settle hold cannot be combined with another diagnostic intervention" }
-            return ProfileClosedSettleDiagnostic(CYCLES)
+            return when (window) {
+                "none" -> ProfileClosedSettleDiagnostic(CYCLES, CONTRACT)
+                ProfileMemoryDiagnosticWindow.EXTENDED_60 -> ProfileClosedSettleDiagnostic(EXTENDED_CYCLES, EXTENDED_CONTRACT)
+                else -> throw IllegalArgumentException("Closed settle hold requires the full 2+30 or extended 2+60 window")
+            }
         }
     }
 }
