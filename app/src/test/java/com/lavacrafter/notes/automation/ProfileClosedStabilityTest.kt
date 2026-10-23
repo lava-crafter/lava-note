@@ -25,6 +25,17 @@ class ProfileClosedStabilityTest {
         capture to samples
     }
 
+    @Test fun waitUntilNeverReturnsBeforeTargetWhenDelaysWakeEarly() = runBlocking {
+        var now = 0L
+        val requested = mutableListOf<Long>()
+        val target = 250 * ms
+        // Each delay wakes 0.2 ms early, as observed on device (sample 0.167 ms before its slot).
+        ProfileClosedStability.waitUntil(target, { now }) { delayMs -> requested += delayMs; now += delayMs * ms - 200_000L }
+        assertTrue(now >= target)
+        assertEquals(listOf(250L, 1L), requested)
+        ProfileClosedStability.waitUntil(target, { now }) { error("already past target") }
+    }
+
     @Test fun immediateDefaultAndUnknownOrInterferingPolicyRejected() {
         assertNull(ProfileClosedStability.resolve(null, false))
         assertNull(ProfileClosedStability.resolve("immediate", false))

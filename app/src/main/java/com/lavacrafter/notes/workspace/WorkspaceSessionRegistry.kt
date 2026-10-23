@@ -39,7 +39,7 @@ internal class WorkspaceSessionRegistry(
 
     fun prune(state: WorkspaceState) {
         (documentStates.keys - state.documents.keys).forEach { noteId ->
-            documentStates[noteId]?.unloadHeavyweightState()
+            documentStates[noteId]?.unloadHeavyweightState(retainPageModels = true)
         }
         documentStates.keys.retainAll(state.documents.keys)
         tabStates.keys.retainAll(state.tabs.keys)
@@ -49,7 +49,7 @@ internal class WorkspaceSessionRegistry(
     fun prune(managerState: WorkspaceManagerState) {
         val retainedDocumentIds = managerState.workspaces.values.flatMap { it.documents.keys }.toSet()
         (documentStates.keys - retainedDocumentIds).forEach { noteId ->
-            documentStates[noteId]?.unloadHeavyweightState()
+            documentStates[noteId]?.unloadHeavyweightState(retainPageModels = true)
         }
         documentStates.keys.retainAll(retainedDocumentIds)
         tabStates.keys.retainAll(

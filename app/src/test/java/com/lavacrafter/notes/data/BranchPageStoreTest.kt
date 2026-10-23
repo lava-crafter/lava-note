@@ -188,6 +188,47 @@ class BranchPageStoreTest {
     }
 
     @Test
+    fun `compaction keeps content revision while content writes advance it`() {
+        val pages = pages()
+        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
+        store.replaceFromLegacy(
+            noteId, branchId, pages, listOf(strokeData(1, pages[0])), emptyList(), emptyList(),
+            pendingOperationCount = 0,
+        )
+        val published = store.readManifest(noteId, branchId)
+        assertEquals(published.revision, published.effectiveContentRevision)
+
+        store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.ADD, testStroke(2, pages[0]))))
+        val edited = store.readManifest(noteId, branchId)
+        assertEquals(edited.revision, edited.effectiveContentRevision)
+        assertTrue(edited.effectiveContentRevision > published.effectiveContentRevision)
+
+        store.compact(noteId, branchId)
+        val compacted = store.readManifest(noteId, branchId)
+        assertTrue(compacted.revision > edited.revision)
+        assertEquals(edited.effectiveContentRevision, compacted.effectiveContentRevision)
+        assertEquals(listOf(1, 2), store.readPageStrokeData(noteId, branchId, pages[0].pageId).map { it.id })
+
+        store.replaceMathPage(noteId, branchId, pages[1].pageIndex, emptyList())
+        val mathChanged = store.readManifest(noteId, branchId)
+        assertEquals(mathChanged.revision, mathChanged.effectiveContentRevision)
+    }
+
+    @Test
+    fun `manifest written before content revision existed treats revision as content revision`() {
+        val legacy = PageStoreManifestSnapshot(branchId = branchId, revision = 7L, pages = pages())
+        val decoded = ProtoBuf.decodeFromByteArray(
+            PageStoreManifestSnapshot.serializer(),
+            ProtoBuf.encodeToByteArray(PageStoreManifestSnapshot.serializer(), legacy),
+        )
+
+        assertEquals(0L, decoded.contentRevision)
+        assertEquals(7L, decoded.effectiveContentRevision)
+        val compacted = decoded.copy(revision = 8L, contentRevision = decoded.effectiveContentRevision)
+        assertEquals(7L, compacted.effectiveContentRevision)
+    }
+
+    @Test
     fun `published generation ignores old committed transactions after interrupted pruning`() {
         val pages = pages()
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)

@@ -278,6 +278,47 @@ class PageOperationsTest {
     }
 
     @Test
+    fun previewAndCompactionReuseCurrentSessionPagesInsteadOfRebuilding() = runBlocking {
+        val branchId = DEFAULT_NOTE_BRANCH_ID
+        val first = repository.loadPageContents(noteId).single()
+        repository.loadPage(noteId, branchId, 0) // Migrate to page storage.
+        val rebuilds = mutableListOf<Long>()
+        com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer =
+            object : com.lavacrafter.notes.performance.NativeConstructionDiagnosticSink {
+                override fun pageStarted(noteId: Long, branchId: String, pageId: Long): Long {
+                    rebuilds += pageId
+                    return rebuilds.size.toLong()
+                }
+                override fun pageFinished(ticket: Long, rebuiltStrokes: Int, failed: Boolean, cancelled: Boolean) = Unit
+                override fun rendererCreated(kind: String): Long = 0L
+                override fun rendererClosed(ticket: Long) = Unit
+            }
+        val session = repository.openDocumentSession(noteId, branchId)
+        try {
+            val demand = DocumentPageDemand("pane", setOf(first.pageId), motion = DocumentViewportMotion.PowerSaver)
+            session.updateDemand(demand)
+            assertEquals(listOf(first.pageId), rebuilds)
+
+            repository.refreshPreview(noteId, branchId)
+            repository.appendClear(noteId, branchId)
+            repository.refreshPreview(noteId, branchId) // Content changed: the session page is stale.
+            assertEquals(listOf(first.pageId, first.pageId), rebuilds)
+
+            session.updateDemand(demand)
+            repository.compact(noteId, branchId, emptyList())
+            session.updateDemand(demand) // Compaction alone keeps the session page.
+            assertEquals(3, rebuilds.size)
+
+            session.close()
+            repository.refreshPreview(noteId, branchId)
+            assertEquals(4, rebuilds.size)
+        } finally {
+            session.close()
+            com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer = null
+        }
+    }
+
+    @Test
     fun pageStoreCompactionAlsoBoundsLegacyLogAndCanRecoverInterruptedLegacyRewrite() = runBlocking {
         val branchId = DEFAULT_NOTE_BRANCH_ID
         val first = repository.loadPageContents(noteId).single()

@@ -81,6 +81,19 @@ internal class ProfileClosedStability {
         const val RANGE_BYTES = 4_194_304L
         const val RANGE_KB = 4_096L
 
+        /**
+         * Suspends until [clock] has reached [target]. A millisecond delay runs on the uptime
+         * clock and can wake a fraction of a millisecond before the elapsed-realtime target,
+         * which the cadence rule correctly rejects; re-check rather than trust one delay.
+         */
+        suspend fun waitUntil(target: Long, clock: () -> Long, delayMs: suspend (Long) -> Unit) {
+            while (true) {
+                val remaining = target - clock()
+                if (remaining <= 0L) return
+                delayMs(((remaining + 999_999L) / 1_000_000L).coerceAtLeast(1L))
+            }
+        }
+
         fun resolve(policy: String?, allowed: Boolean): ProfileClosedStability? {
             require(policy == null || policy in setOf("immediate", POLICY)) { "Unknown closed measurement policy" }
             if (policy == null || policy == "immediate") return null

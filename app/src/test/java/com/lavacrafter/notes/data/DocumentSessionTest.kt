@@ -122,6 +122,110 @@ class DocumentSessionTest {
     }
 
     @Test
+    fun `storage-only revision keeps ready pages and content revision reloads them`() = runBlocking {
+        val loads = mutableListOf<Long>()
+        var revision = 1L
+        var contentRevision = 1L
+        val session = PageBackedDocumentSession(
+            noteId = 9L,
+            branchId = "main",
+            manifestLoader = {
+                NoteManifest(9L, "main", revision, pages, listOf(defaultNoteBranch()), 0, contentRevision = contentRevision)
+            },
+            pageLoader = { _, pageId ->
+                loads += pageId
+                DocumentPageSnapshot(pageIndex = pages.single { it.pageId == pageId }.pageIndex, pageId = pageId)
+            },
+        )
+        val demand = DocumentPageDemand("pane", setOf(2L), motion = DocumentViewportMotion.PowerSaver)
+        val first = session.updateDemand(demand).readyPages.single()
+
+        revision += 1L
+        val afterCompaction = session.updateDemand(demand).readyPages.single()
+        assertSame(first, afterCompaction)
+        assertEquals(1, loads.count { it == 2L })
+
+        revision += 1L
+        contentRevision = revision
+        session.updateDemand(demand)
+        assertEquals(2, loads.count { it == 2L })
+    }
+
+    @Test
+    fun `content reload offers previous page strokes and a cancelled reload keeps the offer`() = runBlocking {
+        var contentRevision = 1L
+        val firstStrokes = listOf(stroke(1), stroke(2))
+        val reloadOffers = mutableListOf<List<Stroke>>()
+        var cancelNextReload = false
+        val session = PageBackedDocumentSession(
+            noteId = 9L,
+            branchId = "main",
+            manifestLoader = {
+                NoteManifest(9L, "main", contentRevision, pages, listOf(defaultNoteBranch()), 0)
+            },
+            pageLoader = { _, pageId ->
+                DocumentPageSnapshot(pageIndex = 1, pageId = pageId, strokes = if (pageId == 2L) firstStrokes else emptyList())
+            },
+            pageReloader = { _, pageId, reusable ->
+                reloadOffers += reusable
+                if (cancelNextReload) {
+                    cancelNextReload = false
+                    throw kotlinx.coroutines.CancellationException("superseded by the next edit")
+                }
+                DocumentPageSnapshot(pageIndex = 1, pageId = pageId, strokes = reusable)
+            },
+        )
+        val demand = DocumentPageDemand("pane", setOf(2L), motion = DocumentViewportMotion.PowerSaver, adjacentPageCount = 0)
+        session.updateDemand(demand)
+
+        contentRevision += 1L
+        cancelNextReload = true
+        assertThrows(kotlinx.coroutines.CancellationException::class.java) {
+            runBlocking { session.updateDemand(demand) }
+        }
+        val reloaded = session.updateDemand(demand).readyPages.single()
+
+        assertEquals(listOf(firstStrokes, firstStrokes), reloadOffers)
+        assertSame(firstStrokes, reloaded.strokes)
+        session.updateDemand(demand.copy(visiblePageIds = setOf(4L)))
+        contentRevision += 1L
+        session.updateDemand(demand.copy(visiblePageIds = setOf(4L)))
+        // Page 2 was evicted before the change, so only page 4's own strokes are offered.
+        assertEquals(listOf(firstStrokes, firstStrokes, emptyList<Stroke>()), reloadOffers)
+    }
+
+    @Test
+    fun `closing for a reopen hands ready pages over and a new session reuses them`() = runBlocking {
+        val strokes = listOf(stroke(1))
+        val retained = mutableListOf<DocumentPageSnapshot>()
+        val first = PageBackedDocumentSession(
+            noteId = 9L, branchId = "main",
+            manifestLoader = { NoteManifest(9L, "main", 1L, pages, listOf(defaultNoteBranch()), 0) },
+            pageLoader = { _, pageId -> DocumentPageSnapshot(pageIndex = 1, pageId = pageId, strokes = strokes) },
+            onRetainPageModels = { retained += it },
+        )
+        val demand = DocumentPageDemand("pane", setOf(2L), motion = DocumentViewportMotion.PowerSaver, adjacentPageCount = 0)
+        first.updateDemand(demand)
+        first.closeRetainingPageModels()
+        assertEquals(listOf(2L), retained.map { it.pageId })
+
+        val offered = mutableListOf<List<Stroke>>()
+        val second = PageBackedDocumentSession(
+            noteId = 9L, branchId = "main",
+            manifestLoader = { NoteManifest(9L, "main", 1L, pages, listOf(defaultNoteBranch()), 0) },
+            pageLoader = { _, _ -> error("a retained page must not be rebuilt without its pool") },
+            pageReloader = { _, pageId, reusable ->
+                offered += reusable
+                DocumentPageSnapshot(pageIndex = 1, pageId = pageId, strokes = reusable)
+            },
+            retainedPageStrokes = { pageId -> retained.firstOrNull { it.pageId == pageId }?.strokes },
+        )
+        assertSame(strokes, second.updateDemand(demand).readyPages.single().strokes)
+        assertEquals(listOf(strokes), offered)
+        second.close()
+    }
+
+    @Test
     fun `closed session reports lifecycle-specific failure`() {
         val session = session(mutableListOf())
         session.close()
@@ -399,6 +503,13 @@ class DocumentSessionTest {
             DocumentPageSnapshot(pageId = pageId, pageIndex = page.pageIndex, pageContent = page)
         },
         maxMaterializedBytes = Long.MAX_VALUE,
+    )
+
+    private fun stroke(id: Int) = Stroke(
+        id = id,
+        brush = Brush(type = ToolType.PEN, color = 0, size = 1f),
+        inkStroke = allocateWithoutConstructor(InkStroke::class.java),
+        pageIndex = 1,
     )
 
     private fun readyIds(session: DocumentSession): Set<Long> = session.pageStates()

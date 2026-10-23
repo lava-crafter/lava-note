@@ -33,7 +33,15 @@ internal data class PageStoreManifestSnapshot(
     val pendingOperationCount: Int = 0,
     val nextTransactionSequence: Long = 1L,
     val lastAppliedTransactionSequence: Long = 0L,
-)
+    /** Zero for manifests written before this field; then [revision] is the content revision. */
+    val contentRevision: Long = 0L,
+) {
+    val effectiveContentRevision: Long get() = if (contentRevision > 0L) contentRevision else revision
+
+    /** Every write that can change page content, page order or page metadata. */
+    fun withContentChange(): PageStoreManifestSnapshot =
+        copy(revision = revision + 1L, contentRevision = revision + 1L)
+}
 
 @Serializable
 private data class PageStrokeSnapshot(
@@ -164,6 +172,7 @@ internal class BranchPageStore(
         val manifest = PageStoreManifestSnapshot(
             branchId = branchId,
             revision = (previous?.revision ?: 0L) + 1L,
+            contentRevision = (previous?.revision ?: 0L) + 1L,
             storageGeneration = generation,
             clearEpoch = clearEpoch,
             pages = orderedPages,
@@ -201,6 +210,7 @@ internal class BranchPageStore(
         manifest: PageStoreManifestSnapshot,
         pageId: Long,
         checkActive: () -> Unit = {},
+        reusable: List<Stroke> = emptyList(),
     ): DocumentPageSnapshot {
         val page = manifest.pages.firstOrNull { it.pageId == pageId }
             ?: throw IOException("Unknown pageId=$pageId noteId=$noteId branchId=$branchId")
@@ -212,7 +222,7 @@ internal class BranchPageStore(
         var rebuildCancelled = false
         try {
             checkActive()
-            strokeManager.rebuildStrokeBatch { rebuild ->
+            strokeManager.rebuildStrokeBatch(reusable.associateBy(Stroke::id)) { rebuild ->
                 rebuildCancellablePageRows(readPageStrokeData(noteId, branchId, manifest, pageId), strokes, checkActive) { data ->
                     rebuild(data.copy(pageId = pageId, pageIndex = page.pageIndex))
                 }
@@ -377,7 +387,7 @@ internal class BranchPageStore(
                 imageObjects.filter { it.pageId == pageId },
             )
         }
-        writeManifest(noteId, branchId, manifest.copy(revision = manifest.revision + 1L))
+        writeManifest(noteId, branchId, manifest.withContentChange())
     }
 
     fun replaceMathPage(noteId: Long, branchId: String, pageIndex: Int, widgets: List<MathWidget>) {
@@ -387,7 +397,7 @@ internal class BranchPageStore(
             pageGenerationDir(noteId, branchId, page.pageId, manifest.storageGeneration),
             widgets.map { it.copy(notePageId = page.pageId, pageIndex = notePageIndexToStoredMathPageIndex(pageIndex)) },
         )
-        writeManifest(noteId, branchId, manifest.copy(revision = manifest.revision + 1L))
+        writeManifest(noteId, branchId, manifest.withContentChange())
     }
 
     /** Compacts one shard at a time; no aggregate stroke list is materialized. */
@@ -404,7 +414,12 @@ internal class BranchPageStore(
         writeManifest(
             noteId,
             branchId,
-            manifest.copy(revision = manifest.revision + 1L, pendingOperationCount = 0),
+            // Same content in fewer files: retained page models stay valid.
+            manifest.copy(
+                revision = manifest.revision + 1L,
+                contentRevision = manifest.effectiveContentRevision,
+                pendingOperationCount = 0,
+            ),
         )
         fileStore.branchPageTransactionsDir(noteId, branchId).deleteRecursively()
     }
@@ -499,8 +514,7 @@ internal class BranchPageStore(
         transaction.indexUpdates.forEach { update ->
             if (update.pageId == null) index.remove(update.strokeId) else index[update.strokeId] = update.pageId
         }
-        return manifest.copy(
-            revision = manifest.revision + 1L,
+        return manifest.withContentChange().copy(
             clearEpoch = transaction.resultingClearEpoch,
             strokePageIndex = index,
             pendingOperationCount = manifest.pendingOperationCount + transaction.pendingOperationDelta,

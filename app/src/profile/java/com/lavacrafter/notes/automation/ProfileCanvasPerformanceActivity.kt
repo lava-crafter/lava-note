@@ -1694,7 +1694,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                     "meshFormatCopyDiagnostics" to meshFormatCopyProbeRequested,
                     "meshFormatCopyEvidence" to meshFormatCopyEvidence,
                     "meshFormatProbeReferencesCleared" to (meshFormatCopyEvidence != null),
-                    "sdkVersion" to "1.1.0-alpha06",
+                    "sdkVersion" to "1.1.0-alpha10",
                     "meshFormatProbeFactory" to "PartitionedMesh.renderGroupFormat(0);reuse=Mesh.format",
                     "runId" to spec.runId, "arm" to spec.arm.wireName, "density" to spec.density,
                     "clockScope" to "android-elapsed-realtime-nanos",
@@ -2199,9 +2199,11 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 probe.enter(cycle, "closed")
                 nativeConstructionCounter?.enter(cycle, "closed")
                 val closeRequestedAtNanos = SystemClock.elapsedRealtimeNanos()
+                val gcCountAtCloseRequest = ProfileMemoryAcceptanceProbe.artGcCount()
                 closeFrameProbe?.beginClose(cycle, closeRequestedAtNanos)
                 closeTabs()
-                checkpoint(emptyList(), extra = mapOf("closeRequestedAtNanos" to closeRequestedAtNanos) + (closeFrameProbe?.let { frames -> mapOf(
+                checkpoint(emptyList(), extra = mapOf("closeRequestedAtNanos" to closeRequestedAtNanos,
+                    "gcCountAtCloseRequest" to gcCountAtCloseRequest) + (closeFrameProbe?.let { frames -> mapOf(
                     "naturalClosedFrameDiagnostic" to (frames.snapshot() + mapOf(
                          "snapshotAtNanos" to SystemClock.elapsedRealtimeNanos()))) }.orEmpty()))
                 closeFrameProbe?.endClose(cycle)
@@ -2209,9 +2211,10 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                     val capture = stable.capture(cycle, closeRequestedAtNanos,
                         clock = SystemClock::elapsedRealtimeNanos,
                         delayUntil = { target ->
-                            val waitMs = (target - SystemClock.elapsedRealtimeNanos() + 999_999L) / 1_000_000L
-                            if (waitMs > 0) kotlinx.coroutines.delay(waitMs)
-                        }, read = { sequence -> probe.closedStabilitySample(sequence, closeRequestedAtNanos) })
+                            ProfileClosedStability.waitUntil(target, SystemClock::elapsedRealtimeNanos) {
+                                kotlinx.coroutines.delay(it)
+                            }
+                        }, read = { sequence -> probe.closedStabilitySample(sequence, closeRequestedAtNanos, gcCountAtCloseRequest) })
                     probe.preserveClosedStability(stable.snapshot())
                     probe.publish(memoryCompletedCycles)
                     check(capture["stable"] == true) { "Closed stability failed: ${capture["failureReason"]}" }

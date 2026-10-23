@@ -135,6 +135,22 @@ class WorkspaceSessionRegistryTest {
     }
 
     @Test
+    fun `note leaving the workspace retains page models but memory eviction releases them`() = runBlocking {
+        val pruned = RecordingSession()
+        val registry = WorkspaceSessionRegistry(maxRetainedBytes = { 0L })
+        registry.documentState(1L).documentSession(1L, "main", sourceOpening(pruned))
+        registry.prune(WorkspaceState())
+        assertEquals(1 to 0, pruned.retainingCloses to pruned.plainCloses)
+
+        val evictedSession = RecordingSession()
+        val document = registry.documentState(2L)
+        document.branchDocumentState("main")
+        document.documentSession(2L, "main", sourceOpening(evictedSession))
+        assertEquals(listOf(2L), registry.evictInactive(force = true))
+        assertEquals(0 to 1, evictedSession.retainingCloses to evictedSession.plainCloses)
+    }
+
+    @Test
     fun `pin blocks inactive eviction until released`() = runBlocking {
         val registry = WorkspaceSessionRegistry(maxRetainedBytes = { 0L })
         val document = registry.documentState(2L)
@@ -168,6 +184,29 @@ class WorkspaceSessionRegistryTest {
             panes = mapOf(ROOT_PANE_ID to WorkspacePaneState(ROOT_PANE_ID, listOf(tabId), tabId)),
         )
     }
+
+    private class RecordingSession : com.lavacrafter.notes.data.DocumentSession {
+        var plainCloses = 0
+        var retainingCloses = 0
+        override fun close() { plainCloses += 1 }
+        override fun closeRetainingPageModels() { retainingCloses += 1 }
+        override suspend fun manifest(refresh: Boolean) = error("unused")
+        override suspend fun updateDemand(demand: com.lavacrafter.notes.data.DocumentPageDemand) = error("unused")
+        override suspend fun removeDemand(ownerId: String) = error("unused")
+        override suspend fun loadPagesForAggregate(pageIds: Set<Long>) = error("unused")
+        override suspend fun refreshMathWidgets(pageIds: Set<Long>) = error("unused")
+        override suspend fun evictUnpinned(): Set<Long> = emptySet()
+        override fun pageStates(): Map<Long, com.lavacrafter.notes.data.DocumentPageState> = emptyMap()
+        override fun estimatedMaterializedBytes(): Long = 0L
+    }
+
+    private fun sourceOpening(session: com.lavacrafter.notes.data.DocumentSession): com.lavacrafter.notes.data.DocumentSource =
+        java.lang.reflect.Proxy.newProxyInstance(
+            javaClass.classLoader,
+            arrayOf(com.lavacrafter.notes.data.DocumentSource::class.java),
+        ) { _, method, _ ->
+            if (method.name == "openDocumentSession") session else throw UnsupportedOperationException(method.name)
+        } as com.lavacrafter.notes.data.DocumentSource
 
     private fun branch(branchId: String, isActive: Boolean): NoteBranchMeta = NoteBranchMeta(
         branchId = branchId,

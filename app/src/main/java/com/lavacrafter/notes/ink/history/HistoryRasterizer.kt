@@ -46,7 +46,7 @@ internal class AndroidHistoryRasterizer(
 
     private fun strokeRenderer(): CanvasStrokeRenderer? = synchronized(lifecycleLock) {
         if (closed) null
-        // Fixed Ink 1.1.0-alpha06: default software fallback first allocates a native
+        // Ink 1.1.0-alpha06 through alpha10: default software fallback first allocates a native
         // MeshFormat on every draw, before rejecting Canvas(Bitmap)'s mesh support.
         // This worker owns only ordinary software canvases; select the SAME SDK Path
         // renderer directly. Do not use this factory for screen/hardware canvases.

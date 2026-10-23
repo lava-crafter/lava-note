@@ -67,11 +67,16 @@ internal class ProfileMemoryAcceptanceProbe(
         }
     }
 
-    suspend fun closedStabilitySample(sequence: Int, closeRequestedAtNanos: Long): ProfileClosedStability.Sample =
+    suspend fun closedStabilitySample(
+        sequence: Int,
+        closeRequestedAtNanos: Long,
+        gcCountAtCloseRequest: Long?,
+    ): ProfileClosedStability.Sample =
         withContext(Dispatchers.IO) {
             synchronized(lock) {
                 val row = append("closed-stability-sample", true, mapOf(
-                    "stabilitySequence" to sequence, "closeRequestedAtNanos" to closeRequestedAtNanos))
+                    "stabilitySequence" to sequence, "closeRequestedAtNanos" to closeRequestedAtNanos,
+                    "gcCountAtCloseRequest" to gcCountAtCloseRequest))
                 fun number(value: Any?) = (value as? Number)?.toLong()
                 @Suppress("UNCHECKED_CAST") val a = row["allocator"] as Map<String, Any?>
                 @Suppress("UNCHECKED_CAST") val l = row["allocationLifetime"] as Map<String, Any?>
@@ -136,6 +141,9 @@ internal class ProfileMemoryAcceptanceProbe(
         val allocator = accounting.allocator
         val lifetime = accounting.lifetime
         val at = SystemClock.elapsedRealtimeNanos()
+        // Read-only counter of completed ART collections, taken just before native, so a closed
+        // endpoint can be attributed to "a natural GC ran after close" or not. Never requests GC.
+        val gcCount = artGcCount()
         val native = Debug.getNativeHeapAllocatedSize()
         val totalPss = if (pss) Debug.getPss() else null
         // Only the explicit future measurement policy reads categories here. Full PSS remains
@@ -182,6 +190,7 @@ internal class ProfileMemoryAcceptanceProbe(
             "collectionStartedAtNanos" to collectionStartedAtNanos,
             "collectionEndedAtNanos" to ended, "collectionWindowStable" to (window == (cycle to stage)),
             "nativeHeapAllocatedBytes" to native,
+            "gcCount" to gcCount,
             "artGcProgressDiagnostic" to gcProgress,
             "pssKb" to totalPss,
             "rssKb" to status.getValue("VmRSS").toLong(),
@@ -231,6 +240,9 @@ internal class ProfileMemoryAcceptanceProbe(
     }
 
     companion object {
+        /** Completed ART collections so far, or null when the runtime does not report it. */
+        fun artGcCount(): Long? = Debug.getRuntimeStat("art.gc.gc-count")?.toLongOrNull()
+
         fun processIdentity(): Map<String, Any> {
             val stat = File("/proc/self/stat").readText().substringAfterLast(") ").trim().split(Regex("\\s+"))
             return mapOf("processId" to Process.myPid(), "processStartTicks" to stat[19])
