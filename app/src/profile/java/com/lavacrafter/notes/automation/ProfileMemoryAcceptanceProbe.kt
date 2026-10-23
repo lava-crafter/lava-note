@@ -26,6 +26,10 @@ internal class ProfileMemoryAcceptanceProbe(
     private val diagnosticMode = ProfileMemoryDiagnosticMode.resolve(
         header["lifecycleReferenceDiagnostics"] == true, header["lifecycleDiagnosticMode"] as? String)
     private val calibration = ProfileMemoryCalibrationMode.resolve(header["memoryCalibrationMode"] as? String, diagnosticMode)
+    // Extra reads next to getPss only when the header says the diagnostic was resolved by the Activity.
+    private val pssComponents = ProfilePssComponentDiagnostic.resolve(
+        header["pssComponentDiagnostics"] == true, diagnosticMode, calibration.enabled,
+        header["memoryDiagnosticWindow"] as? String ?: "none", interfering = false)
     @Volatile private var window = -2 to "open"
     private var failure: String? = null
     private var lastPssAt = 0L
@@ -104,7 +108,8 @@ internal class ProfileMemoryAcceptanceProbe(
         synchronized(lock) {
             if (error != null) failure = error
             val value = header + extraHeader +
-                (closedStabilityEvidence?.let { mapOf("closedStabilityFinal" to it) }.orEmpty()) + mapOf(
+                (closedStabilityEvidence?.let { mapOf("closedStabilityFinal" to it) }.orEmpty()) +
+                (pssComponents?.let { mapOf("pssComponentDiagnosticFinal" to it.snapshot()) }.orEmpty()) + mapOf(
                 "completedCycles" to completedCycles, "failure" to failure,
                 "peakScope" to "controlled-lifetime;native-pss-sampled;rss-kernel-high-water",
                 "nativePollDelayMs" to 50, "pssPollTargetMs" to 500,
@@ -146,6 +151,15 @@ internal class ProfileMemoryAcceptanceProbe(
         val gcCount = artGcCount()
         val native = Debug.getNativeHeapAllocatedSize()
         val totalPss = if (pss) Debug.getPss() else null
+        // Unchanged getPss above; the component reads follow it and carry their own clock spans.
+        val pssComponentRead = if (pss) pssComponents?.capture(
+            clock = SystemClock::elapsedRealtimeNanos,
+            readStatus = { File("/proc/self/status").readLines() },
+            readSummary = {
+                val info = Debug.MemoryInfo()
+                Debug.getMemoryInfo(info)
+                ProfilePssComponentDiagnostic.SUMMARY_KEYS.associateWith { info.getMemoryStat(it) }
+            }) else null
         // Only the explicit future measurement policy reads categories here. Full PSS remains
         // unmodified; Graphics is an additional, non-atomic Android accounting observation.
         val graphics = if (kind == "closed-stability-sample") {
@@ -208,6 +222,7 @@ internal class ProfileMemoryAcceptanceProbe(
                 (com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer as? ProfileNativeConstructionCounter)?.snapshot()
                 else null,
         ) + (graphics?.let { mapOf("graphicsKb" to it) }.orEmpty()) +
+            (pssComponentRead?.let { mapOf("pssComponents" to it) }.orEmpty()) +
             ProfileCanvasAutomationBridge.persistenceOutcomeSnapshot() + extra + (references?.let { mapOf("lifecycleReferences" to it) }.orEmpty()) +
             (diagnosticMemory?.let { mapOf("lifecycleDiagnosticMemory" to it) }.orEmpty()) +
             (if (calibration.enabled) mapOf("calibrationCost" to mapOf(

@@ -1,0 +1,152 @@
+"""Side-file evidence for the phase6-capacity-v1 GPU and background gates (never read from the app raw).
+
+Contract phase6-capacity-evidence-v1. The raw memory batch has no GPU counter and no system trim callbacks,
+so a host tool must supply them in a separate file bound to the same run, PID and process start ticks.
+Everything here is fail-closed: a malformed, unbound, stale or unmatched piece of evidence is insufficient
+(never a pass), and only a registered, complete, bound piece can pass or fail a gate.
+
+GPU:        observed max of per-PID gpu_mem_total <= B_gpu + 15F (decision draft 3.2), where the latest
+            preceding counter for every raw record is at most 100ms old.
+Background: PSS 4-5s after a system UI_HIDDEN <= closed stable + 4F, after BACKGROUND <= closed stable
+            (decision draft 3.3), and the foreground comes back to full high quality within 200ms.
+"""
+import bisect
+import statistics
+
+CONTRACT = "phase6-capacity-evidence-v1"
+GPU_SOURCE = "perfetto-gpu-mem-total-v1"
+BASELINE_METHOD = "b1-same-batch-v1"
+BACKGROUND_SOURCE = "host-home-and-am-send-trim-memory-v1"
+MAX_COUNTER_AGE_NS = 100_000_000
+GPU_HEADROOM_SCREENS = 15
+UI_HIDDEN_PSS_SCREENS = 4
+SETTLE_WINDOW_NS = (4_000_000_000, 5_000_000_000)
+MAX_RESTORE_NS = 200_000_000
+TRIM_UI_HIDDEN, TRIM_BACKGROUND = 20, 40
+KIB = 1024
+MIB = 1024 * 1024
+
+
+def _int(value, positive=False):
+    return type(value) is int and (value > 0 if positive else value >= 0)
+
+
+def _text(value):
+    return type(value) is str and bool(value)
+
+
+def _bound(data, evidence):
+    problems = []
+    if not isinstance(evidence, dict) or evidence.get("contract") != CONTRACT:
+        return None, ["evidence file is not phase6-capacity-evidence-v1"]
+    for key in ("runId", "processId", "processStartTicks"):
+        if evidence.get(key) != data.get(key) or type(evidence.get(key)) is not type(data.get(key)):
+            problems.append(f"evidence {key} does not match the raw batch")
+    display = evidence.get("display")
+    if not (isinstance(display, dict) and _int(display.get("widthPx"), True) and _int(display.get("heightPx"), True)):
+        problems.append("evidence display size missing")
+        return None, problems
+    return display["widthPx"] * display["heightPx"] * 4, problems
+
+
+def gpu_gate(data, record_times, evidence, screen_bytes):
+    """Returns (gate, failures)."""
+    gate, failures = {"status": "evidence-insufficient"}, []
+    block = evidence.get("gpu")
+    if not isinstance(block, dict) or block.get("source") != GPU_SOURCE:
+        return gate, ["evidenceInsufficient: capacity gpu evidence missing or not perfetto-gpu-mem-total-v1"]
+    problems = []
+    if not (_int(block.get("droppedPackets")) and block["droppedPackets"] == 0 and block.get("truncated") is False):
+        problems.append("trace dropped packets or truncated")
+    for key in ("deviceFingerprint", "buildIdentity"):
+        if not _text(block.get(key)):
+            problems.append(f"{key} missing")
+    base = block.get("baseline")
+    if not (isinstance(base, dict) and base.get("method") == BASELINE_METHOD and _int(base.get("bGpuBytes"), True)):
+        problems.append("B_gpu baseline missing or not b1-same-batch-v1")
+    elif base.get("deviceFingerprint") != block.get("deviceFingerprint") or base.get("buildIdentity") != block.get("buildIdentity"):
+        problems.append("B_gpu baseline is from another device or build")
+    samples = block.get("samples")
+    ok = isinstance(samples, list) and bool(samples) and all(
+        isinstance(s, dict) and _int(s.get("atNanos"), True) and _int(s.get("bytes")) for s in samples)
+    times = [s["atNanos"] for s in samples] if ok else []
+    if not ok or any(a >= b for a, b in zip(times, times[1:])):
+        problems.append("counter samples missing, malformed or not strictly increasing")
+    if not record_times:
+        problems.append("raw has no timestamped records")
+    ages = []
+    if not problems:
+        for t in record_times:
+            i = bisect.bisect_right(times, t) - 1
+            ages.append(None if i < 0 else t - times[i])
+        if any(age is None or age > MAX_COUNTER_AGE_NS for age in ages):
+            problems.append(f"a raw record has no counter within {MAX_COUNTER_AGE_NS // 1_000_000}ms before it")
+    if problems:
+        return gate, [f"evidenceInsufficient: capacity gpu {p}" for p in problems]
+    first, last = min(record_times), max(record_times)
+    carry = bisect.bisect_right(times, first) - 1
+    observed = max(s["bytes"] for s in samples[carry:] if s["atNanos"] <= last)
+    limit = base["bGpuBytes"] + GPU_HEADROOM_SCREENS * screen_bytes
+    gate = {"status": "fail" if observed > limit else "pass", "limitMiB": limit / MIB, "observedMaxMiB": observed / MIB,
+            "marginMiB": (limit - observed) / MIB, "bGpuMiB": base["bGpuBytes"] / MIB, "screenMiB": screen_bytes / MIB,
+            "maxCounterAgeMs": max(ages) / 1e6, "samples": len(samples)}
+    if observed > limit:
+        failures.append(f"hardlimitfail: capacity gpu {observed / MIB:.1f}MiB exceeds {limit / MIB:.1f}MiB")
+    return gate, failures
+
+
+def background_gate(data, closed_pss_kb, evidence, screen_bytes):
+    """Returns (gate, failures)."""
+    gate = {"status": "evidence-insufficient"}
+    block = evidence.get("background")
+    if not isinstance(block, dict) or block.get("source") != BACKGROUND_SOURCE or not isinstance(block.get("events"), list):
+        return gate, ["evidenceInsufficient: capacity background evidence missing or not host-home-and-am-send-trim-memory-v1"]
+    if len(closed_pss_kb) != 30:
+        return gate, ["evidenceInsufficient: capacity background needs the 30 closed endpoints of the same process"]
+    closed_kb = statistics.median(closed_pss_kb)
+    problems, failures, seen, results = [], [], set(), []
+    for n, event in enumerate(block["events"]):
+        level = event.get("level") if isinstance(event, dict) else None
+        if level not in ("UI_HIDDEN", "BACKGROUND"):
+            problems.append(f"event {n} level unknown")
+            continue
+        callback, at = event.get("callbackLevel"), event.get("callbackAtNanos")
+        want = (_int(callback) and callback == TRIM_UI_HIDDEN) if level == "UI_HIDDEN" else (_int(callback) and callback >= TRIM_BACKGROUND)
+        readings = event.get("pssReadings")
+        restore = event.get("restore")
+        if not (want and _int(at, True) and isinstance(readings, list) and isinstance(restore, dict)
+                and _int(restore.get("requestedAtNanos"), True) and _int(restore.get("highAtNanos"), True)
+                and restore.get("fullHighQuality") is True and restore["highAtNanos"] >= restore["requestedAtNanos"]
+                and all(isinstance(r, dict) and _int(r.get("atNanos"), True) and _int(r.get("pssKb"), True) for r in readings)):
+            problems.append(f"event {n} ({level}) callback, readings or restore evidence malformed")
+            continue
+        settled = [r for r in readings if at + SETTLE_WINDOW_NS[0] <= r["atNanos"] <= at + SETTLE_WINDOW_NS[1]]
+        if not settled:
+            problems.append(f"event {n} ({level}) has no PSS reading 4-5s after the callback")
+            continue
+        reading = max(settled, key=lambda r: r["atNanos"])
+        limit_kb = closed_kb + (UI_HIDDEN_PSS_SCREENS * screen_bytes // KIB if level == "UI_HIDDEN" else 0)
+        restore_ns = restore["highAtNanos"] - restore["requestedAtNanos"]
+        seen.add(level)
+        results.append({"level": level, "pssKb": reading["pssKb"], "limitKb": limit_kb, "restoreMs": restore_ns / 1e6})
+        if reading["pssKb"] > limit_kb:
+            failures.append(f"hardlimitfail: capacity background {level} PSS {reading['pssKb'] / KIB:.1f}MiB exceeds {limit_kb / KIB:.1f}MiB")
+        if restore_ns > MAX_RESTORE_NS:
+            failures.append(f"hardlimitfail: capacity background {level} restore {restore_ns / 1e6:.0f}ms exceeds 200ms")
+    for level in ("UI_HIDDEN", "BACKGROUND"):
+        if level not in seen:
+            problems.append(f"no valid {level} event")
+    status = "fail" if failures else ("evidence-insufficient" if problems else "pass")
+    gate = {"status": status, "closedStablePssMiB": closed_kb / KIB, "events": results}
+    return gate, failures + [f"evidenceInsufficient: capacity background {p}" for p in problems]
+
+
+def evaluate(data, record_times, closed_pss_kb, evidence):
+    """Returns ({gate: gate dict}, failures) for the gates this evidence file can judge."""
+    screen_bytes, problems = _bound(data, evidence)
+    if screen_bytes is None or problems:
+        gates = {name: {"status": "evidence-insufficient"} for name in ("gpu", "background")}
+        return gates, [f"evidenceInsufficient: capacity {p}" for p in problems]
+    gpu, gpu_failures = gpu_gate(data, record_times, evidence, screen_bytes)
+    background, background_failures = background_gate(data, closed_pss_kb, evidence, screen_bytes)
+    return {"gpu": gpu, "background": background}, gpu_failures + background_failures

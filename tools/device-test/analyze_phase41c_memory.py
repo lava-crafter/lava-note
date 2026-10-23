@@ -10,6 +10,7 @@ import json
 import math
 import statistics
 from pathlib import Path
+import capacity_gate_evidence
 from closed_memory_policy import POLICY, REVISION as STABILITY_REVISION, PURGEABLE_ACCOUNTING, audit_closed_stability
 
 STAGES = ("open", "cold", "warm", "scale675", "scale10", "edit", "hidden", "restored", "trim", "closed")
@@ -22,16 +23,17 @@ CAPACITY_UNMEASURED_GATES = {
     "gpu": "B_gpu baseline and Perfetto gpu_mem_total are not collected; limit is B_gpu + 15F",
     "background": "hidden stage switches to Math inside the foreground app and trim calls RenderMemoryCoordinator "
                   "directly; no system UI_HIDDEN/BACKGROUND callback is recorded",
-    "pressure": "am send-trim-memory and the real memory-pressure experiment are not collected",
+    "pressure": "am send-trim-memory ladder behaviour evidence and the real memory-pressure experiment are not registered",
 }
 
 
-def _capacity_gates(data, records, pane):
+def _capacity_gates(data, records, pane, closed=(), evidence=None):
     """phase6-capacity-v1 product gates as an additional assessment, never replacing the 4.1D budget.
 
     PSS and RSS high water are judged on the observed max of every sample (periodic, checkpoint and
     stable closed). GPU, background and pressure have no input in the current raw format, so they
-    stay evidence-insufficient and no field of the raw can turn them into a pass.
+    stay evidence-insufficient and no field of the raw can turn them into a pass. A bound side file
+    (capacity_gate_evidence, phase6-capacity-evidence-v1) can judge GPU and background; pressure cannot yet.
     """
     failures, gates = [], {}
     limits_ok = type(pane) is int and pane in (1, 2, 3)
@@ -55,7 +57,20 @@ def _capacity_gates(data, records, pane):
     if any(a > b for a, b in zip(hwm, hwm[1:])):
         gates["rssHighWater"]["status"] = "evidence-insufficient"
         failures.append("evidenceInsufficient: capacity RSS high-water decreased")
+    judged = {}
+    if evidence is not None:
+        times = [r["atNanos"] for r in records if isinstance(r, dict) and _integer(r.get("atNanos"), True)]
+        by_cycle = {}
+        for r in closed:
+            if isinstance(r, dict) and type(r.get("cycle")) is int and _integer(r.get("pssKb"), True):
+                by_cycle.setdefault(r["cycle"], []).append(r["pssKb"])
+        closed_kb = [v[0] for c, v in sorted(by_cycle.items()) if c in range(30) and len(v) == 1]
+        judged, evidence_failures = capacity_gate_evidence.evaluate(data, times, closed_kb, evidence)
+        failures.extend(evidence_failures)
     for gate, why in CAPACITY_UNMEASURED_GATES.items():
+        if gate in judged:
+            gates[gate] = judged[gate]
+            continue
         gates[gate] = {"status": "evidence-insufficient", "reason": why}
         failures.append(f"evidenceInsufficient: capacity {gate} gate has no evidence in this raw format")
     gates["b1EngineeringTarget"] = {"status": "not-evaluated", "blocking": False,
@@ -72,7 +87,7 @@ def _med(xs):
     return statistics.median(xs) if xs else None
 
 
-def _analyze(data, include_all_reasons=False):
+def _analyze(data, include_all_reasons=False, capacity_evidence=None):
     reasons, missing = [], []
     scoped = {name: [] for name in ("shared", "quality", "systemBudget")}
     def need(ok, message, absent=False, scope="shared"):
@@ -145,7 +160,8 @@ def _analyze(data, include_all_reasons=False):
                  "sdkBufferReferenceDiagnostics", "sdkNativePointerObserverDiagnostics", "naturalClosedFrameDiagnostics",
                   "inkGraphicsRetirementDiagnostics", "renderNodeTerminalHelperInitialized",
                     "nativeModelIsolationDiagnostics", "meshFormatCopyDiagnostics", "sdkFormatVariantDiagnostics",
-                    "nativeConstructionDiagnostics", "closedSettleDiagnostics", "screenVectorForcePathRendering"):
+                    "nativeConstructionDiagnostics", "closedSettleDiagnostics", "pssComponentDiagnostics",
+                    "screenVectorForcePathRendering"):
         value = data.get(flag, False)
         need(type(value) is bool, f"schema: {flag}")
         need(value is False, f"evidenceInsufficient: {flag} diagnostic is not acceptance evidence", True)
@@ -156,6 +172,8 @@ def _analyze(data, include_all_reasons=False):
          "evidenceInsufficient: native construction diagnostic is not acceptance evidence", True)
     need(data.get("closedSettleDiagnosticContract") in (None, "") and not data.get("closedSettleDiagnosticFinal"),
          "evidenceInsufficient: closed settle hold is not acceptance evidence", True)
+    need(data.get("pssComponentDiagnosticContract") in (None, "") and not data.get("pssComponentDiagnosticFinal"),
+         "evidenceInsufficient: PSS component diagnostic is not acceptance evidence", True)
     need(not data.get("inkGraphicsRetirementDiagnosticFinal"),
          "evidenceInsufficient: Graphics retirement diagnostic is not acceptance evidence", True)
     for i, record in enumerate(data.get("records", []) if isinstance(data.get("records", []), list) else []):
@@ -164,7 +182,7 @@ def _analyze(data, include_all_reasons=False):
                 need(False, f"evidenceInsufficient: record[{i}].calibrationCost is not acceptance evidence", True)
             for field in ("diagnostic", "lifecycleReferences", "lifecycleDiagnosticMemory", "artGcProgressDiagnostic",
                           "sdkBufferReferences", "sdkNativePointers", "naturalClosedFrameDiagnostic", "naturalClosedFrameDiagnosticFinal",
-                          "nativeConstructionDiagnostic"):
+                          "nativeConstructionDiagnostic", "pssComponents"):
                 diagnostic = record.get(field)
                 need(diagnostic is None or diagnostic == "" or diagnostic == {} or diagnostic == [],
                      f"evidenceInsufficient: record[{i}].{field} diagnostic is not acceptance evidence", True)
@@ -390,7 +408,7 @@ def _analyze(data, include_all_reasons=False):
             failures = [r for r in failures if r.startswith(("schema:", "evidenceInsufficient:"))]
         return {"passed": not failures, "evidenceInsufficient": any(r.startswith(("schema:", "evidenceInsufficient:")) for r in failures),
                 "reasons": failures if include_all_reasons else failures[:15]}
-    capacity_failures, capacity_gates = _capacity_gates(data, metric_records, pane)
+    capacity_failures, capacity_gates = _capacity_gates(data, metric_records, pane, closed, capacity_evidence)
     registration = [] if revised and is_v2 else ["evidenceInsufficient: revised lifecycle contract not registered in this batch"]
     return {"passed": not reasons, "evidenceInsufficient": insufficient, "missingCount":len(missing),
             "assessments": {"measurementValidity": result_for(scoped["systemBudget"], measurement_only=True),
@@ -408,9 +426,9 @@ def _analyze(data, include_all_reasons=False):
             "observedMax":maxima,"pssScope": "sampled-upper-observation", "rssScope": "rss-kernel-high-water", "allocationScope": "controlled-lifetime"}}
 
 
-def analyze(data):
+def analyze(data, capacity_evidence=None):
     try:
-        return _analyze(data)
+        return _analyze(data, capacity_evidence=capacity_evidence)
     except Exception as exc:
         return {"passed":False,"evidenceInsufficient":True,"missingCount":0,
                 "reasons":[f"schema: malformed input ({type(exc).__name__})"],"metrics":{}}
@@ -480,13 +498,14 @@ def analyze_matrix(batches):
 
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument("--input", required=True); p.add_argument("--output",required=True); p.add_argument("--matrix",action="store_true")
+    p=argparse.ArgumentParser(); p.add_argument("--input", required=True); p.add_argument("--output",required=True); p.add_argument("--matrix",action="store_true"); p.add_argument("--capacity-evidence")
     a=p.parse_args()
     try:
         if a.matrix:
             paths=[x for x in sorted(Path(a.input).glob("phase41c-memory-*.json")) if "analysis" not in x.stem]
             value=analyze_matrix([json.loads(x.read_text()) for x in paths])
-        else: value=analyze(json.loads(Path(a.input).read_text()))
+        else: value=analyze(json.loads(Path(a.input).read_text()),
+                            json.loads(Path(a.capacity_evidence).read_text()) if a.capacity_evidence else None)
     except (OSError, ValueError, TypeError):
         value={"passed":False,"evidenceInsufficient":True,"reasons":["schema: missing or malformed input file"],"metrics":{}}
     Path(a.output).write_text(json.dumps(value,indent=2,allow_nan=False)+"\n")

@@ -130,7 +130,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 !intent.hasExtra("screenVectorForcePath") &&
                 (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0 &&
                 !listOf("lifecycleReferenceDiagnostics", "closedSettleDiagnostics", "nativeConstructionDiagnostics",
-                    "sdkNativePointerObserverDiagnostics", "inkGraphicsRetirementDiagnostics",
+                    "sdkNativePointerObserverDiagnostics", "inkGraphicsRetirementDiagnostics", "pssComponentDiagnostics",
                     "measurementOverheadProbe", "phase6NativeAllocationHealth", "phase6RenderNodeHealth").any {
                     intent.getBooleanExtra(it, false)
                 } && !intent.hasExtra("sdkFormatVariantExpected"))
@@ -157,7 +157,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             calibration = intent.getStringExtra("memoryCalibrationMode"), window = intent.getStringExtra("memoryDiagnosticWindow"),
             interfering = listOf("sdkNativePointerObserverDiagnostics", "inkGraphicsRetirementDiagnostics",
                 "measurementOverheadProbe", "phase6NativeAllocationHealth", "phase6RenderNodeHealth",
-                "closedSettleDiagnostics").any {
+                "closedSettleDiagnostics", "pssComponentDiagnostics").any {
                 intent.getBooleanExtra(it, false)
             })
         val constructionCandidate = packageManager.getApplicationInfo(packageName,
@@ -172,7 +172,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             mode = intent.getStringExtra("lifecycleDiagnosticMode"), calibration = intent.getStringExtra("memoryCalibrationMode"),
             window = intent.getStringExtra("memoryDiagnosticWindow"), interfering = sdkFormatVariant != null ||
                 listOf("sdkNativePointerObserverDiagnostics", "inkGraphicsRetirementDiagnostics", "measurementOverheadProbe",
-                    "phase6NativeAllocationHealth", "phase6RenderNodeHealth", "closedSettleDiagnostics").any {
+                    "phase6NativeAllocationHealth", "phase6RenderNodeHealth", "closedSettleDiagnostics",
+                    "pssComponentDiagnostics").any {
                     intent.getBooleanExtra(it, false)
                 })
         if (constructionEnabled) {
@@ -376,6 +377,9 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         require(!graphicsRetirementRequested || memoryMode) { "Graphics retirement diagnostics require memory workload" }
         require(!intent.getBooleanExtra("closedSettleDiagnostics", false) || memoryMode) {
             "Closed settle diagnostics require memory workload"
+        }
+        require(!intent.getBooleanExtra("pssComponentDiagnostics", false) || memoryMode) {
+            "PSS component diagnostics require memory workload"
         }
         require(diagnosticWindow.wireName != ProfileMemoryDiagnosticWindow.EXTENDED_60 ||
             intent.getBooleanExtra("closedSettleDiagnostics", false)) {
@@ -1905,6 +1909,15 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             calibrationEnabled = memoryCalibration.enabled, window = diagnosticWindow.wireName,
             interfering = nativePointerObserverDiagnostics || graphicsRetirementEnabled || closeFrameProbe != null ||
                 nativeConstructionCounter != null || sdkFormatVariant != null ||
+                listOf("measurementOverheadProbe", "phase6NativeAllocationHealth", "phase6RenderNodeHealth",
+                    "pssComponentDiagnostics").any {
+                    intent.getBooleanExtra(it, false)
+                })
+        val pssComponents = ProfilePssComponentDiagnostic.resolve(
+            requested = intent.getBooleanExtra("pssComponentDiagnostics", false), mode = memoryDiagnostics,
+            calibrationEnabled = memoryCalibration.enabled, window = diagnosticWindow.wireName,
+            interfering = nativePointerObserverDiagnostics || graphicsRetirementEnabled || closeFrameProbe != null ||
+                nativeConstructionCounter != null || sdkFormatVariant != null || closedSettle != null ||
                 listOf("measurementOverheadProbe", "phase6NativeAllocationHealth", "phase6RenderNodeHealth").any {
                     intent.getBooleanExtra(it, false)
                 })
@@ -1913,7 +1926,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val closedStability = ProfileClosedStability.resolve(intent.getStringExtra("closedMeasurementPolicy"),
             allowed = revisedLifecycle && memoryDiagnostics == ProfileMemoryDiagnosticMode.NONE &&
                 !memoryCalibration.enabled && diagnosticWindow.wireName == "none" &&
-                closedSettle == null && nativeConstructionCounter == null && sdkFormatVariant == null)
+                closedSettle == null && nativeConstructionCounter == null && sdkFormatVariant == null &&
+                pssComponents == null)
         require(panes in 1..3)
         val file = File(requireNotNull(getExternalFilesDir(null)), "phase41c-memory-$runId-$iteration.json")
         val measuredProcessIdentity = ProfileMemoryAcceptanceProbe.processIdentity()
@@ -1947,6 +1961,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             "nativeConstructionDiagnosticContract" to nativeConstructionCounter?.let { ProfileNativeConstructionDiagnostic.CONTRACT },
             "inkGraphicsRetirementDiagnostics" to graphicsRetirementEnabled,
             "closedSettleDiagnostics" to (closedSettle != null),
+            "pssComponentDiagnostics" to (pssComponents != null),
+            "pssComponentDiagnosticContract" to pssComponents?.let { ProfilePssComponentDiagnostic.CONTRACT },
             "screenVectorForcePathRendering" to
                 com.lavacrafter.notes.performance.ScreenVectorRenderingDiagnostics.forcePathRendering,
             "closedSettleDiagnosticContract" to closedSettle?.contract,

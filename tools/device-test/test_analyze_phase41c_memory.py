@@ -523,6 +523,24 @@ class AnalyzerTest(unittest.TestCase):
         self.assertFalse(m.analyze(d)["passed"])
 
 
+class PssComponentDiagnosticIsNotAcceptanceTest(unittest.TestCase):
+    def test_flag_contract_final_and_record_fields_each_reject_every_assessment_that_needs_evidence(self):
+        for mutate in (lambda d: d.update(pssComponentDiagnostics=True),
+                       lambda d: d.update(pssComponentDiagnostics=1),
+                       lambda d: d.update(pssComponentDiagnosticContract="phase6-pss-components-v1"),
+                       lambda d: d.update(pssComponentDiagnosticFinal={"captures": 1}),
+                       lambda d: d["records"][0].update(pssComponents={"summaryKb": {}})):
+            d = lifecycle_batch()
+            mutate(d)
+            result = m.analyze(d)
+            self.assertFalse(result["assessments"]["phase41cLifecycle"]["passed"])
+            self.assertFalse(result["assessments"]["capacityV1"]["passed"])
+            self.assertTrue(result["evidenceInsufficient"])
+        d = lifecycle_batch()
+        d.update(pssComponentDiagnostics=False, pssComponentDiagnosticContract=None)
+        self.assertTrue(m.analyze(d)["assessments"]["phase41cLifecycle"]["passed"])
+
+
 class CapacityV1Test(unittest.TestCase):
     """phase6-capacity-v1 is an added assessment; the 4.1D budget and top-level result stay as they were."""
 
