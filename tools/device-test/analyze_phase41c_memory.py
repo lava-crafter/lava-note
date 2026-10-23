@@ -14,6 +14,54 @@ from closed_memory_policy import POLICY, REVISION as STABILITY_REVISION, PURGEAB
 
 STAGES = ("open", "cold", "warm", "scale675", "scale10", "edit", "hidden", "restored", "trim", "closed")
 MIB = 1024 * 1024
+CAPACITY_CONTRACT = "phase6-capacity-v1"
+# Product release gates (decision draft section 3.1), anchored on 8GB and executed on the S11.
+CAPACITY_LIMITS_MIB = {"pss": {1: 896, 2: 960, 3: 1024}, "rssHighWater": {1: 1024, 2: 1088, 3: 1152}}
+# Gates whose evidence the current trajectory cannot produce (section 3.2-3.4, plan Phase 6 section 77).
+CAPACITY_UNMEASURED_GATES = {
+    "gpu": "B_gpu baseline and Perfetto gpu_mem_total are not collected; limit is B_gpu + 15F",
+    "background": "hidden stage switches to Math inside the foreground app and trim calls RenderMemoryCoordinator "
+                  "directly; no system UI_HIDDEN/BACKGROUND callback is recorded",
+    "pressure": "am send-trim-memory and the real memory-pressure experiment are not collected",
+}
+
+
+def _capacity_gates(data, records, pane):
+    """phase6-capacity-v1 product gates as an additional assessment, never replacing the 4.1D budget.
+
+    PSS and RSS high water are judged on the observed max of every sample (periodic, checkpoint and
+    stable closed). GPU, background and pressure have no input in the current raw format, so they
+    stay evidence-insufficient and no field of the raw can turn them into a pass.
+    """
+    failures, gates = [], {}
+    limits_ok = type(pane) is int and pane in (1, 2, 3)
+    for gate, field, label in (("pss", "pssKb", "PSS observed max"), ("rssHighWater", "rssHighWaterKb", "RSS high-water")):
+        readings = [(r[field], r) for r in records if isinstance(r, dict) and _integer(r.get(field), True)]
+        if not limits_ok or not readings:
+            gates[gate] = {"status": "evidence-insufficient", "limitMiB": None, "observedMaxMiB": None}
+            failures.append(f"evidenceInsufficient: capacity {label} missing or pane count invalid")
+            continue
+        limit_kb = CAPACITY_LIMITS_MIB[gate][pane] * 1024
+        peak_kb, peak = max(readings, key=lambda item: item[0])
+        over = sum(kb > limit_kb for kb, _ in readings)
+        failed = peak_kb > limit_kb
+        gates[gate] = {"status": "fail" if failed else "pass", "limitMiB": limit_kb / 1024,
+                       "observedMaxMiB": peak_kb / 1024, "marginMiB": (limit_kb - peak_kb) / 1024,
+                       "readingsOverLimit": over, "readingCount": len(readings),
+                       "observedAt": {"kind": peak.get("kind"), "cycle": peak.get("cycle"), "stage": peak.get("stage")}}
+        if failed:
+            failures.append(f"hardlimitfail: capacity {label} {peak_kb / 1024:.1f}MiB exceeds {limit_kb // 1024}MiB")
+    hwm = [r["rssHighWaterKb"] for r in records if isinstance(r, dict) and _integer(r.get("rssHighWaterKb"), True)]
+    if any(a > b for a, b in zip(hwm, hwm[1:])):
+        gates["rssHighWater"]["status"] = "evidence-insufficient"
+        failures.append("evidenceInsufficient: capacity RSS high-water decreased")
+    for gate, why in CAPACITY_UNMEASURED_GATES.items():
+        gates[gate] = {"status": "evidence-insufficient", "reason": why}
+        failures.append(f"evidenceInsufficient: capacity {gate} gate has no evidence in this raw format")
+    gates["b1EngineeringTarget"] = {"status": "not-evaluated", "blocking": False,
+                                    "reason": "needs the same-build B1 baseline and an owner explanation per exceeding stage"}
+    return failures, gates
+
 
 
 def _integer(v, positive=False):
@@ -342,6 +390,7 @@ def _analyze(data, include_all_reasons=False):
             failures = [r for r in failures if r.startswith(("schema:", "evidenceInsufficient:"))]
         return {"passed": not failures, "evidenceInsufficient": any(r.startswith(("schema:", "evidenceInsufficient:")) for r in failures),
                 "reasons": failures if include_all_reasons else failures[:15]}
+    capacity_failures, capacity_gates = _capacity_gates(data, metric_records, pane)
     registration = [] if revised and is_v2 else ["evidenceInsufficient: revised lifecycle contract not registered in this batch"]
     return {"passed": not reasons, "evidenceInsufficient": insufficient, "missingCount":len(missing),
             "assessments": {"measurementValidity": result_for(scoped["systemBudget"], measurement_only=True),
@@ -349,7 +398,9 @@ def _analyze(data, include_all_reasons=False):
                 "phase41dSystemBudget": dict(result_for(scoped["systemBudget"]),
                     workloadScope="lifecycle-window" if revised else "joint-high-window",
                     stageAcceptanceAsserted=False),
-                "fullHighQuality": result_for(scoped["quality"])},
+                "fullHighQuality": result_for(scoped["quality"]),
+                "capacityV1": dict(result_for(capacity_failures), contract=CAPACITY_CONTRACT, gates=capacity_gates,
+                    scope="observed-max-of-sampled-readings;rss-does-not-cover-gpu;metrics-overlap-not-added")},
             "acceptanceRevision": data.get("acceptanceRevision", "legacy-joint"),
             **({"closedMeasurementPolicy": policy, "hwuiPurgeableAccounting": PURGEABLE_ACCOUNTING, "purgeableDeductedBytes": 0}
                if "closedMeasurementPolicy" in data or "hwuiPurgeableAccounting" in data else {}),
@@ -401,7 +452,7 @@ def _analyze_matrix(batches):
             reasons.append(f"evidenceInsufficient: group {key} requires three batches")
     matrix_reasons = list(reasons)
     assessments = {}
-    for scope in ("measurementValidity", "phase41cLifecycle", "phase41dSystemBudget", "fullHighQuality"):
+    for scope in ("measurementValidity", "phase41cLifecycle", "phase41dSystemBudget", "fullHighQuality", "capacityV1"):
         failures = list(matrix_reasons)
         for result in results:
             assessment = result.get("assessments", {}).get(scope)
@@ -413,6 +464,7 @@ def _analyze_matrix(batches):
         assessments[scope] = {"passed": not failures, "evidenceInsufficient": any(r.startswith(("schema:", "evidenceInsufficient:")) for r in failures), "reasons": failures[:15]}
     assessments["phase41cLifecycle"]["mechanismEvidenceRequired"] = True
     assessments["phase41dSystemBudget"]["stageAcceptanceAsserted"] = False
+    assessments["capacityV1"]["contract"] = CAPACITY_CONTRACT
     reasons.extend(r for result in results for r in result["reasons"])
     reasons=list(dict.fromkeys(reasons))
     return {"passed":not reasons,"evidenceInsufficient":any("evidenceInsufficient" in r or r.startswith("schema") for r in reasons),"reasons":reasons[:15],"assessments":assessments,

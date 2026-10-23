@@ -523,4 +523,122 @@ class AnalyzerTest(unittest.TestCase):
         self.assertFalse(m.analyze(d)["passed"])
 
 
+class CapacityV1Test(unittest.TestCase):
+    """phase6-capacity-v1 is an added assessment; the 4.1D budget and top-level result stay as they were."""
+
+    def capacity(self, d):
+        return m.analyze(d)["assessments"]["capacityV1"]
+
+    def set_peak(self, d, field, kb):
+        row = d["records"][len(d["records"]) // 2]
+        row[field] = kb
+        if field == "rssHighWaterKb":  # keep the kernel high-water counter monotonic
+            for later in d["records"][len(d["records"]) // 2:]:
+                later[field] = max(later[field], kb)
+
+    def test_synthetic_batch_passes_measured_gates_but_unmeasured_gates_keep_it_open(self):
+        result = self.capacity(lifecycle_batch())
+        self.assertEqual("phase6-capacity-v1", result["contract"])
+        self.assertEqual("pass", result["gates"]["pss"]["status"])
+        self.assertEqual("pass", result["gates"]["rssHighWater"]["status"])
+        for gate in ("gpu", "background", "pressure"):
+            self.assertEqual("evidence-insufficient", result["gates"][gate]["status"])
+        self.assertFalse(result["gates"]["b1EngineeringTarget"]["blocking"])
+        self.assertFalse(result["passed"])
+        self.assertTrue(result["evidenceInsufficient"])
+
+    def test_added_assessment_does_not_change_existing_results(self):
+        # PSS 800MiB is above the old provisional bound (cap + 128MiB) yet inside the 1-pane capacity limit.
+        d = lifecycle_batch()
+        self.set_peak(d, "pssKb", 800 * 1024)
+        result = m.analyze(d)
+        self.assertEqual(["hardlimitfail: pssKb bound"], result["assessments"]["phase41dSystemBudget"]["reasons"])
+        self.assertFalse(result["assessments"]["phase41dSystemBudget"]["passed"])
+        self.assertEqual("pass", result["assessments"]["capacityV1"]["gates"]["pss"]["status"])
+        clean = m.analyze(lifecycle_batch())
+        self.assertTrue(clean["passed"], clean["reasons"])
+        self.assertTrue(clean["assessments"]["phase41dSystemBudget"]["passed"])
+        self.assertFalse(clean["assessments"]["capacityV1"]["passed"])
+        self.assertNotIn("capacity", " ".join(clean["reasons"]))
+
+    def test_pss_and_rss_limits_per_pane_are_inclusive(self):
+        limits = {"pssKb": {1: 896, 2: 960, 3: 1024}, "rssHighWaterKb": {1: 1024, 2: 1088, 3: 1152}}
+        gate_name = {"pssKb": "pss", "rssHighWaterKb": "rssHighWater"}
+        for field, per_pane in limits.items():
+            for pane, mib in per_pane.items():
+                for delta_kb, status in ((0, "pass"), (1, "fail")):
+                    with self.subTest(field=field, pane=pane, deltaKb=delta_kb):
+                        d = lifecycle_batch()
+                        d["paneCount"] = pane
+                        self.set_peak(d, field, mib * 1024 + delta_kb)
+                        gate = self.capacity(d)["gates"][gate_name[field]]
+                        self.assertEqual(status, gate["status"])
+                        self.assertEqual(mib, gate["limitMiB"])
+
+    def test_any_sample_kind_counts_and_every_reading_over_limit_is_reported(self):
+        d = lifecycle_batch()
+        d["paneCount"] = 3
+        for index in (10, 11, 500):
+            d["records"][index]["pssKb"] = 1030 * 1024 + index
+        d["records"][11]["kind"] = "checkpoint"
+        gate = self.capacity(d)["gates"]["pss"]
+        self.assertEqual("fail", gate["status"])
+        self.assertEqual(3, gate["readingsOverLimit"])
+        self.assertEqual({"kind": "sample", "cycle": d["records"][500]["cycle"], "stage": d["records"][500]["stage"]},
+                         gate["observedAt"])
+
+    def test_missing_readings_or_bad_pane_are_evidence_insufficient_not_a_pass(self):
+        d = lifecycle_batch()
+        for row in d["records"]:
+            row["pssKb"] = None
+        gate = self.capacity(d)["gates"]["pss"]
+        self.assertEqual("evidence-insufficient", gate["status"])
+        self.assertIsNone(gate["observedMaxMiB"])
+        for pane in (0, 4, "3", None, True):
+            with self.subTest(pane=pane):
+                d = lifecycle_batch()
+                d["paneCount"] = pane
+                result = self.capacity(d)
+                self.assertEqual("evidence-insufficient", result["gates"]["pss"]["status"])
+                self.assertEqual("evidence-insufficient", result["gates"]["rssHighWater"]["status"])
+                self.assertFalse(result["passed"])
+
+    def test_decreasing_rss_high_water_is_not_trusted(self):
+        d = lifecycle_batch()
+        d["records"][100]["rssHighWaterKb"] = 5000
+        gate = self.capacity(d)["gates"]["rssHighWater"]
+        self.assertEqual("evidence-insufficient", gate["status"])
+
+    def test_unmeasured_gates_cannot_be_turned_into_a_pass_by_raw_fields(self):
+        d = lifecycle_batch()
+        d.update(gpuMemTotalBytes=0, gpuBaselineBytes=0, backgroundTrimObserved=True, backgroundPssKb=1,
+                 pressureResult="pass", systemTrimLevel="RUNNING_CRITICAL")
+        result = self.capacity(d)
+        for gate in ("gpu", "background", "pressure"):
+            self.assertEqual("evidence-insufficient", result["gates"][gate]["status"])
+        self.assertFalse(result["passed"])
+
+    def test_shared_evidence_failures_apply_to_the_capacity_result(self):
+        d = lifecycle_batch()
+        d["hwuiPurgeableAccounting"] = "deducted"
+        d["purgeableDeductedBytes"] = 1
+        reasons = self.capacity(d)["reasons"]
+        self.assertIn("schema: HWUI purgeable deduction must be zero", reasons)
+        d = lifecycle_batch()
+        d["profileAppDebuggable"] = True
+        self.assertIn("evidenceInsufficient: debuggable Profile clone is not acceptance evidence",
+                      self.capacity(d)["reasons"])
+
+    def test_matrix_carries_the_assessment_and_a_single_batch_cannot_pass_it(self):
+        result = m.analyze_matrix([lifecycle_batch()])
+        capacity = result["assessments"]["capacityV1"]
+        self.assertEqual("phase6-capacity-v1", capacity["contract"])
+        self.assertFalse(capacity["passed"])
+        self.assertTrue(capacity["evidenceInsufficient"])
+
+    def test_malformed_input_still_never_raises(self):
+        for value in (None, [], {"records": None}, {"records": [None, 1, {}]}):
+            self.assertFalse(m.analyze(value)["passed"])
+
+
 if __name__=="__main__": unittest.main()
