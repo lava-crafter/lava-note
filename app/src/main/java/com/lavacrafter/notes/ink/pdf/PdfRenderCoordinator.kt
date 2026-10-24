@@ -428,13 +428,43 @@ internal class PdfRenderCoordinator(
     @Suppress("DEPRECATION")
     fun trimMemory(level: Int) {
         when (level) {
+            // Hidden is not background: keep only what is on screen so returning shows it at once.
+            // Stale work stops and everything else, open documents included, is released;
+            // BACKGROUND and above release all.
+            ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                val (kept, sources) = synchronized(lock) {
+                    if (closed) return
+                    val kept = displayProtectedKeys
+                    val sources = latestRevisionByPath.values.toList()
+                    currentDemand = PdfTileDemand.empty(currentDemand.revision + 1L)
+                    displayProtectedKeys = emptySet()
+                    locallyBlockedKeys.clear()
+                    queue.clear()
+                    failures.clear()
+                    terminalSources.clear()
+                    terminalPages.clear()
+                    pressureReplansByRevision.clear()
+                    latestRevisionByPath.clear()
+                    allocatorBlockedKeys.clear()
+                    degradedState = null
+                    renderGeneration += 1L
+                    cancelRetryWakeupLocked()
+                    retagResidentLeasesLocked()
+                    memoryConsumer?.clearWorkingSet()
+                    kept to sources
+                }
+                highCache.evictUnprotected(kept.filterIsInstance<PdfHighTileKey>().toSet())
+                baseCache.evictUnprotected(kept.filterIsInstance<PdfBaseKey>().toSet())
+                closeSources(sources)
+            }
+
             ComponentCallbacks2.TRIM_MEMORY_COMPLETE,
             ComponentCallbacks2.TRIM_MEMORY_MODERATE,
             ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
-            ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
             -> {
-                synchronized(lock) {
+                val sources = synchronized(lock) {
                     if (closed) return
+                    val sources = latestRevisionByPath.values.toList()
                     currentDemand = PdfTileDemand.empty(currentDemand.revision + 1L)
                     displayProtectedKeys = emptySet()
                     locallyBlockedKeys.clear()
@@ -447,9 +477,11 @@ internal class PdfRenderCoordinator(
                     renderGeneration += 1L
                     cancelRetryWakeupLocked()
                     memoryConsumer?.clearWorkingSet()
+                    sources
                 }
                 highCache.clear()
                 baseCache.clear()
+                closeSources(sources)
             }
 
             ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
@@ -464,6 +496,11 @@ internal class PdfRenderCoordinator(
                 baseCache.trimToBytes(baseCache.budgetBytes / 2L, visibleBase)
             }
         }
+    }
+
+    /** Drops this coordinator's document leases; the shared document closes after its last lease and reopens on demand. */
+    private fun closeSources(sources: List<PdfSourceRevision>) {
+        sources.forEach { source -> scope.launch { rasterizer.closeSource(source) } }
     }
 
     /** Stops work for a detached viewport while preserving reusable cache entries. */

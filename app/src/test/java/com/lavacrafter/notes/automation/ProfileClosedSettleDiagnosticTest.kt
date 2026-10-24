@@ -57,6 +57,20 @@ class ProfileClosedSettleDiagnosticTest {
         assertEquals(ProfileClosedSettleDiagnostic.CONTRACT, plan().contract)
     }
 
+    @Test fun denseScheduleHoldsEveryLateCycleAndOnlyInTheExtendedWindow() {
+        val plan = requireNotNull(ProfileClosedSettleDiagnostic.resolve(
+            requested = true, mode = ProfileMemoryDiagnosticMode.MEMORY_ONLY,
+            calibrationEnabled = false, window = "extended-60", interfering = false, dense = true))
+        assertEquals("phase6-closed-settle-v3", plan.contract)
+        assertEquals(listOf(0, 5, 10, 15, 20, 25) + (30 until 60), (-2 until 60).filter(plan::selected))
+        for (attempt in listOf<() -> Unit>(
+            { ProfileClosedSettleDiagnostic.resolve(true, ProfileMemoryDiagnosticMode.MEMORY_ONLY, false, "none", false, dense = true) },
+            { ProfileClosedSettleDiagnostic.resolve(false, ProfileMemoryDiagnosticMode.NONE, false, "extended-60", false, dense = true) },
+        )) {
+            try { attempt(); fail("Accepted the dense schedule outside the extended settle run") } catch (_: IllegalArgumentException) { }
+        }
+    }
+
     @Test fun skipsPastOffsetsSignalsDumpAfterTwelveSecondReadAndHoldsToTwenty() = runBlocking {
         val plan = plan()
         var now = 900 * ms

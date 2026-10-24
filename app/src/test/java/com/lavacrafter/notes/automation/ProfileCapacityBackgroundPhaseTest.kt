@@ -43,6 +43,18 @@ class ProfileCapacityBackgroundPhaseTest {
     }
 
     @Test
+    fun frameSummaryReportsEachLayersShares() {
+        val summary = ProfileCapacityBackgroundPhase.frameSummary(mapOf("frameToken" to 7L, "committedAtNanos" to 9L,
+            "panes" to listOf(mapOf("identity" to mapOf("paneId" to "root"),
+                "layers" to listOf(layer("pdf", high = 60.0, low = 30.0, missing = 10.0), layer("ink"))))))
+        assertEquals(7L, summary["frameToken"])
+        val pane = (summary["panes"] as List<*>).single() as Map<*, *>
+        assertEquals("root", pane["paneId"])
+        val pdf = (pane["layers"] as List<*>).first() as Map<*, *>
+        assertEquals(listOf(0.6, 0.3, 0.1), listOf(pdf["high"], pdf["low"], pdf["missing"]))
+    }
+
+    @Test
     fun lastReadStartsInsideTheGateWindow() {
         val last = ProfileCapacityBackgroundPhase.READ_OFFSETS_MS.last()
         assertTrue(last in 4_000L until 5_000L)

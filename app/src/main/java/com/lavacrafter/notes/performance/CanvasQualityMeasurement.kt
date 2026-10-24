@@ -708,17 +708,22 @@ internal class CanvasMeasurementRecorder(
     /** Lifecycle evidence is fresh, identity-exact and fully covered, but not a HIGH verdict. */
     @Synchronized fun jointContentFrameAfter(atNanos: Long, expected: List<Map<String, Any?>>): Map<String, Any?>? {
         val frame = frames.values.lastOrNull { it.committedAtNanos != null } ?: return null
+        return frame.takeIf { contentFrameMatches(it, atNanos, expected) }?.asMap()
+    }
+    /** Every retained committed frame since [atNanos] that [jointContentFrameAfter] would accept, oldest first. */
+    @Synchronized fun jointContentFramesSince(atNanos: Long, expected: List<Map<String, Any?>>): List<Map<String, Any?>> =
+        frames.values.filter { it.committedAtNanos != null && contentFrameMatches(it, atNanos, expected) }.map { it.asMap() }
+    private fun contentFrameMatches(frame: CanvasQualityFrame, atNanos: Long, expected: List<Map<String, Any?>>): Boolean {
         if (expected.isEmpty() || expected.map { it["ownerId"] }.toSet().size != expected.size ||
-            frame.drawnAtNanos < atNanos || (frame.committedAtNanos ?: 0L) < frame.drawnAtNanos) return null
-        if (expected.any { item -> frame.panes.none { pane ->
+            frame.drawnAtNanos < atNanos || (frame.committedAtNanos ?: 0L) < frame.drawnAtNanos) return false
+        return expected.none { item -> frame.panes.none { pane ->
                 val identity = pane.identity
                 identity.valid && identity == identities[identity.ownerId] &&
                     identity.ownerId == item["ownerId"] && identity.noteId == item["noteId"] &&
                     identity.branchId == item["branchId"] && identity.contentRevision == item["contentRevision"] &&
                     pane.layers.size == 2 && pane.layers.map { it.layer }.toSet() == setOf("pdf", "ink") &&
                     pane.layers.all { it.contentCovered }
-            } }) return null
-        return frame.asMap()
+            } }
     }
     @Synchronized fun jointHighComplete(): Boolean = frames.values.lastOrNull { it.committedAtNanos != null }?.let { frame ->
         identities.isNotEmpty() && identities.all { (owner, identity) -> frame.panes.any { it.identity.ownerId == owner && it.identity == identity && it.complete } }

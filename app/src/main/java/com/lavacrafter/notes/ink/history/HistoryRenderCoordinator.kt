@@ -493,10 +493,18 @@ internal class HistoryRenderCoordinator(
         synchronized(lock) {
             if (closed) return
             when (level) {
+                // Hidden is not background: keep only what is on screen so returning shows it at once.
+                ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                    val keptHigh = protectedHighKeysLocked()
+                    val keptBase = protectedBaseKeysLocked()
+                    clearDemand()
+                    highCache.trimToBytes(0L, protectedKeys = keptHigh)
+                    baseCache.trimToBytes(0L, protectedKeys = keptBase)
+                }
+
                 ComponentCallbacks2.TRIM_MEMORY_COMPLETE,
                 ComponentCallbacks2.TRIM_MEMORY_MODERATE,
                 ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
-                ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
                 -> {
                     queue.clear()
                     failures.clear()

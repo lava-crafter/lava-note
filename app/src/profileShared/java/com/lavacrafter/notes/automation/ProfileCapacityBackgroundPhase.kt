@@ -44,6 +44,32 @@ internal class ProfileCapacityBackgroundPhase {
         /** 0.5s cadence; the last read starts before 5s so it lands inside the gate's 4-5s window. */
         val READ_OFFSETS_MS = listOf(500L, 1_000L, 1_500L, 2_000L, 2_500L, 3_000L, 3_500L, 4_000L, 4_500L, 4_900L)
 
+        /** Frames kept per restore timeline (about 3s at 120Hz). */
+        const val MAX_TIMELINE_FRAMES = 400
+
+        /**
+         * One polled frame, reduced to each pane's and layer's share of its required area: HIGH,
+         * LOW (low plus near-high) and missing (missing plus invalid). Shows which layer returns
+         * last; record-only, the gate still uses [fullHigh] and the host's own re-check.
+         */
+        fun frameSummary(frame: Map<String, Any?>): Map<String, Any?> = mapOf(
+            "frameToken" to frame["frameToken"], "committedAtNanos" to frame["committedAtNanos"],
+            "panes" to (frame["panes"] as? List<*>).orEmpty().map { pane ->
+                val map = pane as? Map<*, *>
+                mapOf("paneId" to (map?.get("identity") as? Map<*, *>)?.get("paneId"),
+                    "layers" to (map?.get("layers") as? List<*>).orEmpty().map { item ->
+                        val layer = item as? Map<*, *>
+                        fun area(vararg keys: String) = keys.sumOf { (layer?.get(it) as? Number)?.toDouble() ?: 0.0 }
+                        val required = area("requiredArea")
+                        fun share(value: Double) = if (required > 0) value / required else null
+                        mapOf("layer" to layer?.get("layer"), "contentValid" to layer?.get("contentValid"),
+                            "applicability" to layer?.get("applicability"),
+                            "high" to share(area("highArea")), "low" to share(area("lowArea", "nearHighArea")),
+                            "missing" to share(area("missingArea", "invalidContentArea")))
+                    })
+            },
+        )
+
         fun accepts(level: String, delivered: Int): Boolean =
             if (level == "UI_HIDDEN") delivered == UI_HIDDEN else delivered >= BACKGROUND
 

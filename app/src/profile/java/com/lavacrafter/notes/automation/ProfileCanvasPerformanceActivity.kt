@@ -1934,6 +1934,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val closedSettle = ProfileClosedSettleDiagnostic.resolve(
             requested = intent.getBooleanExtra("closedSettleDiagnostics", false), mode = memoryDiagnostics,
             calibrationEnabled = memoryCalibration.enabled, window = diagnosticWindow.wireName,
+            dense = intent.getBooleanExtra("closedSettleDense", false),
             interfering = nativePointerObserverDiagnostics || graphicsRetirementEnabled || closeFrameProbe != null ||
                 nativeConstructionCounter != null || sdkFormatVariant != null ||
                 listOf("measurementOverheadProbe", "phase6NativeAllocationHealth", "phase6RenderNodeHealth",
@@ -2405,6 +2406,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                         }
                         val returnedAt = returnObservedAtNanos
                         sessions = awaitReadySessions(noteId, panes, minimumStrokeCount = density)
+                        val sessionsReadyAt = SystemClock.elapsedRealtimeNanos()
                         var highFrame: Map<String, Any?>? = null
                         var lastDrawRequest = 0L
                         awaitCondition(ProfileCapacityBackgroundPhase.RESTORE_TIMEOUT_MS) {
@@ -2419,6 +2421,15 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                             }
                             highFrame != null
                         }
+                        // The poll above only waits; it sees the latest frame after the sessions are
+                        // ready. The restore time is the first full-HIGH frame committed after return.
+                        val seen = withContext(Dispatchers.Main) {
+                            CanvasPerformanceMetrics.measurement?.jointContentFramesSince(returnedAt, identity(sessions))
+                        }.orEmpty()
+                        val polledHighFrame = highFrame
+                        highFrame = seen.firstOrNull { ProfileCapacityBackgroundPhase.fullHigh(it, panes) } ?: highFrame
+                        val timeline = seen.take(ProfileCapacityBackgroundPhase.MAX_TIMELINE_FRAMES)
+                            .map(ProfileCapacityBackgroundPhase::frameSummary)
                         backgroundExpected = false
                         rounds += mapOf("round" to round, "level" to level, "homeRequestedAtNanos" to homeRequestedAt,
                             "stoppedAtNanos" to stoppedAt, "callbackLevel" to callback?.first,
@@ -2426,7 +2437,11 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                             "restore" to mapOf("requestedAtNanos" to returnedAt,
                                 "requestedAtScope" to "app-observed-first-return-callback",
                                 "highAtNanos" to highFrame?.get("committedAtNanos"), "frame" to highFrame,
-                                "appFullHighQuality" to (highFrame != null)))
+                                "appFullHighQuality" to (highFrame != null), "sessionsReadyAtNanos" to sessionsReadyAt,
+                                "highSelection" to "first-full-high-committed-frame-since-return",
+                                "polledHighAtNanos" to polledHighFrame?.get("committedAtNanos"),
+                                "timelineScope" to "every-retained-matching-frame-since-return;record-only",
+                                "timelineFrameCount" to seen.size, "timeline" to timeline))
                     }
                 } catch (error: Exception) {
                     if (error is kotlinx.coroutines.CancellationException) throw error

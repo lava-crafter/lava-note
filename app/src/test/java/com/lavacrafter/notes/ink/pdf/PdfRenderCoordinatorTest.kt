@@ -776,6 +776,65 @@ class PdfRenderCoordinatorTest {
         }
     }
 
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test
+    fun uiHiddenKeepsOnlyDisplayedTilesSoReturningNeedsNoRaster() {
+        val (coordinator, calls, shown) = presentedWithCachedGuard()
+        try {
+            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+            assertTrue("the open document is released", eventually { closedSources.toList() == listOf(revision) })
+
+            assertEquals(0, coordinator.snapshot().visibleRequiredCount)
+            assertEquals("only the displayed tile stays", 1, coordinator.snapshot().highCacheEntries)
+            assertNotNull(coordinator.getHigh(shown.key as PdfHighTileKey))
+            coordinator.publishDemand(PdfTileDemand(2L, visibleHigh = listOf(shown)))
+            assertEquals(PdfRasterState.CACHED, coordinator.state(shown.key))
+            assertEquals(0, coordinator.snapshot().missingVisibleCount)
+            Thread.sleep(50L)
+            assertEquals("returning reuses the kept tile", 2, calls.get())
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Suppress("DEPRECATION")
+    @Test
+    fun backgroundTrimStillReleasesDisplayedTiles() {
+        val (coordinator, _, shown) = presentedWithCachedGuard()
+        try {
+            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+            assertTrue("the open document is released", eventually { closedSources.toList() == listOf(revision) })
+
+            assertEquals(0, coordinator.snapshot().highCacheEntries)
+            assertEquals(PdfRasterState.ABSENT, coordinator.state(shown.key))
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    private val closedSources = Collections.synchronizedList(mutableListOf<PdfSourceRevision>())
+
+    /** One displayed tile plus one cached guard tile that is not on screen. */
+    private fun presentedWithCachedGuard(): Triple<PdfRenderCoordinator, java.util.concurrent.atomic.AtomicInteger, PdfRasterRequest> {
+        val page = PdfPageTileRect(0f, 0f, 128f, 64f)
+        val shown = PdfRasterRequest.highTile(PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), 0, 0, 64), source, page)
+        val guard = PdfRasterRequest.highTile(PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), 1, 0, 64), source, page)
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val coordinator = PdfRenderCoordinator(object : PdfRasterizer {
+            override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult {
+                calls.incrementAndGet()
+                return PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
+            }
+            override fun closeSource(sourceRevision: PdfSourceRevision) { closedSources += sourceRevision }
+        }, 1L shl 20, 1L shl 20)
+        coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(shown), guardHigh = listOf(guard)))
+        assertTrue(eventually { coordinator.state(guard.key) == PdfRasterState.CACHED })
+        assertNotNull(coordinator.selectPresentation(1L, identity, revision, page, PdfPageTileRect(0f, 0f, 64f, 64f),
+            PdfBaseKey(identity, revision), true))
+        return Triple(coordinator, calls, shown)
+    }
+
     @Test
     fun aggressiveTrimRetiresStaleInflightResultBeforeFreshDemand() {
         val rasterizer = FakeRasterizer(blockFirst = true, honorCancellation = false)

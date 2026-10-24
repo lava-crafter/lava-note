@@ -67,6 +67,7 @@ internal class ProfileClosedSettleDiagnostic private constructor(
     companion object {
         const val CONTRACT = "phase6-closed-settle-v1"
         const val EXTENDED_CONTRACT = "phase6-closed-settle-v2"
+        const val DENSE_CONTRACT = "phase6-closed-settle-v3"
         const val SCOPE = "opt-in-closed-hold;reads-only;no-gc-trim-draw-or-release;delays-next-cycle;not-acceptance"
         const val DUMP_READY_MS = 12_000L
         const val HOLD_END_MS = 20_000L
@@ -81,6 +82,9 @@ internal class ProfileClosedSettleDiagnostic private constructor(
         val CYCLES: Set<Int> = (0..4).toSet() + (25..29)
         // Same hold at a fixed stride over 0..59, plus the last cycle, for a saturation trend.
         val EXTENDED_CYCLES: Set<Int> = (0 until 60 step 5).toSet() + 59
+        // Phase 6 §70: v2's 5-7 late points could not separate saturation from slow growth.
+        // Every cycle 30..59 gives the trend 30 points; the early stride stays for context.
+        val DENSE_CYCLES: Set<Int> = (0 until 30 step 5).toSet() + (30 until 60)
 
         fun resolve(
             requested: Boolean,
@@ -88,14 +92,23 @@ internal class ProfileClosedSettleDiagnostic private constructor(
             calibrationEnabled: Boolean,
             window: String,
             interfering: Boolean,
+            dense: Boolean = false,
         ): ProfileClosedSettleDiagnostic? {
+            require(requested || !dense) { "The dense schedule is a closed settle option" }
             if (!requested) return null
             require(mode == ProfileMemoryDiagnosticMode.MEMORY_ONLY) { "Closed settle hold requires memory-only diagnostics" }
             require(!calibrationEnabled) { "Closed settle hold cannot be combined with memory calibration" }
             require(!interfering) { "Closed settle hold cannot be combined with another diagnostic intervention" }
+            require(!dense || window == ProfileMemoryDiagnosticWindow.EXTENDED_60) {
+                "The dense closed settle schedule requires the extended 2+60 window"
+            }
             return when (window) {
                 "none" -> ProfileClosedSettleDiagnostic(CYCLES, CONTRACT)
-                ProfileMemoryDiagnosticWindow.EXTENDED_60 -> ProfileClosedSettleDiagnostic(EXTENDED_CYCLES, EXTENDED_CONTRACT)
+                ProfileMemoryDiagnosticWindow.EXTENDED_60 -> if (dense) {
+                    ProfileClosedSettleDiagnostic(DENSE_CYCLES, DENSE_CONTRACT)
+                } else {
+                    ProfileClosedSettleDiagnostic(EXTENDED_CYCLES, EXTENDED_CONTRACT)
+                }
                 else -> throw IllegalArgumentException("Closed settle hold requires the full 2+30 or extended 2+60 window")
             }
         }

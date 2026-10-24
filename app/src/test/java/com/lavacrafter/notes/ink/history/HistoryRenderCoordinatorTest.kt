@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -382,6 +383,48 @@ class HistoryRenderCoordinatorTest {
             assertTrue(eventually { old.key !in coordinator.highPresentation().fallbackKeys })
         } finally {
             rasterizer.releaseBlockedCall.countDown()
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun uiHiddenKeepsOnlyCurrentVisibleTilesSoReturningNeedsNoRaster() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = coordinator(rasterizer)
+        val offscreen = highRequest(content, 1)
+        val visible = highRequest(content, 0)
+        try {
+            coordinator.publishDemand(demand(1L, listOf(offscreen)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(offscreen.key) })
+            coordinator.publishDemand(demand(2L, listOf(visible)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(visible.key) })
+
+            coordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+
+            assertNotNull(coordinator.getHigh(visible.key as HistoryHighKey))
+            assertNull(coordinator.getHigh(offscreen.key as HistoryHighKey))
+            coordinator.publishDemand(demand(3L, listOf(visible)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(visible.key) })
+            assertEquals("returning reuses the kept tile", 2, rasterizer.callCount.get())
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    @Test
+    fun backgroundTrimStillReleasesVisibleTiles() {
+        val coordinator = coordinator(FakeRasterizer())
+        val visible = highRequest(content, 0)
+        try {
+            coordinator.publishDemand(demand(1L, listOf(visible)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(visible.key) })
+
+            coordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+
+            assertNull(coordinator.getHigh(visible.key as HistoryHighKey))
+            assertEquals(0L, coordinator.residentBitmapBytes())
+        } finally {
             coordinator.close()
         }
     }
