@@ -107,7 +107,7 @@ internal class CanvasPersistentLayerHost(
             return
         }
         if (runtimeState.renderingActive) measuredHosts += this
-        measurementIdentity()?.let { CanvasPerformanceMetrics.measurement?.updateIdentity(it) }
+        measurementIdentity()?.let { CanvasPerformanceMetrics.measurement?.updateIdentity(it, "configure") }
     }
 
     internal fun measurementNavigationStarted() {
@@ -166,7 +166,7 @@ internal class CanvasPersistentLayerHost(
             ?: "layer-scale-mismatch".takeIf { historyView.measurementLiveScale != identity.liveScale }
         val ink = historyView.measuredDisplayQuality(frameToken)?.takeIf { inkFailure == null }
             ?: LayerQuality("ink", "unknown", "unknown", contentValid = false, unknownReason = inkFailure)
-        CanvasPerformanceMetrics.measurement?.updateIdentity(identity)
+        CanvasPerformanceMetrics.measurement?.updateIdentity(identity, "draw")
         return PaneQualityFrame(identity, listOf(pdf, ink))
     }
 
@@ -423,7 +423,7 @@ internal class CanvasPersistentLayerHost(
         // New-input evidence comes from the actual admission/ink/fast-scroll callbacks. A
         // delayed Compose isTransforming flag is not a new gesture and must not invalidate a
         // stop that was already published by the production terminal callback.
-        measurementIdentity()?.let { CanvasPerformanceMetrics.measurement?.updateIdentity(it) }
+        measurementIdentity()?.let { CanvasPerformanceMetrics.measurement?.updateIdentity(it, "dispatch") }
         renderCoordinator.dispatch(event = event, motionInput = motionInput)
         if (lastDispatchedInteracting == true && !isTransforming) {
             renderCoordinator.dispatch(CanvasRenderEvent.InteractionEnded, motionInput)

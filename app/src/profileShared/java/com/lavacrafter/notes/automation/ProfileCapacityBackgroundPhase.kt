@@ -50,16 +50,18 @@ internal class ProfileCapacityBackgroundPhase {
         /**
          * One polled frame, reduced to each pane's and layer's share of its required area: HIGH,
          * LOW (low plus near-high) and missing (missing plus invalid). Shows which layer returns
-         * last; record-only, the gate still uses [fullHigh] and the host's own re-check.
+         * last, and each pane's identity with why the frame was not accepted (§90); record-only,
+         * the gate still uses [fullHigh] and the host's own re-check.
          */
         fun frameSummary(frame: Map<String, Any?>): Map<String, Any?> = mapOf(
             "frameToken" to frame["frameToken"], "drawnAtNanos" to frame["drawnAtNanos"],
             "committedAtNanos" to frame["committedAtNanos"], "accepted" to frame["accepted"],
             "currentIdentityOwners" to frame["currentIdentityOwners"],
+            "rejections" to frame["rejections"], "identityDiffs" to frame["identityDiffs"],
             "panes" to (frame["panes"] as? List<*>).orEmpty().map { pane ->
                 val map = pane as? Map<*, *>
                 val identity = map?.get("identity") as? Map<*, *>
-                mapOf("paneId" to identity?.get("paneId"), "ownerId" to identity?.get("ownerId"),
+                mapOf("paneId" to identity?.get("paneId"), "ownerId" to identity?.get("ownerId"), "identity" to identity,
                     "layers" to (map?.get("layers") as? List<*>).orEmpty().map { item ->
                         val layer = item as? Map<*, *>
                         fun area(vararg keys: String) = keys.sumOf { (layer?.get(it) as? Number)?.toDouble() ?: 0.0 }

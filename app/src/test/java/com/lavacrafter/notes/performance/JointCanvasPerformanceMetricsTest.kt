@@ -170,6 +170,53 @@ class JointCanvasPerformanceMetricsTest {
         assertEquals(listOf(2L, 3L), frames.map { it["frameToken"] })
         assertEquals(listOf(false, true), frames.map { it["accepted"] })
         assertEquals(listOf(a.ownerId), frames.last()["currentIdentityOwners"])
+        assertEquals(mapOf(a.ownerId to "content-not-covered"), frames.first()["rejections"])
+        assertEquals(emptyMap<String, String>(), frames.last()["rejections"])
+    }
+
+    @Test fun rejectionsNameTheFailedRuleAndTheIdentityFieldsThatMoved() {
+        val a = identity("a")
+        val r = recorder(a)
+        val expected = listOf(mapOf<String, Any?>("ownerId" to a.ownerId, "noteId" to a.noteId,
+            "branchId" to a.branchId, "contentRevision" to a.contentRevision))
+        r.recordPane(1, pane(a), 130); r.frameCommitted(1, 140)
+        assertEquals(emptyMap<String, String>(), r.latestContentFrameRejections(120, expected)["rejections"])
+        val moved = a.copy(geometryRevision = 9, viewportGeneration = 2)
+        r.updateIdentity(moved)
+        val frame = r.committedFramesSince(120, expected).single()
+        assertEquals(mapOf(a.ownerId to "identity-not-current"), frame["rejections"])
+        assertEquals(mapOf(a.ownerId to mapOf("geometryRevision" to listOf(1L, 9L), "viewportGeneration" to listOf(1L, 2L))),
+            frame["identityDiffs"])
+        assertEquals(mapOf(a.ownerId to "identity-not-current"), r.latestContentFrameRejections(120, expected)["rejections"])
+        r.recordPane(2, pane(moved), 150); r.frameCommitted(2, 160)
+        val stale = listOf(expected.single() + ("contentRevision" to 5L))
+        assertEquals(mapOf(a.ownerId to "content-revision-mismatch:1!=5"), r.latestContentFrameRejections(120, stale)["rejections"])
+        assertEquals(mapOf("*" to "drawn-before"), r.latestContentFrameRejections(170, expected)["rejections"])
+        assertEquals(mapOf("other" to "pane-missing"),
+            r.latestContentFrameRejections(120, listOf(expected.single() + ("ownerId" to "other")))["rejections"])
+    }
+
+    @Test fun traceRecordsOnlyWhileArmed() {
+        val a = identity("a")
+        val r = recorder(a)
+        r.updateIdentity(a.copy(viewportGeneration = 2), "draw")
+        r.layoutRevisionBumped(1, 3, "apply-materialization", null)
+        assertFalse(r.traceArmed)
+        r.armTrace(true)
+        assertEquals(emptyList<Any?>(), r.traceSince(0)["identityChanges"])
+        now = 200
+        r.updateIdentity(a.copy(viewportGeneration = 2), "draw")
+        r.updateIdentity(a.copy(viewportGeneration = 3), "dispatch")
+        r.layoutRevisionBumped(1, 4, "apply-materialization", mapOf("removedPageIds" to listOf(7L)))
+        val trace = r.traceSince(150)
+        val changes = trace["identityChanges"] as List<*>
+        assertEquals(1, changes.size)
+        assertEquals(mapOf("atNanos" to 200L, "ownerId" to a.ownerId, "paneId" to a.paneId, "source" to "dispatch",
+            "valid" to true, "changed" to mapOf("viewportGeneration" to listOf(2L, 3L))), changes.single())
+        assertEquals(listOf("apply-materialization"), (trace["layoutRevisions"] as List<*>).map { (it as Map<*, *>)["source"] })
+        r.armTrace(false)
+        r.updateIdentity(a.copy(viewportGeneration = 4), "draw")
+        assertEquals(1, (r.traceSince(0)["identityChanges"] as List<*>).size)
     }
 
     @Test fun lifecycleFrameRejectsMissingInvalidUnknownAndNonfiniteContent() {

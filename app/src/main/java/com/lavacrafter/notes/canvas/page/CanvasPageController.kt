@@ -48,7 +48,7 @@ internal class CanvasPageController(
             val result = contentRepository.addStandardPage(noteId, currentBranchId()) ?: return@persistChanges
             documentState.pageContents.clear()
             documentState.pageContents.addAll(result.pageContents)
-            documentState.bumpLayoutRevision()
+            documentState.bumpLayoutRevision("add-standard-page")
             val updatedLayout = viewportController.currentPageLayout() ?: return@persistChanges
             clearSelectionUi()
 

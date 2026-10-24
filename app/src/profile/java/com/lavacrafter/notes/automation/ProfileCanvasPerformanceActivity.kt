@@ -2373,6 +2373,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                         backgroundResumed = CompletableDeferred()
                         returnObservedAtNanos = 0L
                         backgroundExpected = true
+                        // Record-only identity/layout trace from before HOME to the accepted frame (§90).
+                        CanvasPerformanceMetrics.measurement?.armTrace(true)
                         val homeRequestedAt = SystemClock.elapsedRealtimeNanos()
                         event("capacity-phase-step", mapOf("round" to round, "level" to level, "action" to "home"))
                         check(withTimeoutResult(ProfileCapacityBackgroundPhase.STEP_TIMEOUT_MS) { backgroundStopped.await() }) {
@@ -2409,9 +2411,18 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                         val sessionsReadyAt = SystemClock.elapsedRealtimeNanos()
                         var highFrame: Map<String, Any?>? = null
                         var lastDrawRequest = 0L
+                        val polls = mutableListOf<Map<String, Any?>>()
                         awaitCondition(ProfileCapacityBackgroundPhase.RESTORE_TIMEOUT_MS) {
                             val frame = withContext(Dispatchers.Main) {
-                                CanvasPerformanceMetrics.measurement?.jointContentFrameAfter(returnedAt, identity(sessions))
+                                val expected = identity(sessions)
+                                CanvasPerformanceMetrics.measurement?.let { recorder ->
+                                    // Why the latest frame is not accepted at this poll (record-only).
+                                    if (polls.size < ProfileCapacityBackgroundPhase.MAX_TIMELINE_FRAMES) {
+                                        polls += recorder.latestContentFrameRejections(returnedAt, expected) +
+                                            ("expectedContentRevisions" to expected.associate { it["ownerId"] to it["contentRevision"] })
+                                    }
+                                    recorder.jointContentFrameAfter(returnedAt, expected)
+                                }
                             }
                             if (ProfileCapacityBackgroundPhase.fullHigh(frame, panes)) highFrame = frame
                             val now = SystemClock.elapsedRealtimeNanos()
@@ -2435,6 +2446,9 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                         // Accepted or not: what each pane showed before the accepted frames, and why not.
                         val timeline = committed.take(ProfileCapacityBackgroundPhase.MAX_TIMELINE_FRAMES)
                             .map(ProfileCapacityBackgroundPhase::frameSummary)
+                        val trace = CanvasPerformanceMetrics.measurement?.let { recorder ->
+                            recorder.traceSince(homeRequestedAt).also { recorder.armTrace(false) }
+                        }
                         backgroundExpected = false
                         rounds += mapOf("round" to round, "level" to level, "homeRequestedAtNanos" to homeRequestedAt,
                             "stoppedAtNanos" to stoppedAt, "callbackLevel" to callback?.first,
@@ -2447,13 +2461,15 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                                 "polledHighAtNanos" to polledHighFrame?.get("committedAtNanos"),
                                 "timelineScope" to "every-retained-committed-frame-since-return;accepted-marks-matching;record-only",
                                 "acceptedFrameCount" to seen.size, "timelineFrameCount" to committed.size,
-                                "timeline" to timeline))
+                                "timeline" to timeline, "polls" to polls,
+                                "trace" to trace, "traceScope" to "since-home-request;identity-changes-and-layout-revisions;record-only"))
                     }
                 } catch (error: Exception) {
                     if (error is kotlinx.coroutines.CancellationException) throw error
                     phaseFailure = error.message ?: error::class.java.simpleName
                 } finally {
                     backgroundExpected = false
+                    CanvasPerformanceMetrics.measurement?.armTrace(false)
                     com.lavacrafter.notes.performance.TrimMemoryObservation.observer = null
                 }
                 result["rounds"] = rounds

@@ -44,6 +44,7 @@ import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportSnapshot
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 import java.util.RandomAccess
 
 @Stable
@@ -75,9 +76,11 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         lastMaterializedSnapshots = emptyList()
     }
 
-    fun bumpLayoutRevision() {
+    /** [source]/[detail] are measurement evidence only (Phase 6 §90), recorded while a trace is armed. */
+    fun bumpLayoutRevision(source: String = "external", detail: Map<String, Any?>? = null) {
         layoutRevision += 1
         bumpSceneContentRevision()
+        CanvasPerformanceMetrics.measurement?.layoutRevisionBumped(System.identityHashCode(this), layoutRevision, source, detail)
     }
 
     private fun bumpSceneContentRevision() {
@@ -95,7 +98,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         noteBranches.clear()
         loadedPageIds.clear()
         activeNoteBranchId = DEFAULT_NOTE_BRANCH_ID
-        bumpLayoutRevision()
+        bumpLayoutRevision("clear-for-reload")
     }
 
     fun applyLoadResult(result: NoteLoadResult) {
@@ -114,7 +117,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         loadedPageIds.clear()
         loadedPageIds.addAll(result.pageContents.map(PageContentData::pageId))
         activeNoteBranchId = result.activeNoteBranchId
-        bumpLayoutRevision()
+        bumpLayoutRevision("apply-load-result")
     }
 
     fun applyNoteBranchContent(
@@ -136,7 +139,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         loadedPageIds.clear()
         loadedPageIds.addAll(content.pageContents.map(PageContentData::pageId))
         activeNoteBranchId = content.branchId
-        bumpLayoutRevision()
+        bumpLayoutRevision("apply-note-branch-content")
     }
 
     fun applyNoteBranches(branches: List<NoteBranchMeta>) {
@@ -175,6 +178,14 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
             lastMaterializedSnapshots = materialization.readyPages.toList()
             return false
         }
+        val traceDetail = if (CanvasPerformanceMetrics.measurement?.traceArmed == true) mapOf(
+            "readyPageIds" to nextLoadedIds.toList(),
+            "addedPageIds" to (nextLoadedIds - loadedPageIds).toList(),
+            "removedPageIds" to (loadedPageIds - nextLoadedIds).toList(),
+            "strokesChanged" to strokesChanged, "mathChanged" to (mathWidgets != nextMath),
+            "imagesChanged" to (imageObjects != nextImages), "pagesChanged" to (pageContents != manifest.pages),
+            "branchChanged" to (activeNoteBranchId != manifest.branchId || noteBranches.toList() != manifest.noteBranches),
+        ) else null
         synchronized(drawingData.lock) {
             drawingData.strokes.replaceAll(nextStrokes)
         }
@@ -189,7 +200,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         activeNoteBranchId = manifest.branchId
         loadedPageIds.clear()
         loadedPageIds.addAll(nextLoadedIds)
-        bumpLayoutRevision()
+        bumpLayoutRevision("apply-materialization", traceDetail)
         lastMaterializedManifest = manifest
         lastMaterializedSnapshots = materialization.readyPages.toList()
         return true
@@ -225,7 +236,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         mathWidgets.clear()
         imageObjects.clear()
         loadedPageIds.clear()
-        bumpLayoutRevision()
+        bumpLayoutRevision("clear-heavyweight-state")
     }
 
     fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) {
@@ -273,7 +284,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
     fun updateMathWidget(index: Int, updater: (MathWidget) -> MathWidget) {
         if (index in mathWidgets.indices) {
             mathWidgets[index] = updater(mathWidgets[index])
-            bumpLayoutRevision()
+            bumpLayoutRevision("update-math-widget")
         }
     }
 
@@ -281,7 +292,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         val index = mathWidgets.indexOfFirst { it.id == widgetId }
         if (index >= 0) {
             mathWidgets[index] = updater(mathWidgets[index])
-            bumpLayoutRevision()
+            bumpLayoutRevision("update-math-widget")
         }
     }
 
@@ -291,7 +302,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
             return false
         }
         mathWidgets.removeAt(index)
-        bumpLayoutRevision()
+        bumpLayoutRevision("remove-math-widget")
         return true
     }
 
@@ -300,13 +311,13 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
             return
         }
         mathWidgets.addAll(newWidgets)
-        bumpLayoutRevision()
+        bumpLayoutRevision("add-math-widgets")
     }
 
     fun replaceMathWidgets(newWidgets: List<MathWidget>) {
         mathWidgets.clear()
         mathWidgets.addAll(newWidgets)
-        bumpLayoutRevision()
+        bumpLayoutRevision("replace-math-widgets")
     }
 
     fun replaceMathWidgetsFromStorage(newWidgets: List<MathWidget>, refreshedPages: List<DocumentPageSnapshot>) {
