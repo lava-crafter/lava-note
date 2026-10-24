@@ -745,6 +745,12 @@ class DeviceEnvironmentTest(unittest.TestCase):
         self.assertEqual("landscape", run.orientation_for_suite("SomeTest", "landscape"))
         self.assertEqual("portrait", run.parse_display_orientation("mRotation=ROTATION_0"))
         self.assertEqual("landscape", run.parse_display_orientation("mRotation=ROTATION_1"))
+        # Phase 6 §82: ROTATION_270 (user_rotation=3) was read as ROTATION_2/portrait.
+        for text, expected in (("mRotation=ROTATION_270", "landscape"), ("mRotation=ROTATION_3", "landscape"),
+                               ("mRotation=ROTATION_90", "landscape"), ("mRotation=ROTATION_180", "portrait"),
+                               ("mCurrentOrientation=ROTATION_270", "landscape"), ("rotation=270", "landscape"),
+                               ("current_rotation: 180", "portrait"), ("mDisplayRotation=3", "landscape")):
+            self.assertEqual(expected, run.parse_display_orientation(text), text)
         with patch.object(run, "read_display_orientation", side_effect=["portrait", "landscape"]), \
                 patch.object(run.time, "sleep"):
             run.wait_for_orientation("adb", "serial", "landscape")

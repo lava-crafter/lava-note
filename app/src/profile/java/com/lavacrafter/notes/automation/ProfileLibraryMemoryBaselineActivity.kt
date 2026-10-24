@@ -45,6 +45,10 @@ open class ProfileLibraryMemoryBaselineActivity : MainActivity() {
     private var fixtureSha = ""
     private var fixtureInputName = ""
     @Volatile private var libraryFrame: Map<String, Long>? = null
+    // Failure-only evidence (§82): did the library draw at all, and at which generation, before a timeout?
+    @Volatile private var libraryDraws = 0L
+    @Volatile private var pristineLibraryDraws = 0L
+    @Volatile private var lastLibraryDrawGeneration: Any? = null
     private lateinit var readiness: ProfileLibraryBaselineReadiness
     private val currentDisplay get() = if (Build.VERSION.SDK_INT >= 30) display else windowManager.defaultDisplay
     private var collectionReady = false
@@ -78,6 +82,9 @@ open class ProfileLibraryMemoryBaselineActivity : MainActivity() {
         startup.claim()
         startup.onLibraryDraw = {
             val drawnState = startup.snapshot()
+            libraryDraws++
+            lastLibraryDrawGeneration = drawnState["generation"]
+            if (startup.pristine(drawnState)) pristineLibraryDraws++
             if (!collectionReady && startup.pristine(drawnState) && window.decorView.isHardwareAccelerated) {
                 val drawn = SystemClock.elapsedRealtimeNanos()
                 window.decorView.viewTreeObserver.registerFrameCommitCallback {
@@ -311,6 +318,10 @@ open class ProfileLibraryMemoryBaselineActivity : MainActivity() {
             header["failurePhase"] = phase
             header["failureAtNanos"] = SystemClock.elapsedRealtimeNanos()
             header["failureStackTrace"] = error.stackTrace.take(32).map { it.toString() }
+            header["failureDiagnostic"] = mapOf("startupStateAtFailure" to startup.snapshot(),
+                "pristineAtFailure" to startup.pristine(startup.snapshot()), "libraryDraws" to libraryDraws,
+                "pristineLibraryDraws" to pristineLibraryDraws, "lastLibraryDrawGeneration" to lastLibraryDrawGeneration,
+                "libraryFrame" to libraryFrame)
         } finally {
             startup.onLibraryDraw = null
             collectionReady = false

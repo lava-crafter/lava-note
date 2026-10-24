@@ -27,6 +27,8 @@ import xml.etree.ElementTree as ET
 import re
 import importlib.util
 
+from release_guard import require_not_release
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -1318,6 +1320,7 @@ def validate_pdf_benchmark(
 
 
 def command(adb: str, serial: str, *args: str, check: bool = True, text: bool = True, timeout: float | None = None):
+    require_not_release([adb, "-s", serial, *args])
     return subprocess.run(
         [adb, "-s", serial, *args],
         cwd=ROOT,
@@ -1749,15 +1752,17 @@ def _rotation_to_orientation(value: str) -> str | None:
 def parse_display_orientation(text: str) -> str | None:
     """Extract the current orientation from dumpsys display/window output."""
     patterns = (
-        re.compile(r"\b(?:mRotation|mDisplayRotation)\s*=\s*(ROTATION_(?:0|1|2|3|90|180|270)|[0-3])", re.IGNORECASE),
+        # Longest alternatives first and a digit guard: ROTATION_270 must never parse as ROTATION_2.
+        re.compile(r"\b(?:mRotation|mDisplayRotation)\s*=\s*(ROTATION_(?:90|180|270|[0-3])(?![0-9])|[0-3](?![0-9]))",
+                   re.IGNORECASE),
         re.compile(
             r"\bmCurrentOrientation\s*=\s*"
-            r"(ROTATION_(?:0|1|2|3|90|180|270)|portrait|landscape|[0-3])",
+            r"(ROTATION_(?:90|180|270|[0-3])(?![0-9])|portrait|landscape|[0-3](?![0-9]))",
             re.IGNORECASE,
         ),
         re.compile(
             r"\b(?:current_)?(?:orientation|rotation)\s*[:=]\s*"
-            r"(ROTATION_(?:0|1|2|3|90|180|270)|portrait|landscape|[0-3]|90|180|270)",
+            r"(ROTATION_(?:90|180|270|[0-3])(?![0-9])|portrait|landscape|(?:90|180|270|[0-3])(?![0-9]))",
             re.IGNORECASE,
         ),
     )

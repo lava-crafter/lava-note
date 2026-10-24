@@ -34,6 +34,7 @@ class LavaNoteApplication : Application() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        com.lavacrafter.notes.performance.TrimMemoryObservation.observer?.invoke(level)
         com.lavacrafter.notes.performance.StartupStateObservation.observer?.event("interruption")
         RenderMemoryCoordinator.trimMemory(level)
         com.lavacrafter.notes.data.RetainedPageModelPool.dispatchTrimMemory(level)

@@ -100,11 +100,14 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     private var backgroundExpected = false
     private var backgroundStopped = CompletableDeferred<Unit>()
     private var backgroundResumed = CompletableDeferred<Unit>()
+    private var returnObservedAtNanos = 0L
     private val fixtureCatalog = linkedMapOf<Long, Map<String, Any?>>()
     private val pdfFixtureMetadata = linkedMapOf<String, Map<String, Any>>()
     private val openedNotes = linkedSetOf<Long>()
     private val fixtureBoundsByNote = linkedMapOf<Long, Map<Long, List<RectF>>>()
-    private val inputDriver = ProfileJointInputDriver(::dispatchTouchEvent)
+    private val inputDriver = ProfileJointInputDriver(::dispatchHarnessTouchEvent)
+    private var harnessDispatchDepth = 0
+    private var foreignInput: ProfileForeignInputLog? = null
     private var measurementFileAnnounced = false
     private var measurementSegmentCount = 0
     private var memoryProbe: ProfileMemoryAcceptanceProbe? = null
@@ -295,8 +298,15 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra(EXTRA_RESUME_EXISTING, false)) {
+            if (backgroundExpected && returnObservedAtNanos == 0L) returnObservedAtNanos = SystemClock.elapsedRealtimeNanos()
             backgroundResumed.complete(Unit)
         }
+    }
+
+    override fun onRestart() {
+        super.onRestart()
+        // The first app-side sign of a return from HOME; the system's dispatch before it is not observable here.
+        if (backgroundExpected && returnObservedAtNanos == 0L) returnObservedAtNanos = SystemClock.elapsedRealtimeNanos()
     }
 
     override fun onStop() {
@@ -305,6 +315,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        com.lavacrafter.notes.performance.TrimMemoryObservation.observer = null
         if (com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer === nativeConstructionCounter) {
             com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer = null
         }
@@ -1407,7 +1418,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                     eraser = erase,
                 )
                 try {
-                    val handled = dispatchTouchEvent(event)
+                    val handled = dispatchHarnessTouchEvent(event)
                     accepted = handled && accepted
                     val state = session.inputStateSnapshot()
                     inkOwned = inkOwned || state["inputOwner"] == "Ink"
@@ -1443,6 +1454,22 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val endX = if (erase) bounds.right - bounds.width() * 0.25f else startX + bounds.width() * 0.12f
         val endY = if (erase) startY else startY + bounds.height() * 0.025f
         return (startX to startY) to (endX to endY)
+    }
+
+    /** Harness input; anything else reaching [dispatchTouchEvent] is foreign (real touch or system CANCEL). */
+    private fun dispatchHarnessTouchEvent(event: MotionEvent): Boolean {
+        harnessDispatchDepth++
+        try {
+            return dispatchTouchEvent(event)
+        } finally {
+            harnessDispatchDepth--
+        }
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (harnessDispatchDepth == 0) foreignInput?.record(SystemClock.elapsedRealtimeNanos(), ev.eventTime,
+            ev.actionMasked, ev.getToolType(0), ev.source, ev.deviceId, ev.pointerCount, ev.x, ev.y)
+        return super.dispatchTouchEvent(ev)
     }
 
     private fun stylusEvent(
@@ -1923,6 +1950,17 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 })
         require(acceptance in setOf("joint", "phase41c-lifecycle"))
         val revisedLifecycle = acceptance == "phase41c-lifecycle"
+        // After the original 2+30 only; it never changes the cycles, the raw or its analysis.
+        val capacityBackground = if (intent.getBooleanExtra("capacityBackgroundPhase", false)) {
+            require(revisedLifecycle && diagnosticWindow.wireName == "none") {
+                "capacity background phase follows the original phase41c 2+30 trajectory only"
+            }
+            ProfileCapacityBackgroundPhase().also { phase ->
+                com.lavacrafter.notes.performance.TrimMemoryObservation.observer = { level ->
+                    phase.onTrimMemory(level, SystemClock.elapsedRealtimeNanos())
+                }
+            }
+        } else null
         val closedStability = ProfileClosedStability.resolve(intent.getStringExtra("closedMeasurementPolicy"),
             allowed = revisedLifecycle && memoryDiagnostics == ProfileMemoryDiagnosticMode.NONE &&
                 !memoryCalibration.enabled && diagnosticWindow.wireName == "none" &&
@@ -1973,6 +2011,11 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             "persistenceOutcomeScope" to "process-cumulative-observed-failure-events-v1",
         ) + measuredProcessIdentity)
         memoryProbe = probe
+        // Only the PSS-components diagnostic records foreign input; formal raws keep their schema.
+        if (pssComponents != null) ProfileForeignInputLog().also {
+            foreignInput = it
+            probe.foreignInput = it
+        }
         probe.publish(0)
         event("memory-file", mapOf("measurementPath" to file.absolutePath))
         suspend fun closeTabs() {
@@ -2292,6 +2335,116 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             memoryProbe = null
             if (com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer === nativeConstructionCounter) {
                 com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer = null
+            }
+            capacityBackground?.let { phase ->
+                // The raw above is final. A failed phase leaves background-gate evidence insufficient,
+                // never a changed or failed 2+30 raw; the phase file says what happened.
+                val result = linkedMapOf<String, Any?>("contract" to ProfileCapacityBackgroundPhase.CONTRACT,
+                    "scope" to ProfileCapacityBackgroundPhase.SCOPE, "runId" to runId, "iteration" to iteration,
+                    "paneCount" to panes, "density" to density, "clockScope" to "android-elapsed-realtime-nanos",
+                    "readOffsetsMs" to ProfileCapacityBackgroundPhase.READ_OFFSETS_MS).apply { putAll(measuredProcessIdentity) }
+                val rounds = mutableListOf<Map<String, Any?>>()
+                var phaseFailure: String? = null
+                try {
+                    val bounds = if (android.os.Build.VERSION.SDK_INT >= 30) windowManager.maximumWindowMetrics.bounds
+                        else error("capacity phase needs window metrics (API 30)")
+                    result["display"] = mapOf("widthPx" to bounds.width(), "heightPx" to bounds.height(),
+                        "scope" to "maximum-window-metrics")
+                    switchToSingleNote(noteId, requireLoadedStrokes = true)
+                    for (p in 2..panes) {
+                        val target = workspaceViewModel.state.value.focusedPaneId
+                        check(SplitDirection.entries.firstNotNullOfOrNull { direction ->
+                            workspaceViewModel.splitPaneWithNote(target, direction, noteId)
+                        } != null) { "could not create capacity pane $p" }
+                    }
+                    var sessions = awaitReadySessions(noteId, panes, minimumStrokeCount = density)
+                    sessions.forEach { s ->
+                        s.beginViewportInteraction()
+                        s.zoomBy(1f / (s.inputSnapshot()["scale"] as Number).toFloat())
+                        s.jumpToPage(0)
+                        s.endViewportInteraction()
+                    }
+                    sessions = awaitReadySessions(noteId, panes, minimumStrokeCount = density)
+                    check(settle(sessions)) { "capacity phase 3-pane open did not reach a current frame" }
+                    result["openFrame"] = frameEvidence
+                    for ((round, level) in listOf(1 to "UI_HIDDEN", 2 to "BACKGROUND")) {
+                        backgroundStopped = CompletableDeferred()
+                        backgroundResumed = CompletableDeferred()
+                        returnObservedAtNanos = 0L
+                        backgroundExpected = true
+                        val homeRequestedAt = SystemClock.elapsedRealtimeNanos()
+                        event("capacity-phase-step", mapOf("round" to round, "level" to level, "action" to "home"))
+                        check(withTimeoutResult(ProfileCapacityBackgroundPhase.STEP_TIMEOUT_MS) { backgroundStopped.await() }) {
+                            "capacity round $round: activity did not stop after HOME"
+                        }
+                        val stoppedAt = SystemClock.elapsedRealtimeNanos()
+                        if (level == "BACKGROUND") {
+                            event("capacity-phase-step", mapOf("round" to round, "level" to level, "action" to "send-trim-background"))
+                        }
+                        val since = if (level == "UI_HIDDEN") homeRequestedAt else stoppedAt
+                        var callback: Pair<Int, Long>? = null
+                        awaitCondition(ProfileCapacityBackgroundPhase.STEP_TIMEOUT_MS) {
+                            callback = phase.firstCallbackAfter(since) { ProfileCapacityBackgroundPhase.accepts(level, it) }
+                            callback != null
+                        }
+                        val readings = mutableListOf<Map<String, Any?>>()
+                        callback?.let { (_, at) ->
+                            for (offset in ProfileCapacityBackgroundPhase.READ_OFFSETS_MS) {
+                                ProfileClosedStability.waitUntil(at + offset * 1_000_000L, SystemClock::elapsedRealtimeNanos) {
+                                    kotlinx.coroutines.delay(it)
+                                }
+                                val started = SystemClock.elapsedRealtimeNanos()
+                                val pssKb = withContext(Dispatchers.IO) { android.os.Debug.getPss() }
+                                readings += mapOf("atNanos" to started, "endedAtNanos" to SystemClock.elapsedRealtimeNanos(),
+                                    "pssKb" to pssKb)
+                            }
+                        }
+                        event("capacity-phase-step", mapOf("round" to round, "level" to level, "action" to "resume"))
+                        check(withTimeoutResult(ProfileCapacityBackgroundPhase.STEP_TIMEOUT_MS) { backgroundResumed.await() }) {
+                            "capacity round $round: no return to the foreground"
+                        }
+                        val returnedAt = returnObservedAtNanos
+                        sessions = awaitReadySessions(noteId, panes, minimumStrokeCount = density)
+                        var highFrame: Map<String, Any?>? = null
+                        var lastDrawRequest = 0L
+                        awaitCondition(ProfileCapacityBackgroundPhase.RESTORE_TIMEOUT_MS) {
+                            val frame = withContext(Dispatchers.Main) {
+                                CanvasPerformanceMetrics.measurement?.jointContentFrameAfter(returnedAt, identity(sessions))
+                            }
+                            if (ProfileCapacityBackgroundPhase.fullHigh(frame, panes)) highFrame = frame
+                            val now = SystemClock.elapsedRealtimeNanos()
+                            if (highFrame == null && now - lastDrawRequest >= 100_000_000L) {
+                                withContext(Dispatchers.Main) { sessions.forEach { it.requestDraw() } }
+                                lastDrawRequest = now
+                            }
+                            highFrame != null
+                        }
+                        backgroundExpected = false
+                        rounds += mapOf("round" to round, "level" to level, "homeRequestedAtNanos" to homeRequestedAt,
+                            "stoppedAtNanos" to stoppedAt, "callbackLevel" to callback?.first,
+                            "callbackAtNanos" to callback?.second, "pssReadings" to readings,
+                            "restore" to mapOf("requestedAtNanos" to returnedAt,
+                                "requestedAtScope" to "app-observed-first-return-callback",
+                                "highAtNanos" to highFrame?.get("committedAtNanos"), "frame" to highFrame,
+                                "appFullHighQuality" to (highFrame != null)))
+                    }
+                } catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    phaseFailure = error.message ?: error::class.java.simpleName
+                } finally {
+                    backgroundExpected = false
+                    com.lavacrafter.notes.performance.TrimMemoryObservation.observer = null
+                }
+                result["rounds"] = rounds
+                result["trimCallbacks"] = phase.callbackSnapshot()
+                result["failure"] = phaseFailure
+                withContext(Dispatchers.IO) {
+                    val target = File(requireNotNull(getExternalFilesDir(null)), "capacity-phase-$runId-$iteration.json")
+                    val temporary = File(target.path + ".tmp")
+                    temporary.writeText(JSONObject(result as Map<*, *>).toString())
+                    check(temporary.renameTo(target)) { "capacity phase file was not published" }
+                }
+                event("capacity-phase-complete", mapOf("failure" to phaseFailure, "rounds" to rounds.size))
             }
             event("measurement-focused-complete", mapOf("focusedKind" to "memory", "completedCycles" to memoryCompletedCycles,
                 "baselineEligible" to false, "paneCount" to panes, "density" to density))

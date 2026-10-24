@@ -30,6 +30,7 @@ internal class ProfileMemoryAcceptanceProbe(
     private val pssComponents = ProfilePssComponentDiagnostic.resolve(
         header["pssComponentDiagnostics"] == true, diagnosticMode, calibration.enabled,
         header["memoryDiagnosticWindow"] as? String ?: "none", interfering = false)
+    @Volatile var foreignInput: ProfileForeignInputLog? = null
     @Volatile private var window = -2 to "open"
     private var failure: String? = null
     private var lastPssAt = 0L
@@ -109,7 +110,8 @@ internal class ProfileMemoryAcceptanceProbe(
             if (error != null) failure = error
             val value = header + extraHeader +
                 (closedStabilityEvidence?.let { mapOf("closedStabilityFinal" to it) }.orEmpty()) +
-                (pssComponents?.let { mapOf("pssComponentDiagnosticFinal" to it.snapshot()) }.orEmpty()) + mapOf(
+                (pssComponents?.let { mapOf("pssComponentDiagnosticFinal" to it.snapshot()) }.orEmpty()) +
+                (foreignInput?.let { mapOf("foreignInputDiagnosticFinal" to it.snapshot()) }.orEmpty()) + mapOf(
                 "completedCycles" to completedCycles, "failure" to failure,
                 "peakScope" to "controlled-lifetime;native-pss-sampled;rss-kernel-high-water",
                 "nativePollDelayMs" to 50, "pssPollTargetMs" to 500,
