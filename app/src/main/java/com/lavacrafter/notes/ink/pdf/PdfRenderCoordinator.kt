@@ -107,6 +107,8 @@ internal class PdfRenderCoordinator(
     private val allocatorBlockedKeys = LinkedHashSet<PdfRasterKey>()
     private val locallyBlockedKeys = LinkedHashSet<PdfRasterKey>()
     private var displayProtectedKeys = emptySet<PdfRasterKey>()
+    /** On screen when demand was last cleared (the view went inactive); hidden trims keep these. */
+    private var shownBeforeClearKeys = emptySet<PdfRasterKey>()
     private var presentationGeneration = 0L
 
     internal data class PresentationToken(
@@ -167,6 +169,7 @@ internal class PdfRenderCoordinator(
             val demandChanged = currentDemand != demand
             currentDemand = demand
             if (demandChanged) {
+                shownBeforeClearKeys = emptySet()
                 failures.keys.removeAll(locallyBlockedKeys)
                 locallyBlockedKeys.clear()
                 pressureReplansByRevision.remove(demand.revision)
@@ -428,13 +431,16 @@ internal class PdfRenderCoordinator(
     @Suppress("DEPRECATION")
     fun trimMemory(level: Int) {
         when (level) {
-            // Hidden is not background: keep only what is on screen so returning shows it at once.
-            // Stale work stops and everything else, open documents included, is released;
-            // BACKGROUND and above release all.
-            ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+            // Hidden or in the background: keep only what is on screen (or was, when the view went
+            // inactive first) so returning shows it at once. Stale work stops and everything else,
+            // open documents included, is released; MODERATE and COMPLETE release all.
+            ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
+            ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
+            -> {
                 val (kept, sources) = synchronized(lock) {
                     if (closed) return
-                    val kept = displayProtectedKeys
+                    val kept = currentVisibleHighLocked() + currentVisibleBaseLocked() + shownBeforeClearKeys
+                    shownBeforeClearKeys = kept
                     val sources = latestRevisionByPath.values.toList()
                     currentDemand = PdfTileDemand.empty(currentDemand.revision + 1L)
                     displayProtectedKeys = emptySet()
@@ -460,13 +466,13 @@ internal class PdfRenderCoordinator(
 
             ComponentCallbacks2.TRIM_MEMORY_COMPLETE,
             ComponentCallbacks2.TRIM_MEMORY_MODERATE,
-            ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
             -> {
                 val sources = synchronized(lock) {
                     if (closed) return
                     val sources = latestRevisionByPath.values.toList()
                     currentDemand = PdfTileDemand.empty(currentDemand.revision + 1L)
                     displayProtectedKeys = emptySet()
+                    shownBeforeClearKeys = emptySet()
                     locallyBlockedKeys.clear()
                     queue.clear()
                     failures.clear()
@@ -506,6 +512,7 @@ internal class PdfRenderCoordinator(
     /** Stops work for a detached viewport while preserving reusable cache entries. */
     fun clearDemand(): Long = synchronized(lock) {
         if (closed) return@synchronized currentDemand.revision
+        shownBeforeClearKeys = shownBeforeClearKeys + currentVisibleHighLocked() + currentVisibleBaseLocked()
         currentDemand = PdfTileDemand.empty(currentDemand.revision + 1L)
         displayProtectedKeys = emptySet()
         locallyBlockedKeys.clear()
@@ -525,6 +532,7 @@ internal class PdfRenderCoordinator(
         synchronized(lock) {
             currentDemand = PdfTileDemand.empty(currentDemand.revision + 1L)
             displayProtectedKeys = emptySet()
+            shownBeforeClearKeys = emptySet()
             locallyBlockedKeys.clear()
             queue.clear()
             failures.clear()

@@ -132,13 +132,15 @@ class CapacityEvidenceTest(unittest.TestCase):
                 mutate(ev)
                 self.assertEqual("evidence-insufficient", self.gates(data, ev)["gates"]["background"]["status"])
 
-    def test_slow_restore_fails_the_background_gate(self):
+    def test_slow_restore_fails_the_background_gate_at_each_levels_limit(self):
         data = lifecycle_batch()
-        ev = evidence(data)
-        ev["background"]["events"][0] = event("UI_HIDDEN", 60000, restore_ms=201)
-        self.assertEqual("fail", self.gates(data, ev)["gates"]["background"]["status"])
-        ev["background"]["events"][0] = event("UI_HIDDEN", 60000, restore_ms=200)
-        self.assertEqual("pass", self.gates(data, ev)["gates"]["background"]["status"])
+        for index, level, kb, limit_ms in ((0, "UI_HIDDEN", 60000, 500), (1, "BACKGROUND", 1000, 1000)):
+            ev = evidence(data)
+            at = ev["background"]["events"][index]["callbackAtNanos"]
+            ev["background"]["events"][index] = event(level, kb, at=at, restore_ms=limit_ms + 1)
+            self.assertEqual("fail", self.gates(data, ev)["gates"]["background"]["status"])
+            ev["background"]["events"][index] = event(level, kb, at=at, restore_ms=limit_ms)
+            self.assertEqual("pass", self.gates(data, ev)["gates"]["background"]["status"])
 
     def test_background_needs_the_thirty_closed_endpoints(self):
         data = lifecycle_batch()

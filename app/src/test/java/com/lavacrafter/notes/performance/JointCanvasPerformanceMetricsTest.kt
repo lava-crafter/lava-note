@@ -156,6 +156,22 @@ class JointCanvasPerformanceMetricsTest {
         assertEquals(r.jointContentFrameAfter(120, expected), r.jointContentFramesSince(120, expected).last())
     }
 
+    @Test fun committedFramesSinceMarksWhichFramesWouldBeAccepted() {
+        val a = identity("a")
+        val r = recorder(a)
+        val expected = listOf(mapOf<String, Any?>("ownerId" to a.ownerId, "noteId" to a.noteId,
+            "branchId" to a.branchId, "contentRevision" to a.contentRevision))
+        r.recordPane(1, pane(a), 100); r.frameCommitted(1, 110)
+        r.recordPane(2, pane(a, ink = layer("ink").copy(contentValid = false, unknownReason = "visible-content-not-materialized")), 130)
+        r.frameCommitted(2, 140)
+        r.recordPane(3, pane(a), 150); r.frameCommitted(3, 160)
+        r.recordPane(4, pane(a), 170)
+        val frames = r.committedFramesSince(120, expected)
+        assertEquals(listOf(2L, 3L), frames.map { it["frameToken"] })
+        assertEquals(listOf(false, true), frames.map { it["accepted"] })
+        assertEquals(listOf(a.ownerId), frames.last()["currentIdentityOwners"])
+    }
+
     @Test fun lifecycleFrameRejectsMissingInvalidUnknownAndNonfiniteContent() {
         val id = identity(); val expected = listOf(mapOf<String, Any?>("ownerId" to id.ownerId,
             "noteId" to id.noteId, "branchId" to id.branchId, "contentRevision" to id.contentRevision))

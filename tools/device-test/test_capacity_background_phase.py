@@ -103,7 +103,7 @@ class BackgroundEvidenceTest(unittest.TestCase):
         self.assertTrue(any("BACKGROUND PSS" in f for f in failures))
 
     def test_slow_or_low_quality_restore_is_not_a_pass(self):
-        gate, failures = self.gate(phase(rounds=[phase_round(1, "UI_HIDDEN", 100 * S, 500 * 1024, restore_ms=260),
+        gate, failures = self.gate(phase(rounds=[phase_round(1, "UI_HIDDEN", 100 * S, 500 * 1024, restore_ms=501),
                                                  phase_round(2, "BACKGROUND", 200 * S, 400 * 1024)]))
         self.assertEqual("fail", gate["status"])
         gate, _ = self.gate(phase(rounds=[phase_round(1, "UI_HIDDEN", 100 * S, 500 * 1024, low=5.0),

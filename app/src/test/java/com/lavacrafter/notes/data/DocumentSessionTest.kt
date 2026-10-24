@@ -100,6 +100,24 @@ class DocumentSessionTest {
     }
 
     @Test
+    fun `hidden pane keeps the pages it shows and loads nothing new`() = runBlocking {
+        val loads = mutableListOf<Long>()
+        val session = session(loads)
+        session.updateDemand(DocumentPageDemand("pane", setOf(2L)))
+        assertEquals(setOf(1L, 2L, 3L), readyIds(session))
+
+        val hidden = session.updateDemand(
+            DocumentPageDemand("pane", setOf(2L, 4L), motion = DocumentViewportMotion.Background),
+        )
+        assertEquals(setOf(1L, 3L), hidden.evictedPageIds)
+        assertEquals(setOf(2L), readyIds(session))
+
+        session.updateDemand(DocumentPageDemand("pane", setOf(2L), adjacentPageCount = 0))
+        assertEquals(1, loads.count { it == 2L })
+        assertTrue(4L !in loads)
+    }
+
+    @Test
     fun `manifest revision invalidates a ready page`() = runBlocking {
         val loads = mutableListOf<Long>()
         var revision = 1L

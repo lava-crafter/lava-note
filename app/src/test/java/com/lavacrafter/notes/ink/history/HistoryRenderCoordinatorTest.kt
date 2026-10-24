@@ -411,16 +411,42 @@ class HistoryRenderCoordinatorTest {
         }
     }
 
+    @Test
+    fun viewInactiveBeforeHiddenAndBackgroundTrimsStillKeepsVisibleTile() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = coordinator(rasterizer)
+        val offscreen = highRequest(content, 1)
+        val visible = highRequest(content, 0)
+        try {
+            coordinator.publishDemand(demand(1L, listOf(offscreen)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(offscreen.key) })
+            coordinator.publishDemand(demand(2L, listOf(visible)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(visible.key) })
+
+            coordinator.clearDemand()
+            coordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+            coordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+
+            assertNotNull(coordinator.getHigh(visible.key as HistoryHighKey))
+            assertNull(coordinator.getHigh(offscreen.key as HistoryHighKey))
+            coordinator.publishDemand(demand(3L, listOf(visible)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(visible.key) })
+            assertEquals("returning reuses the kept tile", 2, rasterizer.callCount.get())
+        } finally {
+            coordinator.close()
+        }
+    }
+
     @Suppress("DEPRECATION")
     @Test
-    fun backgroundTrimStillReleasesVisibleTiles() {
+    fun moderateTrimReleasesVisibleTiles() {
         val coordinator = coordinator(FakeRasterizer())
         val visible = highRequest(content, 0)
         try {
             coordinator.publishDemand(demand(1L, listOf(visible)))
             assertTrue(eventually { coordinator.committedHighKeys() == setOf(visible.key) })
 
-            coordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+            coordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE)
 
             assertNull(coordinator.getHigh(visible.key as HistoryHighKey))
             assertEquals(0L, coordinator.residentBitmapBytes())

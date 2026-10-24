@@ -104,6 +104,8 @@ internal class HistoryRenderCoordinator(
     )
     private var presentationGeneration = 0L
     private var displayProtectedKeys = emptySet<HistoryRasterKey>()
+    /** On screen when demand was last cleared (the view went inactive); hidden trims keep these. */
+    private var shownBeforeClearKeys = emptySet<HistoryRasterKey>()
     private var displayedCurrentHighKeys = emptySet<HistoryHighKey>()
     private val locallyBlockedKeys = linkedSetOf<HistoryRasterKey>()
 
@@ -153,6 +155,7 @@ internal class HistoryRenderCoordinator(
             displayedCurrentHighKeys = displayedCurrentHighKeys.filterTo(linkedSetOf(), highCache::contains)
             if (previousIdentity != demand.contentIdentity) displayedCurrentHighKeys = emptySet()
             if (previousDemand != demand) {
+                shownBeforeClearKeys = emptySet()
                 locallyBlockedKeys.clear()
                 memoryConsumer?.cancelWaitingReservation()
             }
@@ -435,6 +438,7 @@ internal class HistoryRenderCoordinator(
         synchronized(lock) {
             if (closed) return
             invalidateDemandRevisionLocked()
+            shownBeforeClearKeys = shownBeforeClearKeys + protectedHighKeysLocked() + protectedBaseKeysLocked()
             currentDemand = null
             displayProtectedKeys = emptySet()
             displayedCurrentHighKeys = emptySet()
@@ -493,23 +497,27 @@ internal class HistoryRenderCoordinator(
         synchronized(lock) {
             if (closed) return
             when (level) {
-                // Hidden is not background: keep only what is on screen so returning shows it at once.
-                ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
-                    val keptHigh = protectedHighKeysLocked()
-                    val keptBase = protectedBaseKeysLocked()
+                // Hidden or in the background: keep only what is on screen (or was, when the view
+                // went inactive first) so returning shows it at once. MODERATE and COMPLETE release all.
+                ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
+                ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
+                -> {
+                    val keptHigh = protectedHighKeysLocked() + shownBeforeClearKeys.filterIsInstance<HistoryHighKey>()
+                    val keptBase = protectedBaseKeysLocked() + shownBeforeClearKeys.filterIsInstance<HistoryBaseKey>()
                     clearDemand()
+                    shownBeforeClearKeys = keptHigh + keptBase
                     highCache.trimToBytes(0L, protectedKeys = keptHigh)
                     baseCache.trimToBytes(0L, protectedKeys = keptBase)
                 }
 
                 ComponentCallbacks2.TRIM_MEMORY_COMPLETE,
                 ComponentCallbacks2.TRIM_MEMORY_MODERATE,
-                ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
                 -> {
                     queue.clear()
                     failures.clear()
                     invalidateDemandRevisionLocked()
                     currentDemand = null
+                    shownBeforeClearKeys = emptySet()
                     displayProtectedKeys = emptySet()
                     displayedCurrentHighKeys = emptySet()
                     locallyBlockedKeys.clear()
@@ -555,6 +563,7 @@ internal class HistoryRenderCoordinator(
             invalidateDemandRevisionLocked()
             currentDemand = null
             displayProtectedKeys = emptySet()
+            shownBeforeClearKeys = emptySet()
             displayedCurrentHighKeys = emptySet()
             locallyBlockedKeys.clear()
             committedHighKeys = emptySet()

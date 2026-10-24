@@ -713,6 +713,16 @@ internal class CanvasMeasurementRecorder(
     /** Every retained committed frame since [atNanos] that [jointContentFrameAfter] would accept, oldest first. */
     @Synchronized fun jointContentFramesSince(atNanos: Long, expected: List<Map<String, Any?>>): List<Map<String, Any?>> =
         frames.values.filter { it.committedAtNanos != null && contentFrameMatches(it, atNanos, expected) }.map { it.asMap() }
+    /**
+     * Every retained committed frame drawn since [atNanos], oldest first, accepted or not: `accepted` is what
+     * [jointContentFramesSince] would decide, and each pane says whether its identity is still the current one.
+     */
+    @Synchronized fun committedFramesSince(atNanos: Long, expected: List<Map<String, Any?>>): List<Map<String, Any?>> =
+        frames.values.filter { it.committedAtNanos != null && it.drawnAtNanos >= atNanos }.map { frame ->
+            frame.asMap() + mapOf("accepted" to contentFrameMatches(frame, atNanos, expected),
+                "currentIdentityOwners" to frame.panes.filter { it.identity == identities[it.identity.ownerId] }
+                    .map { it.identity.ownerId })
+        }
     private fun contentFrameMatches(frame: CanvasQualityFrame, atNanos: Long, expected: List<Map<String, Any?>>): Boolean {
         if (expected.isEmpty() || expected.map { it["ownerId"] }.toSet().size != expected.size ||
             frame.drawnAtNanos < atNanos || (frame.committedAtNanos ?: 0L) < frame.drawnAtNanos) return false

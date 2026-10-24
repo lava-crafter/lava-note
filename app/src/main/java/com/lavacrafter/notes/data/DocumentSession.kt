@@ -378,7 +378,10 @@ internal class PageBackedDocumentSession(
                     states.filterValues { it is DocumentPageState.Ready }.keys.forEach(result::add)
                 }
                 DocumentViewportMotion.PowerSaver -> result += visible
-                DocumentViewportMotion.Background -> Unit
+                // A hidden pane keeps the page models it already shows, so returning needs no
+                // reload, and it loads nothing new.
+                DocumentViewportMotion.Background ->
+                    visible.filterTo(result) { states[it] is DocumentPageState.Ready }
             }
             demand.pins.values.forEach { pinned ->
                 pinned.filterTo(result, indexById::containsKey)

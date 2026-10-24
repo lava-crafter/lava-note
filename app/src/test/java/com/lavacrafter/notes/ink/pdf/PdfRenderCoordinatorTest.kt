@@ -798,12 +798,31 @@ class PdfRenderCoordinatorTest {
     }
 
     @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test
+    fun viewInactiveBeforeHiddenAndBackgroundTrimsStillKeepsShownTile() {
+        val (coordinator, calls, shown) = presentedWithCachedGuard()
+        try {
+            coordinator.clearDemand()
+            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+
+            assertEquals("only the shown tile stays", 1, coordinator.snapshot().highCacheEntries)
+            coordinator.publishDemand(PdfTileDemand(3L, visibleHigh = listOf(shown)))
+            assertEquals(PdfRasterState.CACHED, coordinator.state(shown.key))
+            Thread.sleep(50L)
+            assertEquals("returning reuses the kept tile", 2, calls.get())
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
     @Suppress("DEPRECATION")
     @Test
-    fun backgroundTrimStillReleasesDisplayedTiles() {
+    fun moderateTrimReleasesShownTiles() {
         val (coordinator, _, shown) = presentedWithCachedGuard()
         try {
-            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_MODERATE)
             assertTrue("the open document is released", eventually { closedSources.toList() == listOf(revision) })
 
             assertEquals(0, coordinator.snapshot().highCacheEntries)

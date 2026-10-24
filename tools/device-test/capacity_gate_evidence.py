@@ -8,7 +8,8 @@ Everything here is fail-closed: a malformed, unbound, stale or unmatched piece o
 GPU:        observed max of per-PID gpu_mem_total <= B_gpu + 15F (decision draft 3.2), where the latest
             preceding counter for every raw record is at most 100ms old.
 Background: PSS 4-5s after a system UI_HIDDEN <= closed stable + 4F, after BACKGROUND <= closed stable
-            (decision draft 3.3), and the foreground comes back to full high quality within 200ms.
+            (decision draft 3.3), and the foreground comes back to full high quality within 500ms after
+            UI_HIDDEN and 1000ms after BACKGROUND (user decision 2026-10-24, Phase 6 record 88; was 200ms).
 """
 import bisect
 import statistics
@@ -21,7 +22,7 @@ MAX_COUNTER_AGE_NS = 100_000_000
 GPU_HEADROOM_SCREENS = 15
 UI_HIDDEN_PSS_SCREENS = 4
 SETTLE_WINDOW_NS = (4_000_000_000, 5_000_000_000)
-MAX_RESTORE_NS = 200_000_000
+MAX_RESTORE_NS = {"UI_HIDDEN": 500_000_000, "BACKGROUND": 1_000_000_000}
 TRIM_UI_HIDDEN, TRIM_BACKGROUND = 20, 40
 KIB = 1024
 MIB = 1024 * 1024
@@ -131,8 +132,9 @@ def background_gate(data, closed_pss_kb, evidence, screen_bytes):
         results.append({"level": level, "pssKb": reading["pssKb"], "limitKb": limit_kb, "restoreMs": restore_ns / 1e6})
         if reading["pssKb"] > limit_kb:
             failures.append(f"hardlimitfail: capacity background {level} PSS {reading['pssKb'] / KIB:.1f}MiB exceeds {limit_kb / KIB:.1f}MiB")
-        if restore_ns > MAX_RESTORE_NS:
-            failures.append(f"hardlimitfail: capacity background {level} restore {restore_ns / 1e6:.0f}ms exceeds 200ms")
+        if restore_ns > MAX_RESTORE_NS[level]:
+            failures.append(f"hardlimitfail: capacity background {level} restore {restore_ns / 1e6:.0f}ms "
+                            f"exceeds {MAX_RESTORE_NS[level] // 1_000_000}ms")
     for level in ("UI_HIDDEN", "BACKGROUND"):
         if level not in seen:
             problems.append(f"no valid {level} event")

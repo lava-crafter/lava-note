@@ -53,17 +53,20 @@ internal class ProfileCapacityBackgroundPhase {
          * last; record-only, the gate still uses [fullHigh] and the host's own re-check.
          */
         fun frameSummary(frame: Map<String, Any?>): Map<String, Any?> = mapOf(
-            "frameToken" to frame["frameToken"], "committedAtNanos" to frame["committedAtNanos"],
+            "frameToken" to frame["frameToken"], "drawnAtNanos" to frame["drawnAtNanos"],
+            "committedAtNanos" to frame["committedAtNanos"], "accepted" to frame["accepted"],
+            "currentIdentityOwners" to frame["currentIdentityOwners"],
             "panes" to (frame["panes"] as? List<*>).orEmpty().map { pane ->
                 val map = pane as? Map<*, *>
-                mapOf("paneId" to (map?.get("identity") as? Map<*, *>)?.get("paneId"),
+                val identity = map?.get("identity") as? Map<*, *>
+                mapOf("paneId" to identity?.get("paneId"), "ownerId" to identity?.get("ownerId"),
                     "layers" to (map?.get("layers") as? List<*>).orEmpty().map { item ->
                         val layer = item as? Map<*, *>
                         fun area(vararg keys: String) = keys.sumOf { (layer?.get(it) as? Number)?.toDouble() ?: 0.0 }
                         val required = area("requiredArea")
                         fun share(value: Double) = if (required > 0) value / required else null
                         mapOf("layer" to layer?.get("layer"), "contentValid" to layer?.get("contentValid"),
-                            "applicability" to layer?.get("applicability"),
+                            "applicability" to layer?.get("applicability"), "unknownReason" to layer?.get("unknownReason"),
                             "high" to share(area("highArea")), "low" to share(area("lowArea", "nearHighArea")),
                             "missing" to share(area("missingArea", "invalidContentArea")))
                     })

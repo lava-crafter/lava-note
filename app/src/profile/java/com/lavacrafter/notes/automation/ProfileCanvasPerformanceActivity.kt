@@ -2423,12 +2423,17 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                         }
                         // The poll above only waits; it sees the latest frame after the sessions are
                         // ready. The restore time is the first full-HIGH frame committed after return.
-                        val seen = withContext(Dispatchers.Main) {
-                            CanvasPerformanceMetrics.measurement?.jointContentFramesSince(returnedAt, identity(sessions))
-                        }.orEmpty()
+                        val (seen, committed) = withContext(Dispatchers.Main) {
+                            val expected = identity(sessions)
+                            CanvasPerformanceMetrics.measurement.let { recorder ->
+                                recorder?.jointContentFramesSince(returnedAt, expected).orEmpty() to
+                                    recorder?.committedFramesSince(returnedAt, expected).orEmpty()
+                            }
+                        }
                         val polledHighFrame = highFrame
                         highFrame = seen.firstOrNull { ProfileCapacityBackgroundPhase.fullHigh(it, panes) } ?: highFrame
-                        val timeline = seen.take(ProfileCapacityBackgroundPhase.MAX_TIMELINE_FRAMES)
+                        // Accepted or not: what each pane showed before the accepted frames, and why not.
+                        val timeline = committed.take(ProfileCapacityBackgroundPhase.MAX_TIMELINE_FRAMES)
                             .map(ProfileCapacityBackgroundPhase::frameSummary)
                         backgroundExpected = false
                         rounds += mapOf("round" to round, "level" to level, "homeRequestedAtNanos" to homeRequestedAt,
@@ -2440,8 +2445,9 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                                 "appFullHighQuality" to (highFrame != null), "sessionsReadyAtNanos" to sessionsReadyAt,
                                 "highSelection" to "first-full-high-committed-frame-since-return",
                                 "polledHighAtNanos" to polledHighFrame?.get("committedAtNanos"),
-                                "timelineScope" to "every-retained-matching-frame-since-return;record-only",
-                                "timelineFrameCount" to seen.size, "timeline" to timeline))
+                                "timelineScope" to "every-retained-committed-frame-since-return;accepted-marks-matching;record-only",
+                                "acceptedFrameCount" to seen.size, "timelineFrameCount" to committed.size,
+                                "timeline" to timeline))
                     }
                 } catch (error: Exception) {
                     if (error is kotlinx.coroutines.CancellationException) throw error
