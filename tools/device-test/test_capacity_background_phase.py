@@ -24,12 +24,13 @@ def frame(drawn, panes=3, low=0.0):
                       for i in range(panes)]}
 
 
-def phase_round(n, level, callback_at, pss_kb, restore_ms=120, low=0.0):
+def phase_round(n, level, callback_at, pss_kb, restore_ms=120, low=0.0, cache_bytes=40 * 1024 * 1024):
     requested = callback_at + 6 * S
     f = frame(requested + restore_ms * 1_000_000 - 4_000_000, low=low)
     return {"round": n, "level": level, "callbackLevel": 20 if level == "UI_HIDDEN" else 40,
             "callbackAtNanos": callback_at,
-            "pssReadings": [{"atNanos": callback_at + o * 1_000_000, "pssKb": pss_kb} for o in (500, 4000, 4500, 4900)],
+            "pssReadings": [{"atNanos": callback_at + o * 1_000_000, "pssKb": pss_kb, "allocatorGrantedBytes": cache_bytes}
+                            for o in (500, 4000, 4500, 4900)],
             "restore": {"requestedAtNanos": requested, "requestedAtScope": "app-observed-first-return-callback",
                         "highAtNanos": f["committedAtNanos"], "frame": f, "appFullHighQuality": low == 0.0}}
 
@@ -101,6 +102,11 @@ class BackgroundEvidenceTest(unittest.TestCase):
                                                  phase_round(2, "BACKGROUND", 200 * S, 460 * 1024)]))
         self.assertEqual("fail", gate["status"])
         self.assertTrue(any("BACKGROUND PSS" in f for f in failures))
+        # UI_HIDDEN is judged on the render caches the phase carries through, not on PSS (record 99).
+        gate, failures = self.gate(phase(rounds=[phase_round(1, "UI_HIDDEN", 100 * S, 900 * 1024, cache_bytes=63 * 1024 * 1024),
+                                                 phase_round(2, "BACKGROUND", 200 * S, 400 * 1024)]))
+        self.assertEqual("fail", gate["status"])
+        self.assertTrue(any("UI_HIDDEN render caches" in f for f in failures), failures)
 
     def test_slow_or_low_quality_restore_is_not_a_pass(self):
         gate, failures = self.gate(phase(rounds=[phase_round(1, "UI_HIDDEN", 100 * S, 500 * 1024, restore_ms=501),

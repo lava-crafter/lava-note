@@ -7,9 +7,12 @@ Everything here is fail-closed: a malformed, unbound, stale or unmatched piece o
 
 GPU:        observed max of per-PID gpu_mem_total <= B_gpu + 15F (decision draft 3.2), where the latest
             preceding counter for every raw record is at most 100ms old.
-Background: PSS 4-5s after a system UI_HIDDEN <= closed stable + 4F, after BACKGROUND <= closed stable
-            (decision draft 3.3), and the foreground comes back to full high quality within 500ms after
-            UI_HIDDEN and 1000ms after BACKGROUND (user decision 2026-10-24, Phase 6 record 88; was 200ms).
+Background: 4-5s after a system UI_HIDDEN the app's render caches (allocator granted bytes) <= 4F, and
+            PSS after BACKGROUND <= closed stable (decision draft 3.3); the foreground comes back to full
+            high quality within 500ms after UI_HIDDEN and 1000ms after BACKGROUND (user decision
+            2026-10-24, Phase 6 record 88; was 200ms). UI_HIDDEN PSS is recorded only: HWUI keeps
+            60-130MiB beyond closed + 4F there with the caches unchanged (user decision 2026-10-25,
+            Phase 6 record 99; was PSS <= closed stable + 4F).
 """
 import bisect
 import statistics
@@ -20,7 +23,8 @@ BASELINE_METHOD = "b1-same-batch-v1"
 BACKGROUND_SOURCE = "host-home-and-am-send-trim-memory-v1"
 MAX_COUNTER_AGE_NS = 100_000_000
 GPU_HEADROOM_SCREENS = 15
-UI_HIDDEN_PSS_SCREENS = 4
+UI_HIDDEN_CACHE_SCREENS = 4
+UI_HIDDEN_MEASURE = "app-render-allocator-granted-bytes-v1"
 SETTLE_WINDOW_NS = (4_000_000_000, 5_000_000_000)
 MAX_RESTORE_NS = {"UI_HIDDEN": 500_000_000, "BACKGROUND": 1_000_000_000}
 TRIM_UI_HIDDEN, TRIM_BACKGROUND = 20, 40
@@ -118,7 +122,8 @@ def background_gate(data, closed_pss_kb, evidence, screen_bytes):
         if not (want and _int(at, True) and isinstance(readings, list) and isinstance(restore, dict)
                 and _int(restore.get("requestedAtNanos"), True) and _int(restore.get("highAtNanos"), True)
                 and restore.get("fullHighQuality") is True and restore["highAtNanos"] >= restore["requestedAtNanos"]
-                and all(isinstance(r, dict) and _int(r.get("atNanos"), True) and _int(r.get("pssKb"), True) for r in readings)):
+                and all(isinstance(r, dict) and _int(r.get("atNanos"), True) and _int(r.get("pssKb"), True) for r in readings)
+                and (level != "UI_HIDDEN" or all(_int(r.get("allocatorGrantedBytes")) for r in readings))):
             problems.append(f"event {n} ({level}) callback, readings or restore evidence malformed")
             continue
         settled = [r for r in readings if at + SETTLE_WINDOW_NS[0] <= r["atNanos"] <= at + SETTLE_WINDOW_NS[1]]
@@ -126,12 +131,20 @@ def background_gate(data, closed_pss_kb, evidence, screen_bytes):
             problems.append(f"event {n} ({level}) has no PSS reading 4-5s after the callback")
             continue
         reading = max(settled, key=lambda r: r["atNanos"])
-        limit_kb = closed_kb + (UI_HIDDEN_PSS_SCREENS * screen_bytes // KIB if level == "UI_HIDDEN" else 0)
         restore_ns = restore["highAtNanos"] - restore["requestedAtNanos"]
         seen.add(level)
-        results.append({"level": level, "pssKb": reading["pssKb"], "limitKb": limit_kb, "restoreMs": restore_ns / 1e6})
-        if reading["pssKb"] > limit_kb:
-            failures.append(f"hardlimitfail: capacity background {level} PSS {reading['pssKb'] / KIB:.1f}MiB exceeds {limit_kb / KIB:.1f}MiB")
+        if level == "UI_HIDDEN":
+            cache, limit = reading["allocatorGrantedBytes"], UI_HIDDEN_CACHE_SCREENS * screen_bytes
+            results.append({"level": level, "pssKb": reading["pssKb"], "pssScope": "record-only",
+                            "renderCacheBytes": cache, "renderCacheLimitBytes": limit, "restoreMs": restore_ns / 1e6})
+            if cache > limit:
+                failures.append(f"hardlimitfail: capacity background UI_HIDDEN render caches {cache / MIB:.1f}MiB "
+                                f"exceed {limit / MIB:.1f}MiB")
+        else:
+            results.append({"level": level, "pssKb": reading["pssKb"], "limitKb": closed_kb, "restoreMs": restore_ns / 1e6})
+            if reading["pssKb"] > closed_kb:
+                failures.append(f"hardlimitfail: capacity background {level} PSS {reading['pssKb'] / KIB:.1f}MiB "
+                                f"exceeds {closed_kb / KIB:.1f}MiB")
         if restore_ns > MAX_RESTORE_NS[level]:
             failures.append(f"hardlimitfail: capacity background {level} restore {restore_ns / 1e6:.0f}ms "
                             f"exceeds {MAX_RESTORE_NS[level] // 1_000_000}ms")
@@ -139,7 +152,7 @@ def background_gate(data, closed_pss_kb, evidence, screen_bytes):
         if level not in seen:
             problems.append(f"no valid {level} event")
     status = "fail" if failures else ("evidence-insufficient" if problems else "pass")
-    gate = {"status": status, "closedStablePssMiB": closed_kb / KIB, "events": results}
+    gate = {"status": status, "closedStablePssMiB": closed_kb / KIB, "uiHiddenMeasure": UI_HIDDEN_MEASURE, "events": results}
     return gate, failures + [f"evidenceInsufficient: capacity background {p}" for p in problems]
 
 

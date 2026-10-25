@@ -126,7 +126,8 @@ def background_evidence(raw, phase):
         if full and high_at != restore["frame"].get("committedAtNanos"):
             full = False
         events.append({"level": level, "callbackLevel": r.get("callbackLevel"), "callbackAtNanos": r.get("callbackAtNanos"),
-                       "pssReadings": [{"atNanos": x.get("atNanos"), "pssKb": x.get("pssKb")}
+                       "pssReadings": [{"atNanos": x.get("atNanos"), "pssKb": x.get("pssKb"),
+                                        "allocatorGrantedBytes": x.get("allocatorGrantedBytes")}
                                        for x in r.get("pssReadings") or [] if isinstance(x, dict)],
                        "restore": {"requestedAtNanos": requested, "highAtNanos": high_at, "fullHighQuality": full,
                                    "requestedAtScope": restore.get("requestedAtScope")}})

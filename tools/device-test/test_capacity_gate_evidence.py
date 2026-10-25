@@ -10,15 +10,16 @@ SCREEN = 2560 * 1600 * 4
 S = 1_000_000_000
 
 
-def event(level, pss_kb, callback=None, at=100 * S, restore_ms=120):
+def event(level, pss_kb, callback=None, at=100 * S, restore_ms=120, cache_bytes=40 * MIB):
     callback = callback if callback is not None else (20 if level == "UI_HIDDEN" else 40)
     return {"level": level, "callbackLevel": callback, "callbackAtNanos": at,
-            "pssReadings": [{"atNanos": at + S, "pssKb": 10 ** 7}, {"atNanos": at + 4_500_000_000, "pssKb": pss_kb}],
+            "pssReadings": [{"atNanos": at + S, "pssKb": 10 ** 7, "allocatorGrantedBytes": 10 ** 12},
+                            {"atNanos": at + 4_500_000_000, "pssKb": pss_kb, "allocatorGrantedBytes": cache_bytes}],
             "restore": {"requestedAtNanos": at + 9 * S, "highAtNanos": at + 9 * S + restore_ms * 1_000_000,
                         "fullHighQuality": True}}
 
 
-def evidence(data, gpu_bytes=200 * MIB, ui_hidden_kb=60000, background_kb=1000):
+def evidence(data, gpu_bytes=200 * MIB, ui_hidden_kb=60000, background_kb=1000, ui_hidden_cache=40 * MIB):
     return {"contract": CONTRACT, "runId": data["runId"], "processId": data["processId"],
             "processStartTicks": data["processStartTicks"], "display": {"widthPx": 2560, "heightPx": 1600},
             "gpu": {"source": "perfetto-gpu-mem-total-v1", "droppedPackets": 0, "truncated": False,
@@ -27,7 +28,8 @@ def evidence(data, gpu_bytes=200 * MIB, ui_hidden_kb=60000, background_kb=1000):
                                  "buildIdentity": "apk"},
                     "samples": [{"atNanos": 1, "bytes": 50 * MIB}, {"atNanos": 3000, "bytes": gpu_bytes}]},
             "background": {"source": "host-home-and-am-send-trim-memory-v1",
-                           "events": [event("UI_HIDDEN", ui_hidden_kb), event("BACKGROUND", background_kb, at=200 * S)]}}
+                           "events": [event("UI_HIDDEN", ui_hidden_kb, cache_bytes=ui_hidden_cache),
+                                      event("BACKGROUND", background_kb, at=200 * S)]}}
 
 
 class CapacityEvidenceTest(unittest.TestCase):
@@ -101,13 +103,17 @@ class CapacityEvidenceTest(unittest.TestCase):
         ev["gpu"]["samples"] = [{"atNanos": 1, "bytes": 400 * MIB}]  # value in force at the first record
         self.assertEqual("fail", self.gates(data, ev)["gates"]["gpu"]["status"])
 
-    def test_background_limits_ui_hidden_plus_4f_and_background_equal_to_closed(self):
+    def test_background_limits_ui_hidden_caches_to_4f_and_background_pss_to_closed(self):
         data = lifecycle_batch()
-        four_f_kb = 4 * SCREEN // 1024
         closed_kb = 1000
-        ok = self.gates(data, evidence(data, ui_hidden_kb=closed_kb + four_f_kb, background_kb=closed_kb))
+        # UI_HIDDEN PSS is recorded only (record 99): far above closed + 4F, it still passes.
+        ok = self.gates(data, evidence(data, ui_hidden_kb=10 ** 7, ui_hidden_cache=4 * SCREEN, background_kb=closed_kb))
         self.assertEqual("pass", ok["gates"]["background"]["status"], ok["reasons"])
-        for kwargs in ({"ui_hidden_kb": closed_kb + four_f_kb + 1}, {"background_kb": closed_kb + 1}):
+        ui_hidden = ok["gates"]["background"]["events"][0]
+        self.assertEqual(("record-only", 10 ** 7, 4 * SCREEN), (ui_hidden["pssScope"], ui_hidden["pssKb"],
+                                                                 ui_hidden["renderCacheLimitBytes"]))
+        self.assertEqual("app-render-allocator-granted-bytes-v1", ok["gates"]["background"]["uiHiddenMeasure"])
+        for kwargs in ({"ui_hidden_cache": 4 * SCREEN + 1}, {"background_kb": closed_kb + 1}):
             with self.subTest(kwargs=kwargs):
                 result = self.gates(data, evidence(data, **kwargs))
                 self.assertEqual("fail", result["gates"]["background"]["status"])
@@ -124,8 +130,13 @@ class CapacityEvidenceTest(unittest.TestCase):
         def not_full_high(ev): ev["background"]["events"][0]["restore"]["fullHighQuality"] = False
         def wrong_source(ev): ev["background"]["source"] = "in-process-trim"
         def bool_pss(ev): ev["background"]["events"][0]["pssReadings"][-1]["pssKb"] = True
+        def no_cache(ev): ev["background"]["events"][0]["pssReadings"][-1].pop("allocatorGrantedBytes")
+        def bool_cache(ev): ev["background"]["events"][0]["pssReadings"][-1]["allocatorGrantedBytes"] = False
+        def negative_cache(ev): ev["background"]["events"][0]["pssReadings"][-1]["allocatorGrantedBytes"] = -1
+        def cache_missing_elsewhere(ev): ev["background"]["events"][0]["pssReadings"][0].pop("allocatorGrantedBytes")
         for mutate in (no_settle_reading, early_dip_only, wrong_callback, background_weak, missing_background,
-                       missing_ui_hidden, not_full_high, wrong_source, bool_pss):
+                       missing_ui_hidden, not_full_high, wrong_source, bool_pss, no_cache, bool_cache,
+                       negative_cache, cache_missing_elsewhere):
             with self.subTest(mutate=mutate.__name__):
                 data = lifecycle_batch()
                 ev = evidence(data)
