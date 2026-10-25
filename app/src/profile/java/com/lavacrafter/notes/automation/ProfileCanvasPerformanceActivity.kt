@@ -2346,6 +2346,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                     "readOffsetsMs" to ProfileCapacityBackgroundPhase.READ_OFFSETS_MS).apply { putAll(measuredProcessIdentity) }
                 val rounds = mutableListOf<Map<String, Any?>>()
                 var phaseFailure: String? = null
+                var stallSampler: ProfileMainThreadStallSampler? = null
                 try {
                     val bounds = if (android.os.Build.VERSION.SDK_INT >= 30) windowManager.maximumWindowMetrics.bounds
                         else error("capacity phase needs window metrics (API 30)")
@@ -2375,6 +2376,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                         backgroundExpected = true
                         // Record-only identity/layout trace from before HOME to the accepted frame (§90).
                         CanvasPerformanceMetrics.measurement?.armTrace(true)
+                        // Record-only main-thread stall stacks over the same window (§92).
+                        val roundStalls = ProfileMainThreadStallSampler().also { stallSampler = it; it.start() }
                         val homeRequestedAt = SystemClock.elapsedRealtimeNanos()
                         event("capacity-phase-step", mapOf("round" to round, "level" to level, "action" to "home"))
                         check(withTimeoutResult(ProfileCapacityBackgroundPhase.STEP_TIMEOUT_MS) { backgroundStopped.await() }) {
@@ -2391,6 +2394,19 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                             callback != null
                         }
                         val readings = mutableListOf<Map<String, Any?>>()
+                        // Diagnostic APK only (§95): also release every app tile at UI_HIDDEN, to see
+                        // whether HWUI's retained graphics follow the app's bitmaps. Never in a gate APK.
+                        val diagnosticRelease = if (level == "UI_HIDDEN" && callback != null &&
+                            ProfileCapacityBackgroundPhase.UI_HIDDEN_RELEASE_ALL_DIAGNOSTIC) {
+                            withContext(Dispatchers.Main) {
+                                val started = SystemClock.elapsedRealtimeNanos()
+                                com.lavacrafter.notes.ink.RenderMemoryCoordinator.trimMemory(
+                                    android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE)
+                                mapOf("level" to android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE,
+                                    "scope" to "app-render-coordinators-only;not-hwui", "startedAtNanos" to started,
+                                    "endedAtNanos" to SystemClock.elapsedRealtimeNanos())
+                            }
+                        } else null
                         callback?.let { (_, at) ->
                             for (offset in ProfileCapacityBackgroundPhase.READ_OFFSETS_MS) {
                                 ProfileClosedStability.waitUntil(at + offset * 1_000_000L, SystemClock::elapsedRealtimeNanos) {
@@ -2398,8 +2414,18 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                                 }
                                 val started = SystemClock.elapsedRealtimeNanos()
                                 val pssKb = withContext(Dispatchers.IO) { android.os.Debug.getPss() }
-                                readings += mapOf("atNanos" to started, "endedAtNanos" to SystemClock.elapsedRealtimeNanos(),
-                                    "pssKb" to pssKb)
+                                val ended = SystemClock.elapsedRealtimeNanos()
+                                // Category split right after the gate's own read; not the gate value (§93).
+                                val summary = withContext(Dispatchers.IO) {
+                                    android.os.Debug.MemoryInfo().also(android.os.Debug::getMemoryInfo).memoryStats
+                                        .filterKeys { it.startsWith("summary.") }
+                                }
+                                // App render caches at the same moment, to see whether they regrow after the trim (§92).
+                                readings += mapOf("atNanos" to started, "endedAtNanos" to ended, "pssKb" to pssKb,
+                                    "memorySummaryKb" to summary,
+                                    "historyResidentBytes" to com.lavacrafter.notes.ink.RenderMemoryCoordinator.currentHistoryResidentBytes(),
+                                    "allocatorGrantedBytes" to com.lavacrafter.notes.ink.RenderMemoryCoordinator
+                                        .allocatorSnapshot(this@ProfileCanvasPerformanceActivity).grantedBytes)
                             }
                         }
                         event("capacity-phase-step", mapOf("round" to round, "level" to level, "action" to "resume"))
@@ -2449,10 +2475,12 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                         val trace = CanvasPerformanceMetrics.measurement?.let { recorder ->
                             recorder.traceSince(homeRequestedAt).also { recorder.armTrace(false) }
                         }
+                        val stalls = roundStalls.stop().also { stallSampler = null }
                         backgroundExpected = false
                         rounds += mapOf("round" to round, "level" to level, "homeRequestedAtNanos" to homeRequestedAt,
                             "stoppedAtNanos" to stoppedAt, "callbackLevel" to callback?.first,
                             "callbackAtNanos" to callback?.second, "pssReadings" to readings,
+                            "diagnosticRelease" to diagnosticRelease,
                             "restore" to mapOf("requestedAtNanos" to returnedAt,
                                 "requestedAtScope" to "app-observed-first-return-callback",
                                 "highAtNanos" to highFrame?.get("committedAtNanos"), "frame" to highFrame,
@@ -2462,7 +2490,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                                 "timelineScope" to "every-retained-committed-frame-since-return;accepted-marks-matching;record-only",
                                 "acceptedFrameCount" to seen.size, "timelineFrameCount" to committed.size,
                                 "timeline" to timeline, "polls" to polls,
-                                "trace" to trace, "traceScope" to "since-home-request;identity-changes-and-layout-revisions;record-only"))
+                                "trace" to trace, "traceScope" to "since-home-request;identity-changes-and-layout-revisions;record-only"),
+                            "mainThreadStalls" to stalls)
                     }
                 } catch (error: Exception) {
                     if (error is kotlinx.coroutines.CancellationException) throw error
@@ -2470,6 +2499,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 } finally {
                     backgroundExpected = false
                     CanvasPerformanceMetrics.measurement?.armTrace(false)
+                    stallSampler?.stop()
+                    stallSampler = null
                     com.lavacrafter.notes.performance.TrimMemoryObservation.observer = null
                 }
                 result["rounds"] = rounds

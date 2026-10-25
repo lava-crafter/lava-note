@@ -38,6 +38,11 @@ internal class ProfileCapacityBackgroundPhase {
         const val UI_HIDDEN = 20
         const val BACKGROUND = 40
         const val MAX_CALLBACKS = 64
+        /**
+         * Phase 6 §95 diagnostic only: at UI_HIDDEN also release every app tile after the callback.
+         * A gate APK keeps it false; a diagnostic APK is frozen with it true and says so.
+         */
+        const val UI_HIDDEN_RELEASE_ALL_DIAGNOSTIC = false
         const val STEP_TIMEOUT_MS = 20_000L
         const val RESTORE_TIMEOUT_MS = 10_000L
 

@@ -373,6 +373,8 @@ internal class CanvasPersistentLayerHost(
             CanvasRenderEvent.ScenePublished(snapshot)
         }
         lastDispatchedScene = snapshot
+        CanvasPerformanceMetrics.measurement?.takeIf { it.traceArmed }
+            ?.renderDispatchTraced(measurementOwnerId, event::class.java.simpleName, snapshot.generation.value)
         val historyState = historyView.snapshotRenderState()
         val liveMotionInput = CanvasViewportMotionInput(
             viewportRect = liveViewport.documentRect,

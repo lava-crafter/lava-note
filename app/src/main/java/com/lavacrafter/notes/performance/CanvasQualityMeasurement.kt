@@ -448,21 +448,28 @@ internal class CanvasMeasurementRecorder(
         private set
     private val identityTrace = ArrayDeque<Map<String, Any?>>()
     private val layoutTrace = ArrayDeque<Map<String, Any?>>()
+    private val dispatchTrace = ArrayDeque<Map<String, Any?>>()
     private var traceOverflowCount = 0L
 
     @Synchronized fun armTrace(armed: Boolean) {
         traceArmed = armed
         if (!armed) return
-        identityTrace.clear(); layoutTrace.clear(); traceOverflowCount = 0L
+        identityTrace.clear(); layoutTrace.clear(); dispatchTrace.clear(); traceOverflowCount = 0L
     }
     @Synchronized fun traceSince(atNanos: Long): Map<String, Any?> = mapOf(
         "identityChanges" to identityTrace.filter { (it["atNanos"] as Long) >= atNanos },
         "layoutRevisions" to layoutTrace.filter { (it["atNanos"] as Long) >= atNanos },
+        "renderDispatches" to dispatchTrace.filter { (it["atNanos"] as Long) >= atNanos },
         "maxRecorded" to MAX_TRACE_ENTRIES, "overflowCount" to traceOverflowCount,
     )
     @Synchronized fun layoutRevisionBumped(stateId: Int, layoutRevision: Int, source: String, detail: Map<String, Any?>?) {
         if (traceArmed) appendTrace(layoutTrace, mapOf("atNanos" to clock(), "stateId" to stateId,
             "layoutRevision" to layoutRevision, "source" to source, "detail" to detail))
+    }
+    /** One render-state dispatch to a pane's coordinator; [event] is the event class name. */
+    @Synchronized fun renderDispatchTraced(ownerId: String?, event: String, sceneGeneration: Long) {
+        if (traceArmed) appendTrace(dispatchTrace, mapOf("atNanos" to clock(), "ownerId" to ownerId,
+            "event" to event, "sceneGeneration" to sceneGeneration))
     }
     private fun traceIdentity(old: CanvasMeasurementIdentity?, identity: CanvasMeasurementIdentity, source: String) {
         if (!traceArmed || old == identity) return

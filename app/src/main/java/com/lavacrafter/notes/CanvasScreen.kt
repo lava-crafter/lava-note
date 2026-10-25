@@ -938,7 +938,11 @@ internal fun CanvasScreen(
         )
     }
 
-    val statusBarHeight = with(density) { WindowInsets.systemBars.asPaddingValues().calculateTopPadding().toPx() }
+    // Read the animated insets only when they are applied: a workspace pane discards them, and the
+    // read alone recomposes the canvas every frame while immersive bars hide (Phase 6 §93).
+    val statusBarHeight = if (!applySystemBarsInsets) 0f else {
+        with(density) { WindowInsets.systemBars.asPaddingValues().calculateTopPadding().toPx() }
+    }
     LaunchedEffect(statusBarHeight, applySystemBarsInsets) {
         statusBarHeightPx = if (applySystemBarsInsets) statusBarHeight else 0f
     }

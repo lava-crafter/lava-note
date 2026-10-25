@@ -214,6 +214,9 @@ class JointCanvasPerformanceMetricsTest {
         assertEquals(mapOf("atNanos" to 200L, "ownerId" to a.ownerId, "paneId" to a.paneId, "source" to "dispatch",
             "valid" to true, "changed" to mapOf("viewportGeneration" to listOf(2L, 3L))), changes.single())
         assertEquals(listOf("apply-materialization"), (trace["layoutRevisions"] as List<*>).map { (it as Map<*, *>)["source"] })
+        r.renderDispatchTraced(a.ownerId, "ViewportChanged", 3)
+        assertEquals(listOf(mapOf("atNanos" to 200L, "ownerId" to a.ownerId, "event" to "ViewportChanged", "sceneGeneration" to 3L)),
+            r.traceSince(150)["renderDispatches"])
         r.armTrace(false)
         r.updateIdentity(a.copy(viewportGeneration = 4), "draw")
         assertEquals(1, (r.traceSince(0)["identityChanges"] as List<*>).size)

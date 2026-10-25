@@ -64,6 +64,12 @@ class ProfileCapacityBackgroundPhaseTest {
     }
 
     @Test
+    fun gateBuildsNeverReleaseEverythingAtUiHidden() {
+        // Only a frozen §95 diagnostic APK flips this; the committed tree must stay a gate build.
+        assertEquals(false, ProfileCapacityBackgroundPhase.UI_HIDDEN_RELEASE_ALL_DIAGNOSTIC)
+    }
+
+    @Test
     fun lastReadStartsInsideTheGateWindow() {
         val last = ProfileCapacityBackgroundPhase.READ_OFFSETS_MS.last()
         assertTrue(last in 4_000L until 5_000L)

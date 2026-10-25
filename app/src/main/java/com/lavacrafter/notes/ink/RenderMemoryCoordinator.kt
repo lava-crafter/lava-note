@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.ink
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import com.lavacrafter.notes.ink.image.ImageRenderCoordinator
 import java.util.Collections
@@ -109,14 +110,20 @@ object RenderMemoryCoordinator {
         val renderers = synchronized(historyRenderers) { historyRenderers.toList() }
         val pdfs = synchronized(pdfRenderers) { pdfRenderers.toList() }
         val images = synchronized(imageRenderCoordinators) { imageRenderCoordinators.toList() }
+        val started = SystemClock.elapsedRealtimeNanos()
         renderers.forEach { renderer -> renderer.trimMemory(level) }
+        val historyDone = SystemClock.elapsedRealtimeNanos()
         pdfs.forEach { renderer -> renderer.trimMemory(level) }
+        val pdfDone = SystemClock.elapsedRealtimeNanos()
         images.forEach { coordinator -> coordinator.trimMemory(level) }
+        val imageDone = SystemClock.elapsedRealtimeNanos()
         Log.i(
             TAG,
             "trimMemory level=$level historyRenderers=${renderers.size} pdfRenderers=${pdfs.size} " +
                 "imageCoordinators=${images.size} historyBytes=${currentHistoryResidentBytes()} " +
-                "allocatorBytes=${processAllocator.get()?.snapshot()?.grantedBytes ?: 0L}",
+                "allocatorBytes=${processAllocator.get()?.snapshot()?.grantedBytes ?: 0L} " +
+                "historyMs=${(historyDone - started) / 1_000_000} pdfMs=${(pdfDone - historyDone) / 1_000_000} " +
+                "imageMs=${(imageDone - pdfDone) / 1_000_000}",
         )
     }
 }
