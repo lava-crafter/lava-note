@@ -1963,7 +1963,11 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             }
         } else null
         // Phase 6 §109: the RUNNING_* ladder needs its own process; never together with the background phase.
-        val capacityPressure = if (intent.getBooleanExtra("capacityPressurePhase", false)) {
+        val realPressure = intent.getBooleanExtra("capacityRealPressurePhase", false)
+        require(!realPressure || (!intent.getBooleanExtra("capacityPressurePhase", false) && panes in 2..3)) {
+            "real pressure is a separate 2/3-pane experiment, not a ladder"
+        }
+        val capacityPressure = if (intent.getBooleanExtra("capacityPressurePhase", false) || realPressure) {
             require(revisedLifecycle && diagnosticWindow.wireName == "none" && capacityBackground == null) {
                 "capacity pressure phase follows the original phase41c 2+30 trajectory in its own process only"
             }
@@ -2528,7 +2532,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             capacityPressure?.let { phase ->
                 // The raw above is final. A failed ladder leaves pressure-gate evidence insufficient,
                 // never a changed or failed 2+30 raw; the phase file says what happened.
-                val result = linkedMapOf<String, Any?>("contract" to ProfileCapacityPressurePhase.CONTRACT,
+                val result = linkedMapOf<String, Any?>("contract" to if (realPressure) ProfileRealPressureProtocol.CONTRACT
+                        else ProfileCapacityPressurePhase.CONTRACT,
                     "scope" to ProfileCapacityPressurePhase.SCOPE, "runId" to runId, "iteration" to iteration,
                     "paneCount" to panes, "density" to density, "clockScope" to "android-elapsed-realtime-nanos",
                     "readOffsetsMs" to ProfileCapacityPressurePhase.READ_OFFSETS_MS).apply { putAll(measuredProcessIdentity) }
@@ -2606,7 +2611,69 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                     result["setup"] = mapOf("visiblePaneCount" to visible.size, "hiddenPaneCount" to if (hiddenPane != null) 1 else 0,
                         "scale" to 10.0, "otherScaleBuckets" to listOf(1.0, 6.75), "fullHighFrame" to before,
                         "fullHighAtNanos" to before["committedAtNanos"], "before" to reading())
-                    for ((step, entry) in ProfileCapacityPressurePhase.LEVELS.withIndex()) {
+                    if (realPressure) {
+                        val controlFile = File(requireNotNull(getExternalFilesDir(null)), "real-pressure-control-$runId-$iteration.json")
+                        val startedAt = SystemClock.elapsedRealtimeNanos()
+                        val readings = mutableListOf<Map<String, Any?>>()
+                        val frames = linkedMapOf<Long, Map<String, Any?>>()
+                        val measurement = checkNotNull(CanvasPerformanceMetrics.measurement)
+                        val overflowBefore = measurement.evidenceOverflowCount()
+                        var callbackCount = 0L
+                        var lastReadAt = 0L
+                        var stoppedAt: Long? = null
+                        var aborted = false
+                        suspend fun captureFrames() {
+                            val current = withContext(Dispatchers.Main) {
+                                measurement.committedFramesSince(startedAt, identity(visible))
+                            }
+                            check(frames.size + current.count { (it["frameToken"] as? Number)?.toLong() !in frames } <= 4096) {
+                                "real pressure frame capture exceeded its bound"
+                            }
+                            current.forEach { frame -> (frame["frameToken"] as? Number)?.toLong()?.let { frames[it] = frame } }
+                            if (!aborted && current.any { it["accepted"] != true || !ProfileCapacityBackgroundPhase.fullHigh(it, visible.size) }) {
+                                event("capacity-real-pressure-abort", mapOf("reason" to "visible-coverage"))
+                                aborted = true
+                            }
+                        }
+                        readings += reading() // Counter baseline before the host can allocate even the first step.
+                        event("capacity-real-pressure-ready", mapOf("action" to "start-real-pressure"))
+                        while (SystemClock.elapsedRealtimeNanos() - startedAt < ProfileRealPressureProtocol.MAX_HOST_WAIT_MS * 1_000_000L) {
+                            val now = SystemClock.elapsedRealtimeNanos()
+                            captureFrames()
+                            if (now - lastReadAt >= 1_000_000_000L) {
+                                readings += reading()
+                                withContext(Dispatchers.Main) { visible.forEach { it.requestDraw() } }
+                                lastReadAt = now
+                            }
+                            val callbacks = phase.callbackSnapshot(startedAt)
+                            val count = callbacks["count"] as Long
+                            if (count > callbackCount) {
+                                event("capacity-real-pressure-callback", mapOf("trimCallbacks" to callbacks))
+                                callbackCount = count
+                            }
+                            val control = withContext(Dispatchers.IO) {
+                                if (controlFile.isFile) JSONObject(controlFile.readText()).let { json ->
+                                    json.keys().asSequence().associateWith { json.get(it) }
+                                } else null
+                            }
+                            if (control != null && ProfileRealPressureProtocol.validateControl(control, runId, iteration,
+                                    measuredProcessIdentity.getValue("processId") as Int,
+                                    measuredProcessIdentity.getValue("processStartTicks") as String) == "stopped") {
+                                stoppedAt = (control["stoppedAtNanos"] as? Number)?.toLong()
+                                check(stoppedAt != null && stoppedAt!! in startedAt..SystemClock.elapsedRealtimeNanos()) {
+                                    "missing or invalid host pressure stop time"
+                                }
+                                readings += reading() // Include work in the last polling interval before stop.
+                                captureFrames()
+                                break
+                            }
+                            kotlinx.coroutines.delay(100L)
+                        }
+                        result["experiment"] = mapOf("requestedAtNanos" to startedAt, "stoppedAtNanos" to stoppedAt,
+                            "readings" to readings, "frames" to frames.values.toList(),
+                            "overflowBefore" to overflowBefore, "overflowAfter" to measurement.evidenceOverflowCount())
+                        check(stoppedAt != null) { "real pressure host did not stop within its bounded window" }
+                    } else for ((step, entry) in ProfileCapacityPressurePhase.LEVELS.withIndex()) {
                         val (name, level) = entry
                         val requestedAt = SystemClock.elapsedRealtimeNanos()
                         // "step" is the reserved control-event scope field; the ladder position is "ladderStep" (Phase 6 §110).

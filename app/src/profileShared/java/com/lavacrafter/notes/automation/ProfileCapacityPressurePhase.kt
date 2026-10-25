@@ -31,10 +31,12 @@ internal class ProfileCapacityPressurePhase {
         callbacks.firstOrNull { (delivered, at) -> at >= sinceNanos && delivered == level }
 
     @Synchronized
-    fun callbackSnapshot(): Map<String, Any?> = mapOf(
-        "count" to callbackCount, "maxRecorded" to ProfileCapacityBackgroundPhase.MAX_CALLBACKS,
-        "callbacks" to callbacks.map { (level, at) -> mapOf("level" to level, "atNanos" to at) },
-    )
+    fun callbackSnapshot(sinceNanos: Long? = null): Map<String, Any?> {
+        val selected = callbacks.filter { sinceNanos == null || it.second >= sinceNanos }
+        return mapOf("count" to if (sinceNanos == null) callbackCount else selected.size.toLong(),
+            "totalCount" to callbackCount, "maxRecorded" to ProfileCapacityBackgroundPhase.MAX_CALLBACKS,
+            "callbacks" to selected.map { (level, at) -> mapOf("level" to level, "atNanos" to at) })
+    }
 
     companion object {
         const val CONTRACT = "phase6-capacity-pressure-phase-v1"

@@ -31,5 +31,7 @@ class ProfileCapacityPressurePhaseTest {
         assertEquals(10 to 120L, phase.firstCallbackAfter(100L, 10))
         assertNull(phase.firstCallbackAfter(100L, 5))
         assertEquals(3L, phase.callbackSnapshot()["count"])
+        assertEquals(1L, phase.callbackSnapshot(100L)["count"])
+        assertEquals(listOf(mapOf<String, Any?>("level" to 10, "atNanos" to 120L)), phase.callbackSnapshot(100L)["callbacks"])
     }
 }

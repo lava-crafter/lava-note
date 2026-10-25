@@ -110,14 +110,48 @@ class BranchPageStoreTest {
         repeat(2) {
             reads.clear()
             assertEquals((1..1000).toList(), store.readPageStrokeData(noteId, branchId, page.pageId).map { it.id })
-            // One recovery scan, one publication check; not 1000 full transaction decodes.
-            assertEquals(2, reads.count { it == transaction })
+            // Already-published transactions need no recovery decode. The shard still
+            // revalidates its commit once per read, not once per stroke.
+            assertEquals(1, reads.count { it == transaction })
         }
         assertTrue(transaction.delete())
         reads.clear()
         assertTrue(store.readPageStrokeData(noteId, branchId, page.pageId).isEmpty())
         // Negative results are also reused locally, but no prior positive result survives.
         assertEquals(1, reads.count { it == transaction })
+    }
+
+    @Test
+    fun `manifest recovery does not decode already published transaction history`() {
+        val reads = mutableListOf<File>()
+        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf, onFileRead = { reads += it })
+        val page = pages().first()
+        store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        repeat(8) { index ->
+            store.appendMutations(noteId, branchId,
+                listOf(BranchNoteMutation(branchId, OpType.ADD, testStroke(index + 1, page))))
+        }
+        val transactions = fileStore.branchPageTransactionsDir(noteId, branchId).listFiles()!!.toSet()
+        assertEquals(8, transactions.size)
+        repeat(3) {
+            reads.clear()
+            // A new store must use the durable publication watermark, not an in-memory cache.
+            val reopened = BranchPageStore(fileStore, strokeManager, ProtoBuf, onFileRead = { reads += it })
+            assertEquals(8L, reopened.readManifest(noteId, branchId).lastAppliedTransactionSequence)
+            assertTrue(reads.none { it in transactions })
+        }
+        // This optimization must not remove the commit proofs required for shard replay.
+        assertEquals((1..8).toList(), store.readPageStrokeData(noteId, branchId, page.pageId).map { it.id })
+    }
+
+    @Test(expected = IOException::class)
+    fun `manifest recovery still rejects corrupt unpublished transactions`() {
+        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
+        store.replaceFromLegacy(noteId, branchId, pages(), emptyList(), emptyList(), emptyList(), 0)
+        val transaction = File(fileStore.branchPageTransactionsDir(noteId, branchId), "1.bin")
+        transaction.parentFile!!.mkdirs()
+        transaction.writeText("corrupt unpublished transaction")
+        store.readManifest(noteId, branchId)
     }
 
     @Test(expected = IOException::class)

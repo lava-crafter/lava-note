@@ -526,6 +526,12 @@ internal class BranchPageStore(
     private fun committedTransactionsAfter(noteId: Long, branchId: String, sequence: Long): List<PageStoreTransaction> =
         fileStore.branchPageTransactionsDir(noteId, branchId).listFiles().orEmpty()
             .filter { it.isFile && it.name.endsWith(".bin") }
+            // The atomic manifest already published these transactions. Their payloads
+            // can contain thousands of ADDs; decoding every old payload on each manifest
+            // read makes long edit sessions progressively more allocation-heavy. Keep
+            // the files: shard replay still checks its commit proofs afresh per read.
+            // Unknown names retain the old validation path rather than being ignored.
+            .filter { file -> file.name.removeSuffix(".bin").toLongOrNull()?.let { it > sequence } ?: true }
             .mapNotNull { readTransaction(it) }
             .filter { it.committed && it.sequence > sequence }
             .sortedBy(PageStoreTransaction::sequence)

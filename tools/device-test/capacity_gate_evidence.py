@@ -19,9 +19,9 @@ Background: 4-5s after a system UI_HIDDEN the app's render caches (allocator gra
             Phase 6 record 99; was PSS <= closed stable + 4F).
 Pressure:   judged on the matrix's own pressure processes (Phase 6 §109), not inside each batch: after each of
             RUNNING_MODERATE / LOW / CRITICAL the first current frame keeps every visible pane full HIGH, no layer
-            claims completion it does not show, no own crash or ANR. Release order, busy loop, recovery and the
-            real-pressure experiment are recorded but not yet registered, so the gate stays evidence-insufficient
-            until they are (decision draft 3.4).
+            claims completion it does not show, no own crash or ANR. Ladder thresholds are registered in §115;
+            the matrix also requires the separate, same-device/build 2/3-pane real-pressure experiments (§117).
+            A ladder alone cannot pass; only the matrix's revalidated real experiments clear that blocker.
 B1 target:  engineering target line (decision draft 4.2): per stage, the observed max of native, PSS and RSS
             high water against B + C + [64,96,128] / [128,192,256] / [256,320,384]MiB, B the same-device same-build
             b1-library-method-v3 baseline. Exceeding is not a release failure, but every exceeding stage needs an
@@ -44,7 +44,7 @@ MAX_RESTORE_NS = {"UI_HIDDEN": 500_000_000, "BACKGROUND": 1_000_000_000}
 TRIM_UI_HIDDEN, TRIM_BACKGROUND = 20, 40
 PRESSURE_SOURCE = "host-am-send-trim-memory-running-v1"
 PRESSURE_LEVELS = ("RUNNING_MODERATE", "RUNNING_LOW", "RUNNING_CRITICAL")
-PRESSURE_UNREGISTERED = "the real-pressure experiment is not registered"
+PRESSURE_UNREGISTERED = "the real-pressure experiment evidence is not registered with this matrix"
 # Ladder thresholds registered by the user on 2026-10-25 (Phase 6 §115), from the device 2/3-pane ladders (§114.3):
 # classes that must be empty 3s after each level, no denied reservation or new render allocation since the
 # reading before the callback, and full HIGH again within this time after the pressure ends.
@@ -250,8 +250,8 @@ def b1_gate(data, records, evidence, explanations):
     return gate, failures
 
 
-def pressure_gate(data, evidence):
-    """Returns (gate, failures) for one registered pressure process, bound to its raw by run, PID and start ticks."""
+def pressure_gate(data, evidence, *, real_pressure_complete=False):
+    """One bound ladder. Only the matrix sets real_pressure_complete after revalidating both real experiments."""
     gate = {"status": "evidence-insufficient"}
     if not isinstance(evidence, dict) or evidence.get("contract") != CONTRACT:
         return gate, ["evidenceInsufficient: capacity pressure evidence file is not phase6-capacity-evidence-v1"]
@@ -297,16 +297,17 @@ def pressure_gate(data, evidence):
         problems.append("recovery to full HIGH not shown")
     elif recovery_ms > PRESSURE_MAX_RECOVERY_MS:
         failures.append(f"hardlimitfail: capacity pressure recovery took {recovery_ms:.0f}ms (> {PRESSURE_MAX_RECOVERY_MS}ms)")
-    gate = {"status": "fail" if failures else "evidence-insufficient",
+    gate = {"status": "fail" if failures else "evidence-insufficient" if problems or not real_pressure_complete else "pass",
             "ladderSafety": "fail" if failures else ("evidence-insufficient" if problems else "pass"),
             "paneCount": block.get("paneCount"), "density": block.get("density"),
             "categoriesBefore": block.get("categoriesBefore"),
             "steps": [{k: s.get(k) for k in ("level", "visibleFullHigh", "categoriesAfter", "deniedDelta",
                                              "deniedSinceBefore", "allocationsSinceBefore")}
                       for s in steps if isinstance(s, dict)],
-            "recovery": recovery, "thresholds": PRESSURE_THRESHOLDS, "unregistered": PRESSURE_UNREGISTERED}
+             "recovery": recovery, "thresholds": PRESSURE_THRESHOLDS,
+             "unregistered": None if real_pressure_complete else PRESSURE_UNREGISTERED}
     return gate, failures + [f"evidenceInsufficient: capacity pressure {p}" for p in problems] + \
-        [f"evidenceInsufficient: capacity pressure {PRESSURE_UNREGISTERED}"]
+        ([] if real_pressure_complete else [f"evidenceInsufficient: capacity pressure {PRESSURE_UNREGISTERED}"])
 
 
 def evaluate(data, record_times, closed_pss_kb, evidence, records=(), explanations=None):
