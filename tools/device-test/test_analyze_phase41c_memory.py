@@ -559,8 +559,9 @@ class CapacityV1Test(unittest.TestCase):
         self.assertEqual("phase6-capacity-v1", result["contract"])
         self.assertEqual("pass", result["gates"]["pss"]["status"])
         self.assertEqual("pass", result["gates"]["rssHighWater"]["status"])
-        for gate in ("gpu", "background", "pressure"):
+        for gate in ("gpu", "background"):
             self.assertEqual("evidence-insufficient", result["gates"][gate]["status"])
+        self.assertEqual("matrix-level", result["gates"]["pressure"]["status"])  # own processes (§109)
         self.assertEqual("evidence-insufficient", result["gates"]["b1EngineeringTarget"]["status"])
         self.assertTrue(result["gates"]["b1EngineeringTarget"]["blocking"])
         self.assertFalse(result["passed"])
@@ -670,8 +671,9 @@ class CapacityV1Test(unittest.TestCase):
         d.update(gpuMemTotalBytes=0, gpuBaselineBytes=0, backgroundTrimObserved=True, backgroundPssKb=1,
                  pressureResult="pass", systemTrimLevel="RUNNING_CRITICAL")
         result = self.capacity(d)
-        for gate in ("gpu", "background", "pressure"):
+        for gate in ("gpu", "background"):
             self.assertEqual("evidence-insufficient", result["gates"][gate]["status"])
+        self.assertEqual("matrix-level", result["gates"]["pressure"]["status"])
         self.assertFalse(result["passed"])
 
     def test_shared_evidence_failures_apply_to_the_capacity_result(self):

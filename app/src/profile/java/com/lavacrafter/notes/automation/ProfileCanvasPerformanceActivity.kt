@@ -1962,6 +1962,17 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 }
             }
         } else null
+        // Phase 6 §109: the RUNNING_* ladder needs its own process; never together with the background phase.
+        val capacityPressure = if (intent.getBooleanExtra("capacityPressurePhase", false)) {
+            require(revisedLifecycle && diagnosticWindow.wireName == "none" && capacityBackground == null) {
+                "capacity pressure phase follows the original phase41c 2+30 trajectory in its own process only"
+            }
+            ProfileCapacityPressurePhase().also { phase ->
+                com.lavacrafter.notes.performance.TrimMemoryObservation.observer = { level ->
+                    phase.onTrimMemory(level, SystemClock.elapsedRealtimeNanos())
+                }
+            }
+        } else null
         val closedStability = ProfileClosedStability.resolve(intent.getStringExtra("closedMeasurementPolicy"),
             allowed = revisedLifecycle && memoryDiagnostics == ProfileMemoryDiagnosticMode.NONE &&
                 !memoryCalibration.enabled && diagnosticWindow.wireName == "none" &&
@@ -2513,6 +2524,147 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                     check(temporary.renameTo(target)) { "capacity phase file was not published" }
                 }
                 event("capacity-phase-complete", mapOf("failure" to phaseFailure, "rounds" to rounds.size))
+            }
+            capacityPressure?.let { phase ->
+                // The raw above is final. A failed ladder leaves pressure-gate evidence insufficient,
+                // never a changed or failed 2+30 raw; the phase file says what happened.
+                val result = linkedMapOf<String, Any?>("contract" to ProfileCapacityPressurePhase.CONTRACT,
+                    "scope" to ProfileCapacityPressurePhase.SCOPE, "runId" to runId, "iteration" to iteration,
+                    "paneCount" to panes, "density" to density, "clockScope" to "android-elapsed-realtime-nanos",
+                    "readOffsetsMs" to ProfileCapacityPressurePhase.READ_OFFSETS_MS).apply { putAll(measuredProcessIdentity) }
+                val steps = mutableListOf<Map<String, Any?>>()
+                var phaseFailure: String? = null
+                val context = this@ProfileCanvasPerformanceActivity
+                suspend fun usage(): Map<String, Any?> {
+                    val owners = com.lavacrafter.notes.ink.RenderMemoryCoordinator.allocatorOwnerUsage(context)
+                    val allocator = com.lavacrafter.notes.ink.RenderMemoryCoordinator.allocatorSnapshot(context)
+                    return mapOf("categories" to ProfileCapacityPressurePhase.categories(owners),
+                        "owners" to ProfileCapacityPressurePhase.usageSummary(owners),
+                        "allocatorGrantedBytes" to allocator.grantedBytes, "allocatorDeniedCount" to allocator.deniedCount,
+                        "allocatorGeneration" to allocator.generation,
+                        "renderAllocation" to RenderAllocationProbe.snapshot())
+                }
+                suspend fun reading(): Map<String, Any?> {
+                    val started = SystemClock.elapsedRealtimeNanos()
+                    val pssKb = withContext(Dispatchers.IO) { android.os.Debug.getPss() }
+                    return mapOf("atNanos" to started, "endedAtNanos" to SystemClock.elapsedRealtimeNanos(), "pssKb" to pssKb) + usage()
+                }
+                suspend fun visibleSessions() = withContext(Dispatchers.Main) {
+                    ProfileCanvasAutomationBridge.sessionsForNote(noteId).filter { it.isRuntimeActiveOnMain() }
+                }
+                /** The first current frame of every visible pane that is full HIGH, after [since]; null on timeout. */
+                suspend fun awaitFullHigh(since: Long, sessions: List<ProfileCanvasAutomationSession>): Map<String, Any?>? {
+                    var high: Map<String, Any?>? = null
+                    var lastDrawRequest = 0L
+                    awaitCondition(ProfileCapacityPressurePhase.RECOVERY_TIMEOUT_MS) {
+                        val frame = withContext(Dispatchers.Main) {
+                            CanvasPerformanceMetrics.measurement?.jointContentFrameAfter(since, identity(sessions))
+                        }
+                        if (ProfileCapacityBackgroundPhase.fullHigh(frame, sessions.size)) high = frame
+                        val now = SystemClock.elapsedRealtimeNanos()
+                        if (high == null && now - lastDrawRequest >= 100_000_000L) {
+                            withContext(Dispatchers.Main) { sessions.forEach { it.requestDraw() } }
+                            lastDrawRequest = now
+                        }
+                        high != null
+                    }
+                    return high
+                }
+                try {
+                    switchToSingleNote(noteId, requireLoadedStrokes = true)
+                    for (p in 2..panes) {
+                        val target = workspaceViewModel.state.value.focusedPaneId
+                        check(SplitDirection.entries.firstNotNullOfOrNull { direction ->
+                            workspaceViewModel.splitPaneWithNote(target, direction, noteId)
+                        } != null) { "could not create pressure pane $p" }
+                    }
+                    var sessions = awaitReadySessions(noteId, panes, minimumStrokeCount = density)
+                    // 1x, then 6.75x, then 10x: the earlier buckets stay behind as other-scale caches.
+                    for (scale in listOf(1f, 6.75f, 10f)) {
+                        sessions = awaitReadySessions(noteId, panes, minimumStrokeCount = density)
+                        sessions.forEach { s ->
+                            s.beginViewportInteraction()
+                            s.zoomBy(scale / (s.inputSnapshot()["scale"] as Number).toFloat())
+                            s.jumpToPage(0)
+                            s.endViewportInteraction()
+                        }
+                        check(settle(sessions)) { "pressure setup did not reach a current frame at ${scale}x" }
+                    }
+                    val paneIds = workspaceViewModel.state.value.panes.keys.toList()
+                    val hiddenPane = if (panes >= 2) paneIds.last() else null
+                    hiddenPane?.let { pane ->
+                        workspaceViewModel.openMath(pane, noteId, MathEmbedReturnTarget(noteId = noteId,
+                            workspaceId = fixtures.mathWorkspaceId, workspacePageId = fixtures.mathWorkspacePageId,
+                            viewportCenterDocumentX = 500f, viewportCenterDocumentY = 700f))
+                        check(awaitCondition(10_000) { visibleSessions().size == panes - 1 }) { "pressure pane was not hidden" }
+                    }
+                    val visible = visibleSessions()
+                    val setupAt = SystemClock.elapsedRealtimeNanos()
+                    val before = checkNotNull(awaitFullHigh(setupAt, visible)) { "visible panes never reached full HIGH before the ladder" }
+                    // Fixed idle so guard/prefetch work after the visible tiles has landed before the "before" read.
+                    kotlinx.coroutines.delay(3_000L)
+                    result["setup"] = mapOf("visiblePaneCount" to visible.size, "hiddenPaneCount" to if (hiddenPane != null) 1 else 0,
+                        "scale" to 10.0, "otherScaleBuckets" to listOf(1.0, 6.75), "fullHighFrame" to before,
+                        "fullHighAtNanos" to before["committedAtNanos"], "before" to reading())
+                    for ((step, entry) in ProfileCapacityPressurePhase.LEVELS.withIndex()) {
+                        val (name, level) = entry
+                        val requestedAt = SystemClock.elapsedRealtimeNanos()
+                        event("capacity-pressure-step", mapOf("step" to step + 1, "level" to name, "action" to "send-trim-running"))
+                        var callback: Pair<Int, Long>? = null
+                        awaitCondition(ProfileCapacityPressurePhase.STEP_TIMEOUT_MS) {
+                            callback = phase.firstCallbackAfter(requestedAt, level)
+                            callback != null
+                        }
+                        val delivered = checkNotNull(callback) { "no $name callback" }
+                        // The first current frame after the callback: the visible clear coverage must still be there.
+                        check(settle(visible)) { "$name: no current frame after the callback" }
+                        val after = frameEvidence
+                        val readings = mutableListOf<Map<String, Any?>>()
+                        for (offset in ProfileCapacityPressurePhase.READ_OFFSETS_MS) {
+                            ProfileClosedStability.waitUntil(delivered.second + offset * 1_000_000L, SystemClock::elapsedRealtimeNanos) {
+                                kotlinx.coroutines.delay(it)
+                            }
+                            readings += reading()
+                        }
+                        steps += mapOf("step" to step + 1, "level" to name, "requestedLevel" to level,
+                            "requestedAtNanos" to requestedAt, "callbackLevel" to delivered.first,
+                            "callbackAtNanos" to delivered.second, "firstFrameAfter" to after,
+                            "firstFrameRequestedAtNanos" to requestedAtNanos,
+                            "firstFrameFullHigh" to ProfileCapacityBackgroundPhase.fullHigh(after, visible.size),
+                            "readings" to readings)
+                    }
+                    // Pressure over: show the hidden pane again and move every pane to 6.75x; supply must resume.
+                    val recoveryAt = SystemClock.elapsedRealtimeNanos()
+                    hiddenPane?.let { workspaceViewModel.showCanvas(it, noteId) }
+                    sessions = awaitReadySessions(noteId, panes, minimumStrokeCount = density)
+                    sessions.forEach { s ->
+                        s.beginViewportInteraction()
+                        s.zoomBy(6.75f / (s.inputSnapshot()["scale"] as Number).toFloat())
+                        s.jumpToPage(0)
+                        s.endViewportInteraction()
+                    }
+                    val recovered = awaitFullHigh(recoveryAt, sessions)
+                    val recoveredReading = reading()
+                    kotlinx.coroutines.delay(3_000L)
+                    result["recovery"] = mapOf("requestedAtNanos" to recoveryAt, "paneCount" to sessions.size, "scale" to 6.75,
+                        "highAtNanos" to recovered?.get("committedAtNanos"), "frame" to recovered,
+                        "appFullHighQuality" to (recovered != null), "atHigh" to recoveredReading, "afterIdle" to reading())
+                } catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    phaseFailure = error.message ?: error::class.java.simpleName
+                } finally {
+                    com.lavacrafter.notes.performance.TrimMemoryObservation.observer = null
+                }
+                result["steps"] = steps
+                result["trimCallbacks"] = phase.callbackSnapshot()
+                result["failure"] = phaseFailure
+                withContext(Dispatchers.IO) {
+                    val target = File(requireNotNull(getExternalFilesDir(null)), "capacity-phase-$runId-$iteration.json")
+                    val temporary = File(target.path + ".tmp")
+                    temporary.writeText(JSONObject(result as Map<*, *>).toString())
+                    check(temporary.renameTo(target)) { "capacity pressure file was not published" }
+                }
+                event("capacity-pressure-complete", mapOf("failure" to phaseFailure, "steps" to steps.size))
             }
             event("measurement-focused-complete", mapOf("focusedKind" to "memory", "completedCycles" to memoryCompletedCycles,
                 "baselineEligible" to false, "paneCount" to panes, "density" to density))

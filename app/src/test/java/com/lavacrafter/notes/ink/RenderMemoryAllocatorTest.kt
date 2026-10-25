@@ -597,6 +597,33 @@ class RenderMemoryAllocatorTest {
         residency = RenderMemoryAllocator.Residency.RESIDENT,
     )
 
+    @Test
+    fun ownerUsageGroupsGrantedBytesByCurrentPriorityAndWorkingSet() {
+        val allocator = RenderMemoryAllocator(100, transitionHeadroomBytes = 0)
+        val visible = allocator.registerConsumer("visible")
+        val hidden = allocator.registerConsumer("hidden")
+        visible.publishWorkingSet(listOf(workingSet("visible", 30)))
+        val exact = (visible.reserve(request("visible", 30, residency = RenderMemoryAllocator.Residency.RESIDENT)) as
+            RenderMemoryAllocator.Reservation.Granted).lease
+        val guard = (visible.reserve(request("visible", 10, RenderMemoryAllocator.Priority.GUARD,
+            RenderMemoryAllocator.Residency.RESIDENT)) as RenderMemoryAllocator.Reservation.Granted).lease
+        val old = (hidden.reserve(request("hidden", 20, RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH,
+            RenderMemoryAllocator.Residency.RESIDENT)) as RenderMemoryAllocator.Reservation.Granted).lease
+        // A retag (e.g. after the demand moved on) is what the usage reports, not the original request.
+        assertTrue(hidden.retag(old, requireNotNull(old.snapshot()).copy(priority = RenderMemoryAllocator.Priority.OLD_BUCKET)))
+        val usage = allocator.ownerUsage().associateBy { it.ownerId }
+        assertEquals(mapOf(RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH to 30L, RenderMemoryAllocator.Priority.GUARD to 10L),
+            usage.getValue("visible").bytesByPriority)
+        assertEquals(30L, usage.getValue("visible").visibleExactWorkingSetBytes)
+        assertEquals(1, usage.getValue("visible").workingSetSize)
+        assertEquals(mapOf(RenderMemoryAllocator.Priority.OLD_BUCKET to 20L), usage.getValue("hidden").bytesByPriority)
+        assertEquals(0, usage.getValue("hidden").workingSetSize)
+        assertEquals(mapOf(RenderMemoryAllocator.Residency.RESIDENT to 20L), usage.getValue("hidden").bytesByResidency)
+        visible.release(exact); visible.release(guard); hidden.release(old)
+        visible.close(); hidden.close()
+        assertEquals(emptyList<RenderMemoryAllocator.OwnerUsage>(), allocator.ownerUsage())
+    }
+
     private fun request(
         owner: String,
         bytes: Long,

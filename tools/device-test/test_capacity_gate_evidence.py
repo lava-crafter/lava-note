@@ -39,13 +39,15 @@ class CapacityEvidenceTest(unittest.TestCase):
     def gates(self, data, ev):
         return m.analyze(data, ev)["assessments"]["capacityV1"]
 
-    def test_complete_evidence_passes_gpu_and_background_but_pressure_keeps_the_gate_open(self):
+    def test_complete_evidence_passes_the_batch_and_pressure_is_left_to_the_matrix(self):
         data = lifecycle_batch()
         result = self.gates(data, evidence(data))
         self.assertEqual("pass", result["gates"]["gpu"]["status"], result["reasons"])
         self.assertEqual("pass", result["gates"]["background"]["status"], result["reasons"])
-        self.assertEqual("evidence-insufficient", result["gates"]["pressure"]["status"])
-        self.assertFalse(result["passed"])
+        self.assertEqual("matrix-level", result["gates"]["pressure"]["status"])
+        self.assertTrue(result["passed"], result["reasons"])
+        matrix = m.analyze_matrix([data], [evidence(data)])["assessments"]["capacityV1"]
+        self.assertIn("evidenceInsufficient: capacity pressure processes missing", matrix["reasons"])
         self.assertAlmostEqual(100 + 15 * SCREEN / MIB, result["gates"]["gpu"]["limitMiB"])
 
     def test_without_the_side_file_nothing_changes(self):

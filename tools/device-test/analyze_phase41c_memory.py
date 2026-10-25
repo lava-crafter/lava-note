@@ -30,8 +30,10 @@ CAPACITY_UNMEASURED_GATES = {
     "gpu": "B_gpu baseline and Perfetto gpu_mem_total are not collected; limit is B_gpu + 15F",
     "background": "hidden stage switches to Math inside the foreground app and trim calls RenderMemoryCoordinator "
                   "directly; no system UI_HIDDEN/BACKGROUND callback is recorded",
-    "pressure": "am send-trim-memory ladder behaviour evidence and the real memory-pressure experiment are not registered",
 }
+# The RUNNING_* ladder needs its own process (Phase 6 §109): one registered pressure process per group below,
+# judged at matrix level; a batch never carries pressure evidence.
+PRESSURE_GROUPS = ((1, 5000), (2, 5000), (3, 5000))
 
 
 def _capacity_gates(data, records, pane, closed=(), evidence=None, explanations=None):
@@ -78,6 +80,7 @@ def _capacity_gates(data, records, pane, closed=(), evidence=None, explanations=
         judged, evidence_failures = capacity_gate_evidence.evaluate(data, times, closed_kb, evidence,
                                                                     records, explanations)
         failures.extend(evidence_failures)
+    gates["pressure"] = {"status": "matrix-level", "reason": "judged on the matrix's registered pressure processes"}
     for gate, why in CAPACITY_UNMEASURED_GATES.items():
         if gate in judged:
             gates[gate] = judged[gate]
@@ -471,9 +474,31 @@ def analyze(data, capacity_evidence=None, owner_explanations=None):
                 "reasons":[f"schema: malformed input ({type(exc).__name__})"],"metrics":{}}
 
 
-def _analyze_matrix(batches, capacity_evidence=None, owner_explanations=None):
+def _pressure(pressure, batch_processes):
+    """(gates, failures) of the registered pressure processes: [(raw, side file)], one per PRESSURE_GROUPS entry."""
+    if not isinstance(pressure, list):
+        return [], ["evidenceInsufficient: capacity pressure processes missing"]
+    gates, failures, seen = [], [], []
+    for raw, evidence in pressure:
+        if not isinstance(raw, dict):
+            failures.append("schema: pressure raw must be an object")
+            continue
+        group = (raw.get("paneCount"), raw.get("density"))
+        if (raw.get("processId"), raw.get("processStartTicks")) in batch_processes:
+            failures.append("schema: a pressure process must not be a matrix batch")
+        seen.append(group)
+        gate, gate_failures = capacity_gate_evidence.pressure_gate(raw, evidence)
+        gates.append(dict(gate, group=list(group)))
+        failures.extend(gate_failures)
+    if sorted(seen) != sorted(PRESSURE_GROUPS):
+        failures.append(f"evidenceInsufficient: capacity pressure needs one process per group {list(PRESSURE_GROUPS)}")
+    return gates, list(dict.fromkeys(failures))
+
+
+def _analyze_matrix(batches, capacity_evidence=None, owner_explanations=None, pressure=None):
     """``capacity_evidence``, when given, is one side file (or None) per batch in the same order (Phase 6 §102);
-    ``owner_explanations`` is the one B1 owner explanation file of the matrix."""
+    ``owner_explanations`` is the one B1 owner explanation file of the matrix; ``pressure`` is [(raw, side file)]
+    of the registered pressure processes (§109)."""
     reasons=[]
     if not isinstance(batches, list): batches=[]; reasons.append("schema: matrix must be list")
     if capacity_evidence is not None and (not isinstance(capacity_evidence, list) or len(capacity_evidence) != len(batches)):
@@ -524,11 +549,18 @@ def _analyze_matrix(batches, capacity_evidence=None, owner_explanations=None):
     assessments["phase41cLifecycle"]["mechanismEvidenceRequired"] = True
     assessments["phase41dSystemBudget"]["stageAcceptanceAsserted"] = False
     assessments["capacityV1"]["contract"] = CAPACITY_CONTRACT
+    pressure_gates, pressure_failures = _pressure(pressure, processes)
+    if pressure_failures:
+        capacity = assessments["capacityV1"]
+        capacity["reasons"] = list(dict.fromkeys(capacity["reasons"] + pressure_failures))[:15]
+        capacity.update(passed=False, evidenceInsufficient=capacity["evidenceInsufficient"] or any(
+            r.startswith(("schema:", "evidenceInsufficient:")) for r in pressure_failures))
     reasons.extend(r for result in results for r in result["reasons"])
     reasons=list(dict.fromkeys(reasons))
     return {"passed":not reasons,"evidenceInsufficient":any("evidenceInsufficient" in r or r.startswith("schema") for r in reasons),"reasons":reasons[:15],"assessments":assessments,
             "phase6CapacityAcceptance":_phase6_acceptance(assessments),
-            "metrics":{"batchCount":len(batches),"batches":results,"background":_background_summary(results)}}
+            "metrics":{"batchCount":len(batches),"batches":results,"background":_background_summary(results),
+                       "pressure":pressure_gates}}
 
 
 def _phase6_acceptance(assessments):
@@ -560,9 +592,9 @@ def _background_summary(results):
     return summary
 
 
-def analyze_matrix(batches, capacity_evidence=None, owner_explanations=None):
+def analyze_matrix(batches, capacity_evidence=None, owner_explanations=None, pressure=None):
     try:
-        return _analyze_matrix(batches, capacity_evidence, owner_explanations)
+        return _analyze_matrix(batches, capacity_evidence, owner_explanations, pressure)
     except Exception as exc:
         return {"passed": False, "evidenceInsufficient": True,
                 "reasons": [f"schema: malformed matrix ({type(exc).__name__})"], "metrics": {}}

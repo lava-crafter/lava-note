@@ -122,6 +122,16 @@ internal class RenderMemoryAllocator(
         val peakGrantedBytes: Long = 0L,
     )
 
+    /** One consumer's granted bytes by the leases' current priority and residency (read-only accounting). */
+    data class OwnerUsage(
+        val ownerId: String,
+        val visibleExactWorkingSetBytes: Long,
+        val workingSetSize: Int,
+        val bytesByPriority: Map<Priority, Long>,
+        val bytesByResidency: Map<Residency, Long>,
+        val leaseCount: Int,
+    )
+
     class Lease internal constructor(
         val id: Long,
         val ownerId: String,
@@ -272,6 +282,25 @@ internal class RenderMemoryAllocator(
             shadowReportedResidentBytes = reported,
             shadowResidentDeltaBytes = reported - base.first.residentBytes,
         )
+    }
+
+    /**
+     * Per-consumer usage for the pressure-ladder evidence (Phase 6 §109): which priority classes hold the
+     * granted bytes, and whether the owner still publishes a working set (an inactive or hidden pane does not).
+     */
+    fun ownerUsage(): List<OwnerUsage> = synchronized(lock) {
+        val byConsumer = leases.values.groupBy { it.consumerId }
+        consumers.values.map { consumer ->
+            val owned = byConsumer[consumer.id].orEmpty()
+            OwnerUsage(
+                ownerId = consumer.ownerId,
+                visibleExactWorkingSetBytes = visibleExactBytes(consumer.workingSet),
+                workingSetSize = consumer.workingSet.size,
+                bytesByPriority = owned.groupBy { it.request.priority }.mapValues { (_, records) -> records.sumBytes { true } },
+                bytesByResidency = owned.groupBy { it.request.residency }.mapValues { (_, records) -> records.sumBytes { true } },
+                leaseCount = owned.size,
+            )
+        }
     }
 
     private fun reserveInternal(consumerId: Long, request: Request): Reservation {

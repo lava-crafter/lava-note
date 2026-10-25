@@ -17,6 +17,11 @@ Background: 4-5s after a system UI_HIDDEN the app's render caches (allocator gra
             2026-10-24, Phase 6 record 88; was 200ms). UI_HIDDEN PSS is recorded only: HWUI keeps
             60-130MiB beyond closed + 4F there with the caches unchanged (user decision 2026-10-25,
             Phase 6 record 99; was PSS <= closed stable + 4F).
+Pressure:   judged on the matrix's own pressure processes (Phase 6 §109), not inside each batch: after each of
+            RUNNING_MODERATE / LOW / CRITICAL the first current frame keeps every visible pane full HIGH, no layer
+            claims completion it does not show, no own crash or ANR. Release order, busy loop, recovery and the
+            real-pressure experiment are recorded but not yet registered, so the gate stays evidence-insufficient
+            until they are (decision draft 3.4).
 B1 target:  engineering target line (decision draft 4.2): per stage, the observed max of native, PSS and RSS
             high water against B + C + [64,96,128] / [128,192,256] / [256,320,384]MiB, B the same-device same-build
             b1-library-method-v3 baseline. Exceeding is not a release failure, but every exceeding stage needs an
@@ -37,6 +42,9 @@ UI_HIDDEN_MEASURE = "app-render-allocator-granted-bytes-v1"
 SETTLE_WINDOW_NS = (4_000_000_000, 5_000_000_000)
 MAX_RESTORE_NS = {"UI_HIDDEN": 500_000_000, "BACKGROUND": 1_000_000_000}
 TRIM_UI_HIDDEN, TRIM_BACKGROUND = 20, 40
+PRESSURE_SOURCE = "host-am-send-trim-memory-running-v1"
+PRESSURE_LEVELS = ("RUNNING_MODERATE", "RUNNING_LOW", "RUNNING_CRITICAL")
+PRESSURE_UNREGISTERED = "release order, busy-loop bound, recovery and the real-pressure experiment are not registered"
 B1_METHOD = "b1-library-method-v3"
 EXPLANATION_CONTRACT = "phase6-b1-owner-explanations-v1"
 # metric -> (baseline field, raw field unit factor to bytes, per-pane increment MiB for 1/2/3 panes)
@@ -233,6 +241,48 @@ def b1_gate(data, records, evidence, explanations):
     failures += [f"evidenceInsufficient: capacity b1 {stage} {metric} exceeds the target by "
                  f"{exceeded[(stage, metric)] / MIB:.1f}MiB without a covering owner explanation" for stage, metric in unexplained]
     return gate, failures
+
+
+def pressure_gate(data, evidence):
+    """Returns (gate, failures) for one registered pressure process, bound to its raw by run, PID and start ticks."""
+    gate = {"status": "evidence-insufficient"}
+    if not isinstance(evidence, dict) or evidence.get("contract") != CONTRACT:
+        return gate, ["evidenceInsufficient: capacity pressure evidence file is not phase6-capacity-evidence-v1"]
+    unbound = [key for key in ("runId", "processId", "processStartTicks")
+               if evidence.get(key) != data.get(key) or type(evidence.get(key)) is not type(data.get(key))]
+    block = evidence.get("pressure")
+    if unbound or not isinstance(block, dict) or block.get("source") != PRESSURE_SOURCE:
+        return gate, [f"evidenceInsufficient: capacity pressure evidence unbound ({unbound}) or not {PRESSURE_SOURCE}"]
+    problems, failures = list(block.get("problems") or []), []
+    steps = block.get("steps") if isinstance(block.get("steps"), list) else []
+    if [s.get("level") for s in steps if isinstance(s, dict)] != list(PRESSURE_LEVELS):
+        problems.append("the three RUNNING_* steps are not all present")
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        if step.get("visibleFullHigh") is None:
+            problems.append(f"{step.get('level')} has no frame to judge the visible coverage")
+        elif step.get("visibleFullHigh") is not True:
+            failures.append(f"hardlimitfail: capacity pressure {step.get('level')} lost the visible clear coverage")
+        if step.get("falseCompletions"):
+            failures.append(f"hardlimitfail: capacity pressure {step.get('level')} reports incomplete layers complete")
+    crashes = block.get("crashOrAnr")
+    if crashes is None:
+        problems.append("host crash/ANR check missing")
+    elif crashes:
+        failures.append(f"hardlimitfail: capacity pressure own crash or ANR ({len(crashes)})")
+    recovery = block.get("recovery")
+    if isinstance(recovery, dict) and recovery.get("falseCompletions"):
+        failures.append("hardlimitfail: capacity pressure recovery reports incomplete layers complete")
+    gate = {"status": "fail" if failures else "evidence-insufficient",
+            "ladderSafety": "fail" if failures else ("evidence-insufficient" if problems else "pass"),
+            "paneCount": block.get("paneCount"), "density": block.get("density"),
+            "categoriesBefore": block.get("categoriesBefore"),
+            "steps": [{k: s.get(k) for k in ("level", "visibleFullHigh", "categoriesAfter", "deniedDelta")}
+                      for s in steps if isinstance(s, dict)],
+            "recovery": recovery, "unregistered": PRESSURE_UNREGISTERED}
+    return gate, failures + [f"evidenceInsufficient: capacity pressure {p}" for p in problems] + \
+        [f"evidenceInsufficient: capacity pressure {PRESSURE_UNREGISTERED}"]
 
 
 def evaluate(data, record_times, closed_pss_kb, evidence, records=(), explanations=None):

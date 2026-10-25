@@ -53,6 +53,8 @@ object RenderMemoryCoordinator {
 
     internal fun allocatorSnapshot(context: Context): RenderMemoryAllocator.Snapshot = allocator(context).snapshot()
 
+    internal fun allocatorOwnerUsage(context: Context): List<RenderMemoryAllocator.OwnerUsage> = allocator(context).ownerUsage()
+
     internal fun registerConsumer(
         context: Context,
         ownerId: String,
