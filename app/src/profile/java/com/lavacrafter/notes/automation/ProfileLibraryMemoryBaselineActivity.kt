@@ -242,6 +242,7 @@ open class ProfileLibraryMemoryBaselineActivity : MainActivity() {
                         }
                     }
                     if (result != null) break
+                    startup.requestLibraryRedraw()
                     window.decorView.postInvalidateOnAnimation()
                     delay(16)
                 }

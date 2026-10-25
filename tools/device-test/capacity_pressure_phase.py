@@ -30,7 +30,8 @@ class CapacityPressureHost:
         for event in window.events:
             if event.get("event") != STEP_EVENT:
                 continue
-            step, level = event.get("step"), event.get("level")
+            # `step` is the reserved control-event scope field, so the app sends `ladderStep` (Phase 6 §110).
+            step, level = event.get("ladderStep"), event.get("level")
             registered = step in LEVELS and level == LEVELS[step][0] and event.get("action") == "send-trim-running"
             seen = step if registered else (step, level, "unregistered")
             if seen in self._answered:

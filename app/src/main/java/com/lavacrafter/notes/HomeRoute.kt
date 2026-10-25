@@ -135,6 +135,8 @@ fun HomeRoute(
         }
     }
     val startupDrawModifier = if (startupObserver?.observeLibraryFrames == true) Modifier.drawWithContent {
+        // A view invalidation only replays the recorded draw; this read lets the observer ask for a real one.
+        startupObserver.libraryRedrawTick?.value
         drawContent()
         startupObserver.libraryDrawn()
     } else Modifier

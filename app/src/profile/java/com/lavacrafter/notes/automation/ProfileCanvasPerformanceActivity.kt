@@ -2609,7 +2609,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                     for ((step, entry) in ProfileCapacityPressurePhase.LEVELS.withIndex()) {
                         val (name, level) = entry
                         val requestedAt = SystemClock.elapsedRealtimeNanos()
-                        event("capacity-pressure-step", mapOf("step" to step + 1, "level" to name, "action" to "send-trim-running"))
+                        // "step" is the reserved control-event scope field; the ladder position is "ladderStep" (Phase 6 §110).
+                        event("capacity-pressure-step", mapOf("ladderStep" to step + 1, "level" to name, "action" to "send-trim-running"))
                         var callback: Pair<Int, Long>? = null
                         awaitCondition(ProfileCapacityPressurePhase.STEP_TIMEOUT_MS) {
                             callback = phase.firstCallbackAfter(requestedAt, level)

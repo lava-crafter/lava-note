@@ -169,4 +169,13 @@ class ProfileLibraryBaselineStateTest {
             assertFalse(state.pristine(state.snapshot()))
         } finally { StartupStateObservation.observer = previous }
     }
+
+    @org.junit.Test
+    fun redrawRequestsMoveTheTickTheLibraryDrawReads() {
+        val state = ProfileLibraryBaselineState()
+        val before = state.libraryRedrawTick.value
+        state.requestLibraryRedraw()
+        state.requestLibraryRedraw()
+        org.junit.Assert.assertEquals(before + 2L, state.libraryRedrawTick.value)
+    }
 }

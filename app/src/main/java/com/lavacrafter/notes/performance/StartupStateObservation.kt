@@ -4,6 +4,8 @@ package com.lavacrafter.notes.performance
 internal object StartupStateObservation {
     interface Observer {
         val observeLibraryFrames: Boolean get() = false
+        /** Read inside the library draw, so bumping it makes Compose re-record that draw (Phase 6 §110). */
+        val libraryRedrawTick: androidx.compose.runtime.State<Long>? get() = null
         fun event(name: String)
         fun ready(part: String)
         fun foldersLoaded(revision: String)

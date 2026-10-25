@@ -46,13 +46,26 @@ class PressureHostTest(unittest.TestCase):
         calls = []
         host = CapacityPressureHost(lambda adb, serial, *args, **kw: calls.append(args) or Result(), "adb", "s",
                                     package=PACKAGE, clock=lambda: 0.0)
-        steps = [dict(step=1, level="RUNNING_MODERATE", action="send-trim-running"),
-                 dict(step=2, level="RUNNING_LOW", action="send-trim-running"),
-                 dict(step=3, level="RUNNING_CRITICAL", action="send-trim-running")]
+        steps = [dict(ladderStep=1, level="RUNNING_MODERATE", action="send-trim-running"),
+                 dict(ladderStep=2, level="RUNNING_LOW", action="send-trim-running"),
+                 dict(ladderStep=3, level="RUNNING_CRITICAL", action="send-trim-running")]
         host(self.window(*steps[:1]))
         host(self.window(*steps))
         self.assertEqual([("shell", "am", "send-trim-memory", PACKAGE, level)
                           for level in ("RUNNING_MODERATE", "RUNNING_LOW", "RUNNING_CRITICAL")], calls)
+
+    def test_ladder_events_pass_the_control_event_scope_check(self):
+        # §110: an event payload key "step" overwrote the reserved scope field and the host refused the run.
+        import json
+        from profile_control_events import read_profile_control_events
+        line = json.dumps({"runId": "prs-memory", "step": "profile-canvas-performance", "event": "capacity-pressure-step",
+                           "iteration": 1, "ladderStep": 1, "level": "RUNNING_MODERATE", "action": "send-trim-running"})
+        window = read_profile_control_events(lambda *a, **k: subprocess.CompletedProcess(a, 0, line + "\n", ""), "adb", "s",
+                                             pid=1, run_id="prs-memory", iteration=1, timeout=5, clock=lambda: 0.0)
+        calls = []
+        CapacityPressureHost(lambda adb, serial, *args, **kw: calls.append(args) or Result(), "adb", "s",
+                             package=PACKAGE, clock=lambda: 0.0)(window)
+        self.assertEqual([("shell", "am", "send-trim-memory", PACKAGE, "RUNNING_MODERATE")], calls)
 
     def test_unregistered_steps_are_recorded_not_sent_and_failures_never_raise(self):
         calls = []
@@ -60,10 +73,10 @@ class PressureHostTest(unittest.TestCase):
             calls.append(args)
             raise subprocess.TimeoutExpired(args, 15)
         host = CapacityPressureHost(failing, "adb", "s", package=PACKAGE, clock=lambda: 0.0)
-        host(self.window(dict(step=1, level="RUNNING_CRITICAL", action="send-trim-running"),
-                         dict(step=4, level="COMPLETE", action="send-trim-running"),
-                         dict(step=2, level="RUNNING_LOW", action="home"),
-                         dict(step=2, level="RUNNING_LOW", action="send-trim-running")))
+        host(self.window(dict(ladderStep=1, level="RUNNING_CRITICAL", action="send-trim-running"),
+                         dict(ladderStep=4, level="COMPLETE", action="send-trim-running"),
+                         dict(ladderStep=2, level="RUNNING_LOW", action="home"),
+                         dict(ladderStep=2, level="RUNNING_LOW", action="send-trim-running")))
         self.assertEqual([("shell", "am", "send-trim-memory", PACKAGE, "RUNNING_LOW")], calls)
         self.assertEqual(4, len(host.actions))
         self.assertTrue(all("error" in a for a in host.actions))

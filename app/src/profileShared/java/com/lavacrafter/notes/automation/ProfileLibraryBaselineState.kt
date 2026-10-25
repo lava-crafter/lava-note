@@ -35,6 +35,14 @@ internal class ProfileLibraryBaselineState : StartupStateObservation.Observer {
         private set
     @Volatile var onLibraryDraw: (() -> Unit)? = null
     override val observeLibraryFrames get() = armed
+    private val redrawTick = androidx.compose.runtime.mutableLongStateOf(0L)
+    override val libraryRedrawTick: androidx.compose.runtime.State<Long> get() = redrawTick
+
+    /**
+     * Main thread. The readiness wait needs a library draw after the state is final; when the final
+     * generations change nothing visible, Compose never re-records the draw on its own (Phase 6 §110).
+     */
+    fun requestLibraryRedraw() { redrawTick.longValue++ }
 
     @Synchronized fun claim() {
         check(!armed && activities == 1L) { "B1 requires the first activity of a fresh process" }
