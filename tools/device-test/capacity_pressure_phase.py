@@ -77,6 +77,23 @@ def _categories(reading):
     return values
 
 
+def _counter(reading, key):
+    """Allocator denied count or render allocation count of one reading; None when absent."""
+    if not isinstance(reading, dict):
+        return None
+    if key == "renderAllocation":
+        block = reading.get("renderAllocation")
+        value = block.get("allocationCount") if isinstance(block, dict) else None
+    else:
+        value = reading.get(key)
+    return value if type(value) is int and value >= 0 else None
+
+
+def _since(reference, reading, key):
+    before, after = _counter(reference, key), _counter(reading, key)
+    return None if before is None or after is None else after - before
+
+
 def pressure_evidence(raw, phase, crash_lines):
     """(side-file dict or None, problems). ``crash_lines`` is the host's own am_crash/am_anr read (None: not read)."""
     problems = []
@@ -95,6 +112,9 @@ def pressure_evidence(raw, phase, crash_lines):
     if type(visible) is not int or visible < 1 or before is None:
         problems.append("pressure setup (visible panes, categories before) missing")
     steps = []
+    # Phase 6 §115 busy-loop rule: counters from the reading before the callback (setup or the previous
+    # step's last reading) to this step's last reading, so work right after the callback is not missed.
+    reference = setup.get("before")
     for number, (name, level) in LEVELS.items():
         found = [s for s in phase.get("steps") or [] if isinstance(s, dict) and s.get("step") == number]
         if len(found) != 1 or found[0].get("level") != name:
@@ -117,7 +137,10 @@ def pressure_evidence(raw, phase, crash_lines):
                       "categoriesAfter": cats[-1] if cats and cats[-1] is not None else None,
                       "deniedDelta": (readings[-1].get("allocatorDeniedCount", 0) - readings[0].get("allocatorDeniedCount", 0))
                       if readings else None,
+                      "deniedSinceBefore": _since(reference, readings[-1], "allocatorDeniedCount") if readings else None,
+                      "allocationsSinceBefore": _since(reference, readings[-1], "renderAllocation") if readings else None,
                       "pssKb": [r.get("pssKb") for r in readings]})
+        reference = readings[-1] if readings else None
     recovery = phase.get("recovery") if isinstance(phase.get("recovery"), dict) else None
     if recovery is None:
         problems.append("recovery missing")
@@ -125,7 +148,9 @@ def pressure_evidence(raw, phase, crash_lines):
     else:
         requested, frame = recovery.get("requestedAtNanos"), recovery.get("frame")
         full = frame_full_high(frame, raw["paneCount"], requested) and recovery.get("highAtNanos") == frame.get("committedAtNanos")
-        recovery_block = {"requestedAtNanos": requested, "highAtNanos": recovery.get("highAtNanos"), "fullHighQuality": full,
+        high = recovery.get("highAtNanos")
+        recovery_block = {"requestedAtNanos": requested, "highAtNanos": high, "fullHighQuality": full,
+                          "recoveryMs": (high - requested) / 1e6 if type(high) is int and type(requested) is int else None,
                           "falseCompletions": false_completions(frame),
                           "categoriesAfterIdle": _categories(recovery.get("afterIdle"))}
     if crash_lines is None:

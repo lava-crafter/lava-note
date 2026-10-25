@@ -44,7 +44,14 @@ MAX_RESTORE_NS = {"UI_HIDDEN": 500_000_000, "BACKGROUND": 1_000_000_000}
 TRIM_UI_HIDDEN, TRIM_BACKGROUND = 20, 40
 PRESSURE_SOURCE = "host-am-send-trim-memory-running-v1"
 PRESSURE_LEVELS = ("RUNNING_MODERATE", "RUNNING_LOW", "RUNNING_CRITICAL")
-PRESSURE_UNREGISTERED = "release order, busy-loop bound, recovery and the real-pressure experiment are not registered"
+PRESSURE_UNREGISTERED = "the real-pressure experiment is not registered"
+# Ladder thresholds registered by the user on 2026-10-25 (Phase 6 §115), from the device 2/3-pane ladders (§114.3):
+# classes that must be empty 3s after each level, no denied reservation or new render allocation since the
+# reading before the callback, and full HIGH again within this time after the pressure ends.
+PRESSURE_THRESHOLDS = "phase6-capacity-pressure-thresholds-v1"
+PRESSURE_RELEASED = {"RUNNING_MODERATE": (), "RUNNING_LOW": ("otherScale", "hiddenPane"),
+                     "RUNNING_CRITICAL": ("prefetchGuard", "otherScale", "hiddenPane")}
+PRESSURE_MAX_RECOVERY_MS = 1000
 B1_METHOD = "b1-library-method-v3"
 EXPLANATION_CONTRACT = "phase6-b1-owner-explanations-v1"
 # metric -> (baseline field, raw field unit factor to bytes, per-pane increment MiB for 1/2/3 panes)
@@ -266,6 +273,17 @@ def pressure_gate(data, evidence):
             failures.append(f"hardlimitfail: capacity pressure {step.get('level')} lost the visible clear coverage")
         if step.get("falseCompletions"):
             failures.append(f"hardlimitfail: capacity pressure {step.get('level')} reports incomplete layers complete")
+        after = step.get("categoriesAfter")
+        for category in PRESSURE_RELEASED.get(step.get("level"), ()):
+            if not isinstance(after, dict) or type(after.get(category)) is not int:
+                problems.append(f"{step.get('level')} has no {category} bytes to judge the release")
+            elif after[category] != 0:
+                failures.append(f"hardlimitfail: capacity pressure {step.get('level')} kept {after[category]} {category} bytes")
+        for key, what in (("deniedSinceBefore", "denied reservations"), ("allocationsSinceBefore", "new render allocations")):
+            if type(step.get(key)) is not int:
+                problems.append(f"{step.get('level')} has no {key} to judge busy looping")
+            elif step[key] != 0:
+                failures.append(f"hardlimitfail: capacity pressure {step.get('level')} had {step[key]} {what} within 3s")
     crashes = block.get("crashOrAnr")
     if crashes is None:
         problems.append("host crash/ANR check missing")
@@ -274,13 +292,19 @@ def pressure_gate(data, evidence):
     recovery = block.get("recovery")
     if isinstance(recovery, dict) and recovery.get("falseCompletions"):
         failures.append("hardlimitfail: capacity pressure recovery reports incomplete layers complete")
+    recovery_ms = recovery.get("recoveryMs") if isinstance(recovery, dict) else None
+    if not isinstance(recovery, dict) or recovery.get("fullHighQuality") is not True or type(recovery_ms) not in (int, float):
+        problems.append("recovery to full HIGH not shown")
+    elif recovery_ms > PRESSURE_MAX_RECOVERY_MS:
+        failures.append(f"hardlimitfail: capacity pressure recovery took {recovery_ms:.0f}ms (> {PRESSURE_MAX_RECOVERY_MS}ms)")
     gate = {"status": "fail" if failures else "evidence-insufficient",
             "ladderSafety": "fail" if failures else ("evidence-insufficient" if problems else "pass"),
             "paneCount": block.get("paneCount"), "density": block.get("density"),
             "categoriesBefore": block.get("categoriesBefore"),
-            "steps": [{k: s.get(k) for k in ("level", "visibleFullHigh", "categoriesAfter", "deniedDelta")}
+            "steps": [{k: s.get(k) for k in ("level", "visibleFullHigh", "categoriesAfter", "deniedDelta",
+                                             "deniedSinceBefore", "allocationsSinceBefore")}
                       for s in steps if isinstance(s, dict)],
-            "recovery": recovery, "unregistered": PRESSURE_UNREGISTERED}
+            "recovery": recovery, "thresholds": PRESSURE_THRESHOLDS, "unregistered": PRESSURE_UNREGISTERED}
     return gate, failures + [f"evidenceInsufficient: capacity pressure {p}" for p in problems] + \
         [f"evidenceInsufficient: capacity pressure {PRESSURE_UNREGISTERED}"]
 

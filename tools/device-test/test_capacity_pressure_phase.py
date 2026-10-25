@@ -18,7 +18,8 @@ def cats(visible=60, guard=20, other=30, hidden=25):
 
 
 def reading(at, **kw):
-    return {"atNanos": at, "pssKb": 900_000, "categories": cats(**kw), "allocatorDeniedCount": 0}
+    return {"atNanos": at, "pssKb": 900_000, "categories": cats(**kw), "allocatorDeniedCount": 0,
+            "renderAllocation": {"allocationCount": 100}}
 
 
 def phase(**override):
@@ -28,7 +29,7 @@ def phase(**override):
         steps.append({"step": n, "level": name, "requestedLevel": level, "callbackLevel": level, "callbackAtNanos": at,
                       "firstFrameRequestedAtNanos": at + 1, "firstFrameAfter": frame(at + 2, panes=2),
                       "readings": [reading(at + o * 1_000_000, guard=0, other=0, hidden=0) for o in (250, 500, 1000, 2000, 3000)]})
-    recovery_frame = frame(50 * S, panes=3)
+    recovery_frame = frame(49 * S + 400_000_000, panes=override.get("paneCount", 3))
     value = dict(contract=PHASE_CONTRACT, runId="prs-memory", iteration=1, processId=4321, processStartTicks="777",
                  paneCount=3, density=5000, failure=None, steps=steps,
                  setup={"visiblePaneCount": 2, "hiddenPaneCount": 1, "before": reading(5 * S)},
@@ -110,6 +111,44 @@ class PressureEvidenceTest(unittest.TestCase):
         self.assertEqual(["pane 0 pdf"], false_completions(claimed["steps"][2]["firstFrameAfter"]))
         gate, failures = self.gate(claimed)
         self.assertTrue(any("reports incomplete layers complete" in f for f in failures))
+
+    def test_registered_thresholds_release_busy_loop_and_recovery(self):
+        gate, failures = self.gate(phase())
+        self.assertEqual("phase6-capacity-pressure-thresholds-v1", gate["thresholds"])
+        self.assertEqual([0, 0, 0], [s["deniedSinceBefore"] for s in gate["steps"]])
+        self.assertAlmostEqual(404.0, gate["recovery"]["recoveryMs"])
+        # MODERATE may keep everything; LOW must empty other buckets and hidden panes; CRITICAL also prefetch/guard.
+        moderate = phase()
+        moderate["steps"][0]["readings"][-1] = reading(10 * S + 3 * S)
+        self.assertEqual("pass", self.gate(moderate)[0]["ladderSafety"])
+        for index, kept, category in ((1, dict(other=4), "otherScale"), (1, dict(hidden=1), "hiddenPane"),
+                                      (2, dict(guard=2), "prefetchGuard")):
+            with self.subTest(category=category):
+                value = phase()
+                value["steps"][index]["readings"][-1] = reading(30 * S, **dict(dict(guard=0, other=0, hidden=0), **kept))
+                gate, failures = self.gate(value)
+                self.assertEqual("fail", gate["status"])
+                self.assertTrue(any(f"kept" in f and category in f for f in failures))
+        guard_at_low = phase()
+        guard_at_low["steps"][1]["readings"][-1] = reading(20 * S, other=0, hidden=0)
+        self.assertEqual("pass", self.gate(guard_at_low)[0]["ladderSafety"])
+        # Busy looping: counted from the reading before the callback, so work right after it is not missed.
+        denied = phase()
+        denied["steps"][1]["readings"][-1]["allocatorDeniedCount"] = 3
+        self.assertTrue(any("3 denied reservations" in f for f in self.gate(denied)[1]))
+        refill = phase()
+        for r in refill["steps"][2]["readings"]:
+            r["renderAllocation"] = {"allocationCount": 104}
+        gate, failures = self.gate(refill)
+        self.assertTrue(any("RUNNING_CRITICAL had 4 new render allocations" in f for f in failures))
+        self.assertEqual(0, gate["steps"][2]["deniedDelta"])
+        slow = phase()
+        slow["recovery"]["frame"] = frame(50 * S, panes=3)
+        slow["recovery"]["highAtNanos"] = slow["recovery"]["frame"]["committedAtNanos"]
+        self.assertTrue(any("recovery took 1004ms" in f for f in self.gate(slow)[1]))
+        unknown = phase()
+        unknown["steps"][0]["readings"][-1].pop("renderAllocation")
+        self.assertEqual("evidence-insufficient", self.gate(unknown)[0]["ladderSafety"])
 
     def test_missing_or_unbound_pieces_are_insufficient_never_a_pass(self):
         def no_step(v): v["steps"].pop()
