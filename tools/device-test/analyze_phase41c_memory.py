@@ -11,11 +11,18 @@ import math
 import statistics
 from pathlib import Path
 import capacity_gate_evidence
+from analyze_vmhwm_semantics import audit_series
 from closed_memory_policy import POLICY, REVISION as STABILITY_REVISION, PURGEABLE_ACCOUNTING, audit_closed_stability
 
 STAGES = ("open", "cold", "warm", "scale675", "scale10", "edit", "hidden", "restored", "trim", "closed")
 MIB = 1024 * 1024
 CAPACITY_CONTRACT = "phase6-capacity-v1"
+PHASE6_REQUIRED = ("measurementValidity", "phase41cLifecycle", "capacityV1")
+PHASE6_RECORD_ONLY = ("phase41dSystemBudget", "fullHighQuality")
+# VmHWM may fall only as android15-6.6 task_mem() allows (Phase 6 §49; user decision 2026-10-25, §108);
+# was "any decrease is evidence-insufficient".
+RSS_HIGH_WATER_METHOD = "vmhwm-kernel-semantics-v1"
+RSS_HIGH_WATER_REASON = "evidenceInsufficient: RSS high-water violates the kernel VmHWM semantics"
 # Product release gates (decision draft section 3.1), anchored on 8GB and executed on the S11.
 CAPACITY_LIMITS_MIB = {"pss": {1: 896, 2: 960, 3: 1024}, "rssHighWater": {1: 1024, 2: 1088, 3: 1152}}
 # Gates whose evidence the current trajectory cannot produce (section 3.2-3.4, plan Phase 6 section 77).
@@ -27,13 +34,14 @@ CAPACITY_UNMEASURED_GATES = {
 }
 
 
-def _capacity_gates(data, records, pane, closed=(), evidence=None):
+def _capacity_gates(data, records, pane, closed=(), evidence=None, explanations=None):
     """phase6-capacity-v1 product gates as an additional assessment, never replacing the 4.1D budget.
 
     PSS and RSS high water are judged on the observed max of every sample (periodic, checkpoint and
     stable closed). GPU, background and pressure have no input in the current raw format, so they
     stay evidence-insufficient and no field of the raw can turn them into a pass. A bound side file
-    (capacity_gate_evidence, phase6-capacity-evidence-v1) can judge GPU and background; pressure cannot yet.
+    (capacity_gate_evidence, phase6-capacity-evidence-v1) can judge GPU, background and the B1 target line
+    (with the owner explanations); pressure cannot yet.
     """
     failures, gates = [], {}
     limits_ok = type(pane) is int and pane in (1, 2, 3)
@@ -53,10 +61,12 @@ def _capacity_gates(data, records, pane, closed=(), evidence=None):
                        "observedAt": {"kind": peak.get("kind"), "cycle": peak.get("cycle"), "stage": peak.get("stage")}}
         if failed:
             failures.append(f"hardlimitfail: capacity {label} {peak_kb / 1024:.1f}MiB exceeds {limit_kb // 1024}MiB")
-    hwm = [r["rssHighWaterKb"] for r in records if isinstance(r, dict) and _integer(r.get("rssHighWaterKb"), True)]
-    if any(a > b for a, b in zip(hwm, hwm[1:])):
+    hwm_audit, hwm_problem = _rss_high_water_audit(records)
+    if hwm_audit is not None:
+        gates["rssHighWater"]["semantics"] = hwm_audit
+    if hwm_problem is not None:
         gates["rssHighWater"]["status"] = "evidence-insufficient"
-        failures.append("evidenceInsufficient: capacity RSS high-water decreased")
+        failures.append(f"evidenceInsufficient: capacity {hwm_problem}")
     judged = {}
     if evidence is not None:
         times = [r["atNanos"] for r in records if isinstance(r, dict) and _integer(r.get("atNanos"), True)]
@@ -65,7 +75,8 @@ def _capacity_gates(data, records, pane, closed=(), evidence=None):
             if isinstance(r, dict) and type(r.get("cycle")) is int and _integer(r.get("pssKb"), True):
                 by_cycle.setdefault(r["cycle"], []).append(r["pssKb"])
         closed_kb = [v[0] for c, v in sorted(by_cycle.items()) if c in range(30) and len(v) == 1]
-        judged, evidence_failures = capacity_gate_evidence.evaluate(data, times, closed_kb, evidence)
+        judged, evidence_failures = capacity_gate_evidence.evaluate(data, times, closed_kb, evidence,
+                                                                    records, explanations)
         failures.extend(evidence_failures)
     for gate, why in CAPACITY_UNMEASURED_GATES.items():
         if gate in judged:
@@ -73,14 +84,35 @@ def _capacity_gates(data, records, pane, closed=(), evidence=None):
             continue
         gates[gate] = {"status": "evidence-insufficient", "reason": why}
         failures.append(f"evidenceInsufficient: capacity {gate} gate has no evidence in this raw format")
-    gates["b1EngineeringTarget"] = {"status": "not-evaluated", "blocking": False,
-                                    "reason": "needs the same-build B1 baseline and an owner explanation per exceeding stage"}
+    if "b1EngineeringTarget" in judged:
+        gates["b1EngineeringTarget"] = judged["b1EngineeringTarget"]
+    else:
+        gates["b1EngineeringTarget"] = {"status": "evidence-insufficient", "blocking": True,
+                                        "reason": "needs the same-build B1 baseline and an owner explanation per exceeding stage"}
+        failures.append("evidenceInsufficient: capacity b1 engineering target has no baseline evidence")
     return failures, gates
 
 
 
 def _integer(v, positive=False):
     return type(v) is int and (v > 0 if positive else v >= 0)
+
+
+def _rss_high_water_audit(records):
+    """(audit or None, problem or None): the §49 falsifiable VmHWM invariants over the stored record order.
+
+    A fall is allowed only from a sample whose VmHWM equals its own VmRSS and never below a value that once
+    exceeded its VmRSS; VmHWM below VmRSS, or a high-water reading without the same-snapshot VmRSS, is not trusted.
+    """
+    rows = [r for r in records if isinstance(r, dict) and _integer(r.get("rssHighWaterKb"), True)]
+    if any(not _integer(r.get("rssKb"), True) for r in rows):
+        return None, "RSS high-water without the same-record VmRSS"
+    audit = audit_series([(r["rssKb"], r["rssHighWaterKb"]) for r in rows])
+    summary = {"method": RSS_HIGH_WATER_METHOD, "decreases": len(audit["decreases"]),
+               "maxDecreaseKb": max((d["dropKb"] for d in audit["decreases"]), default=0)}
+    if audit["predictionRefuted"]:
+        return summary, RSS_HIGH_WATER_REASON.removeprefix("evidenceInsufficient: ")
+    return summary, None
 
 
 def _number(v):
@@ -91,7 +123,7 @@ def _med(xs):
     return statistics.median(xs) if xs else None
 
 
-def _analyze(data, include_all_reasons=False, capacity_evidence=None):
+def _analyze(data, include_all_reasons=False, capacity_evidence=None, owner_explanations=None):
     reasons, missing = [], []
     scoped = {name: [] for name in ("shared", "quality", "systemBudget")}
     def need(ok, message, absent=False, scope="shared"):
@@ -347,8 +379,8 @@ def _analyze(data, include_all_reasons=False, capacity_evidence=None):
                  _integer(r.get("atNanos"),True) and _integer(r.get("pssKb"),True)]
     need(all(b-a <= 2_000_000_000 for a,b in zip(pss_times,pss_times[1:])),
          "evidenceInsufficient: PSS sample gap exceeds 2s", True)
-    hwm=[r["rssHighWaterKb"] for r in records if isinstance(r,dict) and _integer(r.get("rssHighWaterKb"),True)]
-    need(all(a<=b for a,b in zip(hwm,hwm[1:])),"evidenceInsufficient: RSS high-water decreased",True,scope="systemBudget")
+    _, hwm_problem = _rss_high_water_audit(records)
+    need(hwm_problem is None,f"evidenceInsufficient: {hwm_problem}",True,scope="systemBudget")
     if _integer(cap,True):
         for r in records:
             if not isinstance(r,dict): continue
@@ -412,7 +444,8 @@ def _analyze(data, include_all_reasons=False, capacity_evidence=None):
             failures = [r for r in failures if r.startswith(("schema:", "evidenceInsufficient:"))]
         return {"passed": not failures, "evidenceInsufficient": any(r.startswith(("schema:", "evidenceInsufficient:")) for r in failures),
                 "reasons": failures if include_all_reasons else failures[:15]}
-    capacity_failures, capacity_gates = _capacity_gates(data, metric_records, pane, closed, capacity_evidence)
+    capacity_failures, capacity_gates = _capacity_gates(data, metric_records, pane, closed, capacity_evidence,
+                                                        owner_explanations)
     registration = [] if revised and is_v2 else ["evidenceInsufficient: revised lifecycle contract not registered in this batch"]
     return {"passed": not reasons, "evidenceInsufficient": insufficient, "missingCount":len(missing),
             "assessments": {"measurementValidity": result_for(scoped["systemBudget"], measurement_only=True),
@@ -430,16 +463,17 @@ def _analyze(data, include_all_reasons=False, capacity_evidence=None):
             "observedMax":maxima,"pssScope": "sampled-upper-observation", "rssScope": "rss-kernel-high-water", "allocationScope": "controlled-lifetime"}}
 
 
-def analyze(data, capacity_evidence=None):
+def analyze(data, capacity_evidence=None, owner_explanations=None):
     try:
-        return _analyze(data, capacity_evidence=capacity_evidence)
+        return _analyze(data, capacity_evidence=capacity_evidence, owner_explanations=owner_explanations)
     except Exception as exc:
         return {"passed":False,"evidenceInsufficient":True,"missingCount":0,
                 "reasons":[f"schema: malformed input ({type(exc).__name__})"],"metrics":{}}
 
 
-def _analyze_matrix(batches, capacity_evidence=None):
-    """``capacity_evidence``, when given, is one side file (or None) per batch in the same order (Phase 6 §102)."""
+def _analyze_matrix(batches, capacity_evidence=None, owner_explanations=None):
+    """``capacity_evidence``, when given, is one side file (or None) per batch in the same order (Phase 6 §102);
+    ``owner_explanations`` is the one B1 owner explanation file of the matrix."""
     reasons=[]
     if not isinstance(batches, list): batches=[]; reasons.append("schema: matrix must be list")
     if capacity_evidence is not None and (not isinstance(capacity_evidence, list) or len(capacity_evidence) != len(batches)):
@@ -449,7 +483,7 @@ def _analyze_matrix(batches, capacity_evidence=None):
     results=[]
     for n, b in enumerate(batches):
         if not isinstance(b, dict): reasons.append("schema: batch object"); continue
-        result=analyze(b, capacity_evidence[n] if capacity_evidence is not None else None); results.append(result)
+        result=analyze(b, capacity_evidence[n] if capacity_evidence is not None else None, owner_explanations); results.append(result)
         contracts.add(b.get("contract"))
         policies.add(b.get("closedMeasurementPolicy", "immediate"))
         key=(b.get("paneCount"),b.get("density"))
@@ -493,7 +527,21 @@ def _analyze_matrix(batches, capacity_evidence=None):
     reasons.extend(r for result in results for r in result["reasons"])
     reasons=list(dict.fromkeys(reasons))
     return {"passed":not reasons,"evidenceInsufficient":any("evidenceInsufficient" in r or r.startswith("schema") for r in reasons),"reasons":reasons[:15],"assessments":assessments,
+            "phase6CapacityAcceptance":_phase6_acceptance(assessments),
             "metrics":{"batchCount":len(batches),"batches":results,"background":_background_summary(results)}}
+
+
+def _phase6_acceptance(assessments):
+    """The Phase 6 capacity matrix verdict (user decision 2026-10-25, Phase 6 §108). The legacy joint ``passed``
+    is unchanged. The 4.1D bounds were replaced by phase6-capacity-v1 (product gates + B1 target line inside
+    capacityV1), and the lifecycle v3 checkpoint records the first current-content frame without waiting for
+    HIGH, so both stay reported but do not decide this verdict."""
+    failures = list(dict.fromkeys(r for scope in PHASE6_REQUIRED for r in assessments[scope]["reasons"]
+                                  if not assessments[scope]["passed"]))
+    blocked = [scope for scope in PHASE6_REQUIRED if not assessments[scope]["passed"]]
+    return {"passed": not blocked, "required": list(PHASE6_REQUIRED), "recordOnly": list(PHASE6_RECORD_ONLY),
+            "failedScopes": blocked, "evidenceInsufficient": any(assessments[s]["evidenceInsufficient"] for s in blocked),
+            "reasons": failures[:15]}
 
 
 def _background_summary(results):
@@ -512,9 +560,9 @@ def _background_summary(results):
     return summary
 
 
-def analyze_matrix(batches, capacity_evidence=None):
+def analyze_matrix(batches, capacity_evidence=None, owner_explanations=None):
     try:
-        return _analyze_matrix(batches, capacity_evidence)
+        return _analyze_matrix(batches, capacity_evidence, owner_explanations)
     except Exception as exc:
         return {"passed": False, "evidenceInsufficient": True,
                 "reasons": [f"schema: malformed matrix ({type(exc).__name__})"], "metrics": {}}

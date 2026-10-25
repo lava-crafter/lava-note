@@ -26,7 +26,10 @@ def evidence(data, gpu_bytes=200 * MIB, ui_hidden_kb=60000, background_kb=1000, 
                     "deviceFingerprint": "fp", "buildIdentity": "apk",
                     "baseline": {"method": "b1-same-batch-v1", "bGpuBytes": 100 * MIB, "deviceFingerprint": "fp",
                                  "buildIdentity": "apk"},
+                    "traceStartNanos": 1, "traceEndNanos": 10 ** 6,
                     "samples": [{"atNanos": 1, "bytes": 50 * MIB}, {"atNanos": 3000, "bytes": gpu_bytes}]},
+            "b1Baseline": {"method": "b1-library-method-v3", "deviceFingerprint": "fp", "buildIdentity": "apk",
+                           "nativeHeapAllocatedBytes": 10 * MIB, "pssKb": 100 * 1024, "rssKb": 200 * 1024},
             "background": {"source": "host-home-and-am-send-trim-memory-v1",
                            "events": [event("UI_HIDDEN", ui_hidden_kb, cache_bytes=ui_hidden_cache),
                                       event("BACKGROUND", background_kb, at=200 * S)]}}
@@ -74,8 +77,12 @@ class CapacityEvidenceTest(unittest.TestCase):
         def other_ticks(ev): ev["processStartTicks"] = "9"
         def other_run(ev): ev["runId"] = "another"
         def zero_baseline(ev): ev["gpu"]["baseline"]["bGpuBytes"] = 0
+        def no_bounds(ev): ev["gpu"].pop("traceEndNanos")
+        def ends_before_last_record(ev): ev["gpu"]["traceEndNanos"] = 6399
+        def never_changes(ev): ev["gpu"]["samples"].pop()  # only the snapshot before the first record
         for mutate in (drop_baseline, other_device, other_build, other_method, truncated, dropped, unsorted, bool_bytes,
-                       no_samples, wrong_source, no_display, other_process, other_ticks, other_run, zero_baseline):
+                       no_samples, wrong_source, no_display, other_process, other_ticks, other_run, zero_baseline,
+                       no_bounds, ends_before_last_record, never_changes):
             with self.subTest(mutate=mutate.__name__):
                 data = lifecycle_batch()
                 ev = evidence(data)
@@ -83,25 +90,84 @@ class CapacityEvidenceTest(unittest.TestCase):
                 gate = self.gates(data, ev)["gates"]["gpu"]
                 self.assertEqual("evidence-insufficient", gate["status"])
 
-    def test_stale_counter_is_not_carried_forward(self):
+    def test_change_driven_counter_carries_its_last_value_however_old(self):
+        # §106: gpu_mem_total is emitted only on change, so an idle stretch has no new counter.
         data = lifecycle_batch()
-        data["records"][-1]["atNanos"] = 3000 + 100_000_001  # latest counter would be 100.000001ms old
-        self.assertEqual("evidence-insufficient", self.gates(data, evidence(data))["gates"]["gpu"]["status"])
-        data["records"][-1]["atNanos"] = 3000 + 100_000_000
-        self.assertEqual("pass", self.gates(data, evidence(data))["gates"]["gpu"]["status"])
-
-    def test_counter_that_starts_after_the_first_record_is_insufficient(self):
-        data = lifecycle_batch()
+        data["records"][-1]["atNanos"] = 3000 + 60 * S
         ev = evidence(data)
+        ev["gpu"]["traceEndNanos"] = 3000 + 61 * S
+        gate = self.gates(data, ev)["gates"]["gpu"]
+        self.assertEqual("pass", gate["status"])
+        self.assertEqual("last-value-v1", gate["carryRule"])
+        self.assertAlmostEqual(60_000, gate["maxCounterAgeMs"], places=3)
+
+    def test_counter_that_starts_after_the_first_record_needs_a_trace_started_before_the_process(self):
+        data = lifecycle_batch()
+        data["processStartTicks"] = "0"  # process started at boot, long before the trace
+        ev = evidence(data)
+        ev["gpu"]["traceStartNanos"] = 5
         ev["gpu"]["samples"][0]["atNanos"] = data["records"][0]["atNanos"] + 1
         ev["gpu"]["samples"][1]["atNanos"] = data["records"][0]["atNanos"] + 2
         self.assertEqual("evidence-insufficient", self.gates(data, ev)["gates"]["gpu"]["status"])
+        data = lifecycle_batch()  # starts at tick 1 (10ms), after a trace started at 1ns: zero until the first event
+        ev = evidence(data, gpu_bytes=300 * MIB)
+        ev["gpu"]["samples"] = [{"atNanos": 3000, "bytes": 300 * MIB}]
+        gate = self.gates(data, ev)["gates"]["gpu"]
+        self.assertEqual("pass", gate["status"])
+        self.assertAlmostEqual(300, gate["observedMaxMiB"])
 
     def test_peak_before_the_first_record_still_counts_through_the_carried_value(self):
         data = lifecycle_batch()
         ev = evidence(data, gpu_bytes=100 * MIB)
-        ev["gpu"]["samples"] = [{"atNanos": 1, "bytes": 400 * MIB}]  # value in force at the first record
+        ev["gpu"]["samples"][0]["bytes"] = 400 * MIB  # value in force at the first record
         self.assertEqual("fail", self.gates(data, ev)["gates"]["gpu"]["status"])
+
+    def test_counter_after_the_last_record_is_not_observed(self):
+        data = lifecycle_batch()
+        ev = evidence(data, gpu_bytes=100 * MIB)
+        ev["gpu"]["samples"].append({"atNanos": 7000, "bytes": 900 * MIB})
+        gate = self.gates(data, ev)["gates"]["gpu"]
+        self.assertEqual("pass", gate["status"])
+        self.assertAlmostEqual(100, gate["observedMaxMiB"])
+
+    def test_b1_target_line_needs_an_owner_explanation_per_exceeding_stage(self):
+        data = lifecycle_batch()  # 1 pane, C = 100MiB: native target 10 + 100 + 64 = 174MiB
+        ev = evidence(data)
+        self.assertEqual("pass", self.gates(data, ev)["gates"]["b1EngineeringTarget"]["status"])
+        row = next(r for r in data["records"] if r["stage"] == "edit")
+        row["nativeHeapAllocatedBytes"] = 200 * MIB
+        result = self.gates(data, ev)
+        gate = result["gates"]["b1EngineeringTarget"]
+        self.assertEqual("evidence-insufficient", gate["status"])
+        self.assertEqual([{"stage": "edit", "metric": "nativeHeapAllocatedBytes", "excessMiB": 26.0, "explained": False}],
+                         gate["exceeded"])
+        self.assertTrue(any("capacity b1" in r for r in result["reasons"]))
+        item = {"stage": "edit", "metric": "nativeHeapAllocatedBytes", "category": "Ink mesh", "scaling": "per pane",
+                "necessity": "visible strokes", "explainedBytesByPane": {"1": 26 * MIB}}
+        notes = {"contract": "phase6-b1-owner-explanations-v1", "deviceFingerprint": "fp", "buildIdentity": "apk", "items": [item]}
+        gate = m.analyze(data, ev, notes)["assessments"]["capacityV1"]["gates"]["b1EngineeringTarget"]
+        self.assertEqual("explained", gate["status"])
+        for broken in ({"explainedBytesByPane": {"1": 26 * MIB - 1}}, {"explainedBytesByPane": {"2": 26 * MIB}},
+                       {"necessity": ""}, {"stage": "scale10"}):
+            with self.subTest(broken=broken):
+                bad = copy.deepcopy(notes)
+                bad["items"][0].update(broken)
+                gate = m.analyze(data, ev, bad)["assessments"]["capacityV1"]["gates"]["b1EngineeringTarget"]
+                self.assertEqual("evidence-insufficient", gate["status"])
+        for key, value in (("buildIdentity", "older-apk"), ("contract", "free-text")):
+            with self.subTest(key=key):
+                bad = dict(notes, **{key: value})
+                self.assertEqual("evidence-insufficient",
+                                 m.analyze(data, ev, bad)["assessments"]["capacityV1"]["gates"]["b1EngineeringTarget"]["status"])
+
+    def test_b1_baseline_must_be_the_runs_device_and_build(self):
+        for key, value in (("buildIdentity", "older-apk"), ("deviceFingerprint", "other"), ("method", "b1-library-method-v2"),
+                           ("pssKb", 0)):
+            with self.subTest(key=key):
+                data = lifecycle_batch()
+                ev = evidence(data)
+                ev["b1Baseline"][key] = value
+                self.assertEqual("evidence-insufficient", self.gates(data, ev)["gates"]["b1EngineeringTarget"]["status"])
 
     def test_background_limits_ui_hidden_caches_to_4f_and_background_pss_to_closed(self):
         data = lifecycle_batch()

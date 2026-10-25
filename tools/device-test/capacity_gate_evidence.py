@@ -5,14 +5,23 @@ so a host tool must supply them in a separate file bound to the same run, PID an
 Everything here is fail-closed: a malformed, unbound, stale or unmatched piece of evidence is insufficient
 (never a pass), and only a registered, complete, bound piece can pass or fail a gate.
 
-GPU:        observed max of per-PID gpu_mem_total <= B_gpu + 15F (decision draft 3.2), where the latest
-            preceding counter for every raw record is at most 100ms old.
+GPU:        observed max of per-PID gpu_mem_total <= B_gpu + 15F (decision draft 3.2). gpu_mem_total is emitted
+            only when the value changes (real trace, Phase 6 §106), so the value in force at a raw record is the
+            latest preceding counter however old it is, provided the loss-free trace covers the whole process:
+            a counter at or before the first record (or the trace started before the process, value 0 until its
+            first change), the trace ends after the last record, and the counter changed at least once in between
+            (user decision 2026-10-25, Phase 6 §108; was "the latest preceding counter is at most 100ms old").
 Background: 4-5s after a system UI_HIDDEN the app's render caches (allocator granted bytes) <= 4F, and
             PSS after BACKGROUND <= closed stable (decision draft 3.3); the foreground comes back to full
             high quality within 500ms after UI_HIDDEN and 1000ms after BACKGROUND (user decision
             2026-10-24, Phase 6 record 88; was 200ms). UI_HIDDEN PSS is recorded only: HWUI keeps
             60-130MiB beyond closed + 4F there with the caches unchanged (user decision 2026-10-25,
             Phase 6 record 99; was PSS <= closed stable + 4F).
+B1 target:  engineering target line (decision draft 4.2): per stage, the observed max of native, PSS and RSS
+            high water against B + C + [64,96,128] / [128,192,256] / [256,320,384]MiB, B the same-device same-build
+            b1-library-method-v3 baseline. Exceeding is not a release failure, but every exceeding stage needs an
+            owner explanation covering its bytes, or the excess counts as missing evidence (user decision
+            2026-10-25, Phase 6 §108; the old 4.1D bounds are record-only in the capacity matrix).
 """
 import bisect
 import statistics
@@ -21,13 +30,19 @@ CONTRACT = "phase6-capacity-evidence-v1"
 GPU_SOURCE = "perfetto-gpu-mem-total-v1"
 BASELINE_METHOD = "b1-same-batch-v1"
 BACKGROUND_SOURCE = "host-home-and-am-send-trim-memory-v1"
-MAX_COUNTER_AGE_NS = 100_000_000
+CLOCK_TICK_NS = 10_000_000  # USER_HZ 100: /proc/<pid>/stat starttime ticks of BOOTTIME
 GPU_HEADROOM_SCREENS = 15
 UI_HIDDEN_CACHE_SCREENS = 4
 UI_HIDDEN_MEASURE = "app-render-allocator-granted-bytes-v1"
 SETTLE_WINDOW_NS = (4_000_000_000, 5_000_000_000)
 MAX_RESTORE_NS = {"UI_HIDDEN": 500_000_000, "BACKGROUND": 1_000_000_000}
 TRIM_UI_HIDDEN, TRIM_BACKGROUND = 20, 40
+B1_METHOD = "b1-library-method-v3"
+EXPLANATION_CONTRACT = "phase6-b1-owner-explanations-v1"
+# metric -> (baseline field, raw field unit factor to bytes, per-pane increment MiB for 1/2/3 panes)
+B1_METRICS = {"nativeHeapAllocatedBytes": ("nativeHeapAllocatedBytes", 1, (64, 96, 128)),
+              "pssKb": ("pssKb", 1024, (128, 192, 256)),
+              "rssHighWaterKb": ("rssKb", 1024, (256, 320, 384))}
 KIB = 1024
 MIB = 1024 * 1024
 
@@ -77,24 +92,34 @@ def gpu_gate(data, record_times, evidence, screen_bytes):
     times = [s["atNanos"] for s in samples] if ok else []
     if not ok or any(a >= b for a, b in zip(times, times[1:])):
         problems.append("counter samples missing, malformed or not strictly increasing")
+    trace_start, trace_end = block.get("traceStartNanos"), block.get("traceEndNanos")
+    if not (_int(trace_start, True) and _int(trace_end, True) and trace_start < trace_end):
+        problems.append("trace bounds missing")
     if not record_times:
         problems.append("raw has no timestamped records")
-    ages = []
+    ticks = data.get("processStartTicks")
+    if not (type(ticks) is str and ticks.isdigit()):
+        problems.append("process start ticks missing")
     if not problems:
-        for t in record_times:
-            i = bisect.bisect_right(times, t) - 1
-            ages.append(None if i < 0 else t - times[i])
-        if any(age is None or age > MAX_COUNTER_AGE_NS for age in ages):
-            problems.append(f"a raw record has no counter within {MAX_COUNTER_AGE_NS // 1_000_000}ms before it")
+        first, last = min(record_times), max(record_times)
+        carry = bisect.bisect_right(times, first) - 1
+        # Before its first change event a process that started after the trace began has no GPU memory.
+        if carry < 0 and trace_start > int(ticks) * CLOCK_TICK_NS:
+            problems.append("no counter before the first raw record and the trace did not start before the process")
+        if trace_end < last:
+            problems.append("trace ended before the last raw record")
+        if not any(first < t <= last for t in times):
+            problems.append("counter never changed between the first and last raw record (event source not shown live)")
     if problems:
         return gate, [f"evidenceInsufficient: capacity gpu {p}" for p in problems]
-    first, last = min(record_times), max(record_times)
-    carry = bisect.bisect_right(times, first) - 1
-    observed = max(s["bytes"] for s in samples[carry:] if s["atNanos"] <= last)
+    in_force = ([samples[carry]["bytes"]] if carry >= 0 else [0]) + \
+        [s["bytes"] for s in samples[carry + 1:] if s["atNanos"] <= last]
+    observed = max(in_force)
+    ages = [t - times[i] for t in record_times if (i := bisect.bisect_right(times, t) - 1) >= 0]
     limit = base["bGpuBytes"] + GPU_HEADROOM_SCREENS * screen_bytes
     gate = {"status": "fail" if observed > limit else "pass", "limitMiB": limit / MIB, "observedMaxMiB": observed / MIB,
             "marginMiB": (limit - observed) / MIB, "bGpuMiB": base["bGpuBytes"] / MIB, "screenMiB": screen_bytes / MIB,
-            "maxCounterAgeMs": max(ages) / 1e6, "samples": len(samples)}
+            "maxCounterAgeMs": max(ages, default=0) / 1e6, "samples": len(samples), "carryRule": "last-value-v1"}
     if observed > limit:
         failures.append(f"hardlimitfail: capacity gpu {observed / MIB:.1f}MiB exceeds {limit / MIB:.1f}MiB")
     return gate, failures
@@ -156,12 +181,68 @@ def background_gate(data, closed_pss_kb, evidence, screen_bytes):
     return gate, failures + [f"evidenceInsufficient: capacity background {p}" for p in problems]
 
 
-def evaluate(data, record_times, closed_pss_kb, evidence):
+def b1_targets(baseline, cap_bytes, pane):
+    """Target bytes per raw metric for one pane count (decision draft 4.2)."""
+    return {metric: baseline[field] * unit + cap_bytes + increments[pane - 1] * MIB
+            for metric, (field, unit, increments) in B1_METRICS.items()}
+
+
+def b1_gate(data, records, evidence, explanations):
+    """Returns (gate, failures). Exceeding stages without a covering owner explanation are missing evidence."""
+    gate = {"status": "evidence-insufficient", "blocking": True}
+    base, run = evidence.get("b1Baseline"), evidence.get("gpu")
+    pane, cap = data.get("paneCount"), data.get("productionCapBytes")
+    problems = []
+    if not (isinstance(base, dict) and base.get("method") == B1_METHOD and
+            all(_int(base.get(field), True) for field, _, _ in B1_METRICS.values())):
+        problems.append("B1 baseline missing or not b1-library-method-v3")
+    elif not (isinstance(run, dict) and _text(run.get("deviceFingerprint")) and _text(run.get("buildIdentity")) and
+              base.get("deviceFingerprint") == run["deviceFingerprint"] and base.get("buildIdentity") == run["buildIdentity"]):
+        problems.append("B1 baseline is not bound to this run's device and build")
+    if not (_int(pane) and pane in (1, 2, 3) and _int(cap, True)):
+        problems.append("pane count or production cap missing")
+    if problems:
+        return gate, [f"evidenceInsufficient: capacity b1 {p}" for p in problems]
+    targets = b1_targets(base, cap, pane)
+    exceeded = {}
+    for r in records:
+        if not isinstance(r, dict) or not isinstance(r.get("stage"), str):
+            continue
+        for metric, (_, unit, _) in B1_METRICS.items():
+            if _int(r.get(metric), True) and r[metric] * unit > targets[metric]:
+                key = (r["stage"], metric)
+                exceeded[key] = max(exceeded.get(key, 0), r[metric] * unit - targets[metric])
+    items, explanation_problem = {}, None
+    if exceeded:
+        if not (isinstance(explanations, dict) and explanations.get("contract") == EXPLANATION_CONTRACT and
+                explanations.get("deviceFingerprint") == base["deviceFingerprint"] and
+                explanations.get("buildIdentity") == base["buildIdentity"] and isinstance(explanations.get("items"), list)):
+            explanation_problem = "owner explanations missing or not bound to the baseline's device and build"
+        else:
+            for item in explanations["items"]:
+                by_pane = item.get("explainedBytesByPane") if isinstance(item, dict) else None
+                if isinstance(by_pane, dict) and all(_text(item.get(k)) for k in ("stage", "metric", "category", "scaling", "necessity")):
+                    items[(item["stage"], item["metric"])] = by_pane.get(str(pane))
+    unexplained = sorted(key for key, excess in exceeded.items() if not (_int(items.get(key)) and items[key] >= excess))
+    gate = {"status": "pass" if not exceeded else ("explained" if not unexplained else "evidence-insufficient"),
+            "blocking": True, "baselineMethod": B1_METHOD,
+            "targetMiB": {metric: value / MIB for metric, value in targets.items()},
+            "exceeded": [{"stage": stage, "metric": metric, "excessMiB": excess / MIB, "explained": (stage, metric) not in unexplained}
+                         for (stage, metric), excess in sorted(exceeded.items())]}
+    failures = [f"evidenceInsufficient: capacity b1 {explanation_problem}"] if explanation_problem else []
+    failures += [f"evidenceInsufficient: capacity b1 {stage} {metric} exceeds the target by "
+                 f"{exceeded[(stage, metric)] / MIB:.1f}MiB without a covering owner explanation" for stage, metric in unexplained]
+    return gate, failures
+
+
+def evaluate(data, record_times, closed_pss_kb, evidence, records=(), explanations=None):
     """Returns ({gate: gate dict}, failures) for the gates this evidence file can judge."""
     screen_bytes, problems = _bound(data, evidence)
     if screen_bytes is None or problems:
-        gates = {name: {"status": "evidence-insufficient"} for name in ("gpu", "background")}
+        gates = {name: {"status": "evidence-insufficient"} for name in ("gpu", "background", "b1EngineeringTarget")}
         return gates, [f"evidenceInsufficient: capacity {p}" for p in problems]
     gpu, gpu_failures = gpu_gate(data, record_times, evidence, screen_bytes)
     background, background_failures = background_gate(data, closed_pss_kb, evidence, screen_bytes)
-    return {"gpu": gpu, "background": background}, gpu_failures + background_failures
+    b1, b1_failures = b1_gate(data, records, evidence, explanations)
+    return ({"gpu": gpu, "background": background, "b1EngineeringTarget": b1},
+            gpu_failures + background_failures + b1_failures)

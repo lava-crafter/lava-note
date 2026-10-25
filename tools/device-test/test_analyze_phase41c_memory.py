@@ -561,7 +561,8 @@ class CapacityV1Test(unittest.TestCase):
         self.assertEqual("pass", result["gates"]["rssHighWater"]["status"])
         for gate in ("gpu", "background", "pressure"):
             self.assertEqual("evidence-insufficient", result["gates"][gate]["status"])
-        self.assertFalse(result["gates"]["b1EngineeringTarget"]["blocking"])
+        self.assertEqual("evidence-insufficient", result["gates"]["b1EngineeringTarget"]["status"])
+        self.assertTrue(result["gates"]["b1EngineeringTarget"]["blocking"])
         self.assertFalse(result["passed"])
         self.assertTrue(result["evidenceInsufficient"])
 
@@ -621,11 +622,48 @@ class CapacityV1Test(unittest.TestCase):
                 self.assertEqual("evidence-insufficient", result["gates"]["rssHighWater"]["status"])
                 self.assertFalse(result["passed"])
 
-    def test_decreasing_rss_high_water_is_not_trusted(self):
+    def test_phase6_matrix_verdict_ignores_only_the_superseded_and_record_only_scopes(self):
+        def scopes(failing):
+            return {name: {"passed": name not in failing, "evidenceInsufficient": False,
+                           "reasons": [f"{name} failed"] if name in failing else []}
+                    for name in ("measurementValidity", "phase41cLifecycle", "phase41dSystemBudget", "fullHighQuality", "capacityV1")}
+        verdict = m._phase6_acceptance(scopes({"phase41dSystemBudget", "fullHighQuality"}))
+        self.assertTrue(verdict["passed"])
+        self.assertEqual(["phase41dSystemBudget", "fullHighQuality"], verdict["recordOnly"])
+        for required in ("measurementValidity", "phase41cLifecycle", "capacityV1"):
+            with self.subTest(required=required):
+                verdict = m._phase6_acceptance(scopes({required, "fullHighQuality"}))
+                self.assertFalse(verdict["passed"])
+                self.assertEqual([required], verdict["failedScopes"])
+                self.assertEqual([f"{required} failed"], verdict["reasons"])
+        legacy = m.analyze_matrix([lifecycle_batch()])
+        self.assertFalse(legacy["phase6CapacityAcceptance"]["passed"])
+
+    def test_rss_high_water_falling_from_above_its_rss_is_not_trusted(self):
         d = lifecycle_batch()
         d["records"][100]["rssHighWaterKb"] = 5000
         gate = self.capacity(d)["gates"]["rssHighWater"]
         self.assertEqual("evidence-insufficient", gate["status"])
+        self.assertFalse(m.analyze(d)["assessments"]["measurementValidity"]["passed"])
+
+    def test_rss_high_water_fall_allowed_by_kernel_semantics_is_recorded_not_rejected(self):
+        # §49: VmHWM = max(stored, VmRSS) of one snapshot, so it may fall back from a sample where it equalled VmRSS.
+        d = lifecycle_batch()
+        d["records"][100].update(rssKb=1200, rssHighWaterKb=1200)
+        result = m.analyze(d)
+        gate = result["assessments"]["capacityV1"]["gates"]["rssHighWater"]
+        self.assertEqual("pass", gate["status"])
+        self.assertEqual({"method": "vmhwm-kernel-semantics-v1", "decreases": 1, "maxDecreaseKb": 200}, gate["semantics"])
+        self.assertTrue(result["assessments"]["measurementValidity"]["passed"], result["reasons"])
+
+    def test_rss_high_water_below_a_stored_floor_or_without_rss_is_not_trusted(self):
+        d = lifecycle_batch()
+        d["records"][100].update(rssKb=900, rssHighWaterKb=1100)  # stored value above VmRSS: a floor from here on
+        d["records"][101].update(rssKb=1050, rssHighWaterKb=1050)
+        self.assertEqual("evidence-insufficient", self.capacity(d)["gates"]["rssHighWater"]["status"])
+        d = lifecycle_batch()
+        del d["records"][100]["rssKb"]
+        self.assertEqual("evidence-insufficient", self.capacity(d)["gates"]["rssHighWater"]["status"])
 
     def test_unmeasured_gates_cannot_be_turned_into_a_pass_by_raw_fields(self):
         d = lifecycle_batch()
