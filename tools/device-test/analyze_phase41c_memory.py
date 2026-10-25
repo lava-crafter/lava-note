@@ -83,6 +83,10 @@ def _integer(v, positive=False):
     return type(v) is int and (v > 0 if positive else v >= 0)
 
 
+def _number(v):
+    return type(v) in (int, float) and math.isfinite(v)
+
+
 def _med(xs):
     return statistics.median(xs) if xs else None
 
@@ -434,15 +438,18 @@ def analyze(data, capacity_evidence=None):
                 "reasons":[f"schema: malformed input ({type(exc).__name__})"],"metrics":{}}
 
 
-def _analyze_matrix(batches):
+def _analyze_matrix(batches, capacity_evidence=None):
+    """``capacity_evidence``, when given, is one side file (or None) per batch in the same order (Phase 6 §102)."""
     reasons=[]
     if not isinstance(batches, list): batches=[]; reasons.append("schema: matrix must be list")
+    if capacity_evidence is not None and (not isinstance(capacity_evidence, list) or len(capacity_evidence) != len(batches)):
+        reasons.append("schema: matrix capacity evidence must be one entry per batch"); capacity_evidence=None
     keys, runs, processes, fixtures = set(), set(), set(), {}
     contracts, geometries, policies = set(), {}, set()
     results=[]
-    for b in batches:
+    for n, b in enumerate(batches):
         if not isinstance(b, dict): reasons.append("schema: batch object"); continue
-        result=analyze(b); results.append(result)
+        result=analyze(b, capacity_evidence[n] if capacity_evidence is not None else None); results.append(result)
         contracts.add(b.get("contract"))
         policies.add(b.get("closedMeasurementPolicy", "immediate"))
         key=(b.get("paneCount"),b.get("density"))
@@ -486,12 +493,28 @@ def _analyze_matrix(batches):
     reasons.extend(r for result in results for r in result["reasons"])
     reasons=list(dict.fromkeys(reasons))
     return {"passed":not reasons,"evidenceInsufficient":any("evidenceInsufficient" in r or r.startswith("schema") for r in reasons),"reasons":reasons[:15],"assessments":assessments,
-            "metrics":{"batchCount":len(batches),"batches":results}}
+            "metrics":{"batchCount":len(batches),"batches":results,"background":_background_summary(results)}}
 
 
-def analyze_matrix(batches):
+def _background_summary(results):
+    """Record-only spread of the per-event background results across the matrix; the gate stays per event."""
+    by_level = {}
+    for result in results:
+        gate = result.get("assessments", {}).get("capacityV1", {}).get("gates", {}).get("background", {})
+        for event in gate.get("events", []) if isinstance(gate, dict) else []:
+            if isinstance(event, dict) and _number(event.get("restoreMs")):
+                by_level.setdefault(event.get("level"), []).append(event["restoreMs"])
+    summary = {"scope": "record-only;nearest-rank-p95;gate-is-per-event"}
+    for level, values in sorted(by_level.items(), key=lambda item: str(item[0])):
+        ordered = sorted(values)
+        summary[str(level)] = {"count": len(ordered), "maxRestoreMs": ordered[-1],
+                               "p95RestoreMs": ordered[max(0, -(-95 * len(ordered) // 100) - 1)]}
+    return summary
+
+
+def analyze_matrix(batches, capacity_evidence=None):
     try:
-        return _analyze_matrix(batches)
+        return _analyze_matrix(batches, capacity_evidence)
     except Exception as exc:
         return {"passed": False, "evidenceInsufficient": True,
                 "reasons": [f"schema: malformed matrix ({type(exc).__name__})"], "metrics": {}}
