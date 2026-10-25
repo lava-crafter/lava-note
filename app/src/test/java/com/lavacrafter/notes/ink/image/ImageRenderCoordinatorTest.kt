@@ -9,6 +9,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -265,6 +266,50 @@ class ImageRenderCoordinatorTest {
             assertTrue(cachedSnapshot(coordinator, first) != null)
             Thread.sleep(100L)
             assertEquals(decodeCalls, decoder.calls.get())
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun runningLowReleasesImagesOutsideDemandAndCriticalKeepsOnlyVisible() {
+        val decoder = FakeDecoder()
+        val coordinator = coordinator(decoder)
+        val old = request("images/old.png", 16)
+        val visible = request("images/visible.png", 16)
+        val nearby = request("images/nearby.png", 16, priority = ImageRasterPriority.NEARBY_PREFETCH)
+        try {
+            coordinator.publishDemand(ImageDemand(1L, listOf(old)))
+            assertTrue(eventually { cachedSnapshot(coordinator, old) != null })
+            coordinator.publishDemand(ImageDemand(2L, listOf(visible, nearby)))
+            assertTrue(eventually { coordinator.snapshot().cacheEntryCount == 3 })
+
+            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            assertNull(cachedSnapshot(coordinator, old))
+            assertNotNull(cachedSnapshot(coordinator, visible))
+            assertNotNull(cachedSnapshot(coordinator, nearby))
+
+            coordinator.publishDemand(ImageDemand(3L, listOf(visible, nearby)))
+            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+            assertNull(cachedSnapshot(coordinator, nearby))
+            assertNotNull(cachedSnapshot(coordinator, visible))
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun runningLowReleasesEveryImageOfAPaneWithoutDemand() {
+        val coordinator = coordinator(FakeDecoder())
+        val visible = request("images/visible.png", 16)
+        try {
+            coordinator.publishDemand(ImageDemand(1L, listOf(visible)))
+            assertTrue(eventually { cachedSnapshot(coordinator, visible) != null })
+
+            coordinator.clearDemand()
+            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+
+            assertEquals(0, coordinator.snapshot().cacheEntryCount)
         } finally {
             coordinator.close()
         }

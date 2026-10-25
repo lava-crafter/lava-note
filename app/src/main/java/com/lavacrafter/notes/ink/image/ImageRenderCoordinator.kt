@@ -212,6 +212,15 @@ internal class ImageRenderCoordinator(
                 synchronized(lock) {
                     if (closed) return
                     val protectedSources = visibleSourceKeysLocked()
+                    // Phase 6 §110.5: LOW keeps the images of the current demand (visible and nearby);
+                    // CRITICAL only the visible ones. A pane without demand releases all of them.
+                    cache.evictSourcesExcept(
+                        if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+                            currentRequests.keys.mapTo(hashSetOf()) { it.sourceKey }
+                        } else {
+                            protectedSources
+                        },
+                    )
                     invalidateDemandLocked()
                     currentRequests = emptyMap()
                     failures.clear()

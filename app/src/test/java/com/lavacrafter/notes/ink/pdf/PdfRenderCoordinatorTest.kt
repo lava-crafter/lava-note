@@ -832,6 +832,55 @@ class PdfRenderCoordinatorTest {
         }
     }
 
+    @Test
+    fun runningLowReleasesOtherBucketsAndCriticalAlsoReleasesAdjacentBases() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = coordinator(rasterizer)
+        val otherBucket = highRequest(0, PdfScaleBucketId(2_000))
+        val visible = highRequest(0)
+        val visibleBase = baseRequest()
+        val adjacentBase = baseRequest().copy(key = PdfBaseKey(identity.copy(pageIndex = identity.pageIndex + 1), revision))
+        val all = listOf(otherBucket, visible, visibleBase, adjacentBase)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(otherBucket)))
+            assertTrue(eventually { coordinator.state(otherBucket.key) == PdfRasterState.CACHED })
+            coordinator.publishDemand(PdfTileDemand(2L, visibleBase = listOf(visibleBase), visibleHigh = listOf(visible),
+                nearPageBase = listOf(adjacentBase)))
+            assertTrue(eventually { all.all { coordinator.state(it.key) == PdfRasterState.CACHED } })
+
+            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            assertEquals(PdfRasterState.ABSENT, coordinator.state(otherBucket.key))
+            assertEquals(listOf(PdfRasterState.CACHED, PdfRasterState.CACHED, PdfRasterState.CACHED),
+                listOf(visible, visibleBase, adjacentBase).map { coordinator.state(it.key) })
+
+            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+            assertEquals(PdfRasterState.ABSENT, coordinator.state(adjacentBase.key))
+            assertEquals(PdfRasterState.CACHED, coordinator.state(visible.key))
+            assertEquals(PdfRasterState.CACHED, coordinator.state(visibleBase.key))
+            Thread.sleep(50L)
+            assertEquals("pressure trims do not raster again", 4, rasterizer.callCount.get())
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test
+    fun runningLowReleasesEverythingOfAPaneWithoutDemand() {
+        val (coordinator, calls, shown) = presentedWithCachedGuard()
+        try {
+            coordinator.clearDemand()
+            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+
+            assertEquals(0, coordinator.snapshot().highCacheEntries)
+            coordinator.publishDemand(PdfTileDemand(3L, visibleHigh = listOf(shown)))
+            assertTrue(eventually { coordinator.state(shown.key) == PdfRasterState.CACHED })
+            assertEquals("returning rasters the released tile again", 3, calls.get())
+        } finally {
+            coordinator.close()
+        }
+    }
+
     private val closedSources = Collections.synchronizedList(mutableListOf<PdfSourceRevision>())
 
     /** One displayed tile plus one cached guard tile that is not on screen. */

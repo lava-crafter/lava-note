@@ -537,10 +537,22 @@ internal class HistoryRenderCoordinator(
                     memoryConsumer?.clearWorkingSet()
                 }
 
+                // Still in the foreground (Phase 6 §110.5): LOW releases other buckets and, for a pane
+                // without demand (hidden or inactive), everything; CRITICAL also releases guard tiles
+                // and adjacent-page bases, so only what is or may be presented stays.
                 ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
                 ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
                 -> {
                     val demand = currentDemand
+                    val prefetch = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+                    val keptHigh = protectedHighKeysLocked() + committedHighKeys + fallbackHighKeys +
+                        if (prefetch) demand?.guardHighKeys.orEmpty() else emptySet()
+                    val keptBase = protectedBaseKeysLocked() + continuityBaseKeys +
+                        if (prefetch) demand?.nearPageBase.orEmpty().map { it.key }.filterIsInstance<HistoryBaseKey>() else emptyList()
+                    highCache.trimToBytes(0L, protectedKeys = keptHigh)
+                    baseCache.trimToBytes(0L, protectedKeys = keptBase)
+                    shownBeforeClearKeys = shownBeforeClearKeys.filterTo(linkedSetOf()) { it in keptHigh || it in keptBase }
+                    queue.removeIf { job -> job.key !in keptHigh && job.key !in keptBase }
                     highCache.trimToBytes(
                         highCache.budgetBytes / 2L,
                          protectedKeys = protectedHighKeysLocked(),

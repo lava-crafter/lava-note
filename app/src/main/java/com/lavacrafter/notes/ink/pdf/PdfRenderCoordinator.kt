@@ -490,6 +490,9 @@ internal class PdfRenderCoordinator(
                 closeSources(sources)
             }
 
+            // Still in the foreground (Phase 6 §110.5): LOW releases other buckets and, for a pane
+            // without demand (hidden or inactive), everything; CRITICAL also releases adjacent-page
+            // bases, so only the visible set stays. Guard tiles go at both levels.
             ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
             ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
             -> {
@@ -497,7 +500,18 @@ internal class PdfRenderCoordinator(
                     if (closed) return
                     Triple(currentVisibleBaseLocked(), currentVisibleHighLocked(), currentDemand.guardKeys)
                 }
+                val keptBase = if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+                    visibleBase + synchronized(lock) { currentDemand.nearPageBase.map { it.key as PdfBaseKey } }
+                } else {
+                    visibleBase
+                }
                 highCache.evictGuard(guards, visibleHigh)
+                highCache.evictUnprotected(visibleHigh)
+                baseCache.evictUnprotected(keptBase)
+                synchronized(lock) {
+                    shownBeforeClearKeys = shownBeforeClearKeys.filterTo(linkedSetOf(), ::isCachedLocked)
+                    queue.removeIf { job -> job.key !in visibleHigh && job.key !in keptBase }
+                }
                 highCache.trimToBytes(highCache.budgetBytes / 2L, visibleHigh)
                 baseCache.trimToBytes(baseCache.budgetBytes / 2L, visibleBase)
             }

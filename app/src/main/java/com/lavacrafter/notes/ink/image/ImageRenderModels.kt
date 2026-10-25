@@ -278,6 +278,15 @@ internal class ImageBitmapCache(
         victims.size
     }
 
+    fun evictSourcesExcept(keptSourceKeys: Set<ImageSourceKey>): Int = synchronized(lock) {
+        val victims = entries.entries.filter { (key, _) -> key.sourceKey !in keptSourceKeys }
+        victims.forEach { (key, entry) ->
+            entries.remove(key)
+            retire(entry)
+        }
+        victims.size
+    }
+
     fun evictBitmaps(bitmaps: Collection<Bitmap>): Int = synchronized(lock) {
         val victims = entries.entries.filter { (_, entry) ->
             bitmaps.any { candidate -> candidate === entry.snapshot.bitmap }

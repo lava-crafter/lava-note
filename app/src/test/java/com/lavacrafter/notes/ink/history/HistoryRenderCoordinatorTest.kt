@@ -437,6 +437,56 @@ class HistoryRenderCoordinatorTest {
         }
     }
 
+    @Test
+    fun runningLowReleasesOtherTilesAndCriticalAlsoReleasesGuards() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = coordinator(rasterizer)
+        val offscreen = highRequest(content, 1)
+        val visible = highRequest(content, 0)
+        val guard = highRequest(content, 2).copy(priority = HistoryRasterPriority.GUARD_HIGH)
+        try {
+            coordinator.publishDemand(demand(1L, listOf(offscreen)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(offscreen.key) })
+            coordinator.publishDemand(demand(2L, listOf(visible)).copy(guardHigh = listOf(guard)))
+            assertTrue(eventually {
+                coordinator.committedHighKeys() == setOf(visible.key) && coordinator.getHigh(guard.key as HistoryHighKey) != null
+            })
+            acknowledge(coordinator, visible.key.pageIdentity, visible.coreDocumentRect, setOf(visible.key))
+            assertTrue(eventually { coordinator.highPresentation().fallbackKeys.isEmpty() })
+
+            coordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            assertNull(coordinator.getHigh(offscreen.key as HistoryHighKey))
+            assertNotNull(coordinator.getHigh(visible.key as HistoryHighKey))
+            assertNotNull("LOW keeps the guard", coordinator.getHigh(guard.key as HistoryHighKey))
+
+            coordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+            assertNull(coordinator.getHigh(guard.key as HistoryHighKey))
+            assertNotNull(coordinator.getHigh(visible.key as HistoryHighKey))
+            Thread.sleep(50L)
+            assertEquals("pressure trims do not raster again", 3, rasterizer.callCount.get())
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun runningLowReleasesEverythingOfAPaneWithoutDemand() {
+        val coordinator = coordinator(FakeRasterizer())
+        val visible = highRequest(content, 0)
+        try {
+            coordinator.publishDemand(demand(1L, listOf(visible)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(visible.key) })
+
+            coordinator.clearDemand()
+            coordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+
+            assertNull(coordinator.getHigh(visible.key as HistoryHighKey))
+            assertEquals(0L, coordinator.residentBitmapBytes())
+        } finally {
+            coordinator.close()
+        }
+    }
+
     @Suppress("DEPRECATION")
     @Test
     fun moderateTrimReleasesVisibleTiles() {
