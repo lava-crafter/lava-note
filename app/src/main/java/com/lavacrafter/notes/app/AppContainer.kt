@@ -18,6 +18,7 @@ import com.lavacrafter.notes.canvas.tools.CanvasBrushController
 import com.lavacrafter.notes.canvas.tools.CanvasBrushState
 import com.lavacrafter.notes.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 /** Application-scoped dependencies assembled without a DI framework. */
 class AppContainer(context: Context) {
@@ -110,6 +111,11 @@ class AppContainer(context: Context) {
         targetChoiceSources = targetChoiceSources,
         targetPresentations = targetPresentations,
     )
+
+    private val shortcutScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+    fun startTaskShortcuts() {
+        shortcutScope.launch { com.lavacrafter.notes.tasks.shortcuts.observeTaskShortcuts(applicationContext, this@AppContainer) }
+    }
 
     suspend fun publishPreview(noteId: Long, result: NotePreviewGenerationResult) {
         try {

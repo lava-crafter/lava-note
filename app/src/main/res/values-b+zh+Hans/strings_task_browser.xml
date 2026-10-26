@@ -19,4 +19,20 @@
     <string name="task_browser_highlight_label">突出日期：%1$s（其他任务仍显示）</string>
     <string name="task_drag_cancel_here">拖到此处取消</string>
     <string name="task_drag_cancel_release">松手取消</string>
+    <string name="task_board_create">新建看板</string>
+    <string name="task_board_name">看板名称</string>
+    <string name="task_sort_current">排序：%1$s</string>
+    <string name="task_board_move_as_add">此任务没有自定义看板归属，移动将按添加处理。</string>
+    <string name="task_board_keep_sources">保留已有看板</string>
+    <string name="task_board_membership_preview">%1$s → %2$s</string>
+    <string name="task_board_remove_named">从%1$s移出</string>
+    <string name="task_batch_preview">已选 %1$d 项 · %2$s</string>
+    <string name="task_shortcut_title">最近看板</string>
+    <string name="task_shortcut_description">快速进入最近使用的任务看板</string>
+    <string name="task_shortcut_add_tile">添加快捷设置磁贴</string>
+    <string name="task_shortcut_add_widget">添加桌面小组件</string>
+    <string name="task_shortcut_added">磁贴已添加到快捷设置</string>
+    <string name="task_shortcut_not_added">未添加磁贴</string>
+    <string name="task_shortcut_tile_manual">打开快捷设置，点击编辑，将“最近看板”拖入面板。</string>
+    <string name="task_shortcut_widget_manual">长按桌面，选择小组件，再选择“最近看板”。</string>
 </resources>

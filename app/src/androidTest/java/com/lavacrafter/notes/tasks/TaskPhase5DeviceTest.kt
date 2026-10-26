@@ -131,9 +131,11 @@ class TaskPhase5DeviceTest {
         compose.onNodeWithTag("task-detail-complete").performScrollTo().performClick()
         compose.waitUntil(15_000) { !editor.state.value.busy && runBlocking { !repo.snapshot().isCompleted(id) } }
         compose.onNodeWithTag("task-detail-boards").performScrollTo().performClick()
-        compose.onNodeWithText(compose.activity.getString(R.string.task_editor_add_board)).performScrollTo().performClick()
+        compose.onNodeWithTag("membership-mode-add").performScrollTo().performClick()
+        compose.onNodeWithTag("membership-target-$board").performScrollTo().performClick()
+        compose.onNode(hasText(compose.activity.getString(R.string.task_editor_add_board)) and hasClickAction()).performClick()
         compose.waitUntil(15_000) { !editor.state.value.busy && runBlocking { BoardMembership(board, id) in repo.snapshot().memberships } }
-        compose.onNodeWithText(compose.activity.getString(R.string.common_confirm)).performClick()
+        androidx.test.uiautomator.UiDevice.getInstance(instrumentation).pressBack()
         compose.onNodeWithTag("task-detail-move").performScrollTo().performClick()
         compose.onNodeWithText(repo.snapshot().tags.getValue("status-1").name).performScrollTo().performClick()
         compose.onNodeWithText(compose.activity.getString(R.string.task_browser_set)).performClick()

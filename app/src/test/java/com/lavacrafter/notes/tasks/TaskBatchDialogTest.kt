@@ -70,10 +70,10 @@ class TaskBatchDialogTest {
         choose("Transfer board")
         compose.onNodeWithText("Source board").assertIsDisplayed()
         // Global is absent from source choices; it remains available only as a destination.
-        compose.onNodeWithText("Global").assertIsDisplayed()
+        compose.onNodeWithText("Global").performScrollTo().assertIsDisplayed()
         // Select a non-global source and the global destination; the source chooser excludes global.
-        compose.onAllNodesWithText("One")[0].performClick()
-        compose.onNodeWithText("Global").performClick()
+        compose.onAllNodesWithText("One")[0].performScrollTo().performClick()
+        compose.onNodeWithText("Global").performScrollTo().performClick()
         compose.onNodeWithText("Apply").performClick()
         assertEquals(TaskBatchOperation.TransferBoard("one", "global"), applied?.single())
     }

@@ -8,9 +8,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -44,10 +45,22 @@ internal fun AppNavHost(
     onPlaceExternalNote: (Long, Long?) -> Unit,
     onDismissExternalNote: (Long) -> Unit,
     onPreviewPathUpdated: (Long, NotePreviewGenerationResult) -> Unit,
+    taskShortcutRequests: kotlinx.coroutines.flow.Flow<Unit> = kotlinx.coroutines.flow.emptyFlow(),
 ) {
     val backupViewModel: BackupViewModel = viewModel(factory = appContainer.viewModelFactory)
     val motion = LocalLavaMotion.current
     val scope = rememberCoroutineScope()
+    val editors = remember { com.lavacrafter.notes.tasks.shortcuts.TaskShortcutEditors() }
+    var shortcutRequest by rememberSaveable { mutableLongStateOf(0L) }
+    LaunchedEffect(taskShortcutRequests) {
+        taskShortcutRequests.collect {
+            editors.flush()
+            shortcutRequest++
+            navController.navigate(TASKS_ROUTE) { launchSingleTop = true }
+            navController.currentBackStackEntry?.savedStateHandle?.set("task.shortcut.request", shortcutRequest)
+        }
+    }
+    CompositionLocalProvider(com.lavacrafter.notes.tasks.shortcuts.LocalTaskShortcutEditors provides editors) {
     NavHost(
         navController = navController,
         startDestination = HOME_ROUTE,
@@ -110,13 +123,14 @@ internal fun AppNavHost(
                 onNavigateToTasks = { navController.navigate(TASKS_ROUTE) { launchSingleTop = true } },
             )
         }
-        composable(TASKS_ROUTE) {
+        composable(TASKS_ROUTE) { entry ->
+            val request by entry.savedStateHandle.getStateFlow("task.shortcut.request", 0L).collectAsState()
             val tasksViewModel: TasksViewModel = viewModel(factory = appContainer.viewModelFactory)
             val openers = libraryTargetOpeners(appContainer.targetResolvers, workspaceViewModel,
                 showWorkspace = { navController.navigate(WORKSPACE_ROUTE) { launchSingleTop = true } },
                 showFolder = { id -> navController.navigate("task-folder/$id") { launchSingleTop = true } })
             TasksRoute(tasksViewModel, appContainer.viewModelFactory, windowClass,
-                onBack = { navController.popBackStack() }, onOpenTarget = { openers.open(it.identity) })
+                onBack = { navController.popBackStack() }, onOpenTarget = { openers.open(it.identity) }, shortcutRequest = request)
         }
         composable("task-folder/{folderId}", arguments = listOf(navArgument("folderId") { type = NavType.LongType })) { entry ->
             val libraryViewModel: LibraryViewModel = viewModel(factory = appContainer.viewModelFactory)
@@ -175,6 +189,7 @@ internal fun AppNavHost(
                 },
             )
         }
+    }
     }
 }
 

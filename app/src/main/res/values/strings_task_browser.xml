@@ -19,4 +19,20 @@
     <string name="task_browser_highlight_label">Highlighted date: %1$s (other tasks remain visible)</string>
     <string name="task_drag_cancel_here">Drag here to cancel</string>
     <string name="task_drag_cancel_release">Release to cancel</string>
+    <string name="task_board_create">New board</string>
+    <string name="task_board_name">Board name</string>
+    <string name="task_sort_current">Sort: %1$s</string>
+    <string name="task_board_move_as_add">This task has no custom board. Moving will add it to the destination.</string>
+    <string name="task_board_keep_sources">Keep existing boards</string>
+    <string name="task_board_membership_preview">%1$s → %2$s</string>
+    <string name="task_board_remove_named">Remove from %1$s</string>
+    <string name="task_batch_preview">%1$d selected · %2$s</string>
+    <string name="task_shortcut_title">Recent task board</string>
+    <string name="task_shortcut_description">Open your most recently used task board</string>
+    <string name="task_shortcut_add_tile">Add Quick Settings tile</string>
+    <string name="task_shortcut_add_widget">Add home screen widget</string>
+    <string name="task_shortcut_added">Tile is available in Quick Settings</string>
+    <string name="task_shortcut_not_added">Tile was not added</string>
+    <string name="task_shortcut_tile_manual">Open Quick Settings, tap Edit and drag Recent task board into the panel.</string>
+    <string name="task_shortcut_widget_manual">Touch and hold your home screen, choose Widgets, then Recent task board.</string>
 </resources>

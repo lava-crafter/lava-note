@@ -35,15 +35,18 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
  onView:(TaskViewMode,String?)->Unit, onSort:(TaskSort)->Unit, onNew:(String?)->Unit, onEdit:(String)->Unit,
  onManage:()->Unit, onDismissError:()->Unit,
   time: TaskTime = TaskTime(), onDrop: (TaskDrop) -> Unit = {},
-  onBatch: (Set<String>, List<TaskBatchOperation>) -> Unit = { _, _ -> }) {
+  onBatch: (Set<String>, List<TaskBatchOperation>) -> Unit = { _, _ -> },
+  onCreateBoard: (String) -> Unit = {}) {
  val snap=state.snapshot; val session=state.session
  val dragController = remember { TaskDragController() }
  var dateInput by rememberSaveable { mutableStateOf("") }; var dateError by rememberSaveable { mutableStateOf(false) }
  var filtersOpen by rememberSaveable { mutableStateOf(false) }; val states=rememberSaveableStateHolder()
+  var creatingBoard by remember { mutableStateOf(false) }
   var groupMenu by remember { mutableStateOf(false) }
   var selecting by rememberSaveable(session.boardId, state.view.mode) { mutableStateOf(false) }
   var selected by rememberSaveable(session.boardId, state.view.mode) { mutableStateOf(emptyList<String>()) }
   var batchIds by remember { mutableStateOf<Set<String>?>(null) }
+  LaunchedEffect(state.batchRevision) { if (state.batchRevision > 0) { batchIds = null; selected = emptyList(); selecting = false } }
   val visibleIds = state.columns.flatMap { it.tasks }.map { it.task.id }.toSet()
   val selectedIds = selected.toSet().intersect(visibleIds)
   LaunchedEffect(visibleIds, state.loading) { if (!state.loading) selected = selected.filter { it in visibleIds } }
@@ -57,8 +60,7 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
   Column(Modifier.fillMaxWidth().heightIn(max = toolbarMaxHeight).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
   FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp),verticalArrangement=Arrangement.Center) {
    OutlinedButton(onClick=onBack){Text("‹")}
-   var boardMenu by remember { mutableStateOf(false) }
-   Box { OutlinedButton(onClick={boardMenu=true}){Text(state.board?.name ?: stringResource(R.string.task_browser_title))}; DropdownMenu(boardMenu,{boardMenu=false}) { snap?.boards?.values?.forEach { b -> DropdownMenuItem(text={Text(b.name)},onClick={boardMenu=false;onSelectBoard(b.id)}) } } }
+   TaskBoardMenu(snap, session.boardId, state.busy, onSelectBoard, { creatingBoard = true })
    OutlinedButton(onClick=onManage){Text(stringResource(R.string.task_browser_manage))}; if(state.view.mode!=TaskViewMode.TRASH) Button(onClick={onNew(null)}, modifier=Modifier.testTag("task-new")){Text(stringResource(R.string.task_browser_new))}
     OutlinedButton(onClick={filtersOpen=!filtersOpen}){Text(stringResource(if(filtersOpen) R.string.task_browser_hide_filters else R.string.task_browser_filters))}
     if(state.view.mode != TaskViewMode.TRASH) OutlinedButton(onClick={selecting=!selecting;selected=emptyList()}, modifier=Modifier.testTag("task-select-mode")) { Text(stringResource(if(selecting) R.string.task_selection_end else R.string.task_selection_start)) }
@@ -88,7 +90,7 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
     if(filtersOpen) snap?.tags?.values?.forEach { tag -> FilterChip(tag.id in session.requiredTagIds,{onTags(if(tag.id in session.requiredTagIds) session.requiredTagIds-tag.id else session.requiredTagIds+tag.id)},label={Text(tag.name + if(tag.enabled) "" else " · " + stringResource(R.string.task_browser_disabled))}) }
    var viewMenu by remember { mutableStateOf(false) }; Box { OutlinedButton(onClick={viewMenu=true}){Text(stringResource(when(state.view.mode){TaskViewMode.BOARD->R.string.task_browser_board;TaskViewMode.GROUPED->R.string.task_browser_grouped;TaskViewMode.TRASH->R.string.task_browser_trash}))}; DropdownMenu(viewMenu,{viewMenu=false}) { TaskViewMode.entries.forEach { m -> DropdownMenuItem(text={Text(stringResource(when(m){TaskViewMode.BOARD->R.string.task_browser_board;TaskViewMode.GROUPED->R.string.task_browser_grouped;TaskViewMode.TRASH->R.string.task_browser_trash}))},onClick={viewMenu=false;if(m==TaskViewMode.GROUPED) groupMenu=true else onView(m,null)}) } } }
    if(groupMenu) DropdownMenu(true,{groupMenu=false}) { snap?.groups?.values?.forEach { g -> DropdownMenuItem(text={Text(g.name)},onClick={groupMenu=false;onView(TaskViewMode.GROUPED,g.id)}) } }
-   var sortMenu by remember { mutableStateOf(false) }; Box { OutlinedButton(onClick={sortMenu=true}){Text(stringResource(R.string.task_browser_sort))}; DropdownMenu(sortMenu,{sortMenu=false}) { TaskSort.entries.forEach { s -> DropdownMenuItem(text={Text(stringResource(when(s){TaskSort.MANUAL->R.string.task_browser_sort_manual;TaskSort.DUE->R.string.task_browser_sort_due;TaskSort.CREATED->R.string.task_browser_sort_created;TaskSort.MODIFIED->R.string.task_browser_sort_modified;TaskSort.TITLE->R.string.task_browser_sort_title}))},onClick={sortMenu=false;onSort(s)}) } } }
+   TaskSortMenu(state.board?.sort ?: TaskSort.MANUAL, state.busy, onSort)
   }
   state.error?.let { Text(it,color=MaterialTheme.colorScheme.error); OutlinedButton(onClick=onDismissError){Text(stringResource(R.string.task_browser_dismiss))} }
    if(state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -117,7 +119,8 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
    }
   }
   }
-   batchIds?.let { ids -> TaskBatchDialog(state, ids, { operations -> onBatch(ids, operations); batchIds=null }, { batchIds=null }, time) }
+   if (creatingBoard && snap != null) TaskCreateBoardDialog(snap, state.busy, state.error, onCreateBoard) { creatingBoard = false }
+   batchIds?.let { ids -> TaskBatchDialog(state, ids, { operations -> onBatch(ids, operations) }, { batchIds=null }, time) }
    if (dragController.active != null) {
        DisposableEffect(dragController) { onDispose { dragController.cancelBounds = Rect.Zero } }
        val label = stringResource(if (dragController.overCancel) R.string.task_drag_cancel_release else R.string.task_drag_cancel_here)

@@ -24,8 +24,9 @@ import com.lavacrafter.notes.ui.system.WindowExperienceController
 
 @Composable
 fun TasksRoute(viewModel: TasksViewModel, factory: AppViewModelFactory, windowClass: LavaWindowClass,
-    onBack: () -> Unit, onOpenTarget: suspend (ResolvedTarget) -> Unit) {
+    onBack: () -> Unit, onOpenTarget: suspend (ResolvedTarget) -> Unit, shortcutRequest: Long = 0) {
     val state by viewModel.state.collectAsState()
+    LaunchedEffect(shortcutRequest) { if (shortcutRequest > 0) viewModel.openRecentBoard(shortcutRequest) }
     var manage by remember { mutableStateOf(false) }
     var afterClose by remember { mutableStateOf<(() -> Unit)?>(null) }
     val request = state.session.editor
@@ -38,6 +39,10 @@ fun TasksRoute(viewModel: TasksViewModel, factory: AppViewModelFactory, windowCl
     }
     val holder = rememberSaveableStateHolder()
     val owner = LocalLifecycleOwner.current
+    val lifecycleState by owner.lifecycle.currentStateFlow.collectAsState()
+    LaunchedEffect(state.session.boardId, state.loading, lifecycleState) {
+        if (!state.loading && lifecycleState == Lifecycle.State.RESUMED) viewModel.markBoardVisited()
+    }
     val activity = LocalActivity.current as? ComponentActivity
     DisposableEffect(activity) {
         val immersive = activity?.let(WindowExperienceController::enterImmersive)
@@ -67,7 +72,7 @@ fun TasksRoute(viewModel: TasksViewModel, factory: AppViewModelFactory, windowCl
                 onDismissError = viewModel::dismissError,
                 time = viewModel.repository.time,
                 onDrop = viewModel::dropTask,
-                onBatch = viewModel::batchTasks
+                onBatch = viewModel::batchTasks, onCreateBoard = viewModel::createBoard
             )
         }
     }

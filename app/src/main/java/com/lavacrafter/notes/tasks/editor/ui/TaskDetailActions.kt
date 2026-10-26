@@ -55,33 +55,6 @@ internal fun TaskDetailActions(state: TaskEditorUiState, time: TaskTime, onActio
     moveSource?.let { source -> TaskMoveDialog(TaskBrowserState(snapshot = snapshot,
         session = TaskBrowserSession(boardId = board), columns = columns, loading = false, busy = state.busy), id, source, time,
         { onAction(TaskDetailAction.Move(it)) }, { moveSource = null }) }
-    if (boards) {
-        var from by remember { mutableStateOf(memberships.firstOrNull { it != snapshot.roles.globalBoardId }) }
-        LavaDialog(title = stringResource(R.string.task_editor_boards), onDismissRequest = { boards = false }, onConfirm = { boards = false },
-            content = {
-                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(R.string.task_editor_move_source))
-                    memberships.filter { it != snapshot.roles.globalBoardId }.forEach { source ->
-                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            RadioButton(from == source, { from = source }, enabled = !state.busy)
-                            Text(snapshot.boards[source]?.name.orEmpty())
-                        }
-                    }
-                    snapshot.boards.values.forEach { target ->
-                        Text(target.name, style = MaterialTheme.typography.titleSmall)
-                        if (target.id != snapshot.roles.globalBoardId) FlowRow {
-                            if (target.id in memberships) OutlinedButton(enabled = !state.busy, onClick = {
-                                onAction(TaskDetailAction.Membership(TaskBatchOperation.RemoveFromBoard(target.id)))
-                            }) { Text(stringResource(R.string.task_editor_remove_board)) }
-                            else {
-                                OutlinedButton(enabled = !state.busy, onClick = { onAction(TaskDetailAction.Membership(TaskBatchOperation.AddToBoard(target.id))) }) { Text(stringResource(R.string.task_editor_add_board)) }
-                                OutlinedButton(enabled = !state.busy && from in memberships, onClick = {
-                                    from?.let { onAction(TaskDetailAction.Membership(TaskBatchOperation.TransferBoard(it, target.id))) }
-                                }) { Text(stringResource(R.string.task_editor_transfer_board)) }
-                            }
-                        }
-                    }
-                }
-            })
-    }
+    if (boards) com.lavacrafter.notes.tasks.ui.TaskMembershipDialog(snapshot, id, board, state.busy, state.error,
+        { onAction(TaskDetailAction.Membership(it)) }, { onAction(TaskDetailAction.CreateBoard(it)) }, { boards = false })
 }

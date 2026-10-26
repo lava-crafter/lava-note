@@ -30,7 +30,6 @@ class FileTaskDraftStore(private val directory: File) : TaskDraftStore {
         val clearedThrough = mutableMapOf<String, Long>()
     }
     companion object {
-        // AppContainer is recreated with an Activity. Accepted old writes must share the new store's clear fence.
         private val coordinators = mutableMapOf<String, Coordination>()
     }
     private val coordination = synchronized(coordinators) { coordinators.getOrPut(directory.canonicalPath) { Coordination() } }

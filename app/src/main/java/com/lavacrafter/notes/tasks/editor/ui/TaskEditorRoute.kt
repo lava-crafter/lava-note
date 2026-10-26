@@ -25,6 +25,11 @@ fun TaskEditorRoute(
     onSaved: (String) -> Unit,
     onOpenTarget: suspend (com.lavacrafter.notes.references.ResolvedTarget) -> Unit,
 ) {
+    val shortcutEditors = com.lavacrafter.notes.tasks.shortcuts.LocalTaskShortcutEditors.current
+    DisposableEffect(shortcutEditors, viewModel) {
+        shortcutEditors?.active?.add(viewModel)
+        onDispose { shortcutEditors?.active?.remove(viewModel) }
+    }
     val state by viewModel.state.collectAsState()
     val choices by viewModel.choices.collectAsState()
     val folders by viewModel.folders.collectAsState()

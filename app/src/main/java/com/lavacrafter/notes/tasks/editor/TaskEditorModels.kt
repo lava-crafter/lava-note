@@ -65,6 +65,7 @@ sealed interface TaskDetailAction {
     data object Delete : TaskDetailAction
     data object Restore : TaskDetailAction
     data object PermanentlyDelete : TaskDetailAction
+    data class CreateBoard(val name: String) : TaskDetailAction
     data class Membership(val operation: TaskBatchOperation) : TaskDetailAction
     data class Move(val drop: TaskDrop) : TaskDetailAction
 }

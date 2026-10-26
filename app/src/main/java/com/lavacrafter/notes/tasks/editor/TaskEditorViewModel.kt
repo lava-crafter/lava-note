@@ -187,6 +187,7 @@ class TaskEditorViewModel(
                         TaskDetailAction.Delete -> repository.delete(setOf(id))
                         TaskDetailAction.Restore -> repository.restore(setOf(id))
                         TaskDetailAction.PermanentlyDelete -> repository.permanentlyDelete(setOf(id))
+                        is TaskDetailAction.CreateBoard -> repository.createBoard(action.name, TaskScopes.tags(repository.snapshot().roles.statusGroupId))
                         is TaskDetailAction.Membership -> {
                             require(action.operation is TaskBatchOperation.AddToBoard || action.operation is TaskBatchOperation.RemoveFromBoard || action.operation is TaskBatchOperation.TransferBoard)
                             repository.batch(setOf(id), listOf(action.operation))

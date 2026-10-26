@@ -62,7 +62,26 @@ class TasksViewModel(
     }
     private fun rememberSession() { handle["task.browser.session"] = json.encodeToString(session) }
     private fun editSession(block: (TaskBrowserSession) -> TaskBrowserSession) { session = block(session); rememberSession(); render() }
+    suspend fun openRecentBoard(request: Long) {
+        if (request == handle.get<Long>("task.shortcut.handled")) return
+        val data = repository.snapshot()
+        val latestPreferences = preferences.values.first()
+        val board = com.lavacrafter.notes.tasks.shortcuts.recentTaskBoard(data, latestPreferences)
+        session = TaskBrowserSession(boardId = board.id)
+        snapshot = data
+        preference = latestPreferences.copy(selectedBoardId = board.id,
+            boards = latestPreferences.boards + (board.id to TaskViewPreference()))
+        preferencesLoaded = true
+        preferences.setView(board.id, TaskViewPreference())
+        preferences.selectBoard(board.id)
+        handle["task.shortcut.handled"] = request
+        render()
+    }
     fun selectBoard(id: String) { editSession { it.copy(boardId = id) }; run { preferences.selectBoard(id) } }
+    fun markBoardVisited() {
+        val id = session.boardId ?: return
+        if (id != preference.selectedBoardId) run { preferences.selectBoard(id) }
+    }
     fun setSearch(value: String) = editSession { it.copy(search = value) }
     fun setRequiredTags(ids: Set<String>) = editSession { it.copy(requiredTagIds = ids) }
     fun setCompleted(value: Boolean?) = editSession { it.copy(completed = value) }
@@ -78,8 +97,14 @@ class TasksViewModel(
     fun closeEditor() { editSession { it.copy(editor = null) }; refresh() }
     fun execute(block: suspend TaskRepository.() -> Unit) {
         if (_state.value.busy) return
-        _state.value = _state.value.copy(busy = true)
+        _state.value = _state.value.copy(busy = true, error = null)
         run { try { repository.block(); snapshot = repository.snapshot(); render() } finally { _state.value = _state.value.copy(busy = false) } }
+    }
+    fun createBoard(name: String) = execute {
+        val id = createBoard(name, TaskScopes.tags(snapshot().roles.statusGroupId))
+        session = TaskBrowserSession(boardId = id)
+        preferences.selectBoard(id)
+        preferences.setView(id, TaskViewPreference())
     }
     fun setSort(value: TaskSort) { val id = session.boardId ?: return; execute { setSort(id, value) } }
     fun complete(id: String) = execute { complete(id) }
@@ -92,6 +117,6 @@ class TasksViewModel(
     fun batchTasks(ids: Set<String>, operations: List<TaskBatchOperation>) {
         val selection = ids.toSet()
         val commands = operations.toList()
-        if (selection.isNotEmpty() && commands.isNotEmpty()) execute { batch(selection, commands) }
+        if (selection.isNotEmpty() && commands.isNotEmpty()) execute { batch(selection, commands); _state.value = _state.value.copy(batchRevision = _state.value.batchRevision + 1, error = null) }
     }
 }

@@ -43,11 +43,27 @@ class TaskBatchViewModelTest {
             vm.batchTasks(setOf(a, b), listOf(TaskBatchOperation.SetDue(3L), TaskBatchOperation.AddTags(setOf("missing"))))
             await { !vm.state.value.busy && vm.state.value.error != null }
             assertEquals(before, repo.snapshot())
+            assertEquals(0L, vm.state.value.batchRevision)
             vm.dismissError()
             vm.batchTasks(setOf(a, b), listOf(TaskBatchOperation.Complete))
             await { !vm.state.value.busy && vm.state.value.snapshot?.isCompleted(a) == true }
             assertTrue(vm.state.value.snapshot!!.isCompleted(b))
+            assertEquals(1L, vm.state.value.batchRevision)
             assertEquals(setOf(a, b), vm.state.value.columns.first { it.key == TaskScopes.tag("status-3") }.tasks.map { it.task.id }.toSet())
+        } finally { owners.clear() }
+    }
+    @Test fun newBoardEntersStatusBoardWithManualSort() = runBlocking {
+        val repo = TaskRepository(Store(), targets = TargetResolvers(emptyList()))
+        val vm = TasksViewModel(repo, Preferences()); val owners = ViewModelStore().also { it.put("vm", vm) }
+        try {
+            await { !vm.state.value.loading }
+            vm.setSearch("old filter")
+            vm.createBoard("Project")
+            await { !vm.state.value.busy && vm.state.value.board?.name == "Project" }
+            assertEquals(TaskSort.MANUAL, vm.state.value.board!!.sort)
+            assertEquals(TaskScopes.tags("status"), vm.state.value.board!!.activeScope)
+            assertEquals("", vm.state.value.session.search)
+            assertEquals((0..3).map { TaskScopes.tag("status-$it") }.toSet() + TaskScopes.FALLBACK, vm.state.value.columns.map { it.key }.toSet())
         } finally { owners.clear() }
     }
     @Test fun staleDropIsReportedAndLeavesSnapshotUnchanged() = runBlocking {
