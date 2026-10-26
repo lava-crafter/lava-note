@@ -19,6 +19,7 @@ class RecentTaskTileService : TileService() {
                 qsTile?.apply {
                     label = getString(R.string.task_shortcut_title)
                     if (Build.VERSION.SDK_INT >= 29) subtitle = board.name
+                    if (Build.VERSION.SDK_INT >= 34) activityLaunchForClick = taskShortcutPendingIntent(this@RecentTaskTileService)
                     state = Tile.STATE_INACTIVE
                     updateTile()
                 }
@@ -29,12 +30,11 @@ class RecentTaskTileService : TileService() {
     @Suppress("DEPRECATION")
     override fun onClick() {
         super.onClick()
-        android.util.Log.i("TaskShortcutProbe", "[DEBUG-phase8] tile click locked=$isLocked")
-        val open = Runnable {
-            android.util.Log.i("TaskShortcutProbe", "[DEBUG-phase8] unlock callback launching")
-            if (Build.VERSION.SDK_INT >= 34) startActivityAndCollapse(taskShortcutPendingIntent(this))
-            else startActivityAndCollapse(taskShortcutIntent(this))
+        if (Build.VERSION.SDK_INT >= 34) {
+            startActivityAndCollapse(taskShortcutPendingIntent(this))
+            return
         }
+        val open = Runnable { startActivityAndCollapse(taskShortcutIntent(this)) }
         if (isLocked) unlockAndRun(open) else open.run()
     }
     override fun onDestroy() { scope.cancel(); super.onDestroy() }

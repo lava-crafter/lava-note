@@ -113,11 +113,12 @@ class TaskShortcutTest {
         try {
             platform.locked = true
             service.onClick()
-            assertTrue(platform.unlockRequested)
             if (android.os.Build.VERSION.SDK_INT >= 34) {
+                assertFalse(platform.unlockRequested)
                 assertNotNull(platform.pending); assertNull(platform.intent)
                 assertEquals(OPEN_RECENT_TASK_BOARD, shadowOf(platform.pending!!).savedIntent.action)
             } else {
+                assertTrue(platform.unlockRequested)
                 assertNotNull(platform.intent); assertNull(platform.pending)
                 assertEquals(OPEN_RECENT_TASK_BOARD, platform.intent!!.action)
             }
