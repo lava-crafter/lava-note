@@ -35,10 +35,12 @@ internal fun PageThumbnailColumn(
 ) {
     val state = rememberLazyListState()
     val latestCurrent by rememberUpdatedState(currentPageId)
-    LaunchedEffect(pageIds) {
-        if (pageIds.isEmpty()) return@LaunchedEffect
+    val latestPageIds by rememberUpdatedState(pageIds)
+    // Center once when pages first appear; reorders, inserts and deletes must not yank the list back.
+    LaunchedEffect(pageIds.isNotEmpty()) {
+        if (latestPageIds.isEmpty()) return@LaunchedEffect
         val id = snapshotFlow { latestCurrent }.first { it != null } ?: return@LaunchedEffect
-        val index = pageIds.indexOf(id)
+        val index = latestPageIds.indexOf(id)
         if (index < 0) return@LaunchedEffect
         // The settings row occupies index zero. Measure the actual page row before centering it.
         state.scrollToItem(index + 1)
@@ -76,9 +78,12 @@ private fun PagesScrollbar(state: LazyListState) {
     val trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.15f)
     val thumbColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
     val description = stringResource(R.string.pages_scrollbar)
+    // Gesture handlers keep the first composition's closure, so read the item count when scrolling.
     fun scrollTo(value: Float) {
         scrollJob?.cancel()
         scrollJob = scope.launch {
+            val count = state.layoutInfo.totalItemsCount
+            if (count == 0) return@launch
             if (value >= 1f) {
                 state.scrollToItem(count - 1)
                 return@launch

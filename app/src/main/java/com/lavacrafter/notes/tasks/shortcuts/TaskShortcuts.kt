@@ -10,11 +10,13 @@ import android.content.Intent
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.service.quicksettings.TileService
+import android.util.Log
 import android.widget.Toast
 import com.lavacrafter.notes.MainActivity
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.tasks.TaskViewPreferences
 import com.lavacrafter.notes.tasks.domain.TaskSnapshot
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
 
 const val OPEN_RECENT_TASK_BOARD = "com.lavacrafter.notes.OPEN_RECENT_TASK_BOARD"
@@ -55,7 +57,11 @@ internal suspend fun observeTaskShortcuts(context: Context, container: com.lavac
         container.taskViewPreferences.values.map { it.selectedBoardId }.distinctUntilChanged(),
         container.appPreferences.isDarkMode.distinctUntilChanged(), container.appPreferences.accentColor.distinctUntilChanged()
     ) { _, _, _, _ -> Unit }.collect {
-        RecentTaskWidget.update(context)
-        TileService.requestListeningState(context, ComponentName(context, RecentTaskTileService::class.java))
+        // One failed refresh must not end the observer; the next change retries it.
+        try {
+            RecentTaskWidget.update(context)
+            TileService.requestListeningState(context, ComponentName(context, RecentTaskTileService::class.java))
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { Log.e("LavaNote", "Failed to refresh task shortcuts", failure) }
     }
 }

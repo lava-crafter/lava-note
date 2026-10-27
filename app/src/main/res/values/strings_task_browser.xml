@@ -41,6 +41,7 @@
     <string name="task_filters_completion">Completion</string>
     <string name="task_filters_highlight">Highlight by date</string>
     <string name="task_filters_tags">Required tags</string>
+    <string name="task_filters_clear_tags">Clear tags</string>
     <string name="task_selection_all_short">Select all</string>
     <string name="task_selection_count_short">%1$d / %2$d</string>
 </resources>

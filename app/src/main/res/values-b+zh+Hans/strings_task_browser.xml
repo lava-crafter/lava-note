@@ -41,6 +41,7 @@
     <string name="task_filters_completion">完成状态</string>
     <string name="task_filters_highlight">按日期高亮</string>
     <string name="task_filters_tags">包含标签</string>
+    <string name="task_filters_clear_tags">清除标签</string>
     <string name="task_selection_all_short">全选</string>
     <string name="task_selection_count_short">已选 %1$d / %2$d</string>
 </resources>

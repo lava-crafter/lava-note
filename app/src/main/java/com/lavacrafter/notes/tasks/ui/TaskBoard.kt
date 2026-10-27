@@ -38,7 +38,7 @@ import kotlin.math.roundToInt
 
 @Composable
 internal fun TaskBoard(state: TaskBrowserState, controller: TaskDragController, columns: List<ProjectedColumn>, cardWidth: Dp,
-    time: TaskTime, enabled: Boolean, onNew: (String) -> Unit, onDrop: (TaskDrop) -> Unit,
+    time: TaskTime, enabled: Boolean, onNew: (String) -> Unit, onDrop: (TaskDrop) -> Unit, contentBottom: Dp,
     modifier: Modifier = Modifier, card: @Composable (String, ProjectedTask, Modifier) -> Unit) {
     val row = rememberLazyListState()
     val slop = LocalViewConfiguration.current.touchSlop
@@ -125,7 +125,7 @@ internal fun TaskBoard(state: TaskBrowserState, controller: TaskDragController, 
                         if (enabled) IconButton(onClick = { onNew(column.key) }) { Icon(Icons.Default.Add, contentDescription = stringResource(R.string.task_browser_new)) }
                     }
                     LazyColumn(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { controller.listBounds[column.key] = it.boundsInRoot() },
-                        state = list, contentPadding = PaddingValues(bottom = 104.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        state = list, contentPadding = PaddingValues(bottom = contentBottom), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(column.tasks, key = { "${column.key}:${it.task.id}" }) { item ->
                             val key = TaskDragController.CardKey(column.key, item.task.id)
                             DisposableEffect(key) { onDispose { controller.cardBounds.remove(key) } }

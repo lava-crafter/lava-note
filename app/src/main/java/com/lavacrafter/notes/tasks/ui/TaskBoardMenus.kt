@@ -23,7 +23,8 @@ import com.lavacrafter.notes.ui.design.component.*
 internal fun TaskBoardMenu(snapshot: TaskSnapshot?, selected: String?, busy: Boolean,
     onSelect: (String) -> Unit, onCreate: () -> Unit, modifier: Modifier = Modifier) {
     var expanded by remember { mutableStateOf(false) }
-    Box(modifier) {
+    // Wraps its label by default; the button fills only the width a caller assigns (e.g. a weight).
+    Box(modifier.width(IntrinsicSize.Max)) {
         OutlinedButton(onClick = { expanded = true }, enabled = !busy, contentPadding = PaddingValues(horizontal = 12.dp), modifier = Modifier.fillMaxWidth().testTag("task-board-menu")) {
             Text(snapshot?.boards?.get(selected)?.name ?: stringResource(R.string.task_browser_title), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Icon(Icons.Default.ArrowDropDown, null, Modifier.size(18.dp))
@@ -47,7 +48,7 @@ internal fun taskSortLabel(sort: TaskSort): Int = when (sort) {
 internal fun TaskSortMenu(sort: TaskSort, busy: Boolean, onSelect: (TaskSort) -> Unit, modifier: Modifier = Modifier, compact: Boolean = false) {
     var expanded by remember { mutableStateOf(false) }
     val description = stringResource(R.string.task_sort_current, stringResource(taskSortLabel(sort)))
-    Box(modifier) {
+    Box(modifier.width(IntrinsicSize.Max)) {
         OutlinedButton(onClick = { expanded = true }, enabled = !busy, contentPadding = PaddingValues(horizontal = 12.dp), modifier = Modifier.fillMaxWidth().testTag("task-sort-menu").semantics { contentDescription = description }) {
             Text(if (compact) stringResource(taskSortLabel(sort)) else description, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }

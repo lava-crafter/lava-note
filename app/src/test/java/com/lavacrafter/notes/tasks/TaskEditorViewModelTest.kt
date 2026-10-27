@@ -138,7 +138,8 @@ class TaskEditorViewModelTest {
         val broken = object : TaskDraftStore {
             var cleared = false
             override suspend fun load(sessionId: String): TaskEditorSession? { if (!cleared) error("Corrupt draft"); return null }
-            override suspend fun recover(taskId: String?, boardId: String?, prefillTarget: ObjectIdentity?): TaskEditorSession? = null
+            override suspend fun recover(taskId: String?, boardId: String?, prefillTarget: ObjectIdentity?,
+                columnKey: String?, excluding: Set<String>): TaskEditorSession? = null
             override suspend fun save(session: TaskEditorSession) = Unit
             override suspend fun clear(sessionId: String, throughRevision: Long) { cleared = true }
         }
@@ -167,7 +168,8 @@ class TaskEditorViewModelTest {
         var cleared = false
         val broken = object : TaskDraftStore {
             override suspend fun load(sessionId: String): TaskEditorSession? = error("Unknown draft version")
-            override suspend fun recover(taskId: String?, boardId: String?, prefillTarget: ObjectIdentity?): TaskEditorSession? = null
+            override suspend fun recover(taskId: String?, boardId: String?, prefillTarget: ObjectIdentity?,
+                columnKey: String?, excluding: Set<String>): TaskEditorSession? = null
             override suspend fun save(session: TaskEditorSession) = Unit
             override suspend fun clear(sessionId: String, throughRevision: Long) { cleared = true }
         }

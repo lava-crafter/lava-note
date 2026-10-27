@@ -38,6 +38,8 @@ import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.library.BrowserNote
 import com.lavacrafter.notes.library.NoteBrowserModel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
 fun NoteBrowser(
@@ -91,13 +93,16 @@ fun NoteBrowser(
             }
         }
     }
+    val latestKeys by rememberUpdatedState(visibleKeys)
     // Run when the selected identity or its hierarchy changes, never on a user's scroll.
     LaunchedEffect(currentNoteId, ancestors, model.notes.firstOrNull { it.id == currentNoteId }?.folderId) {
-        if (!searching) {
-            val recentIndex = visibleKeys.indexOf("recent:$currentNoteId")
-            val index = if (recentIndex >= 0) recentIndex else visibleKeys.indexOf("note:$currentNoteId")
-            if (index >= 0) listState.scrollToItem(index)
-        }
+        if (searching || currentNoteId == null) return@LaunchedEffect
+        // The effect above un-collapses ancestors, so the row only appears in a later composition.
+        val keys = withTimeoutOrNull(1_000) {
+            snapshotFlow { latestKeys }.first { "recent:$currentNoteId" in it || "note:$currentNoteId" in it }
+        } ?: return@LaunchedEffect
+        val recentIndex = keys.indexOf("recent:$currentNoteId")
+        listState.scrollToItem(if (recentIndex >= 0) recentIndex else keys.indexOf("note:$currentNoteId"))
     }
     Column(modifier.fillMaxSize()) {
         if (!foldersOnly) OutlinedTextField(

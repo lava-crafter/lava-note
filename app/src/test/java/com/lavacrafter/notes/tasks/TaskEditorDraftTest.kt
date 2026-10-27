@@ -128,6 +128,28 @@ class TaskEditorDraftTest {
         assertTrue(file.readText().contains("\"schemaVersion\":99"))
     }
 
+    @Test fun freshEntryDiscoveryKeepsColumnsApartAndSkipsLiveSessions() = runBlocking {
+        val columnA = TaskEditorSession("a", creationId = "a-creation", boardId = "b", columnKey = "A", value = TaskEditValues(description = "in A"))
+        val existing = TaskEditorSession("live", taskId = "task", creationId = "c", baseline = TaskEditValues(title = "Old"),
+            value = TaskEditValues(title = "Edited"))
+        store.save(columnA); store.save(existing)
+        val fresh = FileTaskDraftStore(root)
+        assertEquals(columnA, fresh.recover(null, "b", null, columnKey = "A"))
+        assertNull(fresh.recover(null, "b", null, columnKey = "B"))
+        assertNull(fresh.recover(null, "b", null))
+        assertNull(fresh.recover("task", null, null, excluding = setOf("live")))
+        assertEquals(existing, fresh.recover("task", null, null))
+    }
+
+    @Test fun unreadableUnrelatedDraftDoesNotBlockFreshEntryDiscovery() = runBlocking {
+        val original = session().copy(boardId = "b")
+        store.save(original)
+        java.io.File(root, "0".repeat(64) + ".json").writeText("not json")
+        java.io.File(root, "1".repeat(64) + ".json").writeText("""{"sessionId":{"nested":true}}""")
+        assertEquals(original, FileTaskDraftStore(root).recover(null, "b", null))
+        assertNull(FileTaskDraftStore(root).recover(null, "other", null))
+    }
+
     @Test fun newerCleanLegacySessionCannotHideAnUnfinishedDraft() = runBlocking {
         val baseline = TaskEditValues(title = "Formal")
         val dirty = TaskEditorSession("unfinished", taskId = "task", creationId = "c", baseline = baseline, value = baseline.copy(description = "Keep me"))

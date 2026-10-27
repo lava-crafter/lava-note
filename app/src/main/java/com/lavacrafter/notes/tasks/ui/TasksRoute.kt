@@ -33,6 +33,10 @@ fun TasksRoute(viewModel: TasksViewModel, factory: AppViewModelFactory, windowCl
     val editor: TaskEditorViewModel? = request?.let {
         viewModel(key = "task-editor:${it.sessionId}", factory = factory.taskEditorFactory(it))
     }
+    if (editor != null && request != null) DisposableEffect(editor) {
+        // A dropped request (e.g. a shortcut switching boards) orphans the editor in this route's store.
+        onDispose { if (viewModel.state.value.session.editor?.sessionId != request.sessionId) editor.abandon() }
+    }
     fun switchEditor(action: () -> Unit) {
         if (editor?.state?.value?.busy == true) return
         if (editor != null) { afterClose = action; editor.requestLeave(EditorAction.Close) } else action()

@@ -128,7 +128,9 @@ fun TaskEditorScreen(
                 MarkdownBody(value.description, { requestLeaveSafely(EditorAction.OpenWebLink(it)) }, "task-detail-description")
                 if (value.materialsEnabled) {
                     Text(stringResource(com.lavacrafter.notes.R.string.task_editor_materials), style = MaterialTheme.typography.titleMedium)
-                    MarkdownBody(value.materials, { requestLeaveSafely(EditorAction.OpenWebLink(it)) }, "task-detail-materials")
+                    // Upgraded materials stay PLAIN until edited; rendering them as Markdown would reinterpret the text.
+                    if (value.materialsFormat == TextFormat.MARKDOWN) MarkdownBody(value.materials, { requestLeaveSafely(EditorAction.OpenWebLink(it)) }, "task-detail-materials")
+                    else PlainTextContent(value.materials, { requestLeaveSafely(EditorAction.OpenWebLink(it)) }, Modifier.fillMaxWidth().testTag("task-detail-materials"))
                 }
                 value.dueAtUtcMillis?.let { due -> Text(if (value.dueDateOnly) time.dateOf(due).toString() else Instant.ofEpochMilli(due).atZone(time.zone()).toLocalDateTime().toString().replace('T', ' ')) }
                 state.snapshot?.tags?.values?.filter { it.id in value.tagIds }?.let { tags ->

@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -33,8 +34,9 @@ internal fun TaskBrowserToolbar(state: TaskBrowserState, onBack: () -> Unit, onB
     onFilters: () -> Unit, onSelectMode: () -> Unit, onManage: () -> Unit) {
     var more by remember { mutableStateOf(false) }
     val session = state.session
+    // Highlight only dims tasks and has its own on-screen chip, so it isn't counted as a filter.
     val activeFilters = (if (session.search.isNotBlank()) 1 else 0) + session.requiredTagIds.size +
-        (if (session.completed != null) 1 else 0) + (if (session.highlight != null) 1 else 0)
+        (if (session.completed != null) 1 else 0)
     Column(Modifier.fillMaxWidth().testTag("task-toolbar"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack, modifier = Modifier.testTag("task-back")) {
@@ -78,11 +80,21 @@ private fun TaskViewMenu(state: TaskBrowserState, onView: (TaskViewMode, String?
             Text(stringResource(label(state.view.mode)), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         LavaMenu(expanded, { expanded = false }, actions = TaskViewMode.entries.map { mode ->
-            LavaContextAction(mode.name, stringResource(label(mode)), { onView(mode, null) }, selectable = true,
-                selected = state.view.mode == mode, children = if (mode == TaskViewMode.GROUPED) state.snapshot?.groups?.values.orEmpty().map { group ->
-                    LavaContextAction("group:${group.id}", group.name, { onView(mode, group.id) }, selectable = true,
-                        selected = state.view.mode == mode && state.view.groupId == group.id)
-                } else emptyList())
+            val current = state.view.mode == mode
+            if (mode != TaskViewMode.GROUPED) LavaContextAction(mode.name, stringResource(label(mode)), { onView(mode, null) },
+                selectable = true, selected = current)
+            else {
+                val groups = state.snapshot?.groups?.values.orEmpty()
+                // A submenu parent can't render the selectable style, so mark the current mode explicitly.
+                // Grouping needs a group: without any, the entry is disabled rather than opening an empty view.
+                LavaContextAction(mode.name, stringResource(label(mode)), {}, enabled = groups.isNotEmpty(),
+                    leadingIcon = if (current) { { Icon(Icons.Default.Check, null) } } else null,
+                    modifier = Modifier.semantics { selected = current },
+                    children = groups.map { group ->
+                        LavaContextAction("group:${group.id}", group.name, { onView(mode, group.id) }, selectable = true,
+                            selected = current && state.view.groupId == group.id)
+                    })
+            }
         })
     }
 }
@@ -120,8 +132,9 @@ internal fun TaskSelectionToolbar(selected: Int, total: Int, busy: Boolean, onEx
 @Composable
 internal fun TaskFiltersSheet(state: TaskBrowserState, time: TaskTime, date: String, dateError: Boolean,
     onDate: (String) -> Unit, onSetDate: () -> Unit, onSearch: (String) -> Unit, onTags: (Set<String>) -> Unit,
-    onCompleted: (Boolean?) -> Unit, onHighlight: (DateHighlight) -> Unit, onDismiss: () -> Unit) {
+    onCompleted: (Boolean?) -> Unit, onHighlight: (DateHighlight) -> Unit, onDismissError: () -> Unit, onDismiss: () -> Unit) {
     val session = state.session
+    val snapshot = state.snapshot
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
@@ -129,6 +142,13 @@ internal fun TaskFiltersSheet(state: TaskBrowserState, time: TaskTime, date: Str
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.task_browser_filters), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 TextButton(onClick = onDismiss, modifier = Modifier.testTag("task-filters-done")) { Text(stringResource(R.string.task_filters_done)) }
+            }
+            // The screen's Snackbar would sit behind this sheet's scrim.
+            state.error?.let { error ->
+                Row(Modifier.fillMaxWidth().testTag("task-filters-error"), verticalAlignment = Alignment.CenterVertically) {
+                    Text(error, Modifier.weight(1f), color = MaterialTheme.colorScheme.error, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    TextButton(onClick = onDismissError) { Text(stringResource(R.string.task_browser_dismiss)) }
+                }
             }
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -157,11 +177,21 @@ internal fun TaskFiltersSheet(state: TaskBrowserState, time: TaskTime, date: Str
                 session.highlight?.let { Text(stringResource(R.string.task_browser_highlight_label,
                     if (it == "today") time.today().toString() else it), style = MaterialTheme.typography.bodySmall) }
                 HorizontalDivider()
-                Text(stringResource(R.string.task_filters_tags), style = MaterialTheme.typography.titleSmall)
-                state.snapshot?.groups?.values?.forEach { group ->
-                    Text(group.name, style = MaterialTheme.typography.labelLarge)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.task_filters_tags), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                    // Persisted ids may outlive their tag, leaving no chip to untoggle; this always clears them.
+                    if (session.requiredTagIds.isNotEmpty()) TextButton(onClick = { onTags(emptySet()) },
+                        modifier = Modifier.testTag("task-filter-tags-clear")) { Text(stringResource(R.string.task_filters_clear_tags)) }
+                }
+                val tags = snapshot?.tags?.values.orEmpty()
+                val groups = snapshot?.groups.orEmpty()
+                // Tags whose group is missing still get a chip, under no heading; empty groups get no heading.
+                (groups.values.map { it.name to it.id } + (null to null)).forEach { (name, groupId) ->
+                    val grouped = tags.filter { if (groupId == null) it.groupId !in groups else it.groupId == groupId }
+                    if (grouped.isEmpty()) return@forEach
+                    name?.let { Text(it, style = MaterialTheme.typography.labelLarge) }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        state.snapshot.tags.values.filter { it.groupId == group.id }.forEach { tag ->
+                        grouped.forEach { tag ->
                             FilterChip(tag.id in session.requiredTagIds, { onTags(if (tag.id in session.requiredTagIds) session.requiredTagIds - tag.id else session.requiredTagIds + tag.id) },
                                 label = { Text(tag.name + if (tag.enabled) "" else " · " + stringResource(R.string.task_browser_disabled)) })
                         }

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -21,6 +22,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.semantics
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.tasks.*
@@ -47,12 +51,23 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
   var selecting by rememberSaveable(session.boardId, state.view.mode) { mutableStateOf(false) }
   var selected by rememberSaveable(session.boardId, state.view.mode) { mutableStateOf(emptyList<String>()) }
   var batchIds by remember { mutableStateOf<Set<String>?>(null) }
-  LaunchedEffect(state.batchRevision) { if (state.batchRevision > 0) { batchIds = null; selected = emptyList(); selecting = false } }
+  // Only a batch completed since the last composition ends selection; recreation must keep restored selection.
+  var handledBatch by rememberSaveable { mutableLongStateOf(state.batchRevision) }
+  LaunchedEffect(state.batchRevision) {
+      if (state.batchRevision != handledBatch) { handledBatch = state.batchRevision; batchIds = null; selected = emptyList(); selecting = false }
+  }
+  var fabHeight by remember { mutableIntStateOf(0) }
+  val density = LocalDensity.current
   val visibleIds = state.columns.flatMap { it.tasks }.map { it.task.id }.toSet()
   val selectedIds = selected.toSet().intersect(visibleIds)
   LaunchedEffect(visibleIds, state.loading) { if (!state.loading) selected = selected.filter { it in visibleIds } }
   LaunchedEffect(session.boardId, state.view) { batchIds = null }
   fun toggle(id: String) { selected = if (id in selected) selected - id else selected + id }
+  val fabAvailable = !selecting && state.view.mode != TaskViewMode.TRASH
+  val fabVisible = fabAvailable && dragController.active == null
+  // Content and the Snackbar clear the measured FAB (font scale and navigation insets included), not a fixed guess.
+  // Hiding the FAB during a drag keeps the clearance so drop targets don't shift.
+  val fabClearance = if (fabAvailable) with(density) { fabHeight.toDp() } else 0.dp
  Surface(Modifier.fillMaxSize(), color=MaterialTheme.colorScheme.surface) {
  BoxWithConstraints(Modifier.fillMaxSize()) {
  val cardWidth=when { maxWidth<300.dp -> maxWidth; windowClass.width.name=="COMPACT" -> (maxWidth*.85f).coerceAtLeast(280.dp); else -> maxWidth.coerceIn(300.dp,360.dp) }
@@ -65,6 +80,13 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
       TaskBrowserToolbar(state, onBack, onSelectBoard, { creatingBoard = true }, onView, onSort,
           { filtersOpen = true }, { selecting = true; selected = emptyList() }, onManage)
   }
+  session.highlight?.takeIf { state.view.mode != TaskViewMode.TRASH }?.let { highlight ->
+      InputChip(selected = true, onClick = { onHighlight(DateHighlight.None) }, enabled = !state.busy,
+          label = { Text(stringResource(R.string.task_browser_highlight_label, if (highlight == "today") time.today().toString() else highlight),
+              maxLines = 1, overflow = TextOverflow.Ellipsis) },
+          trailingIcon = { Icon(Icons.Default.Close, stringResource(R.string.task_browser_clear), Modifier.size(InputChipDefaults.IconSize)) },
+          modifier = Modifier.testTag("task-highlight-chip"))
+  }
   if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
   val columns=if(state.view.mode==TaskViewMode.TRASH) listOf(ProjectedColumn("trash",stringResource(R.string.task_browser_trash),state.trash.map{ProjectedTask(it,false,emptySet())})) else state.columns
    states.SaveableStateProvider("${session.boardId}:${state.view.mode}:${state.view.groupId}:${if(state.view.mode == TaskViewMode.BOARD) state.board?.activeScope else ""}") {
@@ -73,7 +95,7 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
              item.task.id in selectedIds, { toggle(item.task.id) })
     }
     if(state.view.mode == TaskViewMode.GROUPED) {
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("task-grouped-list"), contentPadding = PaddingValues(bottom = 104.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("task-grouped-list"), contentPadding = PaddingValues(bottom = fabClearance + 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             columns.forEach { col ->
                 item(key = "group:${col.key}") {
                     Text(if(col.key == TaskScopes.FALLBACK) stringResource(R.string.task_management_fallback) else col.title,
@@ -84,14 +106,15 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
         }
     } else {
      TaskBoard(state, dragController, columns, cardWidth, time, !selecting && !state.busy && state.view.mode == TaskViewMode.BOARD,
-         onNew, onDrop, Modifier.weight(1f).fillMaxWidth(), card)
+         onNew, onDrop, fabClearance + 8.dp, Modifier.weight(1f).fillMaxWidth(), card)
    }
   }
   }
    BackHandler(enabled = selecting) { selecting = false; selected = emptyList() }
-   if (!selecting && state.view.mode != TaskViewMode.TRASH && dragController.active == null) {
+   if (fabVisible) {
        Button(onClick = { onNew(null) }, enabled = !state.busy,
-           modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).navigationBarsPadding().testTag("task-new"),
+           modifier = Modifier.align(Alignment.BottomEnd).onSizeChanged { fabHeight = it.height }
+               .padding(16.dp).navigationBarsPadding().testTag("task-new"),
            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
            elevation = ButtonDefaults.elevatedButtonElevation()) {
            Icon(Icons.Default.Add, contentDescription = null)
@@ -104,9 +127,11 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
            val date = runCatching { LocalDate.parse(dateInput) }.getOrNull()
            dateError = date == null
            if (date != null) onHighlight(DateHighlight.Selected(date))
-       }, onSearch, onTags, onCompleted, onHighlight, { filtersOpen = false })
-   state.error?.let { error ->
-       Snackbar(Modifier.align(Alignment.BottomCenter).padding(12.dp).padding(bottom = if (selecting) 0.dp else 88.dp),
+       }, onSearch, onTags, onCompleted, onHighlight, onDismissError, { filtersOpen = false })
+   // The sheet and the dialogs show errors themselves; a Snackbar would sit behind their scrim.
+   state.error?.takeIf { !filtersOpen && !creatingBoard && batchIds == null }?.let { error ->
+       Snackbar(Modifier.align(Alignment.BottomCenter)
+           .then(if (fabAvailable) Modifier.padding(bottom = fabClearance) else Modifier.navigationBarsPadding()).padding(12.dp),
            action = { TextButton(onClick = onDismissError) { Text(stringResource(R.string.task_browser_dismiss)) } }) {
            Text(error, maxLines = 3)
        }

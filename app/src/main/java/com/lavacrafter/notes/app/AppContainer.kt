@@ -112,7 +112,8 @@ class AppContainer(context: Context) {
         targetPresentations = targetPresentations,
     )
 
-    private val shortcutScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+    private val shortcutScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO +
+        kotlinx.coroutines.CoroutineExceptionHandler { _, error -> Log.e("LavaNote", "Task shortcut observer stopped", error) })
     fun startTaskShortcuts() {
         shortcutScope.launch { com.lavacrafter.notes.tasks.shortcuts.observeTaskShortcuts(applicationContext, this@AppContainer) }
     }

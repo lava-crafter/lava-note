@@ -18,7 +18,9 @@ import com.lavacrafter.notes.tasks.domain.TextFormat
 
 interface TaskDraftStore {
     suspend fun load(sessionId: String): TaskEditorSession?
-    suspend fun recover(taskId: String?, boardId: String?, prefillTarget: ObjectIdentity?): TaskEditorSession?
+    /** [excluding] holds sessions owned by live editors, which must never be handed to another editor. */
+    suspend fun recover(taskId: String?, boardId: String?, prefillTarget: ObjectIdentity?,
+        columnKey: String? = null, excluding: Set<String> = emptySet()): TaskEditorSession?
     suspend fun save(session: TaskEditorSession)
     suspend fun clear(sessionId: String, throughRevision: Long)
 }
@@ -67,18 +69,23 @@ class FileTaskDraftStore(private val directory: File) : TaskDraftStore {
         }
     }
     override suspend fun load(sessionId: String) = withContext(Dispatchers.IO) { mutex.withLock { read(sessionId) } }
-    override suspend fun recover(taskId: String?, boardId: String?, prefillTarget: ObjectIdentity?) = withContext(Dispatchers.IO) {
+    override suspend fun recover(taskId: String?, boardId: String?, prefillTarget: ObjectIdentity?,
+        columnKey: String?, excluding: Set<String>) = withContext(Dispatchers.IO) {
         mutex.withLock {
             directory.listFiles().orEmpty().map { File(it.path.removeSuffix(".bak")) }
                 .filter { it.extension == "json" }.distinctBy { it.path }
                 .sortedByDescending { maxOf(it.lastModified(), File(it.path + ".bak").lastModified()) }
                 .firstNotNullOfOrNull { candidate ->
-                    val fields = AtomicFile(candidate).openRead().bufferedReader().use { json.parseToJsonElement(it.readText()).jsonObject }
-                    val candidateTask = fields["taskId"]?.takeUnless { it == JsonNull }?.jsonPrimitive?.content
-                    val candidateBoard = fields["boardId"]?.takeUnless { it == JsonNull }?.jsonPrimitive?.content
-                    val candidatePrefill = fields["prefillTarget"]?.takeUnless { it == JsonNull }?.let { json.decodeFromJsonElement<ObjectIdentity>(it) }
-                    if (candidateTask == taskId && (taskId != null || (candidateBoard == boardId && candidatePrefill == prefillTarget)))
-                        read(fields.getValue("sessionId").jsonPrimitive.content)?.takeIf { it.baseline == null || it.value != it.baseline } else null
+                    // An unreadable draft of some other context must not block every editor; load() still reports it to its owner.
+                    val candidateSession = try {
+                        val fields = AtomicFile(candidate).openRead().bufferedReader().use { json.parseToJsonElement(it.readText()).jsonObject }
+                        fun text(key: String) = fields[key]?.takeUnless { it == JsonNull }?.jsonPrimitive?.content
+                        val candidatePrefill = fields["prefillTarget"]?.takeUnless { it == JsonNull }?.let { json.decodeFromJsonElement<ObjectIdentity>(it) }
+                        text("sessionId")?.takeIf { text("taskId") == taskId && (taskId != null ||
+                            (text("boardId") == boardId && text("columnKey") == columnKey && candidatePrefill == prefillTarget)) }
+                    } catch (_: Exception) { null }
+                    if (candidateSession != null && candidateSession !in excluding)
+                        read(candidateSession)?.takeIf { it.baseline == null || it.value != it.baseline } else null
                 }
         }
     }

@@ -44,7 +44,30 @@ class TaskEditorViewModel(
     private var debounceJob: Job? = null
     private val commits = Mutex()
 
-    init { operation { load() } }
+    private companion object {
+        // Sessions held by open editors; recovery must never let two editors share one draft.
+        val liveSessions = mutableSetOf<String>()
+    }
+    private var owned: String? = null
+    /** Moves this editor's claim to [id] (null releases it); false when another editor holds [id]. */
+    private fun own(id: String?): Boolean = synchronized(liveSessions) {
+        if (id != null && id != owned && !liveSessions.add(id)) return false
+        owned?.takeIf { it != id }?.let(liveSessions::remove)
+        owned = id
+        true
+    }
+
+    init {
+        own(sessionId)
+        operation { load() }
+    }
+    override fun onCleared() { own(null) }
+    /** The host dropped this editor without a leave (its draft is already flushed); free the draft for recovery. */
+    fun abandon() {
+        closed = true
+        debounceJob?.cancel()
+        own(null)
+    }
     private fun operation(block: suspend () -> Unit) = viewModelScope.launch {
         try { block() } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { _state.value = _state.value.copy(loading = false, error = failure.message ?: "Operation failed") }
@@ -52,7 +75,8 @@ class TaskEditorViewModel(
     private suspend fun load(recover: Boolean = true) {
         val loadingSessionId = sessionId
         val prefill = handle.get<String>("prefillTargetKind")?.let { kind -> handle.get<String>("prefillTargetId")?.let { ObjectIdentity(kind, it) } }
-        val restored = drafts.load(loadingSessionId) ?: if (recover) drafts.recover(handle["taskId"], handle["boardId"], prefill) else null
+        val restored = drafts.load(loadingSessionId) ?: if (recover) drafts.recover(handle["taskId"], handle["boardId"], prefill,
+            handle["columnKey"], excluding = synchronized(liveSessions) { liveSessions.toSet() })?.takeIf { own(it.sessionId) } else null
         val snapshot = repository.snapshot()
         val creationId = handle.get<String>("editor.creationId") ?: initialCreationId
         val taskId = handle.get<String>("taskId") ?: creationId.takeIf { it in snapshot.tasks }
@@ -77,7 +101,8 @@ class TaskEditorViewModel(
             TaskEditorSession(loadingSessionId, taskId, creationId, handle["boardId"], handle["columnKey"], base, value,
                 revision = handle.get<Long>("editor.revision") ?: 0, prefillTarget = prefill)
         }
-        if (closed || sessionId != loadingSessionId) return
+        if (closed) { own(null); return }
+        if (sessionId != loadingSessionId) return
         sessionId = session.sessionId
         handle["editor.sessionId"] = sessionId
         handle["editor.creationId"] = session.creationId
@@ -91,7 +116,8 @@ class TaskEditorViewModel(
                 (session.taskId == null || session.value != session.baseline || handle.get<Boolean>("editor.editing") == true),
             saveStatus = if (session.baseline == null || session.value != session.baseline) EditorSaveStatus.PENDING else EditorSaveStatus.SAVED)
         refreshTargets()
-        scheduleSave()
+        // Only a restored draft has edits to commit; an untouched new form must not report INVALID.
+        if (restored != null) scheduleSave()
     }
     private fun scheduleSave() {
         debounceJob?.cancel()
@@ -337,6 +363,8 @@ class TaskEditorViewModel(
         when (action) {
             EditorAction.Close -> {
                 closed = true
+                // Closed editors can linger in a route's store; let a later editor recover the retained draft.
+                own(null)
                 _events.send(TaskEditorEvent.Closed)
             }
             is EditorAction.OpenTarget -> {
@@ -365,7 +393,7 @@ class TaskEditorViewModel(
             commits.withLock {
               try {
                 drafts.clear(sessionId, Long.MAX_VALUE)
-                sessionId = UUID.randomUUID().toString().also { handle["editor.sessionId"] = it }
+                sessionId = UUID.randomUUID().toString().also { handle["editor.sessionId"] = it; own(it) }
                 handle["editor.creationId"] = UUID.randomUUID().toString()
                 handle["editor.revision"] = 0L
                 val snapshot = repository.snapshot()
