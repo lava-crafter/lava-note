@@ -9,7 +9,7 @@
     <string name="task_browser_confirm_delete">This task cannot be recovered after permanent deletion.</string>
     <string name="task_browser_cancel">Cancel</string>
     <string name="task_browser_title">Tasks</string><string name="task_browser_filters">Filters</string>
-    <string name="task_browser_hide_filters">Hide filters</string><string name="task_browser_date">Date (YYYY-MM-DD)</string>
+    <string name="task_browser_date">Date (YYYY-MM-DD)</string>
     <string name="task_browser_set">Set</string><string name="task_browser_invalid_date">Enter a valid date in YYYY-MM-DD format.</string>
     <string name="task_browser_board">Board</string><string name="task_browser_grouped">Grouped</string>
     <string name="task_browser_trash">Trash</string><string name="task_browser_sort">Sort</string>
@@ -17,4 +17,31 @@
     <string name="task_browser_sort_created">Created</string><string name="task_browser_sort_modified">Modified</string>
     <string name="task_browser_sort_title">Title</string><string name="task_browser_disabled">disabled</string>
     <string name="task_browser_highlight_label">Highlighted date: %1$s (other tasks remain visible)</string>
+    <string name="task_drag_cancel_here">Drag here to cancel</string>
+    <string name="task_drag_cancel_release">Release to cancel</string>
+    <string name="task_board_create">New board</string>
+    <string name="task_board_name">Board name</string>
+    <string name="task_sort_current">Sort: %1$s</string>
+    <string name="task_board_move_as_add">This task has no custom board. Moving will add it to the destination.</string>
+    <string name="task_board_keep_sources">Keep existing boards</string>
+    <string name="task_board_membership_preview">%1$s → %2$s</string>
+    <string name="task_board_remove_named">Remove from %1$s</string>
+    <string name="task_batch_preview">%1$d selected · %2$s</string>
+    <string name="task_shortcut_title">Recent task board</string>
+    <string name="task_shortcut_description">Open your most recently used task board</string>
+    <string name="task_shortcut_add_tile">Add Quick Settings tile</string>
+    <string name="task_shortcut_add_widget">Add home screen widget</string>
+    <string name="task_shortcut_added">Tile is available in Quick Settings</string>
+    <string name="task_shortcut_not_added">Tile was not added</string>
+    <string name="task_shortcut_tile_manual">Open Quick Settings, tap Edit and drag Recent task board into the panel.</string>
+    <string name="task_shortcut_widget_manual">Touch and hold your home screen, choose Widgets, then Recent task board.</string>
+    <string name="task_browser_back">Back</string>
+    <string name="task_browser_more">Board actions</string>
+    <string name="task_filters_done">Done</string>
+    <string name="task_filters_completion">Completion</string>
+    <string name="task_filters_highlight">Highlight by date</string>
+    <string name="task_filters_tags">Required tags</string>
+    <string name="task_filters_clear_tags">Clear tags</string>
+    <string name="task_selection_all_short">Select all</string>
+    <string name="task_selection_count_short">%1$d / %2$d</string>
 </resources>

@@ -12,7 +12,7 @@ data class EditorLink(val id: String? = null, val target: ObjectIdentity, val ro
 data class TaskEditValues(
     val title: String = "",
     val description: String = "",
-    val descriptionFormat: TextFormat = TextFormat.PLAIN,
+    val descriptionFormat: TextFormat = TextFormat.MARKDOWN,
     val materials: String = "",
     val materialsFormat: TextFormat = TextFormat.PLAIN,
     val dueAtUtcMillis: Long? = null,
@@ -22,16 +22,18 @@ data class TaskEditValues(
     /** Unapplied form inputs are draft state too; invalid input must survive process recovery. */
     val dueDateInput: String? = null,
     val dueTimeInput: String? = null,
+    val materialsEnabled: Boolean = false,
 ) {
     companion object {
-        fun from(snapshot: TaskSnapshot, id: String): TaskEditValues {
+        fun from(snapshot: TaskSnapshot, id: String, includeDeleted: Boolean = false): TaskEditValues {
             val task = requireNotNull(snapshot.tasks[id]) { "Task no longer exists" }
-            require(task.deletedAtUtcMillis == null) { "Task is in Trash" }
-            return TaskEditValues(task.title, task.description, task.descriptionFormat, task.materials,
+            require(includeDeleted || task.deletedAtUtcMillis == null) { "Task is in Trash" }
+            return TaskEditValues(task.title, task.description, TextFormat.MARKDOWN, task.materials,
                 task.materialsFormat, task.dueAtUtcMillis, task.dueDateOnly,
                 snapshot.assignments.filter { it.taskId == id }.mapTo(linkedSetOf()) { it.tagId },
                 snapshot.references.filter { it.source == ObjectIdentity(ObjectKinds.TASK, id) }
-                    .sortedWith(compareBy({ it.role }, { it.id })).map { EditorLink(it.id, it.target, it.role, it.invalidated) })
+                    .sortedWith(compareBy({ it.role }, { it.id })).map { EditorLink(it.id, it.target, it.role, it.invalidated) },
+                materialsEnabled = task.materialsEnabled)
         }
     }
 }
@@ -47,6 +49,7 @@ data class TaskEditorSession(
     val value: TaskEditValues,
     val revision: Long = 0,
     val schemaVersion: Int = 1,
+    val prefillTarget: ObjectIdentity? = null,
 )
 
 data class EditorResolvedLink(val link: EditorLink, val target: ResolvedTarget)
@@ -55,9 +58,21 @@ sealed interface EditorAction {
     data class OpenTarget(val link: EditorLink) : EditorAction
     data class OpenWebLink(val url: String) : EditorAction
 }
-enum class LeaveChoice { SAVE, DISCARD, STAY }
+sealed interface TaskDetailAction {
+    data object Complete : TaskDetailAction
+    data object Reopen : TaskDetailAction
+    data object Copy : TaskDetailAction
+    data object Delete : TaskDetailAction
+    data object Restore : TaskDetailAction
+    data object PermanentlyDelete : TaskDetailAction
+    data class CreateBoard(val name: String) : TaskDetailAction
+    data class Membership(val operation: TaskBatchOperation) : TaskDetailAction
+    data class Move(val drop: TaskDrop) : TaskDetailAction
+}
+enum class EditorSaveStatus { SAVED, PENDING, INVALID, FAILED, CONFLICT }
 sealed interface TaskEditorEvent {
     data class Saved(val taskId: String) : TaskEditorEvent
+    data object DraftRetained : TaskEditorEvent
     data object Closed : TaskEditorEvent
     data class OpenTarget(val target: ResolvedTarget) : TaskEditorEvent
     data class OpenWebLink(val url: String) : TaskEditorEvent
@@ -70,8 +85,11 @@ data class TaskEditorUiState(
     val error: String? = null,
     val conflicts: Set<String> = emptySet(),
     val resolvedLinks: List<EditorResolvedLink> = emptyList(),
-    val pendingAction: EditorAction? = null,
+    val editing: Boolean = true,
+    val saving: Boolean = false,
+    val saveStatus: EditorSaveStatus = EditorSaveStatus.SAVED,
 ) {
+    val trashed: Boolean get() = snapshot?.tasks?.get(session?.taskId)?.deletedAtUtcMillis != null
     val dirty: Boolean get() = session?.let { it.baseline == null || it.value != it.baseline } ?: false
 }
 

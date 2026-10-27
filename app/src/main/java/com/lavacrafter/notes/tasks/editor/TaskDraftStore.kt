@@ -11,10 +11,16 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.*
+import com.lavacrafter.notes.references.ObjectIdentity
+import com.lavacrafter.notes.tasks.domain.TaskLinkRoles
+import com.lavacrafter.notes.tasks.domain.TextFormat
 
 interface TaskDraftStore {
     suspend fun load(sessionId: String): TaskEditorSession?
+    /** [excluding] holds sessions owned by live editors, which must never be handed to another editor. */
+    suspend fun recover(taskId: String?, boardId: String?, prefillTarget: ObjectIdentity?,
+        columnKey: String? = null, excluding: Set<String> = emptySet()): TaskEditorSession?
     suspend fun save(session: TaskEditorSession)
     suspend fun clear(sessionId: String, throughRevision: Long)
 }
@@ -26,13 +32,22 @@ class FileTaskDraftStore(private val directory: File) : TaskDraftStore {
         val clearedThrough = mutableMapOf<String, Long>()
     }
     companion object {
-        // AppContainer is recreated with an Activity. Accepted old writes must share the new store's clear fence.
         private val coordinators = mutableMapOf<String, Coordination>()
     }
     private val coordination = synchronized(coordinators) { coordinators.getOrPut(directory.canonicalPath) { Coordination() } }
     private val mutex get() = coordination.mutex
     private val clearedThrough get() = coordination.clearedThrough
     private val json = Json { encodeDefaults = true }
+    private fun legacyValues(element: JsonElement): JsonElement {
+        if (element == JsonNull) return element
+        val fields = element.jsonObject
+        fields["descriptionFormat"]?.jsonPrimitive?.content?.let { TextFormat.valueOf(it) }
+        val enabled = fields["materialsEnabled"] ?: JsonPrimitive(
+            fields["materials"]?.jsonPrimitive?.content.orEmpty().isNotEmpty() ||
+                fields["links"]?.jsonArray.orEmpty().any { it.jsonObject["role"]?.jsonPrimitive?.content == TaskLinkRoles.MATERIAL },
+        )
+        return JsonObject(fields + ("materialsEnabled" to enabled) + ("descriptionFormat" to JsonPrimitive(TextFormat.MARKDOWN.name)))
+    }
     private fun file(id: String): File {
         require(id.isNotBlank())
         val name = MessageDigest.getInstance("SHA-256").digest(id.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
@@ -45,12 +60,35 @@ class FileTaskDraftStore(private val directory: File) : TaskDraftStore {
                 if (file.exists() || File(file.path + ".bak").exists()) throw missing
                 return null
             }
-        return json.decodeFromString<TaskEditorSession>(text).also {
+        val fields = json.parseToJsonElement(text).jsonObject
+        val compatible = JsonObject(fields + ("value" to legacyValues(fields.getValue("value"))) +
+            fields["baseline"]?.let { mapOf("baseline" to legacyValues(it)) }.orEmpty())
+        return json.decodeFromJsonElement<TaskEditorSession>(compatible).also {
             require(it.schemaVersion == 1) { "Unsupported task draft version: ${it.schemaVersion}" }
             require(it.sessionId == id && it.creationId.isNotBlank() && it.revision >= 0) { "Invalid task draft identity/revision" }
         }
     }
     override suspend fun load(sessionId: String) = withContext(Dispatchers.IO) { mutex.withLock { read(sessionId) } }
+    override suspend fun recover(taskId: String?, boardId: String?, prefillTarget: ObjectIdentity?,
+        columnKey: String?, excluding: Set<String>) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            directory.listFiles().orEmpty().map { File(it.path.removeSuffix(".bak")) }
+                .filter { it.extension == "json" }.distinctBy { it.path }
+                .sortedByDescending { maxOf(it.lastModified(), File(it.path + ".bak").lastModified()) }
+                .firstNotNullOfOrNull { candidate ->
+                    // An unreadable draft of some other context must not block every editor; load() still reports it to its owner.
+                    val candidateSession = try {
+                        val fields = AtomicFile(candidate).openRead().bufferedReader().use { json.parseToJsonElement(it.readText()).jsonObject }
+                        fun text(key: String) = fields[key]?.takeUnless { it == JsonNull }?.jsonPrimitive?.content
+                        val candidatePrefill = fields["prefillTarget"]?.takeUnless { it == JsonNull }?.let { json.decodeFromJsonElement<ObjectIdentity>(it) }
+                        text("sessionId")?.takeIf { text("taskId") == taskId && (taskId != null ||
+                            (text("boardId") == boardId && text("columnKey") == columnKey && candidatePrefill == prefillTarget)) }
+                    } catch (_: Exception) { null }
+                    if (candidateSession != null && candidateSession !in excluding)
+                        read(candidateSession)?.takeIf { it.baseline == null || it.value != it.baseline } else null
+                }
+        }
+    }
     override suspend fun save(session: TaskEditorSession) = withContext(NonCancellable + Dispatchers.IO) {
         mutex.withLock {
             require(session.schemaVersion == 1 && session.revision >= 0 && session.creationId.isNotBlank()) { "Invalid task draft version/identity/revision" }
@@ -60,7 +98,11 @@ class FileTaskDraftStore(private val directory: File) : TaskDraftStore {
             val atomic = AtomicFile(file(session.sessionId))
             val output = atomic.startWrite()
             try {
-                output.write(json.encodeToString(session).toByteArray(Charsets.UTF_8))
+                val normalized = session.copy(
+                    baseline = session.baseline?.copy(descriptionFormat = TextFormat.MARKDOWN),
+                    value = session.value.copy(descriptionFormat = TextFormat.MARKDOWN),
+                )
+                output.write(json.encodeToString(normalized).toByteArray(Charsets.UTF_8))
                 atomic.finishWrite(output)
             } catch (failure: Throwable) { atomic.failWrite(output); throw failure }
         }

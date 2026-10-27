@@ -14,6 +14,8 @@ import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class TaskEditorViewModel(
     private val repository: TaskRepository,
@@ -23,6 +25,7 @@ class TaskEditorViewModel(
     private val handle: SavedStateHandle,
     choiceSources: List<TargetChoiceSource>,
     val presentations: TargetPresentations,
+    recentOpenedNoteIds: Flow<List<Long>> = flowOf(emptyList()),
 ) : ViewModel() {
     val time = repository.time
     val linkPolicy = repository.linkPolicy
@@ -31,25 +34,60 @@ class TaskEditorViewModel(
     private val _events = Channel<TaskEditorEvent>(Channel.BUFFERED)
     val events = _events.receiveAsFlow()
     val folders: StateFlow<List<FolderEntity>> = library.folders.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val notes = library.allNotes.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val recentNoteIds = recentOpenedNoteIds.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val choices = targetChoices(choiceSources).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     private var sessionId = handle.get<String>("editor.sessionId") ?: UUID.randomUUID().toString().also { handle["editor.sessionId"] = it }
     private val initialCreationId = handle.get<String>("editor.creationId") ?: UUID.randomUUID().toString().also { handle["editor.creationId"] = it }
     private var closed = false
     private var targetJob: Job? = null
+    private var debounceJob: Job? = null
+    private val commits = Mutex()
 
-    init { operation { load() } }
+    private companion object {
+        // Sessions held by open editors; recovery must never let two editors share one draft.
+        val liveSessions = mutableSetOf<String>()
+    }
+    private var owned: String? = null
+    /** Moves this editor's claim to [id] (null releases it); false when another editor holds [id]. */
+    private fun own(id: String?): Boolean = synchronized(liveSessions) {
+        if (id != null && id != owned && !liveSessions.add(id)) return false
+        owned?.takeIf { it != id }?.let(liveSessions::remove)
+        owned = id
+        true
+    }
+
+    init {
+        own(sessionId)
+        operation { load() }
+    }
+    override fun onCleared() { own(null) }
+    /** The host dropped this editor without a leave (its draft is already flushed); free the draft for recovery. */
+    fun abandon() {
+        closed = true
+        debounceJob?.cancel()
+        own(null)
+    }
     private fun operation(block: suspend () -> Unit) = viewModelScope.launch {
         try { block() } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { _state.value = _state.value.copy(loading = false, error = failure.message ?: "Operation failed") }
     }
-    private suspend fun load() {
+    private suspend fun load(recover: Boolean = true) {
         val loadingSessionId = sessionId
-        val restored = drafts.load(loadingSessionId)
+        val prefill = handle.get<String>("prefillTargetKind")?.let { kind -> handle.get<String>("prefillTargetId")?.let { ObjectIdentity(kind, it) } }
+        val restored = drafts.load(loadingSessionId) ?: if (recover) drafts.recover(handle["taskId"], handle["boardId"], prefill,
+            handle["columnKey"], excluding = synchronized(liveSessions) { liveSessions.toSet() })?.takeIf { own(it.sessionId) } else null
         val snapshot = repository.snapshot()
         val creationId = handle.get<String>("editor.creationId") ?: initialCreationId
         val taskId = handle.get<String>("taskId") ?: creationId.takeIf { it in snapshot.tasks }
-        val session = restored ?: run {
-            val base = taskId?.let { TaskEditValues.from(snapshot, it) }
+        val recovered = restored?.let {
+            if (it.baseline != null && it.value == it.baseline) {
+                val latest = TaskEditValues.from(snapshot, requireNotNull(it.taskId), includeDeleted = true)
+                it.copy(baseline = latest, value = latest)
+            } else it
+        }
+        val session = recovered ?: run {
+            val base = taskId?.let { TaskEditValues.from(snapshot, it, includeDeleted = true) }
             var value = base ?: repository.editorSeed(handle["boardId"], handle["columnKey"])
             if (base == null) {
                 val kind = handle.get<String>("prefillTargetKind")
@@ -61,31 +99,51 @@ class TaskEditorViewModel(
                 }
             }
             TaskEditorSession(loadingSessionId, taskId, creationId, handle["boardId"], handle["columnKey"], base, value,
-                revision = handle.get<Long>("editor.revision") ?: 0)
+                revision = handle.get<Long>("editor.revision") ?: 0, prefillTarget = prefill)
         }
-        if (closed || sessionId != loadingSessionId) return
+        if (closed) { own(null); return }
+        if (sessionId != loadingSessionId) return
+        sessionId = session.sessionId
+        handle["editor.sessionId"] = sessionId
         handle["editor.creationId"] = session.creationId
         handle["editor.revision"] = session.revision
         // Persist a new creation identity before edits, making commit/cleanup recovery idempotent.
-        drafts.save(session)
-        if (closed || sessionId != loadingSessionId) return
-        _state.value = TaskEditorUiState(session = session, snapshot = snapshot, loading = false)
+        if (session.baseline == null || session.value != session.baseline) drafts.save(session)
+        else drafts.clear(sessionId, session.revision)
+        if (closed || sessionId != session.sessionId) return
+        _state.value = TaskEditorUiState(session = session, snapshot = snapshot, loading = false,
+            editing = snapshot.tasks[session.taskId]?.deletedAtUtcMillis == null &&
+                (session.taskId == null || session.value != session.baseline || handle.get<Boolean>("editor.editing") == true),
+            saveStatus = if (session.baseline == null || session.value != session.baseline) EditorSaveStatus.PENDING else EditorSaveStatus.SAVED)
         refreshTargets()
+        // Only a restored draft has edits to commit; an untouched new form must not report INVALID.
+        if (restored != null) scheduleSave()
+    }
+    private fun scheduleSave() {
+        debounceJob?.cancel()
+        debounceJob = viewModelScope.launch {
+            delay(500)
+            operation { commits.withLock { commitLatest() } }
+        }
     }
     fun edit(transform: (TaskEditValues) -> TaskEditValues) {
         val current = _state.value
         val session = current.session ?: return
-        if (closed || current.busy) return
+        if (closed || current.busy || current.trashed) return
         val value = transform(session.value)
         if (value == session.value) return
         val edited = session.copy(value = value, revision = session.revision + 1)
         handle["editor.revision"] = edited.revision
-        _state.value = current.copy(session = edited, error = null, conflicts = emptySet())
+        handle["editor.editing"] = true
+        _state.value = current.copy(session = edited, editing = true, error = null, saveStatus = if (current.conflicts.isEmpty()) EditorSaveStatus.PENDING else EditorSaveStatus.CONFLICT)
         operation { drafts.save(edited) }
+        scheduleSave()
         refreshTargets()
     }
     suspend fun flushDraft() {
-        try { _state.value.session?.takeIf { !closed }?.let { drafts.save(it) } }
+        try { _state.value.session?.takeIf { !closed }?.let {
+            if (_state.value.dirty) drafts.save(it) else drafts.clear(sessionId, it.revision)
+        } }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { reportFailure(failure) }
     }
@@ -111,6 +169,74 @@ class TaskEditorViewModel(
                     ResolvedTarget(link.target, null, TargetAvailability.MISSING) else targets.resolve(link.target)) }
             if (_state.value.session?.let { it.sessionId == session.sessionId && it.revision == session.revision } == true)
                 _state.value = _state.value.copy(resolvedLinks = resolved)
+        }
+    }
+    fun beginEditing() {
+        if (closed || _state.value.busy || _state.value.trashed) return
+        handle["editor.editing"] = true
+        _state.value = _state.value.copy(editing = true)
+    }
+    fun finishEditing() {
+        if (closed || _state.value.busy) return
+        debounceJob?.cancel()
+        operation {
+            commits.withLock {
+                commitLatest()
+                if (!_state.value.dirty && _state.value.saveStatus == EditorSaveStatus.SAVED) {
+                    handle["editor.editing"] = false
+                    _state.value = _state.value.copy(editing = false)
+                }
+            }
+        }
+    }
+    fun performTaskAction(action: TaskDetailAction) {
+        if (closed || _state.value.busy) return
+        debounceJob?.cancel()
+        _state.value = _state.value.copy(busy = true)
+        operation {
+            try {
+                commits.withLock {
+                    val restoring = action == TaskDetailAction.Restore
+                    val destroying = action == TaskDetailAction.PermanentlyDelete
+                    if (!restoring && !destroying) {
+                        commitLatest()
+                        if (_state.value.dirty) return@withLock
+                    }
+                    val session = _state.value.session ?: return@withLock
+                    val id = session.taskId ?: return@withLock
+                    val board = session.boardId?.takeIf { it in repository.snapshot().boards }
+                        ?: repository.snapshot().roles.globalBoardId
+                    when (action) {
+                        TaskDetailAction.Complete -> repository.complete(id)
+                        TaskDetailAction.Reopen -> repository.reopen(id)
+                        TaskDetailAction.Copy -> repository.copy(id, board)
+                        TaskDetailAction.Delete -> repository.delete(setOf(id))
+                        TaskDetailAction.Restore -> repository.restore(setOf(id))
+                        TaskDetailAction.PermanentlyDelete -> repository.permanentlyDelete(setOf(id))
+                        is TaskDetailAction.CreateBoard -> repository.createBoard(action.name, TaskScopes.tags(repository.snapshot().roles.statusGroupId))
+                        is TaskDetailAction.Membership -> {
+                            require(action.operation is TaskBatchOperation.AddToBoard || action.operation is TaskBatchOperation.RemoveFromBoard || action.operation is TaskBatchOperation.TransferBoard)
+                            repository.batch(setOf(id), listOf(action.operation))
+                        }
+                        is TaskDetailAction.Move -> { require(action.drop.taskId == id); repository.drop(action.drop) }
+                    }
+                    _events.send(TaskEditorEvent.Saved(id))
+                    if (action == TaskDetailAction.Delete || action == TaskDetailAction.Copy || destroying) {
+                        drafts.clear(sessionId, session.revision)
+                        execute(EditorAction.Close)
+                    } else {
+                        val snapshot = repository.snapshot()
+                        val formal = TaskEditValues.from(snapshot, id)
+                        val keepDraft = restoring && _state.value.dirty
+                        val updated = session.copy(baseline = formal, value = if (keepDraft) session.value else formal, revision = session.revision + 1)
+                        handle["editor.revision"] = updated.revision
+                        _state.value = _state.value.copy(snapshot = snapshot, session = updated, editing = keepDraft,
+                            conflicts = emptySet(), error = null, saveStatus = if (keepDraft) EditorSaveStatus.PENDING else EditorSaveStatus.SAVED)
+                        if (keepDraft) { drafts.save(updated); scheduleSave() } else drafts.clear(sessionId, updated.revision)
+                        refreshTargets()
+                    }
+                }
+            } finally { _state.value = _state.value.copy(busy = false) }
         }
     }
     fun setDueInput(date: LocalDate?, time: LocalTime? = null) = edit {
@@ -143,73 +269,103 @@ class TaskEditorViewModel(
             } finally { _state.value = _state.value.copy(busy = false) }
         }
     }
-    fun save() {
-        if (_state.value.busy || closed) return
-        operation { commit(null) }
+    suspend fun flushPending() {
+        flushDraft()
+        commits.withLock { commitLatest() }
     }
-    private suspend fun commit(after: EditorAction?) {
-        if (closed || _state.value.busy) return
+    private fun valid(value: TaskEditValues): Boolean = value.title.isNotBlank() && runCatching {
+        if (value.dueDateInput != null || value.dueTimeInput != null) {
+            val date = value.dueDateInput.orEmpty().trim()
+            val clock = value.dueTimeInput.orEmpty().trim()
+            if (date.isEmpty()) require(clock.isEmpty())
+            else { LocalDate.parse(date); if (clock.isNotEmpty()) LocalTime.parse(clock) }
+        }
+    }.isSuccess
+
+    private suspend fun commitLatest() {
+        if (closed || !_state.value.dirty) return
         val session = _state.value.session ?: return
-        _state.value = _state.value.copy(busy = true, error = null, pendingAction = null)
+        if (_state.value.conflicts.isNotEmpty()) return
+        if (!valid(session.value)) {
+            _state.value = _state.value.copy(saveStatus = EditorSaveStatus.INVALID)
+            return
+        }
+        _state.value = _state.value.copy(saving = true, error = null)
         try {
+            // The creation identity is durable before Room can accept the first commit.
+            drafts.save(session)
             when (val result = repository.saveEditor(session)) {
-                is EditorCommit.Conflict -> _state.value = _state.value.copy(conflicts = result.fields)
+                is EditorCommit.Conflict -> _state.value = _state.value.copy(conflicts = result.fields, saveStatus = EditorSaveStatus.CONFLICT)
                 is EditorCommit.Saved -> {
+                    val snapshot = repository.snapshot()
+                    val latest = _state.value.session ?: return
+                    val value = if (latest.revision == session.revision) result.value else {
+                        val merged = TaskEditorMerge.merge(session.value, latest.value, result.value, snapshot).value
+                        val dueChanged = latest.value.dueDateInput != session.value.dueDateInput ||
+                            latest.value.dueTimeInput != session.value.dueTimeInput ||
+                            latest.value.dueAtUtcMillis != session.value.dueAtUtcMillis || latest.value.dueDateOnly != session.value.dueDateOnly
+                        merged.copy(
+                            dueAtUtcMillis = if (dueChanged) latest.value.dueAtUtcMillis else result.value.dueAtUtcMillis,
+                            dueDateOnly = if (dueChanged) latest.value.dueDateOnly else result.value.dueDateOnly,
+                            dueDateInput = if (dueChanged) latest.value.dueDateInput else null,
+                            dueTimeInput = if (dueChanged) latest.value.dueTimeInput else null,
+                            links = merged.links.map { link -> if (link.id != null) link else
+                                result.value.links.firstOrNull { it.target == link.target && it.role == link.role } ?: link },
+                        )
+                    }
+                    val saved = latest.copy(taskId = result.taskId, baseline = result.value, value = value, revision = latest.revision + 1)
                     handle["taskId"] = result.taskId
-                    val saved = session.copy(taskId = result.taskId, baseline = result.value, value = result.value, revision = session.revision + 1)
                     handle["editor.revision"] = saved.revision
-                    _state.value = _state.value.copy(session = saved, snapshot = repository.snapshot(), conflicts = emptySet())
-                    // Accept commit before cleanup. If cleanup fails the saved session prevents duplicate creation.
-                    drafts.clear(sessionId, saved.revision)
+                    _state.value = _state.value.copy(session = saved, snapshot = snapshot, conflicts = emptySet(),
+                        saveStatus = if (value == result.value) EditorSaveStatus.SAVED else EditorSaveStatus.PENDING)
+                    if (value == result.value) drafts.clear(sessionId, saved.revision) else drafts.save(saved)
                     _events.send(TaskEditorEvent.Saved(result.taskId))
                     refreshTargets()
-                    if (after != null) execute(after)
                 }
             }
-        } finally { _state.value = _state.value.copy(busy = false) }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) {
+            _state.value = _state.value.copy(error = failure.message ?: "Save failed", saveStatus = EditorSaveStatus.FAILED)
+        } finally { _state.value = _state.value.copy(saving = false) }
     }
+    private suspend fun blankNew(session: TaskEditorSession): Boolean {
+        if (session.taskId != null || session.baseline != null) return false
+        return try { session.value.copy(title = session.value.title.trim()) == repository.editorSeed(session.boardId, session.columnKey) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { false }
+    }
+
     fun requestLeave(action: EditorAction) {
         if (_state.value.busy || closed) return
-        if (_state.value.dirty) _state.value = _state.value.copy(pendingAction = action)
-        else operation { execute(action) }
-    }
-    fun resolveLeave(choice: LeaveChoice) {
-        val action = _state.value.pendingAction ?: return
-        if (_state.value.busy) return
-        _state.value = _state.value.copy(pendingAction = null)
-        when (choice) {
-            LeaveChoice.STAY -> Unit
-            LeaveChoice.SAVE -> operation { commit(action) }
-            LeaveChoice.DISCARD -> operation {
-                if (closed || _state.value.busy) return@operation
-                _state.value = _state.value.copy(busy = true)
-                try {
+        debounceJob?.cancel()
+        _state.value = _state.value.copy(busy = true)
+        operation {
+            try {
+                commits.withLock {
                     val session = _state.value.session
                     if (session != null) {
-                        drafts.clear(sessionId, session.revision)
-                        if (action != EditorAction.Close) {
-                            val snapshot = repository.snapshot()
-                            val base = session.taskId?.let { TaskEditValues.from(snapshot, it) }
-                            val value = base ?: repository.editorSeed(session.boardId, session.columnKey)
-                            handle["editor.revision"] = session.revision + 1
-                            _state.value = _state.value.copy(session = session.copy(baseline = base, value = value, revision = session.revision + 1), snapshot = snapshot, conflicts = emptySet())
+                        drafts.save(session)
+                        if (blankNew(session)) drafts.clear(sessionId, session.revision)
+                        else {
+                            commitLatest()
+                            if (_state.value.dirty) {
+                                drafts.save(requireNotNull(_state.value.session))
+                                _events.send(TaskEditorEvent.DraftRetained)
+                            } else _state.value.session?.let { drafts.clear(sessionId, it.revision) }
                         }
                     }
                     execute(action)
-                } finally { _state.value = _state.value.copy(busy = false) }
-            }
+                }
+            } finally { _state.value = _state.value.copy(busy = false) }
         }
     }
     private suspend fun execute(action: EditorAction) {
         when (action) {
             EditorAction.Close -> {
                 closed = true
-                try {
-                    // A failed/unknown-version recovery has no loaded session. Closing must not erase
-                    // its file; only the explicitly confirmed reload/discard path may remove it.
-                    _state.value.session?.let { drafts.clear(sessionId, it.revision) }
-                    _events.send(TaskEditorEvent.Closed)
-                } catch (failure: Throwable) { closed = false; throw failure }
+                // Closed editors can linger in a route's store; let a later editor recover the retained draft.
+                own(null)
+                _events.send(TaskEditorEvent.Closed)
             }
             is EditorAction.OpenTarget -> {
                 require(!action.link.invalidated) { "Reference is invalidated" }
@@ -231,18 +387,21 @@ class TaskEditorViewModel(
     /** Explicit user action: drop stale edits and load current formal data, never silently overwrite them. */
     fun reloadLatest() {
         if (_state.value.busy || closed) return
+        debounceJob?.cancel()
+        _state.value = _state.value.copy(busy = true)
         operation {
-            _state.value = _state.value.copy(busy = true)
-            try {
+            commits.withLock {
+              try {
                 drafts.clear(sessionId, Long.MAX_VALUE)
-                sessionId = UUID.randomUUID().toString().also { handle["editor.sessionId"] = it }
+                sessionId = UUID.randomUUID().toString().also { handle["editor.sessionId"] = it; own(it) }
                 handle["editor.creationId"] = UUID.randomUUID().toString()
                 handle["editor.revision"] = 0L
                 val snapshot = repository.snapshot()
                 _state.value.session?.let { handle["taskId"] = it.taskId ?: it.creationId.takeIf { id -> snapshot.tasks[id]?.deletedAtUtcMillis == null && id in snapshot.tasks } }
                 _state.value = TaskEditorUiState()
-                load()
-            } finally { _state.value = _state.value.copy(busy = false) }
+                load(recover = false)
+              } finally { _state.value = _state.value.copy(busy = false) }
+            }
         }
     }
 }

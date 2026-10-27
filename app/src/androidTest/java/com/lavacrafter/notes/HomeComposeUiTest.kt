@@ -35,6 +35,12 @@ import androidx.compose.material3.rememberSearchBarWithGapState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.test.espresso.Espresso
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.UiDevice
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.app.AppContainer
@@ -73,6 +79,56 @@ import org.junit.Test
 class HomeComposeUiTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun topMenuDismissesOutsideAndBackWithoutMovingSearch() {
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.fillMaxSize().testTag("phase1-menu-host")) {
+                    Box(Modifier.width(320.dp)) {
+                        LibraryTopBar(rememberTextFieldState(), rememberSearchBarWithGapState(), "Search notes",
+                            {}, LibraryContentMode.GRID, {}, LibrarySort.NAME, {}, LavaWindowWidthClass.COMPACT)
+                    }
+                }
+            }
+        }
+        val search = composeRule.onNodeWithTag("library-search-input").getUnclippedBoundsInRoot()
+        composeRule.onNodeWithTag("library-action-compact").performClick()
+        composeRule.onNodeWithTag("library-menu-compact").assertIsDisplayed()
+        captureUiPhase1Screenshot("home-compact-menu")
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        device.click(device.displayWidth / 2, device.displayHeight * 4 / 5)
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithTag("library-menu-compact").assertCountEquals(0)
+        composeRule.onNodeWithTag("library-action-compact").performClick()
+        Espresso.pressBack()
+        composeRule.onAllNodesWithTag("library-menu-compact").assertCountEquals(0)
+        assertEquals(search, composeRule.onNodeWithTag("library-search-input").getUnclippedBoundsInRoot())
+    }
+
+    @Test
+    fun largeFontTopMenuKeepsAllChoicesReachable() {
+        var sort by mutableStateOf(LibrarySort.NAME)
+        composeRule.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, 1.8f)) {
+                LavaNoteTheme(SettingsUiState(isDarkMode = true)) {
+                    Box(Modifier.width(320.dp)) {
+                        LibraryTopBar(rememberTextFieldState(), rememberSearchBarWithGapState(), "Search notes",
+                            {}, LibraryContentMode.GRID, {}, sort, { sort = it }, LavaWindowWidthClass.COMPACT)
+                    }
+                }
+            }
+        }
+        composeRule.onNodeWithTag("library-action-compact").performClick()
+        listOf("view-grid", "view-details", "sort-name", "sort-created").forEach {
+            composeRule.onNodeWithTag("lava-menu-item:$it").assertIsDisplayed()
+        }
+        captureUiPhase1Screenshot("home-large-font-menu")
+        composeRule.onNodeWithTag("lava-menu-item:sort-created").performClick()
+        composeRule.runOnIdle { assertEquals(LibrarySort.CREATED, sort) }
+        composeRule.onAllNodesWithTag("library-menu-compact").assertCountEquals(0)
+    }
 
     @Test
     fun emptyRuntimeWorkspaceIsNotPresented() {

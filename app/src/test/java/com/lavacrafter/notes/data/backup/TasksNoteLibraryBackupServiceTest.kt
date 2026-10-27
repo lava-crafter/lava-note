@@ -110,6 +110,47 @@ class TasksNoteLibraryBackupServiceTest {
         return state
     }
 
+    @Test fun oldArchiveWithoutVisibilityInfersMaterialsAndPreservesPlainDescriptionBytes() = runBlocking {
+        val before = fixture()
+        val current = manifest(export())
+        val old = current.copy(taskLibrary = current.taskLibrary!!.copy(tasks = current.taskLibrary!!.tasks.map {
+            it.copy(materialsEnabled = null, descriptionFormat = "PLAIN")
+        }))
+        val wire = zip(old)
+        assertTrue(manifest(wire).taskLibrary!!.tasks.all { it.materialsEnabled == null })
+        import(wire)
+        val restored = snapshot(target)
+        assertTrue(restored.tasks.values.single { it.title == "One" }.materialsEnabled)
+        assertTrue(restored.tasks.values.single { it.title == "Trash" }.materialsEnabled)
+        assertFalse(restored.tasks.values.single { it.title == "Done" }.materialsEnabled)
+        before.tasks.values.forEach { task ->
+            val imported = restored.tasks.values.single { it.title == task.title }
+            assertEquals(task.description, imported.description)
+            assertEquals(TextFormat.MARKDOWN, imported.descriptionFormat)
+            assertEquals(task.materials, imported.materials)
+        }
+        assertEquals(before.references.size, restored.references.size)
+    }
+
+    @Test fun explicitHiddenMaterialsSurviveRoundTripAndMergeIntoExistingLibrary() = runBlocking {
+        val before = fixture()
+        val localRepo = TaskRepository(RoomTaskStore(target), targets = libraryTargetResolvers(target.noteDao()))
+        val local = localRepo.create(NewTask("Keep local", materials = "local body", materialsEnabled = true))
+        val bytes = export()
+        assertTrue(manifest(bytes).taskLibrary!!.tasks.all { it.materialsEnabled == false })
+        import(bytes)
+        val restored = snapshot(target)
+        assertTrue(restored.tasks.getValue(local).materialsEnabled)
+        before.tasks.values.forEach { task ->
+            val imported = restored.tasks.values.single { it.title == task.title }
+            assertFalse(imported.materialsEnabled)
+            assertEquals(task.materials, imported.materials)
+        }
+        assertEquals(before.references.size, restored.references.size)
+        val reexport = ByteArrayOutputStream().also { service(target, targetRoot).exportTo(it) }.toByteArray()
+        assertEquals(restored, manifest(reexport).taskLibrary!!.toSnapshot())
+    }
+
     @Test fun v3RoundTripRestoresInitialConfigurationAndAllTaskRelations() = runBlocking {
         val before = fixture()
         val bytes = export()

@@ -3,6 +3,8 @@ package com.lavacrafter.notes.tasks.editor.ui
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -22,11 +24,17 @@ fun TaskEditorRoute(
     onClose: () -> Unit,
     onSaved: (String) -> Unit,
     onOpenTarget: suspend (com.lavacrafter.notes.references.ResolvedTarget) -> Unit,
-    onLeaveCancelled: () -> Unit = {},
 ) {
+    val shortcutEditors = com.lavacrafter.notes.tasks.shortcuts.LocalTaskShortcutEditors.current
+    DisposableEffect(shortcutEditors, viewModel) {
+        shortcutEditors?.active?.add(viewModel)
+        onDispose { shortcutEditors?.active?.remove(viewModel) }
+    }
     val state by viewModel.state.collectAsState()
     val choices by viewModel.choices.collectAsState()
     val folders by viewModel.folders.collectAsState()
+    val notes by viewModel.notes.collectAsState()
+    val recentNoteIds by viewModel.recentNoteIds.collectAsState()
     val context = LocalContext.current
     val currentOnClose by rememberUpdatedState(onClose)
     val currentOnSaved by rememberUpdatedState(onSaved)
@@ -35,7 +43,7 @@ fun TaskEditorRoute(
     val scope = rememberCoroutineScope()
     DisposableEffect(lifecycle, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) scope.launch { viewModel.flushDraft() }
+            if (event == Lifecycle.Event.ON_STOP) scope.launch { viewModel.flushPending() }
             if (event == Lifecycle.Event.ON_RESUME) viewModel.refresh()
         }
         lifecycle.addObserver(observer)
@@ -45,6 +53,8 @@ fun TaskEditorRoute(
         viewModel.events.collect { event ->
             when (event) {
                 is TaskEditorEvent.Saved -> currentOnSaved(event.taskId)
+                TaskEditorEvent.DraftRetained -> android.widget.Toast.makeText(context,
+                    com.lavacrafter.notes.R.string.task_editor_draft_retained, android.widget.Toast.LENGTH_LONG).show()
                 TaskEditorEvent.Closed -> currentOnClose()
                 is TaskEditorEvent.OpenTarget -> try { currentOnOpenTarget(event.target) }
                     catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
@@ -58,19 +68,17 @@ fun TaskEditorRoute(
             }
         }
     }
-    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.TopCenter) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface), contentAlignment = androidx.compose.ui.Alignment.TopCenter) {
         val max = when (windowClass.width) { LavaWindowWidthClass.COMPACT -> maxWidth; LavaWindowWidthClass.MEDIUM -> 760.dp; LavaWindowWidthClass.EXPANDED -> 920.dp }
         TaskEditorScreen(state, choices, folders, viewModel.presentations, viewModel.time,
-            onEdit = viewModel::edit, onSave = viewModel::save,
-             onRequestLeave = viewModel::requestLeave, onResolveLeave = { choice ->
-                 if (choice == LeaveChoice.STAY) onLeaveCancelled()
-                 viewModel.resolveLeave(choice)
-             },
+            onEdit = viewModel::edit, onRequestLeave = viewModel::requestLeave,
             onReloadLatest = viewModel::reloadLatest, onDismissError = viewModel::dismissError,
             onAddTarget = { identity, role, replacing -> viewModel.addTarget(identity, role, replacing) },
             onRemoveLink = viewModel::removeLink,
             onCreateLinkedNote = viewModel::createLinkedNote,
             linkPolicy = viewModel.linkPolicy,
+            onBeginEdit = viewModel::beginEditing, onFinishEdit = viewModel::finishEditing, onAction = viewModel::performTaskAction,
+            notes = notes, recentNoteIds = recentNoteIds,
             modifier = Modifier.widthIn(max = max).fillMaxWidth())
     }
 }

@@ -39,6 +39,7 @@ fun LavaNoteApp(
     windowClass: LavaWindowClass,
     externalPdfOpenRequests: Flow<ExternalPdfOpenRequest>,
     initialExternalPdfOpenInProgress: Boolean = false,
+    taskShortcutRequests: Flow<Unit> = kotlinx.coroutines.flow.emptyFlow(),
 ) {
     val settingsViewModel: SettingsViewModel = viewModel(factory = appContainer.viewModelFactory)
     val settingsState by settingsViewModel.uiState.collectAsState()
@@ -112,6 +113,7 @@ fun LavaNoteApp(
                 workspaceViewModel = workspaceViewModel,
                 appContainer = appContainer,
                 pendingPlacementNoteIds = pendingPlacementNoteIds,
+                taskShortcutRequests = taskShortcutRequests,
                 onPlaceExternalNote = { noteId, folderId ->
                     scope.launch {
                         when (appContainer.externalPdfOpenCoordinator.moveToFolder(noteId, folderId)) {

@@ -34,8 +34,9 @@ class TaskRepository(
     private suspend fun Mutation.createTask(input: NewTask, boardId: String?, columnKey: String?, id: String = newId()): String {
         val board = board(boardId ?: state.roles.globalBoardId)
         require(id !in state.tasks)
-        val task = TaskRecord(id, title(input.title), now, now, input.description, input.descriptionFormat,
-            input.materials, input.materialsFormat, input.dueAtUtcMillis, input.dueDateOnly && input.dueAtUtcMillis != null)
+        val task = TaskRecord(id, title(input.title), now, now, input.description, TextFormat.MARKDOWN,
+            input.materials, input.materialsFormat, input.dueAtUtcMillis, input.dueDateOnly && input.dueAtUtcMillis != null,
+            materialsEnabled = input.materialsEnabled)
         state = state.copy(tasks = state.tasks + (id to task))
         addMember(id, state.roles.globalBoardId)
         addMember(id, board.id)
@@ -72,7 +73,7 @@ class TaskRepository(
                 input.copy(dueAtUtcMillis = time.input(LocalDate.parse(date), localTime), dueDateOnly = localTime == null)
             }
         } else input
-        val draft = normalizedDue.copy(title = title(input.title), dueDateInput = null, dueTimeInput = null)
+        val draft = normalizedDue.copy(title = title(input.title), descriptionFormat = TextFormat.MARKDOWN, dueDateInput = null, dueTimeInput = null)
         val id = session.taskId ?: session.creationId
         val existing = state.tasks[id]
         if (session.baseline == null && existing != null) {
@@ -97,8 +98,8 @@ class TaskRepository(
             createTask(NewTask(desired.title), session.boardId, session.columnKey, id)
         }
         val task = active(id)
-        put(task.copy(title = desired.title, description = desired.description, descriptionFormat = desired.descriptionFormat,
-            materials = desired.materials, materialsFormat = desired.materialsFormat,
+        put(task.copy(title = desired.title, description = desired.description, descriptionFormat = TextFormat.MARKDOWN,
+            materials = desired.materials, materialsFormat = desired.materialsFormat, materialsEnabled = desired.materialsEnabled,
             dueAtUtcMillis = desired.dueAtUtcMillis, dueDateOnly = desired.dueDateOnly && desired.dueAtUtcMillis != null))
         val beforeTags = state.tagsFor(id).map { it.id }.toSet()
         // Add single-select tags before removal so completion retains the previous status correctly.
@@ -145,8 +146,8 @@ class TaskRepository(
 
     suspend fun updateContent(taskId: String, content: TaskContent) = write {
         val task = active(taskId)
-        put(task.copy(title = title(content.title), description = content.description, descriptionFormat = content.descriptionFormat,
-            materials = content.materials, materialsFormat = content.materialsFormat))
+        put(task.copy(title = title(content.title), description = content.description, descriptionFormat = TextFormat.MARKDOWN,
+            materials = content.materials, materialsFormat = content.materialsFormat, materialsEnabled = content.materialsEnabled))
     }
 
     suspend fun setLinks(taskId: String, links: List<TaskLinkInput>) = write { active(taskId); replaceLinks(taskId, links) }

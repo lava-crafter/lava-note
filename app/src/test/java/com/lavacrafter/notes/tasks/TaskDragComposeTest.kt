@@ -27,8 +27,24 @@ class TaskDragComposeTest {
     private fun current() = TaskBrowserState(snapshot = store.value, session = TaskBrowserSession(boardId = "global"),
         columns = TaskProjection(repo.time).board(store.value, "global"), loading = false)
     private fun show(state: TaskBrowserState = current(), batch: (Set<String>, List<TaskBatchOperation>) -> Unit = { _, _ -> }) {
-        compose.setContent { TasksScreen(state, LavaWindowClass(com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass.EXPANDED), {}, {}, {}, {}, {}, {}, { _, _ -> }, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
-            onDrop = { drops += it }, onBatch = batch) }
+        compose.setContent { TasksScreen(
+            state,
+            LavaWindowClass(com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass.EXPANDED),
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            { _, _ -> },
+            {},
+            {},
+            {},
+            {},
+            {},
+            onDrop = { drops += it },
+            onBatch = batch
+        ) }
     }
     private fun drag(id: String, target: Offset, cancel: Boolean = false, sourceColumn: String? = null) {
         val row = compose.onNodeWithTag("task-columns").fetchSemanticsNode().boundsInRoot
@@ -67,9 +83,10 @@ class TaskDragComposeTest {
         var selected: Set<String>? = null
         val state = current().copy(session = current().session.copy(highlight = "today"))
         show(state) { ids, _ -> selected = ids }
-        compose.onNodeWithTag("task-select-mode").performClick()
+        compose.onNodeWithTag("task-more-menu").performClick()
+        compose.onNodeWithTag("lava-menu-item:select-tasks").performClick()
         compose.onNodeWithTag("task-select-all").performClick()
-        compose.onNodeWithText("2 selected / 2 visible (includes dimmed tasks)").assertExists()
+        compose.onNodeWithContentDescription("2 selected / 2 visible (includes dimmed tasks)").assertExists()
         compose.onNodeWithTag("task-batch-actions").performClick()
         compose.onNodeWithTag("batch-action").performClick()
         compose.onNodeWithText("Complete").performClick()
@@ -160,15 +177,12 @@ class TaskDragComposeTest {
         repo.drop(drops.single()); assertEquals(dueBefore, store.value.tasks)
     }
 
-    @Test fun nonDragMenuEmitsTheSameGuardedMoveCommand() = runBlocking {
-        val a = repo.create(NewTask("Menu task")); show()
-        compose.onNodeWithText("Move / reorder").performScrollTo().performClick()
-        compose.onAllNodesWithText("ready")[1].performScrollTo().performClick()
-        compose.onNodeWithText("Set").performClick()
-        assertEquals("tag:status-1", drops.single().targetColumn)
-        assertEquals(TaskSort.MANUAL, drops.single().expectedSort)
-        repo.drop(drops.single())
-        assertEquals(setOf("status-1"), store.value.tagsFor(a).filter { it.groupId == "status" }.map { it.id }.toSet())
+    @Test fun normalCardsHaveNoCompletionCheckboxOrInlineMoveAction() = runBlocking {
+        repo.create(NewTask("Minimal", description = "Hidden description")); show()
+        compose.onNodeWithText("Hidden description").assertDoesNotExist()
+        compose.onNodeWithText("Move / reorder").assertDoesNotExist()
+        compose.onAllNodes(isToggleable()).assertCountEquals(0)
+        Unit
     }
 
     @Test fun selectionRestorationWaitsForInitialSnapshotBeforePruning() = runBlocking {
@@ -176,13 +190,29 @@ class TaskDragComposeTest {
         val original = current(); val browser = mutableStateOf(original)
         val restoration = StateRestorationTester(compose)
         restoration.setContent {
-            TasksScreen(browser.value, LavaWindowClass.Compact, {}, {}, {}, {}, {}, {}, { _, _ -> }, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+            TasksScreen(
+                browser.value,
+                LavaWindowClass.Compact,
+                {},
+                {},
+                {},
+                {},
+                {},
+                {},
+                { _, _ -> },
+                {},
+                {},
+                {},
+                {},
+                {}
+            )
         }
-        compose.onNodeWithTag("task-select-mode").performClick(); compose.onNodeWithTag("task-select-all").performClick()
+        compose.onNodeWithTag("task-more-menu").performClick()
+        compose.onNodeWithTag("lava-menu-item:select-tasks").performClick(); compose.onNodeWithTag("task-select-all").performClick()
         compose.runOnIdle { browser.value = original.copy(loading = true, columns = emptyList()) }
         restoration.emulateSavedInstanceStateRestore()
         compose.runOnIdle { browser.value = original }
-        compose.onNodeWithText("2 selected / 2 visible (includes dimmed tasks)").assertExists()
+        compose.onNodeWithContentDescription("2 selected / 2 visible (includes dimmed tasks)").assertExists()
         Unit
     }
 }

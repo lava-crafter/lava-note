@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.data.tasks
 
 import androidx.room.Entity
+import androidx.room.ColumnInfo
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
@@ -8,7 +9,7 @@ import androidx.room.PrimaryKey
 data class TaskEntity(@PrimaryKey val id: String, val title: String, val createdAtUtcMillis: Long, val updatedAtUtcMillis: Long,
     val description: String, val descriptionFormat: String, val materials: String, val materialsFormat: String,
     val dueAtUtcMillis: Long?, val dueDateOnly: Boolean, val deletedAtUtcMillis: Long?, val hasCompletionHistory: Boolean,
-    val previousStatusTagId: String?)
+    val previousStatusTagId: String?, @ColumnInfo(defaultValue = "0") val materialsEnabled: Boolean = false)
 
 @Entity(tableName = "task_tag_groups", indices = [Index(value = ["normalizedName"], unique = true)])
 data class TaskTagGroupEntity(@PrimaryKey val id: String, val name: String, val normalizedName: String, val selection: String)

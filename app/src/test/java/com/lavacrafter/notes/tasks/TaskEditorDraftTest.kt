@@ -11,6 +11,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import kotlinx.serialization.json.*
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [24])
@@ -21,6 +22,44 @@ class TaskEditorDraftTest {
         value = TaskEditValues(title = "Draft", description = "# Unicode 📝\n".repeat(10_000), descriptionFormat = TextFormat.MARKDOWN,
             links = listOf(EditorLink(target = ObjectIdentity("attachment.future", "identity"), role = "future.role"))), revision = revision)
     @After fun after() { root.deleteRecursively() }
+    private fun removeVisibilityFromOldWire() {
+        val file = root.listFiles()!!.single()
+        val fields = Json.parseToJsonElement(file.readText()).jsonObject
+        fun oldValue(value: JsonElement) = JsonObject(value.jsonObject - "materialsEnabled" +
+            ("descriptionFormat" to JsonPrimitive("PLAIN")))
+        file.writeText(JsonObject(fields + ("value" to oldValue(fields.getValue("value"))) +
+            fields["baseline"]?.takeUnless { it == JsonNull }?.let { mapOf("baseline" to oldValue(it)) }.orEmpty()).toString())
+    }
+
+    @Test fun oldDraftInfersBodyAndMaterialLinksForValueAndBaselineWithoutChangingText() = runBlocking {
+        val raw = "# old plain text\n**preserved** 📝  \n"
+        val baseline = TaskEditValues(title = "Old", links = listOf(EditorLink(target = ObjectIdentity(ObjectKinds.NOTE, "9"),
+            role = com.lavacrafter.notes.tasks.domain.TaskLinkRoles.MATERIAL, invalidated = true)))
+        val legacy = TaskEditorSession("legacy", creationId = "c", baseline = baseline,
+            value = TaskEditValues(title = "Draft", description = raw, materials = "guide"), revision = 7)
+        store.save(legacy)
+        removeVisibilityFromOldWire()
+        val restored = FileTaskDraftStore(root).load("legacy")!!
+        assertTrue(restored.value.materialsEnabled)
+        assertTrue(restored.baseline!!.materialsEnabled)
+        assertEquals(TextFormat.MARKDOWN, restored.value.descriptionFormat)
+        assertEquals(TextFormat.MARKDOWN, restored.baseline!!.descriptionFormat)
+        assertEquals(raw, restored.value.description)
+        assertEquals(7L, restored.revision)
+        assertEquals(baseline.links, restored.baseline!!.links)
+    }
+
+    @Test fun oldDraftWithoutMaterialsStaysDisabledAndExplicitFalseIsNeverReinferred() = runBlocking {
+        val original = TaskEditorSession("legacy", creationId = "c", value = TaskEditValues(title = "Old",
+            links = listOf(EditorLink(target = ObjectIdentity(ObjectKinds.NOTE, "1"), role = "description"))))
+        store.save(original)
+        removeVisibilityFromOldWire()
+        assertFalse(FileTaskDraftStore(root).load("legacy")!!.value.materialsEnabled)
+        val hidden = original.copy(revision = 1, value = original.value.copy(materials = "retained body", materialsEnabled = false,
+            links = listOf(EditorLink(target = ObjectIdentity(ObjectKinds.NOTE, "1"), role = "material"))))
+        store.save(hidden)
+        assertEquals(hidden, FileTaskDraftStore(root).load("legacy"))
+    }
     @Test fun longDraftBaselineAndExtensibleIdentitySurviveIndependentStoreRecreation() = runBlocking {
         val initial = session().copy(baseline = TaskEditValues(title = "Original"))
         store.save(initial)
@@ -65,4 +104,58 @@ class TaskEditorDraftTest {
         file.writeText("incomplete")
         assertEquals(original, FileTaskDraftStore(root).load(original.sessionId))
     }
+    @Test fun freshEntryDiscoveryKeepsBoardAndPrefilledTargetContextsSeparate() = runBlocking {
+        val board = TaskEditorSession("board", creationId = "board-creation", boardId = "b", value = TaskEditValues(description = "unfinished"))
+        val prefill = ObjectIdentity(ObjectKinds.NOTE, "42")
+        val sidebar = board.copy(sessionId = "sidebar", creationId = "sidebar-creation", prefillTarget = prefill)
+        val existing = board.copy(sessionId = "existing", taskId = "task", baseline = TaskEditValues(title = "Old"))
+        store.save(board); store.save(sidebar); store.save(existing)
+        val fresh = FileTaskDraftStore(root)
+        assertEquals(board, fresh.recover(null, "b", null))
+        assertEquals(sidebar, fresh.recover(null, "b", prefill))
+        assertEquals(existing, fresh.recover("task", "different-board", null))
+        assertNull(fresh.recover(null, "other-board", null))
+    }
+    @Test fun freshEntryDiscoveryRecoversInterruptedAtomicFileAndRejectsUnknownSchema() = runBlocking {
+        val original = session().copy(boardId = "b")
+        store.save(original)
+        val file = root.listFiles()!!.single()
+        assertTrue(file.renameTo(java.io.File(file.path + ".bak")))
+        file.writeText("incomplete")
+        assertEquals(original, FileTaskDraftStore(root).recover(null, "b", null))
+        file.writeText(file.readText().replace("\"schemaVersion\":1", "\"schemaVersion\":99"))
+        assertTrue(runCatching { FileTaskDraftStore(root).recover(null, "b", null) }.isFailure)
+        assertTrue(file.readText().contains("\"schemaVersion\":99"))
+    }
+
+    @Test fun freshEntryDiscoveryKeepsColumnsApartAndSkipsLiveSessions() = runBlocking {
+        val columnA = TaskEditorSession("a", creationId = "a-creation", boardId = "b", columnKey = "A", value = TaskEditValues(description = "in A"))
+        val existing = TaskEditorSession("live", taskId = "task", creationId = "c", baseline = TaskEditValues(title = "Old"),
+            value = TaskEditValues(title = "Edited"))
+        store.save(columnA); store.save(existing)
+        val fresh = FileTaskDraftStore(root)
+        assertEquals(columnA, fresh.recover(null, "b", null, columnKey = "A"))
+        assertNull(fresh.recover(null, "b", null, columnKey = "B"))
+        assertNull(fresh.recover(null, "b", null))
+        assertNull(fresh.recover("task", null, null, excluding = setOf("live")))
+        assertEquals(existing, fresh.recover("task", null, null))
+    }
+
+    @Test fun unreadableUnrelatedDraftDoesNotBlockFreshEntryDiscovery() = runBlocking {
+        val original = session().copy(boardId = "b")
+        store.save(original)
+        java.io.File(root, "0".repeat(64) + ".json").writeText("not json")
+        java.io.File(root, "1".repeat(64) + ".json").writeText("""{"sessionId":{"nested":true}}""")
+        assertEquals(original, FileTaskDraftStore(root).recover(null, "b", null))
+        assertNull(FileTaskDraftStore(root).recover(null, "other", null))
+    }
+
+    @Test fun newerCleanLegacySessionCannotHideAnUnfinishedDraft() = runBlocking {
+        val baseline = TaskEditValues(title = "Formal")
+        val dirty = TaskEditorSession("unfinished", taskId = "task", creationId = "c", baseline = baseline, value = baseline.copy(description = "Keep me"))
+        store.save(dirty)
+        store.save(dirty.copy(sessionId = "newer-clean", value = baseline))
+        assertEquals(dirty, FileTaskDraftStore(root).recover("task", null, null))
+    }
+
 }

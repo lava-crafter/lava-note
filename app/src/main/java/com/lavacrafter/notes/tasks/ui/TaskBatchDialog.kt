@@ -44,6 +44,7 @@ fun TaskBatchDialog(
     var date by remember { mutableStateOf("") }
     var clock by remember { mutableStateOf("") }
     var error by remember { mutableStateOf(false) }
+    var submitted by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val busy = state.busy
     fun submit() {
@@ -62,7 +63,7 @@ fun TaskBatchDialog(
             BatchAction.DELETE -> { confirmDelete = true; return }
             null -> null
         }
-        if (op == null) error = true else onApply(listOf(op))
+        if (op == null) error = true else { submitted = true; onApply(listOf(op)) }
     }
     fun label(a: BatchAction): Int = when (a) {
         BatchAction.GROUP -> R.string.task_actions_set_group; BatchAction.ADD_TAG -> R.string.task_actions_add_tag
@@ -74,9 +75,9 @@ fun TaskBatchDialog(
     }
     if (confirmDelete) {
         LavaDialog(title = stringResource(R.string.task_actions_delete_title, ids.size),
-            text = stringResource(R.string.task_actions_delete_message, ids.size),
+            text = stringResource(R.string.task_actions_delete_message, ids.size) + if (submitted && state.error != null) "\n${state.error}" else "",
             onDismissRequest = { if (!busy) confirmDelete = false },
-            onConfirm = { if (!busy && ids.isNotEmpty()) onApply(listOf(TaskBatchOperation.Delete)) },
+            onConfirm = { if (!busy && ids.isNotEmpty()) { submitted = true; onApply(listOf(TaskBatchOperation.Delete)) } },
             confirmLabel = stringResource(R.string.task_actions_delete), dismissLabel = stringResource(R.string.task_actions_cancel),
             destructive = true, confirmEnabled = !busy && ids.isNotEmpty())
         return
@@ -92,6 +93,8 @@ fun TaskBatchDialog(
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) { BatchAction.values().forEach { a -> DropdownMenuItem(text = { Text(stringResource(label(a))) }, onClick = { action = a; error = false; menuOpen = false }) } }
                 }
+                Text(stringResource(R.string.task_batch_preview, ids.size, action?.let { stringResource(label(it)) } ?: stringResource(R.string.task_actions_choose)), modifier = Modifier.testTag("batch-preview"))
+                if (submitted && state.error != null) Text(state.error, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("batch-failure"))
                 when (action) {
                     BatchAction.GROUP -> {
                         groups.forEach { group -> Row { RadioButton(groupId == group.id, enabled = !busy, onClick = { groupId = group.id; groupTags = emptySet() }); TextButton(enabled = !busy, onClick = { groupId = group.id; groupTags = emptySet() }) { Text(group.name) } } }
@@ -99,7 +102,12 @@ fun TaskBatchDialog(
                             if (group.selection == TagSelection.SINGLE) TextButton(enabled = !busy, onClick = { groupTags = emptySet() }, modifier = Modifier.testTag("batch-clear-group")) { Text(stringResource(R.string.task_actions_clear_selection)) }
                             tags.filter { it.groupId == groupId && it.enabled }.forEach { tag ->
                                 val selected = tag.id in groupTags
-                                Row { Checkbox(selected, enabled = !busy, onCheckedChange = { checked -> groupTags = if (checked && group.selection == TagSelection.SINGLE) setOf(tag.id) else if (checked) groupTags + tag.id else groupTags - tag.id }, modifier = Modifier.testTag("group-tag-${tag.id}").semantics { contentDescription = tag.name }); Text(tag.name) }
+                                Row {
+                                    val modifier = Modifier.testTag("group-tag-${tag.id}").semantics { contentDescription = tag.name }
+                                    if (group.selection == TagSelection.SINGLE) RadioButton(selected, { groupTags = setOf(tag.id) }, enabled = !busy, modifier = modifier)
+                                    else Checkbox(selected, { checked -> groupTags = if (checked) groupTags + tag.id else groupTags - tag.id }, enabled = !busy, modifier = modifier)
+                                    Text(tag.name)
+                                }
                             }
                         }
                     }

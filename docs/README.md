@@ -1,7 +1,7 @@
 # Documentation
 
 This directory contains documentation for the currently implemented application.
-There is no active roadmap or long-term implementation plan in this repository.
+The staged UI optimization plan and acceptance records are indexed under [`plans`](./archive/plans/README.md).
 
 ## Current system documentation
 

@@ -31,7 +31,7 @@ import com.lavacrafter.notes.data.tasks.*
         TaskEntity::class, TaskTagGroupEntity::class, TaskTagEntity::class, TaskBoardEntity::class,
         TaskBoardConfigurationEntity::class, TaskTagColumnEntity::class, TaskTagAssignmentEntity::class,
         TaskBoardMembershipEntity::class, TaskOrderEntity::class, TaskRoleEntity::class, TaskReferenceEntity::class],
-    version = 9,
+    version = 10,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -138,6 +138,16 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tasks ADD COLUMN materialsEnabled INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("""UPDATE tasks SET materialsEnabled = CASE WHEN materials <> '' OR EXISTS (
+                    SELECT 1 FROM task_references WHERE sourceKind = 'task.v1' AND sourceId = tasks.id AND role = 'material'
+                ) THEN 1 ELSE 0 END""".trimIndent())
+                db.execSQL("UPDATE tasks SET descriptionFormat = 'MARKDOWN'")
+            }
+        }
+
         @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
         fun closeAndClearForTesting() {
             synchronized(this) {
@@ -162,6 +172,7 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_6_7,
                     MIGRATION_7_8,
                     MIGRATION_8_9,
+                    MIGRATION_9_10,
                 )
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {

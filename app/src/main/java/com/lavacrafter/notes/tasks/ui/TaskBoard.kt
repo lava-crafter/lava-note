@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -35,10 +37,9 @@ import com.lavacrafter.notes.tasks.domain.*
 import kotlin.math.roundToInt
 
 @Composable
-internal fun TaskBoard(state: TaskBrowserState, columns: List<ProjectedColumn>, cardWidth: Dp,
-    time: TaskTime, enabled: Boolean, onNew: (String) -> Unit, onDrop: (TaskDrop) -> Unit,
+internal fun TaskBoard(state: TaskBrowserState, controller: TaskDragController, columns: List<ProjectedColumn>, cardWidth: Dp,
+    time: TaskTime, enabled: Boolean, onNew: (String) -> Unit, onDrop: (TaskDrop) -> Unit, contentBottom: Dp,
     modifier: Modifier = Modifier, card: @Composable (String, ProjectedTask, Modifier) -> Unit) {
-    val controller = remember { TaskDragController() }
     val row = rememberLazyListState()
     val slop = LocalViewConfiguration.current.touchSlop
     val density = LocalDensity.current
@@ -58,7 +59,7 @@ internal fun TaskBoard(state: TaskBrowserState, columns: List<ProjectedColumn>, 
             val seconds = ((now - previous) / 1_000_000_000f).coerceAtMost(.05f)
             previous = now
             val drag = controller.active ?: break
-            if (!drag.moved) continue
+            if (!controller.canAutoScroll) continue
             val pointer = drag.pointer
             val viewport = controller.viewport
             if (viewport.contains(pointer)) {
@@ -121,10 +122,10 @@ internal fun TaskBoard(state: TaskBrowserState, columns: List<ProjectedColumn>, 
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         Text(taskColumnTitle(column), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                             color = if (column.highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-                        if (state.view.mode != TaskViewMode.TRASH) TextButton(onClick = { onNew(column.key) }) { Text(stringResource(R.string.task_browser_new)) }
+                        if (enabled) IconButton(onClick = { onNew(column.key) }) { Icon(Icons.Default.Add, contentDescription = stringResource(R.string.task_browser_new)) }
                     }
                     LazyColumn(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { controller.listBounds[column.key] = it.boundsInRoot() },
-                        state = list, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        state = list, contentPadding = PaddingValues(bottom = contentBottom), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(column.tasks, key = { "${column.key}:${it.task.id}" }) { item ->
                             val key = TaskDragController.CardKey(column.key, item.task.id)
                             DisposableEffect(key) { onDispose { controller.cardBounds.remove(key) } }
@@ -150,7 +151,6 @@ internal fun TaskBoard(state: TaskBrowserState, columns: List<ProjectedColumn>, 
                 Column(Modifier.padding(8.dp)) {
                     Text(drag.baseline.snapshot?.tasks?.get(drag.taskId)?.title.orEmpty(), maxLines = 2)
                     Text(stringResource(if (controller.landing == null) R.string.task_drag_invalid else R.string.task_drag_ready), style = MaterialTheme.typography.labelMedium)
-                    TextButton(onClick = controller::cancel, modifier = Modifier.testTag("task-drag-cancel")) { Text(stringResource(R.string.task_browser_cancel)) }
                 }
             }
         }

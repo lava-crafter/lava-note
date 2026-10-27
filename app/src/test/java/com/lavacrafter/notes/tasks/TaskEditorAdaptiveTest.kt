@@ -26,14 +26,14 @@ import org.robolectric.annotation.Config
 class TaskEditorAdaptiveTest {
     @get:Rule val compose = createComposeRule()
     private fun form(width: Int, height: Int, dark: Boolean) {
-        val value = TaskEditValues(title = "Title", description = "Long text\n".repeat(25), materials = "Materials")
+        val value = TaskEditValues(title = "Title", description = "Long text\n".repeat(25), materials = "Materials", materialsEnabled = true)
         val state = TaskEditorUiState(TaskEditorSession("session", creationId = "creation", value = value), snapshot = TaskDefaults.snapshot(), loading = false)
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f, 1.8f)) {
                 MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
                     Box(Modifier.requiredSize(width.dp, height.dp)) {
                         TaskEditorScreen(state, emptyList(), emptyList(), TargetPresentations(emptyList()), TaskTime(),
-                            onEdit = {}, onSave = {}, onRequestLeave = {}, onResolveLeave = {}, onReloadLatest = {}, onDismissError = {},
+                            onEdit = {}, onRequestLeave = {}, onReloadLatest = {}, onDismissError = {},
                             onAddTarget = { _, _, _ -> }, onRemoveLink = {}, onCreateLinkedNote = { _, _, _ -> })
                     }
                 }
@@ -41,7 +41,7 @@ class TaskEditorAdaptiveTest {
         }
         compose.onNodeWithTag("task-editor-create-material").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("task-editor-time").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithTag("task-editor-save").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("task-editor-save-status").performScrollTo().assertIsDisplayed()
     }
     @Test fun narrowDarkLargeFontReducedHeightKeepsCompleteDetailReachable() = form(360, 320, true)
     @Test

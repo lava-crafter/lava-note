@@ -37,6 +37,7 @@ data class TaskBrowserState(
     val loading: Boolean = true,
     val busy: Boolean = false,
     val error: String? = null,
+    val batchRevision: Long = 0,
 ) {
     val board: TaskBoard? get() = snapshot?.boards?.get(session.boardId)
     val highlighting get() = session.highlight != null

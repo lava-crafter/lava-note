@@ -40,6 +40,7 @@ data class ArchivedTask(
     @ProtoNumber(11) val deletedAtUtcMillis: Long? = null,
     @ProtoNumber(12) val hasCompletionHistory: Boolean = false,
     @ProtoNumber(13) val previousStatusTagId: String? = null,
+    @ProtoNumber(14) val materialsEnabled: Boolean? = null,
 )
 
 @Serializable
@@ -130,9 +131,9 @@ internal fun TaskSnapshot.toArchive(): ArchivedTaskLibrary = ArchivedTaskLibrary
     tasks = tasks.values.map { task ->
         ArchivedTask(
             task.id, task.title, task.createdAtUtcMillis, task.updatedAtUtcMillis,
-            task.description, task.descriptionFormat.name, task.materials, task.materialsFormat.name,
+            task.description, TextFormat.MARKDOWN.name, task.materials, task.materialsFormat.name,
             task.dueAtUtcMillis, task.dueDateOnly, task.deletedAtUtcMillis,
-            task.hasCompletionHistory, task.previousStatusTagId,
+            task.hasCompletionHistory, task.previousStatusTagId, task.materialsEnabled,
         )
     },
     groups = groups.values.map { ArchivedGroup(it.id, it.name, it.selection.name) },
@@ -168,11 +169,15 @@ internal fun ArchivedTaskLibrary.toSnapshot(): TaskSnapshot {
     }
 
     val taskMap = byId(tasks, { it.id }, "task").mapValues { (_, task) ->
+        enumValueOf<TextFormat>(task.descriptionFormat)
         TaskRecord(
             task.id, task.title, task.createdAtUtcMillis, task.updatedAtUtcMillis,
-            task.description, enumValueOf(task.descriptionFormat), task.materials,
+            task.description, TextFormat.MARKDOWN, task.materials,
             enumValueOf(task.materialsFormat), task.dueAtUtcMillis, task.dueDateOnly,
             task.deletedAtUtcMillis, task.hasCompletionHistory, task.previousStatusTagId,
+            task.materialsEnabled ?: (task.materials.isNotEmpty() || references.any {
+                it.source.kind == ObjectKinds.TASK && it.source.id == task.id && it.role == TaskLinkRoles.MATERIAL
+            }),
         )
     }
     val groupMap = byId(groups, { it.id }, "group").mapValues { (_, group) ->

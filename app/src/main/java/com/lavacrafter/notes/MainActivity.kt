@@ -22,7 +22,6 @@ import android.util.Log
 import android.view.MotionEvent
 import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
-import com.lavacrafter.notes.app.AppContainer
 import com.lavacrafter.notes.app.ExternalPdfOpenRequest
 import com.lavacrafter.notes.app.LavaNoteApp
 import com.lavacrafter.notes.app.externalPdfOpenRequestOrNull
@@ -34,6 +33,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 
 class MainActivity : AppCompatActivity() {
+    private val taskShortcutRequests = Channel<Unit>(Channel.UNLIMITED)
+    private val taskShortcutRequestFlow = taskShortcutRequests.receiveAsFlow()
     private val externalPdfOpenRequests = Channel<ExternalPdfOpenRequest>(Channel.UNLIMITED)
     private val externalPdfOpenRequestFlow = externalPdfOpenRequests.receiveAsFlow()
 
@@ -66,7 +67,8 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Log.d("LavaNote", "MainActivity: onCreate")
-        val appContainer = AppContainer(applicationContext)
+        val appContainer = (application as LavaNoteApplication).appContainer
+        if (savedInstanceState == null && intent.action == com.lavacrafter.notes.tasks.shortcuts.OPEN_RECENT_TASK_BOARD) taskShortcutRequests.trySend(Unit)
         val initialExternalPdfOpenRequest = intent.externalPdfOpenRequestOrNull()
         initialExternalPdfOpenRequest?.let(externalPdfOpenRequests::trySend)
 
@@ -76,6 +78,7 @@ class MainActivity : AppCompatActivity() {
                     appContainer = appContainer,
                     windowClass = calculateLavaWindowClass(this),
                     externalPdfOpenRequests = externalPdfOpenRequestFlow,
+                    taskShortcutRequests = taskShortcutRequestFlow,
                     initialExternalPdfOpenInProgress = initialExternalPdfOpenRequest != null,
                 )
             }
@@ -88,6 +91,7 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         enqueueExternalPdfOpenRequest(intent)
+        if (intent.action == com.lavacrafter.notes.tasks.shortcuts.OPEN_RECENT_TASK_BOARD) taskShortcutRequests.trySend(Unit)
     }
 
     private fun enqueueExternalPdfOpenRequest(intent: Intent) {

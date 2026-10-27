@@ -64,7 +64,7 @@ class AppDatabaseMigration8To9Test {
     }
 
     @Test fun newerDatabaseFailsDowngradeWithoutDeletingFixture() {
-        createFixture(10)
+        createFixture(11)
         try {
             AppDatabase.getDatabase(context).openHelper.writableDatabase
             fail("Expected downgrade to be rejected")

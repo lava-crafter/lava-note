@@ -20,6 +20,10 @@ import org.junit.Test
 
 /** Device-backed gesture coverage. Repository writes are deliberately explicit after UI callbacks. */
 class TaskDragComposeUiTest {
+    @org.junit.Before fun prepareOrientation() {
+        com.lavacrafter.notes.prepareUiPhase2Orientation()
+        com.lavacrafter.notes.assertUiPhase2Orientation()
+    }
     private class Store(var value: TaskSnapshot = TaskDefaults.snapshot()) : TaskStore {
         override suspend fun snapshot() = value
         override suspend fun <T> transaction(block: suspend (TaskSnapshot) -> Pair<TaskSnapshot, T>): T {
@@ -36,8 +40,24 @@ class TaskDragComposeUiTest {
 
     private fun show(s: TaskBrowserState = state(), batch: (Set<String>, List<TaskBatchOperation>) -> Unit = { _, _ -> }) {
         compose.setContent { LavaTheme(lavaColorScheme(false, ""), lavaThemeProfile(UiShapeProfile.EXPRESSIVE)) {
-            TasksScreen(s, LavaWindowClass.Compact, {}, {}, {}, {}, {}, {}, { _, _ -> }, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
-                onDrop = { drops += it }, onBatch = batch)
+            TasksScreen(
+                s,
+                LavaWindowClass.Compact,
+                {},
+                {},
+                {},
+                {},
+                {},
+                {},
+                { _, _ -> },
+                {},
+                {},
+                {},
+                {},
+                {},
+                onDrop = { drops += it },
+                onBatch = batch
+            )
         } }
     }
 
@@ -170,9 +190,10 @@ class TaskDragComposeUiTest {
         val b = repo.create(NewTask("Undated"))
         var selected: Set<String>? = null; var operations: List<TaskBatchOperation>? = null
         show(state().copy(session = state().session.copy(highlight = "today"))) { ids, ops -> selected = ids; operations = ops }
-        compose.onNodeWithTag("task-select-mode").performClick()
+        compose.onNodeWithTag("task-more-menu").performClick()
+        compose.onNodeWithTag("lava-menu-item:select-tasks").performClick()
         compose.onNodeWithTag("task-select-all").performClick()
-        compose.onNodeWithText(compose.activity.getString(R.string.task_selection_count, 2, 2)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(compose.activity.getString(R.string.task_selection_count, 2, 2)).assertIsDisplayed()
         compose.onNodeWithTag("task-batch-actions").performClick()
         compose.onNodeWithTag("batch-action").performClick()
         compose.onNodeWithText(compose.activity.getString(R.string.task_actions_delete)).performScrollTo().performClick()
@@ -186,13 +207,73 @@ class TaskDragComposeUiTest {
         assertTrue(store.value.tasks.values.all { it.deletedAtUtcMillis != null })
     }
 
-    @Test fun nonDragMoveMenuOffersEquivalentCrossColumnOperation() = runBlocking {
-        val a = repo.create(NewTask("Menu task")); show()
-        compose.onNodeWithText(compose.activity.getString(R.string.task_drag_move)).performScrollTo().performClick()
-        compose.onAllNodesWithText("ready")[1].performScrollTo().performClick()
-        compose.onNodeWithText(compose.activity.getString(R.string.task_browser_set)).performClick()
-        assertEquals("tag:status-1", drops.single().targetColumn)
-        repo.drop(drops.single())
-        assertTrue(TaskTagAssignment(a, "status-1") in store.value.assignments)
+    @Test fun normalCardsShowOnlyTitleDueAndTagsWithoutCompletionOrActions() = runBlocking {
+        repo.create(NewTask("Minimal card", description = "Description only in detail", dueAtUtcMillis = repo.time.input(repo.time.today()))); show()
+        compose.onNodeWithText("Minimal card").assertIsDisplayed()
+        compose.onNodeWithText("Description only in detail").assertDoesNotExist()
+        compose.onNodeWithText(compose.activity.getString(R.string.task_browser_copy)).assertDoesNotExist()
+        compose.onNodeWithText(compose.activity.getString(R.string.task_drag_move)).assertDoesNotExist()
+        compose.onAllNodes(isToggleable()).assertCountEquals(0)
+        Unit
     }
+
+    private fun nativeCancel(tool: Int, resume: Boolean) = runBlocking {
+        val id = repo.create(NewTask("Native pointer $tool")); show()
+        val original = store.value
+        val source = compose.onNodeWithTag("task-card-$id").fetchSemanticsNode().boundsInRoot
+        val target = compose.onNodeWithTag("task-column-tag:status-1").fetchSemanticsNode().boundsInRoot
+        val instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+        val downTime = android.os.SystemClock.uptimeMillis()
+        var point = Offset(source.center.x, source.top + 24f)
+        fun event(action: Int) {
+            val properties = android.view.MotionEvent.PointerProperties().apply { this.id = 0; toolType = tool }
+            val coordinates = android.view.MotionEvent.PointerCoords().apply { x = point.x; y = point.y; pressure = if (action == android.view.MotionEvent.ACTION_UP) 0f else .5f; size = .1f }
+            val location = IntArray(2)
+            compose.activity.window.decorView.getLocationOnScreen(location)
+            coordinates.x += location[0]; coordinates.y += location[1]
+            val input = android.view.MotionEvent.obtain(downTime, android.os.SystemClock.uptimeMillis(), action, 1,
+                arrayOf(properties), arrayOf(coordinates), 0, 0, 1f, 1f, 0, 0,
+                if (tool == android.view.MotionEvent.TOOL_TYPE_STYLUS) android.view.InputDevice.SOURCE_STYLUS else android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
+            try { assertTrue(instrumentation.uiAutomation.injectInputEvent(input, true)) } finally { input.recycle() }
+        }
+        var pressed = false
+        compose.mainClock.autoAdvance = false
+        try {
+            event(android.view.MotionEvent.ACTION_DOWN)
+            pressed = true
+            compose.mainClock.advanceTimeBy(750)
+            android.os.SystemClock.sleep(650)
+            point += Offset(20f, 10f); event(android.view.MotionEvent.ACTION_MOVE)
+            compose.mainClock.advanceTimeBy(96)
+            val cancel = compose.onNodeWithTag("task-drag-cancel-zone").fetchSemanticsNode().boundsInRoot
+            point = cancel.center; event(android.view.MotionEvent.ACTION_MOVE)
+            compose.mainClock.advanceTimeBy(96)
+            compose.onNodeWithTag("task-drag-cancel-zone").assertIsSelected()
+            compose.onNodeWithTag("task-drag-cancel").assertDoesNotExist()
+            val column = compose.onNodeWithTag("task-column-tag:status-0").fetchSemanticsNode().boundsInRoot
+            compose.mainClock.advanceTimeBy(1000)
+            assertEquals(column, compose.onNodeWithTag("task-column-tag:status-0").fetchSemanticsNode().boundsInRoot)
+            val screenshots = java.io.File(instrumentation.targetContext.getExternalFilesDir(null), "ui-phase6").apply { mkdirs() }
+            check(androidx.test.uiautomator.UiDevice.getInstance(instrumentation).takeScreenshot(java.io.File(screenshots, "cancel-tool-$tool.png")))
+            if (resume) {
+                point = Offset(target.center.x, target.top + 140f); event(android.view.MotionEvent.ACTION_MOVE)
+                compose.mainClock.advanceTimeBy(96)
+                compose.onNodeWithTag("task-drag-cancel-zone").assertIsNotSelected()
+            }
+            event(android.view.MotionEvent.ACTION_UP)
+            pressed = false
+            compose.mainClock.advanceTimeBy(96)
+        } finally {
+            if (pressed) event(android.view.MotionEvent.ACTION_CANCEL)
+            compose.mainClock.autoAdvance = true
+        }
+        compose.onNodeWithTag("task-drag-cancel-zone").assertDoesNotExist()
+        assertEquals(original, store.value)
+        if (resume) { assertEquals(1, drops.size); assertEquals("tag:status-1", drops.single().targetColumn) }
+        else assertTrue(drops.isEmpty())
+    }
+    @Test fun nativeFingerDropOnTopLeftCancelWritesNothing() = nativeCancel(android.view.MotionEvent.TOOL_TYPE_FINGER, false)
+    @Test fun nativeStylusDropOnTopLeftCancelWritesNothing() = nativeCancel(android.view.MotionEvent.TOOL_TYPE_STYLUS, false)
+    @Test fun nativeStylusCanLeaveCancelZoneAndContinueCrossColumnDrag() = nativeCancel(android.view.MotionEvent.TOOL_TYPE_STYLUS, true)
+
 }

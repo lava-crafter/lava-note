@@ -14,12 +14,44 @@ Room stores note/folder/workspace metadata and the task domain (records, tags, r
 boards, classification configuration, memberships, manual orders and references).
 Heavy note content stays in the note directory owned by `NoteContentFileStore`.
 
+The Room database is version **10**. Migration 9→10 adds `tasks.materialsEnabled`
+with a default of `false`. Existing tasks with nonempty materials text or a material
+reference (including an invalidated reference or a trashed task) are initialized to
+`true`. Changing this flag preserves materials text and references. New tasks default
+to `false`; the editor exposes a per-task visibility switch while retaining hidden content.
+
+Task descriptions are interpreted and written as Markdown. Legacy `PLAIN` metadata
+remains readable; migration and subsequent writes normalize the format marker without
+rewriting the description text. Materials retain their existing format contract in
+this phase.
+
 ## Whole-library backup
 
 The portable ZIP contains `manifest.pb` and `notes/<sourceNoteId>/...`. The current
 writer emits manifest version **3**; readers retain versions 1 and 2, including old
 archives with an omitted default version field. Protobuf field numbers/types from
 the earlier versions are frozen, with new fields appended rather than reordered.
+
+Task archive version 1 appends optional protobuf field **14**, `materialsEnabled`.
+Export always includes the task's explicit state, including `false`. When an old
+archive omits the field, import infers it from nonempty materials text or material
+references. Explicit `false` is preserved through import, identity remapping and
+re-export. The outer manifest remains version 3.
+
+Task draft schema version 1 also accepts the added visibility field. Old JSON drafts
+without it infer visibility independently for their baseline and current values;
+description markers normalize to Markdown while text, links and revisions remain
+unchanged. New draft writes include explicit visibility and remain excluded from
+whole-library backups.
+
+UI Phase 4 discovers unfinished drafts by task identity, or by board and optional
+prefilled target for an uncreated task. The additive `prefillTarget` draft field
+keeps note-sidebar creation separate from ordinary board creation; draft schema
+version remains 1. The creation UUID is written before the first Room commit and
+reused on retry. A serial save updates the formal baseline while retaining input
+from newer revisions. Dirty drafts survive close/navigation; clean and completely
+blank uncreated drafts are cleared through their revision. Legacy clean drafts
+reload current formal values instead of presenting an old snapshot.
 
 Manifest metadata is read in one Room transaction before streaming files. It includes
 task and directory recycle bins, directory deletion batches, and a versioned task

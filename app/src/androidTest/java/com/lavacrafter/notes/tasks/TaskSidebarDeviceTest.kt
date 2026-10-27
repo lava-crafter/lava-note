@@ -131,7 +131,6 @@ class TaskSidebarDeviceTest {
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("task-editor-title").fetchSemanticsNodes().isNotEmpty() }
         val title = "Sidebar created $suffix"
         compose.onNodeWithTag("task-editor-title").performTextInput(title)
-        compose.onNodeWithTag("task-editor-save").performClick()
         compose.waitUntil(15_000) { runBlocking { container.taskRepository.snapshot().tasks.values.any { it.title == title } } }
         val created = runBlocking { container.taskRepository.snapshot().tasks.values.single { it.title == title }.id }
         tasks += created
@@ -142,8 +141,8 @@ class TaskSidebarDeviceTest {
         compose.onNodeWithText(text(R.string.task_editor_close)).performScrollTo().performClick()
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("task-editor-title").fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithTag("task-sidebar-open:$created").performScrollTo().performClick()
-        compose.waitUntil(15_000) { compose.onAllNodesWithTag("task-editor-title").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("task-editor-title").assertTextContains(title)
+        compose.waitUntil(15_000) { compose.onAllNodesWithTag("task-detail-title").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("task-detail-title").assertTextContains(title)
         assertEquals(paneCount, workspace.state.value.panes.size)
     }
 
