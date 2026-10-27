@@ -27,6 +27,7 @@ class RecentTaskTileService : TileService() {
             catch (error: Exception) { android.util.Log.e("TaskShortcuts", "Tile update failed", error) }
         }
     }
+    @android.annotation.SuppressLint("StartActivityAndCollapseDeprecated")
     @Suppress("DEPRECATION")
     override fun onClick() {
         super.onClick()
@@ -34,6 +35,7 @@ class RecentTaskTileService : TileService() {
             startActivityAndCollapse(taskShortcutPendingIntent(this))
             return
         }
+        // Below API 34 the PendingIntent overload is unavailable.
         val open = Runnable { startActivityAndCollapse(taskShortcutIntent(this)) }
         if (isLocked) unlockAndRun(open) else open.run()
     }

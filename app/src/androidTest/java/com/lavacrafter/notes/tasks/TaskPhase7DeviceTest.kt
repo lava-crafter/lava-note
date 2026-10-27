@@ -15,6 +15,10 @@ import org.junit.Rule
 import org.junit.Test
 
 class TaskPhase7DeviceTest {
+    @org.junit.Before fun prepareOrientation() {
+        com.lavacrafter.notes.prepareUiPhase2Orientation()
+        com.lavacrafter.notes.assertUiPhase2Orientation()
+    }
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private class Store : TaskStore {
         var value = TaskDefaults.snapshot()
@@ -111,7 +115,8 @@ class TaskPhase7DeviceTest {
                 attempts++
                 state = if (attempts == 1) state.copy(error = "Injected write failure") else state.copy(error = null, batchRevision = 1)
             }) } }
-        compose.onNodeWithTag("task-select-mode").performClick()
+        compose.onNodeWithTag("task-more-menu").performClick()
+        compose.onNodeWithTag("lava-menu-item:select-tasks").performClick()
         compose.onNodeWithTag("task-select-all").performClick()
         compose.onNodeWithTag("task-batch-actions").performClick()
         compose.onNodeWithTag("batch-action").performClick()

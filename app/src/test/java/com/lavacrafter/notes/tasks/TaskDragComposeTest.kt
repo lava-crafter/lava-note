@@ -83,9 +83,10 @@ class TaskDragComposeTest {
         var selected: Set<String>? = null
         val state = current().copy(session = current().session.copy(highlight = "today"))
         show(state) { ids, _ -> selected = ids }
-        compose.onNodeWithTag("task-select-mode").performClick()
+        compose.onNodeWithTag("task-more-menu").performClick()
+        compose.onNodeWithTag("lava-menu-item:select-tasks").performClick()
         compose.onNodeWithTag("task-select-all").performClick()
-        compose.onNodeWithText("2 selected / 2 visible (includes dimmed tasks)").assertExists()
+        compose.onNodeWithContentDescription("2 selected / 2 visible (includes dimmed tasks)").assertExists()
         compose.onNodeWithTag("task-batch-actions").performClick()
         compose.onNodeWithTag("batch-action").performClick()
         compose.onNodeWithText("Complete").performClick()
@@ -206,11 +207,12 @@ class TaskDragComposeTest {
                 {}
             )
         }
-        compose.onNodeWithTag("task-select-mode").performClick(); compose.onNodeWithTag("task-select-all").performClick()
+        compose.onNodeWithTag("task-more-menu").performClick()
+        compose.onNodeWithTag("lava-menu-item:select-tasks").performClick(); compose.onNodeWithTag("task-select-all").performClick()
         compose.runOnIdle { browser.value = original.copy(loading = true, columns = emptyList()) }
         restoration.emulateSavedInstanceStateRestore()
         compose.runOnIdle { browser.value = original }
-        compose.onNodeWithText("2 selected / 2 visible (includes dimmed tasks)").assertExists()
+        compose.onNodeWithContentDescription("2 selected / 2 visible (includes dimmed tasks)").assertExists()
         Unit
     }
 }

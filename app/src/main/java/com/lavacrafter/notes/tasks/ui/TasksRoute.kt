@@ -83,7 +83,7 @@ fun TasksRoute(viewModel: TasksViewModel, factory: AppViewModelFactory, windowCl
                 onSaved = { viewModel.refresh() }, onOpenTarget = onOpenTarget)
         }
     }
-    BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         browser()
         if (editor != null) TaskDetailHost(windowClass, { editor.requestLeave(EditorAction.Close) }) { detail() }
     }

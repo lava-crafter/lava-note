@@ -9,7 +9,7 @@
     <string name="task_browser_confirm_delete">永久删除后将无法恢复此任务。</string>
     <string name="task_browser_cancel">取消</string>
     <string name="task_browser_title">任务</string><string name="task_browser_filters">筛选</string>
-    <string name="task_browser_hide_filters">隐藏筛选</string><string name="task_browser_date">日期 (YYYY-MM-DD)</string>
+    <string name="task_browser_date">日期 (YYYY-MM-DD)</string>
     <string name="task_browser_set">设置</string><string name="task_browser_invalid_date">请输入有效的 YYYY-MM-DD 日期。</string>
     <string name="task_browser_board">看板</string><string name="task_browser_grouped">分组</string>
     <string name="task_browser_trash">回收站</string><string name="task_browser_sort">排序</string>
@@ -35,4 +35,12 @@
     <string name="task_shortcut_not_added">未添加磁贴</string>
     <string name="task_shortcut_tile_manual">打开快捷设置，点击编辑，将“最近看板”拖入面板。</string>
     <string name="task_shortcut_widget_manual">长按桌面，选择小组件，再选择“最近看板”。</string>
+    <string name="task_browser_back">返回</string>
+    <string name="task_browser_more">看板操作</string>
+    <string name="task_filters_done">完成</string>
+    <string name="task_filters_completion">完成状态</string>
+    <string name="task_filters_highlight">按日期高亮</string>
+    <string name="task_filters_tags">包含标签</string>
+    <string name="task_selection_all_short">全选</string>
+    <string name="task_selection_count_short">已选 %1$d / %2$d</string>
 </resources>

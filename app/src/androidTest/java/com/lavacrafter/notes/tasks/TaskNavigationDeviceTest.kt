@@ -3,6 +3,7 @@ package com.lavacrafter.notes.tasks
 import android.graphics.Bitmap
 import android.content.ContextWrapper
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.darkColorScheme
@@ -50,6 +51,8 @@ class TaskNavigationDeviceTest {
     private var taskId: String? = null
     private var folderId: Long? = null
     private var noteId: Long? = null
+    private val integrationNoteIds = mutableSetOf<Long>()
+    private val integrationBoards = mutableListOf<String>()
     private var previousViews: TaskViewPreferences? = null
     private var previousScope: String? = null
     private val suffix = UUID.randomUUID().toString().take(8)
@@ -58,6 +61,8 @@ class TaskNavigationDeviceTest {
     private var wrappedContext by mutableStateOf(false)
 
     @Before fun prepare() = runBlocking {
+        com.lavacrafter.notes.prepareUiPhase2Orientation()
+        com.lavacrafter.notes.assertUiPhase2Orientation()
         val context = instrumentation.targetContext
         container = AppContainer(context)
         previousViews = container.taskViewPreferences.values.first()
@@ -197,7 +202,7 @@ class TaskNavigationDeviceTest {
         compose.waitUntil(15_000) { vm.state.value.session.editor == null }
         assertSystemBarsVisible(false)
         capture("browser-system-bars-hidden")
-        compose.onNodeWithText("‹").performClick()
+        compose.onNodeWithTag("task-back").performClick()
         waitForRoute("home")
         assertSystemBarsVisible(true)
         capture("home-system-bars-restored")
@@ -210,9 +215,143 @@ class TaskNavigationDeviceTest {
         compose.onNodeWithText(text(R.string.task_editor_close)).performClick()
         compose.waitUntil(15_000) { vm.state.value.session.editor == null }
         assertSystemBarsVisible(false)
-        compose.onNodeWithText("‹").performClick()
+        compose.onNodeWithTag("task-back").performClick()
         waitForRoute("home")
         assertSystemBarsVisible(true)
+    }
+
+    @Test fun deepNoteTabsPagesAndScrollbarWorkThroughActualWorkspace() = runBlocking {
+        val child = container.noteDao.insertFolder(FolderEntity(name = "Level two $suffix", parentId = folderId))
+        val deep = container.noteDao.insertFolder(FolderEntity(name = "Level three $suffix", parentId = child))
+        val other = library.createNote("Other $suffix", folderId)
+        val target = library.createNote("Deep $suffix", deep)
+        integrationNoteIds += listOf(other, target)
+        container.noteDao.updateNote(requireNotNull(container.noteDao.getNoteById(target)).copy(canvasWidth = 794f, canvasHeight = 1123f, canvasPageHeight = 1123f))
+        container.noteContentRepository.loadPageContents(target)
+        val pages = (0 until 200).map { PageContentData(pageId = 10000L + it, pageIndex = it) }
+        container.noteContentRepository.savePageContents(target, pages)
+        assertEquals(200, container.noteContentRepository.loadNote(target).pageContents.size)
+        enterTasks()
+        compose.onAllNodesWithText(text(R.string.task_editor_open)).onFirst().performScrollTo().performClick()
+        waitForRoute("workspace")
+        withContext(Dispatchers.Main) { workspace.openStandaloneNote(other) }
+        compose.waitUntil(15000) { compose.onAllNodesWithTag("workspace-action-collapse-tabs").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("workspace-action-collapse-tabs").performClick()
+        compose.onNodeWithTag("workspace-action-expand-tabs").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("workspace-action-collapse-tabs").assertIsDisplayed()
+        compose.onNodeWithContentDescription(text(R.string.canvas_toggle_sidebar)).performClick()
+        compose.onNodeWithTag("note-browser-search").performTextInput("Deep $suffix")
+        compose.onNodeWithTag("note-browser-search").performImeAction()
+        compose.onNodeWithTag("note-browser-search:$target").performScrollTo().performClick()
+        compose.waitUntil(15000) { workspace.state.value.let { ws -> ws.panes[ws.focusedPaneId]?.activeTabId?.let { ws.tabs[it]?.noteId } == target } }
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.canvas_sidebar_pages)).performClick()
+        compose.waitUntil(15000) { compose.onAllNodesWithTag("pages-scrollbar").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("pages-list").performScrollToIndex(101)
+        compose.onNodeWithTag("page-thumbnail:10100").performClick()
+        compose.waitUntil(15000) { compose.onAllNodesWithTag("pages-list").fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithContentDescription(text(R.string.canvas_toggle_sidebar)).performClick()
+        compose.waitUntil(15000) { compose.onAllNodes(hasTestTag("page-thumbnail:10100") and isSelected()).fetchSemanticsNodes().isNotEmpty() }
+        fun closeSidebar() { compose.onRoot().performTouchInput { click(androidx.compose.ui.geometry.Offset(width - 6f, height * .65f)) } }
+        compose.onNodeWithTag("page-thumbnail:10100").assertIsDisplayed().assertIsSelected()
+        val list = compose.onNodeWithTag("pages-list").fetchSemanticsNode().boundsInRoot
+        val current = compose.onNodeWithTag("page-thumbnail:10100").fetchSemanticsNode().boundsInRoot
+        assertTrue(kotlin.math.abs(current.center.y - list.center.y) < current.height / 2)
+        compose.onNodeWithTag("pages-scrollbar").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(.85f) }
+        compose.onNodeWithTag("page-thumbnail:10100").assertDoesNotExist()
+        closeSidebar()
+        compose.onNodeWithContentDescription(text(R.string.canvas_toggle_sidebar)).performClick()
+        compose.onNodeWithTag("page-thumbnail:10100").assertIsDisplayed().assertIsSelected()
+        assertEquals(200, container.noteContentRepository.loadPageContents(target).size)
+        capture("phase9-deep-note-current-page")
+        Unit
+    }
+
+    @Test fun newBoardTaskDragCancelTransferAndBatchKeepOneIdentity() = runBlocking {
+        val vm = enterTasks()
+        compose.onNodeWithTag("task-editor-done").performScrollTo().performClick()
+        compose.onNodeWithText(text(R.string.task_editor_close)).performClick()
+        compose.waitUntil(15000) { vm.state.value.session.editor == null }
+        fun createBoard(name: String) {
+            compose.onNodeWithTag("task-board-name").performTextInput(name)
+            compose.onNode(hasText(text(R.string.task_board_create)) and hasClickAction() and
+                hasAnyAncestor(hasTestTag("task-create-board-dialog"))).performClick()
+            compose.waitUntil(15000) { vm.state.value.snapshot?.boards?.values?.any { it.name == name } == true }
+            integrationBoards += vm.state.value.snapshot!!.boards.values.single { it.name == name }.id
+        }
+        compose.onNodeWithTag("task-board-menu").performClick()
+        compose.onNodeWithTag("lava-menu-item:new-board").performClick()
+        createBoard("Phase9 source $suffix")
+        compose.waitUntil(15000) { vm.state.value.session.boardId == integrationBoards.first() }
+        compose.onNodeWithTag("task-new").performClick()
+        compose.onNodeWithTag("task-editor-title").performTextInput("Phase9 new $suffix")
+        compose.onNodeWithTag("task-editor-description").performScrollTo().performTextInput("# Integrated $suffix")
+        compose.onNodeWithTag("task-editor-date").performScrollTo().performTextInput("20261030")
+        compose.onNodeWithTag("task-editor-radio:status-1").performScrollTo().performClick()
+        compose.onNodeWithTag("task-editor-done").performScrollTo().performClick()
+        compose.waitUntil(15000) { compose.onAllNodesWithTag("task-detail-title").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Integrated $suffix").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.task_editor_close)).performClick()
+        compose.waitUntil(15000) { vm.state.value.session.editor == null }
+        val id = container.taskRepository.snapshot().tasks.values.single { it.title == "Phase9 new $suffix" }.id
+        compose.onNodeWithTag("task-columns").performScrollToIndex(1)
+        val beforeCancel = container.taskRepository.snapshot()
+        val row = compose.onNodeWithTag("task-columns").fetchSemanticsNode().boundsInRoot
+        val source = compose.onNodeWithTag("task-card-$id").fetchSemanticsNode().boundsInRoot
+        compose.mainClock.autoAdvance = false
+        var pressed = false
+        try {
+            compose.onNodeWithTag("task-columns").performTouchInput {
+                down(source.center - row.topLeft); advanceEventTime(700); moveBy(androidx.compose.ui.geometry.Offset(20f, 0f), delayMillis = 100)
+            }
+            pressed = true
+            compose.mainClock.advanceTimeBy(96)
+            val cancel = compose.onNodeWithTag("task-drag-cancel-zone").fetchSemanticsNode().boundsInRoot
+            compose.onNodeWithTag("task-columns").performTouchInput { moveTo(cancel.center - row.topLeft, delayMillis = 100); up() }
+            pressed = false
+            compose.mainClock.advanceTimeBy(96)
+        } finally {
+            if (pressed) compose.onNodeWithTag("task-columns").performTouchInput { cancel() }
+            compose.mainClock.autoAdvance = true
+        }
+        assertEquals(beforeCancel, container.taskRepository.snapshot())
+        val destination = compose.onNodeWithTag("task-column-tag:status-2").fetchSemanticsNode().boundsInRoot
+        val target = androidx.compose.ui.geometry.Offset(minOf(destination.right, row.right) - 8f, destination.top + 150f)
+        compose.onNodeWithTag("task-columns").performTouchInput {
+            down(source.center - row.topLeft); advanceEventTime(700); moveTo(target - row.topLeft, delayMillis = 100); up()
+        }
+        compose.waitUntil(15000) { vm.state.value.snapshot?.assignments?.contains(TaskTagAssignment(id, "status-2")) == true }
+        compose.onNodeWithTag("task-columns").performScrollToIndex(2)
+        compose.onNodeWithTag("task-card-$id").performClick()
+        compose.onNodeWithTag("task-detail-boards").performScrollTo().performClick()
+        compose.onNodeWithText(text(R.string.task_board_create)).performScrollTo().performClick()
+        createBoard("Phase9 destination $suffix")
+        compose.onNode(hasText(text(R.string.task_editor_transfer_board)) and hasClickAction()).performClick()
+        compose.waitUntil(15000) { runBlocking {
+            val members = container.taskRepository.snapshot().memberships
+            BoardMembership(integrationBoards.last(), id) in members && BoardMembership(integrationBoards.first(), id) !in members
+        } }
+        androidx.test.uiautomator.UiDevice.getInstance(instrumentation).pressBack()
+        compose.onNodeWithText(text(R.string.task_editor_close)).performClick()
+        compose.waitUntil(15000) { vm.state.value.session.editor == null }
+        compose.onNodeWithTag("task-board-menu").performClick()
+        compose.onNodeWithTag("lava-menu-item:${integrationBoards.last()}").performClick()
+        compose.onNodeWithTag("task-more-menu").performClick()
+        compose.onNodeWithTag("lava-menu-item:select-tasks").performClick()
+        compose.onNodeWithTag("task-select-all").performClick()
+        compose.onNodeWithTag("task-batch-actions").performClick()
+        compose.onNodeWithTag("batch-action").performClick()
+        compose.onNodeWithText(text(R.string.task_actions_complete)).performScrollTo().performClick()
+        compose.onNodeWithText(text(R.string.task_actions_apply)).performClick()
+        compose.waitUntil(15000) { vm.state.value.snapshot?.isCompleted(id) == true }
+        compose.onNodeWithTag("batch-action").assertDoesNotExist()
+        val result = container.taskRepository.snapshot()
+        assertEquals(1, result.tasks.values.count { it.title == "Phase9 new $suffix" })
+        assertTrue(BoardMembership("global", id) in result.memberships)
+        assertEquals("# Integrated $suffix", result.tasks.getValue(id).description)
+        assertEquals("2026-10-30", container.taskRepository.time.dateOf(result.tasks.getValue(id).dueAtUtcMillis!!).toString())
+        capture("phase9-create-drag-transfer-batch")
+        Unit
     }
 
     private fun capture(label: String) {
@@ -225,6 +364,20 @@ class TaskNavigationDeviceTest {
     @After fun cleanup() = runBlocking {
         runCatching { capture("end") }
         compose.runOnUiThread { compose.activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(compose.activity.window.decorView.windowToken, 0) }
+        compose.runOnUiThread { compose.activity.setContent {} }
+        val fixtureNotes = integrationNoteIds + listOfNotNull(noteId)
+        compose.runOnUiThread {
+            val refs = workspace.managerState.value.workspaces.values.flatMap { ws ->
+                ws.panes.values.flatMap { pane -> pane.tabIds.mapNotNull { id ->
+                    ws.tabs[id]?.takeIf { it.noteId in fixtureNotes }?.let { WorkspaceTabRef(ws.workspaceId, pane.paneId, it.tabId, it.noteId) }
+                } }
+            }
+            refs.forEach(workspace::close)
+        }
+        compose.waitForIdle()
+        val integrationIds = container.taskRepository.snapshot().memberships.filter { it.boardId in integrationBoards }.map { it.taskId }.toSet()
+        if (integrationIds.isNotEmpty()) { container.taskRepository.delete(integrationIds); container.taskRepository.permanentlyDelete(integrationIds) }
+        integrationBoards.forEach { if (it in container.taskRepository.snapshot().boards) container.taskRepository.deleteBoard(it) }
         taskId?.let { id -> container.taskRepository.delete(setOf(id)); container.taskRepository.permanentlyDelete(setOf(id)) }
         folderId?.let { id -> library.deleteFolderSubtree(id); library.permanentlyDeleteFolderSubtree(id) }
         previousScope?.let { container.taskRepository.classifyBoard("global", it) }

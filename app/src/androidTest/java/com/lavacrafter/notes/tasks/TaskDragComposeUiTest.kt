@@ -20,6 +20,10 @@ import org.junit.Test
 
 /** Device-backed gesture coverage. Repository writes are deliberately explicit after UI callbacks. */
 class TaskDragComposeUiTest {
+    @org.junit.Before fun prepareOrientation() {
+        com.lavacrafter.notes.prepareUiPhase2Orientation()
+        com.lavacrafter.notes.assertUiPhase2Orientation()
+    }
     private class Store(var value: TaskSnapshot = TaskDefaults.snapshot()) : TaskStore {
         override suspend fun snapshot() = value
         override suspend fun <T> transaction(block: suspend (TaskSnapshot) -> Pair<TaskSnapshot, T>): T {
@@ -186,9 +190,10 @@ class TaskDragComposeUiTest {
         val b = repo.create(NewTask("Undated"))
         var selected: Set<String>? = null; var operations: List<TaskBatchOperation>? = null
         show(state().copy(session = state().session.copy(highlight = "today"))) { ids, ops -> selected = ids; operations = ops }
-        compose.onNodeWithTag("task-select-mode").performClick()
+        compose.onNodeWithTag("task-more-menu").performClick()
+        compose.onNodeWithTag("lava-menu-item:select-tasks").performClick()
         compose.onNodeWithTag("task-select-all").performClick()
-        compose.onNodeWithText(compose.activity.getString(R.string.task_selection_count, 2, 2)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(compose.activity.getString(R.string.task_selection_count, 2, 2)).assertIsDisplayed()
         compose.onNodeWithTag("task-batch-actions").performClick()
         compose.onNodeWithTag("batch-action").performClick()
         compose.onNodeWithText(compose.activity.getString(R.string.task_actions_delete)).performScrollTo().performClick()

@@ -57,6 +57,8 @@ class TaskScaleBoardDeviceTest {
         override suspend fun setView(boardId: String, value: TaskViewPreference) { values.value = values.value.copy(boards = values.value.boards + (boardId to value)) }
     }
     @Before fun before() = runBlocking {
+        com.lavacrafter.notes.prepareUiPhase2Orientation()
+        com.lavacrafter.notes.assertUiPhase2Orientation()
         val context = instrumentation.targetContext
         db = Room.databaseBuilder(context, AppDatabase::class.java, name).addCallback(object : RoomDatabase.Callback() {
             override fun onCreate(database: androidx.sqlite.db.SupportSQLiteDatabase) { TaskSchema.initialize(database) }
@@ -154,9 +156,10 @@ class TaskScaleBoardDeviceTest {
         settled()
         assertTrue(vm.state.value.columns.flatMap { it.tasks }.any { !it.highlighted })
         val activeIds = duplicate.tasks.values.filter { it.deletedAtUtcMillis == null }.map { it.id }.toSet()
-        compose.onNodeWithTag("task-select-mode").performClick()
+        compose.onNodeWithTag("task-more-menu").performClick()
+        compose.onNodeWithTag("lava-menu-item:select-tasks").performClick()
         compose.onNodeWithTag("task-select-all").performClick()
-        compose.onNodeWithTag("task-selection-count").assertTextEquals(compose.activity.getString(R.string.task_selection_count, activeIds.size, activeIds.size))
+        compose.onNodeWithTag("task-selection-count").assertTextEquals(compose.activity.getString(R.string.task_selection_count_short, activeIds.size, activeIds.size))
         capture("dimmed-select-all")
         compose.onNodeWithTag("task-batch-actions").performClick()
         compose.onNodeWithTag("batch-action").performClick()
@@ -190,7 +193,7 @@ class TaskScaleBoardDeviceTest {
         for (narrow in listOf(false, true)) for (night in listOf(false, true)) {
             compose.runOnIdle { compact = narrow; dark = night; font = 1.8f }
             compose.waitForIdle()
-            compose.onNodeWithTag("task-select-mode").assertIsDisplayed()
+            compose.onNodeWithTag("task-more-menu").assertIsDisplayed()
             val dimmed = vm.state.value.columns.flatMap { it.tasks }.first { !it.highlighted }
             compose.onNodeWithTag("task-columns").performScrollToIndex(vm.state.value.columns.indexOfFirst { column -> column.tasks.any { it.task.id == dimmed.task.id } })
             val column = vm.state.value.columns.first { it.tasks.any { task -> task.task.id == dimmed.task.id } }

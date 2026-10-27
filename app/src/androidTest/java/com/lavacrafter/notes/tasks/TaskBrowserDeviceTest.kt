@@ -20,6 +20,10 @@ import org.junit.Rule
 import org.junit.Test
 
 class TaskBrowserDeviceTest {
+    @org.junit.Before fun prepareOrientation() {
+        com.lavacrafter.notes.prepareUiPhase2Orientation()
+        com.lavacrafter.notes.assertUiPhase2Orientation()
+    }
     private class MemoryTaskStore(var value: TaskSnapshot = TaskDefaults.snapshot()) : TaskStore {
         override suspend fun snapshot() = value
         override suspend fun <T> transaction(block: suspend (TaskSnapshot) -> Pair<TaskSnapshot, T>): T {

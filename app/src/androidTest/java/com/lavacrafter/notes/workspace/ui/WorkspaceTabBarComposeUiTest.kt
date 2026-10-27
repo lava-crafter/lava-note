@@ -43,6 +43,10 @@ import org.junit.Rule
 import org.junit.Test
 
 class WorkspaceTabBarComposeUiTest {
+    @org.junit.Before fun prepareOrientation() {
+        com.lavacrafter.notes.prepareUiPhase2Orientation()
+        com.lavacrafter.notes.assertUiPhase2Orientation()
+    }
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 

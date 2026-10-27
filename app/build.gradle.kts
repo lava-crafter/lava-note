@@ -304,12 +304,14 @@ tasks.register<Exec>("profileCanvasPerformance") {
     commandLine(arguments)
 }
 
+val verificationPython = if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3"
+
 tasks.register<Exec>("verifyReleaseIsolation") {
     group = "verification"
     description = "Verifies that debug automation code and semantic markers are absent from release."
     dependsOn("assembleRelease", "verifyProfileIsolation")
     commandLine(
-        "python3",
+        verificationPython,
         rootProject.file("tools/device-test/verify_release_isolation.py").absolutePath,
         layout.buildDirectory.file("outputs/apk/release/app-release.apk").get().asFile.absolutePath,
     )
@@ -320,7 +322,7 @@ tasks.register<Exec>("verifyProfileIsolation") {
     description = "Verifies that the profileable release-like APK excludes debug automation code."
     dependsOn("assembleProfile")
     commandLine(
-        "python3",
+        verificationPython,
         rootProject.file("tools/device-test/verify_release_isolation.py").absolutePath,
         layout.buildDirectory.file("outputs/apk/profile/app-profile.apk").get().asFile.absolutePath,
     )

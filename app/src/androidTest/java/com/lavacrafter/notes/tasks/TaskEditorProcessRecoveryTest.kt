@@ -101,7 +101,7 @@ class TaskEditorProcessRecoveryTest {
         editInvalid(source)
         close()
         // Leaving the real tasks route must retain the draft too.
-        compose.onNodeWithText("‹").performClick()
+        compose.onNodeWithTag("task-back").performClick()
         compose.waitUntil(15_000) { nav.currentDestination?.route != "tasks" }
         compose.onNodeWithTag("phase4-app").performTouchInput { swipeRight(startX = 1f, endX = width * .75f) }
         compose.onNodeWithText(text(R.string.task_entry_title)).performClick()

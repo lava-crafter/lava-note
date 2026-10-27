@@ -9,18 +9,24 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.tasks.domain.*
 import com.lavacrafter.notes.ui.design.component.*
 
 @Composable
 internal fun TaskBoardMenu(snapshot: TaskSnapshot?, selected: String?, busy: Boolean,
-    onSelect: (String) -> Unit, onCreate: () -> Unit) {
+    onSelect: (String) -> Unit, onCreate: () -> Unit, modifier: Modifier = Modifier) {
     var expanded by remember { mutableStateOf(false) }
-    Box {
-        OutlinedButton(onClick = { expanded = true }, enabled = !busy, modifier = Modifier.testTag("task-board-menu")) {
-            Text(snapshot?.boards?.get(selected)?.name ?: stringResource(R.string.task_browser_title))
+    Box(modifier) {
+        OutlinedButton(onClick = { expanded = true }, enabled = !busy, contentPadding = PaddingValues(horizontal = 12.dp), modifier = Modifier.fillMaxWidth().testTag("task-board-menu")) {
+            Text(snapshot?.boards?.get(selected)?.name ?: stringResource(R.string.task_browser_title), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(Icons.Default.ArrowDropDown, null, Modifier.size(18.dp))
         }
         LavaMenu(expanded, { expanded = false }, actions =
             snapshot?.boards?.values.orEmpty().sortedWith(compareBy({ it.id != snapshot?.roles?.globalBoardId }, { it.name })).map { board ->
@@ -38,11 +44,12 @@ internal fun taskSortLabel(sort: TaskSort): Int = when (sort) {
 }
 
 @Composable
-internal fun TaskSortMenu(sort: TaskSort, busy: Boolean, onSelect: (TaskSort) -> Unit) {
+internal fun TaskSortMenu(sort: TaskSort, busy: Boolean, onSelect: (TaskSort) -> Unit, modifier: Modifier = Modifier, compact: Boolean = false) {
     var expanded by remember { mutableStateOf(false) }
-    Box {
-        OutlinedButton(onClick = { expanded = true }, enabled = !busy, modifier = Modifier.testTag("task-sort-menu")) {
-            Text(stringResource(R.string.task_sort_current, stringResource(taskSortLabel(sort))))
+    val description = stringResource(R.string.task_sort_current, stringResource(taskSortLabel(sort)))
+    Box(modifier) {
+        OutlinedButton(onClick = { expanded = true }, enabled = !busy, contentPadding = PaddingValues(horizontal = 12.dp), modifier = Modifier.fillMaxWidth().testTag("task-sort-menu").semantics { contentDescription = description }) {
+            Text(if (compact) stringResource(taskSortLabel(sort)) else description, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         LavaMenu(expanded, { expanded = false }, actions = TaskSort.entries.map { value ->
             LavaContextAction(value.name, stringResource(taskSortLabel(value)), { onSelect(value) }, selectable = true, selected = sort == value,

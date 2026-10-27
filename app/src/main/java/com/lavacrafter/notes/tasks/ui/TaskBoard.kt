@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -120,10 +122,10 @@ internal fun TaskBoard(state: TaskBrowserState, controller: TaskDragController, 
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         Text(taskColumnTitle(column), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                             color = if (column.highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-                        if (state.view.mode != TaskViewMode.TRASH) OutlinedButton(onClick = { onNew(column.key) }) { Text(stringResource(R.string.task_browser_new)) }
+                        if (enabled) IconButton(onClick = { onNew(column.key) }) { Icon(Icons.Default.Add, contentDescription = stringResource(R.string.task_browser_new)) }
                     }
                     LazyColumn(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { controller.listBounds[column.key] = it.boundsInRoot() },
-                        state = list, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        state = list, contentPadding = PaddingValues(bottom = 104.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(column.tasks, key = { "${column.key}:${it.task.id}" }) { item ->
                             val key = TaskDragController.CardKey(column.key, item.task.id)
                             DisposableEffect(key) { onDispose { controller.cardBounds.remove(key) } }

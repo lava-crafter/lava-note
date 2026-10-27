@@ -2,7 +2,9 @@ package com.lavacrafter.notes.tasks.ui
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.layout.FlowRow
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -42,7 +44,6 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
  var dateInput by rememberSaveable { mutableStateOf("") }; var dateError by rememberSaveable { mutableStateOf(false) }
  var filtersOpen by rememberSaveable { mutableStateOf(false) }; val states=rememberSaveableStateHolder()
   var creatingBoard by remember { mutableStateOf(false) }
-  var groupMenu by remember { mutableStateOf(false) }
   var selecting by rememberSaveable(session.boardId, state.view.mode) { mutableStateOf(false) }
   var selected by rememberSaveable(session.boardId, state.view.mode) { mutableStateOf(emptyList<String>()) }
   var batchIds by remember { mutableStateOf<Set<String>?>(null) }
@@ -55,48 +56,16 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
  Surface(Modifier.fillMaxSize(), color=MaterialTheme.colorScheme.surface) {
  BoxWithConstraints(Modifier.fillMaxSize()) {
  val cardWidth=when { maxWidth<300.dp -> maxWidth; windowClass.width.name=="COMPACT" -> (maxWidth*.85f).coerceAtLeast(280.dp); else -> maxWidth.coerceIn(300.dp,360.dp) }
- val toolbarMaxHeight = maxHeight * .45f
  Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement=Arrangement.spacedBy(8.dp)) {
-  Column(Modifier.fillMaxWidth().heightIn(max = toolbarMaxHeight).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-  FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp),verticalArrangement=Arrangement.Center) {
-   OutlinedButton(onClick=onBack){Text("‹")}
-   TaskBoardMenu(snap, session.boardId, state.busy, onSelectBoard, { creatingBoard = true })
-   OutlinedButton(onClick=onManage){Text(stringResource(R.string.task_browser_manage))}; if(state.view.mode!=TaskViewMode.TRASH) Button(onClick={onNew(null)}, modifier=Modifier.testTag("task-new")){Text(stringResource(R.string.task_browser_new))}
-    OutlinedButton(onClick={filtersOpen=!filtersOpen}){Text(stringResource(if(filtersOpen) R.string.task_browser_hide_filters else R.string.task_browser_filters))}
-    if(state.view.mode != TaskViewMode.TRASH) OutlinedButton(onClick={selecting=!selecting;selected=emptyList()}, modifier=Modifier.testTag("task-select-mode")) { Text(stringResource(if(selecting) R.string.task_selection_end else R.string.task_selection_start)) }
+  if (selecting && state.view.mode != TaskViewMode.TRASH) {
+      TaskSelectionToolbar(selectedIds.size, visibleIds.size, state.busy,
+          { selecting = false; selected = emptyList() }, { selected = visibleIds.toList() },
+          { selected = emptyList() }, { batchIds = selectedIds })
+  } else {
+      TaskBrowserToolbar(state, onBack, onSelectBoard, { creatingBoard = true }, onView, onSort,
+          { filtersOpen = true }, { selecting = true; selected = emptyList() }, onManage)
   }
-  if(selecting && state.view.mode != TaskViewMode.TRASH) {
-   Text(stringResource(R.string.task_selection_count, selectedIds.size, visibleIds.size), modifier=Modifier.testTag("task-selection-count"))
-   FlowRow {
-    OutlinedButton(onClick={selected=visibleIds.toList()}, enabled=!state.busy, modifier=Modifier.testTag("task-select-all")) { Text(stringResource(R.string.task_selection_all)) }
-    OutlinedButton(onClick={selected=emptyList()}) { Text(stringResource(R.string.task_selection_clear)) }
-    Button(onClick={batchIds=selectedIds}, enabled=selectedIds.isNotEmpty() && !state.busy, modifier=Modifier.testTag("task-batch-actions")) { Text(stringResource(R.string.task_selection_actions)) }
-   }
-  }
-  if(filtersOpen) OutlinedTextField(session.search,onSearch,Modifier.fillMaxWidth(),label={Text(stringResource(R.string.task_browser_search))},singleLine=true)
-  if(filtersOpen) {
-  Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement=Arrangement.spacedBy(5.dp)) {
-   FilterChip(session.completed==null,{onCompleted(null)},label={Text(stringResource(R.string.task_browser_all))})
-   FilterChip(session.completed==false,{onCompleted(false)},label={Text(stringResource(R.string.task_browser_open))})
-   FilterChip(session.completed==true,{onCompleted(true)},label={Text(stringResource(R.string.task_browser_completed))})
-   OutlinedButton(onClick={onHighlight(DateHighlight.Today)}){Text(stringResource(R.string.task_browser_today))}
-   OutlinedTextField(dateInput,{dateInput=it;dateError=false},Modifier.width(145.dp),label={Text(stringResource(R.string.task_browser_date))},isError=dateError,singleLine=true)
-   Button(onClick={val date=runCatching { LocalDate.parse(dateInput) }.getOrNull(); if(date==null) dateError=true else {dateError=false;onHighlight(DateHighlight.Selected(date))}}){Text(stringResource(R.string.task_browser_set))}
-   OutlinedButton(onClick={onHighlight(DateHighlight.None)}){Text(stringResource(R.string.task_browser_clear))}
-   if(dateError) Text(stringResource(R.string.task_browser_invalid_date),color=MaterialTheme.colorScheme.error)
-  }
-  }
-  Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-    if(filtersOpen) snap?.tags?.values?.forEach { tag -> FilterChip(tag.id in session.requiredTagIds,{onTags(if(tag.id in session.requiredTagIds) session.requiredTagIds-tag.id else session.requiredTagIds+tag.id)},label={Text(tag.name + if(tag.enabled) "" else " · " + stringResource(R.string.task_browser_disabled))}) }
-   var viewMenu by remember { mutableStateOf(false) }; Box { OutlinedButton(onClick={viewMenu=true}){Text(stringResource(when(state.view.mode){TaskViewMode.BOARD->R.string.task_browser_board;TaskViewMode.GROUPED->R.string.task_browser_grouped;TaskViewMode.TRASH->R.string.task_browser_trash}))}; DropdownMenu(viewMenu,{viewMenu=false}) { TaskViewMode.entries.forEach { m -> DropdownMenuItem(text={Text(stringResource(when(m){TaskViewMode.BOARD->R.string.task_browser_board;TaskViewMode.GROUPED->R.string.task_browser_grouped;TaskViewMode.TRASH->R.string.task_browser_trash}))},onClick={viewMenu=false;if(m==TaskViewMode.GROUPED) groupMenu=true else onView(m,null)}) } } }
-   if(groupMenu) DropdownMenu(true,{groupMenu=false}) { snap?.groups?.values?.forEach { g -> DropdownMenuItem(text={Text(g.name)},onClick={groupMenu=false;onView(TaskViewMode.GROUPED,g.id)}) } }
-   TaskSortMenu(state.board?.sort ?: TaskSort.MANUAL, state.busy, onSort)
-  }
-  state.error?.let { Text(it,color=MaterialTheme.colorScheme.error); OutlinedButton(onClick=onDismissError){Text(stringResource(R.string.task_browser_dismiss))} }
-   if(state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-   if(session.highlight != null) Text(stringResource(R.string.task_browser_highlight_label,
-       if(session.highlight == "today") time.today().toString() else session.highlight), style = MaterialTheme.typography.labelMedium)
-  }
+  if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
   val columns=if(state.view.mode==TaskViewMode.TRASH) listOf(ProjectedColumn("trash",stringResource(R.string.task_browser_trash),state.trash.map{ProjectedTask(it,false,emptySet())})) else state.columns
    states.SaveableStateProvider("${session.boardId}:${state.view.mode}:${state.view.groupId}:${if(state.view.mode == TaskViewMode.BOARD) state.board?.activeScope else ""}") {
      val card: @Composable (String, ProjectedTask, Modifier) -> Unit = { column, item, modifier ->
@@ -104,7 +73,7 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
              item.task.id in selectedIds, { toggle(item.task.id) })
     }
     if(state.view.mode == TaskViewMode.GROUPED) {
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("task-grouped-list"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("task-grouped-list"), contentPadding = PaddingValues(bottom = 104.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             columns.forEach { col ->
                 item(key = "group:${col.key}") {
                     Text(if(col.key == TaskScopes.FALLBACK) stringResource(R.string.task_management_fallback) else col.title,
@@ -119,6 +88,29 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
    }
   }
   }
+   BackHandler(enabled = selecting) { selecting = false; selected = emptyList() }
+   if (!selecting && state.view.mode != TaskViewMode.TRASH && dragController.active == null) {
+       Button(onClick = { onNew(null) }, enabled = !state.busy,
+           modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).navigationBarsPadding().testTag("task-new"),
+           contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+           elevation = ButtonDefaults.elevatedButtonElevation()) {
+           Icon(Icons.Default.Add, contentDescription = null)
+           Spacer(Modifier.width(8.dp))
+           Text(stringResource(R.string.task_browser_new), maxLines = 1)
+       }
+   }
+   if (filtersOpen) TaskFiltersSheet(state, time, dateInput, dateError,
+       { dateInput = it; dateError = false }, {
+           val date = runCatching { LocalDate.parse(dateInput) }.getOrNull()
+           dateError = date == null
+           if (date != null) onHighlight(DateHighlight.Selected(date))
+       }, onSearch, onTags, onCompleted, onHighlight, { filtersOpen = false })
+   state.error?.let { error ->
+       Snackbar(Modifier.align(Alignment.BottomCenter).padding(12.dp).padding(bottom = if (selecting) 0.dp else 88.dp),
+           action = { TextButton(onClick = onDismissError) { Text(stringResource(R.string.task_browser_dismiss)) } }) {
+           Text(error, maxLines = 3)
+       }
+   }
    if (creatingBoard && snap != null) TaskCreateBoardDialog(snap, state.busy, state.error, onCreateBoard) { creatingBoard = false }
    batchIds?.let { ids -> TaskBatchDialog(state, ids, { operations -> onBatch(ids, operations) }, { batchIds=null }, time) }
    if (dragController.active != null) {
