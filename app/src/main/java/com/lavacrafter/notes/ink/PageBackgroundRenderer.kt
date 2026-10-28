@@ -711,18 +711,23 @@ class PageBackgroundRenderer internal constructor(
         var baseDrawCount = 0
         var highDrawCount = 0
         var measuredHighPageComplete = false
+        var drawOutcome = "drawn"
+        var planMatchesViewport: Boolean? = null
         try {
             drawPaperBackground(canvas, pageRect)
             pageContent?.background?.let { background -> drawPageTemplate(canvas, pageRect, background) }
             if (pageContent?.type != PageContentType.PDF) return
             CanvasPerformanceMetrics.recordPdfDraw()
             if (!pageContent.background.hasVerifiedPdfSourceMetrics(pageRect.width(), pageRect.height())) {
+                drawOutcome = "unverified-source-metrics"
                 drawUnreadablePdfPlaceholder(canvas, pageRect)
                 return
             }
+            drawOutcome = "missing-source-or-backend"
             val noteId = state.noteId ?: return
             val sourcePath = pageContent.sourcePath?.takeIf(String::isNotBlank) ?: return
             if (!BuildConfig.ENABLE_PDF_BACKEND || coordinator == null) return
+            drawOutcome = "not-visible"
             val visibleRect = visibleRectForPage(pageRect, viewportRect) ?: return
             val visibleLocal = PdfPageTileRect(
                 left = visibleRect.left - pageRect.left,
@@ -730,11 +735,13 @@ class PageBackgroundRenderer internal constructor(
                 right = visibleRect.right - pageRect.left,
                 bottom = visibleRect.bottom - pageRect.top,
             )
+            drawOutcome = "missing-page-spec"
             val pageSpec = state.pageLayout?.pageSpec(pageIndex) ?: return
             val canonicalPageRect = state.pageLayout.pageRect(pageSpec)
             val canonicalVisibleDocument = RectF(canonicalPageRect)
             val canonicalViewport = state.viewportRect
             if (canonicalViewport == null || !canonicalVisibleDocument.intersect(canonicalViewport)) {
+                drawOutcome = "canonical-not-visible"
                 recordPdfPlanPending(noteId, pageIndex, null)
                 return
             }
@@ -759,6 +766,7 @@ class PageBackgroundRenderer internal constructor(
             val publishedPlans = publishedPdfDrawPlans
             val plan = publishedPlans.plans[pageIndex]
             if (plan == null) {
+                drawOutcome = "no-plan"
                 recordPdfPlanPending(noteId, pageIndex, null)
                 return
             }
@@ -775,6 +783,7 @@ class PageBackgroundRenderer internal constructor(
                 pageRectLocal = canonicalPageLocal,
             )
             if (!sourceAndLayoutMatch) {
+                drawOutcome = "plan-source-or-layout-mismatch"
                 recordPdfPlanPending(noteId, pageIndex, plan)
                 return
             }
@@ -799,6 +808,7 @@ class PageBackgroundRenderer internal constructor(
             // Finish this immutable frame selection under its draw pass. Rechecking publication
             // after clipping BASE could otherwise leave holes when a new plan wins mid-frame.
             if (!canPresentHigh) {
+                drawOutcome = if (base == null) "high-not-presentable-no-base" else "high-not-presentable"
                 recordPdfPlanPending(noteId, pageIndex, plan)
                 return
             }
@@ -808,6 +818,8 @@ class PageBackgroundRenderer internal constructor(
                 state.viewportGeneration,
                 canonicalVisibleLocal,
             )
+            planMatchesViewport = exactPlan
+            drawOutcome = "drawn"
             if (pdfDiagnosticsEnabled && exactPlan) {
                 val targetKeys = plan.targetTiles.map { it.key }
                 logPdfDemandDrawMismatchIfNeeded(
@@ -834,6 +846,7 @@ class PageBackgroundRenderer internal constructor(
             }
             coordinator.acknowledgePresentationRegions(token, successfulDraws)
             if (publishedPdfDrawPlans !== publishedPlans) {
+                drawOutcome = "plan-replaced-mid-frame"
                 recordPdfPlanPending(noteId, pageIndex, plan)
                 return
             }
@@ -875,6 +888,7 @@ class PageBackgroundRenderer internal constructor(
         } finally {
             if (pageContent?.type == PageContentType.PDF) state.qualityCollector?.let {
                 it.allHighTilesComplete = it.allHighTilesComplete && measuredHighPageComplete
+                it.pageOutcome(pageIndex, drawOutcome, baseDrawCount > 0, highDrawCount, planMatchesViewport)
             }
             drawPass?.close()
             if (recordDrawTiming && pageContent?.type == PageContentType.PDF) {

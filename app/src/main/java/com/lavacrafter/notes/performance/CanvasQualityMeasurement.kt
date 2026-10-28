@@ -171,6 +171,7 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
     private var invalidOutput = false
     private var actualRasterScale: Double? = null
     private val selectedResources = java.util.IdentityHashMap<android.graphics.Bitmap, Long>()
+    private val pageOutcomes = ArrayList<Map<String, Any?>>()
     var allHighTilesComplete = false
     var capacity: Map<String, Any?> = emptyMap()
     var denominator = if (layer == "pdf") "visible-page" else "content-bounds"
@@ -200,6 +201,12 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
         if (parts.isNotEmpty() && resource != null && !resource.isRecycled) selectedResources[resource] = resource.allocationByteCount.toLong()
         } finally { addMeasurementCost(android.os.SystemClock.elapsedRealtimeNanos() - started) }
     }
+    /** Why one page drew what it drew; observation only, bounded so a frame cannot grow unboundedly. */
+    fun pageOutcome(pageIndex: Int, outcome: String, baseDrawn: Boolean, highTilesDrawn: Int, planMatchesViewport: Boolean?) {
+        if (pageOutcomes.size >= MAX_PAGE_OUTCOMES) return
+        pageOutcomes += mapOf("pageIndex" to pageIndex, "outcome" to outcome, "baseDrawn" to baseDrawn,
+            "highTilesDrawn" to highTilesDrawn, "planMatchesViewport" to planMatchesViewport)
+    }
     fun finish(): LayerQuality {
         val started = android.os.SystemClock.elapsedRealtimeNanos()
         val result = measureLayerQuality(layer, if (overflow) null else required, draws, liveScale,
@@ -209,10 +216,12 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
             contentValid = result.contentValid && !invalidOutput,
             unknownReason = if (overflow) "selected-region-fragment-budget" else result.unknownReason,
              capacity = capacity + mapOf("actualDisplayedBytes" to selectedResources.values.sum(),
-                 "actualRasterScale" to actualRasterScale))
+                 "actualRasterScale" to actualRasterScale) +
+                 (if (pageOutcomes.isEmpty()) emptyMap() else mapOf("pageOutcomes" to pageOutcomes.toList())))
         addMeasurementCost(android.os.SystemClock.elapsedRealtimeNanos() - started)
         return finished
     }
+    private companion object { const val MAX_PAGE_OUTCOMES = 16 }
 }
 
 internal data class LayerQuality(

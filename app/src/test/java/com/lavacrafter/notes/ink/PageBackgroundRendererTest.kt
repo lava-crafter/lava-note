@@ -316,6 +316,54 @@ class PageBackgroundRendererTest {
         assertEquals(fallback, pdfPressureOverrideForNormalBucket(fallback, origin, normalBucket))
     }
 
+    @Test
+    fun measurementRecordsWhyAVisiblePdfPageDrewNothingBeforeItsPlanIsPublished() {
+        val context = RuntimeEnvironment.getApplication()
+        val root = File(context.cacheDir, "pdf-page-outcome").apply { deleteRecursively(); mkdirs() }
+        val store = NoteContentFileStore(context, root)
+        File(store.noteDir(7L), "pdf/source.pdf").apply { parentFile?.mkdirs(); writeText("source") }
+        val coordinator = PdfRenderCoordinator(rasterizer = object : PdfRasterizer {
+            override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult =
+                PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
+        }, baseCacheBytes = 16L * 1024 * 1024, highCacheBytes = 16L * 1024 * 1024,
+            scope = CoroutineScope(Dispatchers.Unconfined))
+        val renderer = PageBackgroundRenderer(context) { _, _ -> coordinator }
+        val content = PageContentData(pageIndex = 0, type = PageContentType.PDF,
+            sourcePath = "pdf/source.pdf", sourcePageWidth = 640f, sourcePageHeight = 100f).let {
+            it.copy(background = it.background.copy(pdfSourceMetricsVersion = 1))
+        }
+        val layout = com.lavacrafter.notes.model.PageLayout.build(listOf(content), 640f, 100f, 0f)
+        val state = InkHistoryRenderState(drawingData = null, hiddenStrokeIds = emptySet(),
+            canvasConfig = com.lavacrafter.notes.model.CanvasConfig(), canvasDimensions = Size(640, 100),
+            pageLayout = layout, pageGapPx = 0f,
+            viewportTransform = com.lavacrafter.notes.model.CanvasViewportTransform(1f, 0f, 0f),
+            renderScaleBucket = 1f, viewportRect = RectF(0f, 0f, 640f, 100f), stableRenderScale = 1f,
+            rasterTargetScale = 1f, contentRevision = 1L, noteId = 7L, activeBranchId = "main",
+            noteContentFileStore = store, pageBackgroundRenderer = renderer)
+        fun outcomes(): List<Map<*, *>> {
+            val collector = com.lavacrafter.notes.performance.LayerQualityCollector("pdf",
+                com.lavacrafter.notes.performance.QualityRect(0.0, 0.0, 640.0, 100.0), 1.0).apply { required(listOf(viewport)) }
+            val frame = Bitmap.createBitmap(640, 100, Bitmap.Config.ARGB_8888)
+            try {
+                renderer.renderPage(android.graphics.Canvas(frame), 0, layout.pageRect(layout.pageSpec(0)!!),
+                    state.viewportRect, state.copy().also { it.qualityCollector = collector })
+            } finally { frame.recycle() }
+            @Suppress("UNCHECKED_CAST")
+            return collector.finish().capacity["pageOutcomes"] as List<Map<*, *>>
+        }
+        try {
+            val before = outcomes().single()
+            assertEquals("no-plan", before["outcome"])
+            assertEquals(false, before["baseDrawn"])
+            assertNull(before["planMatchesViewport"])
+
+            renderer.scheduleViewport(state)
+            val after = outcomes().single()
+            assertEquals("drawn", after["outcome"])
+            assertEquals(true, after["planMatchesViewport"])
+        } finally { renderer.close(); root.deleteRecursively() }
+    }
+
     private fun lowerBucket(bucket: PdfScaleBucketId): PdfScaleBucketId {
         return PdfScaleBucketPolicy.DEFAULT_BUCKETS
             .last { it < bucket }
