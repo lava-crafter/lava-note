@@ -231,6 +231,7 @@ internal class CanvasPersistentLayerHost(
 
     private var lastDispatchedScene: CanvasSceneSnapshot? = null
     private var lastDispatchedInteracting: Boolean? = null
+    private var lastVisiblePdfPages: List<Int> = emptyList()
     private var lastMotionInput: CanvasViewportMotionInput? = null
     private var lastStoppedMotionSignature: StoppedMotionSignature? = null
     private var lastStoppedViewport: CanvasLiveViewport? = null
@@ -365,6 +366,7 @@ internal class CanvasPersistentLayerHost(
         renderCoordinator.setRuntimeState(runtimeState)
         if (!runtimeState.renderingActive) {
             lastDispatchedInteracting = isTransforming
+            lastVisiblePdfPages = emptyList()
             return
         }
         val event = if (lastDispatchedScene?.generation == snapshot.generation) {
@@ -431,6 +433,21 @@ internal class CanvasPersistentLayerHost(
             renderCoordinator.dispatch(CanvasRenderEvent.InteractionEnded, motionInput)
         }
         lastDispatchedInteracting = isTransforming
+        publishPdfPlanForEnteredPages()
+    }
+
+    /**
+     * A PDF page draws nothing until it has a published draw plan, and the coalesced plan cycle
+     * runs only after this frame draws (Phase 7 §8.1). When a page enters the viewport, publish
+     * the PDF plan now; the motion sample was already applied by [renderCoordinator]. History
+     * planning stays coalesced, and frames without a newly visible page keep the deferred path.
+     */
+    private fun publishPdfPlanForEnteredPages() {
+        val visible = backgroundView.visiblePdfPageIndices()
+        if (visible == lastVisiblePdfPages) return
+        val entered = visible.any { it !in lastVisiblePdfPages }
+        lastVisiblePdfPages = visible
+        if (entered) backgroundView.requestPdfViewportPlanFromCoordinator(immediate = true)
     }
 
     /** Releases the terminal-motion protection for a genuinely new fast-scroll thumb contact. */
@@ -463,6 +480,7 @@ internal class CanvasPersistentLayerHost(
         renderCoordinator.detach()
         RenderMemoryCoordinator.unregisterImageRenderCoordinator(imageRenderCoordinator)
         lastDispatchedInteracting = null
+        lastVisiblePdfPages = emptyList()
         lastMotionInput = null
         lastStoppedMotionSignature = null
         lastStoppedViewport = null

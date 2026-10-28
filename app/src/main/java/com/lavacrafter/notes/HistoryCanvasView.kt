@@ -2103,6 +2103,15 @@ class HistoryCanvasView : View {
             width() > 0f && height() > 0f
     }
 
+    /** PDF pages the applied viewport shows, in layout order; empty when this view draws no backgrounds. */
+    internal fun visiblePdfPageIndices(): List<Int> {
+        if (!renderPageBackgrounds) return emptyList()
+        val rect = viewportRect ?: return emptyList()
+        return pageLayout?.visiblePageSpecs(rect).orEmpty()
+            .filter { it.content.type == com.lavacrafter.notes.data.PageContentType.PDF }
+            .map { it.index }
+    }
+
     /** Receives the session-wide motion value; it deliberately does not resample viewport movement. */
     internal fun applyCanvasRenderContext(context: CanvasRenderContext) {
         applyCanvasRenderMotion(context.motion)
