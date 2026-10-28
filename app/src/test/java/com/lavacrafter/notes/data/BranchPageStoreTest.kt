@@ -249,6 +249,46 @@ class BranchPageStoreTest {
     }
 
     @Test
+    fun `compaction rewrites only shards with operation records and keeps clear semantics`() {
+        val pages = pages()
+        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
+        store.replaceFromLegacy(
+            noteId, branchId, pages, listOf(strokeData(1, pages[0]), strokeData(2, pages[1])), emptyList(), emptyList(),
+            pendingOperationCount = 0,
+        )
+        val generation = store.readManifest(noteId, branchId).storageGeneration
+        fun snapshot(page: PageContentData) = File(
+            File(File(fileStore.branchPageShardsDir(noteId, branchId), page.pageId.toString()), "g$generation"),
+            "strokes.snapshot",
+        )
+        val untouched = snapshot(pages[1])
+        val untouchedBytes = untouched.readBytes()
+        assertTrue(untouched.setLastModified(1_000L))
+        assertTrue(snapshot(pages[0]).setLastModified(1_000L))
+
+        store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.ADD, testStroke(3, pages[0]))))
+        store.compact(noteId, branchId)
+
+        assertTrue(snapshot(pages[0]).lastModified() != 1_000L)
+        assertEquals(1_000L, untouched.lastModified())
+        assertTrue(untouchedBytes.contentEquals(untouched.readBytes()))
+        assertEquals(listOf(1, 3), store.readPageStrokeData(noteId, branchId, pages[0].pageId).map { it.id })
+        assertEquals(listOf(2), store.readPageStrokeData(noteId, branchId, pages[1].pageId).map { it.id })
+
+        // CLEAR writes no shard records; the skipped shards' older-epoch snapshots must stay empty.
+        store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.CLEAR)))
+        store.compact(noteId, branchId)
+        assertTrue(store.readPageStrokeData(noteId, branchId, pages[0].pageId).isEmpty())
+        assertTrue(store.readPageStrokeData(noteId, branchId, pages[1].pageId).isEmpty())
+
+        store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.ADD, testStroke(4, pages[1]))))
+        store.compact(noteId, branchId)
+        val reopened = BranchPageStore(fileStore, strokeManager, ProtoBuf)
+        assertTrue(reopened.readPageStrokeData(noteId, branchId, pages[0].pageId).isEmpty())
+        assertEquals(listOf(4), reopened.readPageStrokeData(noteId, branchId, pages[1].pageId).map { it.id })
+    }
+
+    @Test
     fun `manifest written before content revision existed treats revision as content revision`() {
         val legacy = PageStoreManifestSnapshot(branchId = branchId, revision = 7L, pages = pages())
         val decoded = ProtoBuf.decodeFromByteArray(

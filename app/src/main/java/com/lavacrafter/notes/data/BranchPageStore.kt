@@ -400,17 +400,20 @@ internal class BranchPageStore(
         writeManifest(noteId, branchId, manifest.withContentChange())
     }
 
-    /** Compacts one shard at a time; no aggregate stroke list is materialized. */
+    /**
+     * Compacts one shard at a time; no aggregate stroke list is materialized. A shard without
+     * operation records is left as is: a stale-epoch snapshot already reads as empty, and each
+     * rewrite is an fsynced AtomicFile, so rewriting every page made the cost scale with page count.
+     */
     fun compact(noteId: Long, branchId: String) {
         val manifest = readManifest(noteId, branchId)
-        manifest.pages.forEach { page ->
-            val directory = pageGenerationDir(noteId, branchId, page.pageId, manifest.storageGeneration)
+        val directories = manifest.pages.map { page ->
+            pageGenerationDir(noteId, branchId, page.pageId, manifest.storageGeneration)
+        } + globalGenerationDir(noteId, branchId, manifest.storageGeneration)
+        directories.filter { File(it, "strokes.ops").length() > 0L }.forEach { directory ->
             val merged = readMergedStrokeData(noteId, branchId, directory, manifest)
             writeStrokeSnapshot(directory, manifest.clearEpoch, merged)
         }
-        val globalDirectory = globalGenerationDir(noteId, branchId, manifest.storageGeneration)
-        val global = readMergedStrokeData(noteId, branchId, globalDirectory, manifest)
-        writeStrokeSnapshot(globalDirectory, manifest.clearEpoch, global)
         writeManifest(
             noteId,
             branchId,
