@@ -6,6 +6,8 @@ import com.lavacrafter.notes.math.GeoObject
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.ToolType
+import com.lavacrafter.notes.performance.CanvasMeasurementRecorder
+import com.lavacrafter.notes.performance.PageDemandProbe
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -71,6 +73,30 @@ class DocumentSessionTest {
         assertEquals(setOf(4L), readyIds(session))
         session.updateDemand(DocumentPageDemand("pane", setOf(2L), motion = DocumentViewportMotion.SlowPan))
         assertEquals(setOf(1L, 2L, 3L), readyIds(session))
+    }
+
+    @Test
+    fun `page demand probe in the context times the session lock, manifest and each page load`() = runBlocking {
+        val recorder = CanvasMeasurementRecorder(clock = { 0L })
+        var now = 0L
+        val probe = PageDemandProbe(recorder, mapOf("ownerId" to "pane"), clock = { now += 10L; now })
+        val session = session(mutableListOf())
+
+        withContext(probe) { session.updateDemand(DocumentPageDemand("pane", setOf(2L))) }
+        // Without the probe in the context the session records nothing.
+        session.updateDemand(DocumentPageDemand("pane", setOf(3L)))
+        probe.finish("applied")
+
+        @Suppress("UNCHECKED_CAST")
+        val pass = (recorder.snapshot()["pageDemands"] as List<Map<String, Any?>>).single()
+        @Suppress("UNCHECKED_CAST")
+        val stages = pass["stages"] as List<Map<String, Any?>>
+        assertEquals(listOf("session-locked", "manifest-loaded"), stages.map { it["stage"] })
+        @Suppress("UNCHECKED_CAST")
+        val loads = pass["pageLoads"] as List<Map<String, Any?>>
+        // The visible page loads before its neighbours.
+        assertEquals(listOf(2L, 1L, 3L), loads.map { it["pageId"] })
+        assertTrue(loads.all { (it["durationNanos"] as Long) > 0L && it["reusedStrokes"] == false })
     }
 
     @Test

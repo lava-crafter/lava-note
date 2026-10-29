@@ -425,6 +425,8 @@ internal data class CanvasStopMeasurement(
 /** Profile-only bounded evidence. Tests instantiate this directly even though debug recorders are off. */
 /** Entries kept per armed trace list; a restore window is about 15-20 frames x 3 panes. */
 private const val MAX_TRACE_ENTRIES = 1024
+/** Page-demand passes kept between checkpoints; each scrollbar page change starts one (Phase 7 §14). */
+private const val MAX_PAGE_DEMANDS = 1024
 
 internal class CanvasMeasurementRecorder(
     private val clock: () -> Long,
@@ -459,6 +461,8 @@ internal class CanvasMeasurementRecorder(
     private val layoutTrace = ArrayDeque<Map<String, Any?>>()
     private val dispatchTrace = ArrayDeque<Map<String, Any?>>()
     private var traceOverflowCount = 0L
+    private val pageDemands = ArrayDeque<Map<String, Any?>>()
+    private var pageDemandOverflowCount = 0L
 
     @Synchronized fun armTrace(armed: Boolean) {
         traceArmed = armed
@@ -718,6 +722,12 @@ internal class CanvasMeasurementRecorder(
             "failureReason" to failureReason, "bytes" to bytes, "workClass" to workClass))
     }
 
+    /** One finished [PageDemandProbe] pass. Its own overflow count keeps the contract's [overflowCount] at zero. */
+    @Synchronized fun pageDemand(value: Map<String, Any?>) {
+        if (pageDemands.size >= MAX_PAGE_DEMANDS) { pageDemands.removeFirst(); pageDemandOverflowCount++ }
+        pageDemands.addLast(value)
+    }
+
     @Synchronized fun workload(value: Map<String, Any?>) {
         cacheState = value["cacheState"] as? String ?: "first-open"
         currentWorkload = value
@@ -838,6 +848,7 @@ internal class CanvasMeasurementRecorder(
             "stops" to stops.values.map { it.asMap() }, "frames" to frames.values.map { it.asMap() },
             "tasks" to tasks.toList(), "workloads" to workloads.toList(), "overflowCount" to overflowCount,
             "coldViews" to coldViews.values.map { it.toMap() },
+            "pageDemands" to pageDemands.toList(), "pageDemandOverflowCount" to pageDemandOverflowCount,
             "measurementCost" to mapOf("sampleCount" to sampleCount, "totalNanos" to totalCostNanos,
                 "maxNanos" to maxCostNanos, "retainedBytesEstimate" to
                     (frames.values.sumOf { 128L + it.panes.sumOf { pane -> 256L + pane.layers.size * 256L } } +
@@ -860,6 +871,7 @@ internal class CanvasMeasurementRecorder(
         frames.keys.retainAll(pendingTokens + listOfNotNull(lastCommitted) + awaitingCommit)
         frameCosts.keys.retainAll(frames.keys)
         tasks.clear()
+        pageDemands.clear()
         workloads.clear()
         // The current mutable workload may still receive its observed content sample.
         if (currentWorkload.isNotEmpty()) workloads.addLast(currentWorkload)

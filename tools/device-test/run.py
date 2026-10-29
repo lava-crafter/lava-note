@@ -2195,6 +2195,10 @@ def _merge_measurement_segments(
         tasks.extend(values)
     merged.update(arrays)
     merged["tasks"] = tasks
+    # Record-only Phase 7 §14 timelines; segments before them have none, and each export clears them.
+    if any("pageDemands" in segment for segment in segments):
+        merged["pageDemands"] = [item for segment in segments for item in segment.get("pageDemands") or []]
+        merged["pageDemandOverflowCount"] = sum(segment.get("pageDemandOverflowCount") or 0 for segment in segments)
     artifact.write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
     return merged, None
 

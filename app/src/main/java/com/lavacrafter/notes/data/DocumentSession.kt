@@ -2,6 +2,7 @@ package com.lavacrafter.notes.data
 
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.performance.PageDemandProbe
 import java.io.Closeable
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -128,10 +129,14 @@ internal class PageBackedDocumentSession(
     } }
 
     override suspend fun updateDemand(demand: DocumentPageDemand): DocumentMaterialization = whileOpen { mutex.withLock {
+        val probe = currentCoroutineContext()[PageDemandProbe]
+        probe?.stage("session-locked")
         checkOpen()
         publishIfOpen { demands[demand.ownerId] = demand }
         demandRevision += 1L
-        materializeLocked(loadManifestLocked(refresh = true))
+        val manifest = loadManifestLocked(refresh = true)
+        probe?.stage("manifest-loaded")
+        materializeLocked(manifest)
     } }
 
     override suspend fun removeDemand(ownerId: String): DocumentMaterialization = whileOpen { mutex.withLock {
@@ -286,6 +291,7 @@ internal class PageBackedDocumentSession(
     private suspend fun materializeLocked(manifest: NoteManifest): DocumentMaterialization {
         val protected = protectedPageIds(manifest)
         val revision = demandRevision
+        val probe = currentCoroutineContext()[PageDemandProbe]
         protected.forEach { pageId ->
             val alreadyReady = publishIfOpen {
                 (states[pageId] as? DocumentPageState.Ready)?.also { ready ->
@@ -295,6 +301,7 @@ internal class PageBackedDocumentSession(
             if (alreadyReady) return@forEach
             publishIfOpen { states[pageId] = DocumentPageState.Loading(revision) }
             val reusable = retiredPageStrokes.remove(pageId) ?: retainedPageStrokes(pageId)
+            val loadStartedAt = probe?.now()
             try {
                 val reloader = pageReloader
                 val snapshot = if (reusable != null && reloader != null) {
@@ -302,6 +309,7 @@ internal class PageBackedDocumentSession(
                 } else {
                     pageLoader(manifest, pageId)
                 }
+                if (loadStartedAt != null) probe.pageLoaded(pageId, loadStartedAt, reusedStrokes = reusable != null)
                 if (snapshot.pageId != pageId) {
                     throw IOException("Page loader returned ${snapshot.pageId} for requested page $pageId")
                 }
