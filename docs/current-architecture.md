@@ -37,8 +37,8 @@ folder Trash (`LibraryRepository.purgeExpiredTrash`), task Trash
 A folder tree is deleted only when every folder and note in it has expired, and each
 candidate is re-read and re-checked inside its own transaction; folders and notes trashed
 in the same batch as a surviving parent folder are left to that folder. Drafts carry no
-timestamp, so their file `lastModified` is the age; only drafts without unsaved edits
-(clean or unreadable ones) expire, and drafts of open editors are kept. File cleanup that
+timestamp, so their file `lastModified` is the age; drafts expire
+whether or not they hold unsaved edits, and drafts of open editors are kept. File cleanup that
 failed after the rows were removed is retried once in the same sweep, and note directories
 with no note that nothing touched since the cutoff are removed. The cutoff clock may advance
 at most one day past the previous sweep (persisted in the `retention_cleanup` preferences),

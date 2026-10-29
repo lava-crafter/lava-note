@@ -182,14 +182,14 @@ class TaskEditorDraftTest {
         assertNull(store.load("closed"))
     }
 
-    @Test fun purgeOlderThanNeverDeletesDraftsWithUnsavedEditsHoweverOldTheyAre() = runBlocking {
+    @Test fun purgeOlderThanRemovesStaleDraftsWithUnsavedEdits() = runBlocking {
         val clean = cleanSession("edited")
         store.save(clean.copy(value = clean.value.copy(title = "Unsaved change")))
         store.save(session().copy(sessionId = "uncreated"))
         listOf(draftFile("edited"), draftFile("uncreated")).forEach { assertTrue(it.setLastModified(1_000)) }
-        assertEquals(0, store.purgeOlderThan(Long.MAX_VALUE))
-        assertEquals("Unsaved change", store.load("edited")!!.value.title)
-        assertEquals("uncreated", store.load("uncreated")!!.sessionId)
+        assertEquals(2, store.purgeOlderThan(2_000))
+        assertNull(store.load("edited"))
+        assertNull(store.load("uncreated"))
     }
 
     @Test fun purgeOlderThanRemovesStaleDraftsThatCannotBeRead() = runBlocking {

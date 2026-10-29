@@ -89,7 +89,6 @@ class RetentionCleanupDeviceTest {
         assertFalse(oldTask in remaining); assertTrue(youngTask in remaining); assertTrue(liveTask in remaining)
         assertTrue(draftFiles("old-draft").isEmpty()); assertNull(drafts.load("old-draft"))
         assertEquals("fresh-draft", drafts.load("fresh-draft")!!.sessionId)
-        // Unsaved edits are the user's work, not Trash, so age alone never deletes them.
-        assertEquals("old-edited-draft edited", drafts.load("old-edited-draft")!!.value.title)
+        assertTrue(draftFiles("old-edited-draft").isEmpty()); assertNull(drafts.load("old-edited-draft"))
     }
 }

@@ -25,9 +25,8 @@ interface TaskDraftStore {
     suspend fun clear(sessionId: String, throughRevision: Long)
     /**
      * Deletes drafts whose files were last modified at or before [cutoffMillis]; returns how many drafts were removed.
-     * Only drafts with nothing to lose go: a draft holding unsaved edits is the user's work, not Trash, and is kept however
-     * old it is. That also means a draft handed out by [recover] or [load] can never vanish before its editor registers it.
-     * Sessions held by open editors are kept as well; [liveSessions] is read under the store lock.
+     * Sessions held by open editors are kept; [liveSessions] is read under the store lock. Drafts with unsaved edits expire
+     * like any other, as Trash does.
      */
     suspend fun purgeOlderThan(cutoffMillis: Long, liveSessions: () -> Set<String> = { emptySet() }): Int
 }
@@ -81,8 +80,6 @@ class FileTaskDraftStore(private val directory: File) : TaskDraftStore {
     }
     /** An uncreated task has no baseline, so any draft of it counts; an existing task's draft counts once it differs from the baseline. */
     private val TaskEditorSession.isDirty get() = baseline == null || value != baseline
-    /** An unreadable draft cannot be restored anyway, so it is not worth keeping. */
-    private fun holdsUnsavedEdits(file: File) = try { decode(file, missingIsNull = false)?.isDirty ?: false } catch (_: Exception) { false }
     override suspend fun load(sessionId: String) = withContext(Dispatchers.IO) { mutex.withLock { read(sessionId) } }
     override suspend fun recover(taskId: String?, boardId: String?, prefillTarget: ObjectIdentity?,
         columnKey: String?, excluding: Set<String>) = withContext(Dispatchers.IO) {
@@ -140,7 +137,7 @@ class FileTaskDraftStore(private val directory: File) : TaskDraftStore {
         mutex.withLock {
             val live = liveSessions().mapTo(mutableSetOf()) { file(it).path }
             directory.listFiles().orEmpty().groupBy { it.path.removeSuffix(".bak").removeSuffix(".new") }
-                .filter { (path, files) -> path !in live && files.maxOf { it.lastModified() } <= cutoffMillis && !holdsUnsavedEdits(File(path)) }
+                .filter { (path, files) -> path !in live && files.maxOf { it.lastModified() } <= cutoffMillis }
                 .count { (_, files) -> files.map { it.delete() || !it.exists() }.all { it } }
         }
     }
