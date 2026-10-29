@@ -48,7 +48,8 @@ class RetentionCleanupDeviceTest {
     }
     @After fun after() { db.close(); root.deleteRecursively() }
 
-    private fun draft(id: String) = TaskEditorSession(id, creationId = "c-$id", value = TaskEditValues(title = id))
+    private fun draft(id: String) = TaskEditorSession(id, creationId = "c-$id", baseline = TaskEditValues(title = id), value = TaskEditValues(title = id))
+    private fun dirtyDraft(id: String) = draft(id).copy(value = TaskEditValues(title = "$id edited"))
     private fun draftFiles(id: String) = File(root, "drafts").listFiles().orEmpty().filter {
         it.name.startsWith(java.security.MessageDigest.getInstance("SHA-256").digest(id.toByteArray()).joinToString("") { b -> "%02x".format(b.toInt() and 255) })
     }
@@ -72,8 +73,9 @@ class RetentionCleanupDeviceTest {
         val youngTask = tasks.create(NewTask("Young task")); tasks.delete(setOf(youngTask))
         val liveTask = tasks.create(NewTask("Live task"))
 
-        drafts.save(draft("old-draft")); drafts.save(draft("fresh-draft"))
+        drafts.save(draft("old-draft")); drafts.save(draft("fresh-draft")); drafts.save(dirtyDraft("old-edited-draft"))
         draftFiles("old-draft").forEach { assertTrue(it.setLastModified(now - 8 * day)) }
+        draftFiles("old-edited-draft").forEach { assertTrue(it.setLastModified(now - 8 * day)) }
         draftFiles("fresh-draft").forEach { assertTrue(it.setLastModified(now - 6 * day)) }
 
         RetentionCleanup(library, tasks, drafts, now = { now }).run()
@@ -87,5 +89,7 @@ class RetentionCleanupDeviceTest {
         assertFalse(oldTask in remaining); assertTrue(youngTask in remaining); assertTrue(liveTask in remaining)
         assertTrue(draftFiles("old-draft").isEmpty()); assertNull(drafts.load("old-draft"))
         assertEquals("fresh-draft", drafts.load("fresh-draft")!!.sessionId)
+        // Unsaved edits are the user's work, not Trash, so age alone never deletes them.
+        assertEquals("old-edited-draft edited", drafts.load("old-edited-draft")!!.value.title)
     }
 }

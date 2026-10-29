@@ -233,7 +233,7 @@ class LibraryRepository(
      * Removes the folder tree and its notes, returning how many rows went. With [expiredBefore] the tree is re-read and
      * re-checked inside the transaction and left untouched unless every folder and note in it expired by then.
      */
-    private suspend fun purgeFolderSubtree(folderId: Long, expiredBefore: Long?): Int {
+    private suspend fun purgeFolderSubtree(folderId: Long, expiredBefore: Long?, unfinishedCleanup: MutableSet<Long>? = null): Int {
         fun expired(deletedAt: Long?) = deletedAt != null && (expiredBefore == null || deletedAt <= expiredBefore)
         val none = emptyList<Long>() to 0
         val (noteIds, folderCount) = database.withTransaction {
@@ -244,17 +244,17 @@ class LibraryRepository(
             // A folder deleted together with its parent is restored with, and therefore purged with, that parent.
             if (expiredBefore != null && hierarchy.sharesTrashBatchWithParent(subtree.first())) return@withTransaction none
             val folderIds = subtree.map { it.id }.toSet()
-            val notes = noteDao.getNotesInFolders(folderIds.toList())
+            val notes = folderIds.chunked(SQL_VARIABLE_BATCH).flatMap { noteDao.getNotesInFolders(it) }
             require(expiredBefore != null || notes.all { it.deletedAt != null }) { "An active note cannot be permanently deleted through Trash" }
             if (!notes.all { expired(it.deletedAt) }) return@withTransaction none
             notes.forEach { targetLifecycle.invalidate(ObjectIdentity(ObjectKinds.NOTE, it.id.toString())) }
             subtree.forEach { targetLifecycle.invalidate(ObjectIdentity(ObjectKinds.FOLDER, it.id.toString())) }
             notes.forEach { database.workspaceDao().deleteNoteLastSession(it.id) }
-            noteDao.deleteNotesByIds(notes.map { it.id })
-            noteDao.deleteFoldersByIds(folderIds.toList())
+            notes.map { it.id }.chunked(SQL_VARIABLE_BATCH).forEach { noteDao.deleteNotesByIds(it) }
+            folderIds.chunked(SQL_VARIABLE_BATCH).forEach { noteDao.deleteFoldersByIds(it) }
             notes.map { it.id } to subtree.size
         }
-        cleanupCommittedNotes(noteIds)
+        cleanupAfterPurge(noteIds, unfinishedCleanup)
         return folderCount + noteIds.size
     }
 
@@ -323,7 +323,7 @@ class LibraryRepository(
     suspend fun permanentlyDeleteNote(noteId: Long) { purgeNote(noteId, expiredBefore = null) }
 
     /** Removes a Trash note; with [expiredBefore] it is re-read and skipped inside the transaction unless it still expired by then. */
-    private suspend fun purgeNote(noteId: Long, expiredBefore: Long?): Int {
+    private suspend fun purgeNote(noteId: Long, expiredBefore: Long?, unfinishedCleanup: MutableSet<Long>? = null): Int {
         val deleted = database.withTransaction {
             val current = noteDao.getNoteById(noteId) ?: return@withTransaction false
             if (expiredBefore == null) require(current.deletedAt != null) { "Note is not in Trash" }
@@ -339,7 +339,7 @@ class LibraryRepository(
             noteDao.deleteNote(current)
             true
         }
-        if (deleted) cleanupCommittedNotes(listOf(noteId))
+        if (deleted) cleanupAfterPurge(listOf(noteId), unfinishedCleanup)
         return if (deleted) 1 else 0
     }
 
@@ -347,7 +347,9 @@ class LibraryRepository(
      * Permanently deletes Trash content deleted at or before [cutoff]. A folder tree is removed only when every
      * folder and note in it has expired; anything younger waits for a later sweep. Every candidate is re-checked inside
      * its own transaction, so one restored and re-trashed after the scan survives. A failing item does not stop the others;
-     * the first failure is rethrown once all items were tried. Returns the number of removed folders and notes.
+     * the first failure is rethrown once all items were tried. File cleanup that failed after a commit is retried once
+     * at the end, and note directories without a note that are older than [cutoff] are removed, so a file failure never
+     * leaves orphans behind for good. Returns the number of removed folders and notes.
      */
     suspend fun purgeExpiredTrash(cutoff: Long): Int {
         var purged = 0
@@ -356,10 +358,41 @@ class LibraryRepository(
             try { purged += block() } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (error: Exception) { failure?.addSuppressed(error) ?: run { failure = error } }
         }
-        noteDao.getTrashFoldersDeletedBefore(cutoff).forEach { attempt { purgeFolderSubtree(it.id, cutoff) } }
-        noteDao.getTrashNotesDeletedBefore(cutoff).forEach { attempt { purgeNote(it.id, cutoff) } }
+        val unfinishedCleanup = linkedSetOf<Long>()
+        val trashFolders = noteDao.getTrashFoldersDeletedBefore(cutoff)
+        val trashFoldersById = trashFolders.associateBy { it.id }
+        // A folder trashed with its trashed parent goes with that parent; skip it without loading the folder table.
+        trashFolders.filterNot { folder ->
+            folder.deletionBatchId != null && folder.parentId?.let(trashFoldersById::get)?.deletionBatchId == folder.deletionBatchId
+        }.forEach { attempt { purgeFolderSubtree(it.id, cutoff, unfinishedCleanup) } }
+        noteDao.getTrashNotesDeletedBefore(cutoff).forEach { attempt { purgeNote(it.id, cutoff, unfinishedCleanup) } }
+        if (unfinishedCleanup.isNotEmpty()) attempt { cleanupCommittedNotes(unfinishedCleanup.toList()); 0 }
+        attempt { sweepOrphanedNoteFiles(cutoff); 0 }
         failure?.let { throw it }
         return purged
+    }
+
+    /**
+     * Cleans up after rows were committed as deleted. A manual delete reports a file failure so the user can retry it;
+     * a sweep has nobody to report to, so it collects the notes in [unfinishedCleanup] and retries them itself.
+     */
+    private suspend fun cleanupAfterPurge(noteIds: List<Long>, unfinishedCleanup: MutableSet<Long>?) {
+        try { cleanupCommittedNotes(noteIds) } catch (failure: LibraryCleanupFailure) {
+            if (unfinishedCleanup == null) throw failure
+            unfinishedCleanup += failure.failuresByNoteId.keys
+        }
+    }
+
+    /**
+     * Removes note directories that no note row owns any more, which is what a failed post-commit file cleanup leaves.
+     * Only directories untouched since [cutoff] qualify, so files an import or restore is still writing are never taken.
+     */
+    private suspend fun sweepOrphanedNoteFiles(cutoff: Long) {
+        val stale = withContext(ioDispatcher) {
+            contentFileStore.noteDirectoryIds().filter { contentFileStore.lastModifiedUnder(it) <= cutoff }
+        }
+        val orphans = stale.filter { noteDao.getNoteById(it) == null }
+        if (orphans.isNotEmpty()) cleanupCommittedNotes(orphans)
     }
 
     /** Removes a note created by an unfinished coordinator operation; it never enters Trash. */
@@ -557,6 +590,9 @@ class LibraryRepository(
     }
 
 }
+
+/** Android before API 30 allows at most 999 bound variables per statement; stay well below it. */
+private const val SQL_VARIABLE_BATCH = 500
 
 class LibraryCleanupFailure(val failuresByNoteId: Map<Long, Throwable>) : java.io.IOException(
     "Deletion committed, but file/cache cleanup failed for notes ${failuresByNoteId.keys.joinToString()}. Retry cleanup.",

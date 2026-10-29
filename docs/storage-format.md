@@ -54,7 +54,9 @@ blank uncreated drafts are cleared through their revision. Legacy clean drafts
 reload current formal values instead of presenting an old snapshot.
 
 Drafts whose files (including `.bak`/`.new`) were last modified more than seven days ago
-are deleted by the startup retention cleanup unless an open editor holds them; the period is fixed.
+are deleted by the startup retention cleanup unless an open editor holds them or they hold
+unsaved edits (a draft of an uncreated task, or one that differs from its baseline); unsaved
+edits are never expired by age. The period is fixed.
 
 Manifest metadata is read in one Room transaction before streaming files. It includes
 task and directory recycle bins, directory deletion batches, and a versioned task

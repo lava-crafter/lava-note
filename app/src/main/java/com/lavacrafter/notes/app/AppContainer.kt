@@ -20,6 +20,8 @@ import com.lavacrafter.notes.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+private const val LAST_SWEEP_KEY = "last_sweep_at"
+
 /** Application-scoped dependencies assembled without a DI framework. */
 class AppContainer(context: Context) {
     private val applicationContext = context.applicationContext
@@ -118,9 +120,15 @@ class AppContainer(context: Context) {
         backgroundScope.launch { com.lavacrafter.notes.tasks.shortcuts.observeTaskShortcuts(applicationContext, this@AppContainer) }
     }
 
-    /** Started once per process by [com.lavacrafter.notes.LavaNoteApplication]; deliberately not part of construction. */
+    /** Started once per process by [com.lavacrafter.notes.LavaNoteApplication] when the app UI opens; deliberately not part of construction. */
     fun startRetentionCleanup() {
-        backgroundScope.launch { RetentionCleanup(libraryRepository, taskRepository, taskDraftStore).run() }
+        val prefs = applicationContext.getSharedPreferences("retention_cleanup", Context.MODE_PRIVATE)
+        backgroundScope.launch {
+            RetentionCleanup(libraryRepository, taskRepository, taskDraftStore,
+                lastSweepAt = { if (prefs.contains(LAST_SWEEP_KEY)) prefs.getLong(LAST_SWEEP_KEY, 0L) else null },
+                saveSweepAt = { prefs.edit().putLong(LAST_SWEEP_KEY, it).apply() },
+            ).run()
+        }
     }
 
     suspend fun publishPreview(noteId: Long, result: NotePreviewGenerationResult) {

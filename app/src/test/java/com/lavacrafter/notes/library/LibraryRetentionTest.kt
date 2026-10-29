@@ -118,6 +118,32 @@ class LibraryRetentionTest {
         assertTrue(folderExists(a)); assertTrue(noteExists(n.id)); assertTrue(files.noteDir(n.id).exists())
     }
 
+    @Test fun sweepRemovesOldNoteDirectoriesWithoutANoteButNotRecentOnesOrOwnedOnes() = runBlocking {
+        val owned = note("Owned")
+        fun orphan(id: Long, modified: Long) = files.ensureNoteDir(id).also { dir ->
+            dir.resolve("data.bin").writeText("x")
+            dir.walkTopDown().forEach { assertTrue(it.setLastModified(modified)) }
+        }
+        orphan(9001, modified = 100); orphan(9002, modified = 1_000)
+        files.noteDir(owned.id).walkTopDown().forEach { it.setLastModified(100) }
+        assertEquals(0, repository.purgeExpiredTrash(cutoff = 300))
+        assertFalse(files.noteDir(9001).exists())
+        assertTrue(files.noteDir(9002).exists())
+        assertTrue(files.noteDir(owned.id).exists())
+    }
+
+    @Test fun failedFileCleanupAfterTheCommitDoesNotStopTheSweepAndIsRetried() = runBlocking {
+        val stuck = note("Stuck"); val other = note("Other")
+        timestamp = 100; repository.deleteNote(stuck); repository.deleteNote(other)
+        var attempts = 0
+        val flaky = LibraryRepository(db.noteDao(), files, AppPreferences(context), db, TaskTargetLifecycle(db), now = { timestamp },
+            clearPdfOverviewCache = { id -> if (id == stuck.id && attempts++ == 0) throw java.io.IOException("locked") })
+        assertEquals(2, flaky.purgeExpiredTrash(cutoff = 300))
+        assertFalse(noteExists(stuck.id)); assertFalse(noteExists(other.id))
+        assertEquals(2, attempts)
+        assertFalse(files.noteDir(stuck.id).exists()); assertFalse(files.noteDir(other.id).exists())
+    }
+
     @Test fun nothingToDoReturnsZero() = runBlocking {
         assertEquals(0, repository.purgeExpiredTrash(cutoff = 1_000))
     }

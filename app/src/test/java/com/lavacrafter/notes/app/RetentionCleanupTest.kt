@@ -60,6 +60,38 @@ class RetentionCleanupTest {
         assertEquals(setOf("open"), drafts.live)
     }
 
+    @Test fun aClockThatJumpedForwardOnlyAdvancesTheCutoffByOneDay() = runBlocking {
+        val files = NoteContentFileStore(context, root)
+        val library = LibraryRepository(db.noteDao(), files, AppPreferences(context), db, TaskTargetLifecycle(db), now = { timestamp })
+        val tasks = TaskRepository(MemoryTaskStore(), targets = com.lavacrafter.notes.references.TargetResolvers(emptyList()))
+        val recent = db.noteDao().insertNote(NoteEntity(title = "Recent", folderId = null))
+        val old = db.noteDao().insertNote(NoteEntity(title = "Old", folderId = null))
+        timestamp = 2 * day; library.deleteNote(requireNotNull(db.noteDao().getNoteById(old)))
+        timestamp = 9 * day; library.deleteNote(requireNotNull(db.noteDao().getNoteById(recent)))
+        var saved: Long? = 10 * day
+        val drafts = RecordingDrafts()
+        // The previous sweep saw day 10; the clock now claims a year later.
+        RetentionCleanup(library, tasks, drafts, now = { 375 * day }, lastSweepAt = { saved }, saveSweepAt = { saved = it }).run()
+        assertEquals(11 * day - 7 * day, drafts.cutoff)
+        assertNull(db.noteDao().getNoteById(old))
+        assertNotNull(db.noteDao().getNoteById(recent))
+        assertEquals(375 * day, saved)
+    }
+
+    @Test fun aClockThatMovedBackwardsSkipsTheSweepAndRestartsTheBaseline() = runBlocking {
+        val files = NoteContentFileStore(context, root)
+        val library = LibraryRepository(db.noteDao(), files, AppPreferences(context), db, TaskTargetLifecycle(db), now = { timestamp })
+        val tasks = TaskRepository(MemoryTaskStore(), targets = com.lavacrafter.notes.references.TargetResolvers(emptyList()))
+        val id = db.noteDao().insertNote(NoteEntity(title = "Old", folderId = null))
+        timestamp = 1; library.deleteNote(requireNotNull(db.noteDao().getNoteById(id)))
+        var saved: Long? = 100 * day
+        val drafts = RecordingDrafts()
+        RetentionCleanup(library, tasks, drafts, now = { 50 * day }, lastSweepAt = { saved }, saveSweepAt = { saved = it }).run()
+        assertNull(drafts.cutoff)
+        assertNotNull(db.noteDao().getNoteById(id))
+        assertEquals(50 * day, saved)
+    }
+
     @Test fun aNoteDeletedLessThanSevenDaysAgoSurvives() = runBlocking {
         val files = NoteContentFileStore(context, root)
         val library = LibraryRepository(db.noteDao(), files, AppPreferences(context), db, TaskTargetLifecycle(db), now = { timestamp })
