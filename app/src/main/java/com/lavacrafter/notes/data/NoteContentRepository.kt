@@ -18,6 +18,7 @@ limitations under the License.
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.isRenderableOnMainNote
@@ -25,11 +26,13 @@ import com.lavacrafter.notes.math.matchesCanvasNotePage
 import com.lavacrafter.notes.math.resolveMathEmbedWidgets
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.SyncFailedException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -73,7 +76,7 @@ class NoteContentRepository(
         fileStore = fileStore,
         scanner = NoteAssetReferenceScanner(branchPageContentStore, imageBranchStore),
     )
-    private val appendMutexByNote = mutableMapOf<Long, Mutex>()
+    private val appendMutexByNote = mutableMapOf<Long, NoteLock>()
     private val strokeIdsReservedForNotes = ConcurrentHashMap.newKeySet<Long>()
     private val previewGenerator = NotePreviewGenerator(context, fileStore)
     /** Open page sessions by note; previews borrow their ready page models. */
@@ -137,8 +140,60 @@ class NoteContentRepository(
         branchMathEmbedStore = branchMathEmbedStore,
     )
 
-    private fun mutexFor(noteId: Long): Mutex = synchronized(appendMutexByNote) {
-        appendMutexByNote.getOrPut(noteId) { Mutex() }
+    private fun mutexFor(noteId: Long): NoteLock = synchronized(appendMutexByNote) {
+        appendMutexByNote.getOrPut(noteId) { NoteLock(noteId) }
+    }
+
+    /**
+     * Every holder of a note's lock may write, so releasing it moves the note's write generation.
+     * Only document-session reads use [readLocked]; a session re-reads its manifest after a move.
+     */
+    private class NoteLock(private val noteId: Long) {
+        private val mutex = Mutex()
+        private val writes = AtomicLong()
+
+        val writeGeneration: Long get() = writes.get()
+
+        suspend inline fun <T> withLock(block: () -> T): T = mutex.withLock {
+            try {
+                block()
+            } finally {
+                traceWrite(writes.incrementAndGet())
+            }
+        }
+
+        suspend inline fun <T> readLocked(block: () -> T): T = mutex.withLock(action = block)
+
+        /** For a holder that knows whether it wrote; one that throws still counts as a write. */
+        suspend inline fun <T> withLockWritingIf(wrote: (T) -> Boolean, block: () -> T): T = mutex.withLock {
+            val result = try {
+                block()
+            } catch (failure: Throwable) {
+                traceWrite(writes.incrementAndGet())
+                throw failure
+            }
+            if (wrote(result)) traceWrite(writes.incrementAndGet())
+            result
+        }
+
+        /** For a write that cannot take the lock, such as deleting the note's files. */
+        fun markWritten() {
+            traceWrite(writes.incrementAndGet())
+        }
+
+        /** Profile measurement only (Phase 7 §15.6): which holder moved the generation, on the probe clock. */
+        fun traceWrite(generation: Long) {
+            if (CanvasPerformanceMetrics.measurement == null) return
+            val frames = Throwable().stackTrace.asSequence()
+                .filter { it.className.startsWith("com.lavacrafter") && !it.className.contains("NoteLock") }
+                .take(6)
+                .joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+            android.util.Log.d(
+                "NoteLockWrite",
+                "noteId=$noteId generation=$generation atNanos=${SystemClock.elapsedRealtimeNanos()} " +
+                    "thread=${Thread.currentThread().name} frames=$frames",
+            )
+        }
     }
 
     /** Creates all required default-branch files only for a genuinely new, empty note directory. */
@@ -207,9 +262,11 @@ class NoteContentRepository(
             onClosed = { closed -> liveDocumentSessions[noteId]?.remove(closed) },
             onRetainPageModels = { pages -> retainedPageModels.retain(noteId, branchId, pages) },
             retainedPageStrokes = { pageId -> retainedPageModels.take(noteId, branchId, pageId) },
+            writeGeneration = { mutexFor(noteId).writeGeneration },
             manifestLoader = {
                 withContext(Dispatchers.IO) {
-                    mutexFor(noteId).withLock {
+                    // A first open may initialize or migrate, but only for the manifest it returns.
+                    mutexFor(noteId).readLocked {
                         initializeEmptyNoteIfNeeded(noteId)
                         val branches = branchStore.ensureBranches(noteId)
                         if (preparePageStoreOrLegacyFallbackLocked(noteId, branchId)) {
@@ -233,7 +290,7 @@ class NoteContentRepository(
             pageReloader = { manifest, pageId, reusable -> loadSessionPage(noteId, branchId, manifest, pageId, reusable) },
             mathWidgetLoader = { manifest, pageId ->
                 withContext(Dispatchers.IO) {
-                    mutexFor(noteId).withLock {
+                    mutexFor(noteId).readLocked {
                         if (pageStoreReadyLocked(noteId, branchId)) {
                             val stored = branchPageStore.readManifest(noteId, branchId)
                             require(stored.revision >= manifest.revision) { "Page manifest revision moved backwards" }
@@ -574,9 +631,10 @@ class NoteContentRepository(
     }
 
     override suspend fun setActiveNoteBranch(noteId: Long, branchId: String): List<NoteBranchMeta> = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock {
-            noteBranchService.setActive(noteId, branchId)
-        }
+        // Panes call this on every interaction start; re-selecting the active branch writes nothing.
+        mutexFor(noteId).withLockWritingIf({ (before, after) -> before != after }) {
+            branchStore.ensureBranches(noteId) to noteBranchService.setActive(noteId, branchId)
+        }.second
     }
 
     override suspend fun importImage(
@@ -797,12 +855,14 @@ class NoteContentRepository(
         refreshPreview(noteId, activeBranchIdForOperation(noteId))
 
     override fun deleteNoteFiles(noteId: Long) {
+        mutexFor(noteId).markWritten()
         retainedPageModels.forget(noteId)
         fileStore.deleteNoteFiles(noteId)
         strokeIdsReservedForNotes.remove(noteId)
     }
 
     override fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) {
+        mutexFor(targetNoteId).markWritten()
         fileStore.copyNoteFiles(sourceNoteId, targetNoteId)
         strokeIdsReservedForNotes.remove(targetNoteId)
     }
@@ -972,7 +1032,7 @@ class NoteContentRepository(
         pageId: Long,
         reusable: List<Stroke>,
     ): DocumentPageSnapshot = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock {
+        mutexFor(noteId).readLocked {
             if (pageStoreReadyLocked(noteId, branchId)) {
                 val stored = branchPageStore.readManifest(noteId, branchId)
                 require(stored.revision >= manifest.revision) {

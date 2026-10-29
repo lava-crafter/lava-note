@@ -147,6 +147,62 @@ class DocumentSessionTest {
     }
 
     @Test
+    fun `a demand re-reads the manifest only after the note was written`() = runBlocking {
+        var generation = 0L
+        var manifestReads = 0
+        var pageIds = setOf(1L, 2L)
+        val session = PageBackedDocumentSession(
+            noteId = 9L, branchId = "main",
+            manifestLoader = {
+                manifestReads += 1
+                NoteManifest(9L, "main", 1L, pages.filter { it.pageId in pageIds }, listOf(defaultNoteBranch()), 0)
+            },
+            pageLoader = { _, pageId -> DocumentPageSnapshot(pageId = pageId, pageIndex = pages.single { it.pageId == pageId }.pageIndex) },
+            writeGeneration = { generation },
+        )
+        val demand = DocumentPageDemand("pane", setOf(1L), adjacentPageCount = 0)
+        val opened = session.updateDemand(demand)
+        session.updateDemand(demand.copy(visiblePageIds = setOf(2L)))
+        val recorder = CanvasMeasurementRecorder(clock = { 0L })
+        val probe = PageDemandProbe(recorder, emptyMap(), clock = { 0L })
+        val returned = withContext(probe) { session.updateDemand(demand) }
+        probe.finish("applied")
+        assertEquals(1, manifestReads)
+        assertSame(opened.manifest, returned.manifest)
+        @Suppress("UNCHECKED_CAST")
+        val stages = ((recorder.snapshot()["pageDemands"] as List<Map<String, Any?>>).single()["stages"]
+            as List<Map<String, Any?>>).map { it["stage"] }
+        assertEquals(listOf("session-locked", "manifest-cached"), stages)
+
+        // A write moves the generation, so the next demand sees the page it added.
+        pageIds = setOf(1L, 2L, 3L)
+        generation += 1L
+        val written = session.updateDemand(demand.copy(visiblePageIds = setOf(3L)))
+        assertEquals(2, manifestReads)
+        assertEquals(listOf(3L), written.readyPages.map { it.pageId })
+    }
+
+    @Test
+    fun `a write landing during the manifest read makes the next demand read again`() = runBlocking {
+        var generation = 0L
+        var manifestReads = 0
+        val session = PageBackedDocumentSession(
+            noteId = 9L, branchId = "main",
+            manifestLoader = {
+                manifestReads += 1
+                // Committed after the session read the generation for this load.
+                if (manifestReads == 1) generation += 1L
+                NoteManifest(9L, "main", 1L, pages, listOf(defaultNoteBranch()), 0)
+            },
+            pageLoader = { _, pageId -> DocumentPageSnapshot(pageId = pageId, pageIndex = pages.single { it.pageId == pageId }.pageIndex) },
+            writeGeneration = { generation },
+        )
+        val demand = DocumentPageDemand("pane", setOf(1L))
+        repeat(3) { session.updateDemand(demand) }
+        assertEquals(2, manifestReads)
+    }
+
+    @Test
     fun `after a content change a warm page is reloaded with its strokes offered for reuse`() = runBlocking {
         var contentRevision = 1L
         val strokes = listOf(stroke(1), stroke(2))

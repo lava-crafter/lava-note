@@ -106,6 +106,8 @@ internal class PageBackedDocumentSession(
     private val retainedPageStrokes: (Long) -> List<Stroke>? = { null },
     /** Reload after a content change, reusing strokes the page's previous snapshot held. */
     private val pageReloader: (suspend (NoteManifest, Long, List<Stroke>) -> DocumentPageSnapshot)? = null,
+    /** Moves on every possible write to this note; without it each demand re-reads the manifest. */
+    private val writeGeneration: (() -> Long)? = null,
 ) : DocumentSession {
     private val mutex = Mutex()
     // close() is synchronous and may race a suspending loader holding mutex.
@@ -120,6 +122,8 @@ internal class PageBackedDocumentSession(
     // Never published to panes. Guarded by retirementLock.
     private val warmPages = LinkedHashMap<Long, WarmPage>()
     @Volatile private var currentManifest: NoteManifest? = null
+    // Write generation read just before currentManifest was loaded.
+    @Volatile private var manifestGeneration: Long? = null
     private var demandRevision = 0L
     private var accessSequence = 0L
     @Volatile private var closed = false
@@ -137,8 +141,10 @@ internal class PageBackedDocumentSession(
         checkOpen()
         publishIfOpen { demands[demand.ownerId] = demand }
         demandRevision += 1L
-        val manifest = loadManifestLocked(refresh = true)
-        probe?.stage("manifest-loaded")
+        // Only a write changes the manifest, so navigation keeps the one already read.
+        val unwritten = manifestGeneration != null && writeGeneration?.invoke() == manifestGeneration
+        val manifest = loadManifestLocked(refresh = !unwritten)
+        probe?.stage(if (unwritten) "manifest-cached" else "manifest-loaded")
         materializeLocked(manifest)
     } }
 
@@ -244,6 +250,7 @@ internal class PageBackedDocumentSession(
             warmPages.clear()
             demands.clear()
             currentManifest = null
+            manifestGeneration = null
             activeOperations.toList()
         }
         // Cancel only session-owned children, never the consumer's scope or under our lock.
@@ -279,10 +286,13 @@ internal class PageBackedDocumentSession(
     private suspend fun loadManifestLocked(refresh: Boolean): NoteManifest {
         if (!refresh) currentManifest?.let { return it }
         val previous = currentManifest
+        // Read first: a write landing during the load moves it on, so the next demand re-reads.
+        val generation = writeGeneration?.invoke()
         val loaded = manifestLoader()
         require(loaded.noteId == noteId && loaded.branchId == branchId)
         publishIfOpen {
             currentManifest = loaded
+            manifestGeneration = generation
             val validIds = loaded.pages.mapTo(hashSetOf(), PageContentData::pageId)
             states.keys.retainAll(validIds)
             warmPages.keys.retainAll(validIds)

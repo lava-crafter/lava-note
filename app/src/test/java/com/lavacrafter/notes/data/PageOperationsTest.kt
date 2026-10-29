@@ -22,6 +22,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -272,6 +273,30 @@ class PageOperationsTest {
             assertEquals(listOf(40L), repository.loadMathWorkspaceWidgets(
                 noteId, DEFAULT_MATH_WORKSPACE_ID, DEFAULT_MATH_WORKSPACE_PAGE_ID,
             ).map { it.id })
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun sessionKeepsItsManifestUntilTheRepositoryWritesTheNote() = runBlocking {
+        val branchId = DEFAULT_NOTE_BRANCH_ID
+        val first = repository.loadPageContents(noteId).single()
+        repository.loadPage(noteId, branchId, 0) // Migrate to page storage.
+        val session = repository.openDocumentSession(noteId, branchId)
+        try {
+            val demand = DocumentPageDemand("pane", setOf(first.pageId), motion = DocumentViewportMotion.PowerSaver)
+            val opened = session.updateDemand(demand)
+            // Nothing wrote the note, so the next demand keeps the manifest it already read.
+            assertSame(opened.manifest, session.updateDemand(demand).manifest)
+            // Panes re-select the active branch on every interaction; that writes nothing.
+            repository.setActiveNoteBranch(noteId, branchId)
+            assertSame(opened.manifest, session.updateDemand(demand).manifest)
+
+            val added = repository.addStandardPage(noteId).pageContents.last()
+            val afterAdd = session.updateDemand(demand.copy(visiblePageIds = setOf(added.pageId)))
+            assertEquals(listOf(first.pageId, added.pageId), afterAdd.manifest.pages.map { it.pageId })
+            assertEquals(listOf(added.pageId), afterAdd.readyPages.map { it.pageId })
         } finally {
             session.close()
         }
