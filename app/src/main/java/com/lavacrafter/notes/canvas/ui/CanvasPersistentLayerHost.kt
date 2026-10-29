@@ -433,21 +433,23 @@ internal class CanvasPersistentLayerHost(
             renderCoordinator.dispatch(CanvasRenderEvent.InteractionEnded, motionInput)
         }
         lastDispatchedInteracting = isTransforming
-        publishPdfPlanForEnteredPages()
+        // Scrollbar drags can republish the scene as landing pages materialize; they still navigate.
+        publishPdfPlanForEnteredPages(navigating = motionInput.isMoving || motionInput.isFastScrolling)
     }
 
     /**
      * A PDF page draws nothing until it has a published draw plan, and the coalesced plan cycle
-     * runs only after this frame draws (Phase 7 §8.1). When a page enters the viewport, publish
-     * the PDF plan now; the motion sample was already applied by [renderCoordinator]. History
-     * planning stays coalesced, and frames without a newly visible page keep the deferred path.
+     * runs only after this frame draws (Phase 7 §8.1). When navigation moves a page into an
+     * already populated viewport, publish the PDF plan now; the motion sample was already applied
+     * by [renderCoordinator]. Opening, restoring and programmatic jumps keep the coalesced path:
+     * planning every page entry synchronously raised 3-pane PSS by 70-100 MiB (Phase 7 §13.2).
      */
-    private fun publishPdfPlanForEnteredPages() {
+    private fun publishPdfPlanForEnteredPages(navigating: Boolean) {
         val visible = backgroundView.visiblePdfPageIndices()
         if (visible == lastVisiblePdfPages) return
-        val entered = visible.any { it !in lastVisiblePdfPages }
+        val entered = lastVisiblePdfPages.isNotEmpty() && visible.any { it !in lastVisiblePdfPages }
         lastVisiblePdfPages = visible
-        if (entered) backgroundView.requestPdfViewportPlanFromCoordinator(immediate = true)
+        if (navigating && entered) backgroundView.requestPdfViewportPlanFromCoordinator(immediate = true)
     }
 
     /** Releases the terminal-motion protection for a genuinely new fast-scroll thumb contact. */
