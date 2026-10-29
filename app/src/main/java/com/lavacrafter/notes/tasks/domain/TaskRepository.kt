@@ -209,7 +209,19 @@ class TaskRepository(
             addMember(id, state.roles.globalBoardId)
         }
     }
-    suspend fun permanentlyDelete(taskIds: Set<String>) = write {
+    suspend fun permanentlyDelete(taskIds: Set<String>) = write { removeTrashed(taskIds) }
+    /** Permanently deletes tasks trashed at or before [cutoffUtcMillis]; returns how many were removed. */
+    suspend fun purgeTrashedBefore(cutoffUtcMillis: Long): Int {
+        fun expired(tasks: Collection<TaskRecord>) = tasks.filter { it.deletedAtUtcMillis != null && it.deletedAtUtcMillis <= cutoffUtcMillis }.map { it.id }.toSet()
+        // The common startup case has nothing to remove; don't run a validating write transaction for it.
+        if (expired(snapshot().tasks.values).isEmpty()) return 0
+        return write {
+            val ids = expired(state.tasks.values)
+            removeTrashed(ids)
+            ids.size
+        }
+    }
+    private fun Mutation.removeTrashed(taskIds: Set<String>) {
         taskIds.forEach { require(state.tasks[it]?.deletedAtUtcMillis != null) }
         state = state.copy(tasks = state.tasks - taskIds,
             assignments = state.assignments.filterNot { it.taskId in taskIds }.toSet(),

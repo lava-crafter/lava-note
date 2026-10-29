@@ -23,6 +23,12 @@ interface TaskDraftStore {
         columnKey: String? = null, excluding: Set<String> = emptySet()): TaskEditorSession?
     suspend fun save(session: TaskEditorSession)
     suspend fun clear(sessionId: String, throughRevision: Long)
+    /**
+     * Deletes drafts whose files were last modified at or before [cutoffMillis]; returns how many drafts were removed.
+     * Sessions held by open editors are kept; [liveSessions] is read under the store lock. Drafts with unsaved edits expire
+     * like any other, as Trash does.
+     */
+    suspend fun purgeOlderThan(cutoffMillis: Long, liveSessions: () -> Set<String> = { emptySet() }): Int
 }
 
 /** Atomic, versioned, draft-only files under noBackupFilesDir; never formal queries or library ZIPs. */
@@ -55,19 +61,25 @@ class FileTaskDraftStore(private val directory: File) : TaskDraftStore {
     }
     private fun read(id: String): TaskEditorSession? {
         val file = file(id)
+        return decode(file, missingIsNull = true)?.also {
+            require(it.sessionId == id && it.creationId.isNotBlank() && it.revision >= 0) { "Invalid task draft identity/revision" }
+        }
+    }
+    private fun decode(file: File, missingIsNull: Boolean): TaskEditorSession? {
         val text = try { AtomicFile(file).openRead().bufferedReader().use { it.readText() } }
             catch (missing: FileNotFoundException) {
-                if (file.exists() || File(file.path + ".bak").exists()) throw missing
-                return null
+                if (missingIsNull && !file.exists() && !File(file.path + ".bak").exists()) return null
+                throw missing
             }
         val fields = json.parseToJsonElement(text).jsonObject
         val compatible = JsonObject(fields + ("value" to legacyValues(fields.getValue("value"))) +
             fields["baseline"]?.let { mapOf("baseline" to legacyValues(it)) }.orEmpty())
         return json.decodeFromJsonElement<TaskEditorSession>(compatible).also {
             require(it.schemaVersion == 1) { "Unsupported task draft version: ${it.schemaVersion}" }
-            require(it.sessionId == id && it.creationId.isNotBlank() && it.revision >= 0) { "Invalid task draft identity/revision" }
         }
     }
+    /** An uncreated task has no baseline, so any draft of it counts; an existing task's draft counts once it differs from the baseline. */
+    private val TaskEditorSession.isDirty get() = baseline == null || value != baseline
     override suspend fun load(sessionId: String) = withContext(Dispatchers.IO) { mutex.withLock { read(sessionId) } }
     override suspend fun recover(taskId: String?, boardId: String?, prefillTarget: ObjectIdentity?,
         columnKey: String?, excluding: Set<String>) = withContext(Dispatchers.IO) {
@@ -85,7 +97,7 @@ class FileTaskDraftStore(private val directory: File) : TaskDraftStore {
                             (text("boardId") == boardId && text("columnKey") == columnKey && candidatePrefill == prefillTarget)) }
                     } catch (_: Exception) { null }
                     if (candidateSession != null && candidateSession !in excluding)
-                        read(candidateSession)?.takeIf { it.baseline == null || it.value != it.baseline } else null
+                        read(candidateSession)?.takeIf { it.isDirty } else null
                 }
         }
     }
@@ -119,6 +131,14 @@ class FileTaskDraftStore(private val directory: File) : TaskDraftStore {
             AtomicFile(file).delete()
             if (listOf(file, File(file.path + ".bak"), File(file.path + ".new")).any { it.exists() })
                 throw IOException("Task draft could not be removed")
+        }
+    }
+    override suspend fun purgeOlderThan(cutoffMillis: Long, liveSessions: () -> Set<String>) = withContext(NonCancellable + Dispatchers.IO) {
+        mutex.withLock {
+            val live = liveSessions().mapTo(mutableSetOf()) { file(it).path }
+            directory.listFiles().orEmpty().groupBy { it.path.removeSuffix(".bak").removeSuffix(".new") }
+                .filter { (path, files) -> path !in live && files.maxOf { it.lastModified() } <= cutoffMillis }
+                .count { (_, files) -> files.map { it.delete() || !it.exists() }.all { it } }
         }
     }
 }

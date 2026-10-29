@@ -312,4 +312,19 @@ class TaskRepositoryTest {
         assertFalse(repository.referencesTo(note).single().invalidated)
         assertEquals(TargetAvailability.UNSUPPORTED, resolvers.resolve(ObjectIdentity("attachment.v99", "1")).availability)
     }
+
+    @Test fun purgeTrashedBeforeRemovesOnlyExpiredTrashedTasksAndTheirRelations() = runBlocking {
+        val old = add("Old"); val recent = add("Recent"); val live = add("Live")
+        millis = 1_000; repository.delete(setOf(old))
+        millis = 5_000; repository.delete(setOf(recent))
+        assertEquals(0, repository.purgeTrashedBefore(999))
+        assertEquals(1, repository.purgeTrashedBefore(1_000))
+        assertNull(store.value.tasks[old])
+        assertTrue(store.value.assignments.none { it.taskId == old })
+        assertTrue(store.value.memberships.none { it.taskId == old })
+        assertTrue(store.value.orders.none { it.taskId == old })
+        assertNotNull(store.value.tasks[recent]); assertNotNull(store.value.tasks[live])
+        assertEquals(1, repository.purgeTrashedBefore(Long.MAX_VALUE))
+        assertNull(store.value.tasks[recent]); assertNotNull(store.value.tasks[live])
+    }
 }

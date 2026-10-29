@@ -68,6 +68,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         Log.d("LavaNote", "MainActivity: onCreate")
         val appContainer = (application as LavaNoteApplication).appContainer
+        (application as LavaNoteApplication).startRetentionCleanupOnce()
         if (savedInstanceState == null && intent.action == com.lavacrafter.notes.tasks.shortcuts.OPEN_RECENT_TASK_BOARD) taskShortcutRequests.trySend(Unit)
         val initialExternalPdfOpenRequest = intent.externalPdfOpenRequestOrNull()
         initialExternalPdfOpenRequest?.let(externalPdfOpenRequests::trySend)

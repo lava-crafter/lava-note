@@ -128,6 +128,14 @@ class NoteContentFileStore(
         branchDir(noteId, branchId).deleteRecursively()
     }
 
+    /** Ids of the note directories on disk, whether or not a note row still owns them. */
+    fun noteDirectoryIds(): List<Long> =
+        notesRoot.listFiles().orEmpty().filter { it.isDirectory }.mapNotNull { it.name.toLongOrNull() }
+
+    /** Newest modification time anywhere under the note's directory; 0 when it does not exist. */
+    fun lastModifiedUnder(noteId: Long): Long =
+        noteDir(noteId).walkTopDown().maxOfOrNull { it.lastModified() } ?: 0L
+
     fun deleteNoteFiles(noteId: Long) {
         val directory = noteDir(noteId)
         if (directory.exists() && !directory.deleteRecursively()) {

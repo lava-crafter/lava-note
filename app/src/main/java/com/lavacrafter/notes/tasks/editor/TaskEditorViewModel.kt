@@ -44,9 +44,11 @@ class TaskEditorViewModel(
     private var debounceJob: Job? = null
     private val commits = Mutex()
 
-    private companion object {
+    companion object {
         // Sessions held by open editors; recovery must never let two editors share one draft.
-        val liveSessions = mutableSetOf<String>()
+        private val liveSessions = mutableSetOf<String>()
+        /** Snapshot of the draft sessions currently held by open editors. */
+        fun liveSessionIds(): Set<String> = synchronized(liveSessions) { liveSessions.toSet() }
     }
     private var owned: String? = null
     /** Moves this editor's claim to [id] (null releases it); false when another editor holds [id]. */
@@ -76,7 +78,7 @@ class TaskEditorViewModel(
         val loadingSessionId = sessionId
         val prefill = handle.get<String>("prefillTargetKind")?.let { kind -> handle.get<String>("prefillTargetId")?.let { ObjectIdentity(kind, it) } }
         val restored = drafts.load(loadingSessionId) ?: if (recover) drafts.recover(handle["taskId"], handle["boardId"], prefill,
-            handle["columnKey"], excluding = synchronized(liveSessions) { liveSessions.toSet() })?.takeIf { own(it.sessionId) } else null
+            handle["columnKey"], excluding = liveSessionIds())?.takeIf { own(it.sessionId) } else null
         val snapshot = repository.snapshot()
         val creationId = handle.get<String>("editor.creationId") ?: initialCreationId
         val taskId = handle.get<String>("taskId") ?: creationId.takeIf { it in snapshot.tasks }
