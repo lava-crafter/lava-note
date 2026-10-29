@@ -31,7 +31,7 @@ class PageDemandProbeTest {
         val recorder = CanvasMeasurementRecorder(clock = { 0L })
         val probe = PageDemandProbe(recorder, emptyMap(), clock = { 1L })
         repeat(40) { probe.stage("flushed") }
-        repeat(20) { probe.pageLoaded(it.toLong(), 0L, reusedStrokes = false) }
+        repeat(20) { probe.pageLoaded(it.toLong(), 0L, "storage", 512L) }
         probe.finish("applied")
 
         val pass = passes(recorder.snapshot()).single()

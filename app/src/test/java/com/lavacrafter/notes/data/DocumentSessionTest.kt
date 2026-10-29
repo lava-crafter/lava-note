@@ -96,7 +96,113 @@ class DocumentSessionTest {
         val loads = pass["pageLoads"] as List<Map<String, Any?>>
         // The visible page loads before its neighbours.
         assertEquals(listOf(2L, 1L, 3L), loads.map { it["pageId"] })
-        assertTrue(loads.all { (it["durationNanos"] as Long) > 0L && it["reusedStrokes"] == false })
+        assertTrue(loads.all { (it["durationNanos"] as Long) > 0L && it["source"] == "storage" && it["estimatedBytes"] == 512L })
+        assertEquals(mapOf("warmPageIds" to emptyList<Long>(), "warmBytes" to 0L, "readyBytes" to 1_536L), pass["retention"])
+    }
+
+    @Test
+    fun `a page that left the demand returns from the warm tier without a storage read`() = runBlocking {
+        val loads = mutableListOf<Long>()
+        val session = session(loads)
+        val demand = DocumentPageDemand("pane", setOf(1L), adjacentPageCount = 0)
+        session.updateDemand(demand)
+
+        val away = session.updateDemand(demand.copy(visiblePageIds = setOf(3L)))
+        // Warm pages are not published: panes only receive what is demanded.
+        assertEquals(setOf(1L), away.evictedPageIds)
+        assertEquals(listOf(3L), away.readyPages.map { it.pageId })
+        assertEquals(1_024L, session.estimatedMaterializedBytes())
+
+        val recorder = CanvasMeasurementRecorder(clock = { 0L })
+        val probe = PageDemandProbe(recorder, emptyMap(), clock = { 0L })
+        val back = withContext(probe) { session.updateDemand(demand) }
+        probe.finish("applied")
+        assertEquals(listOf(1L), back.readyPages.map { it.pageId })
+        assertEquals(listOf(1L, 3L), loads)
+        @Suppress("UNCHECKED_CAST")
+        val pass = (recorder.snapshot()["pageDemands"] as List<Map<String, Any?>>).single()
+        @Suppress("UNCHECKED_CAST")
+        assertEquals(listOf("warm"), (pass["pageLoads"] as List<Map<String, Any?>>).map { it["source"] })
+        assertEquals(listOf(3L), (pass["retention"] as Map<*, *>)["warmPageIds"])
+    }
+
+    @Test
+    fun `warm pages use only what the soft cap leaves, least recently shown out first`() = runBlocking {
+        val loads = mutableListOf<Long>()
+        // Every test page is estimated at 512 bytes: one ready page leaves room for two warm pages.
+        val session = session(loads, maxMaterializedBytes = 1_536L)
+        val demand = DocumentPageDemand("pane", emptySet(), adjacentPageCount = 0)
+        listOf(1L, 2L, 3L, 4L, 3L, 1L, 2L).forEach { pageId ->
+            session.updateDemand(demand.copy(visiblePageIds = setOf(pageId)))
+            assertTrue(session.estimatedMaterializedBytes() <= 1_536L)
+        }
+        // 3 came back warm; 1 and 2 had been pushed out by more recently shown pages.
+        assertEquals(listOf(1L, 2L, 3L, 4L, 1L, 2L), loads)
+
+        // Protected demand still exceeds the cap rather than degrading, and keeps nothing warm.
+        session.updateDemand(demand.copy(visiblePageIds = setOf(1L, 2L, 3L, 4L)))
+        assertEquals(2_048L, session.estimatedMaterializedBytes())
+        session.updateDemand(demand.copy(visiblePageIds = setOf(1L, 2L, 3L)))
+        assertEquals(1_536L, session.estimatedMaterializedBytes())
+    }
+
+    @Test
+    fun `after a content change a warm page is reloaded with its strokes offered for reuse`() = runBlocking {
+        var contentRevision = 1L
+        val strokes = listOf(stroke(1), stroke(2))
+        val offers = mutableListOf<List<Stroke>>()
+        val session = PageBackedDocumentSession(
+            noteId = 9L, branchId = "main",
+            manifestLoader = { NoteManifest(9L, "main", contentRevision, pages, listOf(defaultNoteBranch()), 0) },
+            pageLoader = { _, pageId -> DocumentPageSnapshot(pageIndex = 1, pageId = pageId, strokes = if (pageId == 2L) strokes else emptyList()) },
+            pageReloader = { _, pageId, reusable ->
+                offers += reusable
+                DocumentPageSnapshot(pageIndex = 1, pageId = pageId, strokes = reusable)
+            },
+        )
+        val demand = DocumentPageDemand("pane", setOf(2L), adjacentPageCount = 0)
+        val shown = session.updateDemand(demand).readyPages.single()
+        session.updateDemand(demand.copy(visiblePageIds = setOf(4L)))
+        assertSame(shown, session.updateDemand(demand).readyPages.single())
+        assertTrue(offers.isEmpty())
+
+        session.updateDemand(demand.copy(visiblePageIds = setOf(4L)))
+        contentRevision += 1L
+        val reloaded = session.updateDemand(demand).readyPages.single()
+        assertEquals(listOf(strokes), offers)
+        assertSame(strokes, reloaded.strokes)
+    }
+
+    @Test
+    fun `math refresh, hiding every pane and closing drop warm pages`() = runBlocking {
+        val loads = mutableListOf<Long>()
+        val retained = mutableListOf<DocumentPageSnapshot>()
+        val session = PageBackedDocumentSession(
+            noteId = 9L, branchId = "main",
+            manifestLoader = { NoteManifest(9L, "main", 1L, pages, listOf(defaultNoteBranch()), 0) },
+            pageLoader = { _, pageId ->
+                loads += pageId
+                DocumentPageSnapshot(pageId = pageId, pageIndex = pages.single { it.pageId == pageId }.pageIndex)
+            },
+            mathWidgetLoader = { _, _ -> emptyList() },
+            onRetainPageModels = { retained += it },
+        )
+        val demand = DocumentPageDemand("pane", setOf(1L), adjacentPageCount = 0)
+        session.updateDemand(demand)
+        session.updateDemand(demand.copy(visiblePageIds = setOf(3L)))
+        session.refreshMathWidgets(setOf(3L))
+        session.updateDemand(demand)
+        assertEquals(listOf(1L, 3L, 1L), loads)
+
+        session.updateDemand(demand.copy(visiblePageIds = setOf(3L), motion = DocumentViewportMotion.Background))
+        assertEquals(0L, session.estimatedMaterializedBytes())
+        session.updateDemand(demand.copy(visiblePageIds = setOf(3L)))
+        session.updateDemand(demand)
+        assertEquals(listOf(1L, 3L, 1L, 3L, 1L), loads)
+
+        // Page 3 is warm now; only the demanded page is handed over for a reopen.
+        session.closeRetainingPageModels()
+        assertEquals(listOf(1L), retained.map { it.pageId })
     }
 
     @Test
@@ -535,7 +641,7 @@ class DocumentSessionTest {
         return (unsafeField.get(null) as sun.misc.Unsafe).allocateInstance(clazz) as T
     }
 
-    private fun session(loads: MutableList<Long>) = PageBackedDocumentSession(
+    private fun session(loads: MutableList<Long>, maxMaterializedBytes: Long = Long.MAX_VALUE) = PageBackedDocumentSession(
         noteId = 9L,
         branchId = "main",
         manifestLoader = {
@@ -546,7 +652,7 @@ class DocumentSessionTest {
             val page = pages.single { it.pageId == pageId }
             DocumentPageSnapshot(pageId = pageId, pageIndex = page.pageIndex, pageContent = page)
         },
-        maxMaterializedBytes = Long.MAX_VALUE,
+        maxMaterializedBytes = maxMaterializedBytes,
     )
 
     private fun stroke(id: Int) = Stroke(
