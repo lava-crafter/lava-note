@@ -4,6 +4,7 @@ import android.util.Log
 import com.lavacrafter.notes.library.LibraryRepository
 import com.lavacrafter.notes.tasks.domain.TaskRepository
 import com.lavacrafter.notes.tasks.editor.TaskDraftStore
+import com.lavacrafter.notes.tasks.editor.TaskEditorViewModel
 import kotlinx.coroutines.CancellationException
 
 /** Trash items and task drafts older than this are deleted permanently; it is intentionally not configurable. */
@@ -15,12 +16,13 @@ class RetentionCleanup(
     private val tasks: TaskRepository,
     private val drafts: TaskDraftStore,
     private val now: () -> Long = System::currentTimeMillis,
+    private val liveDraftSessions: () -> Set<String> = TaskEditorViewModel.Companion::liveSessionIds,
 ) {
     suspend fun run() {
         val cutoff = now() - TRASH_RETENTION_MILLIS
         step("note and folder Trash") { library.purgeExpiredTrash(cutoff) }
         step("task Trash") { tasks.purgeTrashedBefore(cutoff) }
-        step("task drafts") { drafts.purgeOlderThan(cutoff) }
+        step("task drafts") { drafts.purgeOlderThan(cutoff, liveDraftSessions) }
     }
 
     private suspend fun step(name: String, block: suspend () -> Int) {

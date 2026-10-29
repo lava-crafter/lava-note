@@ -83,6 +83,35 @@ class LibraryRetentionTest {
         assertFalse(folderExists(a)); assertFalse(noteExists(younger.id))
     }
 
+    @Test fun nestedTreeWhoseChildHasALowerIdIsRemovedOnceWithAnAccurateCount() = runBlocking {
+        val child = folder("Child"); val parent = folder("Parent")
+        db.noteDao().updateFolder(requireNotNull(db.noteDao().getFolderById(child)).copy(parentId = parent))
+        val inChild = note("InChild", child)
+        timestamp = 100; repository.deleteFolderSubtree(parent)
+        assertEquals(3, repository.purgeExpiredTrash(cutoff = 300))
+        assertFalse(folderExists(parent)); assertFalse(folderExists(child)); assertFalse(noteExists(inChild.id))
+        assertEquals(0, repository.purgeExpiredTrash(cutoff = 300))
+    }
+
+    @Test fun noteDeletedWithAFolderThatIsKeptStaysWithThatFolder() = runBlocking {
+        val a = folder("A"); val inA = note("InA", a)
+        timestamp = 100; repository.deleteFolderSubtree(a)
+        // A later-trashed member of the same tree keeps the whole tree, including the note that is itself old enough.
+        val late = note("Late", a)
+        db.noteDao().updateNote(late.copy(deletedAt = 400, deletionBatchId = requireNotNull(db.noteDao().getFolderById(a)).deletionBatchId))
+        assertEquals(0, repository.purgeExpiredTrash(cutoff = 300))
+        assertTrue(folderExists(a)); assertTrue(noteExists(inA.id)); assertTrue(noteExists(late.id))
+    }
+
+    @Test fun folderTrashedTogetherWithAKeptParentIsNotPurgedAlone() = runBlocking {
+        val parent = folder("Parent"); val child = folder("Child", parent)
+        timestamp = 100; repository.deleteFolderSubtree(parent)
+        val late = note("Late", parent)
+        db.noteDao().updateNote(late.copy(deletedAt = 400, deletionBatchId = requireNotNull(db.noteDao().getFolderById(parent)).deletionBatchId))
+        assertEquals(0, repository.purgeExpiredTrash(cutoff = 300))
+        assertTrue(folderExists(parent)); assertTrue(folderExists(child))
+    }
+
     @Test fun activeFoldersAndNotesAreNeverTouched() = runBlocking {
         val a = folder("A"); val n = note("N", a)
         assertEquals(0, repository.purgeExpiredTrash(cutoff = Long.MAX_VALUE))

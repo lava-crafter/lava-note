@@ -64,6 +64,15 @@ interface NoteDao {
     @Query("SELECT * FROM notes ORDER BY id ASC")
     suspend fun getAllNotesSnapshot(): List<NoteEntity>
 
+    @Query("SELECT * FROM folders WHERE deletedAt IS NOT NULL AND deletedAt <= :cutoff ORDER BY id ASC")
+    suspend fun getTrashFoldersDeletedBefore(cutoff: Long): List<FolderEntity>
+
+    @Query("SELECT * FROM notes WHERE deletedAt IS NOT NULL AND deletedAt <= :cutoff ORDER BY id ASC")
+    suspend fun getTrashNotesDeletedBefore(cutoff: Long): List<NoteEntity>
+
+    @Query("SELECT * FROM notes WHERE folderId IN (:folderIds) ORDER BY id ASC")
+    suspend fun getNotesInFolders(folderIds: List<Long>): List<NoteEntity>
+
     @Query("SELECT * FROM notes WHERE deletedAt IS NULL AND folderId IN (:folderIds) ORDER BY id ASC")
     suspend fun getActiveNotesInFolders(folderIds: List<Long>): List<NoteEntity>
 

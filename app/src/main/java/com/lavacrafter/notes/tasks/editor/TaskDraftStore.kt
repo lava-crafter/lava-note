@@ -23,8 +23,12 @@ interface TaskDraftStore {
         columnKey: String? = null, excluding: Set<String> = emptySet()): TaskEditorSession?
     suspend fun save(session: TaskEditorSession)
     suspend fun clear(sessionId: String, throughRevision: Long)
-    /** Deletes drafts whose files were last modified at or before [cutoffMillis]; returns how many drafts were removed. */
-    suspend fun purgeOlderThan(cutoffMillis: Long): Int
+    /**
+     * Deletes drafts whose files were last modified at or before [cutoffMillis]; returns how many drafts were removed.
+     * Sessions held by open editors are kept; [liveSessions] is read under the store lock so an editor that registered
+     * before the sweep reached its draft can never lose it.
+     */
+    suspend fun purgeOlderThan(cutoffMillis: Long, liveSessions: () -> Set<String> = { emptySet() }): Int
 }
 
 /** Atomic, versioned, draft-only files under noBackupFilesDir; never formal queries or library ZIPs. */
@@ -123,10 +127,11 @@ class FileTaskDraftStore(private val directory: File) : TaskDraftStore {
                 throw IOException("Task draft could not be removed")
         }
     }
-    override suspend fun purgeOlderThan(cutoffMillis: Long) = withContext(NonCancellable + Dispatchers.IO) {
+    override suspend fun purgeOlderThan(cutoffMillis: Long, liveSessions: () -> Set<String>) = withContext(NonCancellable + Dispatchers.IO) {
         mutex.withLock {
+            val live = liveSessions().mapTo(mutableSetOf()) { file(it).path }
             directory.listFiles().orEmpty().groupBy { it.path.removeSuffix(".bak").removeSuffix(".new") }
-                .filter { (_, files) -> files.maxOf { it.lastModified() } <= cutoffMillis }
+                .filter { (path, files) -> path !in live && files.maxOf { it.lastModified() } <= cutoffMillis }
                 .count { (_, files) -> files.map { it.delete() || !it.exists() }.all { it } }
         }
     }

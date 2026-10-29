@@ -173,6 +173,14 @@ class TaskEditorDraftTest {
         assertEquals("fresh", store.load("fresh")!!.sessionId)
     }
 
+    @Test fun purgeOlderThanKeepsDraftsHeldByOpenEditors() = runBlocking {
+        store.save(session().copy(sessionId = "open")); store.save(session().copy(sessionId = "closed"))
+        listOf(draftFile("open"), draftFile("closed")).forEach { assertTrue(it.setLastModified(1_000)) }
+        assertEquals(1, store.purgeOlderThan(2_000) { setOf("open") })
+        assertEquals("open", store.load("open")!!.sessionId)
+        assertNull(store.load("closed"))
+    }
+
     @Test fun aRecentBackupKeepsTheWholeDraft() = runBlocking {
         store.save(session().copy(sessionId = "mixed"))
         draftFile("mixed", ".bak").writeText("recent")

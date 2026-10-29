@@ -49,6 +49,13 @@ internal class FolderHierarchy(folders: List<FolderEntity>) {
 
     fun folder(folderId: Long): FolderEntity? = foldersById[folderId]
 
+    /** True when [folder] was trashed in the same batch as its trashed parent, so restoring the parent restores it too. */
+    fun sharesTrashBatchWithParent(folder: FolderEntity): Boolean {
+        val batch = folder.deletionBatchId ?: return false
+        val parent = folder.parentId?.let(foldersById::get) ?: return false
+        return parent.deletedAt != null && parent.deletionBatchId == batch
+    }
+
     /** Validate the actual parent chain, not the cycle-tolerant display tree. Root is always active. */
     fun isActiveLocation(folderId: Long?, maxDepth: Int = MAX_FOLDER_DEPTH): Boolean {
         var current = folderId

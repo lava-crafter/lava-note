@@ -227,21 +227,35 @@ class LibraryRepository(
         }
     }
 
-    suspend fun permanentlyDeleteFolderSubtree(folderId: Long) {
-        val noteIds = database.withTransaction {
-            val subtree = FolderHierarchy(noteDao.getAllFoldersSnapshot()).subtree(folderId)
-            require(subtree.isNotEmpty() && subtree.all { it.deletedAt != null }) { "Folder tree is not in Trash" }
+    suspend fun permanentlyDeleteFolderSubtree(folderId: Long) { purgeFolderSubtree(folderId, expiredBefore = null) }
+
+    /**
+     * Removes the folder tree and its notes, returning how many rows went. With [expiredBefore] the tree is re-read and
+     * re-checked inside the transaction and left untouched unless every folder and note in it expired by then.
+     */
+    private suspend fun purgeFolderSubtree(folderId: Long, expiredBefore: Long?): Int {
+        fun expired(deletedAt: Long?) = deletedAt != null && (expiredBefore == null || deletedAt <= expiredBefore)
+        val none = emptyList<Long>() to 0
+        val (noteIds, folderCount) = database.withTransaction {
+            val hierarchy = FolderHierarchy(noteDao.getAllFoldersSnapshot())
+            val subtree = hierarchy.subtree(folderId)
+            if (expiredBefore == null) require(subtree.isNotEmpty() && subtree.all { it.deletedAt != null }) { "Folder tree is not in Trash" }
+            if (subtree.isEmpty() || !subtree.all { expired(it.deletedAt) }) return@withTransaction none
+            // A folder deleted together with its parent is restored with, and therefore purged with, that parent.
+            if (expiredBefore != null && hierarchy.sharesTrashBatchWithParent(subtree.first())) return@withTransaction none
             val folderIds = subtree.map { it.id }.toSet()
-            val notes = noteDao.getAllNotesSnapshot().filter { it.folderId in folderIds }
-            require(notes.all { it.deletedAt != null }) { "An active note cannot be permanently deleted through Trash" }
+            val notes = noteDao.getNotesInFolders(folderIds.toList())
+            require(expiredBefore != null || notes.all { it.deletedAt != null }) { "An active note cannot be permanently deleted through Trash" }
+            if (!notes.all { expired(it.deletedAt) }) return@withTransaction none
             notes.forEach { targetLifecycle.invalidate(ObjectIdentity(ObjectKinds.NOTE, it.id.toString())) }
             subtree.forEach { targetLifecycle.invalidate(ObjectIdentity(ObjectKinds.FOLDER, it.id.toString())) }
             notes.forEach { database.workspaceDao().deleteNoteLastSession(it.id) }
             noteDao.deleteNotesByIds(notes.map { it.id })
             noteDao.deleteFoldersByIds(folderIds.toList())
-            notes.map { it.id }
+            notes.map { it.id } to subtree.size
         }
         cleanupCommittedNotes(noteIds)
+        return folderCount + noteIds.size
     }
 
     override suspend fun createNote(title: String, folderId: Long?): Long {
@@ -306,44 +320,45 @@ class LibraryRepository(
         }
     }
 
-    suspend fun permanentlyDeleteNote(noteId: Long) {
+    suspend fun permanentlyDeleteNote(noteId: Long) { purgeNote(noteId, expiredBefore = null) }
+
+    /** Removes a Trash note; with [expiredBefore] it is re-read and skipped inside the transaction unless it still expired by then. */
+    private suspend fun purgeNote(noteId: Long, expiredBefore: Long?): Int {
         val deleted = database.withTransaction {
             val current = noteDao.getNoteById(noteId) ?: return@withTransaction false
-            require(current.deletedAt != null) { "Note is not in Trash" }
+            if (expiredBefore == null) require(current.deletedAt != null) { "Note is not in Trash" }
+            else {
+                if (current.deletedAt == null || current.deletedAt > expiredBefore) return@withTransaction false
+                // A note deleted together with its folder is restored with, and therefore purged with, that folder.
+                val folder = current.folderId?.let { noteDao.getFolderById(it) }
+                if (current.deletionBatchId != null && folder?.deletedAt != null && folder.deletionBatchId == current.deletionBatchId)
+                    return@withTransaction false
+            }
             targetLifecycle.invalidate(ObjectIdentity(ObjectKinds.NOTE, noteId.toString()))
             database.workspaceDao().deleteNoteLastSession(noteId)
             noteDao.deleteNote(current)
             true
         }
         if (deleted) cleanupCommittedNotes(listOf(noteId))
+        return if (deleted) 1 else 0
     }
 
     /**
      * Permanently deletes Trash content deleted at or before [cutoff]. A folder tree is removed only when every
-     * folder and note in it has expired; anything younger waits for a later sweep. Returns the number of removed folders and notes.
+     * folder and note in it has expired; anything younger waits for a later sweep. Every candidate is re-checked inside
+     * its own transaction, so one restored and re-trashed after the scan survives. A failing item does not stop the others;
+     * the first failure is rethrown once all items were tried. Returns the number of removed folders and notes.
      */
     suspend fun purgeExpiredTrash(cutoff: Long): Int {
         var purged = 0
-        suspend fun attempt(items: Int, block: suspend () -> Unit) {
-            try { block(); purged += items } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (failure: Exception) { android.util.Log.w("LavaNote", "Expired Trash item could not be deleted", failure) }
+        var failure: Exception? = null
+        suspend fun attempt(block: suspend () -> Int) {
+            try { purged += block() } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) { failure?.addSuppressed(error) ?: run { failure = error } }
         }
-        fun expired(deletedAt: Long?) = deletedAt != null && deletedAt <= cutoff
-
-        val folders = noteDao.getAllFoldersSnapshot()
-        val hierarchy = FolderHierarchy(folders)
-        val notes = noteDao.getAllNotesSnapshot()
-        val gone = mutableSetOf<Long>()
-        folders.filter { expired(it.deletedAt) && it.id !in gone }.forEach { folder ->
-            val subtree = hierarchy.subtree(folder.id)
-            val folderIds = subtree.map { it.id }.toSet()
-            val inside = notes.filter { it.folderId in folderIds }
-            if (subtree.all { expired(it.deletedAt) } && inside.all { expired(it.deletedAt) }) {
-                attempt(subtree.size + inside.size) { permanentlyDeleteFolderSubtree(folder.id) }
-                gone += folderIds
-            }
-        }
-        noteDao.getAllNotesSnapshot().filter { expired(it.deletedAt) }.forEach { attempt(1) { permanentlyDeleteNote(it.id) } }
+        noteDao.getTrashFoldersDeletedBefore(cutoff).forEach { attempt { purgeFolderSubtree(it.id, cutoff) } }
+        noteDao.getTrashNotesDeletedBefore(cutoff).forEach { attempt { purgeNote(it.id, cutoff) } }
+        failure?.let { throw it }
         return purged
     }
 

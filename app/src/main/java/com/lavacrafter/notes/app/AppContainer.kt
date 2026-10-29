@@ -112,16 +112,15 @@ class AppContainer(context: Context) {
         targetPresentations = targetPresentations,
     )
 
-    private val shortcutScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO +
-        kotlinx.coroutines.CoroutineExceptionHandler { _, error -> Log.e("LavaNote", "Task shortcut observer stopped", error) })
+    private val backgroundScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO +
+        kotlinx.coroutines.CoroutineExceptionHandler { _, error -> Log.e("LavaNote", "Background app task stopped", error) })
     fun startTaskShortcuts() {
-        shortcutScope.launch { com.lavacrafter.notes.tasks.shortcuts.observeTaskShortcuts(applicationContext, this@AppContainer) }
+        backgroundScope.launch { com.lavacrafter.notes.tasks.shortcuts.observeTaskShortcuts(applicationContext, this@AppContainer) }
     }
 
-    private val cleanupScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO +
-        kotlinx.coroutines.CoroutineExceptionHandler { _, error -> Log.e("LavaNote", "Retention cleanup stopped", error) })
+    /** Started once per process by [com.lavacrafter.notes.LavaNoteApplication]; deliberately not part of construction. */
     fun startRetentionCleanup() {
-        cleanupScope.launch { RetentionCleanup(libraryRepository, taskRepository, taskDraftStore).run() }
+        backgroundScope.launch { RetentionCleanup(libraryRepository, taskRepository, taskDraftStore).run() }
     }
 
     suspend fun publishPreview(noteId: Long, result: NotePreviewGenerationResult) {

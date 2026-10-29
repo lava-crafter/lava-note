@@ -33,8 +33,11 @@ Retention is fixed at seven days and not configurable. `RetentionCleanup` runs o
 in the background when `AppContainer` is created. It permanently deletes note and
 folder Trash (`LibraryRepository.purgeExpiredTrash`), task Trash
 (`TaskRepository.purgeTrashedBefore`) and task drafts (`TaskDraftStore.purgeOlderThan`).
-A folder tree is deleted only when every folder and note in it has expired. Drafts
-carry no timestamp, so their file `lastModified` is the age. Each step fails independently.
+A folder tree is deleted only when every folder and note in it has expired, and each
+candidate is re-read and re-checked inside its own transaction; folders and notes trashed
+in the same batch as a surviving parent folder are left to that folder. Drafts carry no
+timestamp, so their file `lastModified` is the age, and drafts of open editors are kept.
+Each step fails independently. The task Trash view shows the same retention notice as the library.
 
 DataStore-backed `AppPreferences` owns app preferences, brush settings, toolbar
 configuration, and the remembered workspace back action.

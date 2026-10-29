@@ -142,7 +142,7 @@ class TaskEditorViewModelTest {
                 columnKey: String?, excluding: Set<String>): TaskEditorSession? = null
             override suspend fun save(session: TaskEditorSession) = Unit
             override suspend fun clear(sessionId: String, throughRevision: Long) { cleared = true }
-            override suspend fun purgeOlderThan(cutoffMillis: Long) = 0
+            override suspend fun purgeOlderThan(cutoffMillis: Long, liveSessions: () -> Set<String>) = 0
         }
         val editor = vm(store = broken)
         await { editor.state.value.error != null }
@@ -173,7 +173,7 @@ class TaskEditorViewModelTest {
                 columnKey: String?, excluding: Set<String>): TaskEditorSession? = null
             override suspend fun save(session: TaskEditorSession) = Unit
             override suspend fun clear(sessionId: String, throughRevision: Long) { cleared = true }
-            override suspend fun purgeOlderThan(cutoffMillis: Long) = 0
+            override suspend fun purgeOlderThan(cutoffMillis: Long, liveSessions: () -> Set<String>) = 0
         }
         val editor = vm(store = broken)
         await { editor.state.value.error != null }

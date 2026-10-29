@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.semantics
 import com.lavacrafter.notes.R
+import com.lavacrafter.notes.TrashRetentionNotice
 import com.lavacrafter.notes.tasks.*
 import com.lavacrafter.notes.tasks.domain.*
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
@@ -88,6 +89,7 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
           modifier = Modifier.testTag("task-highlight-chip"))
   }
   if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+  if (state.view.mode == TaskViewMode.TRASH) TrashRetentionNotice()
   val columns=if(state.view.mode==TaskViewMode.TRASH) listOf(ProjectedColumn("trash",stringResource(R.string.task_browser_trash),state.trash.map{ProjectedTask(it,false,emptySet())})) else state.columns
    states.SaveableStateProvider("${session.boardId}:${state.view.mode}:${state.view.groupId}:${if(state.view.mode == TaskViewMode.BOARD) state.board?.activeScope else ""}") {
      val card: @Composable (String, ProjectedTask, Modifier) -> Unit = { column, item, modifier ->
