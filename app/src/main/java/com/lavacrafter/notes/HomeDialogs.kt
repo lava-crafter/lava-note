@@ -490,41 +490,33 @@ fun FolderPickerDialog(
     folders: List<FolderEntity>,
     onDismiss: () -> Unit,
     onFolderSelected: (Long?) -> Unit,
+    busy: Boolean = false,
+    error: String? = null,
 ) {
-    val folderTree = remember(folders) { buildFolderTree(folders) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.home_select_target_folder)) },
-        text = {
-            Box(modifier = Modifier.heightIn(max = 400.dp)) {
-                LazyColumn {
-                    item {
-                        ListItem(
-                            headlineContent = { Text(stringResource(R.string.home_none_all_notes)) },
-                            leadingContent = { Icon(Icons.Default.Folder, null) },
-                            modifier = Modifier.clickable { onFolderSelected(null) },
-                        )
-                    }
-                    items(folderTree, key = { it.folder.id }) { node ->
-                        val folder = node.folder
-                        ListItem(
-                            headlineContent = { Text(folder.name) },
-                            leadingContent = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (node.depth > 0) Spacer(Modifier.width((node.depth * 16).dp))
-                                    Icon(
-                                        folderIconOption(folder.iconName).icon,
-                                        contentDescription = null,
-                                        tint = folderIconColor(folder.iconColor),
-                                    )
-                                }
-                            },
-                            modifier = Modifier.clickable { onFolderSelected(folder.id) },
-                        )
-                    }
+    var selected by remember { mutableStateOf<Long?>(null) }
+    var hasSelection by remember { mutableStateOf(false) }
+    val model = remember(folders) { com.lavacrafter.notes.library.NoteBrowserModel(folders, emptyList()) }
+    com.lavacrafter.notes.library.ui.NoteBrowserDialog(
+        title = stringResource(R.string.home_select_target_folder), onDismiss = onDismiss, busy = busy,
+        actions = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(enabled = !busy, onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+                androidx.compose.material3.Button(enabled = hasSelection && !busy, onClick = { onFolderSelected(selected) }) {
+                    Text(stringResource(R.string.common_confirm))
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
-    )
+    ) {
+        com.lavacrafter.notes.library.ui.NoteBrowser(
+            folders = folders, notes = emptyList(), onNoteSelected = {}, foldersOnly = true,
+            selectedFolderId = selected, folderSelectionMade = hasSelection,
+            onFolderSelected = { if (!busy) { selected = it; hasSelection = true } },
+            modifier = Modifier.weight(1f),
+        )
+        if (busy) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (hasSelection) Text(selected?.let(model::folderPath) ?: stringResource(R.string.task_editor_library_root),
+            style = MaterialTheme.typography.labelSmall, maxLines = 2,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+    }
 }

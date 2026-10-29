@@ -387,6 +387,25 @@ class TaskEditorViewModelTest {
         assertEquals("retained", repo.snapshot().tasks.getValue(id).materials)
         assertFalse(repo.snapshot().tasks.getValue(id).materialsEnabled)
     }
+    @Test fun explicitActionEmitsTypedFeedbackBeforeCloseWhileAutosaveDoesNot() = runBlocking {
+        val id = repo.create(NewTask("Feedback"))
+        val editor = vm(SavedStateHandle(mapOf("taskId" to id))); loaded(editor)
+        val events = mutableListOf<TaskEditorEvent>()
+        val collection = launch { editor.events.collect { events += it } }
+        editor.beginEditing()
+        editor.edit { it.copy(description = "Autosaved") }
+        editor.flushPending()
+        await { !editor.state.value.dirty }
+        assertTrue(events.none { it is TaskEditorEvent.ActionSucceeded })
+        editor.performTaskAction(TaskDetailAction.Copy)
+        await { events.any { it == TaskEditorEvent.Closed } }
+        val succeeded = events.filterIsInstance<TaskEditorEvent.ActionSucceeded>().single()
+        assertEquals(TaskDetailAction.Copy, succeeded.action)
+        assertEquals(id, succeeded.taskId)
+        assertTrue(events.indexOf(succeeded) < events.indexOf(TaskEditorEvent.Closed))
+        collection.cancelAndJoin()
+    }
+
     @Test fun detailCompletionMembershipMoveAndTrashActionsUseRepositoryAndRefreshBaseline() = runBlocking {
         val id = repo.create(NewTask("Actions"))
         val editor = vm(SavedStateHandle(mapOf("taskId" to id))); loaded(editor)

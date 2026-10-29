@@ -17,6 +17,8 @@ data class LibraryEntryUiModel(
     val folder: FolderEntity? = null,
     val contextActions: List<LavaContextAction>,
     val onOpen: () -> Unit,
+    val selected: Boolean? = null,
+    val selectionEnabled: Boolean = true,
 )
 
 enum class LibrarySort { NAME, CREATED }

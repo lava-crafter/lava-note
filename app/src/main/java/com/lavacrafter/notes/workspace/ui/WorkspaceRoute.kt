@@ -109,6 +109,7 @@ internal fun WorkspaceRoute(
     val folders by libraryViewModel.folders.collectAsState()
     val notes by libraryViewModel.notes.collectAsState()
     val selectedFolderId by libraryViewModel.selectedFolderId.collectAsState()
+    val noteExpansionState = com.lavacrafter.notes.library.ui.rememberWorkspaceNoteBrowserExpansionState(state.workspaceId.value)
     val paneBounds = remember { mutableStateMapOf<PaneId, Rect>() }
     var workspaceBounds by remember { mutableStateOf(Rect.Zero) }
     var lastLoggedWorkspaceBounds by remember { mutableStateOf<Rect?>(null) }
@@ -345,6 +346,7 @@ internal fun WorkspaceRoute(
             modifier = Modifier.fillMaxSize().zIndex(5f),
         ) {
         WorkspaceLayoutHost(
+            noteExpansionState = noteExpansionState,
             node = if (readingTabId != null) WorkspaceLayoutNode.Pane(state.focusedPaneId) else state.layout,
             path = WorkspaceLayoutPath(),
             state = state,

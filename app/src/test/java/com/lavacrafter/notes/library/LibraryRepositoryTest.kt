@@ -59,6 +59,41 @@ class LibraryRepositoryTest {
         notesRoot.deleteRecursively()
     }
 
+    @Test fun batchMoveValidatesEveryNoteBeforeWritingAndKeepsIdentity() = runBlocking {
+        val first = repository.createNote("First", null)
+        val second = repository.createNote("Second", null)
+        val target = database.noteDao().insertFolder(FolderEntity(name = "Target"))
+        assertTrue(runCatching { repository.moveNotes(setOf(first, Long.MAX_VALUE), target) }.isFailure)
+        assertEquals(null, database.noteDao().getNoteById(first)?.folderId)
+        assertEquals(2, repository.moveNotes(setOf(first, second), target))
+        assertEquals(target, database.noteDao().getNoteById(first)?.folderId)
+        assertEquals(target, database.noteDao().getNoteById(second)?.folderId)
+        assertTrue(fileStore.branchesFile(first).exists())
+    }
+
+    @Test fun batchTrashNeverEscalatesToPermanentDeletionAndRestores() = runBlocking {
+        val first = repository.createNote("First", null)
+        val second = repository.createNote("Second", null)
+        assertEquals(2, repository.trashNotes(setOf(first, second)))
+        assertTrue(runCatching { repository.trashNotes(setOf(first, second)) }.isFailure)
+        assertNotNull(database.noteDao().getNoteById(first))
+        assertTrue(fileStore.branchesFile(first).exists())
+        repository.restoreNote(requireNotNull(database.noteDao().getNoteById(first)))
+        assertEquals(null, database.noteDao().getNoteById(first)?.deletedAt)
+    }
+
+    @Test fun unavailableDestinationAndTrashedBatchAreAtomic() = runBlocking {
+        val first = repository.createNote("First", null)
+        val second = repository.createNote("Second", null)
+        val target = database.noteDao().insertFolder(FolderEntity(name = "Trash", deletedAt = 1))
+        assertTrue(runCatching { repository.moveNotes(setOf(first, second), target) }.isFailure)
+        repository.trashNotes(setOf(second))
+        assertTrue(runCatching { repository.trashNotes(setOf(first, second)) }.isFailure)
+        assertEquals(null, database.noteDao().getNoteById(first)?.deletedAt)
+        assertTrue(runCatching { repository.moveNotes(setOf(first, second), null) }.isFailure)
+        assertEquals(null, database.noteDao().getNoteById(first)?.folderId)
+    }
+
     @Test
     fun createNoteInitializesMetadataAndDefaultBranchFiles() = runBlocking {
         val noteId = repository.createNote("Created", folderId = null)

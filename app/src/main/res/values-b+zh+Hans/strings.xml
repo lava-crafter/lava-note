@@ -41,4 +41,5 @@
     <string name="note_browser_collapse">收起 %1$s</string>
     <string name="note_browser_select_folder">选择文件夹 %1$s</string>
     <string name="pages_scrollbar">滚动页面列表</string>
+    <string name="note_browser_search_folders">搜索文件夹</string>
 </resources>

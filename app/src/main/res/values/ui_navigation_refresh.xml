@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_select_notes">Select notes</string>
+    <string name="home_notes_selected">%1$d selected</string>
+    <string name="home_notes_select_all">Select current results</string>
+    <string name="home_notes_clear_selection">Clear selection</string>
+    <string name="home_notes_moved">Moved %1$d notes</string>
+    <string name="home_notes_trashed">Moved %1$d notes to Trash</string>
+    <string name="home_notes_trash_confirm">Move %1$d selected notes to Trash? You can restore them later.</string>
+    <string name="home_notes_busy">Applying changes…</string>
+    <string name="task_detail_title">Task details</string>
+    <string name="task_detail_working">Applying changes…</string>
+    <string name="task_editor_save_conflict">Conflicting changes — reload to review</string>
+    <string name="task_detail_due">Due: %1$s</string>
+    <string name="task_detail_no_description">No description</string>
+    <string name="task_detail_move_column">Move to column</string>
+    <string name="task_detail_manage_boards">Manage boards</string>
+    <string name="task_feedback_completed">Task completed</string>
+    <string name="task_feedback_reopened">Task reopened</string>
+    <string name="task_feedback_copied">Task copied</string>
+    <string name="task_feedback_deleted">Task moved to Trash</string>
+    <string name="task_feedback_restored">Task restored</string>
+    <string name="task_feedback_permanently_deleted">Task permanently deleted</string>
+    <string name="task_feedback_moved">Task moved to column</string>
+    <string name="task_feedback_boards">Board membership updated</string>
+    <string name="task_feedback_board_created">Board created</string>
+</resources>

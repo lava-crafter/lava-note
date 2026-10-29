@@ -18,6 +18,11 @@ internal class NoteBrowserModel(folders: List<FolderEntity>, notes: List<Browser
         (hierarchy.ancestors(id).map { it.name } + listOfNotNull(hierarchy.folder(id)?.name)).joinToString(" / ")
     }.orEmpty()
 
+    fun folderParentPath(id: Long): String = hierarchy.ancestors(id).joinToString(" / ") { it.name }
+
+    fun folderPath(id: Long): String =
+        (hierarchy.ancestors(id).map { it.name } + listOfNotNull(hierarchy.folder(id)?.name)).joinToString(" / ")
+
     fun recent(ids: List<Long>): List<BrowserNote> {
         val byId = notes.associateBy { it.id }
         return ids.distinct().mapNotNull { byId[it.toString()] }.take(8)

@@ -21,6 +21,67 @@ class NoteBrowserComposeUiTest {
     private val folders = listOf(FolderEntity(1, "Root"), FolderEntity(2, "Second", 1), FolderEntity(3, "Third", 2), FolderEntity(4, "Other root"))
     private val notes = listOf(BrowserNote("11", "Same title", 3), BrowserNote("12", "Same title", 4), BrowserNote("13", "Top note", 1))
 
+    @Test fun workspaceFoldStateSurvivesWorkspaceSwitchAndRestoration() {
+        val workspace = mutableStateOf("first")
+        val restoration = androidx.compose.ui.test.junit4.StateRestorationTester(compose)
+        restoration.setContent {
+            val expansion = com.lavacrafter.notes.library.ui.rememberWorkspaceNoteBrowserExpansionState(workspace.value)
+            NoteBrowser(folders, notes, {}, Modifier.width(340.dp).height(600.dp), expansionState = expansion)
+        }
+        compose.onNodeWithTag("note-browser-toggle:1").performClick()
+        compose.onNodeWithTag("note-browser-toggle:2").assertExists()
+        compose.runOnIdle { workspace.value = "second" }
+        compose.onNodeWithTag("note-browser-toggle:2").assertDoesNotExist()
+        compose.runOnIdle { workspace.value = "first" }
+        compose.onNodeWithTag("note-browser-toggle:2").assertExists()
+        restoration.emulateSavedInstanceStateRestore()
+        compose.onNodeWithTag("note-browser-toggle:2").assertExists()
+    }
+
+    @Test fun folderSearchShowsFullPathAndUsesCustomIconWithExplicitConfirmation() {
+        var chosen: Long? = null
+        compose.setContent {
+            androidx.compose.material3.MaterialTheme {
+                com.lavacrafter.notes.FolderPickerDialog(
+                    folders.map { if (it.id == 3L) it.copy(iconName = "star", iconColor = "#E91E63") else it },
+                    onDismiss = {}, onFolderSelected = { chosen = it },
+                )
+            }
+        }
+        compose.onNodeWithText(compose.activity.getString(com.lavacrafter.notes.R.string.common_confirm)).assertIsNotEnabled()
+        compose.onNodeWithTag("note-browser-root").assertTextEquals(compose.activity.getString(com.lavacrafter.notes.R.string.task_editor_library_root))
+        compose.onNodeWithTag("note-browser-root").performClick()
+        compose.onNodeWithText(compose.activity.getString(com.lavacrafter.notes.R.string.common_confirm)).assertIsEnabled()
+        compose.onNodeWithTag("note-browser-search").performTextInput("Third")
+        compose.onNodeWithTag("note-browser-search").performImeAction()
+        androidx.test.uiautomator.UiDevice.getInstance(androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()).waitForIdle(2_000)
+        compose.onNodeWithTag("note-browser-list").performScrollToKey("folder:3")
+        compose.onNodeWithText("Root / Second").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("note-browser-folder-icon:3:star", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("note-browser-select-folder:3").performScrollTo().performClick()
+        compose.onNodeWithText("Root / Second / Third").assertIsDisplayed()
+        assertNull(chosen)
+        compose.onNodeWithText(compose.activity.getString(com.lavacrafter.notes.R.string.common_confirm)).performClick()
+        assertEquals(3L, chosen)
+    }
+
+    @Test fun openTabsRevealTheirPathsAndManualFoldIsRespectedUntilFocusChanges() {
+        val open = mutableStateOf(setOf("11", "12"))
+        val current = mutableStateOf("11")
+        compose.setContent { NoteBrowser(folders, notes, {}, Modifier.width(340.dp).height(600.dp),
+            currentNoteId = current.value, openNoteIds = open.value) }
+        compose.onNodeWithTag("note-browser-tree:11").assertExists()
+        compose.onNodeWithTag("note-browser-tree:12").assertExists()
+        compose.onNodeWithTag("note-browser-toggle:1").performScrollTo().performClick()
+        compose.onNodeWithTag("note-browser-tree:11").assertDoesNotExist()
+        compose.runOnIdle { current.value = "12" }
+        compose.onNodeWithTag("note-browser-tree:11").assertDoesNotExist()
+        compose.runOnIdle { current.value = "11" }
+        compose.onNodeWithTag("note-browser-tree:11").assertExists()
+        compose.runOnIdle { open.value = setOf("11") }
+        compose.onNodeWithTag("note-browser-tree:12").assertDoesNotExist()
+    }
+
     @Test fun largeFontFolderSelectionRemainsReachable() {
         var selected: Long? = null
         compose.setContent {
@@ -33,8 +94,11 @@ class NoteBrowserComposeUiTest {
                 }
             }
         }
-        compose.onNodeWithTag("note-browser-toggle:2").performScrollTo().performClick()
-        compose.onNodeWithTag("note-browser-select-folder:3").performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithTag("note-browser-toggle:1").performScrollTo().performClick()
+        compose.onNodeWithTag("note-browser-list").performScrollToKey("folder:2")
+        compose.onNodeWithTag("note-browser-toggle:2").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("note-browser-list").performScrollToKey("folder:3")
+        compose.onNodeWithTag("note-browser-select-folder:3").assertIsDisplayed().performClick()
         assertEquals(3L, selected)
         compose.onNodeWithText("Third").assertIsDisplayed()
         com.lavacrafter.notes.captureUiPhase2Screenshot("note-browser-large-font-folder-selection")
@@ -59,6 +123,8 @@ class NoteBrowserComposeUiTest {
 
     @Test fun defaultHierarchyAndSearchRestoreUserCollapseState() {
         compose.setContent { NoteBrowser(folders, notes, {}, Modifier.width(340.dp).height(600.dp)) }
+        compose.onNodeWithTag("note-browser-toggle:2").assertDoesNotExist()
+        compose.onNodeWithTag("note-browser-toggle:1").performClick()
         compose.onNodeWithTag("note-browser-toggle:2").assertIsDisplayed()
         compose.onNodeWithTag("note-browser-toggle:3").assertDoesNotExist()
         compose.onNodeWithTag("note-browser-toggle:2").performClick()
@@ -110,6 +176,7 @@ class NoteBrowserComposeUiTest {
                     onFolderSelected = { selected = it })
             }
         }
+        compose.onNodeWithTag("note-browser-toggle:1").performClick()
         compose.onNodeWithTag("note-browser-toggle:2").performClick()
         assertNull(selected)
         compose.onNodeWithTag("note-browser-select-folder:3").performClick()

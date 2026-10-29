@@ -372,6 +372,30 @@ class LibraryRepository(
         return true
     }
 
+    suspend fun moveNotes(noteIds: Set<Long>, targetFolderId: Long?): Int = database.withTransaction {
+        requireActiveDestination(targetFolderId)
+        val current = activeBatchNotes(noteIds)
+        current.forEach { noteDao.updateNote(it.copy(folderId = targetFolderId)) }
+        current.size
+    }
+
+    suspend fun trashNotes(noteIds: Set<Long>): Int = database.withTransaction {
+        val current = activeBatchNotes(noteIds)
+        val timestamp = now()
+        current.forEach { noteDao.updateNote(it.copy(deletedAt = timestamp, deletionBatchId = null)) }
+        current.size
+    }
+
+    private suspend fun activeBatchNotes(noteIds: Set<Long>): List<NoteEntity> {
+        require(noteIds.isNotEmpty()) { "Select at least one note" }
+        val hierarchy = FolderHierarchy(noteDao.getAllFoldersSnapshot())
+        return noteIds.map { id ->
+            val note = requireNotNull(noteDao.getNoteById(id)) { "Note no longer exists" }
+            require(note.deletedAt == null && hierarchy.isActiveLocation(note.folderId)) { "Note is unavailable" }
+            note
+        }
+    }
+
     suspend fun copyNoteToFolder(note: NoteEntity, targetFolderId: Long?) {
         copyNote(note, targetFolderId = targetFolderId, title = note.title)
     }

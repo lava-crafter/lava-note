@@ -12,6 +12,7 @@ import com.lavacrafter.notes.R
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performImeAction
@@ -65,15 +66,21 @@ class TaskEditorComposeUiTest {
         }
         compose.onNodeWithTag("task-editor-add-description").performScrollTo().performClick()
         compose.onNodeWithTag("note-browser-search").performTextInput("Target")
+        compose.onNodeWithTag("note-browser-search").performImeAction()
+        androidx.test.uiautomator.UiDevice.getInstance(androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()).waitForIdle(2_000)
         compose.onNodeWithText("Root / Second / Deep").assertIsDisplayed()
         compose.onNodeWithTag("note-browser-search:11").performClick()
         assertEquals(ObjectIdentity(ObjectKinds.NOTE, "11"), linked)
         compose.onNodeWithTag("task-editor-create-description").performScrollTo().performClick()
         compose.onNodeWithText(compose.activity.getString(R.string.task_editor_note_title)).performTextInput("New nested note")
         compose.onNodeWithText(compose.activity.getString(R.string.task_editor_note_title)).performImeAction()
-        compose.onNodeWithTag("note-browser-list").performScrollToNode(hasTestTag("note-browser-toggle:2"))
+        androidx.test.uiautomator.UiDevice.getInstance(androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()).waitForIdle(2_000)
+        compose.onNodeWithTag("note-browser-list").performScrollToKey("folder:1")
+        com.lavacrafter.notes.captureUiPhase2Screenshot("task-create-root-ready")
+        compose.onNodeWithTag("note-browser-toggle:1").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("note-browser-list").performScrollToKey("folder:2")
         compose.onNodeWithTag("note-browser-toggle:2").performClick()
-        compose.onNodeWithTag("note-browser-list").performScrollToNode(hasTestTag("note-browser-select-folder:3"))
+        compose.onNodeWithTag("note-browser-list").performScrollToKey("folder:3")
         compose.onNodeWithTag("note-browser-select-folder:3").assertIsDisplayed().performClick()
         compose.onNodeWithTag("note-browser-select-folder:3").assertIsSelected()
         com.lavacrafter.notes.captureUiPhase2Screenshot("task-create-folder-selection")
@@ -81,9 +88,11 @@ class TaskEditorComposeUiTest {
         assertEquals("creation callback count", 1, creationCalls)
         assertEquals(3L, createdIn)
         compose.onNodeWithTag("task-editor-add-material").performScrollTo().performClick()
-        compose.onNodeWithTag("note-browser-list").performScrollToNode(hasTestTag("note-browser-toggle:2"))
+        compose.onNodeWithTag("note-browser-list").performScrollToKey("folder:1")
+        compose.onNodeWithTag("note-browser-toggle:1").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("note-browser-list").performScrollToKey("folder:2")
         compose.onNodeWithTag("note-browser-toggle:2").performClick()
-        compose.onNodeWithTag("note-browser-list").performScrollToNode(hasTestTag("note-browser-select-folder:3"))
+        compose.onNodeWithTag("note-browser-list").performScrollToKey("folder:3")
         compose.onNodeWithTag("note-browser-select-folder:3").assertIsDisplayed().performClick()
         assertEquals(ObjectIdentity(ObjectKinds.FOLDER, "3"), linked)
     }

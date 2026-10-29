@@ -40,4 +40,5 @@
     <string name="note_browser_collapse">Collapse %1$s</string>
     <string name="note_browser_select_folder">Select folder %1$s</string>
     <string name="pages_scrollbar">Scroll pages</string>
+    <string name="note_browser_search_folders">Search folders</string>
 </resources>

@@ -274,6 +274,10 @@ class LibraryViewModel(
         launchOperation { repository.moveNote(note, targetFolderId) }
     }
 
+    suspend fun moveNotes(noteIds: Set<Long>, targetFolderId: Long?): Int = repository.moveNotes(noteIds, targetFolderId)
+
+    suspend fun trashNotes(noteIds: Set<Long>): Int = repository.trashNotes(noteIds)
+
     fun copyNoteToFolder(note: NoteEntity, targetFolderId: Long?) {
         launchOperation { repository.copyNoteToFolder(note, targetFolderId) }
     }

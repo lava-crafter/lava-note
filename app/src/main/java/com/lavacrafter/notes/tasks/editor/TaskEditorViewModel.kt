@@ -220,7 +220,7 @@ class TaskEditorViewModel(
                         }
                         is TaskDetailAction.Move -> { require(action.drop.taskId == id); repository.drop(action.drop) }
                     }
-                    _events.send(TaskEditorEvent.Saved(id))
+                    _events.send(TaskEditorEvent.ActionSucceeded(id, action))
                     if (action == TaskDetailAction.Delete || action == TaskDetailAction.Copy || destroying) {
                         drafts.clear(sessionId, session.revision)
                         execute(EditorAction.Close)
