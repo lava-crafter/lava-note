@@ -318,6 +318,35 @@ class LibraryRepository(
         if (deleted) cleanupCommittedNotes(listOf(noteId))
     }
 
+    /**
+     * Permanently deletes Trash content deleted at or before [cutoff]. A folder tree is removed only when every
+     * folder and note in it has expired; anything younger waits for a later sweep. Returns the number of removed folders and notes.
+     */
+    suspend fun purgeExpiredTrash(cutoff: Long): Int {
+        var purged = 0
+        suspend fun attempt(items: Int, block: suspend () -> Unit) {
+            try { block(); purged += items } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) { android.util.Log.w("LavaNote", "Expired Trash item could not be deleted", failure) }
+        }
+        fun expired(deletedAt: Long?) = deletedAt != null && deletedAt <= cutoff
+
+        val folders = noteDao.getAllFoldersSnapshot()
+        val hierarchy = FolderHierarchy(folders)
+        val notes = noteDao.getAllNotesSnapshot()
+        val gone = mutableSetOf<Long>()
+        folders.filter { expired(it.deletedAt) && it.id !in gone }.forEach { folder ->
+            val subtree = hierarchy.subtree(folder.id)
+            val folderIds = subtree.map { it.id }.toSet()
+            val inside = notes.filter { it.folderId in folderIds }
+            if (subtree.all { expired(it.deletedAt) } && inside.all { expired(it.deletedAt) }) {
+                attempt(subtree.size + inside.size) { permanentlyDeleteFolderSubtree(folder.id) }
+                gone += folderIds
+            }
+        }
+        noteDao.getAllNotesSnapshot().filter { expired(it.deletedAt) }.forEach { attempt(1) { permanentlyDeleteNote(it.id) } }
+        return purged
+    }
+
     /** Removes a note created by an unfinished coordinator operation; it never enters Trash. */
     override suspend fun discardCreatedNote(noteId: Long) = withContext(NonCancellable) {
         database.withTransaction {

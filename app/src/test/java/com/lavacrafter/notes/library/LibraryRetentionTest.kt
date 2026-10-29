@@ -1,0 +1,95 @@
+package com.lavacrafter.notes.library
+
+import androidx.room.Room
+import com.lavacrafter.notes.data.*
+import com.lavacrafter.notes.data.tasks.*
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.nio.file.Files
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class LibraryRetentionTest {
+    private val context = RuntimeEnvironment.getApplication()
+    private lateinit var db: AppDatabase
+    private lateinit var files: NoteContentFileStore
+    private lateinit var repository: LibraryRepository
+    private var timestamp = 100L
+    private val root = Files.createTempDirectory("library-retention").toFile()
+    @Before fun before() {
+        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).addCallback(object : androidx.room.RoomDatabase.Callback() {
+            override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) { TaskSchema.initialize(db) }
+        }).allowMainThreadQueries().build()
+        files = NoteContentFileStore(context, root)
+        repository = LibraryRepository(db.noteDao(), files, AppPreferences(context), db, TaskTargetLifecycle(db), now = { timestamp })
+    }
+    @After fun after() { db.close(); root.deleteRecursively() }
+    private suspend fun folder(name: String, parent: Long? = null) = db.noteDao().insertFolder(FolderEntity(name = name, parentId = parent))
+    private suspend fun note(name: String, parent: Long? = null): NoteEntity {
+        val id = db.noteDao().insertNote(NoteEntity(title = name, folderId = parent))
+        files.ensureNoteDir(id).resolve("data.bin").writeText(name)
+        return requireNotNull(db.noteDao().getNoteById(id))
+    }
+    private suspend fun noteExists(id: Long) = db.noteDao().getNoteById(id) != null
+    private suspend fun folderExists(id: Long) = db.noteDao().getFolderById(id) != null
+
+    @Test fun expiredNoteIsRemovedWithItsFilesAndYoungerAndActiveNotesStay() = runBlocking {
+        val old = note("Old"); val young = note("Young"); val active = note("Active")
+        timestamp = 100; repository.deleteNote(old)
+        timestamp = 500; repository.deleteNote(young)
+        assertEquals(1, repository.purgeExpiredTrash(cutoff = 300))
+        assertFalse(noteExists(old.id))
+        assertFalse(files.noteDir(old.id).exists())
+        assertTrue(noteExists(young.id)); assertTrue(files.noteDir(young.id).exists())
+        assertTrue(noteExists(active.id)); assertTrue(files.noteDir(active.id).exists())
+    }
+
+    @Test fun noteDeletedExactlyAtTheCutoffIsExpired() = runBlocking {
+        val boundary = note("Boundary")
+        timestamp = 300; repository.deleteNote(boundary)
+        assertEquals(1, repository.purgeExpiredTrash(cutoff = 300))
+        assertFalse(noteExists(boundary.id))
+    }
+
+    @Test fun fullyExpiredFolderTreeIsRemovedWithAllNotes() = runBlocking {
+        val a = folder("A"); val b = folder("B", a)
+        val inA = note("InA", a); val inB = note("InB", b)
+        timestamp = 100; repository.deleteFolderSubtree(a)
+        assertEquals(4, repository.purgeExpiredTrash(cutoff = 300))
+        assertFalse(folderExists(a)); assertFalse(folderExists(b))
+        assertFalse(noteExists(inA.id)); assertFalse(noteExists(inB.id))
+        assertFalse(files.noteDir(inA.id).exists()); assertFalse(files.noteDir(inB.id).exists())
+    }
+
+    @Test fun folderTreeWithAYoungerNoteIsKeptEntirely() = runBlocking {
+        val a = folder("A")
+        val older = note("Older", a); val younger = note("Younger", a)
+        timestamp = 100; repository.deleteNote(older)
+        timestamp = 200; repository.deleteNote(younger)
+        timestamp = 100; repository.deleteFolderSubtree(a)
+        // The folder and the earlier-deleted note are old, but the later-deleted note is younger than the cutoff.
+        assertEquals(1, repository.purgeExpiredTrash(cutoff = 150))
+        assertTrue(folderExists(a))
+        assertFalse(noteExists(older.id))
+        assertTrue(noteExists(younger.id)); assertTrue(files.noteDir(younger.id).exists())
+        assertEquals(2, repository.purgeExpiredTrash(cutoff = 300)) // the folder and the remaining note
+        assertFalse(folderExists(a)); assertFalse(noteExists(younger.id))
+    }
+
+    @Test fun activeFoldersAndNotesAreNeverTouched() = runBlocking {
+        val a = folder("A"); val n = note("N", a)
+        assertEquals(0, repository.purgeExpiredTrash(cutoff = Long.MAX_VALUE))
+        assertTrue(folderExists(a)); assertTrue(noteExists(n.id)); assertTrue(files.noteDir(n.id).exists())
+    }
+
+    @Test fun nothingToDoReturnsZero() = runBlocking {
+        assertEquals(0, repository.purgeExpiredTrash(cutoff = 1_000))
+    }
+}

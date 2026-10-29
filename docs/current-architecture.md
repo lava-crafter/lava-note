@@ -29,6 +29,13 @@ dimensions. Heavy note content is not stored in Room.
 copy/move/delete operations, and is shared by the home and workspace library
 ViewModels.
 
+Retention is fixed at seven days and not configurable. `RetentionCleanup` runs once
+in the background when `AppContainer` is created. It permanently deletes note and
+folder Trash (`LibraryRepository.purgeExpiredTrash`), task Trash
+(`TaskRepository.purgeTrashedBefore`) and task drafts (`TaskDraftStore.purgeOlderThan`).
+A folder tree is deleted only when every folder and note in it has expired. Drafts
+carry no timestamp, so their file `lastModified` is the age. Each step fails independently.
+
 DataStore-backed `AppPreferences` owns app preferences, brush settings, toolbar
 configuration, and the remembered workspace back action.
 

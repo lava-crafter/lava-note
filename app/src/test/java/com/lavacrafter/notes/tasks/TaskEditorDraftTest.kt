@@ -158,4 +158,27 @@ class TaskEditorDraftTest {
         assertEquals(dirty, FileTaskDraftStore(root).recover("task", null, null))
     }
 
+    private fun draftFile(sessionId: String, suffix: String = "") = java.io.File(root, java.security.MessageDigest.getInstance("SHA-256")
+        .digest(sessionId.toByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) } + ".json" + suffix)
+
+    @Test fun purgeOlderThanRemovesWholeStaleDraftsIncludingBackupFilesAndKeepsFreshOnes() = runBlocking {
+        store.save(session().copy(sessionId = "stale")); store.save(session().copy(sessionId = "fresh"))
+        val staleFiles = listOf(draftFile("stale"), draftFile("stale", ".bak"), draftFile("stale", ".new"))
+        staleFiles.drop(1).forEach { it.writeText("leftover") }
+        staleFiles.forEach { assertTrue(it.setLastModified(1_000)) }
+        assertEquals(0, store.purgeOlderThan(999))
+        assertEquals(1, store.purgeOlderThan(1_000))
+        assertTrue(staleFiles.none { it.exists() })
+        assertNull(store.load("stale"))
+        assertEquals("fresh", store.load("fresh")!!.sessionId)
+    }
+
+    @Test fun aRecentBackupKeepsTheWholeDraft() = runBlocking {
+        store.save(session().copy(sessionId = "mixed"))
+        draftFile("mixed", ".bak").writeText("recent")
+        assertTrue(draftFile("mixed").setLastModified(1_000))
+        assertEquals(0, store.purgeOlderThan(2_000))
+        assertTrue(draftFile("mixed").exists())
+        assertTrue(draftFile("mixed", ".bak").exists())
+    }
 }

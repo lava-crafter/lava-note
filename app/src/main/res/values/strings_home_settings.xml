@@ -10,7 +10,7 @@
     <string name="home_folder">Home Folder</string>
     <string name="home_recent">Recent</string>
     <string name="home_trash">Trash</string>
-    <string name="home_trash_retention_notice">Notes in Trash will be permanently deleted after 7 days.</string>
+    <string name="home_trash_retention_notice">Items in Trash will be permanently deleted after 7 days.</string>
     <string name="home_folders">Folders</string>
     <string name="home_notes">Notes</string>
     <string name="home_unfiled_notes">Unfiled notes</string>

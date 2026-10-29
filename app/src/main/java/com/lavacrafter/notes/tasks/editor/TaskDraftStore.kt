@@ -23,6 +23,8 @@ interface TaskDraftStore {
         columnKey: String? = null, excluding: Set<String> = emptySet()): TaskEditorSession?
     suspend fun save(session: TaskEditorSession)
     suspend fun clear(sessionId: String, throughRevision: Long)
+    /** Deletes drafts whose files were last modified at or before [cutoffMillis]; returns how many drafts were removed. */
+    suspend fun purgeOlderThan(cutoffMillis: Long): Int
 }
 
 /** Atomic, versioned, draft-only files under noBackupFilesDir; never formal queries or library ZIPs. */
@@ -119,6 +121,13 @@ class FileTaskDraftStore(private val directory: File) : TaskDraftStore {
             AtomicFile(file).delete()
             if (listOf(file, File(file.path + ".bak"), File(file.path + ".new")).any { it.exists() })
                 throw IOException("Task draft could not be removed")
+        }
+    }
+    override suspend fun purgeOlderThan(cutoffMillis: Long) = withContext(NonCancellable + Dispatchers.IO) {
+        mutex.withLock {
+            directory.listFiles().orEmpty().groupBy { it.path.removeSuffix(".bak").removeSuffix(".new") }
+                .filter { (_, files) -> files.maxOf { it.lastModified() } <= cutoffMillis }
+                .count { (_, files) -> files.map { it.delete() || !it.exists() }.all { it } }
         }
     }
 }

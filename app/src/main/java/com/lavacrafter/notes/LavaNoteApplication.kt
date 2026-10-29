@@ -21,7 +21,7 @@ import com.lavacrafter.notes.ink.RenderMemoryCoordinator
 import com.lavacrafter.notes.workspace.WorkspaceSessionMemoryPressure
 
 class LavaNoteApplication : Application() {
-    val appContainer by lazy { com.lavacrafter.notes.app.AppContainer(this).also { it.startTaskShortcuts() } }
+    val appContainer by lazy { com.lavacrafter.notes.app.AppContainer(this).also { it.startTaskShortcuts(); it.startRetentionCleanup() } }
 
     override fun onCreate() {
         super.onCreate()
