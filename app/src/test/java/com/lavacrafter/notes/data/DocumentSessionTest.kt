@@ -51,8 +51,9 @@ class DocumentSessionTest {
         assertEquals(setOf(1L, 2L, 3L, 4L), readyIds(session))
 
         session.removeDemand("pane-a")
-        assertEquals(setOf(4L), readyIds(session))
-        assertTrue(1L !in loads.drop(3))
+        // 3 was already ready next to the landing page, so it stays; nothing new loads.
+        assertEquals(setOf(3L, 4L), readyIds(session))
+        assertEquals(listOf(2L, 1L, 3L, 4L), loads)
     }
 
     @Test
@@ -71,9 +72,30 @@ class DocumentSessionTest {
             "pane", setOf(4L), predictedLandingPageIds = setOf(4L),
             motion = DocumentViewportMotion.FastFling,
         ))
-        assertEquals(setOf(4L), readyIds(session))
+        // The fling loads only its landing page; ready 3 beside it stays, 1 and 2 leave.
+        assertEquals(setOf(3L, 4L), readyIds(session))
+        assertEquals(listOf(1L, 2L, 3L, 4L), loads)
         session.updateDemand(DocumentPageDemand("pane", setOf(2L), motion = DocumentViewportMotion.SlowPan))
         assertEquals(setOf(1L, 2L, 3L), readyIds(session))
+    }
+
+    @Test
+    fun `a brief fast pass keeps the ready neighbours a pane already shows and loads none`() = runBlocking {
+        val loads = mutableListOf<Long>()
+        val session = session(loads)
+        val demand = DocumentPageDemand("pane", setOf(2L), motion = DocumentViewportMotion.SlowPan)
+        session.updateDemand(demand)
+        // A pan's first sample has no velocity yet, so it is fast until the next one.
+        val fast = session.updateDemand(demand.copy(motion = DocumentViewportMotion.FastFling))
+        assertEquals(listOf(1L, 2L, 3L), fast.readyPages.map { it.pageId })
+        assertTrue(fast.evictedPageIds.isEmpty())
+        session.updateDemand(demand.copy(visiblePageIds = setOf(3L)))
+        assertEquals(listOf(2L, 1L, 3L, 4L), loads)
+
+        // Only ready neighbours stay: a fast pass does not load 4's neighbour or restore it from warm.
+        session.updateDemand(demand.copy(visiblePageIds = setOf(4L), motion = DocumentViewportMotion.FastFling))
+        assertEquals(setOf(3L, 4L), readyIds(session))
+        assertEquals(listOf(2L, 1L, 3L, 4L), loads)
     }
 
     @Test

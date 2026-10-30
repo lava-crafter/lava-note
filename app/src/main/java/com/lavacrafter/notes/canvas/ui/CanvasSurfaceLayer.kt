@@ -289,7 +289,9 @@ internal fun BoxScope.CanvasSurfaceLayer(
                         renderState.isTransforming
                 )
             ) {
-                backgroundView.postInvalidateOnAnimation()
+                // This update runs while Compose applies the frame, before its traversal. A posted
+                // invalidation would draw the new viewport one vsync late (Phase 7 §17.10).
+                backgroundView.invalidate()
             }
             CanvasSceneDiagnostics.record("background", renderState.sceneSnapshot)
             callbacks.onPageBackgroundCanvasViewCreated(backgroundView)
@@ -336,13 +338,13 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 // Keep retained inputs current without scheduling work for a hidden tab.
             } else if (renderState.appliedLoadVersion != renderState.loadVersion) {
                 callbacks.onAppliedLoadVersionChange(renderState.loadVersion)
-                historyView.postInvalidateOnAnimation()
+                historyView.invalidate()
                 callbacks.onRequestHistoryRedraw("surface-load-version", true)
             } else if (cacheOnlyCompositionWasActive && !renderState.isTransforming) {
-                historyView.postInvalidateOnAnimation()
+                historyView.invalidate()
                 callbacks.onRequestHistoryRedraw("surface-presentation-settle", true)
             } else if (historyChanged) {
-                historyView.postInvalidateOnAnimation()
+                historyView.invalidate()
             }
             CanvasSceneDiagnostics.record("history", renderState.sceneSnapshot)
             callbacks.onHistoryCanvasViewCreated(historyView)

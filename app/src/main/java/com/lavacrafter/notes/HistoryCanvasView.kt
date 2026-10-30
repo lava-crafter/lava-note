@@ -244,6 +244,13 @@ class HistoryCanvasView : View {
         val changed = current.indices.firstOrNull { measuredLayerStamp?.getOrNull(it) != current[it] }
         return changed?.let { "display-stamp-${fields[it]}-changed" }
     }
+    /** Profile measurement: tells a redraw this traversal skipped from content drawn for another view. */
+    internal fun measurementStampDetail(frameToken: Long): Map<String, Any?> = mapOf(
+        "drewThisTraversal" to (measuredLayerFrameToken == frameToken),
+        "lastDrawFrameToken" to measuredLayerFrameToken,
+        "stampViewport" to (measuredLayerStamp?.getOrNull(6) as? com.lavacrafter.notes.performance.QualityRect)?.asList(),
+        "previousDrawComplete" to measuredLayerQuality?.complete,
+    )
     internal fun measurementDisplayState(): Map<String, Any?> = mapOf(
         "viewport" to measurementViewport().asList(), "liveScale" to measurementLiveScale,
         "failureReason" to measurementDisplayFailure(Long.MAX_VALUE), "lastDrawFrameToken" to measuredLayerFrameToken,

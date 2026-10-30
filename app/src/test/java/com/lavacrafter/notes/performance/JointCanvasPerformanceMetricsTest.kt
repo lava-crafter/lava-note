@@ -261,6 +261,7 @@ class JointCanvasPerformanceMetricsTest {
         val second = r.beginStop(newer, "gesture", "test")
         r.updateIdentity(newer.copy(viewport = QualityRect(1.0, 0.0, 11.0, 10.0), viewportGeneration = 2))
         assertEquals("superseded", r.stop(second)!!.status)
+        assertEquals(listOf("viewport"), r.stop(second)!!.supersededBy)
     }
 
     @Test fun firstHighBlockDoesNotProveWholeRequiredArea() {
@@ -283,6 +284,14 @@ class JointCanvasPerformanceMetricsTest {
         val q = measureLayerQuality("pdf", listOf(full), emptyList(), 1.0, "visible")
         assertEquals(100.0, q.missingArea, 0.0)
         assertFalse(q.complete)
+    }
+
+    @Test fun nearHighStartsStrictlyAboveNinetyPercent() {
+        val atLimit = measureLayerQuality("pdf", listOf(full), listOf(QualityDrawRegion(full, .9)), 1.0, "visible")
+        assertEquals(0.0, atLimit.nearHighArea, 0.0)
+        assertEquals(100.0, atLimit.lowArea, 0.0)
+        val target = measureLayerQuality("pdf", listOf(full), listOf(QualityDrawRegion(full, .95)), 1.0, "visible")
+        assertEquals(100.0, target.nearHighArea, 0.0)
     }
 
     @Test fun pdfPainterOrderLowOverlayBeatsOldHigh() {
@@ -331,6 +340,16 @@ class JointCanvasPerformanceMetricsTest {
         val second = r.beginStop(id, "gesture", "test")
         r.updateIdentity(identity(content = 2))
         assertEquals("superseded", r.stop(second)!!.status)
+        assertEquals(listOf("content"), r.stop(second)!!.supersededBy)
+        assertEquals(listOf("content"), r.stop(second)!!.asMap()["supersededBy"])
+    }
+
+    @Test fun unknownDetailIsExportedOnlyWhenPresent() {
+        val plain = LayerQuality("ink", "unknown", "unknown", contentValid = false, unknownReason = "no-measured-display-list")
+        assertFalse("unknownDetail" in plain.asMap())
+        val stale = plain.copy(unknownReason = "display-stamp-transform-changed",
+            unknownDetail = mapOf("drewThisTraversal" to false))
+        assertEquals(mapOf("drewThisTraversal" to false), stale.asMap()["unknownDetail"])
     }
 
     @Test fun suspendedClosedAndTimeoutAreTerminalReasons() {

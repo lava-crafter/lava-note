@@ -239,6 +239,8 @@ internal data class LayerQuality(
     val contentValid: Boolean = true,
     val capacity: Map<String, Any?> = emptyMap(),
     val unknownReason: String? = null,
+    /** Profile evidence for an unknown layer, e.g. whether a stale stamp was a skipped redraw. */
+    val unknownDetail: Map<String, Any?>? = null,
 ) {
     /** Current content covers the view; resolution/stop latency are separate gates. */
     val contentCovered get() = (applicability == "not-applicable" && contentValid) ||
@@ -258,7 +260,7 @@ internal data class LayerQuality(
         "invalidContentArea" to invalidContentArea, "allHighTilesComplete" to allHighTilesComplete,
         "contentValid" to contentValid, "capacity" to capacity,
         "unknownReason" to unknownReason,
-    )
+    ).apply { if (unknownDetail != null) put("unknownDetail", unknownDetail) }
 }
 
 /**
@@ -291,7 +293,8 @@ internal fun measureLayerQuality(
         val q = draw.rasterScale / liveScale
         val quality = when {
             draw.vector || q + 1e-6 >= 1.0 -> DisplayQuality.High
-            q + 1e-6 >= 0.9 -> DisplayQuality.NearHigh
+            // Fast motion requires q strictly above 0.9; the tolerance may not round 0.9 up to it.
+            q - 1e-6 > 0.9 -> DisplayQuality.NearHigh
             else -> DisplayQuality.Low
         }
         val next = ArrayList<Cell>()
@@ -342,6 +345,16 @@ internal data class CanvasMeasurementIdentity(
     fun sameViewAndContent(other: CanvasMeasurementIdentity) = copy(
         pdfDemandRevision = other.pdfDemandRevision, inkDemandRevision = other.inkDemandRevision,
     ) == other
+    /** What made [other] a different view or content (Phase 7 F3: why a stop was superseded). */
+    fun changedViewOrContent(other: CanvasMeasurementIdentity): List<String> = buildList {
+        if (noteId != other.noteId || branchId != other.branchId) add("note-or-branch")
+        if (contentRevision != other.contentRevision) add("content")
+        if (pdfRevision != other.pdfRevision) add("pdf-source")
+        if (geometryRevision != other.geometryRevision) add("geometry")
+        if (viewport != other.viewport) add("viewport")
+        if (liveScale != other.liveScale) add("scale")
+        if (isEmpty() && viewportGeneration != other.viewportGeneration) add("generation")
+    }
     fun asMap(): Map<String, Any?> = linkedMapOf(
         "ownerId" to ownerId, "paneId" to paneId, "noteId" to noteId, "branchId" to branchId,
         "contentRevision" to contentRevision, "pdfRevision" to pdfRevision,
@@ -398,6 +411,7 @@ internal data class CanvasStopMeasurement(
     var firstFinalDemandPublications: List<Map<String, Any?>> = emptyList(),
     val operationGeneration: Long? = null,
     val publicationStages: MutableMap<String, Long> = linkedMapOf(),
+    var supersededBy: List<String>? = null,
 ) {
     fun asMap(): Map<String, Any?> = linkedMapOf(
         "stopId" to stopId, "ownerId" to target.ownerId, "paneId" to target.paneId,
@@ -405,7 +419,7 @@ internal data class CanvasStopMeasurement(
         "cacheState" to cacheState, "stoppedAtNanos" to stoppedAtNanos, "status" to status,
         "terminalAtNanos" to terminalAtNanos, "demandPublishedAtNanos" to demandPublishedAtNanos,
         "frameCommittedAtNanos" to frameCommittedAtNanos, "frameToken" to frameToken,
-        "failureReason" to failureReason, "target" to target.asMap(), "progress" to progress,
+        "failureReason" to failureReason, "supersededBy" to supersededBy, "target" to target.asMap(), "progress" to progress,
         "firstContentFrameAtNanos" to firstContentFrameAtNanos,
         "firstNoMissingFrameAtNanos" to firstNoMissingFrameAtNanos, "missingUntilNanos" to missingUntilNanos,
         "expectedOwners" to expectedOwners.toList(),
@@ -535,7 +549,8 @@ internal class CanvasMeasurementRecorder(
         if (old == null) beginColdView(identity)
         if (old != null && !sourceBinding && !old.sameViewAndContent(identity)) {
             finalDemands.remove(identity.ownerId)
-            terminateOwner(identity.ownerId, "superseded", "viewport-or-content-changed")
+            val changed = old.changedViewOrContent(identity)
+            terminateOwner(identity.ownerId, "superseded", "viewport-or-content-changed", changed)
             terminateColdView(identity.ownerId, "superseded", "viewport-or-content-changed", clock())
             // Initial layout/source/materialization can change before a note has its first useful
             // frame. Preserve those invalid targets, then observe the ready target from the SAME
@@ -543,7 +558,7 @@ internal class CanvasMeasurementRecorder(
             if (currentWorkload["trajectoryId"] == "first-open-v1" ||
                 currentWorkload["cacheState"] == "first-open") beginColdView(identity)
             stops.values.filter { it.status == "pending" && identity.ownerId in it.expectedOwners }.forEach {
-                terminate(it, "superseded", "another-pane-viewport-or-content-changed", clock())
+                terminate(it, "superseded", "another-pane-viewport-or-content-changed", clock(), changed)
             }
         }
         activeColdView(identity.ownerId)?.takeIf { it["status"] == "pending" }?.set("target", identity.asMap())
@@ -839,7 +854,7 @@ internal class CanvasMeasurementRecorder(
         expire()
         return linkedMapOf(
             "schemaVersion" to 2, "fixtureVersion" to "joint-v1", "trajectoryVersion" to "input-v1",
-            "thresholdVersion" to "baseline-v1", "clock" to "elapsedRealtimeNanos",
+            "thresholdVersion" to "baseline-v1", "nearHighBoundary" to "exclusive-0.9", "clock" to "elapsedRealtimeNanos",
             "completionSignal" to "frameCommit", "minimumStopSamples" to 20,
             "thresholds" to mapOf("ordinaryHighFraction" to .995, "nearHighFraction" to .995,
                 "stopP95Nanos" to 100_000_000L, "stopMaxNanos" to 200_000_000L,
@@ -878,9 +893,9 @@ internal class CanvasMeasurementRecorder(
         return result
     }
 
-    private fun terminateOwner(ownerId: String, status: String, reason: String) {
+    private fun terminateOwner(ownerId: String, status: String, reason: String, supersededBy: List<String>? = null) {
         stops.values.filter { it.status == "pending" && it.target.ownerId == ownerId }.forEach {
-            terminate(it, status, reason, clock())
+            terminate(it, status, reason, clock(), supersededBy)
         }
     }
     private fun activeColdView(ownerId: String) = activeColdViews[ownerId]?.let(coldViews::get)
@@ -906,10 +921,12 @@ internal class CanvasMeasurementRecorder(
             "frameToken" to null, "terminalAtNanos" to null, "failureReason" to null, "status" to "pending"))
         activeColdViews[identity.ownerId] = id
     }
-    private fun terminate(stop: CanvasStopMeasurement, status: String, reason: String, time: Long) {
+    private fun terminate(stop: CanvasStopMeasurement, status: String, reason: String, time: Long,
+        supersededBy: List<String>? = null) {
         stop.status = status
         stop.terminalAtNanos = time
         stop.failureReason = reason
+        stop.supersededBy = supersededBy
     }
     private fun <T> boundedAdd(queue: ArrayDeque<T>, value: T) {
         if (queue.size >= capacity) { overflowCount++; queue.removeFirst() }

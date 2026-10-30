@@ -16,6 +16,45 @@ internal class ProfileJointInputDriver(private val dispatch: (MotionEvent) -> Bo
     suspend fun rebound(session: ProfileCanvasAutomationSession): Map<String, Any?> =
         panInternal(session, -.46f, 480L, fling = false, brake = false, awaitNatural = true, rebound = true)
 
+    /**
+     * Consecutive finger pans, each released and settled before the next (Phase 7 §4: a long slow
+     * scroll is regrabbed; a near look back and forth reverses). One input spanning all gestures.
+     */
+    suspend fun pans(session: ProfileCanvasAutomationSession, moves: List<Pair<Float, Long>>, id: String): Map<String, Any?> =
+        combine(moves.map { (screenfuls, durationMs) ->
+            panInternal(session, screenfuls, durationMs, fling = false, brake = false, awaitNatural = true)
+        }, "touch-pans", id)
+
+    /** A fling reversed by a second fling before the first one ends (Phase 7 §4 item 4). */
+    suspend fun flingReverse(session: ProfileCanvasAutomationSession): Map<String, Any?> {
+        val first = panInternal(session, 1f, 96L, fling = true, brake = false, awaitNatural = false)
+        delay(150L)
+        val second = panInternal(session, -1f, 96L, fling = true, brake = false, awaitNatural = true)
+        return combine(listOf(first, second), "touch-fling-reverse", "input-v1:fling-reverse")
+    }
+
+    private fun combine(parts: List<Map<String, Any?>>, source: String, id: String): Map<String, Any?> {
+        val first = parts.first(); val last = parts.last()
+        fun sum(key: String) = parts.sumOf { (it[key] as? Number)?.toDouble() ?: 0.0 }
+        return mapOf(
+            "version" to "input-v1", "trajectoryId" to id, "source" to source,
+            "inputAccepted" to parts.all { it["inputAccepted"] == true },
+            "inputDispatchCount" to parts.sumOf { (it["inputDispatchCount"] as? Number)?.toInt() ?: 0 },
+            "beforeOriginX" to first["beforeOriginX"], "beforeOriginY" to first["beforeOriginY"],
+            "afterOriginX" to last["afterOriginX"], "afterOriginY" to last["afterOriginY"],
+            "durationMs" to sum("durationMs"), "sampleTimeUptimeMs" to last["sampleTimeUptimeMs"],
+            "navigationFinished" to (last["navigationFinished"] == true),
+            "startedAtNanos" to first["startedAtNanos"], "finishedAtNanos" to last["finishedAtNanos"],
+            "inputTimeScope" to first["inputTimeScope"], "beforeScale" to first["beforeScale"], "afterScale" to last["afterScale"],
+            "actualScreenfuls" to sum("actualScreenfuls"),
+            "pathScreenfuls" to parts.sumOf { kotlin.math.abs((it["actualScreenfuls"] as? Number)?.toDouble() ?: 0.0) },
+            "gestureCount" to parts.size,
+            "inputEventSamples" to parts.flatMap { (it["inputEventSamples"] as? List<*>).orEmpty() },
+            "gestures" to parts.map { part -> part.filterKeys { it in GESTURE_SUMMARY_KEYS } },
+            "failureReason" to parts.firstNotNullOfOrNull { it["failureReason"] as? String },
+        )
+    }
+
     private suspend fun panInternal(session: ProfileCanvasAutomationSession, screenfuls: Float, durationMs: Long, fling: Boolean, brake: Boolean, awaitNatural: Boolean, rebound: Boolean = false): Map<String, Any?> {
         val before = snap(session)
         val bounds = withContext(Dispatchers.Main) { session.surfaceBoundsInWindow() } ?: return failure("surface-bounds-unavailable", before)
@@ -59,10 +98,13 @@ internal class ProfileJointInputDriver(private val dispatch: (MotionEvent) -> Bo
                     upTime = event.eventTime
                 }
                 val deliveryStarted = SystemClock.uptimeMillis()
+                // Frame commits use elapsedRealtime; first-input response compares against this.
+                val deliveredAtNanos = SystemClock.elapsedRealtimeNanos()
                 dispatched = dispatch(event) && dispatched
                 count++
                 eventSamples += mapOf("action" to event.actionMasked, "eventUptimeMs" to event.eventTime,
-                    "deliveredAtUptimeMs" to deliveryStarted, "deliveryFinishedUptimeMs" to SystemClock.uptimeMillis(),
+                    "deliveredAtUptimeMs" to deliveryStarted, "deliveredAtElapsedNanos" to deliveredAtNanos,
+                    "deliveryFinishedUptimeMs" to SystemClock.uptimeMillis(),
                     "x" to event.x, "y" to event.y)
                 if (event.actionMasked == MotionEvent.ACTION_MOVE) motionFinished = SystemClock.elapsedRealtimeNanos()
                 if (event.actionMasked == MotionEvent.ACTION_UP) releaseSnapshot = observe(session)
@@ -255,6 +297,10 @@ internal class ProfileJointInputDriver(private val dispatch: (MotionEvent) -> Bo
         }
     }
     private fun changed(a: Any?, b: Any?) = a is Number && b is Number && kotlin.math.abs(a.toDouble() - b.toDouble()) > .001
+    private companion object {
+        val GESTURE_SUMMARY_KEYS = setOf("trajectoryId", "inputAccepted", "actualScreenfuls", "durationMs",
+            "startedAtNanos", "finishedAtNanos", "failureReason")
+    }
     private fun failure(reason: String, before: Map<String, Any?>) = result(before, before, false, 0, "failure", Finish(false, reason), SystemClock.elapsedRealtime(), "input-v1:failure") + mapOf("failureReason" to reason)
     private fun result(before: Map<String, Any?>, after: Map<String, Any?>, accepted: Boolean, count: Int, source: String, finish: Finish, started: Long, id: String) = mapOf(
         "version" to "input-v1", "trajectoryId" to id, "source" to source, "inputAccepted" to accepted, "inputDispatchCount" to count,

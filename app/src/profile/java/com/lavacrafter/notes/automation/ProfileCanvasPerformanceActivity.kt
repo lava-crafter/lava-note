@@ -522,6 +522,23 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 event("measurement-focused-complete", mapOf("baselineEligible" to false, "focusedKind" to "edit-cost"))
                 return
             }
+            if (intent.getStringExtra("focusedKind") == "motion-v2") {
+                // Phase 7 §17.3 A4: every registered trajectory, motionSamples / 2 cold and as many warm.
+                val requested = intent.getStringExtra("jointFixture") ?: "fine:dense"
+                val fixture = when (requested) {
+                    "fine:dense" -> fixtures.jointNotes.first()
+                    "fine:dense-pages" -> requireNotNull(fixtures.densePagesNote) { "dense-pages fixture was not prepared" }
+                    else -> error("Unknown jointFixture $requested")
+                }
+                val samples = intent.getIntExtra("motionSamples", 10)
+                check(samples in 2..20 && samples % 2 == 0) { "motionSamples must be even, 2..20" }
+                runJointScenario(fixture, samples, MOTION_V2_TRAJECTORIES)
+                awaitTerminalMeasurements()
+                writeMeasurementCheckpoint()
+                event("measurement-focused-complete", mapOf("baselineEligible" to false, "focusedKind" to "motion-v2",
+                    "jointFixture" to requested, "motionSamples" to samples, "refreshRateHz" to display?.refreshRate))
+                return
+            }
             if (intent.getStringExtra("focusedKind") == "motion") {
                 runJointScenario(fixtures.jointNotes.first(), samples = 2, trajectories = listOf(
                     "ordinary-pan", "fling-natural", "fling-brake", "scrollbar-medium", "scrollbar-cancel", "pinch-6.75-to10", "rebound-top"))
@@ -988,7 +1005,12 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 session.zoomBy(preparedScale / scale)
                 // Page-zero's thumb is physically underneath the More button. Prepare a real,
                 // observable thumb below that chrome; this reset remains programmatic navigation.
-                session.jumpToPage(if (trajectory.startsWith("scrollbar-")) 2 else 0)
+                // Reversing trajectories start below the top so they never meet its edge.
+                session.jumpToPage(when {
+                    trajectory.startsWith("scrollbar-") || trajectory == "fling-reverse" -> 2
+                    trajectory == "near-back-forth" -> 1
+                    else -> 0
+                })
                 session.endViewportInteraction()
             }
             delay(200L)
@@ -1022,6 +1044,18 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 "scrollbar-cancel" -> inputDriver.scrollbar(session, .08f, 600L, cancel = true)
                 "rebound-top" -> inputDriver.rebound(session)
                 "scrollbar-extreme" -> inputDriver.scrollbar(session, .9f, 48L)
+                // About 1.5 screens/s per regrab, about 6.4 screens in all (Phase 7 §4 item 1).
+                "slow-long-pan" -> inputDriver.pans(session, List(14) { .46f to 300L }, "input-v1:slow-long-pan")
+                // 0.2 screen each way, three reversals (§4 item 2).
+                "near-back-forth" -> inputDriver.pans(session, listOf(.2f to 200L, -.2f to 200L, .2f to 200L, -.2f to 200L),
+                    "input-v1:near-back-forth")
+                "fling-reverse" -> inputDriver.flingReverse(session)
+                "idle-after-pan" -> inputDriver.pan(session, .5f, 480L)
+                // §4 item 7: an erase, then trajectory 1 or 3 right away.
+                "erase-then-long-pan" -> eraseThenMove(session, 300 + sampleIndex, trajectoryId = "input-v1:$trajectory",
+                    navigation = { inputDriver.pans(session, List(14) { .46f to 300L }, "input-v1:slow-long-pan") })
+                "erase-then-fast-pan" -> eraseThenMove(session, 400 + sampleIndex, trajectoryId = "input-v1:$trajectory",
+                    navigation = { inputDriver.pan(session, 1f, 96L) })
                 "pinch-6.75-to10" -> {
                     val input = inputDriver.pinch(session, 10f)
                     val startMatches = profileScaleMatches(input["beforeScale"], 6.75)
@@ -1040,20 +1074,23 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                         if (afterCount > beforeCount) null else "write-did-not-commit-content") +
                         mapOf("writtenStrokeCount" to afterCount - beforeCount)
                 }
-                else -> eraseThenMove(session, 100 + sampleIndex)
+                "erase-neighbours" -> eraseThenMove(session, 100 + sampleIndex)
+                else -> error("Unknown joint trajectory $trajectory")
             }
             workload["input"] = result.filterValues { it !is RectF }
             val afterStop = CanvasPerformanceMetrics.measurement?.latestStop(session.sessionId)?.stopId
             workload["observedStopId"] = afterStop?.takeUnless { it == beforeStop }
             // Keep failed admission/missing production stops as evidence, never fabricate a stop.
             if (afterStop == beforeStop || afterStop == null) workload["failureReason"] = "no-production-stop-observed"
-            if (intent.getBooleanExtra("measurementFocused", false) && intent.getStringExtra("focusedKind") == "motion" &&
+            if (intent.getBooleanExtra("measurementFocused", false) && intent.getStringExtra("focusedKind") in MOTION_KINDS &&
                 afterStop != null && afterStop != beforeStop) {
                 workload["motionStopObservations"] = observeStoppedMotion(session)
             }
             // Representative stable waits have the full production timeout, including slow samples.
             if ((sampleIndex == 0 || intent.getBooleanExtra("measurementFocused", false) || intent.getBooleanExtra("phase1Evidence", false)) && afterStop != beforeStop) awaitMeasuredStop(afterStop)
             else delay(300L)
+            // Idle is judged from 1s to 11s after the stop's terminal frame (Phase 7 §5).
+            if (trajectory == "idle-after-pan") delay(IDLE_HOLD_MS)
             finishMeasurementWorkload(workload, session)
             event("joint-workload-result", mapOf("fixtureId" to workload["fixtureId"], "trajectoryId" to workload["trajectoryId"],
                 "sampleIndex" to sampleIndex, "inputAccepted" to result["inputAccepted"], "stopId" to workload["observedStopId"],
@@ -1065,6 +1102,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     }
 
     private suspend fun eraseThenMove(session: ProfileCanvasAutomationSession, index: Int,
+        trajectoryId: String = "input-v1:erase-neighbours",
+        navigation: suspend () -> Map<String, Any?> = { inputDriver.pan(session, .25f, 200L) },
         beforeEdit: suspend (ProfileEditTarget) -> Unit = {}): Map<String, Any?> {
         val beforeCount = session.strokeCountOnMain()
         withContext(Dispatchers.Main) { session.selectTool(ToolType.ERASER) }
@@ -1091,7 +1130,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         withContext(Dispatchers.Main) { session.selectTool(ToolType.PEN) }
         return profileEditThenNavigation(edit + mapOf("targetStrokeId" to target?.strokeId,
             "targetPageId" to target?.pageId, "targetRemoved" to removed),
-            inputDriver.pan(session, .25f, 200L), "input-v1:erase-neighbours",
+            navigation(), trajectoryId,
             if (removed) null else "erase-target-not-removed") + mapOf("erasedStrokeCount" to beforeCount - afterCount)
     }
 
@@ -1547,6 +1586,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val mathWorkspaceId: Long,
         val mathWorkspacePageId: Long,
         val jointNotes: List<JointFixture>,
+        val densePagesNote: JointFixture? = null,
     )
 
     private data class JointFixture(val noteId: Long, val pdfKind: String, val inkKind: String)
@@ -2866,7 +2906,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             ),
         )
         val mathPage = repository.ensureDefaultMathWorkspacePage(mixedNoteId)
-        val jointNotes = listOf("fine" to "dense", "vector" to "long", "scan" to "distributed", "mixed" to "overlap", "fine" to "large-delete").map { (pdfKind, inkKind) ->
+        suspend fun createJointNote(pdfKind: String, inkKind: String): JointFixture {
             val noteId = createNote("Joint $pdfKind + $inkKind")
             val file = File(cacheDir, "joint-$pdfKind-$inkKind.pdf")
             val metadata = ProfileJointFixtureContent.createPdf(file, 24, pdfKind)
@@ -2875,7 +2915,12 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 val pages = repository.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).filter { it.pageKind == NotePageKind.PDF }
                     .mapIndexed { index, page -> page.copy(pageIndex = index) }
                 repository.savePageContents(noteId, DEFAULT_NOTE_BRANCH_ID, pages)
-                val count = if (inkKind == "dense") 10_000 else if (inkKind == "distributed") 12_000 else 1_001
+                val count = when (inkKind) {
+                    "dense" -> 10_000
+                    "distributed" -> 12_000
+                    "dense-pages" -> DENSE_PAGES_STROKES_PER_PAGE * pages.size
+                    else -> 1_001
+                }
                 val strokes = ProfileJointFixtureContent.strokes(count, pages, inkKind)
                 registerFixtureBounds(noteId, strokes)
                 strokeStore.writeSnapshot(noteId, DEFAULT_NOTE_BRANCH_ID, strokes)
@@ -2883,9 +2928,13 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 fixtureCatalog[noteId] = metadata.filterKeys { it != "file" } + ProfileJointFixtureContent.strokeMetadata(count, pages, inkKind) + mapOf(
                     "fixtureId" to "joint-v1:$pdfKind:$inkKind", "pdfKind" to pdfKind, "inkKind" to inkKind,
                     "strokeCount" to count, "pdfPageCount" to pages.size)
-                JointFixture(noteId, pdfKind, inkKind)
+                return JointFixture(noteId, pdfKind, inkKind)
             } finally { file.delete() }
         }
+        val jointNotes = listOf("fine" to "dense", "vector" to "long", "scan" to "distributed", "mixed" to "overlap", "fine" to "large-delete")
+            .map { (pdfKind, inkKind) -> createJointNote(pdfKind, inkKind) }
+        // Created after the others and only when asked, so every other fixture keeps its note ID.
+        val densePagesNote = if (intent.getStringExtra("jointFixture") == "fine:dense-pages") createJointNote("fine", "dense-pages") else null
         return Fixtures(
             strokeNotes = strokeNotes,
             pdfNotes = pdfNotes,
@@ -2893,6 +2942,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             mathWorkspaceId = mathPage.workspaceId,
             mathWorkspacePageId = mathPage.workspacePageId,
             jointNotes = jointNotes,
+            densePagesNote = densePagesNote,
         )
     }
 
@@ -3094,6 +3144,14 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val PDF_PAGE_COUNTS = intArrayOf(100, 300, 1_000)
         const val APPEND_STROKE_COUNT = 12
         const val STROKES_PER_PAGE = 500
+        // Phase 7 §17.2 R2: dense ink on every page of the 24-page joint PDF.
+        const val DENSE_PAGES_STROKES_PER_PAGE = 2_500
+        const val IDLE_HOLD_MS = 11_500L
+        val MOTION_KINDS = setOf("motion", "motion-v2")
+        // Phase 7 §17.3 A4: §4 registration. Edits run last; they change the content later samples see.
+        val MOTION_V2_TRAJECTORIES = listOf("ordinary-pan", "slow-long-pan", "near-back-forth", "manual-fast-pan",
+            "fling-natural", "fling-brake", "fling-reverse", "scrollbar-medium", "scrollbar-cancel", "scrollbar-extreme",
+            "pinch-6.75-to10", "rebound-top", "idle-after-pan", "erase-then-long-pan", "erase-then-fast-pan")
         const val CANVAS_READY_TIMEOUT_MS = 45_000L
         const val STROKE_COMMIT_TIMEOUT_MS = 15_000L
         const val PDF_CONVERGENCE_TIMEOUT_MS = 20_000L

@@ -156,7 +156,8 @@ internal class CanvasPersistentLayerHost(
         val pdfFailure = backgroundView.measurementDisplayFailure(frameToken)
             ?: "layer-viewport-mismatch".takeIf { backgroundView.measurementViewport() != identity.viewport }
         val pdf = backgroundView.measuredDisplayQuality(frameToken)?.takeIf { pdfFailure == null }
-            ?: LayerQuality("pdf", "unknown", "unknown", contentValid = false, unknownReason = pdfFailure)
+            ?: LayerQuality("pdf", "unknown", "unknown", contentValid = false, unknownReason = pdfFailure,
+                unknownDetail = backgroundView.measurementStampDetail(frameToken).takeIf { pdfFailure?.startsWith("display-stamp-") == true })
         val scene = lastDispatchedScene
         val visibleIds = scene?.pageLayout?.visiblePageSpecs(RectF(identity.viewport.left.toFloat(), identity.viewport.top.toFloat(),
             identity.viewport.right.toFloat(), identity.viewport.bottom.toFloat()))?.map { it.pageId }
@@ -165,7 +166,8 @@ internal class CanvasPersistentLayerHost(
             ?: "layer-viewport-mismatch".takeIf { historyView.measurementViewport() != identity.viewport }
             ?: "layer-scale-mismatch".takeIf { historyView.measurementLiveScale != identity.liveScale }
         val ink = historyView.measuredDisplayQuality(frameToken)?.takeIf { inkFailure == null }
-            ?: LayerQuality("ink", "unknown", "unknown", contentValid = false, unknownReason = inkFailure)
+            ?: LayerQuality("ink", "unknown", "unknown", contentValid = false, unknownReason = inkFailure,
+                unknownDetail = historyView.measurementStampDetail(frameToken).takeIf { inkFailure?.startsWith("display-stamp-") == true })
         CanvasPerformanceMetrics.measurement?.updateIdentity(identity, "draw")
         return PaneQualityFrame(identity, listOf(pdf, ink))
     }
@@ -833,9 +835,11 @@ internal class CanvasPersistentLayerHost(
             if (CanvasRenderResourceKind.Pdf in resources) CanvasPerformanceMetrics.measurement?.task("pdf", owner, backgroundView.measurementDemandRevision, 0L, "ui-applied")
             if (CanvasRenderResourceKind.InkHistory in resources) CanvasPerformanceMetrics.measurement?.task("ink", owner, historyView.measurementDemandRevision, 0L, "ui-applied")
         }
-        if (CanvasRenderResourceKind.Pdf in resources) backgroundView.postInvalidateOnAnimation()
-        if (CanvasRenderResourceKind.InkHistory in resources) historyView.postInvalidateOnAnimation()
-        if (CanvasRenderResourceKind.Image in resources) contentView.postInvalidateOnAnimation()
+        // The batcher already delivers on the frame callback; invalidate for this frame's traversal
+        // rather than posting another vsync (Phase 7 §17.10).
+        if (CanvasRenderResourceKind.Pdf in resources) backgroundView.invalidate()
+        if (CanvasRenderResourceKind.InkHistory in resources) historyView.invalidate()
+        if (CanvasRenderResourceKind.Image in resources) contentView.invalidate()
     }
 
     private fun addFullSize(view: View) {

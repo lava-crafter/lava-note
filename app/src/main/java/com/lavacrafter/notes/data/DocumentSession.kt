@@ -422,21 +422,26 @@ internal class PageBackedDocumentSession(
         val ordered = manifest.pages.sortedBy(PageContentData::pageIndex)
         val indexById = ordered.mapIndexed { index, page -> page.pageId to index }.toMap()
         val result = linkedSetOf<Long>()
+        fun neighbours(pageIds: Set<Long>, distance: Int): List<Long> = pageIds.flatMap { pageId ->
+            val index = indexById.getValue(pageId)
+            (1..distance.coerceAtLeast(0)).flatMap { step ->
+                listOfNotNull(ordered.getOrNull(index - step)?.pageId, ordered.getOrNull(index + step)?.pageId)
+            }
+        }
         demands.values.forEach { demand ->
             val visible = demand.visiblePageIds.filterTo(linkedSetOf(), indexById::containsKey)
             when (demand.motion) {
                 DocumentViewportMotion.Settled, DocumentViewportMotion.SlowPan -> {
                     result += visible
-                    visible.forEach { pageId ->
-                        val index = indexById.getValue(pageId)
-                        for (distance in 1..demand.adjacentPageCount.coerceAtLeast(0)) {
-                            ordered.getOrNull(index - distance)?.pageId?.let(result::add)
-                            ordered.getOrNull(index + distance)?.pageId?.let(result::add)
-                        }
-                    }
+                    result += neighbours(visible, demand.adjacentPageCount)
                 }
                 DocumentViewportMotion.FastFling -> {
-                    result += demand.predictedLandingPageIds.ifEmpty { visible }
+                    val landing = demand.predictedLandingPageIds.ifEmpty { visible }
+                    result += landing
+                    // A brief fast pass (a pan's first sample) must not unpublish neighbours a pane
+                    // already has; it still loads none.
+                    neighbours(landing.filterTo(linkedSetOf(), indexById::containsKey), demand.adjacentPageCount)
+                        .filterTo(result) { states[it] is DocumentPageState.Ready }
                 }
                 DocumentViewportMotion.Pinch -> {
                     result += visible
