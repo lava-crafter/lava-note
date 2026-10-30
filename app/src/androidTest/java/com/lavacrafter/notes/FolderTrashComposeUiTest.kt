@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.lavacrafter.notes.app.LavaNoteTheme
@@ -73,9 +74,13 @@ class FolderTrashComposeUiTest {
                 TrashRestoreDestinationDialog(listOf(FolderEntity(id = 10, name = "Active")) + tree, {}, { selected = it })
             }
         }
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_folder)).assertIsDisplayed().performClick()
+        val confirm = composeRule.activity.getString(R.string.common_confirm)
+        composeRule.onNodeWithTag("note-browser-root").assertIsDisplayed().performClick()
+        composeRule.runOnIdle { assertEquals(-1L, selected) }
+        composeRule.onNodeWithText(confirm).performClick()
         composeRule.runOnIdle { assertEquals(null, selected) }
         composeRule.onNodeWithText("Active").performClick()
+        composeRule.onNodeWithText(confirm).performClick()
         composeRule.runOnIdle { assertEquals(10L, selected) }
         composeRule.onNodeWithText("Deleted root").assertDoesNotExist()
         assertFalse(canOpenLibraryNote(NoteEntity(title = "Deleted", folderId = null, deletedAt = 1L), -4L))

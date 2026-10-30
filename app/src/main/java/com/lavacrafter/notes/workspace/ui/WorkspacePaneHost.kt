@@ -212,7 +212,9 @@ internal fun WorkspacePaneHost(
                                         folders = folders,
                                         notes = notes,
                                         currentNoteId = noteId,
-                                        openNoteIds = state.panes.values.flatMap { it.tabIds }.mapNotNull { state.tabs[it] }.filter { it.availability == WorkspaceTabAvailability.Available }.map { it.noteId.toString() }.toSet(),
+                                        openNoteIds = remember(state.panes, state.tabs) {
+                                            state.panes.values.flatMap { it.tabIds }.mapNotNull { state.tabs[it] }.filter { it.availability == WorkspaceTabAvailability.Available }.mapTo(hashSetOf()) { it.noteId.toString() }
+                                        },
                                         revealNoteId = state.panes[state.focusedPaneId]?.activeTabId?.let { state.tabs[it]?.noteId?.toString() },
                                         activationKey = state.panes[state.focusedPaneId]?.activeTabId?.value,
                                         expansionState = noteExpansionState,

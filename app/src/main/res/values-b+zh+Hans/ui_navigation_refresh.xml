@@ -4,9 +4,17 @@
     <string name="home_notes_selected">已选择 %1$d 篇</string>
     <string name="home_notes_select_all">全选当前结果</string>
     <string name="home_notes_clear_selection">清空选择</string>
-    <string name="home_notes_moved">已移动 %1$d 篇笔记</string>
-    <string name="home_notes_trashed">已将 %1$d 篇笔记移入回收站</string>
-    <string name="home_notes_trash_confirm">将所选 %1$d 篇笔记移入回收站？之后可以恢复。</string>
+    <plurals name="home_notes_moved">
+        <item quantity="other">已移动 %1$d 篇笔记</item>
+    </plurals>
+    <plurals name="home_notes_trashed">
+        <item quantity="other">已将 %1$d 篇笔记移入回收站</item>
+    </plurals>
+    <plurals name="home_notes_trash_confirm">
+        <item quantity="other">将所选 %1$d 篇笔记移入回收站？之后可以恢复。</item>
+    </plurals>
+    <string name="home_notes_batch_destination_unavailable">目标文件夹已不可用，请选择其他文件夹。</string>
+    <string name="home_notes_batch_note_unavailable">部分所选笔记已不可用，未做任何更改。</string>
     <string name="home_notes_busy">正在处理…</string>
     <string name="task_detail_title">任务详情</string>
     <string name="task_detail_working">正在处理…</string>

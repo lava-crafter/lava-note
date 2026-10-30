@@ -94,6 +94,20 @@ class LibraryRepositoryTest {
         assertEquals(null, database.noteDao().getNoteById(first)?.folderId)
     }
 
+    @Test fun batchMoveRepairsNotesInBrokenFolderChainsAndReportsTypedFailures() = runBlocking {
+        val orphanFolder = database.noteDao().insertFolder(FolderEntity(name = "Orphan", parentId = 9_999))
+        val orphan = repository.createNote("Orphan", null)
+        database.noteDao().updateNote(requireNotNull(database.noteDao().getNoteById(orphan)).copy(folderId = orphanFolder))
+        val healthy = repository.createNote("Healthy", null)
+        assertEquals(2, repository.moveNotes(setOf(orphan, healthy), null))
+        assertEquals(null, database.noteDao().getNoteById(orphan)?.folderId)
+        val trashed = database.noteDao().insertFolder(FolderEntity(name = "Trashed", deletedAt = 1))
+        assertEquals(NoteBatchFailure.DESTINATION_UNAVAILABLE,
+            (runCatching { repository.moveNotes(setOf(orphan), trashed) }.exceptionOrNull() as NoteBatchException).failure)
+        assertEquals(NoteBatchFailure.NOTE_UNAVAILABLE,
+            (runCatching { repository.trashNotes(setOf(orphan, Long.MAX_VALUE)) }.exceptionOrNull() as NoteBatchException).failure)
+    }
+
     @Test
     fun createNoteInitializesMetadataAndDefaultBranchFiles() = runBlocking {
         val noteId = repository.createNote("Created", folderId = null)

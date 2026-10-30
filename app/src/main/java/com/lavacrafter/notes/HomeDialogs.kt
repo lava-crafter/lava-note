@@ -492,12 +492,13 @@ fun FolderPickerDialog(
     onFolderSelected: (Long?) -> Unit,
     busy: Boolean = false,
     error: String? = null,
+    title: String = stringResource(R.string.home_select_target_folder),
 ) {
     var selected by remember { mutableStateOf<Long?>(null) }
     var hasSelection by remember { mutableStateOf(false) }
     val model = remember(folders) { com.lavacrafter.notes.library.NoteBrowserModel(folders, emptyList()) }
     com.lavacrafter.notes.library.ui.NoteBrowserDialog(
-        title = stringResource(R.string.home_select_target_folder), onDismiss = onDismiss, busy = busy,
+        title = title, onDismiss = onDismiss, busy = busy,
         actions = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(enabled = !busy, onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }

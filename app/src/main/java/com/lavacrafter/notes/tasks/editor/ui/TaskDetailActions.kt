@@ -25,7 +25,7 @@ import com.lavacrafter.notes.ui.design.component.LavaDialog
 @Composable
 internal fun TaskDetailActions(state: TaskEditorUiState, time: TaskTime, onAction: (TaskDetailAction) -> Unit, onEdit: (() -> Unit)? = null) {
     if (state.snapshot == null || state.session?.taskId == null) {
-        if (!state.trashed) onEdit?.let { TaskEditButton(!state.busy, it) }
+        if (!state.trashed) onEdit?.let { TaskEditButton(!state.loading && !state.busy, it) }
         return
     }
     val snapshot = state.snapshot
@@ -44,7 +44,7 @@ internal fun TaskDetailActions(state: TaskEditorUiState, time: TaskTime, onActio
             Button(enabled = !state.busy, onClick = { onAction(TaskDetailAction.Restore) }, modifier = Modifier.testTag("task-detail-restore")) { Text(stringResource(R.string.task_browser_restore)) }
             OutlinedButton(enabled = !state.busy, onClick = { confirmDelete = true }, modifier = Modifier.testTag("task-detail-permanent-delete")) { Text(stringResource(R.string.task_browser_permanent_delete)) }
         } else {
-            onEdit?.let { TaskEditButton(!state.busy, it) }
+            onEdit?.let { TaskEditButton(!state.loading && !state.busy, it) }
             val completed = snapshot.isCompleted(id)
             OutlinedButton(enabled = !state.busy, onClick = { onAction(if (completed) TaskDetailAction.Reopen else TaskDetailAction.Complete) }, modifier = Modifier.testTag("task-detail-complete")) {
                 Icon(if (completed) Icons.Default.Undo else Icons.Default.CheckCircle, null, Modifier.size(18.dp))

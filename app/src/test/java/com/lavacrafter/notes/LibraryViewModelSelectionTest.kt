@@ -14,6 +14,7 @@ import com.lavacrafter.notes.library.FolderRootScope
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
 import com.lavacrafter.notes.library.LibraryBackNavigation
 import com.lavacrafter.notes.library.LibraryRepository
+import com.lavacrafter.notes.library.NoteBatchFailure
 import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import java.io.File
@@ -23,6 +24,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -208,6 +210,46 @@ class LibraryViewModelSelectionTest {
                 landing = HomeLanding.RECENT_NOTES,
             ),
         )
+    }
+
+    @Test
+    fun noteSelectionSurvivesRecreatedRouteAndResetsWhenScopeChanges() {
+        val viewModel = createViewModel()
+        viewModel.syncNoteSelectionScope(HOME_FOLDER_ID, "")
+        viewModel.startNoteSelection(setOf(1L, 2L))
+        viewModel.syncNoteSelectionScope(HOME_FOLDER_ID, "")
+        assertEquals(setOf(1L, 2L), viewModel.noteSelection.value.noteIds)
+        viewModel.retainSelectableNotes(setOf(2L, 3L))
+        assertEquals(setOf(2L), viewModel.noteSelection.value.noteIds)
+        viewModel.syncNoteSelectionScope(HOME_FOLDER_ID, "query")
+        assertEquals(NoteSelectionState(), viewModel.noteSelection.value)
+    }
+
+    @Test
+    fun failedBatchKeepsSelectionAndShowsTypedErrorInSameScope() = runBlocking {
+        val viewModel = createViewModel()
+        viewModel.syncNoteSelectionScope(HOME_FOLDER_ID, "")
+        viewModel.startNoteSelection(setOf(Long.MAX_VALUE))
+        viewModel.openNoteBatch(NoteBatchAction.TRASH)
+        viewModel.trashSelectedNotes()
+        val state = viewModel.noteSelection.value
+        assertEquals(NoteBatchFailure.NOTE_UNAVAILABLE, state.error)
+        assertEquals(setOf(Long.MAX_VALUE), state.noteIds)
+        assertEquals(NoteBatchAction.TRASH, state.pendingAction)
+        assertEquals(false, state.busy)
+    }
+
+    @Test
+    fun batchFailingAfterScopeChangeIsReportedAsEventInsteadOfStaleError() = runBlocking {
+        val viewModel = createViewModel()
+        viewModel.syncNoteSelectionScope(HOME_FOLDER_ID, "")
+        viewModel.startNoteSelection(setOf(Long.MAX_VALUE))
+        val batch = launch(start = CoroutineStart.UNDISPATCHED) { viewModel.trashSelectedNotes() }
+        assertEquals(true, viewModel.noteSelection.value.busy)
+        viewModel.syncNoteSelectionScope(RECENT_FOLDER_ID, "")
+        batch.join()
+        assertEquals(NoteSelectionState(), viewModel.noteSelection.value)
+        assertEquals(NoteBatchEvent.Failed(NoteBatchFailure.NOTE_UNAVAILABLE), withTimeout(5_000L) { viewModel.noteBatchEvents.first() })
     }
 
     private fun createViewModel(): LibraryViewModel = LibraryViewModel(

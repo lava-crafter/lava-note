@@ -15,6 +15,8 @@ import com.lavacrafter.notes.library.HOME_FOLDER_ID
 import com.lavacrafter.notes.library.LibraryBackNavigation
 import com.lavacrafter.notes.library.LibraryRepository
 import com.lavacrafter.notes.library.LibraryCleanupFailure
+import com.lavacrafter.notes.library.NoteBatchException
+import com.lavacrafter.notes.library.NoteBatchFailure
 import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import com.lavacrafter.notes.library.libraryBackNavigation
@@ -31,6 +33,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -68,6 +71,14 @@ class LibraryViewModel(
         SharingStarted.WhileSubscribed(5_000),
         LibraryBackNavigation.Pending,
     )
+
+    private val _noteSelection = MutableStateFlow(NoteSelectionState())
+    val noteSelection: StateFlow<NoteSelectionState> = _noteSelection.asStateFlow()
+    private val _noteBatchEvents = Channel<NoteBatchEvent>(Channel.BUFFERED)
+    val noteBatchEvents = _noteBatchEvents.receiveAsFlow()
+    private var noteSelectionScope: Pair<Long?, String>? = null
+    /** Bumped whenever the selection is discarded so a batch finishing later cannot write into the new scope. */
+    private var noteSelectionGeneration = 0
 
     private val _duplicatingFolderIds = MutableStateFlow<Set<Long>>(emptySet())
     val duplicatingFolderIds: StateFlow<Set<Long>> = _duplicatingFolderIds.asStateFlow()
@@ -274,13 +285,93 @@ class LibraryViewModel(
         launchOperation { repository.moveNote(note, targetFolderId) }
     }
 
-    suspend fun moveNotes(noteIds: Set<Long>, targetFolderId: Long?): Int = repository.moveNotes(noteIds, targetFolderId)
+    fun startNoteSelection(noteIds: Set<Long> = emptySet()) {
+        _noteSelection.update { if (it.busy) it else it.copy(active = true, noteIds = noteIds, error = null) }
+    }
 
-    suspend fun trashNotes(noteIds: Set<Long>): Int = repository.trashNotes(noteIds)
+    fun toggleNoteSelected(noteId: Long) {
+        _noteSelection.update {
+            if (!it.active || it.busy) it
+            else it.copy(noteIds = if (noteId in it.noteIds) it.noteIds - noteId else it.noteIds + noteId)
+        }
+    }
+
+    fun setSelectedNotes(noteIds: Set<Long>) {
+        _noteSelection.update { if (!it.active || it.busy) it else it.copy(noteIds = noteIds) }
+    }
+
+    /** Drops ids that left the visible results; skipped while a batch is committing so the count stays stable. */
+    fun retainSelectableNotes(selectableIds: Set<Long>) {
+        _noteSelection.update { state ->
+            if (state.busy || state.noteIds.all { it in selectableIds }) state
+            else state.copy(noteIds = state.noteIds.filterTo(hashSetOf()) { it in selectableIds })
+        }
+    }
+
+    fun exitNoteSelection() {
+        _noteSelection.update { if (it.busy) it else NoteSelectionState() }
+    }
+
+    fun openNoteBatch(action: NoteBatchAction?) {
+        _noteSelection.update {
+            if (it.busy || (action != null && (!it.active || it.noteIds.isEmpty()))) it
+            else it.copy(pendingAction = action, error = null)
+        }
+    }
+
+    /** Selection belongs to one folder and query; the same scope after recreation keeps it. */
+    fun syncNoteSelectionScope(folderId: Long?, query: String) {
+        val next = folderId to query
+        val previous = noteSelectionScope
+        noteSelectionScope = next
+        if (previous == null || previous == next) return
+        noteSelectionGeneration++
+        _noteSelection.update { NoteSelectionState(busy = it.busy) }
+    }
+
+    /** Runs in the caller's scope: leaving Home cancels the transaction, which rolls back. */
+    suspend fun moveSelectedNotes(targetFolderId: Long?) = runNoteBatch(NoteBatchAction.MOVE) { repository.moveNotes(it, targetFolderId) }
+
+    suspend fun trashSelectedNotes() = runNoteBatch(NoteBatchAction.TRASH) { repository.trashNotes(it) }
+
+    private suspend fun runNoteBatch(action: NoteBatchAction, block: suspend (Set<Long>) -> Int) {
+        val state = _noteSelection.value
+        if (state.busy || !state.active || state.noteIds.isEmpty()) return
+        val generation = noteSelectionGeneration
+        _noteSelection.value = state.copy(busy = true, error = null)
+        var outcome: NoteSelectionState? = null
+        try {
+            val count = block(state.noteIds)
+            if (generation == noteSelectionGeneration) outcome = NoteSelectionState()
+            _noteBatchEvents.send(NoteBatchEvent.Completed(action, count))
+        } catch (failure: Throwable) {
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            val reason = (failure as? NoteBatchException)?.failure ?: NoteBatchFailure.GENERIC
+            if (generation == noteSelectionGeneration) outcome = _noteSelection.value.copy(error = reason)
+            else _noteBatchEvents.send(NoteBatchEvent.Failed(reason))
+        } finally {
+            _noteSelection.update { (outcome ?: it).copy(busy = false) }
+        }
+    }
 
     fun copyNoteToFolder(note: NoteEntity, targetFolderId: Long?) {
         launchOperation { repository.copyNoteToFolder(note, targetFolderId) }
     }
+}
+
+enum class NoteBatchAction { MOVE, TRASH }
+
+data class NoteSelectionState(
+    val active: Boolean = false,
+    val noteIds: Set<Long> = emptySet(),
+    val pendingAction: NoteBatchAction? = null,
+    val busy: Boolean = false,
+    val error: NoteBatchFailure? = null,
+)
+
+sealed interface NoteBatchEvent {
+    data class Completed(val action: NoteBatchAction, val count: Int) : NoteBatchEvent
+    data class Failed(val failure: NoteBatchFailure) : NoteBatchEvent
 }
 
 private fun Long?.toLibraryLocationKey(): LibraryLocationKey = when (this) {

@@ -4,9 +4,20 @@
     <string name="home_notes_selected">%1$d selected</string>
     <string name="home_notes_select_all">Select current results</string>
     <string name="home_notes_clear_selection">Clear selection</string>
-    <string name="home_notes_moved">Moved %1$d notes</string>
-    <string name="home_notes_trashed">Moved %1$d notes to Trash</string>
-    <string name="home_notes_trash_confirm">Move %1$d selected notes to Trash? You can restore them later.</string>
+    <plurals name="home_notes_moved">
+        <item quantity="one">Moved %1$d note</item>
+        <item quantity="other">Moved %1$d notes</item>
+    </plurals>
+    <plurals name="home_notes_trashed">
+        <item quantity="one">Moved %1$d note to Trash</item>
+        <item quantity="other">Moved %1$d notes to Trash</item>
+    </plurals>
+    <plurals name="home_notes_trash_confirm">
+        <item quantity="one">Move %1$d selected note to Trash? You can restore it later.</item>
+        <item quantity="other">Move %1$d selected notes to Trash? You can restore them later.</item>
+    </plurals>
+    <string name="home_notes_batch_destination_unavailable">The destination folder is no longer available. Choose another folder.</string>
+    <string name="home_notes_batch_note_unavailable">Some selected notes are no longer available. Nothing was changed.</string>
     <string name="home_notes_busy">Applying changes…</string>
     <string name="task_detail_title">Task details</string>
     <string name="task_detail_working">Applying changes…</string>

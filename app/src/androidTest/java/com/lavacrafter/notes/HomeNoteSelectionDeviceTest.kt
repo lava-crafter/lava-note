@@ -94,7 +94,7 @@ class HomeNoteSelectionDeviceTest {
             enterSelection()
             compose.onNodeWithTag("home-select-all").performClick()
             compose.onNodeWithTag("home-selection-delete").performClick()
-            compose.onNodeWithText(compose.activity.getString(R.string.home_notes_trash_confirm, 2)).assertIsDisplayed()
+            compose.onNodeWithText(compose.activity.resources.getQuantityString(R.plurals.home_notes_trash_confirm, 2, 2)).assertIsDisplayed()
             compose.onNode(hasText(compose.activity.getString(R.string.common_cancel)) and hasAnyAncestor(isDialog())).performClick()
             assertSelected(ids)
             compose.onNodeWithTag("home-selection-delete").performClick()

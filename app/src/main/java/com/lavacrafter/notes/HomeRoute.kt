@@ -36,7 +36,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -44,6 +43,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -62,6 +63,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.lavacrafter.notes.library.LibraryCleanupFailure
+import com.lavacrafter.notes.library.NoteBatchFailure
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.data.LibraryContentMode
@@ -154,36 +156,28 @@ fun HomeRoute(
     var restoreFolder by remember { mutableStateOf<FolderEntity?>(null) }
     var restoreNote by remember { mutableStateOf<NoteEntity?>(null) }
     var showRestorePicker by remember { mutableStateOf(false) }
-    var selectingNotes by rememberSaveable { mutableStateOf(false) }
-    var selectedNoteIds by rememberSaveable { mutableStateOf(emptyList<Long>()) }
-    var batchBusy by remember { mutableStateOf(false) }
-    var batchMove by remember { mutableStateOf(false) }
-    var batchDelete by remember { mutableStateOf(false) }
-    var batchError by remember { mutableStateOf<String?>(null) }
-    val movedMessage = stringResource(R.string.home_notes_moved)
-    val trashedMessage = stringResource(R.string.home_notes_trashed)
-    val selectableNoteIds = notes.filter { it.deletedAt == null && it.id !in importingNoteIds && it.title.contains(searchQuery.trim(), ignoreCase = true) }.map { it.id }
-    LaunchedEffect(selectedFolderId, searchQuery) {
-        selectingNotes = false; selectedNoteIds = emptyList(); batchMove = false; batchDelete = false; batchError = null
+    val noteSelection by viewModel.noteSelection.collectAsState()
+    val selectingNotes = noteSelection.active
+    val batchBusy = noteSelection.busy
+    val resources = LocalContext.current.resources
+    val selectableNoteIds = remember(notes, importingNoteIds, searchQuery) {
+        val query = searchQuery.trim()
+        notes.filter { it.deletedAt == null && it.id !in importingNoteIds && it.title.contains(query, ignoreCase = true) }.mapTo(hashSetOf()) { it.id }
     }
-    LaunchedEffect(selectableNoteIds) { selectedNoteIds = selectedNoteIds.filter { it in selectableNoteIds } }
-    fun exitSelection() { selectingNotes = false; selectedNoteIds = emptyList(); batchError = null }
-    fun runNoteBatch(trash: Boolean, destination: Long? = null) {
-        if (batchBusy || selectedNoteIds.isEmpty()) return
-        val ids = selectedNoteIds.toSet()
-        batchBusy = true; batchError = null
-        scope.launch {
-            try {
-                val count = if (trash) viewModel.trashNotes(ids) else viewModel.moveNotes(ids, destination)
-                batchMove = false; batchDelete = false; exitSelection()
-                scope.launch { snackbarHostState.showSnackbar(String.format(Locale.getDefault(), if (trash) trashedMessage else movedMessage, count)) }
-            } catch (failure: Exception) {
-                if (failure is kotlinx.coroutines.CancellationException) throw failure
-                batchError = failure.message ?: operationFailureMessage
-            } finally { batchBusy = false }
+    LaunchedEffect(selectedFolderId, searchQuery) { viewModel.syncNoteSelectionScope(selectedFolderId, searchQuery) }
+    LaunchedEffect(selectableNoteIds) { viewModel.retainSelectableNotes(selectableNoteIds) }
+    LaunchedEffect(viewModel) {
+        viewModel.noteBatchEvents.collect { event ->
+            val message = when (event) {
+                is NoteBatchEvent.Completed -> resources.getQuantityString(
+                    if (event.action == NoteBatchAction.TRASH) R.plurals.home_notes_trashed else R.plurals.home_notes_moved,
+                    event.count, event.count,
+                )
+                is NoteBatchEvent.Failed -> resources.getString(event.failure.messageRes())
+            }
+            snackbarHostState.showSnackbar(message)
         }
     }
-
 
     BackHandler(enabled = homeBackNavigation.handlesBackInLibrary()) {
         viewModel.navigateBackInLibrary()
@@ -195,7 +189,7 @@ fun HomeRoute(
         onInitialFolderBack?.invoke()
     }
 
-    BackHandler(enabled = selectingNotes) { if (!batchBusy) exitSelection() }
+    BackHandler(enabled = selectingNotes) { viewModel.exitNoteSelection() }
 
     val pdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
@@ -229,7 +223,7 @@ fun HomeRoute(
     @Composable
     fun noteContextActions(note: NoteEntity): List<LavaContextAction> = if (note.deletedAt == null) {
         listOf(
-            LavaContextAction("select", stringResource(R.string.home_select_notes), { selectingNotes = true; selectedNoteIds = listOf(note.id); showCreateMenu = false }),
+            LavaContextAction("select", stringResource(R.string.home_select_notes), { viewModel.startNoteSelection(setOf(note.id)); showCreateMenu = false }),
             LavaContextAction("rename", stringResource(R.string.home_rename), { noteForRename = note }),
             LavaContextAction("duplicate", stringResource(R.string.home_duplicate), { viewModel.duplicateNote(note) }),
             LavaContextAction("move", stringResource(R.string.home_move), { noteForFolderPicker = note; folderPickerMode = PickerMode.Move; showFolderPicker = true }),
@@ -300,15 +294,17 @@ fun HomeRoute(
                     onSortChange = { sort = it },
                     windowWidthClass = windowClass.width,
                     onToggleSidebar = onToggleSidebar,
-                    onSelectNotes = if (!selectingNotes && selectedFolderId != TRASH_FOLDER_ID && selectableNoteIds.isNotEmpty()) ({ selectingNotes = true; showCreateMenu = false }) else null,
+                    onSelectNotes = if (!selectingNotes && selectedFolderId != TRASH_FOLDER_ID && selectableNoteIds.isNotEmpty()) ({ viewModel.startNoteSelection(); showCreateMenu = false }) else null,
                 )
                 if (selectingNotes) com.lavacrafter.notes.library.ui.HomeNoteSelectionBar(
-                    count = selectedNoteIds.size, busy = batchBusy,
-                    onSelectAll = { selectedNoteIds = selectableNoteIds }, onClear = { selectedNoteIds = emptyList() },
-                    onMove = { batchError = null; batchMove = true }, onDelete = { batchError = null; batchDelete = true },
-                    onClose = ::exitSelection,
+                    count = noteSelection.noteIds.size, busy = batchBusy,
+                    onSelectAll = { viewModel.setSelectedNotes(selectableNoteIds) }, onClear = { viewModel.setSelectedNotes(emptySet()) },
+                    onMove = { viewModel.openNoteBatch(NoteBatchAction.MOVE) }, onDelete = { viewModel.openNoteBatch(NoteBatchAction.TRASH) },
+                    onClose = viewModel::exitNoteSelection,
                 )
-                batchError?.takeIf { !batchMove && !batchDelete }?.let { Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) }
+                if (selectingNotes && noteSelection.pendingAction == null) noteSelection.error?.let {
+                    Text(stringResource(it.messageRes()), Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
+                }
                 }
             },
             snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -374,11 +370,10 @@ fun HomeRoute(
                                 createdAt = note.createdAt, secondaryInfo = null, note = note,
                                 contextActions = noteContextActions(note),
                                 onOpen = {
-                                    if (selectingNotes) {
-                                        if (!batchBusy) selectedNoteIds = if (note.id in selectedNoteIds) selectedNoteIds - note.id else selectedNoteIds + note.id
-                                    } else if (canOpenLibraryNote(note, selectedFolderId)) onNavigateToCanvas(note.id)
+                                    if (selectingNotes) viewModel.toggleNoteSelected(note.id)
+                                    else if (canOpenLibraryNote(note, selectedFolderId)) onNavigateToCanvas(note.id)
                                 },
-                                selected = if (selectingNotes) note.id in selectedNoteIds else null,
+                                selected = if (selectingNotes) note.id in noteSelection.noteIds else null,
                                 selectionEnabled = !batchBusy,
                             )
                         }
@@ -440,16 +435,21 @@ fun HomeRoute(
         }
     }
 
-    if (batchMove && selectingNotes) FolderPickerDialog(
-        folders = folders, onDismiss = { if (!batchBusy) batchMove = false },
-        onFolderSelected = { runNoteBatch(false, it) }, busy = batchBusy, error = batchError,
+    val batchErrorMessage = noteSelection.error?.let { stringResource(it.messageRes()) }
+    if (noteSelection.pendingAction == NoteBatchAction.MOVE && selectingNotes) FolderPickerDialog(
+        folders = folders, onDismiss = { viewModel.openNoteBatch(null) },
+        onFolderSelected = { scope.launch { viewModel.moveSelectedNotes(it) } }, busy = batchBusy, error = batchErrorMessage,
     )
-    if (batchDelete && selectingNotes) androidx.compose.material3.AlertDialog(
-        onDismissRequest = { if (!batchBusy) batchDelete = false },
+    if (noteSelection.pendingAction == NoteBatchAction.TRASH && selectingNotes) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { viewModel.openNoteBatch(null) },
         title = { Text(stringResource(R.string.home_move_to_trash)) },
-        text = { Column { Text(stringResource(R.string.home_notes_trash_confirm, selectedNoteIds.size)); batchError?.let { Text(it, color = MaterialTheme.colorScheme.error) } } },
-        confirmButton = { androidx.compose.material3.TextButton(enabled = !batchBusy && selectedNoteIds.isNotEmpty(), onClick = { runNoteBatch(true) }) { Text(stringResource(R.string.home_move_to_trash)) } },
-        dismissButton = { androidx.compose.material3.TextButton(enabled = !batchBusy, onClick = { batchDelete = false }) { Text(stringResource(R.string.common_cancel)) } },
+        text = { Column {
+            val count = noteSelection.noteIds.size
+            Text(pluralStringResource(R.plurals.home_notes_trash_confirm, count, count))
+            batchErrorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        } },
+        confirmButton = { androidx.compose.material3.TextButton(enabled = !batchBusy && noteSelection.noteIds.isNotEmpty(), onClick = { scope.launch { viewModel.trashSelectedNotes() } }) { Text(stringResource(R.string.home_move_to_trash)) } },
+        dismissButton = { androidx.compose.material3.TextButton(enabled = !batchBusy, onClick = { viewModel.openNoteBatch(null) }) { Text(stringResource(R.string.common_cancel)) } },
     )
 
     permanentFolder?.let { folder -> PermanentFolderDeleteDialog(folder, { permanentFolder = null }) {
@@ -837,4 +837,10 @@ private fun homeSearchPlaceholder(
         folders.find { it.id == selectedFolderId }?.name
             ?: stringResource(R.string.home_folder_fallback),
     )
+}
+
+private fun NoteBatchFailure.messageRes(): Int = when (this) {
+    NoteBatchFailure.DESTINATION_UNAVAILABLE -> R.string.home_notes_batch_destination_unavailable
+    NoteBatchFailure.NOTE_UNAVAILABLE -> R.string.home_notes_batch_note_unavailable
+    NoteBatchFailure.GENERIC -> R.string.home_operation_failed
 }

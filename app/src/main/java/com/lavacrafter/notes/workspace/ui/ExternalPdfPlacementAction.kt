@@ -35,9 +35,11 @@ internal fun ExternalPdfPlacementAction(
 ) {
     var pickerNoteId by remember { mutableStateOf<Long?>(null) }
 
-    LaunchedEffect(pendingNoteId) {
-        pickerNoteId = null
+    LaunchedEffect(pendingNoteId) { pickerNoteId = null }
+    // The auto-dismiss pauses while the folder picker is open and restarts in full if it is cancelled.
+    LaunchedEffect(pendingNoteId, pickerNoteId) {
         val noteId = pendingNoteId ?: return@LaunchedEffect
+        if (pickerNoteId != null) return@LaunchedEffect
         delay(EXTERNAL_PDF_PLACEMENT_ACTION_TIMEOUT_MS)
         onDismiss(noteId)
     }

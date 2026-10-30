@@ -373,7 +373,9 @@ class LibraryRepository(
     }
 
     suspend fun moveNotes(noteIds: Set<Long>, targetFolderId: Long?): Int = database.withTransaction {
-        requireActiveDestination(targetFolderId)
+        if (targetFolderId != null && !FolderHierarchy(noteDao.getAllFoldersSnapshot()).isActiveLocation(targetFolderId)) {
+            throw NoteBatchException(NoteBatchFailure.DESTINATION_UNAVAILABLE)
+        }
         val current = activeBatchNotes(noteIds)
         current.forEach { noteDao.updateNote(it.copy(folderId = targetFolderId)) }
         current.size
@@ -386,13 +388,12 @@ class LibraryRepository(
         current.size
     }
 
+    /** Same per-note rule as [moveNote]: a note with a broken folder chain must stay movable so it can be repaired. */
     private suspend fun activeBatchNotes(noteIds: Set<Long>): List<NoteEntity> {
         require(noteIds.isNotEmpty()) { "Select at least one note" }
-        val hierarchy = FolderHierarchy(noteDao.getAllFoldersSnapshot())
         return noteIds.map { id ->
-            val note = requireNotNull(noteDao.getNoteById(id)) { "Note no longer exists" }
-            require(note.deletedAt == null && hierarchy.isActiveLocation(note.folderId)) { "Note is unavailable" }
-            note
+            noteDao.getNoteById(id)?.takeIf { it.deletedAt == null }
+                ?: throw NoteBatchException(NoteBatchFailure.NOTE_UNAVAILABLE)
         }
     }
 
@@ -542,3 +543,7 @@ class LibraryCleanupFailure(val failuresByNoteId: Map<Long, Throwable>) : java.i
     "Deletion committed, but file/cache cleanup failed for notes ${failuresByNoteId.keys.joinToString()}. Retry cleanup.",
     failuresByNoteId.values.firstOrNull(),
 )
+
+enum class NoteBatchFailure { DESTINATION_UNAVAILABLE, NOTE_UNAVAILABLE, GENERIC }
+
+class NoteBatchException(val failure: NoteBatchFailure) : IllegalStateException(failure.name)

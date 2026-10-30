@@ -68,8 +68,8 @@ fun NoteBrowser(
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     var query by rememberSaveable { mutableStateOf("") }
-    val ancestors = model.ancestors(currentNoteId)
-    val paths = openNoteIds.associateWith { model.ancestors(it).toList() }
+    val ancestors = remember(model, currentNoteId) { model.ancestors(currentNoteId) }
+    val paths = remember(model, openNoteIds) { openNoteIds.associateWith { model.ancestors(it).toList() } }
     LaunchedEffect(paths, activationKey) { expansionState.update(paths, revealNoteId, activationKey) }
     fun expanded(id: Long) = expansionState.isExpanded(id)
     val listState = rememberLazyListState()
@@ -77,6 +77,8 @@ fun NoteBrowser(
     val visibleTree = model.tree.filter { node -> node.ancestorIds.all { id -> expanded(id) } }
     val recent = model.recent(recentNoteIds)
     val searching = query.isNotBlank()
+    // Folder search is a flat result list: no indentation or expansion controls that would act on hidden rows.
+    val folderResults = if (searching && foldersOnly) model.tree.filter { it.folder.name.contains(query.trim(), ignoreCase = true) } else null
     val visibleKeys = buildList {
         if (foldersOnly && !searching) add("root")
         if (searching && !foldersOnly) model.search(query).forEach { add("search:${it.id}") }
@@ -141,19 +143,25 @@ fun NoteBrowser(
                     BrowserNoteRow(note, 0, null, note.id == currentNoteId, "tree", onNoteSelected,
                         onNoteDragStart, onNoteDrag, onNoteDragEnd, onNoteDragCancel)
                 }
-                (if (searching && foldersOnly) model.tree.filter { it.folder.name.contains(query.trim(), ignoreCase = true) } else visibleTree).forEach { node ->
+                if (folderResults?.isEmpty() == true) item { Text(stringResource(R.string.note_browser_empty), Modifier.padding(16.dp)) }
+                (folderResults ?: visibleTree).forEach { node ->
                     val id = node.folder.id
                     val open = expanded(id)
                     item(key = "folder:$id") {
-                        Row(Modifier.fillMaxWidth().padding(start = (node.depth * 16).dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (node.hasChildren || (!foldersOnly && notesByFolder[id].orEmpty().isNotEmpty())) IconButton(onClick = {
-                                expansionState.toggle(id)
-                            }, modifier = Modifier.testTag("note-browser-toggle:$id")) {
-                                Icon(if (open) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    stringResource(if (open) R.string.note_browser_collapse else R.string.note_browser_expand, node.folder.name))
+                        Row(Modifier.fillMaxWidth().padding(start = if (folderResults != null) 8.dp else (node.depth * 16).dp), verticalAlignment = Alignment.CenterVertically) {
+                            when {
+                                folderResults != null -> Unit
+                                node.hasChildren || (!foldersOnly && notesByFolder[id].orEmpty().isNotEmpty()) -> IconButton(onClick = {
+                                    expansionState.toggle(id)
+                                }, modifier = Modifier.testTag("note-browser-toggle:$id")) {
+                                    Icon(if (open) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        stringResource(if (open) R.string.note_browser_collapse else R.string.note_browser_expand, node.folder.name))
+                                }
+                                else -> Spacer(Modifier.width(48.dp))
                             }
-                            else Spacer(Modifier.width(48.dp))
-                            Row(Modifier.weight(1f).then(if (onFolderSelected != null) Modifier.clickable { onFolderSelected(id) } else Modifier.clickable { expansionState.toggle(id) }).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            // Only folder pickers (which confirm separately) select on a name tap; mixed pickers link immediately, so the radio is the sole selector there.
+                            val selectOnTap = onFolderSelected != null && foldersOnly
+                            Row(Modifier.weight(1f).clickable { if (selectOnTap) onFolderSelected?.invoke(id) else expansionState.toggle(id) }.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(folderIconOption(node.folder.iconName).icon, contentDescription = null,
                                     tint = folderIconColor(node.folder.iconColor), modifier = Modifier.size(20.dp).testTag("note-browser-folder-icon:$id:${folderIconOption(node.folder.iconName).name}"))
                                 Column(Modifier.weight(1f).padding(start = 8.dp)) {
