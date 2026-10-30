@@ -1916,10 +1916,16 @@ internal fun CanvasScreen(
             ))
             try {
                 if (documentMotion == DocumentViewportMotion.FastFling) {
-                    // Changing landing pages cancels this delay, so a fling does not materialize every
-                    // page that merely passes through the viewport.
-                    delay(120L)
-                    demandProbe?.stage("fling-delay-ended")
+                    // Changing landing pages cancels this delay, so a fling does not read every page
+                    // that merely passes through the viewport. Pages already in memory cost no read
+                    // and must not stay blank meanwhile; a page evicted after this check only loads
+                    // without the delay, as a settled demand would.
+                    if (pageSession.servesFromMemory(visibleDemandPageIds + selectedPageIds + historyPinnedPageIds)) {
+                        demandProbe?.stage("fling-delay-skipped")
+                    } else {
+                        delay(120L)
+                        demandProbe?.stage("fling-delay-ended")
+                    }
                 }
                 while (true) {
                     // A stroke can be committed during either suspension. If so, flush and read

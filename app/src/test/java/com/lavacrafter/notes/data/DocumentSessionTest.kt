@@ -23,6 +23,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -200,6 +201,48 @@ class DocumentSessionTest {
         val demand = DocumentPageDemand("pane", setOf(1L))
         repeat(3) { session.updateDemand(demand) }
         assertEquals(2, manifestReads)
+    }
+
+    @Test
+    fun `pages serve from memory only while ready or warm for an unwritten note`() = runBlocking {
+        var generation = 0L
+        var contentRevision = 1L
+        val session = PageBackedDocumentSession(
+            noteId = 9L, branchId = "main",
+            manifestLoader = { NoteManifest(9L, "main", contentRevision, pages, listOf(defaultNoteBranch()), 0) },
+            pageLoader = { _, pageId -> DocumentPageSnapshot(pageId = pageId, pageIndex = pages.single { it.pageId == pageId }.pageIndex) },
+            writeGeneration = { generation },
+        )
+        assertFalse(session.servesFromMemory(setOf(1L)))
+        val demand = DocumentPageDemand("pane", setOf(1L), adjacentPageCount = 0)
+        session.updateDemand(demand)
+        assertTrue(session.servesFromMemory(setOf(1L)))
+        assertFalse(session.servesFromMemory(setOf(1L, 3L)))
+
+        session.updateDemand(demand.copy(visiblePageIds = setOf(3L)))
+        // 1 is warm now, 2 was never read.
+        assertTrue(session.servesFromMemory(setOf(1L, 3L)))
+        assertFalse(session.servesFromMemory(setOf(2L)))
+
+        // A write may change what the next manifest read retires.
+        generation += 1L
+        assertFalse(session.servesFromMemory(setOf(1L, 3L)))
+        session.updateDemand(demand.copy(visiblePageIds = setOf(3L)))
+        assertTrue(session.servesFromMemory(setOf(1L, 3L)))
+
+        // After a content change the warm page is only a reuse offer.
+        contentRevision += 1L
+        generation += 1L
+        session.updateDemand(demand.copy(visiblePageIds = setOf(3L)))
+        assertTrue(session.servesFromMemory(setOf(3L)))
+        assertFalse(session.servesFromMemory(setOf(1L)))
+
+        session.close()
+        assertFalse(session.servesFromMemory(setOf(3L)))
+        // Without a write generation every demand re-reads the manifest, so nothing is promised.
+        val unversioned = session(mutableListOf())
+        unversioned.updateDemand(demand)
+        assertFalse(unversioned.servesFromMemory(setOf(1L)))
     }
 
     @Test

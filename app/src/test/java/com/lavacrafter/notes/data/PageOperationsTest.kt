@@ -292,8 +292,11 @@ class PageOperationsTest {
             // Panes re-select the active branch on every interaction; that writes nothing.
             repository.setActiveNoteBranch(noteId, branchId)
             assertSame(opened.manifest, session.updateDemand(demand).manifest)
+            assertTrue(session.servesFromMemory(setOf(first.pageId)))
 
             val added = repository.addStandardPage(noteId).pageContents.last()
+            // Fast motion must wait for the read again: the write may retire what is in memory.
+            assertFalse(session.servesFromMemory(setOf(first.pageId)))
             val afterAdd = session.updateDemand(demand.copy(visiblePageIds = setOf(added.pageId)))
             assertEquals(listOf(first.pageId, added.pageId), afterAdd.manifest.pages.map { it.pageId })
             assertEquals(listOf(added.pageId), afterAdd.readyPages.map { it.pageId })

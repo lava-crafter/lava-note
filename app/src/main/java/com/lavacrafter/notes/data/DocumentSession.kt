@@ -81,6 +81,8 @@ interface DocumentSession : Closeable {
     suspend fun refreshMathWidgets(pageIds: Set<Long>): List<DocumentPageSnapshot>
     suspend fun evictUnpinned(): Set<Long>
     fun pageStates(): Map<Long, DocumentPageState>
+    /** True when demanding [pageIds] now would read no storage: each is ready or warm for an unwritten note. */
+    fun servesFromMemory(pageIds: Set<Long>): Boolean = false
     fun estimatedMaterializedBytes(): Long
     /** Close after the note left the workspace; page models may be kept for a reopen. */
     fun closeRetainingPageModels() = close()
@@ -215,6 +217,17 @@ internal class PageBackedDocumentSession(
     } }
 
     override fun pageStates(): Map<Long, DocumentPageState> = states.toMap()
+
+    override fun servesFromMemory(pageIds: Set<Long>): Boolean = synchronized(retirementLock) {
+        val manifest = currentManifest ?: return false
+        // Without an unmoved generation the next demand re-reads the manifest, which may retire them.
+        val generation = writeGeneration ?: return false
+        if (closed || manifestGeneration == null || generation() != manifestGeneration) return false
+        pageIds.all { pageId ->
+            states[pageId] is DocumentPageState.Ready ||
+                warmPages[pageId]?.contentRevision == manifest.contentRevision
+        }
+    }
 
     /**
      * Strokes of a ready page built for exactly [contentRevision], or null. Lets derived work such
