@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Menu
@@ -88,6 +89,7 @@ fun LibraryTopBar(
     windowWidthClass: LavaWindowWidthClass,
     onToggleSidebar: () -> Unit = {},
     onSearch: (String) -> Unit = {},
+    onSelectNotes: (() -> Unit)? = null,
 ) {
     val searchLabel = stringResource(R.string.home_search_library)
     val sortLabel = stringResource(R.string.home_sort_library)
@@ -140,7 +142,9 @@ fun LibraryTopBar(
                 selected = mode == LibraryContentMode.DETAILS,
             ),
         )
-        val compactSections = listOf(
+        val selectionActions = onSelectNotes?.let { listOf(LavaContextAction("select-notes", stringResource(R.string.home_select_notes), it)) }.orEmpty()
+        val compactSections = listOfNotNull(
+            selectionActions.takeIf { it.isNotEmpty() }?.let { LavaMenuSection(label = stringResource(R.string.home_notes), actions = it) },
             LavaMenuSection(
                 label = stringResource(R.string.home_library_view_section),
                 actions = compactViewActions,
@@ -187,6 +191,11 @@ fun LibraryTopBar(
             },
             actions = if (!isCompact) {
                 {
+                    onSelectNotes?.let { select ->
+                        androidx.compose.material3.IconButton(onClick = select, modifier = Modifier.testTag("home-select-notes")) {
+                            Icon(androidx.compose.material.icons.Icons.Default.Checklist, stringResource(R.string.home_select_notes))
+                        }
+                    }
                     LibraryActionButtons(
                         mode = mode,
                         onModeChange = onModeChange,

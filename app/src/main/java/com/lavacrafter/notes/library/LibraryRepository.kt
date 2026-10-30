@@ -449,6 +449,31 @@ class LibraryRepository(
         return true
     }
 
+    suspend fun moveNotes(noteIds: Set<Long>, targetFolderId: Long?): Int = database.withTransaction {
+        if (targetFolderId != null && !FolderHierarchy(noteDao.getAllFoldersSnapshot()).isActiveLocation(targetFolderId)) {
+            throw NoteBatchException(NoteBatchFailure.DESTINATION_UNAVAILABLE)
+        }
+        val current = activeBatchNotes(noteIds)
+        current.forEach { noteDao.updateNote(it.copy(folderId = targetFolderId)) }
+        current.size
+    }
+
+    suspend fun trashNotes(noteIds: Set<Long>): Int = database.withTransaction {
+        val current = activeBatchNotes(noteIds)
+        val timestamp = now()
+        current.forEach { noteDao.updateNote(it.copy(deletedAt = timestamp, deletionBatchId = null)) }
+        current.size
+    }
+
+    /** Same per-note rule as [moveNote]: a note with a broken folder chain must stay movable so it can be repaired. */
+    private suspend fun activeBatchNotes(noteIds: Set<Long>): List<NoteEntity> {
+        require(noteIds.isNotEmpty()) { "Select at least one note" }
+        return noteIds.map { id ->
+            noteDao.getNoteById(id)?.takeIf { it.deletedAt == null }
+                ?: throw NoteBatchException(NoteBatchFailure.NOTE_UNAVAILABLE)
+        }
+    }
+
     suspend fun copyNoteToFolder(note: NoteEntity, targetFolderId: Long?) {
         copyNote(note, targetFolderId = targetFolderId, title = note.title)
     }
@@ -598,3 +623,7 @@ class LibraryCleanupFailure(val failuresByNoteId: Map<Long, Throwable>) : java.i
     "Deletion committed, but file/cache cleanup failed for notes ${failuresByNoteId.keys.joinToString()}. Retry cleanup.",
     failuresByNoteId.values.firstOrNull(),
 )
+
+enum class NoteBatchFailure { DESTINATION_UNAVAILABLE, NOTE_UNAVAILABLE, GENERIC }
+
+class NoteBatchException(val failure: NoteBatchFailure) : IllegalStateException(failure.name)

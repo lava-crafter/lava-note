@@ -1,23 +1,14 @@
 package com.lavacrafter.notes
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Row
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.ListItem
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.ui.design.component.LavaDialog
 
@@ -62,21 +53,13 @@ internal fun PermanentFolderDeleteDialog(folder: FolderEntity, onDismiss: () -> 
         onConfirm = onConfirm, confirmLabel = stringResource(R.string.home_delete_permanently), destructive = true)
 }
 
+/** Same searchable tree and explicit confirm as Home move/copy. */
 @Composable
 internal fun TrashRestoreDestinationDialog(
     folders: List<FolderEntity>,
     onDismiss: () -> Unit,
     onSelect: (Long?) -> Unit,
 ) {
-    val tree = remember(folders) { buildFolderTree(folders.filter { it.deletedAt == null }) }
-    val maxHeight = folderDialogContentMaxHeight()
-    AlertDialog(onDismissRequest = onDismiss, title = { Text(stringResource(R.string.trash_restore_to)) },
-        text = { LazyColumn(Modifier.heightIn(max = maxHeight)) {
-            item { ListItem(headlineContent = { Text(stringResource(R.string.home_folder)) }, modifier = Modifier.clickable { onSelect(null) }) }
-            items(tree, key = { it.folder.id }) { node ->
-                ListItem(headlineContent = { Text(node.folder.name) },
-                    modifier = Modifier.padding(start = (node.depth * 16).dp).clickable { onSelect(node.folder.id) })
-            }
-        } },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } })
+    FolderPickerDialog(folders = folders, onDismiss = onDismiss, onFolderSelected = onSelect,
+        title = stringResource(R.string.trash_restore_to))
 }

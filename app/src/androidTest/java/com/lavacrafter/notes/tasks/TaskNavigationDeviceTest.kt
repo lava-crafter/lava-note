@@ -323,7 +323,8 @@ class TaskNavigationDeviceTest {
         compose.waitUntil(15000) { vm.state.value.snapshot?.assignments?.contains(TaskTagAssignment(id, "status-2")) == true }
         compose.onNodeWithTag("task-columns").performScrollToIndex(2)
         compose.onNodeWithTag("task-card-$id").performClick()
-        compose.onNodeWithTag("task-detail-boards").performScrollTo().performClick()
+        compose.onNodeWithTag("task-detail-more").performScrollTo().performClick()
+        compose.onNodeWithTag("lava-menu-item:task-boards").performClick()
         compose.onNodeWithText(text(R.string.task_board_create)).performScrollTo().performClick()
         createBoard("Phase9 destination $suffix")
         compose.onNode(hasText(text(R.string.task_editor_transfer_board)) and hasClickAction()).performClick()

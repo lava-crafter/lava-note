@@ -89,6 +89,7 @@ internal fun WorkspacePaneHost(
     readingTabId: TabId? = null,
     onReadingModeChanged: (TabId, Boolean) -> Unit = { _, _ -> },
     taskSidebarContent: (@Composable (PaneId, Long) -> Unit)? = null,
+    noteExpansionState: com.lavacrafter.notes.library.ui.NoteBrowserExpansionState = com.lavacrafter.notes.library.ui.rememberNoteBrowserExpansionState(),
 ) {
     val pane = state.panes[paneId] ?: return
     val tabId = pane.activeTabId
@@ -211,6 +212,12 @@ internal fun WorkspacePaneHost(
                                         folders = folders,
                                         notes = notes,
                                         currentNoteId = noteId,
+                                        openNoteIds = remember(state.panes, state.tabs) {
+                                            state.panes.values.flatMap { it.tabIds }.mapNotNull { state.tabs[it] }.filter { it.availability == WorkspaceTabAvailability.Available }.mapTo(hashSetOf()) { it.noteId.toString() }
+                                        },
+                                        revealNoteId = state.panes[state.focusedPaneId]?.activeTabId?.let { state.tabs[it]?.noteId?.toString() },
+                                        activationKey = state.panes[state.focusedPaneId]?.activeTabId?.value,
+                                        expansionState = noteExpansionState,
                                         recentNoteIds = recentNoteIds,
                                         onNoteSelected = { selectedNoteId -> scope.launch { workspaceViewModel.openNote(selectedNoteId) } },
                                         onNoteDragStart = { draggedNoteId, title, pointer ->

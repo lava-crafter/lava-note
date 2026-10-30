@@ -175,8 +175,9 @@ private fun TaskBrowserCard(item: ProjectedTask, state: TaskBrowserState, time: 
                 Text(if (task.dueDateOnly) time.dateOf(due).toString() else java.time.Instant.ofEpochMilli(due)
                     .atZone(time.zone()).toLocalDateTime().toString().replace('T', ' '), style = MaterialTheme.typography.labelMedium)
             }
-            state.snapshot?.tagsFor(task.id)?.forEach { tag -> Text(tag.name + if (tag.enabled) "" else
-                " · " + stringResource(R.string.task_browser_disabled), style = MaterialTheme.typography.labelSmall) }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                state.snapshot?.tagsFor(task.id)?.forEach { tag -> TaskTagChip(tag) }
+            }
         }
     }
 }

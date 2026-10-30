@@ -18,9 +18,13 @@ fun NotesSidebarContent(
     onNoteDrag: (Offset) -> Unit = {},
     onNoteDragEnd: () -> Unit = {},
     onNoteDragCancel: () -> Unit = {},
+    openNoteIds: Set<String> = setOfNotNull(currentNoteId?.toString()),
+    revealNoteId: String? = currentNoteId?.toString(),
+    activationKey: String? = revealNoteId,
+    expansionState: com.lavacrafter.notes.library.ui.NoteBrowserExpansionState = com.lavacrafter.notes.library.ui.rememberNoteBrowserExpansionState(),
 ) {
     NoteBrowser(
-        folders = folders,
+        folders = folders, openNoteIds = openNoteIds, revealNoteId = revealNoteId, activationKey = activationKey, expansionState = expansionState,
         notes = notes.filter { it.deletedAt == null }.map { BrowserNote(it.id.toString(), it.title, it.folderId) },
         onNoteSelected = { onNoteSelected(it.toLong()) },
         currentNoteId = currentNoteId?.toString(), recentNoteIds = recentNoteIds,

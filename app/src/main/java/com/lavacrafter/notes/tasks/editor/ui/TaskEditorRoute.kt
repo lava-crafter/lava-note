@@ -53,6 +53,20 @@ fun TaskEditorRoute(
         viewModel.events.collect { event ->
             when (event) {
                 is TaskEditorEvent.Saved -> currentOnSaved(event.taskId)
+                is TaskEditorEvent.ActionSucceeded -> {
+                    currentOnSaved(event.taskId)
+                    android.widget.Toast.makeText(context.applicationContext, when (event.action) {
+                        TaskDetailAction.Complete -> com.lavacrafter.notes.R.string.task_feedback_completed
+                        TaskDetailAction.Reopen -> com.lavacrafter.notes.R.string.task_feedback_reopened
+                        TaskDetailAction.Copy -> com.lavacrafter.notes.R.string.task_feedback_copied
+                        TaskDetailAction.Delete -> com.lavacrafter.notes.R.string.task_feedback_deleted
+                        TaskDetailAction.Restore -> com.lavacrafter.notes.R.string.task_feedback_restored
+                        TaskDetailAction.PermanentlyDelete -> com.lavacrafter.notes.R.string.task_feedback_permanently_deleted
+                        is TaskDetailAction.Move -> com.lavacrafter.notes.R.string.task_feedback_moved
+                        is TaskDetailAction.Membership -> com.lavacrafter.notes.R.string.task_feedback_boards
+                        is TaskDetailAction.CreateBoard -> com.lavacrafter.notes.R.string.task_feedback_board_created
+                    }, android.widget.Toast.LENGTH_SHORT).show()
+                }
                 TaskEditorEvent.DraftRetained -> android.widget.Toast.makeText(context,
                     com.lavacrafter.notes.R.string.task_editor_draft_retained, android.widget.Toast.LENGTH_LONG).show()
                 TaskEditorEvent.Closed -> currentOnClose()

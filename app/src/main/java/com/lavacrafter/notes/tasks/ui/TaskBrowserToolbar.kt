@@ -193,7 +193,13 @@ internal fun TaskFiltersSheet(state: TaskBrowserState, time: TaskTime, date: Str
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         grouped.forEach { tag ->
                             FilterChip(tag.id in session.requiredTagIds, { onTags(if (tag.id in session.requiredTagIds) session.requiredTagIds - tag.id else session.requiredTagIds + tag.id) },
-                                label = { Text(tag.name + if (tag.enabled) "" else " · " + stringResource(R.string.task_browser_disabled)) })
+                                label = { TaskTagLabel(tag) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = taskTagColor(tag).copy(alpha = .1f),
+                                    selectedContainerColor = taskTagColor(tag).copy(alpha = .25f),
+                                    labelColor = MaterialTheme.colorScheme.onSurface,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                                ))
                         }
                     }
                 }

@@ -34,6 +34,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.folderIconOption
+import com.lavacrafter.notes.folderIconColor
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.library.BrowserNote
@@ -50,44 +52,46 @@ fun NoteBrowser(
     recentNoteIds: List<Long> = emptyList(),
     currentNoteId: String? = null,
     selectedFolderId: Long? = null,
+    folderSelectionMade: Boolean = true,
     onFolderSelected: ((Long?) -> Unit)? = null,
     foldersOnly: Boolean = false,
     onNoteDragStart: ((String, String, Offset) -> Unit)? = null,
     onNoteDrag: (Offset) -> Unit = {},
     onNoteDragEnd: () -> Unit = {},
     onNoteDragCancel: () -> Unit = {},
+    openNoteIds: Set<String> = setOfNotNull(currentNoteId),
+    revealNoteId: String? = currentNoteId,
+    activationKey: String? = revealNoteId,
+    expansionState: NoteBrowserExpansionState = rememberNoteBrowserExpansionState(),
 ) {
     val model = remember(folders, notes) { NoteBrowserModel(folders, notes) }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     var query by rememberSaveable { mutableStateOf("") }
-    var expandedOverrides by rememberSaveable { mutableStateOf(emptyList<Long>()) }
-    var collapsedOverrides by rememberSaveable { mutableStateOf(emptyList<Long>()) }
-    val ancestors = model.ancestors(currentNoteId)
-    LaunchedEffect(currentNoteId, ancestors) {
-        expandedOverrides = (expandedOverrides + ancestors).distinct()
-        collapsedOverrides = collapsedOverrides - ancestors
-    }
-    fun expanded(id: Long, depth: Int) = id !in collapsedOverrides && (depth == 0 || id in expandedOverrides || id in ancestors)
+    val ancestors = remember(model, currentNoteId) { model.ancestors(currentNoteId) }
+    val paths = remember(model, openNoteIds) { openNoteIds.associateWith { model.ancestors(it).toList() } }
+    LaunchedEffect(paths, activationKey) { expansionState.update(paths, revealNoteId, activationKey) }
+    fun expanded(id: Long) = expansionState.isExpanded(id)
     val listState = rememberLazyListState()
-    val depths = remember(model) { model.tree.associate { it.folder.id to it.depth } }
     val notesByFolder = remember(model) { model.notes.groupBy { it.folderId } }
-    val visibleTree = model.tree.filter { node -> node.ancestorIds.all { id -> expanded(id, depths.getValue(id)) } }
+    val visibleTree = model.tree.filter { node -> node.ancestorIds.all { id -> expanded(id) } }
     val recent = model.recent(recentNoteIds)
     val searching = query.isNotBlank()
+    // Folder search is a flat result list: no indentation or expansion controls that would act on hidden rows.
+    val folderResults = if (searching && foldersOnly) model.tree.filter { it.folder.name.contains(query.trim(), ignoreCase = true) } else null
     val visibleKeys = buildList {
-        if (foldersOnly) add("root")
-        if (searching) model.search(query).forEach { add("search:${it.id}") }
+        if (foldersOnly && !searching) add("root")
+        if (searching && !foldersOnly) model.search(query).forEach { add("search:${it.id}") }
         else {
             if (!foldersOnly && recent.isNotEmpty()) {
                 add("recent-heading")
                 recent.forEach { add("recent:${it.id}") }
             }
-            add("tree-heading")
+            if (!searching) add("tree-heading")
             if (!foldersOnly) model.notes.filter { it.folderId == null }.forEach { add("note:${it.id}") }
             visibleTree.forEach { node ->
                 add("folder:${node.folder.id}")
-                if (!foldersOnly && expanded(node.folder.id, node.depth)) {
+                if (!foldersOnly && expanded(node.folder.id)) {
                     model.notes.filter { it.folderId == node.folder.id }.forEach { add("note:${it.id}") }
                 }
             }
@@ -105,21 +109,21 @@ fun NoteBrowser(
         listState.scrollToItem(if (recentIndex >= 0) recentIndex else keys.indexOf("note:$currentNoteId"))
     }
     Column(modifier.fillMaxSize()) {
-        if (!foldersOnly) OutlinedTextField(
+        OutlinedTextField(
             value = query, onValueChange = { query = it }, singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus(); keyboard?.hide() }),
-            label = { Text(stringResource(R.string.note_browser_search)) },
+            label = { Text(stringResource(if (foldersOnly) R.string.note_browser_search_folders else R.string.note_browser_search)) },
             trailingIcon = { if (query.isNotEmpty()) TextButton(onClick = { query = "" }) { Text(stringResource(R.string.task_editor_clear)) } },
             modifier = Modifier.fillMaxWidth().padding(8.dp).testTag("note-browser-search"),
         )
         LazyColumn(state = listState, modifier = Modifier.weight(1f).testTag("note-browser-list")) {
-            if (foldersOnly) item(key = "root") {
+            if (foldersOnly && !searching) item(key = "root") {
                 TextButton(onClick = { onFolderSelected?.invoke(null) }, modifier = Modifier.testTag("note-browser-root")) {
-                    Text(stringResource(R.string.task_editor_library_root) + if (selectedFolderId == null) " ✓" else "")
+                    Text(stringResource(R.string.task_editor_library_root) + if (folderSelectionMade && selectedFolderId == null) " ✓" else "")
                 }
             }
-            if (searching) {
+            if (searching && !foldersOnly) {
                 val results = model.search(query)
                 if (results.isEmpty()) item { Text(stringResource(R.string.note_browser_empty), Modifier.padding(16.dp)) }
                 items(results, key = { "search:${it.id}" }) { note ->
@@ -134,29 +138,40 @@ fun NoteBrowser(
                             onNoteDragStart, onNoteDrag, onNoteDragEnd, onNoteDragCancel)
                     }
                 }
-                item(key = "tree-heading") { SectionLabel(stringResource(R.string.home_folders)) }
+                if (!searching) item(key = "tree-heading") { SectionLabel(stringResource(R.string.home_folders)) }
                 if (!foldersOnly) items(notesByFolder[null].orEmpty(), key = { "note:${it.id}" }) { note ->
                     BrowserNoteRow(note, 0, null, note.id == currentNoteId, "tree", onNoteSelected,
                         onNoteDragStart, onNoteDrag, onNoteDragEnd, onNoteDragCancel)
                 }
-                visibleTree.forEach { node ->
+                if (folderResults?.isEmpty() == true) item { Text(stringResource(R.string.note_browser_empty), Modifier.padding(16.dp)) }
+                (folderResults ?: visibleTree).forEach { node ->
                     val id = node.folder.id
-                    val open = expanded(id, node.depth)
+                    val open = expanded(id)
                     item(key = "folder:$id") {
-                        Row(Modifier.fillMaxWidth().padding(start = (node.depth * 16).dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (node.hasChildren || (!foldersOnly && notesByFolder[id].orEmpty().isNotEmpty())) IconButton(onClick = {
-                                if (open) { collapsedOverrides = collapsedOverrides + id; expandedOverrides = expandedOverrides - id }
-                                else { expandedOverrides = expandedOverrides + id; collapsedOverrides = collapsedOverrides - id }
-                            }, modifier = Modifier.testTag("note-browser-toggle:$id")) {
-                                Icon(if (open) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    stringResource(if (open) R.string.note_browser_collapse else R.string.note_browser_expand, node.folder.name))
+                        Row(Modifier.fillMaxWidth().padding(start = if (folderResults != null) 8.dp else (node.depth * 16).dp), verticalAlignment = Alignment.CenterVertically) {
+                            when {
+                                folderResults != null -> Unit
+                                node.hasChildren || (!foldersOnly && notesByFolder[id].orEmpty().isNotEmpty()) -> IconButton(onClick = {
+                                    expansionState.toggle(id)
+                                }, modifier = Modifier.testTag("note-browser-toggle:$id")) {
+                                    Icon(if (open) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        stringResource(if (open) R.string.note_browser_collapse else R.string.note_browser_expand, node.folder.name))
+                                }
+                                else -> Spacer(Modifier.width(48.dp))
                             }
-                            else Spacer(Modifier.width(48.dp))
-                            Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Text(node.folder.name, Modifier.weight(1f).padding(8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            // Only folder pickers (which confirm separately) select on a name tap; mixed pickers link immediately, so the radio is the sole selector there.
+                            val selectOnTap = onFolderSelected != null && foldersOnly
+                            Row(Modifier.weight(1f).clickable { if (selectOnTap) onFolderSelected?.invoke(id) else expansionState.toggle(id) }.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(folderIconOption(node.folder.iconName).icon, contentDescription = null,
+                                    tint = folderIconColor(node.folder.iconColor), modifier = Modifier.size(20.dp).testTag("note-browser-folder-icon:$id:${folderIconOption(node.folder.iconName).name}"))
+                                Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                                    Text(node.folder.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    if (foldersOnly && searching) Text(model.folderParentPath(id).ifEmpty { stringResource(R.string.task_editor_library_root) }, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                             if (onFolderSelected != null) {
                                 val description = stringResource(R.string.note_browser_select_folder, node.folder.name)
-                                RadioButton(selected = selectedFolderId == id, onClick = { onFolderSelected(id) },
+                                RadioButton(selected = folderSelectionMade && selectedFolderId == id, onClick = { onFolderSelected(id) },
                                     modifier = Modifier.testTag("note-browser-select-folder:$id").semantics { contentDescription = description })
                             }
                         }

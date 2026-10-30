@@ -71,6 +71,7 @@ sealed interface TaskDetailAction {
 }
 enum class EditorSaveStatus { SAVED, PENDING, INVALID, FAILED, CONFLICT }
 sealed interface TaskEditorEvent {
+    data class ActionSucceeded(val taskId: String, val action: TaskDetailAction) : TaskEditorEvent
     data class Saved(val taskId: String) : TaskEditorEvent
     data object DraftRetained : TaskEditorEvent
     data object Closed : TaskEditorEvent

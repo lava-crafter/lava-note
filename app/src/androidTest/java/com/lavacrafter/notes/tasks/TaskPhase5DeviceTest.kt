@@ -130,18 +130,21 @@ class TaskPhase5DeviceTest {
         compose.waitUntil(15_000) { !editor.state.value.busy && runBlocking { repo.snapshot().isCompleted(id) } }
         compose.onNodeWithTag("task-detail-complete").performScrollTo().performClick()
         compose.waitUntil(15_000) { !editor.state.value.busy && runBlocking { !repo.snapshot().isCompleted(id) } }
-        compose.onNodeWithTag("task-detail-boards").performScrollTo().performClick()
+        compose.onNodeWithTag("task-detail-more").performScrollTo().performClick()
+        compose.onNodeWithTag("lava-menu-item:task-boards").performClick()
         compose.onNodeWithTag("membership-mode-add").performScrollTo().performClick()
         compose.onNodeWithTag("membership-target-$board").performScrollTo().performClick()
         compose.onNode(hasText(compose.activity.getString(R.string.task_editor_add_board)) and hasClickAction()).performClick()
         compose.waitUntil(15_000) { !editor.state.value.busy && runBlocking { BoardMembership(board, id) in repo.snapshot().memberships } }
         androidx.test.uiautomator.UiDevice.getInstance(instrumentation).pressBack()
-        compose.onNodeWithTag("task-detail-move").performScrollTo().performClick()
+        compose.onNodeWithTag("task-detail-more").performScrollTo().performClick()
+        compose.onNodeWithTag("lava-menu-item:task-move").performClick()
         compose.onNodeWithText(repo.snapshot().tags.getValue("status-1").name).performScrollTo().performClick()
         compose.onNodeWithText(compose.activity.getString(R.string.task_browser_set)).performClick()
         compose.waitUntil(15_000) { !editor.state.value.busy && "status-1" in editor.state.value.session!!.value.tagIds }
-        compose.onNodeWithTag("task-detail-copy").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithTag("task-detail-delete").performScrollTo().performClick()
+        compose.onNodeWithTag("task-detail-more").performScrollTo().performClick()
+        compose.onNodeWithTag("lava-menu-item:task-copy").assertIsDisplayed()
+        compose.onNodeWithTag("lava-menu-item:task-delete").performClick()
         compose.waitUntil(15_000) { closed }
         assertNotNull(repo.snapshot().tasks.getValue(id).deletedAtUtcMillis)
         // Reopen through the same shared route, now with the trashed task identity.
@@ -149,7 +152,8 @@ class TaskPhase5DeviceTest {
         compose.runOnIdle { closed = false }
         compose.onNodeWithTag("task-detail-restore").performScrollTo().performClick()
         compose.waitUntil(15_000) { !editor.state.value.busy && !editor.state.value.trashed }
-        compose.onNodeWithTag("task-detail-copy").performScrollTo().performClick()
+        compose.onNodeWithTag("task-detail-more").performScrollTo().performClick()
+        compose.onNodeWithTag("lava-menu-item:task-copy").performClick()
         compose.waitUntil(15_000) { closed }
         assertEquals(2, repo.snapshot().tasks.size)
         repo.delete(setOf(id)); model(id); compose.runOnIdle { closed = false }

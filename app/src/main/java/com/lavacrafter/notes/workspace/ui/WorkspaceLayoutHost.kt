@@ -89,6 +89,7 @@ internal fun WorkspaceLayoutHost(
     readingTabId: TabId? = null,
     onReadingModeChanged: (TabId, Boolean) -> Unit = { _, _ -> },
     taskSidebarContent: (@Composable (PaneId, Long) -> Unit)? = null,
+    noteExpansionState: com.lavacrafter.notes.library.ui.NoteBrowserExpansionState = com.lavacrafter.notes.library.ui.rememberNoteBrowserExpansionState(),
 ) {
     when (node) {
         is WorkspaceLayoutNode.Pane -> WorkspacePaneHost(
@@ -96,7 +97,7 @@ internal fun WorkspaceLayoutHost(
             brushController, noteDao, folders, notes, selectedFolderId, onFolderSelected, onPreviewPathUpdated,
             onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
             workspaceSidebarState, workspaceToolbarBounds, onWorkspaceToolbarBoundsChanged,
-            onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged, taskSidebarContent,
+            onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged, taskSidebarContent, noteExpansionState,
         )
         is WorkspaceLayoutNode.Split -> {
             val first: @Composable BoxScope.() -> Unit = {
@@ -105,7 +106,7 @@ internal fun WorkspaceLayoutHost(
                     strokeManager, contentRepository, appPreferences, brushController, noteDao, folders, notes, selectedFolderId,
                     onFolderSelected, onPreviewPathUpdated, onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
                     workspaceSidebarState, workspaceToolbarBounds, onWorkspaceToolbarBoundsChanged,
-                    onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged, taskSidebarContent,
+                    onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged, taskSidebarContent, noteExpansionState,
                 )
             }
             val second: @Composable BoxScope.() -> Unit = {
@@ -114,7 +115,7 @@ internal fun WorkspaceLayoutHost(
                     strokeManager, contentRepository, appPreferences, brushController, noteDao, folders, notes, selectedFolderId,
                     onFolderSelected, onPreviewPathUpdated, onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
                     workspaceSidebarState, workspaceToolbarBounds, onWorkspaceToolbarBoundsChanged,
-                    onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged, taskSidebarContent,
+                    onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged, taskSidebarContent, noteExpansionState,
                 )
             }
             WorkspaceSplitContainer(
