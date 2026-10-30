@@ -181,7 +181,10 @@ internal class CanvasPersistentLayerHost(
         val recorder = CanvasPerformanceMetrics.measurement ?: return
         if (token == 0L) return
         val started = SystemClock.elapsedRealtimeNanos()
-        measurePane(token)?.let { recorder.recordPane(token, it, started) }
+        // This frame's vsync on the recorder clock (Phase 7 §17.13 first-input split): drawingTime is the
+        // Choreographer frame time in uptime milliseconds while the tree draws, so it is up to 1ms early.
+        val vsyncAt = started - (System.nanoTime() - drawingTime * 1_000_000L) // uptime is CLOCK_MONOTONIC too
+        measurePane(token)?.let { recorder.recordPane(token, it, started, vsyncAt) }
         recorder.cost(SystemClock.elapsedRealtimeNanos() - started, token, "traversal-measurement")
     }
 

@@ -377,12 +377,14 @@ internal data class CanvasQualityFrame(
     val committedAtNanos: Long? = null,
     val measurementOverheadNanos: Long = 0L,
     val workloadId: Long? = null,
+    /** The traversal's Choreographer vsync on this recorder's clock; null when unknown. */
+    val vsyncAtNanos: Long? = null,
 ) {
     fun asMap() = mapOf(
         "frameToken" to frameToken, "drawnAtNanos" to drawnAtNanos,
         "committedAtNanos" to committedAtNanos, "panes" to panes.map { it.asMap() },
         "measurementOverheadNanos" to measurementOverheadNanos,
-        "workloadId" to workloadId,
+        "workloadId" to workloadId, "vsyncAtNanos" to vsyncAtNanos,
     )
 }
 
@@ -412,6 +414,8 @@ internal data class CanvasStopMeasurement(
     val operationGeneration: Long? = null,
     val publicationStages: MutableMap<String, Long> = linkedMapOf(),
     var supersededBy: List<String>? = null,
+    /** How a completed stop ended: `frame-after-final-demand`, or `displayed-at-final-demand` (Phase 7 §17.13). */
+    var completion: String? = null,
 ) {
     fun asMap(): Map<String, Any?> = linkedMapOf(
         "stopId" to stopId, "ownerId" to target.ownerId, "paneId" to target.paneId,
@@ -419,7 +423,8 @@ internal data class CanvasStopMeasurement(
         "cacheState" to cacheState, "stoppedAtNanos" to stoppedAtNanos, "status" to status,
         "terminalAtNanos" to terminalAtNanos, "demandPublishedAtNanos" to demandPublishedAtNanos,
         "frameCommittedAtNanos" to frameCommittedAtNanos, "frameToken" to frameToken,
-        "failureReason" to failureReason, "supersededBy" to supersededBy, "target" to target.asMap(), "progress" to progress,
+        "failureReason" to failureReason, "supersededBy" to supersededBy, "completion" to completion,
+        "target" to target.asMap(), "progress" to progress,
         "firstContentFrameAtNanos" to firstContentFrameAtNanos,
         "firstNoMissingFrameAtNanos" to firstNoMissingFrameAtNanos, "missingUntilNanos" to missingUntilNanos,
         "expectedOwners" to expectedOwners.toList(),
@@ -477,6 +482,12 @@ internal class CanvasMeasurementRecorder(
     private var traceOverflowCount = 0L
     private val pageDemands = ArrayDeque<Map<String, Any?>>()
     private var pageDemandOverflowCount = 0L
+    // What each pane shows: its newest committed pane, plus frames drawn since then whose commit is
+    // still pending. A traversal that changes nothing commits only with the next real render (§17.12).
+    private val displayedPanes = linkedMapOf<String, DisplayedPane>()
+    private val awaitingCommit = linkedSetOf<Long>()
+
+    private class DisplayedPane(val frameToken: Long, val drawnAtNanos: Long, val committedAtNanos: Long, val pane: PaneQualityFrame)
 
     @Synchronized fun armTrace(armed: Boolean) {
         traceArmed = armed
@@ -579,6 +590,7 @@ internal class CanvasMeasurementRecorder(
         }
         identities.remove(ownerId)
         finalDemands.remove(ownerId)
+        displayedPanes.remove(ownerId)
         terminateColdView(ownerId, status, status, clock())
         activeColdViews.remove(ownerId)
     }
@@ -661,14 +673,45 @@ internal class CanvasMeasurementRecorder(
             stop.firstDemandPublishedAtNanos = stop.demandPublishedAtNanos
             stop.firstFinalDemandPublications = stop.finalDemandPublications
         }
+        completeIfDisplayed(stop)
     }
 
-    @Synchronized fun recordPane(frameToken: Long, pane: PaneQualityFrame, drawnAtNanos: Long = clock()) {
+    /**
+     * Phase 7 §17.13 terminal B. A final demand that changes no pixels draws no frame after it, so the
+     * stop also ends when, at its final demand publication, every expected pane already shows its target
+     * view and content complete: the newest committed pane and every frame drawn since. The terminal is
+     * the later of that publication and the commit of what is shown.
+     */
+    private fun completeIfDisplayed(stop: CanvasStopMeasurement) {
+        val published = stop.demandPublishedAtNanos ?: return
+        if (stop.status != "pending" || stop.expectedOwners != identities.keys.toSet()) return
+        val shown = stop.expectedOwners.map { owner ->
+            val target = stop.expectedTargets[owner] ?: return
+            val current = identities[owner] ?: return
+            val displayed = displayedPanes[owner] ?: return
+            val later = awaitingCommit.mapNotNull(frames::get).filter { it.drawnAtNanos > displayed.drawnAtNanos }
+                .mapNotNull { frame -> frame.panes.firstOrNull { it.identity.ownerId == owner } }
+            if ((later + displayed.pane).any { !it.complete || !it.identity.sameViewAndContent(target) ||
+                    !it.identity.sameViewAndContent(current) }) return
+            displayed
+        }
+        val last = shown.maxBy { it.committedAtNanos }
+        stop.status = "completed"
+        stop.completion = "displayed-at-final-demand"
+        stop.terminalAtNanos = maxOf(published, last.committedAtNanos)
+        stop.frameCommittedAtNanos = last.committedAtNanos
+        stop.frameToken = last.frameToken
+    }
+
+    @Synchronized fun recordPane(frameToken: Long, pane: PaneQualityFrame, drawnAtNanos: Long = clock(),
+                                 vsyncAtNanos: Long? = null) {
         val old = frames[frameToken]
         if (old?.committedAtNanos != null) return
         val panes = old?.panes.orEmpty().filterNot { it.identity.ownerId == pane.identity.ownerId } + pane
+        if (old == null) awaitingCommit += frameToken
         boundedPut(frames, frameToken, CanvasQualityFrame(frameToken, maxOf(old?.drawnAtNanos ?: drawnAtNanos, drawnAtNanos), panes,
-            workloadId = old?.workloadId ?: currentWorkload["startedAtNanos"] as? Long))
+            workloadId = old?.workloadId ?: currentWorkload["startedAtNanos"] as? Long,
+            vsyncAtNanos = vsyncAtNanos ?: old?.vsyncAtNanos))
     }
 
     @Synchronized fun frameCommitted(frameToken: Long, atNanos: Long = clock()) {
@@ -680,6 +723,14 @@ internal class CanvasMeasurementRecorder(
         expire(atNanos)
         val committed = frame.copy(committedAtNanos = atNanos, measurementOverheadNanos = frameCosts[frameToken] ?: 0L)
         frames[frameToken] = committed
+        awaitingCommit.remove(frameToken)
+        awaitingCommit.retainAll(frames.keys)
+        committed.panes.forEach { pane ->
+            val shown = displayedPanes[pane.identity.ownerId]
+            if (shown == null || frame.drawnAtNanos >= shown.drawnAtNanos) {
+                displayedPanes[pane.identity.ownerId] = DisplayedPane(frameToken, frame.drawnAtNanos, atNanos, pane)
+            }
+        }
         committed.panes.forEach { pane ->
             val cold = activeColdView(pane.identity.ownerId) ?: return@forEach
             if (cold["status"] != "pending" || identities[pane.identity.ownerId] != pane.identity) return@forEach
@@ -713,10 +764,12 @@ internal class CanvasMeasurementRecorder(
             }
             if (!allPanes) continue
             stop.status = "completed"
+            stop.completion = "frame-after-final-demand"
             stop.terminalAtNanos = atNanos
             stop.frameCommittedAtNanos = atNanos
             stop.frameToken = frameToken
         }
+        stops.values.filter { it.status == "pending" }.forEach(::completeIfDisplayed)
         expire(atNanos)
     }
 

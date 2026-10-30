@@ -246,7 +246,7 @@ class JointCanvasPerformanceMetricsTest {
         assertFalse(PaneQualityFrame(identity(), listOf(layer("pdf"), layer("ink"), layer("other"))).complete)
     }
 
-    @Test fun staleViewOldFrameAndDemandRevisionCannotComplete() {
+    @Test fun staleViewOldFrameCannotCompleteButAnOlderDemandRevisionOfTheSameViewCan() {
         val id = identity(); val r = recorder(id); val stop = r.beginStop(id, "gesture", "test")
         r.demandPublished(id, "pdf", true); r.demandPublished(id, "ink", true)
         r.recordPane(2, pane(id)); r.frameCommitted(2, 99) // before the stop
@@ -254,14 +254,69 @@ class JointCanvasPerformanceMetricsTest {
 
         val newer = identity(pdf = 2)
         r.demandPublished(newer, "pdf", true); r.demandPublished(newer, "ink", true)
+        // Same view and content, complete: what is shown already meets the newer demand (§17.13).
         r.recordPane(3, pane(id)); r.frameCommitted(3, 300)
-        assertEquals("pending", r.stop(stop)!!.status)
-        r.recordPane(4, pane(newer)); r.frameCommitted(4, 400)
         assertEquals("completed", r.stop(stop)!!.status)
+        assertEquals("displayed-at-final-demand", r.stop(stop)!!.completion)
+        assertEquals(300L, r.stop(stop)!!.terminalAtNanos)
+        now = 500L // demands published before a stop do not end it
         val second = r.beginStop(newer, "gesture", "test")
+        assertEquals("pending", r.stop(second)!!.status)
         r.updateIdentity(newer.copy(viewport = QualityRect(1.0, 0.0, 11.0, 10.0), viewportGeneration = 2))
         assertEquals("superseded", r.stop(second)!!.status)
         assertEquals(listOf("viewport"), r.stop(second)!!.supersededBy)
+    }
+
+    @Test fun finalDemandThatChangesNoPixelsEndsAtItsPublication() {
+        val id = identity(); val r = recorder(id); val stop = r.beginStop(id, "gesture", "test")
+        r.demandPublished(id, "pdf", true)
+        r.recordPane(1, pane(id), 110); r.frameCommitted(1, 120)
+        assertEquals("pending", r.stop(stop)!!.status) // ink final demand not yet published
+        now = 150L
+        val bumped = id.copy(inkDemandRevision = 2)
+        r.demandPublished(bumped, "ink", true)
+        val result = r.stop(stop)!!
+        assertEquals("completed", result.status)
+        assertEquals("displayed-at-final-demand", result.completion)
+        assertEquals(150L, result.terminalAtNanos)
+        assertEquals(1L, result.frameToken)
+        assertEquals(120L, result.frameCommittedAtNanos)
+    }
+
+    @Test fun aTraversalStillAwaitingItsCommitDoesNotHoldTheDisplayedTerminal() {
+        val id = identity(); val r = recorder(id); val stop = r.beginStop(id, "gesture", "test")
+        r.recordPane(1, pane(id), 110); r.frameCommitted(1, 120)
+        r.recordPane(2, pane(id), 130) // changes nothing; its commit arrives with the next real render
+        now = 150L
+        r.demandPublished(id, "pdf", true); r.demandPublished(id, "ink", true)
+        assertEquals(150L, r.stop(stop)!!.terminalAtNanos)
+        assertEquals("displayed-at-final-demand", r.stop(stop)!!.completion)
+    }
+
+    @Test fun displayedTerminalNeedsEveryShownFrameComplete() {
+        val id = identity(); val r = recorder(id); val stop = r.beginStop(id, "gesture", "test")
+        r.recordPane(1, pane(id), 110); r.frameCommitted(1, 120)
+        r.recordPane(2, pane(id, ink = layer("ink", false)), 130) // drawn, commit pending, incomplete
+        now = 150L
+        r.demandPublished(id, "pdf", true); r.demandPublished(id, "ink", true)
+        assertEquals("pending", r.stop(stop)!!.status)
+        r.frameCommitted(2, 160)
+        assertEquals("pending", r.stop(stop)!!.status)
+        r.recordPane(3, pane(id), 170); r.frameCommitted(3, 180)
+        assertEquals("frame-after-final-demand", r.stop(stop)!!.completion)
+        assertEquals(180L, r.stop(stop)!!.terminalAtNanos)
+    }
+
+    @Test fun displayedTerminalNeedsEveryExpectedPane() {
+        val a = identity("a"); val b = identity("b"); val r = recorder(a, b)
+        val stop = r.beginStop(a, "gesture", "test")
+        r.recordPane(1, pane(a), 110); r.frameCommitted(1, 120)
+        now = 150L
+        listOf(a, b).forEach { r.demandPublished(it, "pdf", true); r.demandPublished(it, "ink", true) }
+        assertEquals("pending", r.stop(stop)!!.status) // b has never been shown
+        r.recordPane(2, pane(b), 160); r.frameCommitted(2, 170)
+        assertEquals("displayed-at-final-demand", r.stop(stop)!!.completion)
+        assertEquals(170L, r.stop(stop)!!.terminalAtNanos)
     }
 
     @Test fun firstHighBlockDoesNotProveWholeRequiredArea() {
