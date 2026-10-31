@@ -324,6 +324,9 @@ internal class CanvasPersistentLayerHost(
             backgroundView.applyCanvasRenderMotion(motion)
             historyView.applyCanvasRenderMotion(motion)
         },
+        onStaleReady = { identity ->
+            if (identity.resourceKind == CanvasRenderResourceKind.InkHistory) measuredInkUiDrop("ui-stale-ready", null)
+        },
     )
 
     init {
@@ -343,6 +346,7 @@ internal class CanvasPersistentLayerHost(
         historyView.onHistorySnapshotUiUpdate = ::enqueueHistorySnapshotUiUpdate
         backgroundView.onMeasurementDemandPublished = ::measuredDemandPublished
         historyView.onMeasurementDemandPublished = ::measuredDemandPublished
+        historyView.onMeasurementHistoryUiRejected = { reason -> measuredInkUiDrop("ui-rejected", reason) }
         // Android may refresh a dirty child's RenderNode without re-recording this FrameLayout's
         // dispatchDraw. The last child draw replaces the pre-traversal reused-node sample too.
         backgroundView.onMeasurementDrawn = ::recordDrawnPane
@@ -689,6 +693,7 @@ internal class CanvasPersistentLayerHost(
             pendingHistoryNotifications.clear()
             pendingHistoryUpdate.also { pendingHistoryUpdate = HistorySnapshotUiUpdatePolicy.NONE }
         }
+        if (!update.invalidateCanvas && !contentInvalidated) measuredInkUiDrop("ui-drained-no-invalidate", null)
         return CanvasRenderUiUpdate(
             invalidateResources = if (update.invalidateCanvas || contentInvalidated) {
                 setOf(CanvasRenderResourceKind.InkHistory)
@@ -766,9 +771,14 @@ internal class CanvasPersistentLayerHost(
         }
     }
 
+    private fun measuredInkUiDrop(stage: String, reason: String?) {
+        val owner = measurementOwnerId ?: return
+        CanvasPerformanceMetrics.measurement?.task("ink", owner, historyView.measurementDemandRevision, 0L, stage, failureReason = reason)
+    }
+
     private fun enqueueHistorySnapshotUiUpdate(update: HistorySnapshotUiUpdate) {
         if (!update.hasWork) return
-        val identity = currentHistoryIdentity() ?: return
+        val identity = currentHistoryIdentity() ?: return measuredInkUiDrop("ui-no-identity", null)
         synchronized(historyUpdateLock) {
             pendingHistoryUpdate = HistorySnapshotUiUpdate(
                 refreshCoverageReadiness = pendingHistoryUpdate.refreshCoverageReadiness || update.refreshCoverageReadiness,

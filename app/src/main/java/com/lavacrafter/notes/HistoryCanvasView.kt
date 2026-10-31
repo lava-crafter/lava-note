@@ -463,6 +463,8 @@ class HistoryCanvasView : View {
     internal var onPdfSnapshotUiUpdate: ((PdfSnapshotUiUpdate) -> Unit)? = null
     /** Host bridge for coalescing history cache completions through CanvasRenderCoordinator. */
     internal var onHistorySnapshotUiUpdate: ((HistorySnapshotUiUpdate) -> Unit)? = null
+    // Measurement only: a presentation-changing completion the UI update policy ignored, with the mismatching field.
+    internal var onMeasurementHistoryUiRejected: ((String) -> Unit)? = null
 
     var hiddenStrokeIds: Set<Int> = emptySet()
         set(value) {
@@ -613,7 +615,11 @@ class HistoryCanvasView : View {
         }
         // Check before reading scene/anchor state or looking up the host bridge.
         if (historyCallbacksClosed) return
-        publishHistoryUiUpdate(HistorySnapshotUiUpdatePolicy.resolve(event, historySnapshotUiUpdateContext()))
+        val context = historySnapshotUiUpdateContext()
+        onMeasurementHistoryUiRejected?.let { report ->
+            if (event.affectsCurrentPresentation) HistorySnapshotUiUpdatePolicy.mismatch(event, context)?.let(report)
+        }
+        publishHistoryUiUpdate(HistorySnapshotUiUpdatePolicy.resolve(event, context))
     }
 
     private fun cancelPdfSnapshotBatch() {

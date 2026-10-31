@@ -342,6 +342,22 @@ class CanvasRenderCoordinatorTest {
     }
 
     @Test
+    fun staleResourceReadyIsReportedToTheMeasurementHook() {
+        val fixture = fixture()
+        val reported = mutableListOf<CanvasRenderIdentity>()
+        val coordinator = CanvasRenderCoordinator(fixture.ui::addLast, fixture.frames::addLast, fixture.invalidations::add,
+            onStaleReady = reported::add)
+        coordinator.register(RecordingParticipant(CanvasRenderResourceKind.InkHistory))
+        coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+        val stale = fixture.historyIdentity(sceneGeneration = fixture.scene.generation.value + 1)
+
+        coordinator.dispatch(CanvasRenderEvent.ResourceReady(stale, CanvasRenderWorkClass.VisibleExact))
+
+        assertEquals(listOf(stale), reported)
+    }
+
+    @Test
     fun detachDropsPendingPlanAndInvalidate() {
         val fixture = fixture()
         val participant = RecordingParticipant(CanvasRenderResourceKind.InkHistory, setOf(CanvasRenderResourceKind.InkHistory))

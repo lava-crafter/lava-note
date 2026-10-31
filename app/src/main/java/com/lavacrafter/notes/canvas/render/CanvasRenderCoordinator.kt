@@ -12,6 +12,8 @@ internal class CanvasRenderCoordinator(
     postToFrame: (Runnable) -> Unit,
     postFrameInvalidate: (Set<CanvasRenderResourceKind>) -> Unit,
     private val onMotionResolved: (CanvasViewportMotionSnapshot) -> Unit = {},
+    // Measurement only: a resource completion dropped because its identity no longer matches the scene and anchor.
+    private val onStaleReady: (CanvasRenderIdentity) -> Unit = {},
 ) {
     private val motionTracker = CanvasViewportMotionTracker()
     private val participants = linkedMapOf<CanvasRenderResourceKind, CanvasRenderParticipant>()
@@ -79,6 +81,7 @@ internal class CanvasRenderCoordinator(
         ) return
         if (event is CanvasRenderEvent.ResourceReady && !isCurrentIdentity(event.identity)) {
             logDiagnostic("stale-ready:${event.identity.resourceKind}:${event.identity.sceneGeneration}:${event.identity.anchorGeneration}")
+            onStaleReady(event.identity)
             return
         }
         pendingEvents += event
