@@ -1063,6 +1063,10 @@ internal class PdfRenderCoordinator(
             if (currentDemand.revision < failure.demandRevision) return@mapNotNull null
             if (key.sourceRevision in terminalSources || isTerminalPageLocked(key)) return@mapNotNull null
             if (isCachedLocked(key) || queue.contains(key) || renderingKey == key) return@mapNotNull null
+            // Budget, local and pressure blocks have their own recovery triggers; a wakeup could not enqueue
+            // these keys, so counting them would re-arm a 1 ms wakeup until the block clears (Phase 7 §17.25).
+            if (key in allocatorBlockedKeys || key in locallyBlockedKeys) return@mapNotNull null
+            if (key is PdfHighTileKey && currentDemand.revision in pressureReplansByRevision) return@mapNotNull null
             if (latestRevisionByPath[key.sourceRevision.canonicalPath] != key.sourceRevision) {
                 return@mapNotNull null
             }

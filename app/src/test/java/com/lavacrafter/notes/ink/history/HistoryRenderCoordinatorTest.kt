@@ -326,6 +326,86 @@ class HistoryRenderCoordinatorTest {
     }
 
     @Test
+    fun blockedWorkerTakesNewlyVisibleWorkBeforeOlderGuards() {
+        val rasterizer = FakeRasterizer(blockCall = 1)
+        val coordinator = coordinator(rasterizer)
+        val visible = highRequest(content, 0)
+        val guards = listOf(1, 2).map { highRequest(content, it).copy(priority = HistoryRasterPriority.GUARD_HIGH) }
+        val newlyVisible = highRequest(content, 3)
+        try {
+            coordinator.publishDemand(demand(1L, listOf(visible)).copy(guardHigh = guards))
+            assertTrue(rasterizer.blockedCallStarted.await(2, TimeUnit.SECONDS))
+            coordinator.publishDemand(demand(2L, listOf(visible, newlyVisible)).copy(guardHigh = guards))
+            rasterizer.releaseBlockedCall.countDown()
+
+            assertTrue(eventually { !coordinator.hasPendingWork() })
+            assertEquals(listOf(visible.key, newlyVisible.key) + guards.map { it.key }, rasterizer.keys.toList())
+        } finally {
+            rasterizer.releaseBlockedCall.countDown()
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun queuedWorkNoLongerDemandedNeverReachesTheRasterizer() {
+        val rasterizer = FakeRasterizer(blockCall = 1)
+        val coordinator = coordinator(rasterizer)
+        val running = highRequest(content, 0)
+        val final = highRequest(content, 9)
+        try {
+            coordinator.publishDemand(demand(1L, (0..3).map { highRequest(content, it) }))
+            assertTrue(rasterizer.blockedCallStarted.await(2, TimeUnit.SECONDS))
+            (2L..40L).forEach { revision ->
+                coordinator.publishDemand(demand(revision, listOf(running, highRequest(content, 4 + (revision % 4).toInt()))))
+            }
+            coordinator.publishDemand(demand(41L, listOf(running, final)))
+            rasterizer.releaseBlockedCall.countDown()
+
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(running.key, final.key) })
+            assertEquals(listOf(running.key, final.key), rasterizer.keys.toList())
+        } finally {
+            rasterizer.releaseBlockedCall.countDown()
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun oneWorkerLaunchAtATimeAndNothingIsScheduledOnceDemandIsSatisfiedOrFailed() {
+        val dispatcher = com.lavacrafter.notes.ink.QueuedRasterTestDispatcher()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + dispatcher)
+        val calls = AtomicInteger(0)
+        val failing = highRequest(content, 1)
+        val coordinator = HistoryRenderCoordinator(
+            rasterizer = HistoryRasterizer { request, _ ->
+                calls.incrementAndGet()
+                if (request.key == failing.key) HistoryRasterResult.Failure
+                else HistoryRasterResult.Success(Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888), emptySet())
+            },
+            baseCacheBytes = 1_024L * 1_024L,
+            highCacheBytes = 1_024L * 1_024L,
+            scope = scope,
+        )
+        val first = highRequest(content, 0)
+        try {
+            coordinator.publishDemand(demand(1L, listOf(first, failing)))
+            repeat(20) { coordinator.publishDemand(demand(1L, listOf(first, failing))) }
+            assertEquals("a blocked worker must not be launched again", 1, dispatcher.pendingCount)
+
+            dispatcher.runAll()
+
+            assertEquals(2, calls.get())
+            assertNotNull(coordinator.getHigh(first.key as HistoryHighKey))
+            assertFalse(coordinator.hasPendingWork())
+            assertEquals("a failure is not retried within its demand revision", 0, dispatcher.pendingCount)
+            coordinator.publishDemand(demand(1L, listOf(first, failing)))
+            assertEquals(0, dispatcher.pendingCount)
+        } finally {
+            coordinator.close()
+            dispatcher.runAll()
+        }
+    }
+
+    @Test
     fun committedHighSurvivesPressureUntilSuccessfulReplacementPresentation() {
         val rasterizer = FakeRasterizer()
         val coordinator = HistoryRenderCoordinator(
@@ -1258,12 +1338,14 @@ class HistoryRenderCoordinatorTest {
         private val honorCancellation: Boolean = true,
     ) : HistoryRasterizer {
         val callCount = AtomicInteger(0)
+        val keys: MutableList<HistoryRasterKey> = Collections.synchronizedList(mutableListOf())
         val bitmaps: MutableList<Bitmap> = Collections.synchronizedList(mutableListOf())
         val blockedCallStarted = CountDownLatch(1)
         val releaseBlockedCall = CountDownLatch(if (blockCall == null) 0 else 1)
 
         override fun rasterize(request: HistoryRasterRequest, isCanceled: () -> Boolean): HistoryRasterResult {
             val call = callCount.incrementAndGet()
+            keys += request.key
             if (call == blockCall) {
                 blockedCallStarted.countDown()
                 releaseBlockedCall.await(2, TimeUnit.SECONDS)

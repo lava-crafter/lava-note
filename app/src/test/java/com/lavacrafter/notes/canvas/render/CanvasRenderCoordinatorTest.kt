@@ -217,6 +217,40 @@ class CanvasRenderCoordinatorTest {
     }
 
     @Test
+    fun aBurstOfWorkerCompletionsFromBothLayersBatchesIntoOnePlanCycleAndOneInvalidate() {
+        val fixture = fixture(withPdf = true)
+        val pdf = RecordingParticipant(CanvasRenderResourceKind.Pdf, setOf(CanvasRenderResourceKind.Pdf))
+        val ink = RecordingParticipant(CanvasRenderResourceKind.InkHistory, setOf(CanvasRenderResourceKind.InkHistory))
+        fixture.coordinator.register(pdf)
+        fixture.coordinator.register(ink)
+        fixture.coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+        fixture.runFrames()
+        fixture.invalidations.clear()
+
+        val worker = Thread {
+            repeat(20) {
+                fixture.coordinator.dispatch(CanvasRenderEvent.ResourceReady(fixture.pdfIdentity(), CanvasRenderWorkClass.VisibleExact))
+                fixture.coordinator.dispatch(CanvasRenderEvent.ResourceReady(fixture.historyIdentity(), CanvasRenderWorkClass.VisibleExact))
+            }
+        }
+        worker.start()
+        worker.join(5_000)
+        fixture.runUi()
+        fixture.runFrames()
+
+        assertEquals(2, pdf.cycles)
+        assertEquals(2, ink.cycles)
+        assertEquals(20, pdf.events.last().size)
+        assertEquals(20, ink.events.last().size)
+        assertEquals(listOf(setOf(CanvasRenderResourceKind.Pdf, CanvasRenderResourceKind.InkHistory)), fixture.invalidations)
+        fixture.runUi()
+        fixture.runFrames()
+        assertEquals("nothing further is scheduled once the burst is applied", 2, pdf.cycles)
+        assertEquals(1, fixture.invalidations.size)
+    }
+
+    @Test
     fun validPdfResourceReadyReachesPdfParticipantAndInvalidatesPdf() {
         val fixture = fixture(withPdf = true)
         val participant = RecordingParticipant(

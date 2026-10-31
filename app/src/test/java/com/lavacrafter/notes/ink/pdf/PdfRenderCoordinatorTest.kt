@@ -467,6 +467,77 @@ class PdfRenderCoordinatorTest {
     }
 
     @Test
+    fun budgetDeniedRetryOfARenderErrorWaitsForReleaseWithoutSpinningTheWakeup() {
+        val clockReads = AtomicInteger(0)
+        val allocator = RenderMemoryAllocator(capBytes = 1_024L)
+        val blocker = allocator.registerConsumer("retry-spin-blocker")
+        val rasterizer = FakeRasterizer(results = ArrayDeque(listOf(PdfBackendRenderResult.RenderError())))
+        val coordinator = PdfRenderCoordinator(
+            rasterizer = rasterizer,
+            baseCacheBytes = 8L * 1_024L,
+            highCacheBytes = 8L * 1_024L,
+            uptimeMillis = { clockReads.incrementAndGet(); System.currentTimeMillis() },
+            failureCooldownMs = 100L,
+            memoryAllocator = allocator,
+            memoryOwnerId = "retry-spin-pdf",
+        )
+        val high = highRequest(0)
+        var held: RenderMemoryAllocator.Lease? = null
+        try {
+            coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(high)))
+            assertTrue(eventually { coordinator.failure(high.key) != null })
+            held = (blocker.reserve(RenderMemoryAllocator.Request(
+                "retry-spin-blocker", "other-pane", "other", RenderMemoryAllocator.ResourceKind.HIGH,
+                RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH, "1000", 1L, allocator.capBytes,
+                residency = RenderMemoryAllocator.Residency.RESIDENT, tag = "held", reclaimable = false,
+            )) as RenderMemoryAllocator.Reservation.Granted).lease
+            assertTrue(eventually { coordinator.snapshot().degradedState?.reason == PdfDegradedReason.GLOBAL_BUDGET })
+
+            val before = clockReads.get()
+            Thread.sleep(300L)
+            assertTrue("a budget-blocked retry must wait for the release callback, not poll the clock " +
+                "(${clockReads.get() - before} reads in 300 ms)", clockReads.get() - before <= 10)
+            assertEquals(1, rasterizer.callCount.get())
+
+            blocker.release(held!!)
+            held = null
+            assertTrue(eventually { coordinator.state(high.key) == PdfRasterState.CACHED })
+            assertEquals(2, rasterizer.callCount.get())
+        } finally {
+            held?.let(blocker::release)
+            coordinator.close()
+            blocker.close()
+        }
+    }
+
+    @Test
+    fun pressureReplanPendingKeepsARenderErrorRetryQuietUntilDemandIsRepublished() {
+        val clockReads = AtomicInteger(0)
+        val rasterizer = FakeRasterizer(results = ArrayDeque(listOf(
+            PdfBackendRenderResult.RenderError(), PdfBackendRenderResult.OutOfMemory)))
+        val coordinator = coordinator(rasterizer, uptime = { clockReads.incrementAndGet(); System.currentTimeMillis() },
+            cooldownMs = 100L)
+        val failed = highRequest(0)
+        val oom = highRequest(1)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(failed, oom)))
+            assertTrue(eventually { coordinator.failure(oom.key) != null && !coordinator.snapshot().let { it.queuedHighCount + it.renderingHighCount > 0 } })
+            Thread.sleep(150L)
+
+            val before = clockReads.get()
+            Thread.sleep(300L)
+            assertTrue("a pressure-blocked retry must wait for the republished demand " +
+                "(${clockReads.get() - before} clock reads in 300 ms)", clockReads.get() - before <= 10)
+            assertEquals(2, rasterizer.callCount.get())
+
+            coordinator.publishDemand(PdfTileDemand(2L, visibleHigh = listOf(failed, oom)))
+            assertTrue(eventually { coordinator.state(failed.key) == PdfRasterState.CACHED && coordinator.state(oom.key) == PdfRasterState.CACHED })
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun clearDemandCancelsStationaryRetryWakeup() {
         val rasterizer = FakeRasterizer(results = ArrayDeque(listOf(PdfBackendRenderResult.RenderError())))
         val coordinator = coordinator(rasterizer, cooldownMs = 100L)
