@@ -85,18 +85,21 @@ internal class ProfileMemoryAcceptanceProbe(
                 fun number(value: Any?) = (value as? Number)?.toLong()
                 @Suppress("UNCHECKED_CAST") val a = row["allocator"] as Map<String, Any?>
                 @Suppress("UNCHECKED_CAST") val l = row["allocationLifetime"] as Map<String, Any?>
+                // A missing count still fails as unclosed; only a reported drop is an overflow.
+                val overflowCount = number(row["measurementOverflowCount"])
                 val closed = window.second == "closed" && row["accountingCoherent"] == true &&
                     row["collectionWindowStable"] == true &&
                     listOf("grantedBytes", "retiredBytes", "leaseCount").all { number(a[it]) == 0L } &&
                     listOf("actualAllocatedBytes", "delayedRetirementBytes").all { number(l[it]) == 0L } &&
                     number(l["allocationCount"]) != null && number(l["allocationCount"]) == number(l["physicalReleaseCount"]) &&
-                    listOf("pendingPersistenceJobs", "persistenceFailureEvents", "persistenceCancellationEvents",
-                        "measurementOverflowCount").all { number(row[it]) == 0L }
+                    listOf("pendingPersistenceJobs", "persistenceFailureEvents", "persistenceCancellationEvents")
+                        .all { number(row[it]) == 0L } && overflowCount != null
                 ProfileClosedStability.Sample(
                     row.getValue("collectionStartedAtNanos") as Long,
                     row.getValue("collectionEndedAtNanos") as Long,
                     row.getValue("nativeHeapAllocatedBytes") as Long,
-                    row.getValue("pssKb") as Long, row.getValue("graphicsKb") as Long, closed)
+                    row.getValue("pssKb") as Long, row.getValue("graphicsKb") as Long, closed,
+                    measurementOverflow = overflowCount != null && overflowCount != 0L)
             }
         }
 

@@ -1,7 +1,9 @@
 package com.lavacrafter.notes.ink.pdf
 
 import android.graphics.RectF
+import com.lavacrafter.notes.ink.rasterRegionsCover
 import com.lavacrafter.notes.model.PageLayout
+import com.lavacrafter.notes.performance.QualityRect
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -123,6 +125,50 @@ internal object PdfMotionPolicy {
             -> false
         }
     }
+
+    /**
+     * Resident HIGH may be finer than the bucket being planned by at most this linear factor and still
+     * serve a moving viewport. It covers a 6.75x to 10x pinch (1.48) without reaching for tiles whose
+     * count per planned tile grows without bound.
+     */
+    const val MAX_REUSE_LINEAR_OVERSAMPLING: Float = 2f
+
+    /**
+     * While moving with HIGH required (P7-D), a planned tile that resident HIGH of the same source,
+     * at least as fine as [selectedBucket], already covers is served by those tiles instead of a new
+     * raster at an intermediate bucket. The covering keys replace it in demand, so admission, trim and
+     * reclaim keep them; requesting the intermediate bucket over budget used to reclaim exactly these
+     * (Phase 7 §17.28, P7-D2 §17.33). Only the tile's part inside [visiblePageRect] must be covered;
+     * the rest is not demanded. A planned tile that is itself resident, or not fully covered, stays as
+     * planned. Order follows [planned]; no key appears twice.
+     */
+    fun reuseResidentHighWhileMoving(
+        planned: List<PdfHighTileKey>,
+        pageRect: PdfPageTileRect,
+        visiblePageRect: PdfPageTileRect,
+        selectedBucket: PdfScaleBucketId,
+        requiredScale: Float,
+        isResident: (PdfHighTileKey) -> Boolean,
+        residentIntersecting: (PdfPageTileRect) -> List<PdfHighTileKey>,
+    ): List<PdfHighTileKey> {
+        val maxScale = requiredScale * MAX_REUSE_LINEAR_OVERSAMPLING
+        val keys = LinkedHashSet<PdfHighTileKey>()
+        planned.forEach { key ->
+            val tile = PdfTilePlanner.tileRect(pageRect, key)?.intersection(visiblePageRect)
+            if (tile == null || isResident(key)) { keys += key; return@forEach }
+            val finer = residentIntersecting(tile).filter { candidate ->
+                candidate.identity == key.identity && candidate.sourceRevision == key.sourceRevision &&
+                    candidate.scaleBucketId >= selectedBucket && candidate.scaleBucketId.rasterScale <= maxScale
+            }
+            val covered = rasterRegionsCover(tile.qualityRect(),
+                finer.mapNotNull { PdfTilePlanner.tileRect(pageRect, it)?.qualityRect() })
+            if (covered) keys += finer else keys += key
+        }
+        return keys.toList()
+    }
+
+    private fun PdfPageTileRect.qualityRect() =
+        QualityRect(left.toDouble(), top.toDouble(), right.toDouble(), bottom.toDouble())
 }
 
 /**

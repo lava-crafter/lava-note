@@ -903,6 +903,41 @@ class PdfRenderCoordinatorTest {
         }
     }
 
+    /**
+     * P7-D2 (Phase 7 §17.28, §17.33): a moving demand at an intermediate bucket over the process budget
+     * reclaims the finer resident tile that already covers the view; demanding that resident tile instead
+     * keeps it and rasters nothing.
+     */
+    @Test
+    fun overBudgetIntermediateDemandReclaimsFinerResidentButReusingItKeepsIt() {
+        for (reuse in listOf(false, true)) {
+            val allocator = RenderMemoryAllocator(capBytes = 1_536L)
+            val rasterizer = FakeRasterizer()
+            val coordinator = PdfRenderCoordinator(rasterizer, baseCacheBytes = 8L * 1_024L, highCacheBytes = 8L * 1_024L,
+                memoryAllocator = allocator, memoryOwnerId = "reuse-$reuse")
+            val finer = highRequest(0, PdfScaleBucketId(1_250))
+            val intermediate = highRequest(0)
+            try {
+                coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(finer)))
+                assertTrue(eventually { coordinator.state(finer.key) == PdfRasterState.CACHED })
+                coordinator.publishDemand(PdfTileDemand(2L, visibleHigh = listOf(if (reuse) finer else intermediate)))
+                if (reuse) {
+                    Thread.sleep(100L)
+                    assertEquals(PdfRasterState.CACHED, coordinator.state(finer.key))
+                    assertEquals(PdfRasterState.ABSENT, coordinator.state(intermediate.key))
+                    assertEquals("reusing a resident tile rasters nothing", 1, rasterizer.callCount.get())
+                } else {
+                    assertTrue(eventually { coordinator.state(intermediate.key) == PdfRasterState.CACHED })
+                    assertEquals(PdfRasterState.ABSENT, coordinator.state(finer.key))
+                }
+                assertTrue(allocator.snapshot().grantedBytes <= allocator.capBytes)
+            } finally {
+                coordinator.close()
+            }
+            assertEquals(0L, allocator.snapshot().grantedBytes)
+        }
+    }
+
     @Test
     fun runningLowReleasesOtherBucketsAndCriticalAlsoReleasesAdjacentBases() {
         val rasterizer = FakeRasterizer()

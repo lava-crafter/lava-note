@@ -6,6 +6,8 @@ internal class ProfileClosedStability {
         val startedAtNanos: Long, val endedAtNanos: Long,
         val nativeBytes: Long, val pssKb: Long, val graphicsKb: Long,
         val resourcesClosed: Boolean,
+        /** Bounded measurement evidence was dropped; reported apart from resources (Phase 7 §17.32). */
+        val measurementOverflow: Boolean = false,
     )
 
     private val captures = linkedMapOf<Int, Map<String, Any?>>()
@@ -37,6 +39,7 @@ internal class ProfileClosedStability {
                 sample.endedAtNanos > deadline || returnedAt > deadline -> "not-stable-within-5s"
                 samples.size > 1 && sample.startedAtNanos <= samples[samples.lastIndex - 1].endedAtNanos -> "sample-order"
                 !sample.resourcesClosed -> "closed-resources-changed"
+                sample.measurementOverflow -> "measurement-overflow"
                 sample.nativeBytes <= 0 || sample.pssKb <= 0 || sample.graphicsKb < 0 -> "invalid-memory-reading"
                 else -> null
             }

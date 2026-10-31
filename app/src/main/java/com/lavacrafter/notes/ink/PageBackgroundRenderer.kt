@@ -426,6 +426,10 @@ class PageBackgroundRenderer internal constructor(
             pdfPressureReason = null
         }
         val selectedBucket = retainedPressureBucket ?: normalBucket
+        // Only the motion states P7-D opened to visible HIGH reuse finer resident tiles (§17.33);
+        // settled and near motion still request the exact bucket.
+        val reuseResidentHigh = state.pdfMotion.highRequiredWhileMoving && state.pdfMotion.state in setOf(
+            PdfViewportMotionState.FAR_OR_FAST_MOVE, PdfViewportMotionState.ZOOM_UNSETTLED)
         val guardDirection = pdfGuardDirection(state.scrollDirection)
         val visiblePageIndices = visiblePageSpecs.map { spec -> spec.index }
 
@@ -463,6 +467,17 @@ class PageBackgroundRenderer internal constructor(
                 PdfRasterRequest.highTile(key, data.sourceFile, pageLocal)
             }
             visibleHigh += when {
+                motionPlan.enqueueNewVisibleHigh && reuseResidentHigh -> PdfMotionPolicy.reuseResidentHighWhileMoving(
+                    planned = planned.visibleTileKeys,
+                    pageRect = pageLocal,
+                    visiblePageRect = visibleLocal,
+                    selectedBucket = selectedBucket,
+                    requiredScale = requiredScale,
+                    isResident = { coordinator.getHigh(it) != null },
+                    residentIntersecting = { tile ->
+                        coordinator.highCoverage(identity, sourceRevision, pageLocal, tile).map { it.key }
+                    },
+                ).map { key -> PdfRasterRequest.highTile(key, data.sourceFile, pageLocal) }
                 motionPlan.enqueueNewVisibleHigh -> plannedVisibleHigh
                 motionPlan.retainPendingVisibleHigh -> PdfMotionPolicy.pendingVisibleHigh(
                     planned = plannedVisibleHigh,

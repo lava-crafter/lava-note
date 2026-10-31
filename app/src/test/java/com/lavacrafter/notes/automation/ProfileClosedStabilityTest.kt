@@ -97,7 +97,13 @@ class ProfileClosedStabilityTest {
         assertEquals("closed-resources-changed", reopened.first["failureReason"])
         val invalid = run(values = { _, now -> sample(now, graphics = -1) })
         assertEquals("invalid-memory-reading", invalid.first["failureReason"])
-        listOf(late, slow, reopened, invalid).forEach { assertEquals(1, it.second.size) }
+        val overflow = run(values = { _, now -> sample(now).copy(measurementOverflow = true) })
+        assertEquals("measurement-overflow", overflow.first["failureReason"])
+        assertEquals(false, overflow.first["stable"])
+        // An unclosed resource is the stronger fact and keeps its own reason.
+        val both = run(values = { _, now -> sample(now, closed = false).copy(measurementOverflow = true) })
+        assertEquals("closed-resources-changed", both.first["failureReason"])
+        listOf(late, slow, reopened, invalid, overflow, both).forEach { assertEquals(1, it.second.size) }
     }
 
     @Test fun errorsPropagateWithoutRetryAndDuplicateCycleIsRefused() = runBlocking {

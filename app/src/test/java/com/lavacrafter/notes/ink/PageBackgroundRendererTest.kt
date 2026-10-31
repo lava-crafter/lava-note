@@ -219,6 +219,81 @@ class PageBackgroundRendererTest {
         }
     }
 
+    /** P7-D2 (Phase 7 §17.33): a pinch through an intermediate bucket keeps demanding resident finer HIGH. */
+    @Test
+    fun zoomingWithHighRequiredDemandsResidentFinerTilesInsteadOfAnIntermediateBucket() {
+        val context = RuntimeEnvironment.getApplication()
+        val root = File(context.cacheDir, "pdf-zoom-reuse").apply { deleteRecursively(); mkdirs() }
+        val store = NoteContentFileStore(context, root)
+        File(store.noteDir(7L), "pdf/source.pdf").apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(1, 2, 3)) }
+        val rastered = java.util.Collections.synchronizedList(mutableListOf<PdfRasterRequest>())
+        val coordinator = PdfRenderCoordinator(
+            rasterizer = object : PdfRasterizer {
+                override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult {
+                    rastered += request
+                    return PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
+                }
+            },
+            baseCacheBytes = 8L * 1024L * 1024L,
+            highCacheBytes = 32L * 1024L * 1024L,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+        val renderer = PageBackgroundRenderer(context) { _, _ -> coordinator }
+        val identity = PdfPageIdentity(7L, "pdf/source.pdf", 0)
+        val layout = com.lavacrafter.notes.model.PageLayout.build(
+            pageContents = listOf(PageContentData(pageIndex = 0, type = PageContentType.PDF,
+                sourcePath = "pdf/source.pdf", sourcePageWidth = 612f, sourcePageHeight = 792f)),
+            defaultPageWidthPx = 612f, defaultPageHeightPx = 792f, pageGapPx = 0f,
+        )
+        val settledAt10 = InkHistoryRenderState(
+            drawingData = null, hiddenStrokeIds = emptySet(),
+            canvasConfig = com.lavacrafter.notes.model.CanvasConfig(), canvasDimensions = Size(100, 100),
+            pageLayout = layout, pageGapPx = 0f,
+            viewportTransform = com.lavacrafter.notes.model.CanvasViewportTransform(10f, 0f, 0f),
+            renderScaleBucket = 10f, viewportRect = RectF(0f, 0f, 10f, 10f), stableRenderScale = 10f,
+            rasterTargetScale = 10f, contentRevision = 1L, noteId = 7L, activeBranchId = "main",
+            noteContentFileStore = store, pageBackgroundRenderer = renderer,
+        )
+        val zoomingAt8 = settledAt10.copy(
+            viewportTransform = com.lavacrafter.notes.model.CanvasViewportTransform(8.2f, 0f, 0f),
+            viewportRect = RectF(0f, 0f, 12.2f, 12.2f), rasterTargetScale = 8.2f, viewportGeneration = 1L,
+            pdfMotion = com.lavacrafter.notes.ink.pdf.PdfViewportMotionSnapshot.Settled.copy(
+                state = PdfViewportMotionState.ZOOM_UNSETTLED, highRequiredWhileMoving = true),
+        )
+        fun waitCached(keys: Set<com.lavacrafter.notes.ink.pdf.PdfHighTileKey>): Boolean {
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (System.currentTimeMillis() < deadline) {
+                if (keys.all { coordinator.getHigh(it) != null }) return true
+                Thread.sleep(10L)
+            }
+            return false
+        }
+        try {
+            renderer.scheduleViewport(settledAt10)
+            val fine = coordinator.visibleHighKeys(identity)
+            assertTrue(fine.isNotEmpty() && fine.all { it.scaleBucketId.rasterScale == 10f })
+            assertTrue(waitCached(fine))
+            val rasteredBefore = rastered.size
+
+            renderer.scheduleViewport(zoomingAt8)
+            val reused = coordinator.visibleHighKeys(identity)
+            assertEquals("moving demand keeps the resident 10x tiles that cover the view", fine, reused)
+            Thread.sleep(50L)
+            assertEquals("no intermediate HIGH is rastered", 0,
+                rastered.drop(rasteredBefore).count { it.key is com.lavacrafter.notes.ink.pdf.PdfHighTileKey })
+
+            // Settled at the same scale still asks for the exact bucket.
+            renderer.scheduleViewport(zoomingAt8.copy(viewportGeneration = 2L,
+                pdfMotion = com.lavacrafter.notes.ink.pdf.PdfViewportMotionSnapshot.Settled))
+            val settled = coordinator.visibleHighKeys(identity)
+            assertTrue("settled demand uses the exact bucket: $settled",
+                settled.isNotEmpty() && settled.all { it.scaleBucketId == PdfScaleBucketPolicy.select(8.2f) })
+        } finally {
+            renderer.close()
+            root.deleteRecursively()
+        }
+    }
+
     @Test
     fun subTileViewportSamplesDoNotChangePdfRasterWork() {
         val source = File("/notes/7/pdf/document.pdf")

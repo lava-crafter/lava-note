@@ -2185,11 +2185,12 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 val valid = ready && states.all { profileScaleMatches(it["scale"], scale.toDouble()) &&
                     (it["visibleStrokeCount"] as? Number)?.toInt() == density }
                 checkpoint(sessions, valid, mapOf("requestedScale" to scale, "actualVisibleDensity" to states.map { it["visibleStrokeCount"] }))
+                // A full visible cycle can exceed the recorder's bounded task queue, and the
+                // four stages together reached it at 3pane x 5000 (Phase 7 §17.32). Spool after
+                // every stage, so the last spool still precedes the real edit burst; the
+                // segment exporter retains pending targets and the current committed frame.
+                writeMeasurementCheckpoint()
             }
-            // A full visible cycle can exceed the recorder's bounded task queue.
-            // Spool every pre-edit task before the real edit burst; the existing
-            // segment exporter retains pending targets and the current committed frame.
-            writeMeasurementCheckpoint()
             probe.enter(cycle, "edit")
             nativeConstructionCounter?.enter(cycle, "edit")
             // Edit the displayed high-scale content before returning to the 1x lifecycle.
