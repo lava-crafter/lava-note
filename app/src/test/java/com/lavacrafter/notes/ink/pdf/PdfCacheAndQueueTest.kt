@@ -50,6 +50,20 @@ class PdfCacheAndQueueTest {
     }
 
     @Test
+    fun visibleHighTilesAreNotQueuedBehindTheirPageBase() {
+        val queue = PdfRasterQueue()
+        val source = File(identity.sourcePath)
+        val base = request(PdfBaseKey(identity, revision), source)
+        val high = request(highKey(0), source)
+
+        queue.offer(base, PdfRasterPriority.VISIBLE_BASE, demandRevision = 1L)
+        queue.offer(high, PdfRasterPriority.VISIBLE_HIGH, demandRevision = 1L)
+
+        assertEquals(high.key, queue.poll()?.key)
+        assertEquals(base.key, queue.poll()?.key)
+    }
+
+    @Test
     fun highCacheEvictsGuardBeforeOlderNonGuard() {
         val guard = PdfBitmapRecycleGuard()
         val cache = PdfHighTileCache(bitmapBytes(4) * 2L, guard)

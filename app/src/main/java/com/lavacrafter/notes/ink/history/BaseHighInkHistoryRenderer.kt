@@ -276,7 +276,7 @@ internal class BaseHighInkHistoryRenderer(
         if (mutationKind.isBoundedTransition && currentScene != null) provenMutationIdentities += currentScene.identity
 
         val motionState = HistoryMotionPolicy.stateFor(state.viewportInteraction, state.deferCacheMisses)
-        val motionPlan = HistoryMotionPolicy.planFor(motionState, state.historySmallPan)
+        val motionPlan = HistoryMotionPolicy.planFor(motionState, state.historySmallPan, state.highRequiredWhileMoving)
         val requestedHighBucket = stableScaleBucket.select(
             requiredScale = if (mutationKind.isRemovalRepair) maxOf(state.rasterTargetScale ?: state.stableRenderScale, state.viewportTransform.safeScale)
                 else state.rasterTargetScale ?: state.stableRenderScale,

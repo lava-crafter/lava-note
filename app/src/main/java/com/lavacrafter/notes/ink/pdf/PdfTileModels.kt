@@ -14,9 +14,11 @@ internal enum class PdfRasterState {
     CACHED,
 }
 
+// Visible HIGH tiles (about 2 ms each) run before a whole-page BASE (27-42 ms), so a demand batch is not
+// held behind its fallback (Phase 7 P7-D, §17.15).
 internal enum class PdfRasterPriority(val order: Int) {
-    VISIBLE_BASE(0),
-    VISIBLE_HIGH(1),
+    VISIBLE_HIGH(0),
+    VISIBLE_BASE(1),
     GUARD_HIGH(2),
     NEAR_PAGE_BASE(3),
 }

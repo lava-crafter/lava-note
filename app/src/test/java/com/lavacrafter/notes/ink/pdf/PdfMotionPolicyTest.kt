@@ -29,6 +29,19 @@ class PdfMotionPolicyTest {
     }
 
     @Test
+    fun sharedQualityKeepsVisibleHighWhileFarFastOrZoomingButNotWhileInking() {
+        listOf(PdfViewportMotionState.FAR_OR_FAST_MOVE, PdfViewportMotionState.ZOOM_UNSETTLED).forEach { state ->
+            val plan = PdfMotionPolicy.planFor(state, highRequiredWhileMoving = true)
+            assertTrue(plan.enqueueNewVisibleHigh)
+            assertEquals(PdfTileGuardPolicy.NONE, plan.guardPolicy)
+            assertFalse(plan.prefetchAdjacentBase)
+        }
+        assertFalse(PdfMotionPolicy.planFor(PdfViewportMotionState.FAR_OR_FAST_MOVE).enqueueNewVisibleHigh)
+        assertFalse(PdfMotionPolicy.planFor(PdfViewportMotionState.REALTIME_INK, highRequiredWhileMoving = true)
+            .enqueueNewVisibleHigh)
+    }
+
+    @Test
     fun unsettledPinchKeepsOneStableBucketUntilItSettles() {
         val buckets = PdfStableScaleBucket()
         val initial = buckets.selectForScheduling(1f, holdStableBucket = false)

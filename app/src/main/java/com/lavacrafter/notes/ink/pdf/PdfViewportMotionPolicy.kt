@@ -21,6 +21,12 @@ data class PdfViewportMotionSnapshot(
     val pageDistance: Int,
     val screenfulDistance: Float,
     val pagesPerSecond: Float,
+    /**
+     * The shared tracker's quality class still requires visible HIGH (High or NearHigh) while far, fast or
+     * zooming; only the far-fast scrollbar viewport is exempt (Phase 7 P7-D, §17.15). The standalone tracker
+     * leaves it false.
+     */
+    val highRequiredWhileMoving: Boolean = false,
 ) {
     companion object {
         val Settled = PdfViewportMotionSnapshot(
@@ -48,7 +54,11 @@ internal data class PdfMotionPlan(
  * Cached HIGH is a draw-path concern and is therefore never required by this demand plan.
  */
 internal object PdfMotionPolicy {
-    fun planFor(state: PdfViewportMotionState, speculativeWorkAllowed: Boolean = true): PdfMotionPlan {
+    fun planFor(
+        state: PdfViewportMotionState,
+        speculativeWorkAllowed: Boolean = true,
+        highRequiredWhileMoving: Boolean = false,
+    ): PdfMotionPlan {
         val plan = when (state) {
         PdfViewportMotionState.SETTLED -> PdfMotionPlan(
             enqueueNewVisibleHigh = true,
@@ -72,14 +82,14 @@ internal object PdfMotionPolicy {
             prefetchAdjacentBase = false,
         )
         PdfViewportMotionState.FAR_OR_FAST_MOVE -> PdfMotionPlan(
-            enqueueNewVisibleHigh = false,
+            enqueueNewVisibleHigh = highRequiredWhileMoving,
             retainPendingVisibleHigh = false,
             guardPolicy = PdfTileGuardPolicy.NONE,
             holdStableScaleBucket = false,
             prefetchAdjacentBase = false,
         )
         PdfViewportMotionState.ZOOM_UNSETTLED -> PdfMotionPlan(
-            enqueueNewVisibleHigh = false,
+            enqueueNewVisibleHigh = highRequiredWhileMoving,
             retainPendingVisibleHigh = false,
             guardPolicy = PdfTileGuardPolicy.NONE,
             holdStableScaleBucket = true,

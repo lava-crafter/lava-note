@@ -51,15 +51,20 @@ internal object HistoryMotionPolicy {
         else -> HistoryMotionState.SETTLED
     }
 
-    fun planFor(state: HistoryMotionState, smallPan: Boolean = false): HistoryMotionPlan = when (state) {
+    fun planFor(
+        state: HistoryMotionState,
+        smallPan: Boolean = false,
+        highRequiredWhileMoving: Boolean = false,
+    ): HistoryMotionPlan = when (state) {
         HistoryMotionState.SETTLED -> HistoryMotionPlan(true, true, true, false)
         // Small, reliably slow pans may prefetch one bounded ring; medium and far-slow pans
         // promote only visible tiles without waiting for UP.
         HistoryMotionState.PAN -> HistoryMotionPlan(true, smallPan, false, true)
+        // Fast and zooming motion still owe NearHigh unless the far-fast scrollbar exemption applies (P7-D).
         HistoryMotionState.FAST_MOVE,
         HistoryMotionState.ZOOM_UNSETTLED,
-        HistoryMotionState.REALTIME_INK,
-        -> HistoryMotionPlan(false, false, false, true)
+        -> HistoryMotionPlan(highRequiredWhileMoving, false, false, true)
+        HistoryMotionState.REALTIME_INK -> HistoryMotionPlan(false, false, false, true)
     }
 }
 

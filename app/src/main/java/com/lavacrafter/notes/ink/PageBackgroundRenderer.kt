@@ -408,6 +408,7 @@ class PageBackgroundRenderer internal constructor(
             speculativeWorkAllowed = state.prefetchEnvironment.runtimeActive &&
                 !state.prefetchEnvironment.powerSaveMode &&
                 state.prefetchEnvironment.thermalLevel == HistoryPrefetchThermalLevel.Normal,
+            highRequiredWhileMoving = state.pdfMotion.highRequiredWhileMoving,
         )
         val normalBucket = pdfStableScaleBucket.selectForScheduling(
             requiredPhysicalScale = requiredScale,

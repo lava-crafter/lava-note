@@ -36,6 +36,17 @@ class HistoryScaleAndMotionPolicyTest {
     }
 
     @Test
+    fun sharedQualityKeepsVisibleHighWhileFastOrZoomingButNotWhileInking() {
+        listOf(HistoryMotionState.ZOOM_UNSETTLED, HistoryMotionState.FAST_MOVE).forEach { state ->
+            val plan = HistoryMotionPolicy.planFor(state, highRequiredWhileMoving = true)
+            assertTrue(plan.enqueueVisibleHigh)
+            assertFalse(plan.includeHighGuard)
+            assertFalse(plan.includeAdjacentBase)
+        }
+        assertFalse(HistoryMotionPolicy.planFor(HistoryMotionState.REALTIME_INK, highRequiredWhileMoving = true).enqueueVisibleHigh)
+    }
+
+    @Test
     fun settledCreatesVisibleHighGuardAndAdjacentBase() {
         val plan = HistoryMotionPolicy.planFor(HistoryMotionState.SETTLED)
 

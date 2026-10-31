@@ -68,6 +68,7 @@ import com.lavacrafter.notes.ink.pdf.PdfViewportMotionSnapshot
 import com.lavacrafter.notes.ink.history.HistoryContentIdentity
 import com.lavacrafter.notes.ink.history.HistoryMovingQualityPolicy
 import com.lavacrafter.notes.ink.history.HistorySceneSnapshotFactory
+import com.lavacrafter.notes.canvas.render.CanvasMotionQuality
 import com.lavacrafter.notes.canvas.render.CanvasRenderContext
 import com.lavacrafter.notes.canvas.render.CanvasRenderEvent
 import com.lavacrafter.notes.canvas.render.CanvasRenderResourceKind
@@ -1121,6 +1122,7 @@ class HistoryCanvasView : View {
             viewportScaleUnsettled = viewportScaleUnsettled,
             pdfViewportId = pdfViewportId,
             pdfMotion = pdfMotion,
+            highRequiredWhileMoving = pdfMotion.highRequiredWhileMoving,
             deferCacheMisses = isRealtimeInputActive(),
             onCacheMissDeferred = ::scheduleDeferredHistoryCatchUp,
             onRenderedStrokeIds = onRenderedStrokeIds,
@@ -1410,6 +1412,7 @@ class HistoryCanvasView : View {
             viewportScaleUnsettled = viewportScaleUnsettled,
             pdfViewportId = pdfViewportId,
             pdfMotion = pdfMotion,
+            highRequiredWhileMoving = pdfMotion.highRequiredWhileMoving,
             deferCacheMisses = isRealtimeInputActive(),
             onCacheMissDeferred = ::scheduleDeferredHistoryCatchUp,
             onHistoryGapRecoveryProgress = ::scheduleHistoryGapRecoveryProgress,
@@ -1585,6 +1588,7 @@ class HistoryCanvasView : View {
                 rasterTargetScale = context.motion.rasterTargetScale,
                 historyRenderScaleBucket = context.motion.rasterTargetScale,
                 deferCacheMisses = safeMotion.state == CanvasViewportMotionState.RealtimeInk,
+                highRequiredWhileMoving = context.motion.quality != CanvasMotionQuality.LatestScrollbarViewport,
             )
             val terminal = context.motion.state == CanvasViewportMotionState.Settled &&
                 ((event as? CanvasRenderEvent.Batch)?.events ?: listOf(event)).any { it is CanvasRenderEvent.InteractionEnded }
@@ -2182,6 +2186,7 @@ class HistoryCanvasView : View {
             },
             screenfulDistance = shared.screenfulDistance,
             pagesPerSecond = kotlin.math.abs(shared.documentVelocityY) / localPageHeight,
+            highRequiredWhileMoving = shared.quality != CanvasMotionQuality.LatestScrollbarViewport,
         )
     }
 
