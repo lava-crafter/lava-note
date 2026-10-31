@@ -333,6 +333,8 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 isTransforming = renderState.isTransforming,
                 zoomUnsettled = renderState.historyZoomGestureActive,
                 runtimeState = renderState.runtimeState,
+                // Any recomposition re-runs this block, e.g. the scrollbar fading out after a stop.
+                renderInputsChanged = backgroundChanged || historyChanged,
             )
             if (!renderState.runtimeActive) {
                 // Keep retained inputs current without scheduling work for a hidden tab.

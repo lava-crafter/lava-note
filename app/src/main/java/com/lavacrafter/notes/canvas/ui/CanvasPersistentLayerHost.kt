@@ -360,6 +360,7 @@ internal class CanvasPersistentLayerHost(
         isTransforming: Boolean,
         zoomUnsettled: Boolean,
         runtimeState: CanvasRuntimeState,
+        renderInputsChanged: Boolean = true,
     ) {
         this.runtimeState = runtimeState
         if (!runtimeState.renderingActive) {
@@ -379,6 +380,7 @@ internal class CanvasPersistentLayerHost(
         } else {
             CanvasRenderEvent.ScenePublished(snapshot)
         }
+        val previousScene = lastDispatchedScene
         lastDispatchedScene = snapshot
         CanvasPerformanceMetrics.measurement?.takeIf { it.traceArmed }
             ?.renderDispatchTraced(measurementOwnerId, event::class.java.simpleName, snapshot.generation.value)
@@ -428,12 +430,16 @@ internal class CanvasPersistentLayerHost(
         ) {
             lastStoppedMotionSignature = null
         }
+        if (CanvasPerformanceMetrics.measurement != null && previousScene == snapshot && lastMotionInput == motionInput) {
+            CanvasPerformanceMetrics.measurement?.renderDispatchCounted(
+                if (renderInputsChanged) "repeat-with-view-input-change" else "repeat-coalescible")
+        }
         lastMotionInput = motionInput
         // New-input evidence comes from the actual admission/ink/fast-scroll callbacks. A
         // delayed Compose isTransforming flag is not a new gesture and must not invalidate a
         // stop that was already published by the production terminal callback.
         measurementIdentity()?.let { CanvasPerformanceMetrics.measurement?.updateIdentity(it, "dispatch") }
-        renderCoordinator.dispatch(event = event, motionInput = motionInput)
+        renderCoordinator.dispatch(event = event, motionInput = motionInput, coalesceUnchanged = !renderInputsChanged)
         if (lastDispatchedInteracting == true && !isTransforming) {
             renderCoordinator.dispatch(CanvasRenderEvent.InteractionEnded, motionInput)
         }

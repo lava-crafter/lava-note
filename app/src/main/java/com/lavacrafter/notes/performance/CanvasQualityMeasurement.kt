@@ -489,6 +489,12 @@ internal class CanvasMeasurementRecorder(
 
     private class DisplayedPane(val frameToken: Long, val drawnAtNanos: Long, val committedAtNanos: Long, val pane: PaneQualityFrame)
 
+    private val renderDispatchCounts = sortedMapOf<String, Long>()
+    /** A render-state dispatch repeating the previous scene and motion input, by kind (Phase 7 §17.14). */
+    @Synchronized fun renderDispatchCounted(kind: String) {
+        renderDispatchCounts[kind] = (renderDispatchCounts[kind] ?: 0L) + 1L
+    }
+
     @Synchronized fun armTrace(armed: Boolean) {
         traceArmed = armed
         if (!armed) return
@@ -917,6 +923,7 @@ internal class CanvasMeasurementRecorder(
             "tasks" to tasks.toList(), "workloads" to workloads.toList(), "overflowCount" to overflowCount,
             "coldViews" to coldViews.values.map { it.toMap() },
             "pageDemands" to pageDemands.toList(), "pageDemandOverflowCount" to pageDemandOverflowCount,
+            "renderDispatchCounts" to renderDispatchCounts.toMap(),
             "measurementCost" to mapOf("sampleCount" to sampleCount, "totalNanos" to totalCostNanos,
                 "maxNanos" to maxCostNanos, "retainedBytesEstimate" to
                     (frames.values.sumOf { 128L + it.panes.sumOf { pane -> 256L + pane.layers.size * 256L } } +

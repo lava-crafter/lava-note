@@ -222,6 +222,14 @@ class JointCanvasPerformanceMetricsTest {
         assertEquals(1, (r.traceSince(0)["identityChanges"] as List<*>).size)
     }
 
+    @Test fun repeatedRenderDispatchesAreCountedByKind() {
+        val r = recorder(identity())
+        assertEquals(emptyMap<String, Long>(), r.snapshot()["renderDispatchCounts"])
+        r.renderDispatchCounted("repeat-coalescible"); r.renderDispatchCounted("repeat-coalescible")
+        r.renderDispatchCounted("repeat-with-view-input-change")
+        assertEquals(mapOf("repeat-coalescible" to 2L, "repeat-with-view-input-change" to 1L), r.snapshot()["renderDispatchCounts"])
+    }
+
     @Test fun lifecycleFrameRejectsMissingInvalidUnknownAndNonfiniteContent() {
         val id = identity(); val expected = listOf(mapOf<String, Any?>("ownerId" to id.ownerId,
             "noteId" to id.noteId, "branchId" to id.branchId, "contentRevision" to id.contentRevision))

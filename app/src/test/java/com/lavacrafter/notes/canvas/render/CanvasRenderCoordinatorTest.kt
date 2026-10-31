@@ -417,6 +417,56 @@ class CanvasRenderCoordinatorTest {
     }
 
     @Test
+    fun viewportDispatchRepeatingTheLastPlanIsCoalescedOnlyWhenTheCallerSaysItsInputsAreUnchanged() {
+        val fixture = fixture(withPdf = true)
+        val participant = RecordingParticipant(CanvasRenderResourceKind.InkHistory)
+        fixture.coordinator.register(participant)
+        fixture.coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+        assertEquals(1, participant.cycles)
+
+        // An unrelated recomposition (the scrollbar fading out after a stop) re-runs the host update.
+        fixture.coordinator.dispatch(CanvasRenderEvent.ViewportChanged(fixture.scene), fixture.motionInput, coalesceUnchanged = true)
+        fixture.runUi()
+        assertEquals(1, participant.cycles)
+
+        fixture.coordinator.dispatch(CanvasRenderEvent.ViewportChanged(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+        assertEquals("View inputs changed: the same scene and motion must still be planned", 2, participant.cycles)
+
+        val moved = fixture.motionInput.copy(viewportRect = RectF(0f, 10f, 100f, 110f))
+        fixture.coordinator.dispatch(CanvasRenderEvent.ViewportChanged(fixture.scene), moved, coalesceUnchanged = true)
+        fixture.runUi()
+        assertEquals(3, participant.cycles)
+        assertEquals(RectF(0f, 10f, 100f, 110f), participant.lastMotion?.currentViewportRect)
+    }
+
+    @Test
+    fun coalescingStillResolvesMotionAndARuntimeChangeForcesTheNextPlan() {
+        val fixture = fixture(withPdf = true)
+        val resolved = mutableListOf<CanvasViewportMotionSnapshot>()
+        val coordinator = CanvasRenderCoordinator(fixture.ui::addLast, fixture.frames::addLast, fixture.invalidations::add,
+            onMotionResolved = { resolved += it })
+        val participant = RecordingParticipant(CanvasRenderResourceKind.Pdf)
+        coordinator.register(participant)
+        coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+        coordinator.dispatch(CanvasRenderEvent.ViewportChanged(fixture.scene), fixture.motionInput, coalesceUnchanged = true)
+        fixture.runUi()
+        assertEquals(1, participant.cycles)
+        assertEquals("Views clear their shared motion on every input pass; it must be reinstalled", 2, resolved.size)
+
+        coordinator.setRuntimeState(CanvasRuntimeState.VisibleUnfocused)
+        coordinator.dispatch(CanvasRenderEvent.ViewportChanged(fixture.scene), fixture.motionInput, coalesceUnchanged = true)
+        fixture.runUi()
+        assertEquals(2, participant.cycles)
+
+        coordinator.dispatch(CanvasRenderEvent.ViewportChanged(fixture.scene), fixture.motionInput, coalesceUnchanged = true,
+            immediate = true)
+        assertEquals("A terminal flush is never coalesced", 3, participant.cycles)
+    }
+
+    @Test
     fun runtimePolicySuspendsOnlyWhenNotVisible() {
         assertEquals(CanvasRuntimeState.VisibleFocused, CanvasRuntimeState.resolve(visible = true, focused = true))
         assertEquals(CanvasRuntimeState.VisibleUnfocused, CanvasRuntimeState.resolve(visible = true, focused = false))
