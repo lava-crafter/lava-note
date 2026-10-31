@@ -295,6 +295,85 @@ class PageBackgroundRendererTest {
     }
 
     @Test
+    fun pdfLookaheadBandOnlyForMovingStatesThatOweHighAndOnlyAheadOfTheMotion() {
+        val viewport = RectF(0f, 400f, 1_000f, 800f)
+        fun band(state: PdfViewportMotionState, required: Boolean = true, speculative: Boolean = true,
+                 direction: com.lavacrafter.notes.ink.pdf.PdfTileGuardDirection = com.lavacrafter.notes.ink.pdf.PdfTileGuardDirection.BOTTOM) =
+            com.lavacrafter.notes.ink.pdf.PdfMotionPolicy.lookaheadBand(viewport, state, required, speculative, direction)?.let {
+                listOf(it.left, it.top, it.right, it.bottom)
+            }
+
+        assertEquals(listOf(0f, 800f, 1_000f, 900f), band(PdfViewportMotionState.FAR_OR_FAST_MOVE))
+        assertEquals(listOf(0f, 300f, 1_000f, 400f), band(PdfViewportMotionState.MEDIUM_MOVE, direction = com.lavacrafter.notes.ink.pdf.PdfTileGuardDirection.TOP))
+        listOf(
+            band(PdfViewportMotionState.SETTLED), band(PdfViewportMotionState.SMALL_MOVE),
+            band(PdfViewportMotionState.ZOOM_UNSETTLED), band(PdfViewportMotionState.REALTIME_INK),
+            band(PdfViewportMotionState.FAR_OR_FAST_MOVE, required = false),
+            band(PdfViewportMotionState.FAR_OR_FAST_MOVE, speculative = false),
+            band(PdfViewportMotionState.FAR_OR_FAST_MOVE, direction = com.lavacrafter.notes.ink.pdf.PdfTileGuardDirection.NONE),
+        ).forEach { assertEquals(null, it) }
+    }
+
+    /** P7-G (Phase 7 §17.36): a fling toward the next page plans its entering band before it is visible. */
+    @Test
+    fun movingTowardTheNextPagePlansItsEnteringBandAsGuardHigh() {
+        val context = RuntimeEnvironment.getApplication()
+        val root = File(context.cacheDir, "pdf-lookahead").apply { deleteRecursively(); mkdirs() }
+        val store = NoteContentFileStore(context, root)
+        File(store.noteDir(7L), "pdf/source.pdf").apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(1, 2, 3)) }
+        val rastered = java.util.Collections.synchronizedList(mutableListOf<PdfRasterRequest>())
+        val coordinator = PdfRenderCoordinator(
+            rasterizer = object : PdfRasterizer {
+                override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult {
+                    rastered += request
+                    return PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
+                }
+            },
+            baseCacheBytes = 8L * 1024L * 1024L,
+            highCacheBytes = 32L * 1024L * 1024L,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+        val renderer = PageBackgroundRenderer(context) { _, _ -> coordinator }
+        val pages = (0..1).map { index ->
+            PageContentData(pageIndex = index, type = PageContentType.PDF, sourcePath = "pdf/source.pdf",
+                sourcePageIndex = index, sourcePageWidth = 612f, sourcePageHeight = 792f)
+        }
+        val layout = com.lavacrafter.notes.model.PageLayout.build(pageContents = pages,
+            defaultPageWidthPx = 612f, defaultPageHeightPx = 792f, pageGapPx = 0f)
+        val moving = InkHistoryRenderState(
+            drawingData = null, hiddenStrokeIds = emptySet(),
+            canvasConfig = com.lavacrafter.notes.model.CanvasConfig(), canvasDimensions = Size(612, 400),
+            pageLayout = layout, pageGapPx = 0f,
+            viewportTransform = com.lavacrafter.notes.model.CanvasViewportTransform(1f, 0f, -380f),
+            renderScaleBucket = 1f, viewportRect = RectF(0f, 380f, 612f, 780f), stableRenderScale = 1f,
+            rasterTargetScale = 1f, contentRevision = 1L, noteId = 7L, activeBranchId = "main",
+            noteContentFileStore = store, pageBackgroundRenderer = renderer,
+            scrollDirection = ScrollDirection.Down,
+            pdfMotion = com.lavacrafter.notes.ink.pdf.PdfViewportMotionSnapshot.Settled.copy(
+                state = PdfViewportMotionState.FAR_OR_FAST_MOVE, highRequiredWhileMoving = true),
+        )
+        val nextPage = PdfPageIdentity(7L, "pdf/source.pdf", 1)
+        fun nextPageHigh() = rastered.count { (it.key as? com.lavacrafter.notes.ink.pdf.PdfHighTileKey)?.identity == nextPage }
+        fun settle(): Boolean {
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (System.currentTimeMillis() < deadline) {
+                if (nextPageHigh() > 0) return true
+                Thread.sleep(10L)
+            }
+            return false
+        }
+        try {
+            renderer.scheduleViewport(moving)
+            assertTrue("page 1 is not visible", coordinator.visibleHighKeys(nextPage).isEmpty())
+            assertTrue("its entering band is rastered as guard HIGH", settle())
+            assertTrue("no BASE for the band", rastered.none { it.key == PdfBaseKey(nextPage, it.key.sourceRevision) })
+        } finally {
+            renderer.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun subTileViewportSamplesDoNotChangePdfRasterWork() {
         val source = File("/notes/7/pdf/document.pdf")
         val revision = PdfSourceRevision(source.absolutePath, 1_024L, 200L)

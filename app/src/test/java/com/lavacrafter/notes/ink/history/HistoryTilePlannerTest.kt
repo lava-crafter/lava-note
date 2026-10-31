@@ -103,6 +103,36 @@ class HistoryTilePlannerTest {
     }
 
     @Test
+    fun lookaheadBandPlansGuardHighOnThePageTheMotionEntersNext() {
+        val scene = scene(pageCount = 2)
+        val viewport = HistoryRect(100f, 600f, 400f, 980f)
+        val band = HistoryMotionPolicy.lookaheadBand(viewport, HistoryMotionState.FAST_MOVE, false, true, true,
+            com.lavacrafter.notes.ink.ScrollDirection.Down)!!
+        fun plan(includeVisibleHigh: Boolean) = HistoryTilePlanner.plan(
+            scene = scene,
+            viewport = viewport,
+            targetHighBucket = HistoryScaleBucketId(1_000),
+            includeVisibleHigh = includeVisibleHigh,
+            guardPolicy = HistoryHighGuardPolicy.NONE,
+            includeAdjacentBase = false,
+            completionStamp = stamp,
+            demandRevision = 1L,
+            lookaheadBand = band,
+        )
+
+        val demand = plan(includeVisibleHigh = true)
+
+        assertEquals(setOf(0L), demand.visibleHigh.map { it.key.pageIdentity.pageId }.toSet())
+        assertTrue("the next page is not visible yet but its entering band is planned",
+            demand.guardHigh.any { it.key.pageIdentity.pageId == 1L })
+        assertTrue(demand.guardHigh.all { it.priority == HistoryRasterPriority.GUARD_HIGH })
+        assertTrue(demand.guardHigh.none { it.key in demand.visibleHighKeys })
+        assertEquals(demand.guardHigh.size, demand.guardHighKeys.size)
+        assertTrue("no BASE for the band", demand.visibleBase.none { it.key.pageIdentity.pageId == 1L })
+        assertTrue("no band work while visible HIGH is not owed", plan(includeVisibleHigh = false).guardHigh.isEmpty())
+    }
+
+    @Test
     fun smallVisibleSetPlansOnlyTheSurroundingRingWithUnchangedRequestGeometry() {
         val scene = scene(pageCount = 1)
         val page = scene.pages.single()

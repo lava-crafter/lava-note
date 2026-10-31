@@ -2,6 +2,7 @@ package com.lavacrafter.notes.ink.history
 
 import com.lavacrafter.notes.ink.HistoryViewportInteraction
 import com.lavacrafter.notes.ink.HistoryViewportMotion
+import com.lavacrafter.notes.ink.ScrollDirection
 import com.lavacrafter.notes.canvas.render.CanvasViewportMotionSnapshot
 import com.lavacrafter.notes.canvas.render.CanvasViewportMotionState
 import kotlin.math.hypot
@@ -65,6 +66,32 @@ internal object HistoryMotionPolicy {
         HistoryMotionState.ZOOM_UNSETTLED,
         -> HistoryMotionPlan(highRequiredWhileMoving, false, false, true)
         HistoryMotionState.REALTIME_INK -> HistoryMotionPlan(false, false, false, true)
+    }
+
+    /** Same bounded fraction as PDF's [com.lavacrafter.notes.ink.pdf.PdfMotionPolicy.LOOKAHEAD_VIEWPORT_FRACTION]. */
+    const val LOOKAHEAD_VIEWPORT_FRACTION: Float = 0.25f
+
+    /**
+     * The band just past the viewport edge the motion is heading to (P7-G, Phase 7 §17.36), or null.
+     * Only the moving states P7-D opened to visible HIGH plan one; a small pan keeps its own ring.
+     */
+    fun lookaheadBand(
+        viewport: HistoryRect,
+        state: HistoryMotionState,
+        smallPan: Boolean,
+        highRequiredWhileMoving: Boolean,
+        speculativeWorkAllowed: Boolean,
+        direction: ScrollDirection,
+    ): HistoryRect? {
+        if (!highRequiredWhileMoving || !speculativeWorkAllowed) return null
+        if (state != HistoryMotionState.FAST_MOVE && !(state == HistoryMotionState.PAN && !smallPan)) return null
+        val depth = viewport.height * LOOKAHEAD_VIEWPORT_FRACTION
+        if (!(depth > 0f)) return null
+        return when (direction) {
+            ScrollDirection.None -> null
+            ScrollDirection.Up -> HistoryRect(viewport.left, viewport.top - depth, viewport.right, viewport.top)
+            ScrollDirection.Down -> HistoryRect(viewport.left, viewport.bottom, viewport.right, viewport.bottom + depth)
+        }
     }
 }
 

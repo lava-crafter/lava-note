@@ -609,6 +609,32 @@ class HistoryRenderCoordinatorTest {
     }
 
     @Test
+    fun zoomOutDrawAtTargetReleasesFinerFallbackProtectionButKeepsItResident() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = coordinator(rasterizer)
+        val fine = highRequest(content, 0, HistoryScaleBucketId(1_250))
+            .copy(renderScale = 1.25f, widthPx = 5, heightPx = 5, coreBitmapRect = HistoryPixelRect(0, 0, 5, 5))
+        val target = highRequest(content, 0, HistoryScaleBucketId(1_000))
+        try {
+            coordinator.publishDemand(demand(1L, listOf(fine)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(fine.key) })
+            acknowledge(coordinator, fine.key.pageIdentity, fine.coreDocumentRect, setOf(fine.key))
+            coordinator.publishDemand(demand(2L, listOf(target)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(target.key) })
+            assertTrue(fine.key in coordinator.highPresentation().fallbackKeys)
+            val protectedBefore = coordinator.displayProtectedBytes()
+
+            acknowledge(coordinator, target.key.pageIdentity, target.coreDocumentRect, setOf(target.key))
+
+            assertFalse("a draw meeting the target replaces finer coverage", fine.key in coordinator.highPresentation().fallbackKeys)
+            assertTrue(coordinator.displayProtectedBytes() < protectedBefore)
+            assertNotNull("released, not freed: a return can reuse it", coordinator.getHigh(fine.key as HistoryHighKey))
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun visibleHighSetLargerThanBudgetPreservesDesiredDemandInExplicitDegradedState() {
         val rasterizer = FakeRasterizer()
         val coordinator = HistoryRenderCoordinator(

@@ -357,6 +357,7 @@ internal class HistoryRenderCoordinator(
             displayedCurrentHighKeys = displayedCurrentHighKeys + currentHigh
             val dirty = if (mutationTransitionKind.isRemovalRepair)
                 demand.mutationDirtyBoundsByPageId[token.page.pageId].orEmpty() else emptyList()
+            val target = coverageTargetScaleLocked(demand)
             fun replaced(key: HistoryRasterKey): Boolean {
                 if (key in successful || !key.pageIdentity.sameStablePage(token.page)) return false
                 val snapshot = when (key) {
@@ -366,7 +367,8 @@ internal class HistoryRenderCoordinator(
                 val visible = snapshot.coreDocumentRect.intersection(token.viewport) ?: return true
                 val safe = remainingHistoryRects(listOf(visible), if (key.pageIdentity != token.page) dirty else emptyList())
                 if (!safe.exact) return false
-                val sourceScale = snapshot.renderScale
+                // A source finer than the target is replaced by draws that meet the target (P7-D3).
+                val sourceScale = minOf(snapshot.renderScale, target ?: snapshot.renderScale)
                 val replacements = validDraws.filter { it.key.pageIdentity == token.page }.flatMap { draw ->
                     val replacementSnapshot = when (val replacement = draw.key) {
                         is HistoryHighKey -> highCache.get(replacement)
@@ -380,11 +382,17 @@ internal class HistoryRenderCoordinator(
             }
             val retired = (displayProtectedKeys + fallbackHighKeys + continuityBaseKeys)
                 .filterTo(linkedSetOf(), ::replaced)
+            // Finer retired sources lose protection but stay resident as reclaimable cache, so a
+            // return to their scale can still reuse them.
+            val finer = if (target == null) emptySet() else retired.filterTo(linkedSetOf()) { key ->
+                key is HistoryHighKey && (highCache.get(key)?.renderScale ?: 0f) >
+                    target + com.lavacrafter.notes.ink.HistoryTileQualityContract.DENSITY_EPSILON
+            }
             displayProtectedKeys = (displayProtectedKeys - retired) + successful
             fallbackHighKeys = fallbackHighKeys - retired.filterIsInstance<HistoryHighKey>().toSet()
             continuityBaseKeys = continuityBaseKeys - retired.filterIsInstance<HistoryBaseKey>().toSet()
             if (retired.isNotEmpty()) {
-                highCache.invalidate { it in retired && it !in demand.requestsByKey }
+                highCache.invalidate { it in retired && it !in finer && it !in demand.requestsByKey }
                 baseCache.invalidate { it in retired && it !in demand.requestsByKey }
             }
             val canFinish = mutationTransitionKind.isBoundedTransition && fallbackHighKeys.isEmpty() &&
@@ -1367,6 +1375,10 @@ internal class HistoryRenderCoordinator(
         }
     }
 
+    /** The renderer's draw order uses the same target, so protection follows what is drawn. */
+    private fun coverageTargetScaleLocked(demand: HistoryTileDemand): Float? = demand.targetHighBucket.rasterScale
+        .takeIf { mutationTransitionKind == HistoryMutationKind.NONE && demand.mutationKind == HistoryMutationKind.NONE }
+
     private fun protectedHighKeysLocked(): Set<HistoryHighKey> =
         currentDemand?.visibleHighKeys.orEmpty() + displayProtectedKeys.filterIsInstance<HistoryHighKey>()
 
@@ -1390,7 +1402,7 @@ internal class HistoryRenderCoordinator(
                 demand.mutationDirtyBoundsByPageId[page.pageId].orEmpty() else emptyList()
             val candidates = (highCache.intersecting(page, bounds) + fallbackHighKeys.filter {
                 it.pageIdentity.sameStablePage(page) }.mapNotNull(highCache::get)).distinctBy { it.key }
-                .sortedWith(compareByDescending<HistoryBitmapSnapshot<HistoryHighKey>> { it.renderScale }
+                .sortedWith(historyCoverageOrder(coverageTargetScaleLocked(demand))
                     .thenByDescending { it.key.pageIdentity == page })
             val claimed = mutableListOf<HistoryRect>()
             candidates.forEach { snapshot ->

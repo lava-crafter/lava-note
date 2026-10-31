@@ -28,6 +28,8 @@ internal object HistoryTilePlanner {
         mutationKind: HistoryMutationKind = HistoryMutationKind.NONE,
         mutationDirtyBoundsByPageId: Map<Long, List<HistoryRect>> = emptyMap(),
         appendStrokeIds: Set<Int> = emptySet(),
+        /** The band the motion enters next (P7-G, Phase 7 §17.36); its pages need not be visible yet. */
+        lookaheadBand: HistoryRect? = null,
     ): HistoryTileDemand {
         val visiblePages = scene.pages.filter { it.identity.documentRect.intersects(viewport) }
         val visibleBase = visiblePages.map { page ->
@@ -64,6 +66,18 @@ internal object HistoryTilePlanner {
                     completionStamp,
                     scene.invertYAxis,
                 )
+            }
+        } else {
+            emptyList()
+        } + if (includeVisibleHigh && lookaheadBand != null) {
+            // Guard HIGH at the target bucket after every visible request; no BASE for the band.
+            val demanded = linkedSetOf<HistoryHighKey>()
+            scene.pages.filter { it.identity.documentRect.intersects(lookaheadBand) }.flatMap { page ->
+                highRequests(page, lookaheadBand, targetHighBucket, HistoryRasterPriority.GUARD_HIGH,
+                    completionStamp, scene.invertYAxis)
+            }.filter { request ->
+                val key = request.key as HistoryHighKey
+                key !in presentationHighKeys && demanded.add(key)
             }
         } else {
             emptyList()

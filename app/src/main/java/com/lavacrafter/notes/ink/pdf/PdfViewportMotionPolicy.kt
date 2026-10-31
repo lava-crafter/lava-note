@@ -127,6 +127,35 @@ internal object PdfMotionPolicy {
     }
 
     /**
+     * While moving with HIGH required, the band of this height (a fraction of the viewport) just ahead
+     * of the motion is planned as guard HIGH, across page boundaries (P7-G, Phase 7 §17.36). It is a
+     * fixed, bounded guard, not a velocity prediction.
+     */
+    const val LOOKAHEAD_VIEWPORT_FRACTION: Float = 0.25f
+
+    /**
+     * The document band just past the viewport edge the motion is heading to, or null when no band is
+     * owed: only the moving states P7-D opened to visible HIGH plan one (P7-G, §17.36).
+     */
+    fun lookaheadBand(
+        viewport: RectF,
+        state: PdfViewportMotionState,
+        highRequiredWhileMoving: Boolean,
+        speculativeWorkAllowed: Boolean,
+        direction: PdfTileGuardDirection,
+    ): RectF? {
+        if (!highRequiredWhileMoving || !speculativeWorkAllowed) return null
+        if (state != PdfViewportMotionState.MEDIUM_MOVE && state != PdfViewportMotionState.FAR_OR_FAST_MOVE) return null
+        val depth = viewport.height() * LOOKAHEAD_VIEWPORT_FRACTION
+        if (!(depth > 0f)) return null
+        return when (direction) {
+            PdfTileGuardDirection.NONE -> null
+            PdfTileGuardDirection.TOP -> RectF(viewport.left, viewport.top - depth, viewport.right, viewport.top)
+            PdfTileGuardDirection.BOTTOM -> RectF(viewport.left, viewport.bottom, viewport.right, viewport.bottom + depth)
+        }
+    }
+
+    /**
      * Resident HIGH may be finer than the bucket being planned by at most this linear factor and still
      * serve a moving viewport. It covers a 6.75x to 10x pinch (1.48) without reaching for tiles whose
      * count per planned tile grows without bound.

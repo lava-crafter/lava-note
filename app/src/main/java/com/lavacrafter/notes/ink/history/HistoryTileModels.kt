@@ -385,6 +385,19 @@ internal data class HistoryBitmapSnapshot<K : HistoryRasterKey>(
     val isDrawable: Boolean get() = bitmap?.isRecycled == false
 }
 
+/**
+ * Which resident HIGH tile owns a pixel. Without a target the highest density wins. With one
+ * (P7-D3), any tile at or above it meets the contract, so the closest bucket wins and finer
+ * leftovers of a zoom-out stop being drawn and pinned; below the target the highest density wins.
+ */
+internal fun historyCoverageOrder(targetScale: Float?): Comparator<HistoryBitmapSnapshot<HistoryHighKey>> {
+    if (targetScale == null) return compareByDescending { it.renderScale }
+    fun meets(snapshot: HistoryBitmapSnapshot<HistoryHighKey>) =
+        snapshot.renderScale + com.lavacrafter.notes.ink.HistoryTileQualityContract.DENSITY_EPSILON >= targetScale
+    return compareBy<HistoryBitmapSnapshot<HistoryHighKey>> { if (meets(it)) 0 else 1 }
+        .thenBy { if (meets(it)) it.renderScale else -it.renderScale }
+}
+
 internal data class HistoryResourceReady(
     val key: HistoryRasterKey,
     val demandRevision: Long,

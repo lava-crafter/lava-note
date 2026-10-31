@@ -5,6 +5,7 @@ import com.lavacrafter.notes.canvas.render.CanvasViewportMotionSnapshot
 import com.lavacrafter.notes.canvas.render.CanvasViewportMotionState
 import com.lavacrafter.notes.ink.HistoryViewportInteraction
 import com.lavacrafter.notes.ink.HistoryViewportMotion
+import com.lavacrafter.notes.ink.ScrollDirection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -23,6 +24,22 @@ class HistoryScaleAndMotionPolicyTest {
         assertEquals(HistoryScaleBucketId(10_000), HistoryScaleBucketPolicy.select(20f))
         assertEquals(HistoryScaleBucketId(8_437), HistoryScaleBucketPolicy.select(8f))
         assertEquals(HistoryScaleBucketId(10_000), HistoryScaleBucketPolicy.select(10f))
+    }
+
+    @Test
+    fun lookaheadBandOnlyForMovingStatesThatOweHighAndOnlyAheadOfTheMotion() {
+        val viewport = HistoryRect(0f, 400f, 1_000f, 800f)
+        fun band(state: HistoryMotionState, smallPan: Boolean = false, required: Boolean = true,
+                 speculative: Boolean = true, direction: ScrollDirection = ScrollDirection.Down) =
+            HistoryMotionPolicy.lookaheadBand(viewport, state, smallPan, required, speculative, direction)
+
+        assertEquals(HistoryRect(0f, 800f, 1_000f, 900f), band(HistoryMotionState.FAST_MOVE))
+        assertEquals(HistoryRect(0f, 300f, 1_000f, 400f), band(HistoryMotionState.PAN, direction = ScrollDirection.Up))
+        listOf(
+            band(HistoryMotionState.SETTLED), band(HistoryMotionState.ZOOM_UNSETTLED), band(HistoryMotionState.REALTIME_INK),
+            band(HistoryMotionState.PAN, smallPan = true), band(HistoryMotionState.FAST_MOVE, required = false),
+            band(HistoryMotionState.FAST_MOVE, speculative = false), band(HistoryMotionState.FAST_MOVE, direction = ScrollDirection.None),
+        ).forEach { assertEquals(null, it) }
     }
 
     @Test

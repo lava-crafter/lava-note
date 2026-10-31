@@ -403,11 +403,12 @@ class PageBackgroundRenderer internal constructor(
         )
         pdfPlannedTileEdgePx = highTileEdgePx
         val requiredScale = PdfRenderScalePolicy.targetScale(state.rasterTargetScale ?: state.stableRenderScale)
+        val speculativeWorkAllowed = state.prefetchEnvironment.runtimeActive &&
+            !state.prefetchEnvironment.powerSaveMode &&
+            state.prefetchEnvironment.thermalLevel == HistoryPrefetchThermalLevel.Normal
         val motionPlan = PdfMotionPolicy.planFor(
             state.pdfMotion.state,
-            speculativeWorkAllowed = state.prefetchEnvironment.runtimeActive &&
-                !state.prefetchEnvironment.powerSaveMode &&
-                state.prefetchEnvironment.thermalLevel == HistoryPrefetchThermalLevel.Normal,
+            speculativeWorkAllowed = speculativeWorkAllowed,
             highRequiredWhileMoving = state.pdfMotion.highRequiredWhileMoving,
         )
         val normalBucket = pdfStableScaleBucket.selectForScheduling(
@@ -510,6 +511,35 @@ class PageBackgroundRenderer internal constructor(
                 visiblePageRect = visibleLocal,
                 visibleHighWorkingSetBytes = plannedVisibleHigh.sumOf(PdfRasterRequest::estimatedBytes),
             ))
+        }
+
+        // The band the motion enters next, including pages not yet visible (P7-G, §17.36): planned at the
+        // selected bucket as guard HIGH, after every visible request. No BASE and no draw plan for it.
+        PdfMotionPolicy.lookaheadBand(viewport, state.pdfMotion.state, state.pdfMotion.highRequiredWhileMoving,
+            speculativeWorkAllowed, guardDirection)?.let { band ->
+            val demandedHigh = (visibleHigh + guardHigh).mapTo(HashSet()) { it.key }
+            layout.visiblePageSpecs(band).forEach { spec ->
+                val data = resolvePageRequestData(state, spec.index) ?: return@forEach
+                val bandDocument = RectF(data.pageRectDocument)
+                if (!bandDocument.intersect(band)) return@forEach
+                val pageLocal = PdfPageTileRect(0f, 0f, data.pageRectLocal.width(), data.pageRectLocal.height())
+                val bandLocal = PdfPageTileRect(
+                    left = bandDocument.left - data.pageRectDocument.left,
+                    top = bandDocument.top - data.pageRectDocument.top,
+                    right = bandDocument.right - data.pageRectDocument.left,
+                    bottom = bandDocument.bottom - data.pageRectDocument.top,
+                )
+                PdfTilePlanner.plan(
+                    pageRect = pageLocal,
+                    visiblePageRect = bandLocal,
+                    identity = PdfPageIdentity(noteId, data.sourcePath, data.sourcePageIndex),
+                    sourceRevision = data.sourceRevision,
+                    scaleBucketId = selectedBucket,
+                    fixedTileEdgePx = highTileEdgePx,
+                ).visibleTileKeys.forEach { key ->
+                    if (demandedHigh.add(key)) guardHigh += PdfRasterRequest.highTile(key, data.sourceFile, pageLocal)
+                }
+            }
         }
 
         if (motionPlan.prefetchAdjacentBase) {

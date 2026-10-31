@@ -291,6 +291,8 @@ internal class BaseHighInkHistoryRenderer(
             reuseContextSignature = state.historyCoverageReuseContextSignature,
         )
         val revision = demandRevision.incrementAndGet()
+        val lookaheadBand = HistoryMotionPolicy.lookaheadBand(viewport, motionState, state.historySmallPan,
+            state.highRequiredWhileMoving, state.prefetchEnvironment.allowsSpeculativeWork, state.scrollDirection)
         // Lower buckets must not end a clear removal repair by replacing it with blurry pixels.
         val candidateBuckets = if (mutationKind.isRemovalRepair) listOf(requestedHighBucket)
             else feasibleBucketCandidates(requestedHighBucket)
@@ -311,6 +313,7 @@ internal class BaseHighInkHistoryRenderer(
                 mutationKind = mutationKind,
                 mutationDirtyBoundsByPageId = mutationAnalysis?.dirtyBoundsByPageId.orEmpty(),
                 appendStrokeIds = mutationAnalysis?.appendStrokeIds.orEmpty(),
+                lookaheadBand = lookaheadBand,
             )
         }.firstOrNull { candidate ->
             val visibleBytes = candidate.visibleHigh.sumOf(HistoryRasterRequest::estimatedBytes)
@@ -429,7 +432,9 @@ internal class BaseHighInkHistoryRenderer(
                 base.renderScale + HistoryTileQualityContract.DENSITY_EPSILON >= (demand?.minimumRepairScale ?: 0f)) {
                 confirmationPlan(base, page, viewport, currentRects, dirty)
             }
-            highDraws(current, fallback, dirty, page.identity).forEach { draw ->
+            highDraws(current, fallback, dirty, page.identity, targetScale = demand?.takeIf {
+                presentation.mutationKind == HistoryMutationKind.NONE && it.mutationKind == HistoryMutationKind.NONE
+            }?.targetHighBucket?.rasterScale).forEach { draw ->
                 confirmationPlan(draw.snapshot, page, viewport, draw.excluded, null)
             }
         }
@@ -595,7 +600,9 @@ internal class BaseHighInkHistoryRenderer(
                          else -> emptyList()
                      }
                      val selectedDraws = highDraws(highSnapshots, fallbackSnapshots, sourceExclusions,
-                         page.identity, viewport)
+                         page.identity, viewport, targetScale = currentDemand.targetHighBucket.rasterScale.takeIf {
+                             presentation.mutationKind == HistoryMutationKind.NONE &&
+                                 currentDemand.mutationKind == HistoryMutationKind.NONE })
                      val currentHighCoreRects = selectedDraws.filter { it.snapshot.key.pageIdentity == page.identity }
                          .map { it.snapshot.coreDocumentRect }
                     val highCoreRects = currentHighCoreRects + fallbackSnapshots.map { it.coreDocumentRect }
@@ -724,10 +731,12 @@ internal class BaseHighInkHistoryRenderer(
                             if (density + HistoryTileQualityContract.DENSITY_EPSILON <
                                 HistoryTileQualityContract.MIN_VISIBLE_EFFECTIVE_DENSITY
                             ) belowVisibleDensityFloorCount += 1
-                     }
-                     coordinator.acknowledgePresentationRegions(token, successfulPresentationDraws.orEmpty())
-                     successfulPresentationDraws = null
-                 }
+                        }
+                    }
+                    // Every draw of this page proves replacement together (P7-D3); acknowledging
+                    // inside the loop cleared the record after the first tile.
+                    coordinator.acknowledgePresentationRegions(token, successfulPresentationDraws.orEmpty())
+                    successfulPresentationDraws = null
                     if (measuredDenseRects != null) {
                         val region = page.identity.documentRect.intersection(viewport)
                         measuredHighCoverageComplete = measuredHighCoverageComplete && region != null &&
@@ -973,7 +982,10 @@ internal class BaseHighInkHistoryRenderer(
         val viewport = activeDrawViewport ?: return
         val clip = android.graphics.Rect()
         if (!canvas.getClipBounds(clip)) return
-        val clipRect = HistoryRect(clip.left.toFloat(), clip.top.toFloat(), clip.right.toFloat(), clip.bottom.toFloat())
+        // getClipBounds rounds to whole local (document) units, which shaves fractional tile edges
+        // and left every proof short of exact (P7-D3). The clips that matter are passed in; the
+        // integer bound, outset by one unit, only guards against an unexpected outer clip.
+        val clipRect = HistoryRect(clip.left - 1f, clip.top - 1f, clip.right + 1f, clip.bottom + 1f)
         val visible = snapshot.coreDocumentRect.intersection(viewport)?.intersection(clipRect) ?: return
         val regions = remainingHistoryRects(included?.mapNotNull { it.intersection(visible) } ?: listOf(visible), excluded)
         // Fragment overflow cannot create a false proof of replacement. Keep the source protected.
@@ -983,14 +995,18 @@ internal class BaseHighInkHistoryRenderer(
 
     private data class HighDraw(val snapshot: HistoryBitmapSnapshot<HistoryHighKey>, val excluded: List<HistoryRect>)
 
-    /** Highest content-valid density owns each pixel, not the requested/current bucket. */
+    /**
+     * Highest content-valid density owns each pixel, not the requested/current bucket, unless a
+     * target is given: then the closest tile at or above it does ([historyCoverageOrder]).
+     */
     private fun highDraws(current: List<HistoryBitmapSnapshot<HistoryHighKey>>,
                           fallback: List<HistoryBitmapSnapshot<HistoryHighKey>>,
                            dirty: List<HistoryRect>, page: HistoryPageIdentity,
-                           viewport: HistoryRect = preparedViewport ?: page.documentRect): List<HighDraw> {
+                           viewport: HistoryRect = preparedViewport ?: page.documentRect,
+                           targetScale: Float? = null): List<HighDraw> {
         val claimed = mutableListOf<HistoryRect>()
         return (current + fallback).distinctBy { it.key }.filter { it.isDrawable }
-            .sortedWith(compareByDescending<HistoryBitmapSnapshot<HistoryHighKey>> { it.renderScale }
+            .sortedWith(historyCoverageOrder(targetScale)
                 .thenByDescending { it.key.pageIdentity == page })
              .mapNotNull { snapshot ->
                  val invalid = if (snapshot.key.pageIdentity == page) emptyList() else dirty
