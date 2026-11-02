@@ -15,6 +15,7 @@ internal enum class HistoryHighGuardPolicy {
 internal object HistoryTilePlanner {
     internal const val HIGH_RENDER_PADDING_PX = 32
     private const val MAX_BASE_DIMENSION_PX = 2_048
+    private const val MAX_REUSE_LINEAR_OVERSAMPLING = 2f
 
     fun plan(
         scene: HistoryInkSceneSnapshot,
@@ -114,6 +115,61 @@ internal object HistoryTilePlanner {
 
     fun visiblePages(scene: HistoryInkSceneSnapshot, viewport: HistoryRect): List<HistoryPageSnapshot> =
         scene.pages.filter { it.identity.documentRect.intersects(viewport) }
+
+    /**
+     * A warm zoom must not allocate an intermediate grid over already sufficient resident ink.
+     * Put the contributing keys in demand, not a second protection pool: reset/settle can replace
+     * them normally (P7-D3). Partial, stale or excessively fine coverage keeps the original request.
+     */
+    fun reuseResidentHigh(
+        demand: HistoryTileDemand,
+        viewport: HistoryRect,
+        requiredScale: Float,
+        maxVisibleBytes: Long,
+        isResident: (HistoryHighKey) -> Boolean,
+        residentIntersecting: (HistoryPageIdentity, HistoryRect) -> List<HistoryHighKey>,
+    ): HistoryTileDemand {
+        if (demand.mutationKind != HistoryMutationKind.NONE || demand.visibleHigh.isEmpty()) return demand
+        val requests = linkedMapOf<HistoryRasterKey, HistoryRasterRequest>()
+        demand.visibleHigh.forEach { request ->
+            val key = request.key as HistoryHighKey
+            val visible = request.coreDocumentRect.intersection(viewport)
+            if (visible == null || isResident(key)) {
+                requests[key] = request
+                return@forEach
+            }
+            var remaining = listOf(visible)
+            val covering = mutableListOf<HistoryHighKey>()
+            for (candidate in residentIntersecting(key.pageIdentity, visible).distinct().filter {
+                it.pageIdentity == key.pageIdentity && it.scaleBucket >= demand.targetHighBucket &&
+                    it.scaleBucket.rasterScale <= requiredScale * MAX_REUSE_LINEAR_OVERSAMPLING
+            }.sortedBy { it.scaleBucket }) {
+                val core = coreRectFor(candidate) ?: continue
+                if (remaining.none(core::intersects)) continue
+                val next = remainingHistoryRects(remaining, listOf(core))
+                if (!next.exact) break
+                covering += candidate
+                remaining = next.rects
+                if (remaining.isEmpty()) break
+            }
+            if (remaining.isNotEmpty()) {
+                requests[key] = request
+            } else {
+                covering.forEach { resident ->
+                    requests.getOrPut(resident) {
+                        requestsForRange(request.page, resident.scaleBucket,
+                            TileRange(resident.tileX, resident.tileX, resident.tileY, resident.tileY),
+                            HistoryRasterPriority.VISIBLE_HIGH, request.completionStamp, request.invertYAxis).single()
+                    }
+                }
+            }
+        }
+        // Do not trade a feasible target for an oversized finer working set or lower the target.
+        if (requests.values.sumOf { it.estimatedBytes } > maxVisibleBytes) return demand
+        val keys = requests.keys.filterIsInstance<HistoryHighKey>().toSet()
+        return demand.copy(visibleHigh = requests.values.toList(), visiblePresentationHighKeys = keys,
+            guardHigh = demand.guardHigh.filter { it.key !in keys })
+    }
 
     /** Draw-time key lookup only: never create raster requests or enumerate an unbounded grid. */
     fun visibleHighKeys(

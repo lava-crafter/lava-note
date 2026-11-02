@@ -17,6 +17,7 @@ import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -37,6 +38,66 @@ class HistoryPinchResidencyTest {
     private val height = 800
     private val cx = 300f
     private val cy = 400f
+
+    @Test
+    fun secondPinchReusesResidentFinerCoverageInsteadOfRasteringAnIntermediateGrid() {
+        val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val data = DrawingData().apply {
+            var id = 1
+            for (x in 0 until 30) for (y in 0 until 40) strokes.add(stroke(id++, 20f * x, 20f * y))
+        }
+        val requests = java.util.Collections.synchronizedList(mutableListOf<HistoryRasterKey>())
+        val renderer = BaseHighInkHistoryRenderer(80L shl 20, 80L shl 20, transitionHeadroomBytes = 0,
+            rasterizer = HistoryRasterizer { request, canceled ->
+                requests += request.key
+                if (canceled()) HistoryRasterResult.StaleOrCanceled
+                else HistoryRasterResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888),
+                    request.page.strokesById.keys)
+            })
+        val coordinator = renderer.javaClass.getDeclaredField("coordinator").run { isAccessible = true; get(renderer) }
+            as HistoryRenderCoordinator
+        fun draw(s: InkHistoryRenderState) {
+            val frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            try { renderer.render(Canvas(frame), s) } finally { frame.recycle() }
+        }
+        fun settle(scale: Float) {
+            val s = state(data, background, scale, false)
+            renderer.prepare(s)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            repeat(2) { draw(s) }
+        }
+        try {
+            settle(10f)
+            settle(6.75f)
+            val zoom = state(data, background, 7.822f, true)
+            val viewport = HistoryRect.from(zoom.viewportRect!!)
+            val page = coordinator.highPresentation().currentKeys.first().pageIdentity
+            val finer = coordinator.highCoverage(page, viewport).filter { it.renderScale >= 8.437f }
+            assertTrue("test must start with resident finer coverage", remainingHistoryRects(listOf(viewport),
+                finer.map { it.coreDocumentRect }).let { it.exact && it.rects.isEmpty() })
+            requests.clear()
+            renderer.prepare(zoom)
+            assertEquals("warm zoom is ready without waiting for any intermediate raster", 0,
+                coordinator.snapshot().missingVisibleHighCount)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            assertEquals("a warm zoom must not allocate an already-covered intermediate grid", 0,
+                requests.count { it is HistoryHighKey && it.scaleBucket == HistoryScaleBucketId(8_437) })
+            draw(zoom)
+            settle(6.75f)
+            val current = coordinator.highPresentation()
+            val targetBytes = current.currentKeys.sumOf { coordinator.getHigh(it)?.allocationBytes ?: 0L }
+            assertTrue("reset must still unpin finer tiles", coordinator.displayProtectedBytes() <= targetBytes)
+            assertTrue("reset keeps finer tiles only as reclaimable cache",
+                coordinator.highCoverage(page, viewport).any { it.key.scaleBucket == HistoryScaleBucketId(10_000) })
+            coordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+            assertTrue("pressure may reclaim the finer cache after reset",
+                coordinator.highCoverage(page, viewport).none { it.key.scaleBucket == HistoryScaleBucketId(10_000) })
+            assertEquals("pressure retains the displayed target set", 0, coordinator.snapshot().missingVisibleHighCount)
+        } finally {
+            renderer.close()
+            background.close()
+        }
+    }
 
     @Test
     fun pinchAndResetProtectOnlyTheDrawnTargetSetAndKeepFinerTilesForReuse() {

@@ -335,7 +335,14 @@ internal class BaseHighInkHistoryRenderer(
             mutationDirtyBoundsByPageId = mutationAnalysis?.dirtyBoundsByPageId.orEmpty(),
             appendStrokeIds = mutationAnalysis?.appendStrokeIds.orEmpty(),
         )
-        demand = coordinator.publishDemand(planned.copy(
+        val reusable = if (motionState == HistoryMotionState.ZOOM_UNSETTLED && state.highRequiredWhileMoving &&
+            coordinator.mutationTransitionKind() == HistoryMutationKind.NONE) {
+            HistoryTilePlanner.reuseResidentHigh(planned, viewport, state.viewportTransform.safeScale,
+                coordinator.highCacheBudgetBytes(),
+                isResident = { coordinator.getHigh(it) != null },
+                residentIntersecting = { page, region -> coordinator.highCoverage(page, region).map { it.key } })
+        } else planned
+        demand = coordinator.publishDemand(reusable.copy(
             minimumRepairScale = if (mutationKind.isRemovalRepair) state.viewportTransform.safeScale else 0f,
         ), reusablePages)
         coordinator.measurementPublicationStage("history-demand-returned")
