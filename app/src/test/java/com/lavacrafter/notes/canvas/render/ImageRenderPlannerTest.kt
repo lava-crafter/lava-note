@@ -18,6 +18,13 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ImageRenderPlannerTest {
+    @Test fun croppedImageRequestsDensityForWholeSourceRatherThanVisibleWidth() {
+        val cropped = image(1L, 20f, width = 40f).copy(
+            crop = com.lavacrafter.notes.data.ImageCropRect(left = 0.9f),
+        )
+        val demand = plan(images = listOf(cropped), state = CanvasViewportMotionState.Settled)
+        assertTrue(demand.requiredRequests.single().key.bucket.maxDimensionPx >= 399)
+    }
 
     @Test
     fun visibleImageCreatesVisibleDemand() {

@@ -2,6 +2,7 @@ package com.lavacrafter.notes.ink
 
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.RectF
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.documentBounds
 import com.lavacrafter.notes.ink.image.ImageRasterBucket
@@ -56,8 +57,8 @@ internal class ImageObjectRenderer(
         }
         val sourceKey = ImageSourceKey.of(noteId, imageObject.sourcePath)
         val targetBucket = ImageRasterBucketPolicy.bucketFor(
-            documentWidth = imageObject.width,
-            documentHeight = imageObject.height,
+            documentWidth = imageObject.fullSourceWidth,
+            documentHeight = imageObject.fullSourceHeight,
             stableRenderScale = scale,
             cacheBudgetBytes = cacheBudgetBytes,
         )
@@ -68,14 +69,22 @@ internal class ImageObjectRenderer(
             val checkpoint = canvas.save()
             try {
                 canvas.rotate(imageObject.rotationDegrees, destination.centerX(), destination.centerY())
-                canvas.drawBitmap(bitmap, null, destination, bitmapPaint)
+                canvas.clipRect(destination)
+                val crop = imageObject.crop
+                val sourceDestination = RectF(
+                    destination.left - crop.left * imageObject.fullSourceWidth,
+                    destination.top - crop.top * imageObject.fullSourceHeight,
+                    destination.left + (1f - crop.left) * imageObject.fullSourceWidth,
+                    destination.top + (1f - crop.top) * imageObject.fullSourceHeight,
+                )
+                canvas.drawBitmap(bitmap, null, sourceDestination, bitmapPaint)
             } finally {
                 canvas.restoreToCount(checkpoint)
             }
             return if (collectObservation) ImageRenderObservation(
                 requiredMaxDimensionPx = max(
-                    kotlin.math.abs(imageObject.width * scale),
-                    kotlin.math.abs(imageObject.height * scale),
+                    kotlin.math.abs(imageObject.fullSourceWidth * scale),
+                    kotlin.math.abs(imageObject.fullSourceHeight * scale),
                 ),
                 targetMaxDimensionPx = targetBucket.maxDimensionPx,
                 presentedMaxDimensionPx = max(bitmap.width, bitmap.height),

@@ -85,8 +85,10 @@ internal fun rememberCanvasSelectionSession(
     transformStroke: (Stroke, android.graphics.Matrix) -> Stroke?,
     buildStrokeFromData: (StrokeData, Float, Float) -> Stroke?,
 ): CanvasSelectionSession {
+    val imageCropSession = remember(noteId, selectionController) { ImageCropSession() }
     val uiController = remember(
         noteId,
+        imageCropSession,
         selectionController,
         strokeSelectionState,
         historyCanvasViewProvider,
@@ -150,6 +152,7 @@ internal fun rememberCanvasSelectionSession(
             replaceImageObject = replaceImageObject,
             updateMathWidgetById = updateMathWidgetById,
             persistSelectionMutation = persistSelectionMutation,
+            imageCropSession = imageCropSession,
         )
     }
 

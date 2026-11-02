@@ -27,6 +27,16 @@ class MainActivityLassoToolSwitchE2eTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<MainActivity>()
 
+    @org.junit.Before fun prepareRequestedOrientation() {
+        com.lavacrafter.notes.prepareUiPhase2Orientation()
+        composeRule.waitForIdle()
+        com.lavacrafter.notes.assertUiPhase2Orientation()
+    }
+
+    @org.junit.After fun verifyRequestedOrientation() {
+        com.lavacrafter.notes.assertUiPhase2Orientation()
+    }
+
     @Test
     fun firstStylusStrokeIsPersistedAfterUsingLassoAndSwitchingToPen() {
         val fixture = DeviceTestFixture()

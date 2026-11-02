@@ -108,6 +108,7 @@ import com.lavacrafter.notes.canvas.rememberCanvasDialogActions
 import com.lavacrafter.notes.canvas.rememberCanvasUiState
 import com.lavacrafter.notes.canvas.rememberCanvasViewRefs
 import com.lavacrafter.notes.canvas.selection.CanvasSelectionOverlayTouchInput
+import com.lavacrafter.notes.canvas.selection.ImageCropInputHandler
 import com.lavacrafter.notes.canvas.selection.singleSelectedMathEmbedId
 import com.lavacrafter.notes.canvas.selection.rememberCanvasSelectionSession
 import com.lavacrafter.notes.canvas.ui.CanvasDialogsChrome
@@ -1102,6 +1103,43 @@ internal fun CanvasScreen(
     )
     val selectionUiController = selectionSession.uiController
     val selectionOverlayController = selectionSession.overlayController
+    fun retainImageClipboard(image: ImageObjectData) {
+        selectionSessionController.copySelection(image, inkBackend::toStrokeData)
+        strokeSelectionState.clipboardCopiedAtMillis = maxOf(
+            System.currentTimeMillis(), clipboardReader.currentSystemImage()?.copiedAtMillis ?: 0L,
+        ) + 1L
+        clipboardRevision += 1
+    }
+    val imageCropSession = selectionUiController.imageCropSession
+    val imageCropDraft = imageCropSession.draft
+    val imageCropInput = remember(imageCropSession) {
+        ImageCropInputHandler(imageCropSession)
+    }
+    DisposableEffect(noteId, documentState.activeNoteBranchId, imageCropSession) {
+        onDispose {
+            imageCropInput.reset()
+            imageCropSession.cancel()
+            selectionOverlayViewRef.value?.setImageCrop(null)
+        }
+    }
+    LaunchedEffect(loadVersion, selectedImageObjectId) {
+        if (imageCropSession.draft?.before?.id != selectedImageObjectId) imageCropSession.cancel()
+    }
+    LaunchedEffect(documentState.sceneContentRevision) {
+        val before = imageCropSession.draft?.before
+        if (before != null && imageSelectionController.selectedImageObject(before.id) != before) {
+            selectionUiController.finishImageCrop(commit = false)
+        }
+    }
+    SideEffect {
+        val full = imageCropDraft?.fullImage
+        selectionOverlayViewRef.value?.setImageCrop(
+            full?.let { imageObjectFrameBounds(it, viewportController.currentPageLayout()) },
+            imageCropDraft?.crop ?: ImageCropRect(),
+            full?.rotationDegrees ?: 0f,
+            full?.let { viewportController.currentPageLayout()?.pageRect(it.pageIndex) },
+        )
+    }
     val toolChangeActions = rememberCanvasToolChangeActions(
         strokeSession = strokeSession,
         selectionUiController = selectionUiController,
@@ -1115,8 +1153,10 @@ internal fun CanvasScreen(
         if (visible) {
             toolbarRouteBindings.activeMenuTool = null
             sidebarOpenResetToken += 1
-            selectionMenuVisible = false
-            selectionMenuAnchor = null
+            if (imageCropSession.draft == null) {
+                selectionMenuVisible = false
+                selectionMenuAnchor = null
+            }
             pasteMenuState = null
         }
         if (workspaceSidebarState != null) workspaceSidebarState.visible = visible
@@ -1211,6 +1251,7 @@ internal fun CanvasScreen(
             setSelectionMenuVisible = { selectionMenuVisible = it },
             rebuildSelectionFromCurrentStrokes = { rebuildSelectionFromCurrentStrokes(showMenu = false) },
             clearFinishedStrokeHandoff = ::clearFinishedStrokeHandoff,
+            editingEnabled = { imageCropSession.draft == null },
         )
     }
 
@@ -1241,8 +1282,12 @@ internal fun CanvasScreen(
         flushViewport = viewportPersistenceCoordinator::flush,
         flushPendingShapeStrokes = { reason -> strokeSession.flushPendingShapeStrokes(reason) },
         onNavigateBack = onNavigateBack,
-        backHandlerEnabled = handleSystemBack,
+        backHandlerEnabled = handleSystemBack && imageCropDraft == null,
     )
+    BackHandler(enabled = imageCropDraft != null) {
+        imageCropInput.reset()
+        selectionUiController.finishImageCrop(commit = false)
+    }
 
     val pageLayout = viewportController.currentPageLayout()
     val canvasDimensions = pageLayout?.let {
@@ -1583,6 +1628,10 @@ internal fun CanvasScreen(
         }
 
         LaunchedEffect(currentPageIndex) {
+            if (imageCropSession.draft != null) {
+                selectionUiController.clearSelectionUi()
+                imageCropInput.reset()
+            }
             mathController.onCurrentPageChanged(currentPageIndex)
             mathOverlayBridge.onCurrentPageChanged()
         }
@@ -1604,6 +1653,7 @@ internal fun CanvasScreen(
                         publishSettledViewportMotion("page_added")
                     },
                     clearSelectionUi = {
+                        if (imageCropSession.draft != null) selectionUiController.clearSelectionUi()
                         selectionMenuVisible = false
                         selectionMenuAnchor = null
                     },
@@ -1932,7 +1982,7 @@ internal fun CanvasScreen(
             rollbackSpeculativeViewportTransaction = { viewportController.rollbackSpeculativeViewportTransaction() },
             onTouchNavigationInteractionStart = {
                 cancelCanvasLongPress()
-                selectionUiController.clearSelectionUi()
+                if (imageCropSession.draft == null) selectionUiController.clearSelectionUi()
                 pasteMenuState = null
                 beginViewportTouchInteraction()
             },
@@ -2046,6 +2096,7 @@ internal fun CanvasScreen(
                     pageGapPx = canvasPageGapPx,
                     pageContents = pageContents,
                     imageObjects = imageObjects,
+                    imagePreviewOverride = imageCropDraft?.fullImage,
                     mathWidgets = mathController.currentMainNoteWidgets(),
                     noteContentFileStore = noteContentFileStore,
                     viewportTransform = viewportTransform,
@@ -2221,6 +2272,20 @@ internal fun CanvasScreen(
                         val isPalmLikeTouch = fastScrollContactRejected ||
                             navigationPalmLikeTouch
                         if (isPalmLikeTouch) cancelCanvasLongPress()
+                        imageCropSession.draft?.let { draft ->
+                            cancelCanvasLongPress()
+                            val pageRect = viewportController.currentPageLayout()?.pageRect(draft.before.pageIndex)
+                            return@lowLatencyTouch imageCropInput.onTouch(
+                                event = rawEvent,
+                                screenToPage = { point ->
+                                    viewportTransform.screenToDocument(point) - Offset(pageRect?.left ?: 0f, pageRect?.top ?: 0f)
+                                },
+                                touchRadiusOnPage = selectionHandleTouchRadiusPx / currentCanvasScale(),
+                                inputAllowed = !isPalmLikeTouch && (isStylusOrEraser || !stylusPresenceTracker.stylusPresent),
+                                navigate = { event -> lowLatencyTouchDispatcher.onTouch(inkView, event) },
+                                stylusInput = isStylusOrEraser,
+                            )
+                        }
                         if (selectedToolTypeState.value == ToolType.LASSO && isStylusOrEraser) {
                             val handled = selectionOverlayController.handleTouchEvent(
                                 CanvasSelectionOverlayTouchInput(
@@ -2540,12 +2605,31 @@ internal fun CanvasScreen(
                     }
                 },
                 onDismissPasteMenu = { pasteMenuState = null },
+                imageCropActive = imageCropDraft != null,
+                onCropImage = selectedImageObjectId?.let {
+                    {
+                        pasteMenuState = null
+                        cancelCanvasLongPress()
+                        imageCropInput.reset()
+                        selectionUiController.beginImageCrop()
+                        Unit
+                    }
+                },
+                onCompleteImageCrop = {
+                    imageCropInput.reset()
+                    selectionUiController.finishImageCrop(commit = true)
+                },
+                onCancelImageCrop = {
+                    imageCropInput.reset()
+                    selectionUiController.finishImageCrop(commit = false)
+                },
                 onCutSelection = {
+                    if (imageCropSession.draft != null) return@CanvasOverlayLayer
                     val selectedImage = imageSelectionController.selectedImageObject(selectedImageObjectId)
                     if (selectedImage != null) scope.launch {
                         clipboardWriter.writeImage(noteId, selectedImage, noteContentFileStore)
                             .onSuccess {
-                                selectionSessionController.clearClipboard()
+                                retainImageClipboard(selectedImage)
                                 selectionUiController.deleteSelection(selectedImageObjectId, keepClipboard = true)
                             }
                             .onFailure { Toast.makeText(context, copyImageFailedMessage, Toast.LENGTH_SHORT).show() }
@@ -2555,11 +2639,12 @@ internal fun CanvasScreen(
                     }
                 },
                 onCopySelection = {
+                    if (imageCropSession.draft != null) return@CanvasOverlayLayer
                     val selectedImage = imageSelectionController.selectedImageObject(selectedImageObjectId)
                     if (selectedImage != null) scope.launch {
                         clipboardWriter.writeImage(noteId, selectedImage, noteContentFileStore)
                             .onSuccess {
-                                selectionSessionController.clearClipboard()
+                                retainImageClipboard(selectedImage)
                                 selectionUiController.openSelectionMenu()
                             }
                             .onFailure { Toast.makeText(context, copyImageFailedMessage, Toast.LENGTH_SHORT).show() }
@@ -2570,6 +2655,7 @@ internal fun CanvasScreen(
                     }
                 },
                 onPasteSelection = {
+                    if (imageCropSession.draft != null) return@CanvasOverlayLayer
                     val candidate = currentPasteCandidate() ?: return@CanvasOverlayLayer
                     val bounds = selectionController.selectionBounds ?: return@CanvasOverlayLayer
                     val anchorDocument = Offset(
@@ -2626,6 +2712,10 @@ internal fun CanvasScreen(
                     setSidebarVisible(visible)
                 },
                 onPageSelected = { index ->
+                    if (imageCropSession.draft != null) {
+                        selectionUiController.clearSelectionUi()
+                        imageCropInput.reset()
+                    }
                     viewportController.markUserViewportInteraction()
                     fastScrollState.applyPageSelection(
                         pageIndex = index,
@@ -2889,6 +2979,7 @@ internal fun CanvasScreen(
                 onRedo = historyActions::performRedo,
                 onAddPage = { addNextPage() },
                 onEnterReading = {
+                    if (imageCropSession.draft != null) selectionUiController.clearSelectionUi()
                     readingPageIndex = currentPageIndex
                     pendingReadingFit = true
                     setReadingMode(true)
@@ -3019,7 +3110,7 @@ internal fun CanvasScreen(
                 activeStylusStroke = inputRouteState.activeStylusStroke,
                 onMoreBoundsChanged = { canvasMoreBoundsInRoot = it },
                 onSidebarToggleBoundsChanged = { sidebarToggleBoundsInRoot = it },
-            )
+            ).copy(historyEditingEnabled = imageCropDraft == null)
             val dialogsUiState = dialogState.toCanvasDialogsUiState(
                 noteId = noteId,
                 pageLayout = pageLayout,

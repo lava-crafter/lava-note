@@ -41,6 +41,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -275,6 +277,10 @@ internal fun BoxScope.CanvasOverlayLayer(
     workspaceSidebarState: CanvasSidebarHostState? = null,
     onWorkspaceSidebarContent: (CanvasSidebarContent?) -> Unit = {},
     onSidebarToggleBoundsChanged: (androidx.compose.ui.geometry.Rect?) -> Unit = {},
+    imageCropActive: Boolean = false,
+    onCropImage: (() -> Unit)? = null,
+    onCompleteImageCrop: () -> Unit = {},
+    onCancelImageCrop: () -> Unit = {},
 ) {
     val pageLayout = state.pageLayout
     val pageCount = state.pageCount
@@ -418,7 +424,7 @@ internal fun BoxScope.CanvasOverlayLayer(
         }
     }
 
-    if (!readingModeActive && selectionMenuVisible && selectionMenuAnchor != null) {
+    if (!readingModeActive && (selectionMenuVisible || imageCropActive) && selectionMenuAnchor != null) {
         ConstrainedSelectionActionMenu(
             anchor = selectionMenuAnchor,
             onCutSelection = onCutSelection,
@@ -427,10 +433,14 @@ internal fun BoxScope.CanvasOverlayLayer(
             pasteEnabled = selectionPasteEnabled,
             onDeleteSelection = onDeleteSelection,
             onOpenSelectedMathEmbedSource = onOpenSelectedMathEmbedSource,
+            onCropImage = onCropImage,
+            imageCropActive = imageCropActive,
+            onCompleteImageCrop = onCompleteImageCrop,
+            onCancelImageCrop = onCancelImageCrop,
         )
     }
 
-    if (!readingModeActive && pasteMenuState != null) {
+    if (!readingModeActive && !imageCropActive && pasteMenuState != null) {
         CanvasPasteContextMenu(
             state = pasteMenuState,
             onPaste = onPasteFromContextMenu,
@@ -566,6 +576,10 @@ internal fun BoxScope.ConstrainedSelectionActionMenu(
     pasteEnabled: Boolean,
     onDeleteSelection: () -> Unit,
     onOpenSelectedMathEmbedSource: (() -> Unit)? = null,
+    onCropImage: (() -> Unit)? = null,
+    imageCropActive: Boolean = false,
+    onCompleteImageCrop: () -> Unit = {},
+    onCancelImageCrop: () -> Unit = {},
 ) {
     val density = LocalDensity.current
     var menuSize by remember { mutableStateOf(IntSize.Zero) }
@@ -574,6 +588,7 @@ internal fun BoxScope.ConstrainedSelectionActionMenu(
         val viewportHeightPx = with(density) { maxHeight.toPx() }
         val marginPx = with(density) { 8.dp.toPx() }
         val gapPx = with(density) { 12.dp.toPx() }
+        val menuMaxWidth = (maxWidth - 16.dp).coerceAtLeast(0.dp)
         val menuOffset = selectionMenuOffset(
             anchor = anchor,
             overlayWidth = menuSize.width.toFloat(),
@@ -599,14 +614,30 @@ internal fun BoxScope.ConstrainedSelectionActionMenu(
                 tonalElevation = 3.dp,
                 shadowElevation = 6.dp,
             ) {
-                Row(modifier = Modifier.padding(horizontal = 4.dp)) {
-                    TextButton(onClick = onCutSelection) { Text(stringResource(R.string.canvas_cut)) }
-                    TextButton(onClick = onCopySelection) { Text(stringResource(R.string.canvas_copy)) }
-                    TextButton(enabled = pasteEnabled, onClick = onPasteSelection) { Text(stringResource(R.string.canvas_paste)) }
-                    onOpenSelectedMathEmbedSource?.let { onOpenSource ->
-                        TextButton(onClick = onOpenSource) { Text(stringResource(R.string.canvas_open_source_workspace)) }
+                FlowRow(modifier = Modifier.widthIn(max = menuMaxWidth).padding(horizontal = 4.dp)) {
+                    if (imageCropActive) {
+                        TextButton(onClick = onCompleteImageCrop, modifier = Modifier.testTag("image-crop-done")) {
+                            Text(stringResource(R.string.canvas_crop_done))
+                        }
+                        TextButton(onClick = onCancelImageCrop, modifier = Modifier.testTag("image-crop-cancel")) {
+                            Text(stringResource(R.string.canvas_crop_cancel))
+                        }
+                    } else {
+                        TextButton(onClick = onCutSelection) { Text(stringResource(R.string.canvas_cut)) }
+                        TextButton(onClick = onCopySelection) { Text(stringResource(R.string.canvas_copy)) }
+                        TextButton(enabled = pasteEnabled, onClick = onPasteSelection) { Text(stringResource(R.string.canvas_paste)) }
+                        onOpenSelectedMathEmbedSource?.let { onOpenSource ->
+                            TextButton(onClick = onOpenSource) { Text(stringResource(R.string.canvas_open_source_workspace)) }
+                        }
+                        Row {
+                            onCropImage?.let { onCrop ->
+                                TextButton(onClick = onCrop, modifier = Modifier.testTag("image-crop")) {
+                                    Text(stringResource(R.string.canvas_crop_picture))
+                                }
+                            }
+                            TextButton(onClick = onDeleteSelection) { Text(stringResource(R.string.canvas_delete)) }
+                        }
                     }
-                    TextButton(onClick = onDeleteSelection) { Text(stringResource(R.string.canvas_delete)) }
                 }
             }
         }

@@ -32,8 +32,8 @@ internal class FileImageObjectRenderer(
     ) {
         val sourceKey = ImageSourceKey.of(noteId, imageObject.sourcePath)
         val bucket = ImageRasterBucketPolicy.bucketFor(
-            documentWidth = imageObject.width,
-            documentHeight = imageObject.height,
+            documentWidth = imageObject.fullSourceWidth,
+            documentHeight = imageObject.fullSourceHeight,
             stableRenderScale = scale,
         )
         val request = ImageRasterRequest(

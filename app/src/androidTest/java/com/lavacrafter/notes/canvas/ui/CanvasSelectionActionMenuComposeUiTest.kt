@@ -12,6 +12,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -27,6 +28,60 @@ import com.lavacrafter.notes.canvas.clipboard.PasteCandidate
 class CanvasSelectionActionMenuComposeUiTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    @org.junit.Before fun prepareRequestedOrientation() {
+        com.lavacrafter.notes.prepareUiPhase2Orientation()
+        composeRule.waitForIdle()
+        com.lavacrafter.notes.assertUiPhase2Orientation()
+    }
+
+    @org.junit.After fun verifyRequestedOrientation() {
+        com.lavacrafter.notes.assertUiPhase2Orientation()
+    }
+
+    @Test fun cropAndDeleteStayAdjacentInsideNarrowLargeFontViewport() {
+        composeRule.setContent {
+            val density = LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(
+                LocalDensity provides androidx.compose.ui.unit.Density(density.density, 1.8f),
+            ) {
+                Box(Modifier.size(320.dp, 300.dp).testTag("crop-menu-viewport")) {
+                    ConstrainedSelectionActionMenu(
+                        anchor = SelectionMenuAnchor(300f, 300f, 400f, 400f),
+                        onCutSelection = {}, onCopySelection = {}, onPasteSelection = {},
+                        pasteEnabled = true, onDeleteSelection = {}, onCropImage = {},
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val viewport = composeRule.onNodeWithTag("crop-menu-viewport").fetchSemanticsNode().boundsInRoot
+        val crop = composeRule.onNodeWithTag("image-crop").fetchSemanticsNode().boundsInRoot
+        val delete = composeRule.onNodeWithText(composeRule.activity.getString(R.string.canvas_delete)).fetchSemanticsNode().boundsInRoot
+        assertTrue(crop.right <= delete.left)
+        assertTrue(kotlin.math.abs(crop.center.y - delete.center.y) < 2f)
+        assertTrue(crop.left >= viewport.left && delete.right <= viewport.right)
+        assertTrue(crop.top >= viewport.top && delete.bottom <= viewport.bottom)
+    }
+
+    @Test fun cropModeShowsOnlyCompletionAndCancellationActions() {
+        var completed = false
+        var cancelled = false
+        composeRule.setContent {
+            Box(Modifier.size(320.dp, 240.dp)) {
+                ConstrainedSelectionActionMenu(
+                    anchor = SelectionMenuAnchor(100f, 150f, 200f, 200f),
+                    onCutSelection = {}, onCopySelection = {}, onPasteSelection = {}, pasteEnabled = true,
+                    onDeleteSelection = {}, imageCropActive = true,
+                    onCompleteImageCrop = { completed = true }, onCancelImageCrop = { cancelled = true },
+                )
+            }
+        }
+        composeRule.onNodeWithTag("image-crop-done").performClick()
+        composeRule.onNodeWithTag("image-crop-cancel").performClick()
+        composeRule.runOnIdle { assertTrue(completed && cancelled) }
+        assertTrue(composeRule.onAllNodesWithText(composeRule.activity.getString(R.string.canvas_delete)).fetchSemanticsNodes().isEmpty())
+    }
 
     @Test
     fun actionMenuAtBottomRightRemainsInsideViewport() {

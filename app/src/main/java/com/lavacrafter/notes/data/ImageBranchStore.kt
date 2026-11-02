@@ -106,6 +106,7 @@ internal fun List<ImageObjectData>.normalizedImageObjects(): List<ImageObjectDat
                 imageObject.pageIndex >= 0 &&
                 imageObject.width > 0f &&
                 imageObject.height > 0f &&
+                imageObject.crop.isValid() &&
                 imageObject.xOnPage.isFinite() &&
                 imageObject.yOnPage.isFinite() &&
                 imageObject.width.isFinite() &&

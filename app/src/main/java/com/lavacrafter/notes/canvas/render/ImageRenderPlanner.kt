@@ -151,8 +151,8 @@ internal class ImageRenderPlanner(
 
                 val sourceKey = ImageSourceKey.of(scene.noteId, image.sourcePath)
                 val bucket = ImageRasterBucketPolicy.bucketFor(
-                    documentWidth = image.width,
-                    documentHeight = image.height,
+                    documentWidth = image.fullSourceWidth,
+                    documentHeight = image.fullSourceHeight,
                     stableRenderScale = stableScale,
                     cacheBudgetBytes = rasterBudgetBytes,
                 )
