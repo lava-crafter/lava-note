@@ -120,6 +120,7 @@ internal object HistoryTilePlanner {
      * A warm zoom must not allocate an intermediate grid over already sufficient resident ink.
      * Put the contributing keys in demand, not a second protection pool: reset/settle can replace
      * them normally (P7-D3). Partial, stale or excessively fine coverage keeps the original request.
+     * Off in production: no device benefit (§17.47); see BaseHighInkHistoryRenderer.reuseResidentHighWhileZooming.
      */
     fun reuseResidentHigh(
         demand: HistoryTileDemand,

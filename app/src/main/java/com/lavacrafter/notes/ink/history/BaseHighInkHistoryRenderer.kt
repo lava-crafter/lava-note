@@ -46,6 +46,13 @@ internal class BaseHighInkHistoryRenderer(
     memoryAllocator: RenderMemoryAllocator? = null,
     memoryOwnerId: String = "history-test-${OWNER_SEQUENCE.incrementAndGet()}",
     private val costProbe: HistoryEditCostProbe? = null,
+    /**
+     * P7-D4 (Phase 7 record §17.43–§17.47), off in production. The mechanism is correct and
+     * tested (HistoryTilePlannerTest, HistoryPinchResidencyTest), but the device A/B found no
+     * benefit: warm pinch ink gaps are tiles evicted under the shared process budget, and the
+     * intermediate tiles it replaces were usually still resident. Disabled as useless, not broken.
+     */
+    private val reuseResidentHighWhileZooming: Boolean = false,
 ) : InkHistoryRenderer {
     private data class MutationAnalysis(
         val dirtyBoundsByPageId: Map<Long, List<HistoryRect>>,
@@ -335,7 +342,8 @@ internal class BaseHighInkHistoryRenderer(
             mutationDirtyBoundsByPageId = mutationAnalysis?.dirtyBoundsByPageId.orEmpty(),
             appendStrokeIds = mutationAnalysis?.appendStrokeIds.orEmpty(),
         )
-        val reusable = if (motionState == HistoryMotionState.ZOOM_UNSETTLED && state.highRequiredWhileMoving &&
+        val reusable = if (reuseResidentHighWhileZooming &&
+            motionState == HistoryMotionState.ZOOM_UNSETTLED && state.highRequiredWhileMoving &&
             coordinator.mutationTransitionKind() == HistoryMutationKind.NONE) {
             HistoryTilePlanner.reuseResidentHigh(planned, viewport, state.viewportTransform.safeScale,
                 coordinator.highCacheBudgetBytes(),

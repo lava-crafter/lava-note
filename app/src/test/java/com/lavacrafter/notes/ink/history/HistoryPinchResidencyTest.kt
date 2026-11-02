@@ -47,7 +47,9 @@ class HistoryPinchResidencyTest {
             for (x in 0 until 30) for (y in 0 until 40) strokes.add(stroke(id++, 20f * x, 20f * y))
         }
         val requests = java.util.Collections.synchronizedList(mutableListOf<HistoryRasterKey>())
+        // P7-D4 is off in production (§17.47: no device benefit); this test keeps the mechanism correct.
         val renderer = BaseHighInkHistoryRenderer(80L shl 20, 80L shl 20, transitionHeadroomBytes = 0,
+            reuseResidentHighWhileZooming = true,
             rasterizer = HistoryRasterizer { request, canceled ->
                 requests += request.key
                 if (canceled()) HistoryRasterResult.StaleOrCanceled
