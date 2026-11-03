@@ -663,6 +663,16 @@ internal class PdfRenderCoordinator(
                 queue.offer(job.request, currentPriority, currentDemand.revision)
                 continue
             }
+            // A page whose visible HIGH is all resident shows no BASE; its 30-40 ms non-preemptible BASE
+            // would only hold the next page's guard HIGH back (P7-I, Phase 7 §17.57). Run it after them,
+            // once per offer, so it cannot be deferred twice in this loop.
+            if (job.priority == PdfRasterPriority.VISIBLE_BASE && currentPriority == PdfRasterPriority.VISIBLE_BASE &&
+                visibleHighCompleteLocked(job.key.identity) &&
+                queue.any { currentDemand.priorityByKey[it.key] == PdfRasterPriority.GUARD_HIGH }
+            ) {
+                queue.offer(job.request, PdfRasterPriority.GUARD_HIGH, job.demandRevision)
+                continue
+            }
             if (job.key in allocatorBlockedKeys) {
                 queue.offer(job.request, currentPriority, currentDemand.revision)
                 return
@@ -1116,6 +1126,11 @@ internal class PdfRenderCoordinator(
         renderingKey == key -> PdfRasterState.RENDERING
         queue.contains(key) -> PdfRasterState.QUEUED
         else -> PdfRasterState.ABSENT
+    }
+
+    private fun visibleHighCompleteLocked(page: PdfPageIdentity): Boolean {
+        val tiles = currentDemand.visibleHigh.filter { it.key.identity == page }
+        return tiles.isNotEmpty() && tiles.all { isCachedLocked(it.key) }
     }
 
     private fun isCachedLocked(key: PdfRasterKey): Boolean = when (key) {

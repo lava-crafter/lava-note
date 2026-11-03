@@ -352,6 +352,40 @@ class PdfRenderCoordinatorTest {
     }
 
     @Test
+    fun aPageWhoseVisibleHighIsResidentRunsItsBaseAfterTheNextPagesGuard() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = coordinator(rasterizer)
+        val visible = highRequest(0)
+        val base = baseRequest()
+        val guard = highRequest(0, pageIndex = 1)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1L, visibleBase = listOf(base), visibleHigh = listOf(visible),
+                guardHigh = listOf(guard)))
+
+            assertTrue(eventually { coordinator.state(base.key) == PdfRasterState.CACHED })
+            assertEquals(listOf(visible.key, guard.key, base.key), rasterizer.calls.toList())
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun aBaseOnlyPageKeepsItsBaseAheadOfGuard() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = coordinator(rasterizer)
+        val base = baseRequest()
+        val guard = highRequest(0, pageIndex = 1)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1L, visibleBase = listOf(base), guardHigh = listOf(guard)))
+
+            assertTrue(eventually { coordinator.state(guard.key) == PdfRasterState.CACHED })
+            assertEquals(listOf(base.key, guard.key), rasterizer.calls.toList())
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun completionEmitsReadyOnlyForCurrentVisibleKey() {
         val rasterizer = FakeRasterizer()
         val coordinator = coordinator(rasterizer)

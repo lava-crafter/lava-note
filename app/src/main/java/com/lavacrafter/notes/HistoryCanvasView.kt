@@ -284,7 +284,16 @@ class HistoryCanvasView : View {
         historyRenderer.clearCache()
         measuredLayerQuality = null
         measuredLayerStamp = null
-        return pdf + mapOf("inkRasterBytes" to historyRenderer.residentBitmapBytes())
+        // A production cold start is a return to the foreground (ON_START -> setRenderingActive(true)),
+        // which replans PDF demand and redraws at once. Do the same, so the refill does not wait for
+        // the first MOVE (Phase 7 §17.57).
+        val replanned = renderingActive
+        if (replanned) {
+            schedulePdfViewportPlan()
+            rebuildHistory(HistoryInvalidationScope.Full)
+        }
+        return pdf + mapOf("inkRasterBytes" to historyRenderer.residentBitmapBytes(),
+            "coldReactivation" to if (replanned) "foreground-return-replan" else "inactive-no-replan")
     }
     private var pendingHistoryInvalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.Full
     private var hiddenStrokeIdentityGeneration: Long = 0L
