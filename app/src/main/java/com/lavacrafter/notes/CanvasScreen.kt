@@ -23,6 +23,7 @@ import android.view.MotionEvent
 import android.os.SystemClock
 import android.view.ViewConfiguration
 import android.net.Uri
+import java.io.File
 import android.util.Log
 import android.widget.OverScroller
 import android.widget.Toast
@@ -501,9 +502,11 @@ internal fun CanvasScreen(
 
     fun currentPasteCandidate(): PasteCandidate? {
         clipboardRevision // Observe system clipboard changes in Compose.
-        val appCandidate = if (
+        val copiedImage = strokeSelectionState.clipboardImageObject
+        val appCandidate = if (copiedImage != null && File(copiedImage.sourcePath).isFile) {
+            PasteCandidate.AppImage(copiedImage, strokeSelectionState.clipboardCopiedAtMillis)
+        } else if (
             strokeSelectionState.clipboardStrokeData.isNotEmpty() ||
-            strokeSelectionState.clipboardImageObject != null ||
             strokeSelectionState.clipboardElements != null
         ) {
             PasteCandidate.AppElements(strokeSelectionState.clipboardCopiedAtMillis)
@@ -2553,14 +2556,14 @@ internal fun CanvasScreen(
                 pasteMenuState = pasteMenuState,
                 onPasteFromContextMenu = {
                     val request = pasteMenuState ?: return@CanvasOverlayLayer
-                    val candidate = request.candidate ?: return@CanvasOverlayLayer
+                    val candidate = currentPasteCandidate() ?: return@CanvasOverlayLayer
                     pasteMenuState = null
                     if (pdfImport.inFlight || imageImport.inFlight) {
                         Toast.makeText(context, importInProgressMessage, Toast.LENGTH_SHORT).show()
                         return@CanvasOverlayLayer
                     }
                     when (candidate) {
-                        is PasteCandidate.SystemImage -> imageImportController.importImage(
+                        is PasteCandidate.Image -> imageImportController.importImage(
                             sourceUri = candidate.uri,
                             pageIndex = request.pageIndex,
                             pageWidthPx = request.pageWidthPx,
@@ -2568,7 +2571,8 @@ internal fun CanvasScreen(
                             pageId = request.pageId,
                             centerXOnPage = request.centerXOnPage,
                             centerYOnPage = request.centerYOnPage,
-                            assetPolicy = ImageImportAssetPolicy.CLIPBOARD_LOSSLESS_WEBP,
+                            assetPolicy = candidate.assetPolicy,
+                            placement = candidate.placement,
                             onStarted = {
                                 imageImport.inFlight = true
                                 imageImport.errorMessage = null
@@ -2628,8 +2632,8 @@ internal fun CanvasScreen(
                     val selectedImage = imageSelectionController.selectedImageObject(selectedImageObjectId)
                     if (selectedImage != null) scope.launch {
                         clipboardWriter.writeImage(noteId, selectedImage, noteContentFileStore)
-                            .onSuccess {
-                                retainImageClipboard(selectedImage)
+                            .onSuccess { clipboardImage ->
+                                retainImageClipboard(clipboardImage)
                                 selectionUiController.deleteSelection(selectedImageObjectId, keepClipboard = true)
                             }
                             .onFailure { Toast.makeText(context, copyImageFailedMessage, Toast.LENGTH_SHORT).show() }
@@ -2643,8 +2647,8 @@ internal fun CanvasScreen(
                     val selectedImage = imageSelectionController.selectedImageObject(selectedImageObjectId)
                     if (selectedImage != null) scope.launch {
                         clipboardWriter.writeImage(noteId, selectedImage, noteContentFileStore)
-                            .onSuccess {
-                                retainImageClipboard(selectedImage)
+                            .onSuccess { clipboardImage ->
+                                retainImageClipboard(clipboardImage)
                                 selectionUiController.openSelectionMenu()
                             }
                             .onFailure { Toast.makeText(context, copyImageFailedMessage, Toast.LENGTH_SHORT).show() }
@@ -2682,7 +2686,7 @@ internal fun CanvasScreen(
                                 },
                             )
                         }
-                        is PasteCandidate.SystemImage -> imageImportController.importImage(
+                        is PasteCandidate.Image -> imageImportController.importImage(
                             sourceUri = candidate.uri,
                             pageIndex = targetPage.index,
                             pageWidthPx = targetPage.widthPx,
@@ -2690,7 +2694,8 @@ internal fun CanvasScreen(
                             pageId = targetPage.pageId,
                             centerXOnPage = anchorDocument.x - targetRect.left,
                             centerYOnPage = anchorDocument.y - targetRect.top,
-                            assetPolicy = ImageImportAssetPolicy.CLIPBOARD_LOSSLESS_WEBP,
+                            assetPolicy = candidate.assetPolicy,
+                            placement = candidate.placement,
                             onStarted = { imageImport.inFlight = true },
                             onImported = { image -> selectionUiController.selectImageObject(image, showMenu = true) },
                             onError = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() },

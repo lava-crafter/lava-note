@@ -93,6 +93,31 @@ class ImageImportServiceTest {
     }
 
     @Test
+    fun clipboardOriginalIsImportedWithCropAndPlacementAndSurvivesSnapshotRemoval() = runBlocking {
+        val source = File(sourceRoot, "clipboard-original.png")
+        createPng(source, width = 200, height = 100)
+        val placement = ImageObjectData(91L, 3, 999L, source.path, 0f, 0f, 60f, 30f, 200, 100,
+            rotationDegrees = 37f, crop = ImageCropRect(0.25f, 0.1f, 0.75f, 0.9f))
+        val page = pageStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).single()
+        val result = requireNotNull(service.import(noteId, DEFAULT_NOTE_BRANCH_ID, Uri.fromFile(source),
+            0, 100f, 100f, page.pageId, centerXOnPage = 95f, centerYOnPage = 10f, placement = placement))
+        assertTrue(source.delete())
+        val image = result.imageObject
+        assertEquals(placement.crop, image.crop)
+        assertEquals(placement.rotationDegrees, image.rotationDegrees)
+        assertEquals(60f, image.width)
+        assertEquals(30f, image.height)
+        assertEquals(40f, image.xOnPage)
+        assertEquals(0f, image.yOnPage)
+        assertEquals(page.pageId, image.pageId)
+        assertEquals(0, image.pageIndex)
+        assertEquals(200, image.intrinsicWidth)
+        assertEquals(100, image.intrinsicHeight)
+        assertTrue(File(fileStore.noteDir(noteId), image.sourcePath).isFile)
+        assertEquals(image, imageStore.readImageObjects(noteId, DEFAULT_NOTE_BRANCH_ID).single())
+    }
+
+    @Test
     fun invalidPageSizeDoesNotCopySource() = runBlocking {
         val source = File(sourceRoot, "source.png")
         createPng(source, width = 20, height = 20)

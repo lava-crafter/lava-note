@@ -197,6 +197,51 @@ class MainActivityCanvasImagePasteE2eTest {
     }
 
     @Test
+    fun cuttingOnlyCroppedImageCanPasteAfterAssetGarbageCollection() {
+        val fixture = DeviceTestFixture()
+        val testId = "CANVAS-IMAGE-CUT-GC"
+        fixture.reset(TestRun.runId, testId)
+        val noteId = fixture.seedNote(TestRun.runId, testId, "Cut image after GC")
+        composeRule.waitUntil(15_000L) { composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
+        composeRule.waitUntil(30_000L) {
+            composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
+        }
+        installTestImageInClipboard(fixture.context, width = 400, height = 240)
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_lasso)).performClick()
+        val center = composeRule.onAllNodesWithTag("canvas-surface")[0].fetchSemanticsNode().boundsInRoot.center
+        longPressAtCenter(center)
+        composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
+        waitForImageCount(fixture, noteId, 1)
+        composeRule.onNodeWithTag("image-crop").performClick()
+        val left = selectionHandleScreenPoint(SelectionHandle.LEFT_CENTER)
+        val right = selectionHandleScreenPoint(SelectionHandle.RIGHT_CENTER)
+        injectInputPath(left, left + (right - left) * 0.25f, android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
+        composeRule.onNodeWithTag("image-crop-done").performClick()
+        composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single().crop.left > 0.1f }
+        val before = fixture.imageObjects(noteId).single()
+        val originalAsset = File(fixture.fileStore.noteDir(noteId), before.sourcePath)
+        assertTrue(originalAsset.isFile)
+        val originalBytes = originalAsset.readBytes()
+        composeRule.onNodeWithText(text(R.string.canvas_cut)).performClick()
+        composeRule.waitUntil(15_000L) {
+            fixture.imageObjects(noteId).isEmpty() && !originalAsset.exists()
+        }
+        longPressAtCenter(center)
+        composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
+        waitForImageCount(fixture, noteId, 1)
+        val pasted = fixture.imageObjects(noteId).single()
+        val pastedAsset = File(fixture.fileStore.noteDir(noteId), pasted.sourcePath)
+        assertTrue("paste must import a live document asset after GC", pastedAsset.isFile)
+        org.junit.Assert.assertArrayEquals(originalBytes, pastedAsset.readBytes())
+        assertEquals(before.crop, pasted.crop)
+        assertEquals(before.width, pasted.width, 0.01f)
+        assertEquals(before.height, pasted.height, 0.01f)
+        assertEquals(before.rotationDegrees, pasted.rotationDegrees, 0.01f)
+    }
+
+    @Test
     fun lassoRequiresLongPressAndCopiedOrCutImageCanBePastedAgain() {
         val fixture = DeviceTestFixture()
         val testId = "CANVAS-IMAGE-PASTE-E2E-01"
