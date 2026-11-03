@@ -23,6 +23,7 @@ import android.view.MotionEvent
 import android.os.SystemClock
 import android.view.ViewConfiguration
 import android.net.Uri
+import com.lavacrafter.notes.canvas.clipboard.CanvasClipboardCopyRequest
 import java.io.File
 import android.util.Log
 import android.widget.OverScroller
@@ -1113,12 +1114,15 @@ internal fun CanvasScreen(
     )
     val selectionUiController = selectionSession.uiController
     val selectionOverlayController = selectionSession.overlayController
-    fun retainImageClipboard(image: ImageObjectData) {
-        selectionSessionController.copySelection(image, inkBackend::toStrokeData)
+    fun markAppClipboardCopied() {
         strokeSelectionState.clipboardCopiedAtMillis = maxOf(
             System.currentTimeMillis(), clipboardReader.currentSystemImage()?.copiedAtMillis ?: 0L,
         ) + 1L
         clipboardRevision += 1
+    }
+    fun retainImageClipboard(image: ImageObjectData) {
+        selectionSessionController.copySelection(image, inkBackend::toStrokeData)
+        markAppClipboardCopied()
     }
     val imageCropSession = selectionUiController.imageCropSession
     val imageCropDraft = imageCropSession.draft
@@ -1640,10 +1644,6 @@ internal fun CanvasScreen(
         }
 
         LaunchedEffect(currentPageIndex) {
-            if (imageCropSession.draft != null) {
-                selectionUiController.clearSelectionUi()
-                imageCropInput.reset()
-            }
             mathController.onCurrentPageChanged(currentPageIndex)
             mathOverlayBridge.onCurrentPageChanged()
         }
@@ -2644,32 +2644,37 @@ internal fun CanvasScreen(
                 },
                 onCutSelection = {
                     if (imageCropSession.draft != null) return@CanvasOverlayLayer
+                    val request = CanvasClipboardCopyRequest()
                     val selectedImage = imageSelectionController.selectedImageObject(selectedImageObjectId)
                     if (selectedImage != null) scope.launch {
-                        clipboardWriter.writeImage(noteId, selectedImage, noteContentFileStore)
+                        clipboardWriter.writeImage(noteId, selectedImage, noteContentFileStore, request)
                             .onSuccess { clipboardImage ->
-                                retainImageClipboard(clipboardImage)
-                                selectionUiController.deleteSelection(selectedImageObjectId, keepClipboard = true)
+                                request.complete(clipboardWriter, clipboardImage) {
+                                    retainImageClipboard(clipboardImage)
+                                    selectionUiController.deleteSelection(selectedImage.id, keepClipboard = true)
+                                }
                             }
-                            .onFailure { Toast.makeText(context, copyImageFailedMessage, Toast.LENGTH_SHORT).show() }
+                            .onFailure { if (request.isCurrent()) Toast.makeText(context, copyImageFailedMessage, Toast.LENGTH_SHORT).show() }
                     } else if (selectionUiController.copySelection(selectedImageObjectId, inkBackend::toStrokeData)) {
-                        clipboardRevision += 1
+                        markAppClipboardCopied()
                         selectionUiController.deleteSelection(selectedImageObjectId, keepClipboard = true)
                     }
                 },
                 onCopySelection = {
                     if (imageCropSession.draft != null) return@CanvasOverlayLayer
+                    val request = CanvasClipboardCopyRequest()
                     val selectedImage = imageSelectionController.selectedImageObject(selectedImageObjectId)
                     if (selectedImage != null) scope.launch {
-                        clipboardWriter.writeImage(noteId, selectedImage, noteContentFileStore)
+                        clipboardWriter.writeImage(noteId, selectedImage, noteContentFileStore, request)
                             .onSuccess { clipboardImage ->
-                                retainImageClipboard(clipboardImage)
-                                selectionUiController.openSelectionMenu()
+                                request.complete(clipboardWriter, clipboardImage) {
+                                    retainImageClipboard(clipboardImage)
+                                    selectionUiController.openSelectionMenu()
+                                }
                             }
-                            .onFailure { Toast.makeText(context, copyImageFailedMessage, Toast.LENGTH_SHORT).show() }
+                            .onFailure { if (request.isCurrent()) Toast.makeText(context, copyImageFailedMessage, Toast.LENGTH_SHORT).show() }
                     } else {
-                        selectionUiController.copySelection(selectedImageObjectId, inkBackend::toStrokeData)
-                        clipboardRevision += 1
+                        if (selectionUiController.copySelection(selectedImageObjectId, inkBackend::toStrokeData)) markAppClipboardCopied()
                         selectionUiController.openSelectionMenu()
                     }
                 },

@@ -36,6 +36,11 @@ internal class CanvasClipboardWriter(context: Context) : Closeable, ClipboardMan
     }
 
     @Synchronized
+    fun releaseOriginal(image: ImageObjectData) {
+        if (original?.file?.path == image.sourcePath) releaseOriginalUnless(null)
+    }
+
+    @Synchronized
     override fun onPrimaryClipChanged() {
         val uri = snapshotUri ?: return
         val clip = runCatching { clipboard.primaryClip }.getOrElse { return }
@@ -56,9 +61,11 @@ internal class CanvasClipboardWriter(context: Context) : Closeable, ClipboardMan
         noteId: Long,
         image: ImageObjectData,
         fileStore: NoteContentFileStore?,
+        request: CanvasClipboardCopyRequest? = null,
     ): Result<ImageObjectData> = withContext(Dispatchers.IO) {
         copyMutex.withLock {
             runCatching {
+                request?.ensureCurrent()
                 val source = fileStore?.let { resolveSource(noteId, image.sourcePath, it) }
                     ?: File(image.sourcePath).takeIf { it.isAbsolute && it.isFile }
                     ?: throw IOException("Image asset is unavailable")
@@ -79,20 +86,23 @@ internal class CanvasClipboardWriter(context: Context) : Closeable, ClipboardMan
                     val clip = ClipData.newUri(appContext.contentResolver, "Lava Note image", uri)
                     synchronized(this@CanvasClipboardWriter) {
                         check(!closed) { "Clipboard writer is closed" }
-                        val previousUri = snapshotUri
-                        snapshotUri = uri
-                        try {
-                            clipboard.setPrimaryClip(clip)
-                        } catch (error: Throwable) {
-                            snapshotUri = previousUri
-                            throw error
+                        val publish = {
+                            val previousUri = snapshotUri
+                            snapshotUri = uri
+                            try {
+                                clipboard.setPrimaryClip(clip)
+                            } catch (error: Throwable) {
+                                snapshotUri = previousUri
+                                throw error
+                            }
+                            original?.close()
+                            original = copiedOriginal
+                            if (!listening) {
+                                clipboard.addPrimaryClipChangedListener(this@CanvasClipboardWriter)
+                                listening = true
+                            }
                         }
-                        original?.close()
-                        original = copiedOriginal
-                        if (!listening) {
-                            clipboard.addPrimaryClipChangedListener(this@CanvasClipboardWriter)
-                            listening = true
-                        }
+                        if (request == null) publish() else request.publish(publish)
                     }
                     directory.listFiles()?.filter { it != snapshot && it.isFile }?.forEach { it.delete() }
                     image.copy(sourcePath = copiedOriginal.file.absolutePath)

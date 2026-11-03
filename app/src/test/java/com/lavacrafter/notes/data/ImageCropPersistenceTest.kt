@@ -18,6 +18,25 @@ import org.robolectric.annotation.Config
 class ImageCropPersistenceTest {
     @get:Rule val temporary = TemporaryFolder()
 
+    @Test fun invalidCropIsRepairedWithoutDroppingImageOnSaveOrReopen() {
+        val store = NoteContentFileStore(RuntimeEnvironment.getApplication(), temporary.root)
+        val crops = listOf(ImageCropRect(right = 1.0000001f), ImageCropRect(left = Float.NaN),
+            ImageCropRect(top = Float.POSITIVE_INFINITY), ImageCropRect(left = 0.8f, right = 0.2f))
+        val images = crops.mapIndexed { index, crop ->
+            ImageObjectData(index + 1L, 0, 10L, "images/$index.bmp", 15f, 25f, 100f, 80f, 200, 160,
+                rotationDegrees = 37f, crop = crop)
+        }
+        val expected = images.map { it.copy(crop = ImageCropRect()) }
+        assertEquals(expected, images.normalizedImageObjects())
+        store.ensureBranchDir(7L, "main")
+        RecoverableCompressedSnapshotStore(ProtoBuf).write(store.branchImageObjectFile(7L, "main"),
+            ImageObjectSnapshot.serializer(), ImageObjectSnapshot(objects = images))
+        val repaired = ImageBranchStore(store, ProtoBuf).readImageObjects(7L, "main")
+        assertEquals(expected, repaired)
+        ImageBranchStore(store, ProtoBuf).writeImageObjects(7L, "main", repaired)
+        assertEquals(expected, ImageBranchStore(store, ProtoBuf).readImageObjects(7L, "main"))
+    }
+
     @Test fun oldImageWithoutCropDecodesAsFullSource() {
         val bytes = ProtoBuf { encodeDefaults = true }.encodeToByteArray(LegacyImage.serializer(), LegacyImage())
         val decoded = ProtoBuf.decodeFromByteArray(ImageObjectData.serializer(), bytes)

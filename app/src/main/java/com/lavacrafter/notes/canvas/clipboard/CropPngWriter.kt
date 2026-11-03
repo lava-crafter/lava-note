@@ -23,14 +23,20 @@ import kotlin.math.roundToInt
 
 internal fun writeCroppedPng(source: File, snapshot: File, crop: ImageCropRect) {
     @Suppress("DEPRECATION")
-    val decoder = BitmapRegionDecoder.newInstance(source.absolutePath, false)
+    val decoder = try { BitmapRegionDecoder.newInstance(source.absolutePath, false) }
+        catch (_: IOException) { null }
+    val fullBitmap = if (decoder == null) BitmapFactory.decodeFile(source.absolutePath,
+        BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 })
+        ?: throw IOException("Unable to decode crop source") else null
+    val sourceWidth = decoder?.width ?: requireNotNull(fullBitmap).width
+    val sourceHeight = decoder?.height ?: requireNotNull(fullBitmap).height
     try {
-        val sourceLeft = crop.left * decoder.width
-        val sourceTop = crop.top * decoder.height
-        val width = (crop.width * decoder.width).roundToInt().coerceAtLeast(1)
-        val height = (crop.height * decoder.height).roundToInt().coerceAtLeast(1)
-        val scaleX = width / (crop.width * decoder.width)
-        val scaleY = height / (crop.height * decoder.height)
+        val sourceLeft = crop.left * sourceWidth
+        val sourceTop = crop.top * sourceHeight
+        val width = (crop.width * sourceWidth).roundToInt().coerceAtLeast(1)
+        val height = (crop.height * sourceHeight).roundToInt().coerceAtLeast(1)
+        val scaleX = width / (crop.width * sourceWidth)
+        val scaleY = height / (crop.height * sourceHeight)
         val stripHeight = minOf(256, (2 * 1024 * 1024 / width).coerceAtLeast(1), height)
         val strip = Bitmap.createBitmap(width, stripHeight, Bitmap.Config.ARGB_8888)
         try {
@@ -44,20 +50,20 @@ internal fun writeCroppedPng(source: File, snapshot: File, crop: ImageCropRect) 
                         val rows = minOf(stripHeight, height - y)
                         strip.eraseColor(Color.TRANSPARENT)
                         val region = Rect(
-                            (floor(sourceLeft).toInt() - 1).coerceIn(0, decoder.width - 1),
-                            (floor(sourceTop + y / scaleY).toInt() - 1).coerceIn(0, decoder.height - 1),
-                            (ceil(sourceLeft + width / scaleX).toInt() + 1).coerceIn(1, decoder.width),
-                            (ceil(sourceTop + (y + rows) / scaleY).toInt() + 1).coerceIn(1, decoder.height),
+                            (floor(sourceLeft).toInt() - 1).coerceIn(0, sourceWidth - 1),
+                            (floor(sourceTop + y / scaleY).toInt() - 1).coerceIn(0, sourceHeight - 1),
+                            (ceil(sourceLeft + width / scaleX).toInt() + 1).coerceIn(1, sourceWidth),
+                            (ceil(sourceTop + (y + rows) / scaleY).toInt() + 1).coerceIn(1, sourceHeight),
                         )
-                        val tile = decoder.decodeRegion(region, BitmapFactory.Options().apply {
+                        val tile = decoder?.let { it.decodeRegion(region, BitmapFactory.Options().apply {
                             inPreferredConfig = Bitmap.Config.ARGB_8888
-                        }) ?: throw IOException("Unable to decode crop tile")
+                        }) ?: throw IOException("Unable to decode crop tile") }
                         try {
                             val left = (region.left - sourceLeft) * scaleX
                             val top = (region.top - sourceTop) * scaleY - y
-                            canvas.drawBitmap(tile, null, RectF(left, top,
-                                left + tile.width * scaleX, top + tile.height * scaleY), paint)
-                        } finally { tile.recycle() }
+                            canvas.drawBitmap(tile ?: requireNotNull(fullBitmap), if (tile == null) region else null, RectF(left, top,
+                                left + region.width() * scaleX, top + region.height() * scaleY), paint)
+                        } finally { tile?.recycle() }
                         for (line in 0 until rows) {
                             strip.getPixels(pixels, 0, width, 0, line, width, 1)
                             var index = 1
@@ -73,7 +79,7 @@ internal fun writeCroppedPng(source: File, snapshot: File, crop: ImageCropRect) 
                 }
             }
         } finally { strip.recycle() }
-    } finally { decoder.recycle() }
+    } finally { decoder?.recycle(); fullBitmap?.recycle() }
 }
 
 /** PNG RGBA scanlines with filter 0 and bounded IDAT chunks. */

@@ -18,6 +18,41 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ImageCropClipboardDeviceTest {
+    @Test fun croppedBmpExportsOnlyRetainedPixelsWithoutChangingOriginal() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val source = File.createTempFile("crop-bmp-", ".bmp", context.cacheDir)
+        val output = File.createTempFile("crop-bmp-out-", ".png", context.cacheDir)
+        try {
+            val buffer = java.nio.ByteBuffer.allocate(54 + 8 * 4 * 3).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            buffer.put('B'.code.toByte()).put('M'.code.toByte()).putInt(buffer.capacity()).putInt(0).putInt(54)
+            buffer.putInt(40).putInt(8).putInt(4).putShort(1).putShort(24).putInt(0).putInt(96)
+                .putInt(0).putInt(0).putInt(0).putInt(0)
+            repeat(4) { repeat(8) { x -> buffer.put(0).put(if (x >= 4) 255.toByte() else 0).put(if (x < 4) 255.toByte() else 0) } }
+            val bytes = buffer.array()
+            source.writeBytes(bytes)
+            val image = ImageObjectData(1L, 0, 1L, source.path, 0f, 0f, 4f, 4f, 8, 4, crop = ImageCropRect(left = 0.5f))
+            CanvasClipboardWriter(context).writeSnapshot(source, output, image)
+            val copied = requireNotNull(BitmapFactory.decodeFile(output.path))
+            try {
+                assertEquals(4, copied.width)
+                assertEquals(4, copied.height)
+                for (x in 0..3) for (y in 0..3) assertEquals(Color.GREEN, copied.getPixel(x, y))
+            } finally { copied.recycle() }
+            org.junit.Assert.assertArrayEquals(bytes, source.readBytes())
+            CanvasClipboardWriter(context).use { writer ->
+                val copy = kotlinx.coroutines.runBlocking { writer.writeImage(1L, image, null).getOrThrow() }
+                val original = File(copy.sourcePath)
+                assertEquals("bmp", original.extension)
+                org.junit.Assert.assertArrayEquals(bytes, original.readBytes())
+                assertTrue(source.delete())
+                assertTrue("cut must leave the internal clipboard original available", original.isFile)
+                val restored = requireNotNull(BitmapFactory.decodeFile(original.path))
+                try { assertEquals(8, restored.width); assertEquals(4, restored.height) }
+                finally { restored.recycle() }
+            }
+        } finally { source.delete(); output.delete() }
+    }
+
     @Test fun largePhotographCropUsesLessThan64MiBOfAdditionalHeap() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val source = File.createTempFile("large-crop-source-", ".png", context.cacheDir)

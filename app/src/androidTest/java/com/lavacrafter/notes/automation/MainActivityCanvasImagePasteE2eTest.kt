@@ -247,6 +247,43 @@ class MainActivityCanvasImagePasteE2eTest {
     }
 
     @Test
+    fun cropDraftSurvivesTwoFingerPanAcrossVisiblePageBoundary() {
+        val fixture = DeviceTestFixture()
+        val testId = "CROP-CROSS-PAGE-PAN"
+        fixture.reset(TestRun.runId, testId)
+        val noteId = fixture.seedMultiPageNote(TestRun.runId, testId, "Crop crossing page boundary", 2)
+        composeRule.waitUntil(15_000L) { composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
+        composeRule.waitUntil(30_000L) {
+            composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
+        }
+        installTestImageInClipboard(fixture.context, width = 320, height = 200)
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_lasso)).performClick()
+        val center = composeRule.onAllNodesWithTag("canvas-surface")[0].fetchSemanticsNode().boundsInRoot.center
+        longPressAtCenter(center)
+        composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
+        waitForImageCount(fixture, noteId, 1)
+        val before = fixture.imageObjects(noteId).single()
+        composeRule.onNodeWithTag("image-crop").performClick()
+        val left = selectionHandleScreenPoint(SelectionHandle.LEFT_CENTER)
+        val right = selectionHandleScreenPoint(SelectionHandle.RIGHT_CENTER)
+        injectInputPath(left, left + (right - left) * 0.25f, android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
+        SystemClock.sleep(600)
+        injectTwoFingerZoom(center, panY = -2200f, zoomFactor = 0f, steps = 24, onMoved = {
+            composeRule.onNodeWithText("2/2").assertIsDisplayed()
+        })
+        assertEquals("navigation must not save the crop draft", before, fixture.imageObjects(noteId).single())
+        injectTwoFingerZoom(center)
+        composeRule.onNodeWithTag("image-crop-done").assertIsDisplayed().performClick()
+        composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single().crop.left > 0.1f }
+        val after = fixture.imageObjects(noteId).single()
+        assertEquals(before.pageId, after.pageId)
+        assertEquals(before.pageIndex, after.pageIndex)
+        assertEquals(before.height, after.height, 0.01f)
+    }
+
+    @Test
     fun slowMoveResizeAndClipboardWithStylus() = verifySlowMoveResizeAndClipboard(cropFirst = false, finger = false)
 
     @Test
@@ -752,17 +789,17 @@ class MainActivityCanvasImagePasteE2eTest {
         composeRule.waitForIdle()
     }
 
-    private fun injectTwoFingerZoom(center: androidx.compose.ui.geometry.Offset) {
+    private fun injectTwoFingerZoom(center: androidx.compose.ui.geometry.Offset, panY: Float = 32f, zoomFactor: Float = 0.6f, steps: Int = 8, onMoved: (() -> Unit)? = null) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val downTime = SystemClock.uptimeMillis()
         fun event(action: Int, count: Int, step: Int, fraction: Float) {
-            val separation = 80f * (1f + fraction * 0.6f)
+            val separation = 80f * (1f + fraction * zoomFactor)
             val motion = android.view.MotionEvent.obtain(
                 downTime, downTime + step * 16L, action, count,
                 Array(count) { index -> android.view.MotionEvent.PointerProperties().apply { id = index; toolType = android.view.MotionEvent.TOOL_TYPE_FINGER } },
                 Array(count) { index -> android.view.MotionEvent.PointerCoords().apply {
                     x = center.x + fraction * 48f + if (index == 0) -separation else separation
-                    y = center.y + fraction * 32f
+                    y = center.y + fraction * panY
                     pressure = 0.5f
                     size = 0.1f
                 } },
@@ -772,9 +809,13 @@ class MainActivityCanvasImagePasteE2eTest {
         }
         event(android.view.MotionEvent.ACTION_DOWN, 1, 0, 0f)
         event(android.view.MotionEvent.ACTION_POINTER_DOWN or (1 shl android.view.MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, 1, 0f)
-        for (step in 1..8) event(android.view.MotionEvent.ACTION_MOVE, 2, step + 1, step / 8f)
-        event(android.view.MotionEvent.ACTION_POINTER_UP or (1 shl android.view.MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, 10, 1f)
-        event(android.view.MotionEvent.ACTION_UP, 1, 11, 1f)
+        try {
+            for (step in 1..steps) event(android.view.MotionEvent.ACTION_MOVE, 2, step + 1, step.toFloat() / steps)
+            if (onMoved != null) { composeRule.waitForIdle(); onMoved() }
+        } finally {
+            event(android.view.MotionEvent.ACTION_POINTER_UP or (1 shl android.view.MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, steps + 2, 1f)
+            event(android.view.MotionEvent.ACTION_UP, 1, steps + 3, 1f)
+        }
         composeRule.waitForIdle()
     }
 
