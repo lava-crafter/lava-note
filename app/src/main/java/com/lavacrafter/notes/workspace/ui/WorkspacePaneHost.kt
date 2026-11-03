@@ -11,6 +11,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -33,6 +35,7 @@ import com.lavacrafter.notes.R
 import com.lavacrafter.notes.CanvasScreen
 import com.lavacrafter.notes.MathPageScreen
 import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.canvas.tools.CanvasBrushController
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteDao
@@ -66,6 +69,7 @@ internal fun WorkspacePaneHost(
     strokeManager: StrokeManager,
     contentRepository: DocumentSource,
     appPreferences: AppPreferences,
+    brushController: CanvasBrushController,
     noteDao: NoteDao,
     folders: List<FolderEntity>,
     notes: List<NoteEntity>,
@@ -84,6 +88,8 @@ internal fun WorkspacePaneHost(
     onWorkspaceSidebarContent: (PaneId, CanvasSidebarContent?) -> Unit,
     readingTabId: TabId? = null,
     onReadingModeChanged: (TabId, Boolean) -> Unit = { _, _ -> },
+    taskSidebarContent: (@Composable (PaneId, Long) -> Unit)? = null,
+    noteExpansionState: com.lavacrafter.notes.library.ui.NoteBrowserExpansionState = com.lavacrafter.notes.library.ui.rememberNoteBrowserExpansionState(),
 ) {
     val pane = state.panes[paneId] ?: return
     val tabId = pane.activeTabId
@@ -95,6 +101,8 @@ internal fun WorkspacePaneHost(
         if (focused) R.string.workspace_pane_focused else R.string.workspace_pane_not_focused,
     )
     val scope = rememberCoroutineScope()
+    val recentNoteIds by appPreferences.recentOpenedNoteIds.collectAsState(initial = emptyList())
+    val noteBrowserState = rememberSaveableStateHolder()
     val color = with(androidx.compose.material3.MaterialTheme.colorScheme) {
         listOf(primary, tertiary, secondary)[pane.colorSlot.mod(3)]
     }
@@ -183,6 +191,7 @@ internal fun WorkspacePaneHost(
                         strokeManager = strokeManager,
                         contentRepository = contentRepository,
                         appPreferences = appPreferences,
+                        brushController = brushController,
                         noteDao = noteDao,
                         pendingMathEmbedInsert = viewState.pendingMathEmbedInsert,
                         onConsumePendingMathEmbedInsert = { workspaceViewModel.consumeMathEmbed(paneId, noteId) },
@@ -198,24 +207,35 @@ internal fun WorkspacePaneHost(
                         handleSystemBack = false,
                         notesSidebarContent = if (viewState.destination is PaneDestination.Canvas) {
                             {
-                                NotesSidebarContent(
-                                    folders = folders,
-                                    notes = notes,
-                                    selectedFolderId = selectedFolderId,
-                                    onFolderSelected = onFolderSelected,
-                                    onNoteSelected = workspaceViewModel::openNote,
-                                    onNoteDragStart = { draggedNoteId, title, pointer ->
-                                        onDragStart(draggedNoteId, title, pointer)
-                                    },
-                                    onNoteDrag = onDrag,
-                                    onNoteDragEnd = {
-                                        onDragEnd()
-                                    },
-                                    onNoteDragCancel = {
-                                        onDragCancel()
-                                    },
-                                )
+                                noteBrowserState.SaveableStateProvider("notes") {
+                                    NotesSidebarContent(
+                                        folders = folders,
+                                        notes = notes,
+                                        currentNoteId = noteId,
+                                        openNoteIds = remember(state.panes, state.tabs) {
+                                            state.panes.values.flatMap { it.tabIds }.mapNotNull { state.tabs[it] }.filter { it.availability == WorkspaceTabAvailability.Available }.mapTo(hashSetOf()) { it.noteId.toString() }
+                                        },
+                                        revealNoteId = state.panes[state.focusedPaneId]?.activeTabId?.let { state.tabs[it]?.noteId?.toString() },
+                                        activationKey = state.panes[state.focusedPaneId]?.activeTabId?.value,
+                                        expansionState = noteExpansionState,
+                                        recentNoteIds = recentNoteIds,
+                                        onNoteSelected = { selectedNoteId -> scope.launch { workspaceViewModel.openNote(selectedNoteId) } },
+                                        onNoteDragStart = { draggedNoteId, title, pointer ->
+                                            onDragStart(draggedNoteId, title, pointer)
+                                        },
+                                        onNoteDrag = onDrag,
+                                        onNoteDragEnd = {
+                                            onDragEnd()
+                                        },
+                                        onNoteDragCancel = {
+                                            onDragCancel()
+                                        },
+                                    )
+                                }
                             }
+                        } else null,
+                        tasksSidebarContent = if (canvasDestinationVisible && taskSidebarContent != null) {
+                            { taskSidebarContent(paneId, noteId) }
                         } else null,
                         retainedDocumentState = retainedDocument.branchDocumentState(viewState.activeBranchId),
                         retainedCanvasUiState = retainedPane.canvasUiState,
@@ -288,9 +308,13 @@ internal fun WorkspacePaneHost(
                             onConfirmEmbedSelection = { workspaceViewModel.confirmMathEmbed(paneId, noteId, it) },
                             onNavigateBack = { workspaceViewModel.showCanvas(paneId, noteId) },
                             onPreviewPathUpdated = { onPreviewPathUpdated(noteId, it) },
-                            sharedSession = retainedDocument.mathWorkspaceSession(destination.workspaceId, destination.workspacePageId),
-                            retainedViewportState = retainedPane.mathViewport(noteId, destination.workspaceId, destination.workspacePageId),
-                            retainedMathDraftState = retainedPane.mathDraft(noteId, destination.workspaceId, destination.workspacePageId),
+                            pageSessionProvider = retainedDocument::mathWorkspaceSession,
+                            viewportStateProvider = { workspaceId, pageId -> retainedPane.mathViewport(noteId, workspaceId, pageId) },
+                            draftStateProvider = { workspaceId, pageId -> retainedPane.mathDraft(noteId, workspaceId, pageId) },
+                            pageStateStore = workspaceViewModel.mathPageStateStore,
+                            onPageSelected = { page, target ->
+                                workspaceViewModel.selectMathPage(paneId, noteId, page.workspaceId, page.workspacePageId, target)
+                            },
                             focused = focused,
                             manageWindowExperience = false,
                         )

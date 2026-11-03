@@ -1,0 +1,41 @@
+package com.lavacrafter.notes.library
+
+import com.lavacrafter.notes.data.FolderEntity
+import org.junit.Assert.*
+import org.junit.Test
+
+class NoteBrowserModelTest {
+    private val folders = listOf(FolderEntity(1, "Root"), FolderEntity(2, "Nested", 1), FolderEntity(3, "Deep", 2),
+        FolderEntity(4, "Trash", deletedAt = 1), FolderEntity(5, "Hidden child", 4))
+    private val notes = listOf(BrowserNote("1", "Same", 3), BrowserNote("2", "Same", null),
+        BrowserNote("3", "Other", 2), BrowserNote("4", "Trashed folder note", 5), BrowserNote("5", "Orphan", 999))
+    private val model = NoteBrowserModel(folders, notes)
+
+    @Test fun searchDisambiguatesSameTitlesWithCompletePaths() {
+        val matches = model.search("  saME ")
+        assertEquals(listOf("1", "2"), matches.map { it.id })
+        assertEquals("Root / Nested / Deep", model.path(matches[0]))
+        assertEquals("", model.path(matches[1]))
+    }
+    @Test fun unavailableLocationsAreExcludedIncludingDeletedAncestors() {
+        assertEquals(setOf("1", "2", "3"), model.notes.map { it.id }.toSet())
+        assertEquals(listOf(1L, 2L, 3L), model.tree.map { it.folder.id })
+    }
+    @Test fun currentNoteExpandsItsEntireAncestorChain() {
+        assertEquals(setOf(1L, 2L, 3L), model.ancestors("1"))
+        assertTrue(model.ancestors("missing").isEmpty())
+    }
+    @Test fun recentUsesOpenOrderAndFiltersMissingObjects() {
+        assertEquals(listOf("3", "1", "2"), model.recent(listOf(999, 3, 1, 3, 4, 2)).map { it.id })
+    }
+    @Test fun recentShowsEightValidObjectsAfterFiltering() {
+        val many = NoteBrowserModel(emptyList(), (1..30).map { BrowserNote("$it", "$it", null) })
+        assertEquals((20L downTo 13L).map { it.toString() }, many.recent(listOf(999L) + (20L downTo 1L)).map { it.id })
+    }
+    @Test fun activationPromotesExistingNoteAndBoundsStoredHistory() {
+        assertEquals(listOf(2L, 3L, 1L), updatedRecentNoteIds(listOf(3, 2, 1, 2), 2))
+        val ids = updatedRecentNoteIds((30L downTo 1L).toList(), 31)
+        assertEquals(20, ids.size)
+        assertEquals((31L downTo 12L).toList(), ids)
+    }
+}

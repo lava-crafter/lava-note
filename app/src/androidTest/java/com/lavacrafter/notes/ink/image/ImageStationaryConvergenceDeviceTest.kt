@@ -58,10 +58,20 @@ class ImageStationaryConvergenceDeviceTest {
         val beforeFling = requireNotNull(DebugTestDiagnostics.latestImageRenderSnapshot(noteId))
         surface.performTouchInput {
             down(center.copy(y = center.y + 300f))
-            moveBy(Offset(0f, -800f), delayMillis = 140L)
-            up()
+            moveBy(Offset(0f, -300f), delayMillis = 40L)
         }
+        // Palm-safe navigation needs sustained MOVE evidence. The first intent
+        // sample is held, the next establishes a fresh baseline (no replay),
+        // and only a subsequent MOVE applies a viewport delta. One 140 ms MOVE
+        // followed by UP did neither that nor the <=120 ms completed-flick path.
+        surface.performTouchInput { moveBy(Offset(0f, -300f), delayMillis = 40L) }
+        surface.performTouchInput { moveBy(Offset(0f, -200f), delayMillis = 40L) }
+        // Let Android's actual Choreographer draw while the pointer is held.
+        val heldDrag = try { awaitMotion(noteId, beforeFling.observedUptimeMs) }
+            finally { surface.performTouchInput { up() } }
         val afterFling = awaitComplete(noteId, demandAfter = beforeFling.demandRevision)
+        val flingMotion = DebugTestDiagnostics.imageRenderSnapshots(noteId)
+            .filter { it.observedUptimeMs >= beforeFling.observedUptimeMs && it.motionState != "Settled" && it.visibleImageCount > 0 }
         assertEquals("Settled", afterFling.motionState)
 
         val beforePinch = afterFling
@@ -70,19 +80,25 @@ class ImageStationaryConvergenceDeviceTest {
             down(0, anchor + Offset(-80f, 0f))
             down(1, anchor + Offset(80f, 0f))
             advanceEventTime(80L)
-            moveTo(0, anchor + Offset(-220f, 0f))
+            moveTo(0, anchor + Offset(-140f, 0f))
             advanceEventTime(80L)
-            moveTo(1, anchor + Offset(220f, 0f))
-            advanceEventTime(120L)
-            up(1)
-            up(0)
+            moveTo(1, anchor + Offset(140f, 0f))
         }
+        // Activation establishes a new span; this next pair changes the real zoom.
+        surface.performTouchInput {
+            val anchor = center
+            moveTo(0, anchor + Offset(-220f, 0f), delayMillis = 40L)
+            moveTo(1, anchor + Offset(220f, 0f), delayMillis = 40L)
+        }
+        val heldPinch = try { awaitMotion(noteId, beforePinch.observedUptimeMs) }
+            finally { surface.performTouchInput { up(1); up(0) } }
         val afterPinch = awaitComplete(noteId, demandAfter = beforePinch.demandRevision)
-        assertTrue((afterPinch.maximumTargetDimensionPx ?: 0) >= (beforePinch.maximumTargetDimensionPx ?: 0))
+        assertTrue((afterPinch.maximumTargetDimensionPx ?: 0) > (beforePinch.maximumTargetDimensionPx ?: 0))
 
-        val observedMotion = DebugTestDiagnostics.imageRenderSnapshots(noteId)
+        val observedMotion = (listOf(heldDrag, heldPinch) + flingMotion + DebugTestDiagnostics.imageRenderSnapshots(noteId))
             .filter { it.observedUptimeMs >= beforeFling.observedUptimeMs }
             .filter { it.motionState != "Settled" && it.visibleImageCount > 0 }
+            .distinct()
         assertTrue("Expected image frames during navigation", observedMotion.isNotEmpty())
         assertTrue(
             "Visible image disappeared while entering the viewport: $observedMotion",
@@ -185,5 +201,22 @@ class ImageStationaryConvergenceDeviceTest {
             result != null
         }
         return requireNotNull(result)
+    }
+
+    private fun awaitMotion(noteId: Long, observedAfter: Long): ImageRenderDebugSnapshot {
+        var moving: ImageRenderDebugSnapshot? = null
+        try {
+            composeRule.waitUntil(5_000L) {
+                moving = DebugTestDiagnostics.latestImageRenderSnapshot(noteId)?.takeIf {
+                    it.observedUptimeMs > observedAfter && it.motionState != "Settled" && it.visibleImageCount > 0
+                }
+                moving != null
+            }
+        } finally {
+            if (moving == null) InstrumentationRegistry.getInstrumentation().sendStatus(0, android.os.Bundle().apply {
+                putString("stream", "IMAGE_MOVING_FRAME_MISSING snapshots=${DebugTestDiagnostics.imageRenderSnapshots(noteId).takeLast(5)}\n")
+            })
+        }
+        return requireNotNull(moving)
     }
 }

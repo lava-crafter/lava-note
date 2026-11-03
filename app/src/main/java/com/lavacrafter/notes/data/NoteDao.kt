@@ -36,8 +36,21 @@ interface NoteDao {
     @Query("SELECT * FROM notes WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC")
     fun getTrashNotes(): Flow<List<NoteEntity>>
 
-    @Query("SELECT * FROM folders ORDER BY name ASC")
+    @Query("SELECT * FROM folders WHERE deletedAt IS NULL ORDER BY name ASC")
     fun getAllFolders(): Flow<List<FolderEntity>>
+
+    @Query("SELECT * FROM folders WHERE deletedAt IS NOT NULL ORDER BY name ASC")
+    fun getTrashFolders(): Flow<List<FolderEntity>>
+
+    @Query("SELECT * FROM notes WHERE deletedAt IS NOT NULL AND folderId = :folderId ORDER BY deletedAt DESC")
+    fun getTrashNotesInFolder(folderId: Long): Flow<List<NoteEntity>>
+
+    @Query("SELECT * FROM notes WHERE deletedAt IS NOT NULL AND (folderId IS NULL OR folderId NOT IN (SELECT id FROM folders WHERE deletedAt IS NOT NULL)) ORDER BY deletedAt DESC")
+    fun getRootTrashNotes(): Flow<List<NoteEntity>>
+
+    /** Includes active and trashed objects. Used by lifecycle reconciliation, never by library browsing. */
+    @Query("SELECT * FROM notes ORDER BY id ASC")
+    fun observeAllNoteMetadata(): Flow<List<NoteEntity>>
 
     @Query("SELECT * FROM folders ORDER BY id ASC")
     suspend fun getAllFoldersSnapshot(): List<FolderEntity>
@@ -45,11 +58,20 @@ interface NoteDao {
     @Query("SELECT * FROM folders WHERE id = :id")
     suspend fun getFolderById(id: Long): FolderEntity?
 
-    @Query("SELECT * FROM folders WHERE parentId IS NULL AND name = :name ORDER BY id ASC LIMIT 1")
+    @Query("SELECT * FROM folders WHERE parentId IS NULL AND deletedAt IS NULL AND name = :name ORDER BY id ASC LIMIT 1")
     suspend fun getRootFolderByName(name: String): FolderEntity?
 
     @Query("SELECT * FROM notes ORDER BY id ASC")
     suspend fun getAllNotesSnapshot(): List<NoteEntity>
+
+    @Query("SELECT * FROM folders WHERE deletedAt IS NOT NULL AND deletedAt <= :cutoff ORDER BY id ASC")
+    suspend fun getTrashFoldersDeletedBefore(cutoff: Long): List<FolderEntity>
+
+    @Query("SELECT * FROM notes WHERE deletedAt IS NOT NULL AND deletedAt <= :cutoff ORDER BY id ASC")
+    suspend fun getTrashNotesDeletedBefore(cutoff: Long): List<NoteEntity>
+
+    @Query("SELECT * FROM notes WHERE folderId IN (:folderIds) ORDER BY id ASC")
+    suspend fun getNotesInFolders(folderIds: List<Long>): List<NoteEntity>
 
     @Query("SELECT * FROM notes WHERE deletedAt IS NULL AND folderId IN (:folderIds) ORDER BY id ASC")
     suspend fun getActiveNotesInFolders(folderIds: List<Long>): List<NoteEntity>
@@ -68,27 +90,6 @@ interface NoteDao {
 
     @Query("DELETE FROM folders WHERE id IN (:folderIds)")
     suspend fun deleteFoldersByIds(folderIds: List<Long>)
-
-    @Query(
-        """UPDATE notes
-           SET folderId = NULL,
-               deletedAt = COALESCE(deletedAt, :deletedAt)
-           WHERE folderId IN (:folderIds)"""
-    )
-    suspend fun moveNotesToTrashAndDetachFolders(
-        folderIds: List<Long>,
-        deletedAt: Long,
-    )
-
-    @Transaction
-    suspend fun moveNotesToTrashAndDeleteFolders(
-        folderIds: List<Long>,
-        deletedAt: Long,
-    ) {
-        if (folderIds.isEmpty()) return
-        moveNotesToTrashAndDetachFolders(folderIds, deletedAt)
-        deleteFoldersByIds(folderIds)
-    }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertNote(note: NoteEntity): Long

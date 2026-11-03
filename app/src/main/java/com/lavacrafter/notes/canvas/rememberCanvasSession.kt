@@ -45,11 +45,8 @@ import com.lavacrafter.notes.canvas.pdf.CanvasPdfImportController
 import com.lavacrafter.notes.canvas.selection.ImageSelectionController
 import com.lavacrafter.notes.canvas.selection.SelectionSessionController
 import com.lavacrafter.notes.canvas.tools.CanvasBrushController
-import com.lavacrafter.notes.canvas.tools.CanvasBrushState
-import com.lavacrafter.notes.canvas.tools.rememberCanvasBrushState
 import com.lavacrafter.notes.canvas.viewport.AndroidViewportFlingScroller
 import com.lavacrafter.notes.canvas.viewport.CanvasViewportController
-import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.DocumentSession
 import com.lavacrafter.notes.data.NotePreviewGenerationResult
@@ -69,7 +66,7 @@ import com.lavacrafter.notes.model.CanvasConfig
 internal fun rememberCanvasSession(
     noteId: Long,
     contentRepository: DocumentSource,
-    appPreferences: AppPreferences,
+    brushController: CanvasBrushController,
     strokeManager: StrokeManager,
     canvasConfig: CanvasConfig,
     canvasUiState: CanvasUiState,
@@ -103,7 +100,7 @@ internal fun rememberCanvasSession(
     val rememberedDocumentState = rememberCanvasDocumentState(noteId)
     val documentState = retainedDocumentState ?: rememberedDocumentState
     val sceneCoordinator = remember(noteId, documentState) { CanvasSceneCoordinator() }
-    val brushState = rememberCanvasBrushState(noteId)
+    val brushState = brushController.state
     val selectionController = remember(noteId) { SelectionController() }
     val strokeSelectionState = remember(noteId) { StrokeSelectionState() }
     val localHistoryStates = remember(noteId) { mutableMapOf<String, CanvasHistoryState>() }
@@ -146,9 +143,6 @@ internal fun rememberCanvasSession(
     }
     DisposableEffect(historyRedrawBridge) {
         onDispose { historyRedrawBridge.close() }
-    }
-    val brushController = remember(noteId, appPreferences, brushState) {
-        CanvasBrushController(state = brushState, appPreferences = appPreferences)
     }
     val dialogState = rememberCanvasDialogState(noteId)
     val mathState = rememberCanvasMathState(

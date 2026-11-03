@@ -29,8 +29,29 @@ dimensions. Heavy note content is not stored in Room.
 copy/move/delete operations, and is shared by the home and workspace library
 ViewModels.
 
+Retention is fixed at seven days and not configurable. `RetentionCleanup` runs once
+in the background per process, started by `MainActivity` (never by a widget or tile
+process that only builds `AppContainer`). It permanently deletes note and
+folder Trash (`LibraryRepository.purgeExpiredTrash`), task Trash
+(`TaskRepository.purgeTrashedBefore`) and task drafts (`TaskDraftStore.purgeOlderThan`).
+A folder tree is deleted only when every folder and note in it has expired, and each
+candidate is re-read and re-checked inside its own transaction; folders and notes trashed
+in the same batch as a surviving parent folder are left to that folder. Drafts carry no
+timestamp, so their file `lastModified` is the age; drafts expire
+whether or not they hold unsaved edits, and drafts of open editors are kept. File cleanup that
+failed after the rows were removed is retried once in the same sweep, and note directories
+with no note that nothing touched since the cutoff are removed. The cutoff clock may advance
+at most one day past the previous sweep (persisted in the `retention_cleanup` preferences),
+and a clock that moved backwards skips the sweep, so a wrong device clock cannot expire
+everything at once. Each step fails independently. The task Trash view shows the same retention notice as the library.
+
 DataStore-backed `AppPreferences` owns app preferences, brush settings, toolbar
 configuration, and the remembered workspace back action.
+
+`AppContainer` owns one `CanvasBrushController` and its shared `CanvasBrushState`.
+All canvas pane sessions use that same brush state. `WorkspaceRoute` binds loading
+and persistence once, so opening or disposing a pane does not reload or save brush
+preferences. Leaving the workspace flushes the current shared settings.
 
 ## Workspace
 

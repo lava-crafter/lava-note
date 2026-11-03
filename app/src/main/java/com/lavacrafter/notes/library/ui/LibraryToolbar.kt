@@ -6,7 +6,11 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Menu
@@ -14,6 +18,11 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.ViewList
+import androidx.compose.material.icons.filled.RadioButtonChecked
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.AppBarWithSearch
 import androidx.compose.material3.ExpandedDockedSearchBarWithGap
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -32,6 +41,11 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -43,7 +57,6 @@ import com.lavacrafter.notes.data.LibraryContentMode
 import com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import com.lavacrafter.notes.ui.design.component.LavaIconButton
-import com.lavacrafter.notes.ui.design.component.LavaMenu
 import com.lavacrafter.notes.ui.design.component.LavaMenuSection
 import com.lavacrafter.notes.ui.design.component.LavaSelectableIconButton
 import com.lavacrafter.notes.ui.design.component.LavaTooltip
@@ -76,6 +89,7 @@ fun LibraryTopBar(
     windowWidthClass: LavaWindowWidthClass,
     onToggleSidebar: () -> Unit = {},
     onSearch: (String) -> Unit = {},
+    onSelectNotes: (() -> Unit)? = null,
 ) {
     val searchLabel = stringResource(R.string.home_search_library)
     val sortLabel = stringResource(R.string.home_sort_library)
@@ -92,6 +106,10 @@ fun LibraryTopBar(
         val showNavigationIcon = windowWidthClass != LavaWindowWidthClass.EXPANDED
         var showSort by remember { mutableStateOf(false) }
         var showCompactActions by remember { mutableStateOf(false) }
+        LaunchedEffect(isCompact) {
+            showSort = false
+            showCompactActions = false
+        }
         val sortActions = listOf(
             LavaContextAction(
                 id = "sort-name",
@@ -124,7 +142,9 @@ fun LibraryTopBar(
                 selected = mode == LibraryContentMode.DETAILS,
             ),
         )
-        val compactSections = listOf(
+        val selectionActions = onSelectNotes?.let { listOf(LavaContextAction("select-notes", stringResource(R.string.home_select_notes), it)) }.orEmpty()
+        val compactSections = listOfNotNull(
+            selectionActions.takeIf { it.isNotEmpty() }?.let { LavaMenuSection(label = stringResource(R.string.home_notes), actions = it) },
             LavaMenuSection(
                 label = stringResource(R.string.home_library_view_section),
                 actions = compactViewActions,
@@ -171,6 +191,11 @@ fun LibraryTopBar(
             },
             actions = if (!isCompact) {
                 {
+                    onSelectNotes?.let { select ->
+                        androidx.compose.material3.IconButton(onClick = select, modifier = Modifier.testTag("home-select-notes")) {
+                            Icon(androidx.compose.material.icons.Icons.Default.Checklist, stringResource(R.string.home_select_notes))
+                        }
+                    }
                     LibraryActionButtons(
                         mode = mode,
                         onModeChange = onModeChange,
@@ -305,7 +330,7 @@ private fun LibraryCompactActionsButton(
                 Icon(Icons.Default.MoreVert, contentDescription = null)
             }
         }
-        LavaMenu(
+        LibraryToolbarMenu(
             expanded = expanded,
             onDismissRequest = onDismissRequest,
             sections = sections,
@@ -340,7 +365,7 @@ private fun LibraryActionButtons(
                     Icon(Icons.Default.Sort, contentDescription = null)
                 }
             }
-            LavaMenu(
+            LibraryToolbarMenu(
                 expanded = sortExpanded,
                 onDismissRequest = onSortDismiss,
                 actions = sortActions,
@@ -365,6 +390,53 @@ private fun LibraryActionButtons(
                 modifier = Modifier.testTag("library-action-details"),
             ) {
                 Icon(Icons.Default.ViewList, contentDescription = null)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryToolbarMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    actions: List<LavaContextAction> = emptyList(),
+    sections: List<LavaMenuSection> = emptyList(),
+) {
+    val groups = sections.ifEmpty { listOf(LavaMenuSection("", actions)) }
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        modifier = modifier.widthIn(min = 200.dp, max = 320.dp),
+        shape = MaterialTheme.shapes.medium,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = 0.dp,
+        shadowElevation = 2.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        groups.forEachIndexed { index, group ->
+            if (index > 0) HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            if (group.label.isNotBlank()) {
+                Text(group.label, style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+            }
+            group.actions.forEach { action ->
+                DropdownMenuItem(
+                    text = { Text(action.label) },
+                    onClick = { onDismissRequest(); action.onClick() },
+                    enabled = action.enabled,
+                    shape = RectangleShape,
+                    leadingIcon = {
+                        Icon(if (action.selected) Icons.Default.RadioButtonChecked else Icons.Default.RadioButtonUnchecked,
+                            contentDescription = null, modifier = Modifier.size(18.dp),
+                            tint = if (action.selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    },
+                    modifier = Modifier.testTag("lava-menu-item:${action.id}").semantics {
+                        role = Role.RadioButton
+                        selected = action.selected
+                    },
+                )
             }
         }
     }

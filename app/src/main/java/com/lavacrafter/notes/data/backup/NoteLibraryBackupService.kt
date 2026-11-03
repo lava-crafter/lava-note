@@ -9,6 +9,10 @@ import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.NoteLastSessionEntity
 import com.lavacrafter.notes.data.WorkspaceEntity
+import com.lavacrafter.notes.data.tasks.RoomTaskStore
+import com.lavacrafter.notes.references.ObjectIdentity
+import com.lavacrafter.notes.references.ObjectKinds
+import com.lavacrafter.notes.tasks.domain.TaskDefaults
 import com.lavacrafter.notes.workspace.WorkspaceBackupRemapper
 import com.lavacrafter.notes.workspace.WorkspaceSnapshotCodec
 import kotlinx.coroutines.CoroutineDispatcher
@@ -41,6 +45,7 @@ class NoteLibraryBackupService(
 ) {
     private val noteDao = database.noteDao()
     private val workspaceDao = database.workspaceDao()
+    private val taskStore = RoomTaskStore(database)
 
     fun suggestedFileName(): String {
         val formatter = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT)
@@ -62,49 +67,57 @@ class NoteLibraryBackupService(
     }
 
     suspend fun exportTo(outputStream: OutputStream): NoteLibraryBackupExportResult {
-        val folders = noteDao.getAllFoldersSnapshot()
-        val notes = noteDao.getAllNotesSnapshot()
-        val exportedNoteIds = notes.mapTo(hashSetOf()) { it.id }
-        val pinnedWorkspaces = workspaceDao.getWorkspacesSnapshot().filter { it.isPinned }
-        val noteLastSessions = workspaceDao.getNoteLastSessionsSnapshot().filter { it.noteId in exportedNoteIds }
-        val manifest = NoteLibraryBackupManifest(
-            exportedAt = clock(),
-            folders = folders.map { folder ->
-                ArchivedFolder(
-                    id = folder.id,
-                    name = folder.name,
-                    parentId = folder.parentId,
-                    iconName = folder.iconName,
-                    iconColor = folder.iconColor,
-                )
-            },
-            notes = notes.map { note ->
-                ArchivedNote(
-                    id = note.id,
-                    title = note.title,
-                    folderId = note.folderId,
-                    createdAt = note.createdAt,
-                    deletedAt = note.deletedAt,
-                    previewFileName = fileStore.previewFile(note.id)
-                        .takeIf { it.exists() || note.previewPath != null }
-                        ?.let { NOTE_LIBRARY_BACKUP_PREVIEW_FILE_NAME },
-                    canvasWidth = note.canvasWidth,
-                    canvasHeight = note.canvasHeight,
-                    canvasPageHeight = note.canvasPageHeight,
-                )
-            },
-            pinnedWorkspaces = pinnedWorkspaces.map { ArchivedWorkspace(it.snapshotBlob) },
-            noteLastSessions = noteLastSessions.map {
-                ArchivedNoteLastSession(it.noteId, it.stateBlob, it.updatedAtUtcMillis)
-            },
-        )
+        // All metadata shares one Room read transaction. ZIP/file I/O happens only after it ends.
+        val manifest = database.withTransaction {
+            val folders = noteDao.getAllFoldersSnapshot()
+            val notes = noteDao.getAllNotesSnapshot()
+            val exportedNoteIds = notes.mapTo(hashSetOf()) { it.id }
+            val pinnedWorkspaces = workspaceDao.getWorkspacesSnapshot().filter { it.isPinned }
+            val noteLastSessions = workspaceDao.getNoteLastSessionsSnapshot().filter { it.noteId in exportedNoteIds }
+            NoteLibraryBackupManifest(
+                version = NOTE_LIBRARY_BACKUP_VERSION,
+                exportedAt = clock(),
+                folders = folders.map { folder ->
+                    ArchivedFolder(
+                        id = folder.id,
+                        name = folder.name,
+                        parentId = folder.parentId,
+                        iconName = folder.iconName,
+                        iconColor = folder.iconColor,
+                        deletedAt = folder.deletedAt,
+                        deletionBatchId = folder.deletionBatchId,
+                    )
+                },
+                notes = notes.map { note ->
+                    ArchivedNote(
+                        id = note.id,
+                        title = note.title,
+                        folderId = note.folderId,
+                        createdAt = note.createdAt,
+                        deletedAt = note.deletedAt,
+                        previewFileName = fileStore.previewFile(note.id)
+                            .takeIf { it.exists() || note.previewPath != null }
+                            ?.let { NOTE_LIBRARY_BACKUP_PREVIEW_FILE_NAME },
+                        canvasWidth = note.canvasWidth,
+                        canvasHeight = note.canvasHeight,
+                        canvasPageHeight = note.canvasPageHeight,
+                        deletionBatchId = note.deletionBatchId,
+                    )
+                },
+                pinnedWorkspaces = pinnedWorkspaces.map { ArchivedWorkspace(it.snapshotBlob) },
+                noteLastSessions = noteLastSessions.map {
+                    ArchivedNoteLastSession(it.noteId, it.stateBlob, it.updatedAtUtcMillis)
+                },
+                taskLibrary = taskStore.snapshot().toArchive(),
+            )
+        }
 
         ZipOutputStream(BufferedOutputStream(outputStream)).use { zipOutputStream ->
             zipOutputStream.putNextEntry(ZipEntry(NOTE_LIBRARY_BACKUP_MANIFEST_ENTRY))
             zipOutputStream.write(ProtoBuf.encodeToByteArray(NoteLibraryBackupManifest.serializer(), manifest))
             zipOutputStream.closeEntry()
 
-            notes.forEach { note ->
+            manifest.notes.forEach { note ->
                 val sourceDir = fileStore.noteDir(note.id)
                 if (sourceDir.exists()) {
                     addFileTreeToZip(
@@ -117,8 +130,10 @@ class NoteLibraryBackupService(
         }
 
         return NoteLibraryBackupExportResult(
-            folderCount = folders.size,
-            noteCount = notes.size,
+            folderCount = manifest.folders.size,
+            noteCount = manifest.notes.size,
+            taskCount = requireNotNull(manifest.taskLibrary).tasks.size,
+            trashedFolderCount = manifest.folders.count { it.deletedAt != null },
         )
     }
 
@@ -129,11 +144,21 @@ class NoteLibraryBackupService(
 
         try {
             val manifest = extractArchive(inputStream = inputStream, extractionRoot = extractionRoot)
+            validateLibrary(manifest)
+            require(manifest.version < 3 || manifest.taskLibrary != null) { "Version 3 backup is missing task metadata" }
+            require(manifest.version == 3 || manifest.taskLibrary == null) { "Legacy backup contains unsupported task metadata" }
+            val sourceTasks = manifest.taskLibrary?.toSnapshot()
             val extractedNotesRoot = File(extractionRoot, NOTE_LIBRARY_BACKUP_NOTES_ROOT)
             var importedFolderCount = 0
             var importedNoteCount = 0
 
             database.withTransaction {
+                val localTasks = taskStore.snapshot()
+                val restoreInitialConfiguration = localTasks == TaskDefaults.snapshot() &&
+                    noteDao.getAllNotesSnapshot().isEmpty() && noteDao.getAllFoldersSnapshot().isEmpty() &&
+                    workspaceDao.getWorkspacesSnapshot().isEmpty()
+                val batchIds = (manifest.folders.mapNotNull { it.deletionBatchId } + manifest.notes.mapNotNull { it.deletionBatchId })
+                    .distinct().associateWith { UUID.randomUUID().toString() }
                 val folderIdMap = mutableMapOf<Long, Long>()
                 val folderDepthMap = mutableMapOf<Long, Int>()
                 val noteIdMap = mutableMapOf<Long, Long>()
@@ -158,6 +183,8 @@ class NoteLibraryBackupService(
                                 parentId = remappedParentId,
                                 iconName = folder.iconName.takeIf { it.isNotBlank() } ?: "folder",
                                 iconColor = folder.iconColor.takeIf { it.matches(Regex("#[0-9A-Fa-f]{6}")) } ?: "#1976D2",
+                                deletedAt = folder.deletedAt,
+                                deletionBatchId = folder.deletionBatchId?.let(batchIds::getValue),
                             )
                         )
                         folderIdMap[sourceId] = newFolderId
@@ -186,6 +213,7 @@ class NoteLibraryBackupService(
                             canvasWidth = archivedNote.canvasWidth,
                             canvasHeight = archivedNote.canvasHeight,
                             canvasPageHeight = archivedNote.canvasPageHeight,
+                            deletionBatchId = archivedNote.deletionBatchId?.let(batchIds::getValue),
                         )
                     )
                     createdNoteIds += newNoteId
@@ -217,11 +245,23 @@ class NoteLibraryBackupService(
                                 canvasWidth = archivedNote.canvasWidth,
                                 canvasHeight = archivedNote.canvasHeight,
                                 canvasPageHeight = archivedNote.canvasPageHeight,
+                                deletionBatchId = archivedNote.deletionBatchId?.let(batchIds::getValue),
                             )
                         )
                     }
 
                     importedNoteCount += 1
+                }
+
+                if (sourceTasks != null) taskStore.transaction { current ->
+                    // Current target adapters. Future kinds add their identities here without
+                    // rewriting task relation merging or interpreting an attachment as a note ID.
+                    val targetIdentities = noteIdMap.map { (old, fresh) ->
+                        ObjectIdentity(ObjectKinds.NOTE, old.toString()) to ObjectIdentity(ObjectKinds.NOTE, fresh.toString())
+                    }.toMap() + folderIdMap.map { (old, fresh) ->
+                        ObjectIdentity(ObjectKinds.FOLDER, old.toString()) to ObjectIdentity(ObjectKinds.FOLDER, fresh.toString())
+                    }.toMap()
+                    TaskBackupMerger.merge(current, sourceTasks, restoreInitialConfiguration, targetIdentities) to Unit
                 }
 
                 manifest.pinnedWorkspaces.forEach { archived ->
@@ -252,12 +292,46 @@ class NoteLibraryBackupService(
             return NoteLibraryBackupImportResult(
                 folderCount = importedFolderCount,
                 noteCount = importedNoteCount,
+                taskCount = sourceTasks?.tasks?.size ?: 0,
+                trashedFolderCount = manifest.folders.count { it.deletedAt != null },
             )
         } catch (throwable: Throwable) {
-            createdNoteIds.forEach(fileStore::deleteNoteFiles)
+            createdNoteIds.forEach { id ->
+                runCatching { fileStore.deleteNoteFiles(id) }.exceptionOrNull()?.let(throwable::addSuppressed)
+            }
             throw throwable
         } finally {
             extractionRoot.deleteRecursively()
+        }
+    }
+
+    private fun validateLibrary(manifest: NoteLibraryBackupManifest) {
+        require(manifest.folders.map { it.id }.distinct().size == manifest.folders.size) { "Duplicate backup folder ID" }
+        require(manifest.notes.map { it.id }.distinct().size == manifest.notes.size) { "Duplicate backup note ID" }
+        require(manifest.folders.all { it.id > 0 } && manifest.notes.all { it.id > 0 }) { "Invalid backup library ID" }
+        val folders = manifest.folders.associateBy { it.id }
+        manifest.folders.forEach { folder ->
+            require(folder.deletionBatchId == null || (folder.deletedAt != null && folder.deletionBatchId.isNotBlank())) {
+                "Invalid folder deletion batch"
+            }
+            val seen = mutableSetOf<Long>()
+            var current: ArchivedFolder? = folder
+            while (current != null) {
+                require(seen.add(current.id) && seen.size <= 10) { "Backup folder hierarchy is cyclic or exceeds 10 levels" }
+                current = current.parentId?.let { requireNotNull(folders[it]) { "Backup folder hierarchy is invalid" } }
+            }
+            require(folder.deletedAt != null || folder.parentId?.let { folders.getValue(it).deletedAt } == null) {
+                "Active folder inside deleted folder"
+            }
+        }
+        manifest.notes.forEach { note ->
+            val folder = note.folderId?.let {
+                requireNotNull(folders[it]) { "Backup note ${note.id} references missing folder $it." }
+            }
+            require(note.deletedAt != null || folder?.deletedAt == null) { "Active note inside deleted folder" }
+            require(note.deletionBatchId == null || (note.deletedAt != null && note.deletionBatchId.isNotBlank())) {
+                "Invalid note deletion batch"
+            }
         }
     }
 

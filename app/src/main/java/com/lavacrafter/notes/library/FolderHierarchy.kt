@@ -49,6 +49,26 @@ internal class FolderHierarchy(folders: List<FolderEntity>) {
 
     fun folder(folderId: Long): FolderEntity? = foldersById[folderId]
 
+    /** True when [folder] was trashed in the same batch as its trashed parent, so restoring the parent restores it too. */
+    fun sharesTrashBatchWithParent(folder: FolderEntity): Boolean {
+        val batch = folder.deletionBatchId ?: return false
+        val parent = folder.parentId?.let(foldersById::get) ?: return false
+        return parent.deletedAt != null && parent.deletionBatchId == batch
+    }
+
+    /** Validate the actual parent chain, not the cycle-tolerant display tree. Root is always active. */
+    fun isActiveLocation(folderId: Long?, maxDepth: Int = MAX_FOLDER_DEPTH): Boolean {
+        var current = folderId
+        val seen = hashSetOf<Long>()
+        while (current != null) {
+            if (!seen.add(current) || seen.size > maxDepth) return false
+            val folder = foldersById[current] ?: return false
+            if (folder.deletedAt != null) return false
+            current = folder.parentId
+        }
+        return true
+    }
+
     fun roots(): List<FolderEntity> = displayNodes
         .asSequence()
         .filter { node -> node.depth == 0 }
@@ -77,6 +97,21 @@ internal class FolderHierarchy(folders: List<FolderEntity>) {
     }
 
     fun descendants(folderId: Long): List<FolderEntity> = subtree(folderId).drop(1)
+
+    /** Only this deletion batch's still-attached, connected tree may be restored together. */
+    fun restorableSubtree(folderId: Long): List<FolderEntity> {
+        val root = folder(folderId)?.takeIf { it.deletedAt != null } ?: return emptyList()
+        val result = arrayListOf(root)
+        val restoredIds = hashSetOf(root.id)
+        val batch = root.deletionBatchId ?: return result // Missing history is never guessed.
+        subtree(folderId).drop(1).forEach { child ->
+            if (child.deletedAt != null && child.deletionBatchId == batch && child.parentId in restoredIds) {
+                result += child
+                restoredIds += child.id
+            }
+        }
+        return result
+    }
 
     /** Returns ancestors from the display root toward the direct parent. */
     fun ancestors(folderId: Long): List<FolderEntity> {

@@ -24,15 +24,20 @@ import androidx.room.RoomDatabase
 
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.lavacrafter.notes.data.tasks.*
 
 @Database(
-    entities = [FolderEntity::class, NoteEntity::class, WorkspaceEntity::class, NoteLastSessionEntity::class],
-    version = 8,
+    entities = [FolderEntity::class, NoteEntity::class, WorkspaceEntity::class, NoteLastSessionEntity::class,
+        TaskEntity::class, TaskTagGroupEntity::class, TaskTagEntity::class, TaskBoardEntity::class,
+        TaskBoardConfigurationEntity::class, TaskTagColumnEntity::class, TaskTagAssignmentEntity::class,
+        TaskBoardMembershipEntity::class, TaskOrderEntity::class, TaskRoleEntity::class, TaskReferenceEntity::class],
+    version = 10,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun noteDao(): NoteDao
     abstract fun workspaceDao(): WorkspaceDao
+    internal abstract fun taskDao(): TaskDao
 
     companion object {
         @Volatile
@@ -123,6 +128,26 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE folders ADD COLUMN deletedAt INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE folders ADD COLUMN deletionBatchId TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE notes ADD COLUMN deletionBatchId TEXT DEFAULT NULL")
+                TaskSchema.create(db)
+                TaskSchema.initialize(db)
+            }
+        }
+
+        internal val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tasks ADD COLUMN materialsEnabled INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("""UPDATE tasks SET materialsEnabled = CASE WHEN materials <> '' OR EXISTS (
+                    SELECT 1 FROM task_references WHERE sourceKind = 'task.v1' AND sourceId = tasks.id AND role = 'material'
+                ) THEN 1 ELSE 0 END""".trimIndent())
+                db.execSQL("UPDATE tasks SET descriptionFormat = 'MARKDOWN'")
+            }
+        }
+
         @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
         fun closeAndClearForTesting() {
             synchronized(this) {
@@ -146,8 +171,14 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_5_6,
                     MIGRATION_6_7,
                     MIGRATION_7_8,
+                    MIGRATION_8_9,
+                    MIGRATION_9_10,
                 )
-                .fallbackToDestructiveMigration(true)
+                .addCallback(object : Callback() {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        TaskSchema.initialize(db)
+                    }
+                })
                 .build()
                 INSTANCE = instance
                 instance

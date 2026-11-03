@@ -131,6 +131,18 @@ class AppPreferencesExpressiveUiTest {
     }
 
     @Test
+    fun penOrderAndDeletedDefaultPenPersistAcrossInstances() = runBlocking {
+        val context = isolatedContext()
+        val state = CanvasBrushState()
+        state.movePenPreset(com.lavacrafter.notes.canvas.tools.BrushPresetId.DefaultPencil, 0)
+        state.deletePenPreset(com.lavacrafter.notes.canvas.tools.BrushPresetId.DefaultPen2)
+        AppPreferences(context).setBrushSettings(state.snapshot())
+        val restored = CanvasBrushState().apply { restore(AppPreferences(context).brushSettings.first()) }
+        assertEquals(state.snapshot(), restored.snapshot())
+        assertEquals(listOf("pencil", "fountain-pen-1"), restored.penPresets.map { it.id.value })
+    }
+
+    @Test
     fun legacyBrushSettingsDecodeIntoV2MigrationData() {
         val encoded = encodeLegacyBrushSettings(
             LegacyBrushSettingsSnapshot(

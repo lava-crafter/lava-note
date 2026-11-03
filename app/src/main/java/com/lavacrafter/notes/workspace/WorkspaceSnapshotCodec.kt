@@ -67,6 +67,18 @@ internal data class WorkspaceTabViewStateDto(
     val mathWorkspacePageId: Long? = null,
     val readingViewports: List<ReadingPageViewportDto> = emptyList(),
     val canvasViewport: CanvasViewportDto? = null,
+    val lastMathPageId: Long? = null,
+    val mathViewports: List<MathPageViewportDto> = emptyList(),
+)
+
+@Serializable
+internal data class MathPageViewportDto(
+    val pageId: Long,
+    val scale: Float,
+    val centerX: Double,
+    val centerY: Double,
+    val width: Float,
+    val height: Float,
 )
 
 @Serializable
@@ -211,6 +223,10 @@ internal object WorkspaceSnapshotCodec {
     }.let { dto -> dto.copy(
             readingViewports = readingViewports.values.map { ReadingPageViewportDto(it.pageId, it.scale, it.originX, it.originY, it.fitMode) },
             canvasViewport = canvasViewport?.toDto(),
+            lastMathPageId = mathNavigation.lastPageId,
+            mathViewports = mathNavigation.viewports.values.map {
+                MathPageViewportDto(it.pageId, it.scale, it.centerX, it.centerY, it.width, it.height)
+            },
         ) }
 
     private fun WorkspaceTabViewStateDto.toState(): PaneDocumentViewState = PaneDocumentViewState(
@@ -223,6 +239,13 @@ internal object WorkspaceSnapshotCodec {
             dto.pageId to ReadingPageViewportState(dto.pageId, dto.scale, dto.originX, dto.originY, dto.fitMode)
         },
         canvasViewport = canvasViewport?.toSnapshotOrNull(),
+        mathNavigation = MathNavigationSnapshot(
+            lastPageId = lastMathPageId?.takeIf { it > 0 },
+            viewports = mathViewports.mapNotNull {
+                MathPageViewportSnapshot(it.pageId, it.scale, it.centerX, it.centerY, it.width, it.height)
+                    .takeIf(MathPageViewportSnapshot::isValid)
+            }.associateBy(MathPageViewportSnapshot::pageId),
+        ),
     )
 
     private fun CanvasViewportSnapshot.toDto() = CanvasViewportDto(scale, originX, originY)

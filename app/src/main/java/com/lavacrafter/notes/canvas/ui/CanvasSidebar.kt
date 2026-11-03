@@ -6,10 +6,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Note
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -28,6 +31,7 @@ internal enum class CanvasSidebarMode {
     Notes,
     Pages,
     Branches,
+    Tasks,
 }
 
 internal typealias CanvasSidebarContent = @Composable BoxScope.() -> Unit
@@ -46,10 +50,13 @@ internal fun CanvasSidebar(
     notesContent: @Composable () -> Unit,
     pagesContent: @Composable () -> Unit,
     branchesContent: @Composable () -> Unit,
+    tasksContent: @Composable () -> Unit = {},
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
-        LavaSegmentedSelector(
-            options = listOf(
+        // Keep all four labels reachable at narrow widths / enlarged font.
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val selectorWidth = maxWidth
+            val options = listOf(
                 LavaSegment(
                     value = CanvasSidebarMode.Notes,
                     label = stringResource(R.string.canvas_sidebar_notes),
@@ -74,19 +81,34 @@ internal fun CanvasSidebar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 ),
-            ),
-            selected = mode,
-            onSelectionChange = onModeChange,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-        )
+                LavaSegment(
+                    value = CanvasSidebarMode.Tasks,
+                    label = stringResource(R.string.canvas_sidebar_tasks),
+                    icon = Icons.Default.Checklist,
+                    labelStyle = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                ),
+            )
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                val rows = if (selectorWidth < 500.dp * LocalDensity.current.fontScale) options.chunked(2) else listOf(options)
+                rows.forEach { row ->
+                    LavaSegmentedSelector(
+                        options = row,
+                        selected = mode,
+                        onSelectionChange = onModeChange,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    )
+                }
+            }
+        }
 
         Box(modifier = Modifier.fillMaxSize()) {
             when (mode) {
                 CanvasSidebarMode.Notes -> notesContent()
                 CanvasSidebarMode.Pages -> pagesContent()
                 CanvasSidebarMode.Branches -> branchesContent()
+                CanvasSidebarMode.Tasks -> tasksContent()
             }
         }
     }

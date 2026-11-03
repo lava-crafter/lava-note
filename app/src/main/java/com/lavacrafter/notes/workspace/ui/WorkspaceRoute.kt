@@ -25,6 +25,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.lavacrafter.notes.app.AppViewModelFactory
+import com.lavacrafter.notes.references.ObjectReference
+import com.lavacrafter.notes.references.ResolvedTarget
+import com.lavacrafter.notes.tasks.TaskEditorRequest
+import com.lavacrafter.notes.tasks.sidebar.TaskSidebarRoute
+import com.lavacrafter.notes.tasks.sidebar.WorkspaceTaskEditor
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
@@ -39,6 +50,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.canvas.tools.CanvasBrushController
+import com.lavacrafter.notes.canvas.tools.CanvasBrushSettingsEffect
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.data.NotePreviewGenerationResult
@@ -72,6 +85,7 @@ internal fun WorkspaceRoute(
     strokeManager: StrokeManager,
     contentRepository: DocumentSource,
     appPreferences: AppPreferences,
+    brushController: CanvasBrushController,
     noteDao: NoteDao,
     onPreviewPathUpdated: (Long, NotePreviewGenerationResult) -> Unit,
     onWorkspaceEmpty: () -> Unit,
@@ -79,9 +93,12 @@ internal fun WorkspaceRoute(
     pendingPlacementNoteIds: Set<Long>,
     onPlaceExternalNote: (Long, Long?) -> Unit,
     onDismissExternalNote: (Long) -> Unit,
-    @Suppress("UNUSED_PARAMETER")
     windowClass: LavaWindowClass,
+    taskFactory: AppViewModelFactory? = null,
+    onOpenTaskTarget: suspend (ResolvedTarget) -> Unit = {},
+    onOpenTaskReference: suspend (ObjectReference) -> Unit = {},
 ) {
+    CanvasBrushSettingsEffect(brushController)
     DisposableEffect(Unit) {
         CanvasPerformanceMetrics.recordWorkspaceRouteEntry()
         onDispose { }
@@ -92,6 +109,7 @@ internal fun WorkspaceRoute(
     val folders by libraryViewModel.folders.collectAsState()
     val notes by libraryViewModel.notes.collectAsState()
     val selectedFolderId by libraryViewModel.selectedFolderId.collectAsState()
+    val noteExpansionState = com.lavacrafter.notes.library.ui.rememberWorkspaceNoteBrowserExpansionState(state.workspaceId.value)
     val paneBounds = remember { mutableStateMapOf<PaneId, Rect>() }
     var workspaceBounds by remember { mutableStateOf(Rect.Zero) }
     var lastLoggedWorkspaceBounds by remember { mutableStateOf<Rect?>(null) }
@@ -99,6 +117,8 @@ internal fun WorkspaceRoute(
     val workspaceChromeContents = remember { mutableStateMapOf<PaneId, WorkspaceChromeContent>() }
     val workspaceSidebarContents = remember { mutableStateMapOf<PaneId, CanvasSidebarContent>() }
     val workspaceSidebarState = remember { CanvasSidebarHostState() }
+    var taskEditorJson by rememberSaveable { mutableStateOf<String?>(null) }
+    val taskEditor = taskEditorJson?.let { Json.decodeFromString<TaskEditorRequest>(it) }
     var workspaceToolbarBounds by remember { mutableStateOf<Rect?>(null) }
     var workspaceToolbarLocalBounds by remember { mutableStateOf<Rect?>(null) }
     var workspaceToolbarRegionBounds by remember { mutableStateOf<Rect?>(null) }
@@ -228,11 +248,12 @@ internal fun WorkspaceRoute(
                 },
             )
         } ?: WorkspaceDropHit.None
-        val splitPaneId = if (commit && activeDrag != null && finalHit is WorkspaceDropHit.Pane && finalHit.enabled) {
+        val targetWorkspaceId = state.workspaceId
+        if (commit && activeDrag != null && finalHit is WorkspaceDropHit.Pane && finalHit.enabled) scope.launch {
             activeDrag.tabRef?.let { tab ->
-                workspaceViewModel.moveStandaloneTabIntoWorkspace(tab, state.workspaceId, finalHit.paneId, finalHit.direction)
+                workspaceViewModel.moveStandaloneTabIntoWorkspace(tab, targetWorkspaceId, finalHit.paneId, finalHit.direction)
             } ?: workspaceViewModel.splitPaneWithNote(finalHit.paneId, finalHit.direction, activeDrag.noteId)
-        } else null
+        }
         if (activeDrag != null) {
             val target = when (finalHit) {
                 is WorkspaceDropHit.Pane -> "pane=${finalHit.paneId.value} direction=${finalHit.direction} enabled=${finalHit.enabled}"
@@ -241,7 +262,7 @@ internal fun WorkspaceRoute(
             }
             Log.d(
                 WORKSPACE_DRAG_LOG_TAG,
-                "finish note=${activeDrag.noteId} commit=$commit target=$target splitPane=${splitPaneId?.value} " +
+                "finish note=${activeDrag.noteId} commit=$commit target=$target " +
                     "workspaceBounds=$workspaceBounds paneBounds=$paneBounds",
             )
         }
@@ -325,6 +346,7 @@ internal fun WorkspaceRoute(
             modifier = Modifier.fillMaxSize().zIndex(5f),
         ) {
         WorkspaceLayoutHost(
+            noteExpansionState = noteExpansionState,
             node = if (readingTabId != null) WorkspaceLayoutNode.Pane(state.focusedPaneId) else state.layout,
             path = WorkspaceLayoutPath(),
             state = state,
@@ -333,6 +355,7 @@ internal fun WorkspaceRoute(
             strokeManager = strokeManager,
             contentRepository = contentRepository,
             appPreferences = appPreferences,
+            brushController = brushController,
             noteDao = noteDao,
             folders = folders,
             notes = notes,
@@ -377,6 +400,12 @@ internal fun WorkspaceRoute(
                 else workspaceSidebarContents[paneId] = content
             },
             readingTabId = readingTabId,
+            taskSidebarContent = taskFactory?.let { factory -> { paneId, noteId ->
+                key(paneId, noteId) {
+                    TaskSidebarRoute(noteId, factory,
+                        onEditor = { taskEditorJson = Json.encodeToString(it) }, onOpenTarget = onOpenTaskReference)
+                }
+            } },
             onReadingModeChanged = { tabId, enabled ->
                 readingTabId = tabId.takeIf { enabled }
                 if (enabled) {
@@ -403,6 +432,11 @@ internal fun WorkspaceRoute(
                 .padding(24.dp)
                 .zIndex(15f),
         )
+    }
+
+    if (taskEditor != null && taskFactory != null) {
+        WorkspaceTaskEditor(taskEditor, taskFactory, windowClass,
+            onClose = { taskEditorJson = null }, onOpenTarget = onOpenTaskTarget)
     }
 
     if (showBackChoiceDialog) {

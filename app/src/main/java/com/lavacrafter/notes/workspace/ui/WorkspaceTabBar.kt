@@ -10,6 +10,9 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -26,6 +30,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -147,18 +152,27 @@ internal fun WorkspaceTabBar(
 
     if (managerState.globalTabCount <= 1) return
     if (collapsed) {
-        Surface(
-            modifier = modifier.padding(top = 6.dp),
-            shape = MaterialTheme.shapes.large,
-            tonalElevation = 2.dp,
-        ) {
-            LavaTooltip(text = stringResource(R.string.workspace_expand_tab_bar)) {
-                LavaIconButton(
-                    onClick = { onCollapsedChange(false) },
-                    contentDescription = stringResource(R.string.workspace_expand_tab_bar),
-                    modifier = Modifier.automationTag(AutomationTags.workspaceActionExpandTabs),
+        val interaction = remember { MutableInteractionSource() }
+        val pressed by interaction.collectIsPressedAsState()
+        val focused by interaction.collectIsFocusedAsState()
+        val hovered by interaction.collectIsHoveredAsState()
+        val emphasized = pressed || focused || hovered
+        LavaTooltip(text = stringResource(R.string.workspace_expand_tab_bar)) {
+            IconButton(
+                onClick = { onCollapsedChange(false) },
+                interactionSource = interaction,
+                modifier = modifier.size(48.dp).automationTag(AutomationTags.workspaceActionExpandTabs),
+            ) {
+                Box(
+                    modifier = Modifier.size(32.dp).background(
+                        MaterialTheme.colorScheme.surface.copy(alpha = if (emphasized) 1f else .35f),
+                        MaterialTheme.shapes.large,
+                    ),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = null)
+                    Icon(Icons.Default.KeyboardArrowDown,
+                        contentDescription = stringResource(R.string.workspace_expand_tab_bar),
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = if (emphasized) 1f else .7f))
                 }
             }
         }

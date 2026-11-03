@@ -14,7 +14,7 @@ internal sealed interface ExternalPdfOpenOutcome {
 internal suspend fun handleExternalPdfOpenRequest(
     request: ExternalPdfOpenRequest,
     importToLostAndFound: suspend (Uri) -> ExternalPdfOpenResult,
-    openStandaloneNote: (Long) -> OpenNoteResult,
+    openStandaloneNote: suspend (Long) -> OpenNoteResult,
     navigateToWorkspace: (Long) -> Unit,
 ): ExternalPdfOpenOutcome {
     return when (val importResult = importToLostAndFound(request.uri)) {
@@ -24,6 +24,7 @@ internal suspend fun handleExternalPdfOpenRequest(
                 OpenNoteResult.MaxDocuments -> {
                     ExternalPdfOpenOutcome.RetainedInLostAndFound(importResult.noteId)
                 }
+                OpenNoteResult.Unavailable -> ExternalPdfOpenOutcome.ImportFailed(IllegalStateException("Imported note is no longer available"))
                 OpenNoteResult.Activated,
                 OpenNoteResult.Opened,
                 -> {

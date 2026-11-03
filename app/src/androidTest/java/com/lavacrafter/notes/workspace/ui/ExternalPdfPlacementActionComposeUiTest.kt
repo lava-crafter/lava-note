@@ -81,6 +81,8 @@ class ExternalPdfPlacementActionComposeUiTest {
 
         composeRule.onNodeWithText(saveToLibraryText()).performClick()
         composeRule.onNodeWithText("Reading").performClick()
+        composeRule.runOnIdle { assertEquals(null, selectedFolderId) }
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.common_confirm)).performClick()
 
         composeRule.runOnIdle { assertEquals(7L, selectedFolderId) }
         composeRule.onAllNodesWithText(saveToLibraryText()).assertCountEquals(0)
@@ -109,6 +111,37 @@ class ExternalPdfPlacementActionComposeUiTest {
         composeRule.mainClock.advanceTimeBy(5_000L)
         composeRule.waitForIdle()
         composeRule.onAllNodesWithText(saveToLibraryText()).assertCountEquals(0)
+    }
+
+    @Test
+    fun openPickerPausesAutoDismissUntilItIsCancelled() {
+        var pendingNoteId by mutableStateOf<Long?>(42L)
+        var selectedFolderId: Long? = null
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                ExternalPdfPlacementAction(
+                    pendingNoteId = pendingNoteId,
+                    folders = listOf(FolderEntity(id = 7L, name = "Reading")),
+                    onFolderSelected = { _, folderId -> selectedFolderId = folderId; pendingNoteId = null },
+                    onDismiss = { pendingNoteId = null },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(saveToLibraryText()).performClick()
+        composeRule.mainClock.advanceTimeBy(6_000L)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_select_target_folder)).assertIsDisplayed()
+        composeRule.onNodeWithText("Reading").performClick()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.common_cancel)).performClick()
+        composeRule.mainClock.advanceTimeBy(4_000L)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(saveToLibraryText()).assertIsDisplayed()
+        composeRule.mainClock.advanceTimeBy(1_500L)
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithText(saveToLibraryText()).assertCountEquals(0)
+        assertEquals(null, selectedFolderId)
     }
 
     private fun saveToLibraryText(): String =
