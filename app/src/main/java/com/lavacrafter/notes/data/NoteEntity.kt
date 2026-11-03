@@ -17,6 +17,7 @@ limitations under the License.
 
 
 import androidx.room.Entity
+import androidx.room.ColumnInfo
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -43,5 +44,6 @@ data class NoteEntity(
     val previewRevision: Long = 0L,
     val canvasWidth: Float? = null,
     val canvasHeight: Float? = null,
-    val canvasPageHeight: Float? = null
+    val canvasPageHeight: Float? = null,
+    @ColumnInfo(defaultValue = "NULL") val deletionBatchId: String? = null,
 )

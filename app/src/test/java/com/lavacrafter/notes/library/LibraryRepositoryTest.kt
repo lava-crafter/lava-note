@@ -8,6 +8,7 @@ import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.data.tasks.TaskTargetLifecycle
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -47,6 +48,8 @@ class LibraryRepositoryTest {
             noteDao = database.noteDao(),
             contentFileStore = fileStore,
             appPreferences = AppPreferences(context),
+            database = database,
+            targetLifecycle = TaskTargetLifecycle(database),
         )
     }
 
@@ -54,6 +57,55 @@ class LibraryRepositoryTest {
     fun tearDown() {
         database.close()
         notesRoot.deleteRecursively()
+    }
+
+    @Test fun batchMoveValidatesEveryNoteBeforeWritingAndKeepsIdentity() = runBlocking {
+        val first = repository.createNote("First", null)
+        val second = repository.createNote("Second", null)
+        val target = database.noteDao().insertFolder(FolderEntity(name = "Target"))
+        assertTrue(runCatching { repository.moveNotes(setOf(first, Long.MAX_VALUE), target) }.isFailure)
+        assertEquals(null, database.noteDao().getNoteById(first)?.folderId)
+        assertEquals(2, repository.moveNotes(setOf(first, second), target))
+        assertEquals(target, database.noteDao().getNoteById(first)?.folderId)
+        assertEquals(target, database.noteDao().getNoteById(second)?.folderId)
+        assertTrue(fileStore.branchesFile(first).exists())
+    }
+
+    @Test fun batchTrashNeverEscalatesToPermanentDeletionAndRestores() = runBlocking {
+        val first = repository.createNote("First", null)
+        val second = repository.createNote("Second", null)
+        assertEquals(2, repository.trashNotes(setOf(first, second)))
+        assertTrue(runCatching { repository.trashNotes(setOf(first, second)) }.isFailure)
+        assertNotNull(database.noteDao().getNoteById(first))
+        assertTrue(fileStore.branchesFile(first).exists())
+        repository.restoreNote(requireNotNull(database.noteDao().getNoteById(first)))
+        assertEquals(null, database.noteDao().getNoteById(first)?.deletedAt)
+    }
+
+    @Test fun unavailableDestinationAndTrashedBatchAreAtomic() = runBlocking {
+        val first = repository.createNote("First", null)
+        val second = repository.createNote("Second", null)
+        val target = database.noteDao().insertFolder(FolderEntity(name = "Trash", deletedAt = 1))
+        assertTrue(runCatching { repository.moveNotes(setOf(first, second), target) }.isFailure)
+        repository.trashNotes(setOf(second))
+        assertTrue(runCatching { repository.trashNotes(setOf(first, second)) }.isFailure)
+        assertEquals(null, database.noteDao().getNoteById(first)?.deletedAt)
+        assertTrue(runCatching { repository.moveNotes(setOf(first, second), null) }.isFailure)
+        assertEquals(null, database.noteDao().getNoteById(first)?.folderId)
+    }
+
+    @Test fun batchMoveRepairsNotesInBrokenFolderChainsAndReportsTypedFailures() = runBlocking {
+        val orphanFolder = database.noteDao().insertFolder(FolderEntity(name = "Orphan", parentId = 9_999))
+        val orphan = repository.createNote("Orphan", null)
+        database.noteDao().updateNote(requireNotNull(database.noteDao().getNoteById(orphan)).copy(folderId = orphanFolder))
+        val healthy = repository.createNote("Healthy", null)
+        assertEquals(2, repository.moveNotes(setOf(orphan, healthy), null))
+        assertEquals(null, database.noteDao().getNoteById(orphan)?.folderId)
+        val trashed = database.noteDao().insertFolder(FolderEntity(name = "Trashed", deletedAt = 1))
+        assertEquals(NoteBatchFailure.DESTINATION_UNAVAILABLE,
+            (runCatching { repository.moveNotes(setOf(orphan), trashed) }.exceptionOrNull() as NoteBatchException).failure)
+        assertEquals(NoteBatchFailure.NOTE_UNAVAILABLE,
+            (runCatching { repository.trashNotes(setOf(orphan, Long.MAX_VALUE)) }.exceptionOrNull() as NoteBatchException).failure)
     }
 
     @Test
@@ -346,6 +398,8 @@ class LibraryRepositoryTest {
             noteDao = database.noteDao(),
             contentFileStore = copyingStore,
             appPreferences = AppPreferences(context),
+            database = database,
+            targetLifecycle = TaskTargetLifecycle(database),
         )
 
         val duplicatedRootId = requireNotNull(copyingRepository.duplicateFolder(sourceRootId))
@@ -435,6 +489,8 @@ class LibraryRepositoryTest {
             noteDao = database.noteDao(),
             contentFileStore = failingStore,
             appPreferences = AppPreferences(context),
+            database = database,
+            targetLifecycle = TaskTargetLifecycle(database),
         )
 
         var failure: IOException? = null
@@ -466,6 +522,8 @@ class LibraryRepositoryTest {
             noteDao = database.noteDao(),
             contentFileStore = failingStore,
             appPreferences = AppPreferences(context),
+            database = database,
+            targetLifecycle = TaskTargetLifecycle(database),
         )
 
         var failure: IOException? = null
@@ -513,12 +571,12 @@ class LibraryRepositoryTest {
         val deletedAtUpperBound = System.currentTimeMillis()
         assertEquals(setOf(rootId, childId, grandchildId), deletedFolderIds)
         assertEquals(
-            listOf(outsideFolderId),
+            listOf(outsideFolderId, rootId, childId, grandchildId),
             database.noteDao().getAllFoldersSnapshot().map(FolderEntity::id),
         )
         listOf(rootNoteId, childNoteId, grandchildNoteId).forEach { noteId ->
             val trashed = requireNotNull(database.noteDao().getNoteById(noteId))
-            assertEquals(null, trashed.folderId)
+            assertEquals(if (noteId == rootNoteId) rootId else if (noteId == childNoteId) childId else grandchildId, trashed.folderId)
             assertTrue(requireNotNull(trashed.deletedAt) in deletedAtLowerBound..deletedAtUpperBound)
             assertTrue(fileStore.noteDir(noteId).isDirectory)
         }
@@ -545,12 +603,12 @@ class LibraryRepositoryTest {
         repository.deleteFolderSubtree(rootId)
 
         val activeAfter = requireNotNull(database.noteDao().getNoteById(activeNoteId))
-        assertEquals(null, activeAfter.folderId)
+        assertEquals(rootId, activeAfter.folderId)
         assertNotNull(activeAfter.deletedAt)
         assertTrue(fileStore.noteDir(activeNoteId).isDirectory)
 
         val trashedAfter = requireNotNull(database.noteDao().getNoteById(alreadyTrashedNoteId))
-        assertEquals(null, trashedAfter.folderId)
+        assertEquals(childId, trashedAfter.folderId)
         assertEquals(trashedBefore.deletedAt, trashedAfter.deletedAt)
         assertEquals("preserved", marker.readText())
         assertTrue(fileStore.noteDir(alreadyTrashedNoteId).isDirectory)

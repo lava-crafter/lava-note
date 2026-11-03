@@ -7,6 +7,7 @@ import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NotePreviewGenerationResult
+import com.lavacrafter.notes.data.tasks.TaskTargetLifecycle
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.runBlocking
@@ -38,6 +39,8 @@ class ExternalPdfOpenCoordinatorTest {
             noteDao = database.noteDao(),
             contentFileStore = NoteContentFileStore(context, notesRoot),
             appPreferences = AppPreferences(context),
+            database = database,
+            targetLifecycle = TaskTargetLifecycle(database),
         )
     }
 

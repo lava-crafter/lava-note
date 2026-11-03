@@ -1,6 +1,8 @@
 package com.lavacrafter.notes.data.backup
 
 import androidx.room.Room
+import androidx.room.RoomDatabase
+import com.lavacrafter.notes.data.tasks.TaskSchema
 import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.FolderEntity
@@ -60,12 +62,18 @@ class NoteLibraryBackupServiceTest {
     fun setUp() {
         sourceDatabase = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries()
+            .addCallback(taskBootstrap)
             .build()
         targetDatabase = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries()
+            .addCallback(taskBootstrap)
             .build()
         sourceNotesRoot = Files.createTempDirectory("backup-source-notes").toFile()
         targetNotesRoot = Files.createTempDirectory("backup-target-notes").toFile()
+    }
+
+    private val taskBootstrap = object : RoomDatabase.Callback() {
+        override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) { TaskSchema.initialize(db) }
     }
 
     @After

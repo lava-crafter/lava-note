@@ -63,7 +63,7 @@ internal class WorkspaceSessionRegistry(
             ?.let(managerState.workspaces::get)
             ?.let { workspace ->
                 workspace.panes.values.mapNotNullTo(linkedSetOf()) { pane ->
-                    pane.activeTabId?.let(workspace.tabs::get)?.noteId
+                    pane.activeTabId?.let(workspace.tabs::get)?.takeIf { it.availability == WorkspaceTabAvailability.Available }?.noteId
                 }
             }
             .orEmpty().toSet()

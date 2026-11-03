@@ -1,0 +1,27 @@
+<resources>
+    <string name="task_actions_title">Task actions (%1$d)</string>
+    <string name="task_actions_apply">Apply</string>
+    <string name="task_actions_cancel">Cancel</string>
+    <string name="task_actions_choose">Choose action</string>
+    <string name="task_actions_set_group">Set group tags/status</string>
+    <string name="task_actions_add_tag">Add tag</string>
+    <string name="task_actions_remove_tag">Remove tag</string>
+    <string name="task_actions_add_board">Add board</string>
+    <string name="task_actions_remove_board">Remove board</string>
+    <string name="task_actions_transfer">Transfer board</string>
+    <string name="task_actions_set_due">Set due date/time</string>
+    <string name="task_actions_clear_due">Clear due date</string>
+    <string name="task_actions_complete">Complete</string>
+    <string name="task_actions_reopen">Reopen</string>
+    <string name="task_actions_delete">Delete</string>
+    <string name="task_actions_date">Date (YYYY-MM-DD)</string>
+    <string name="task_actions_time">Time (HH:MM, optional)</string>
+    <string name="task_actions_clear_selection">Clear selection</string>
+    <string name="task_actions_validation">Choose valid options for this action.</string>
+    <string name="task_actions_delete_title">Delete %1$d selected tasks?</string>
+    <string name="task_actions_delete_message">This action moves %1$d selected tasks to trash.</string>
+    <string name="task_actions_action">Action</string>
+    <string name="task_actions_source">Source board</string>
+    <string name="task_actions_destination">Destination board</string>
+    <string name="task_actions_disabled">disabled</string>
+</resources>

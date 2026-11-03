@@ -1,0 +1,27 @@
+<resources>
+    <string name="task_actions_title">任务操作（%1$d）</string>
+    <string name="task_actions_apply">应用</string>
+    <string name="task_actions_cancel">取消</string>
+    <string name="task_actions_choose">选择操作</string>
+    <string name="task_actions_set_group">设置分组标签/状态</string>
+    <string name="task_actions_add_tag">添加标签</string>
+    <string name="task_actions_remove_tag">移除标签</string>
+    <string name="task_actions_add_board">添加看板</string>
+    <string name="task_actions_remove_board">移除看板</string>
+    <string name="task_actions_transfer">转移看板</string>
+    <string name="task_actions_set_due">设置截止日期/时间</string>
+    <string name="task_actions_clear_due">清除截止日期</string>
+    <string name="task_actions_complete">完成</string>
+    <string name="task_actions_reopen">重新打开</string>
+    <string name="task_actions_delete">删除</string>
+    <string name="task_actions_date">日期（YYYY-MM-DD）</string>
+    <string name="task_actions_time">时间（HH:MM，可选）</string>
+    <string name="task_actions_clear_selection">清除选择</string>
+    <string name="task_actions_validation">请为此操作选择有效选项。</string>
+    <string name="task_actions_delete_title">删除所选的 %1$d 个任务？</string>
+    <string name="task_actions_delete_message">所选的 %1$d 个任务将移至回收站。</string>
+    <string name="task_actions_action">操作</string>
+    <string name="task_actions_source">来源看板</string>
+    <string name="task_actions_destination">目标看板</string>
+    <string name="task_actions_disabled">已停用</string>
+</resources>

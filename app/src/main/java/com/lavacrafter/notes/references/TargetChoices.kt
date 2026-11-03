@@ -1,0 +1,26 @@
+package com.lavacrafter.notes.references
+
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import com.lavacrafter.notes.data.NoteDao
+
+interface TargetChoiceSource {
+    val kind: String
+    fun observe(): Flow<List<ResolvedTarget>>
+}
+fun targetChoices(sources: List<TargetChoiceSource>): Flow<List<ResolvedTarget>> = if (sources.isEmpty()) flowOf(emptyList())
+    else combine(sources.map { it.observe() }) { lists -> lists.flatMap { it }.filter { it.availability == TargetAvailability.ACTIVE } }
+
+/** Only these current adapters know library storage; selectors consume registered identities, not a fixed enum. */
+fun libraryTargetChoices(dao: NoteDao): List<TargetChoiceSource> = listOf(
+    object : TargetChoiceSource {
+        override val kind = ObjectKinds.NOTE
+        override fun observe() = dao.getAllNotes().map { notes -> notes.map { ResolvedTarget(ObjectIdentity(kind, it.id.toString()), it.title, TargetAvailability.ACTIVE) } }
+    },
+    object : TargetChoiceSource {
+        override val kind = ObjectKinds.FOLDER
+        override fun observe() = dao.getAllFolders().map { folders -> folders.map { ResolvedTarget(ObjectIdentity(kind, it.id.toString()), it.name, TargetAvailability.ACTIVE) } }
+    },
+)

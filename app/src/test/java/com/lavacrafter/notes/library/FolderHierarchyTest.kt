@@ -94,7 +94,68 @@ class FolderHierarchyTest {
         assertEquals(1, hierarchy.subtreeMaxRelativeDepth(3))
     }
 
-    private fun folder(id: Long, name: String, parentId: Long? = null): FolderEntity {
-        return FolderEntity(id = id, name = name, parentId = parentId)
+    @Test
+    fun missingDeletionBatchRestoresOnlySelectedRoot() {
+        val hierarchy = FolderHierarchy(
+            listOf(
+                folder(id = 1, name = "Root", deletedAt = 1),
+                folder(id = 2, name = "Child", parentId = 1, deletedAt = 1),
+            )
+        )
+
+        assertEquals(listOf(1L), hierarchy.restorableSubtree(1).map(FolderEntity::id))
+    }
+
+    @Test
+    fun independentlyDeletedAncestorStopsBatchRestore() {
+        val hierarchy = FolderHierarchy(
+            listOf(
+                folder(id = 1, name = "Root", deletedAt = 1, deletionBatchId = "batch"),
+                folder(id = 2, name = "Child", parentId = 1, deletedAt = 2, deletionBatchId = "other"),
+                folder(id = 3, name = "Grandchild", parentId = 2, deletedAt = 1, deletionBatchId = "batch"),
+            )
+        )
+
+        assertEquals(listOf(1L), hierarchy.restorableSubtree(1).map(FolderEntity::id))
+    }
+
+    @Test
+    fun activeLocationRequiresCompleteLiveAcyclicChainWithinDepthLimit() {
+        val depthEleven = (1L..11L).map { id ->
+            folder(id = id, name = "Depth $id", parentId = id.takeIf { it > 1 }?.minus(1))
+        }
+        val hierarchy = FolderHierarchy(
+            listOf(
+                folder(id = 20, name = "Deleted", deletedAt = 1),
+                folder(id = 21, name = "Under deleted", parentId = 20),
+                folder(id = 30, name = "Orphan", parentId = 999),
+                folder(id = 40, name = "Cycle A", parentId = 41),
+                folder(id = 41, name = "Cycle B", parentId = 40),
+            ) + depthEleven
+        )
+
+        assertTrue(hierarchy.isActiveLocation(null))
+        assertTrue(hierarchy.isActiveLocation(1))
+        assertTrue(hierarchy.isActiveLocation(10))
+        assertFalse(hierarchy.isActiveLocation(21))
+        assertFalse(hierarchy.isActiveLocation(30))
+        assertFalse(hierarchy.isActiveLocation(40))
+        assertFalse(hierarchy.isActiveLocation(11))
+    }
+
+    private fun folder(
+        id: Long,
+        name: String,
+        parentId: Long? = null,
+        deletedAt: Long? = null,
+        deletionBatchId: String? = null,
+    ): FolderEntity {
+        return FolderEntity(
+            id = id,
+            name = name,
+            parentId = parentId,
+            deletedAt = deletedAt,
+            deletionBatchId = deletionBatchId,
+        )
     }
 }

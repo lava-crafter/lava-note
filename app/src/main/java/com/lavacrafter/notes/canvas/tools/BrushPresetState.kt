@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.toArgb
 import com.lavacrafter.notes.data.BrushKind
+import com.lavacrafter.notes.data.AdvancedPressureSettings
 import com.lavacrafter.notes.data.BrushPresetSnapshot
 import com.lavacrafter.notes.model.PenMode
 import com.lavacrafter.notes.model.ToolType
@@ -41,16 +42,27 @@ internal data class BrushPresetId(val value: String) {
 internal class BrushPresetState(
     val id: BrushPresetId,
     val kind: BrushKind,
-    val name: String?,
+    name: String?,
     initialColor: ComposeColor,
     initialSize: Float,
     initialAlpha: Float,
+    initialPressureSettings: AdvancedPressureSettings = AdvancedPressureSettings(),
 ) {
+    var name by mutableStateOf(name)
+        private set
     var color by mutableStateOf(initialColor)
     var size by mutableStateOf(initialSize)
     var alpha by mutableStateOf(initialAlpha)
+    var pressureSettings by mutableStateOf(initialPressureSettings)
     val effectiveColor: ComposeColor
         get() = color.copy(alpha = if (kind.supportsOpacity()) alpha else 1f)
+
+    fun rename(value: String): Boolean {
+        val trimmed = value.trim()
+        if (trimmed.isBlank() || trimmed.codePointCount(0, trimmed.length) !in 1..10) return false
+        name = trimmed
+        return true
+    }
 
     fun snapshot(): BrushPresetSnapshot {
         return BrushPresetSnapshot(
@@ -59,14 +71,17 @@ internal class BrushPresetState(
             name = name,
             colorArgb = color.copy(alpha = 1f).toArgb(),
             size = size,
-            alpha = alpha
+            alpha = alpha,
+            pressureSettings = pressureSettings,
         )
     }
 
     fun restore(snapshot: BrushPresetSnapshot) {
+        name = snapshot.name
         color = ComposeColor(snapshot.colorArgb)
         size = snapshot.size
         alpha = snapshot.alpha
+        pressureSettings = snapshot.pressureSettings
     }
 }
 

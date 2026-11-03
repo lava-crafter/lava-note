@@ -1,0 +1,13 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/task_widget_root"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:padding="16dp"
+    android:gravity="center_vertical" android:orientation="horizontal" android:background="#FFF7F7F8">
+    <ImageView android:id="@+id/task_widget_icon" android:layout_width="32dp" android:layout_height="32dp"
+        android:src="@drawable/ic_task_board" android:importantForAccessibility="no" />
+    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+        android:layout_marginStart="12dp" android:orientation="vertical">
+        <TextView android:id="@+id/task_widget_label" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/task_shortcut_title" android:textSize="12sp" android:maxLines="1" android:ellipsize="end" />
+        <TextView android:id="@+id/task_widget_board" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/task_browser_title" android:textStyle="bold" android:textSize="16sp" android:maxLines="2" android:ellipsize="end" />
+    </LinearLayout>
+</LinearLayout>

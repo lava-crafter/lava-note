@@ -29,6 +29,9 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material3.Checkbox
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -261,19 +264,18 @@ private fun LibraryFolderItem(
 @Composable
 private fun LibraryGridCard(entry: LibraryEntryUiModel) {
     LavaContextActions(
-        actions = entry.contextActions,
+        actions = if (entry.selected == null) entry.contextActions else emptyList(),
         overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
         onClick = entry.onOpen,
-        modifier = Modifier.fillMaxWidth().testTag("library-entry:${entry.id}"),
+        modifier = Modifier.fillMaxWidth().testTag("library-entry:${entry.id}").semantics { entry.selected?.let { selected = it } },
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            EntryPreview(
-                entry,
-                Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(0.86f)
-                    .testTag("library-note-preview:${entry.id}"),
-            )
+            Box {
+                EntryPreview(entry, Modifier.fillMaxWidth().aspectRatio(0.86f).testTag("library-note-preview:${entry.id}"))
+                if (entry.selected != null) androidx.compose.material3.Surface(
+                    modifier = Modifier.align(Alignment.TopStart).padding(4.dp), shape = MaterialTheme.shapes.small,
+                ) { LibrarySelectionCheckbox(entry) }
+            }
             Text(
                 entry.title,
                 style = MaterialTheme.typography.titleSmall,
@@ -366,7 +368,7 @@ private fun LibraryDetails(
                 )
             }
             if (presentation == LibraryDetailsPresentation.TABLE) {
-                item(key = "details-header") { LibraryDetailsHeader() }
+                item(key = "details-header") { LibraryDetailsHeader(selecting = notes.any { it.selected != null }) }
             }
         }
         items(notes, key = LibraryEntryUiModel::id) { entry ->
@@ -383,16 +385,17 @@ private fun LibraryDetails(
 @Composable
 private fun LibraryDetailsCompactRow(entry: LibraryEntryUiModel) {
     LavaContextActions(
-        actions = entry.contextActions,
+        actions = if (entry.selected == null) entry.contextActions else emptyList(),
         overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
         onClick = entry.onOpen,
         overflowModifier = Modifier.testTag("library-details-actions:${entry.id}"),
-        modifier = Modifier.fillMaxWidth().testTag("library-entry:${entry.id}"),
+        modifier = Modifier.fillMaxWidth().testTag("library-entry:${entry.id}").semantics { entry.selected?.let { selected = it } },
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            LibrarySelectionCheckbox(entry)
             Icon(
                 Icons.Default.Description,
                 contentDescription = null,
@@ -426,16 +429,17 @@ private fun LibraryDetailsCompactRow(entry: LibraryEntryUiModel) {
 @Composable
 private fun LibraryDetailsTableRow(entry: LibraryEntryUiModel) {
     LavaContextActions(
-        actions = entry.contextActions,
+        actions = if (entry.selected == null) entry.contextActions else emptyList(),
         overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
         onClick = entry.onOpen,
         overflowModifier = Modifier.testTag("library-details-actions:${entry.id}"),
-        modifier = Modifier.fillMaxWidth().testTag("library-entry:${entry.id}"),
+        modifier = Modifier.fillMaxWidth().testTag("library-entry:${entry.id}").semantics { entry.selected?.let { selected = it } },
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            LibrarySelectionCheckbox(entry)
             Icon(
                 Icons.Default.Description,
                 contentDescription = null,
@@ -476,13 +480,22 @@ private fun LibraryEntryUiModel.detailsSecondaryText(separator: String): String?
 }.joinToString(separator).takeIf(String::isNotBlank)
 
 @Composable
-private fun LibraryDetailsHeader() {
+private fun LibraryDetailsHeader(selecting: Boolean = false) {
     Row(modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 8.dp, bottom = 8.dp)) {
+        if (selecting) Spacer(Modifier.width(48.dp))
         Spacer(modifier = Modifier.width(36.dp))
         Text(stringResource(R.string.home_details_name), style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1.5f))
         Text(stringResource(R.string.home_details_type), style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(0.7f))
         Text(stringResource(R.string.home_details_created), style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(0.8f))
-        Text(stringResource(R.string.home_details_actions), style = MaterialTheme.typography.labelLarge, modifier = Modifier.width(48.dp))
+        if (!selecting) Text(stringResource(R.string.home_details_actions), style = MaterialTheme.typography.labelLarge, modifier = Modifier.width(48.dp))
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+}
+
+@Composable
+private fun LibrarySelectionCheckbox(entry: LibraryEntryUiModel) {
+    entry.selected?.let { checked ->
+        Checkbox(checked = checked, onCheckedChange = { entry.onOpen() }, enabled = entry.selectionEnabled,
+            modifier = Modifier.testTag("library-select:${entry.id}"))
+    }
 }

@@ -10,7 +10,7 @@
     <string name="home_folder">根目录</string>
     <string name="home_recent">最近</string>
     <string name="home_trash">回收站</string>
-    <string name="home_trash_retention_notice">回收站中的笔记将在 7 天后永久删除。</string>
+    <string name="home_trash_retention_notice">回收站中的项目将在 7 天后永久删除。</string>
     <string name="home_folders">文件夹</string>
     <string name="home_notes">笔记</string>
     <string name="home_unfiled_notes">未分类笔记</string>
@@ -93,7 +93,7 @@
     <string name="home_folder_color_description">文件夹颜色：%1$s</string>
     <string name="home_move_folder">移动文件夹</string>
     <string name="home_delete_folder_title">删除 %1$s？</string>
-    <string name="home_delete_folder_message">此文件夹、所有子文件夹及其中的笔记都将被移除。笔记会移至回收站。</string>
+    <string name="home_delete_folder_message">此文件夹及所有子文件夹将移至回收站，之后可以恢复。</string>
     <string name="home_select_target_folder">选择目标文件夹</string>
     <string name="home_none_all_notes">无（所有笔记）</string>
     <string name="home_folder_icon_folder">文件夹</string>
@@ -258,4 +258,16 @@
     <string name="external_pdf_placement_failed">无法移动此笔记；笔记仍安全保留在 Lost+found。</string>
     <string name="settings_math_decimal_places">数学数值小数位数</string>
     <string name="settings_math_decimal_places_description">最多显示 %1$d 位小数（示例：%2$s）</string>
+    <string name="settings_advanced_pressure">高级压感设置</string>
+    <string name="settings_pressure_instruction">用笔尖触碰此页任意位置即可查看压力。拖动上方手柄设置最小值，拖动下方手柄设置最大值。</string>
+    <string name="settings_pressure_current">当前压力：%1$d%%</string>
+    <string name="settings_pressure_min">最小压力：%1$d%%</string>
+    <string name="settings_pressure_max">最大压力：%1$d%%</string>
+    <string name="settings_pressure_dead_zones">两端灰色部分为死区，粗细固定在对应的最小或最大值；蓝色区间内的粗细随压力线性变化。</string>
+    <string name="settings_pressure_width">1 倍时的笔迹粗细</string>
+    <string name="settings_pressure_width_min">最小粗细：%1$s</string>
+    <string name="settings_pressure_width_max">最大粗细：%1$s</string>
+    <string name="settings_pressure_width_preview">从最小到最大粗细的笔迹预览</string>
+    <string name="settings_pressure_scale_description">粗细使用画布单位。笔记中的粗细数值为 1 时，使用这里的粗细；其他数值按比例缩放两端粗细。更改只影响这支笔之后写下的新笔迹。</string>
+    <string name="settings_pressure_reset">恢复默认</string>
 </resources>

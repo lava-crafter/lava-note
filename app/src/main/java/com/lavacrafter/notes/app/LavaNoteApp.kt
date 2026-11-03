@@ -39,6 +39,7 @@ fun LavaNoteApp(
     windowClass: LavaWindowClass,
     externalPdfOpenRequests: Flow<ExternalPdfOpenRequest>,
     initialExternalPdfOpenInProgress: Boolean = false,
+    taskShortcutRequests: Flow<Unit> = kotlinx.coroutines.flow.emptyFlow(),
 ) {
     val settingsViewModel: SettingsViewModel = viewModel(factory = appContainer.viewModelFactory)
     val settingsState by settingsViewModel.uiState.collectAsState()
@@ -55,6 +56,7 @@ fun LavaNoteApp(
     val externalPdfImportFailedMessage = stringResource(R.string.external_pdf_import_failed)
     val externalPdfMaxDocumentsMessage = stringResource(R.string.external_pdf_max_documents)
     val externalPdfPlacementFailedMessage = stringResource(R.string.external_pdf_placement_failed)
+    val unavailableNoteMessage = stringResource(R.string.workspace_note_unavailable)
 
     LaunchedEffect(workspaceViewModel) {
         workspaceViewModel.events.collect { event ->
@@ -62,6 +64,7 @@ fun LavaNoteApp(
                 WorkspaceEvent.MaxDocuments -> {
                     snackbarHostState.showSnackbar("最多只能打开 5 个笔记")
                 }
+                WorkspaceEvent.NoteUnavailable -> snackbarHostState.showSnackbar(unavailableNoteMessage)
             }
         }
     }
@@ -110,6 +113,7 @@ fun LavaNoteApp(
                 workspaceViewModel = workspaceViewModel,
                 appContainer = appContainer,
                 pendingPlacementNoteIds = pendingPlacementNoteIds,
+                taskShortcutRequests = taskShortcutRequests,
                 onPlaceExternalNote = { noteId, folderId ->
                     scope.launch {
                         when (appContainer.externalPdfOpenCoordinator.moveToFolder(noteId, folderId)) {

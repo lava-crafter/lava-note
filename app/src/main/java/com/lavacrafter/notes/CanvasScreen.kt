@@ -187,6 +187,7 @@ internal fun CanvasScreen(
     strokeManager: StrokeManager,
     contentRepository: DocumentSource,
     appPreferences: AppPreferences,
+    brushController: com.lavacrafter.notes.canvas.tools.CanvasBrushController,
     noteDao: NoteDao,
     onPreviewPathUpdated: (NotePreviewGenerationResult) -> Unit,
     pendingMathEmbedInsert: MathEmbedInsertPayload? = null,
@@ -196,6 +197,7 @@ internal fun CanvasScreen(
     onNavigateBack: () -> Unit = {},
     handleSystemBack: Boolean = true,
     notesSidebarContent: (@Composable () -> Unit)? = null,
+    tasksSidebarContent: (@Composable () -> Unit)? = null,
     retainedDocumentState: com.lavacrafter.notes.canvas.CanvasDocumentState? = null,
     retainedCanvasUiState: com.lavacrafter.notes.canvas.CanvasUiState? = null,
     initialCanvasViewport: com.lavacrafter.notes.workspace.CanvasViewportSnapshot? = null,
@@ -371,7 +373,7 @@ internal fun CanvasScreen(
     val session = rememberCanvasSession(
         noteId = noteId,
         contentRepository = contentRepository,
-        appPreferences = appPreferences,
+        brushController = brushController,
         strokeManager = strokeManager,
         canvasConfig = canvasConfig,
         canvasUiState = canvasUiState,
@@ -427,7 +429,6 @@ internal fun CanvasScreen(
     val imageSelectionController = session.imageSelectionController
     val selectionSessionController = session.selectionSessionController
     val brushState = session.brushState
-    val brushController = session.brushController
     val quickColorSettingsState = remember(appPreferences) { QuickColorSettingsState() }
     var quickColorSettingsLoaded by remember(appPreferences) { mutableStateOf(false) }
     val viewportState = canvasUiState.viewport
@@ -633,7 +634,6 @@ internal fun CanvasScreen(
     var selectedToolType by toolbarRouteBindings::selectedToolType
     var selectedShapeMode by toolbarRouteBindings::selectedShapeMode
     var regularShapeEnabled by toolbarRouteBindings::regularShapeEnabled
-    var brushSettingsLoaded by toolState::brushSettingsLoaded
 
     var initialViewportSet by routeViewportState::initialViewportSet
     var lastViewportSize by routeViewportState::lastViewportSize
@@ -997,11 +997,6 @@ internal fun CanvasScreen(
         mathController.openMathEditor(operation)
     }
 
-    LaunchedEffect(noteId) {
-        brushController.load()
-        brushSettingsLoaded = true
-    }
-
     LaunchedEffect(appPreferences) {
         appPreferences.quickColorSettings.collect { settings ->
             quickColorSettingsState.restore(settings)
@@ -1017,15 +1012,6 @@ internal fun CanvasScreen(
 
     LaunchedEffect(mathRenderConfig, documentContentViewRef.value) {
         documentContentViewRef.value?.setMathRenderConfig(mathRenderConfig)
-    }
-
-    val brushSettingsSnapshot = brushState.snapshot()
-    LaunchedEffect(brushSettingsLoaded, brushSettingsSnapshot, brushState.eraserSize) {
-        if (!brushSettingsLoaded) {
-            return@LaunchedEffect
-        }
-        delay(250)
-        brushController.saveDebounced()
     }
 
     val quickColorSettingsSnapshot = quickColorSettingsState.snapshot
@@ -2937,6 +2923,7 @@ internal fun CanvasScreen(
                     }
                 },
                 notesContent = notesSidebarContent,
+                tasksContent = tasksSidebarContent,
                 showSidebarToggle = !hostWorkspaceChrome && !isHorizontalToolbarDocked,
                 readingModeActive = readingMode,
                 workspaceSidebarState = workspaceSidebarState,

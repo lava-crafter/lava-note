@@ -195,6 +195,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                         strokeManager = appContainer.strokeManager,
                         contentRepository = appContainer.noteContentRepository,
                         appPreferences = appContainer.appPreferences,
+                        brushController = appContainer.canvasBrushController,
                         noteDao = appContainer.noteDao,
                         onPreviewPathUpdated = { _, _ -> },
                         onWorkspaceEmpty = {},

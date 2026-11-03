@@ -11,6 +11,7 @@ logcat_filtered.txt
 logs/
 prompts/
 prompt/
+CLAUDE.md
 
 .gradle/
 **/build/

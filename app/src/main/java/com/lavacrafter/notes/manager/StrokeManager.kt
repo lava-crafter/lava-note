@@ -28,6 +28,7 @@ import androidx.ink.brush.BrushTip
 import androidx.ink.brush.InputToolType
 import androidx.ink.brush.StockBrushes
 import androidx.ink.brush.behavior.SourceNode
+import androidx.ink.brush.behavior.OutOfRange
 import androidx.ink.brush.behavior.TargetNode
 import androidx.ink.brush.behavior.ToolTypeFilterNode
 import androidx.ink.strokes.InProgressStroke
@@ -38,6 +39,7 @@ import com.lavacrafter.notes.data.PointData
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.PenMode
+import com.lavacrafter.notes.model.PressureResponse
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
 import java.util.concurrent.ConcurrentHashMap
@@ -119,6 +121,7 @@ class StrokeManager {
             pageIndex = stroke.pageIndex,
             pageId = stroke.pageId,
             coordinateSpace = stroke.coordinateSpace,
+            pressureResponse = stroke.brush.pressureResponse,
         )
     }
 
@@ -164,7 +167,8 @@ class StrokeManager {
             color = strokeData.color,
             size = strokeData.width,
             penMode = penMode,
-            epsilon = strokeData.epsilon
+            epsilon = strokeData.epsilon,
+            pressureResponse = strokeData.pressureResponse,
         )
         val rebuiltStroke = buildStrokeFromPoints(
             strokeId = strokeId,
@@ -522,11 +526,13 @@ class StrokeManager {
         )
     }
 
-    private val pressurePenFamily: BrushFamily by lazy {
+    private fun pressurePenFamily(response: PressureResponse): BrushFamily {
+        if (response.minWidthRatio == 1f) return BrushFamily(tip = BrushTip(), paint = BrushPaint())
         val pressureSource = SourceNode(
             source = SourceNode.Source.NORMALIZED_PRESSURE,
-            sourceValueRangeStart = 0f,
-            sourceValueRangeEnd = 1f,
+            sourceValueRangeStart = response.minPressure,
+            sourceValueRangeEnd = response.maxPressure,
+            sourceOutOfRangeBehavior = OutOfRange.CLAMP,
         )
         val stylusPressure = ToolTypeFilterNode(
             enabledToolTypes = setOf(InputToolType.STYLUS),
@@ -535,12 +541,12 @@ class StrokeManager {
         val pressureBehavior = BrushBehavior(
             TargetNode(
                 target = TargetNode.Target.SIZE_MULTIPLIER,
-                targetModifierRangeStart = MIN_SIZE_RATIO,
+                targetModifierRangeStart = response.minWidthRatio,
                 targetModifierRangeEnd = 1f,
                 input = stylusPressure,
             )
         )
-        BrushFamily(
+        return BrushFamily(
             tip = BrushTip(behaviors = listOf(pressureBehavior)),
             paint = BrushPaint(),
         )
@@ -580,7 +586,7 @@ class StrokeManager {
 
     fun createInkBrush(brush: Brush): InkBrush {
         val family = when (inkBrushFamilyKind(brush)) {
-            InkBrushFamilyKind.PRESSURE_PEN -> pressurePenFamily
+            InkBrushFamilyKind.PRESSURE_PEN -> pressurePenFamily(brush.pressureResponse)
             InkBrushFamilyKind.SHARP_SHAPE -> sharpShapeFamily
             InkBrushFamilyKind.HIGHLIGHTER -> StockBrushes.highlighter()
             InkBrushFamilyKind.MARKER -> StockBrushes.marker()

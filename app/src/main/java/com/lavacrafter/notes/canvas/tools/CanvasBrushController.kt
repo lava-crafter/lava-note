@@ -18,19 +18,30 @@ limitations under the License.
 
 import android.graphics.Color as AndroidColor
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.data.BrushSettingsSnapshot
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.PenMode
 import com.lavacrafter.notes.model.ToolType
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 internal class CanvasBrushController(
-    private val state: CanvasBrushState,
+    val state: CanvasBrushState,
     private val appPreferences: AppPreferences,
 ) {
+    var isLoaded by mutableStateOf(false)
+        private set
+    private val loadMutex = Mutex()
     fun currentBrush(selectedToolType: ToolType): Brush {
         return when (selectedToolType) {
-            ToolType.PEN -> brushFromPreset(state.presetState(state.selectedPenPresetId))
+            ToolType.PEN -> brushFromPreset(state.presetState(state.selectedPenPresetId)).let { brush ->
+                val settings = state.selectedPenPreset().pressureSettings
+                brush.copy(size = brush.size * settings.maxWidth, pressureResponse = settings.response)
+            }
             ToolType.HIGHLIGHTER -> brushFromPreset(state.presetState(state.selectedHighlighterPresetId))
             ToolType.ERASER -> Brush(ToolType.ERASER, AndroidColor.WHITE, state.eraserSize, 1f, PenMode.FIXED, epsilon = 0.1f)
             ToolType.LASSO -> Brush.createDefault()
@@ -39,11 +50,20 @@ internal class CanvasBrushController(
     }
 
     suspend fun load() {
-        state.restore(appPreferences.brushSettings.first())
+        loadMutex.withLock {
+            if (!isLoaded) {
+                state.restore(appPreferences.loadBrushSettings())
+                isLoaded = true
+            }
+        }
     }
 
-    suspend fun saveDebounced() {
-        appPreferences.setBrushSettings(state.snapshot())
+    fun saveDebounced(snapshot: BrushSettingsSnapshot) {
+        appPreferences.saveBrushSettings(snapshot)
+    }
+
+    fun flush() {
+        appPreferences.saveBrushSettings(state.snapshot(), immediate = true)
     }
 
 }
