@@ -802,16 +802,29 @@ internal class BaseHighInkHistoryRenderer(
         // Frame coverage is a presentation question. FAST_MOVE may have no raster requests while
         // every visible HIGH tile is already in the cache.
         val visibleHighKeys = if (viewportAheadOfPlan) actualVisibleKeys.orEmpty() else currentDemand.visiblePresentationHighKeys
+        val uncommittedTargetKeys = if (activeQualityCollector != null) ArrayList<HistoryHighKey>() else null
         val committedCurrentCount = visibleHighKeys.count { key ->
-            if (viewportAheadOfPlan) key in drawnAheadOfPlanKeys.orEmpty() ||
+            (if (viewportAheadOfPlan) key in drawnAheadOfPlanKeys.orEmpty() ||
                 (key in committedKeys && coordinator.getHigh(key)?.let { it.bitmap == null } == true)
-            else key in committedKeys && coordinator.getHigh(key) != null
+            else key in committedKeys && coordinator.getHigh(key) != null)
+                .also { committed -> if (!committed) uncommittedTargetKeys?.add(key) }
         }
         val coordinatorSnapshot = coordinator.snapshot()
         val exactMissCount = if (viewportAheadOfPlan && actualVisibleKeys == null) 1 else
             (visibleHighKeys.size - committedCurrentCount).coerceAtLeast(0)
         activeQualityCollector?.let { collector ->
             collector.allHighTilesComplete = measuredHighCoverageComplete
+            // Attribution for a frame short of HIGH (Phase 7 §17.51); a superset of its holes, since
+            // finer or fallback tiles may still cover an uncommitted target.
+            if (!measuredHighCoverageComplete) {
+                val keys = uncommittedTargetKeys.orEmpty()
+                val aheadUnknown = viewportAheadOfPlan && actualVisibleKeys == null
+                collector.missingTargets(
+                    coordinator.measurementKeyStates(keys) +
+                        if (aheadUnknown) listOf(mapOf("state" to "viewport-ahead-of-plan-keys-unknown")) else emptyList(),
+                    keys.size + if (aheadUnknown) 1 else 0,
+                )
+            }
         }
         val visibleInkTileCount = if (!viewportAheadOfPlan && currentDemand.visibleHigh.isNotEmpty()) {
             preparedInkTileCount

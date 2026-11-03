@@ -2199,6 +2199,10 @@ def _merge_measurement_segments(
     if any("pageDemands" in segment for segment in segments):
         merged["pageDemands"] = [item for segment in segments for item in segment.get("pageDemands") or []]
         merged["pageDemandOverflowCount"] = sum(segment.get("pageDemandOverflowCount") or 0 for segment in segments)
+    # Record-only Phase 7 §17.51 per-key residency; cleared by each export like pageDemands.
+    if any("residencyEvents" in segment for segment in segments):
+        merged["residencyEvents"] = [item for segment in segments for item in segment.get("residencyEvents") or []]
+        merged["residencyOverflowCount"] = sum(segment.get("residencyOverflowCount") or 0 for segment in segments)
     artifact.write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
     return merged, None
 

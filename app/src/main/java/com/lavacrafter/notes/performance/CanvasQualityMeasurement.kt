@@ -172,6 +172,8 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
     private var actualRasterScale: Double? = null
     private val selectedResources = java.util.IdentityHashMap<android.graphics.Bitmap, Long>()
     private val pageOutcomes = ArrayList<Map<String, Any?>>()
+    private val missingTargets = ArrayList<Map<String, Any?>>()
+    private var missingTargetCount = 0
     var allHighTilesComplete = false
     var capacity: Map<String, Any?> = emptyMap()
     var denominator = if (layer == "pdf") "visible-page" else "content-bounds"
@@ -207,6 +209,11 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
         pageOutcomes += mapOf("pageIndex" to pageIndex, "outcome" to outcome, "baseDrawn" to baseDrawn,
             "highTilesDrawn" to highTilesDrawn, "planMatchesViewport" to planMatchesViewport)
     }
+    /** Target tiles this frame did not draw at target density, and where each one stands (Phase 7 §17.51). */
+    fun missingTargets(described: List<Map<String, Any?>>, total: Int) {
+        missingTargetCount += total
+        described.take((MAX_MISSING_TARGETS - missingTargets.size).coerceAtLeast(0)).let(missingTargets::addAll)
+    }
     fun finish(): LayerQuality {
         val started = android.os.SystemClock.elapsedRealtimeNanos()
         val result = measureLayerQuality(layer, if (overflow) null else required, draws, liveScale,
@@ -217,11 +224,16 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
             unknownReason = if (overflow) "selected-region-fragment-budget" else result.unknownReason,
              capacity = capacity + mapOf("actualDisplayedBytes" to selectedResources.values.sum(),
                  "actualRasterScale" to actualRasterScale) +
-                 (if (pageOutcomes.isEmpty()) emptyMap() else mapOf("pageOutcomes" to pageOutcomes.toList())))
+                 (if (pageOutcomes.isEmpty()) emptyMap() else mapOf("pageOutcomes" to pageOutcomes.toList())) +
+                 (if (missingTargetCount == 0) emptyMap() else mapOf("missingTargetCount" to missingTargetCount,
+                     "missingTargets" to missingTargets.toList())))
         addMeasurementCost(android.os.SystemClock.elapsedRealtimeNanos() - started)
         return finished
     }
-    private companion object { const val MAX_PAGE_OUTCOMES = 16 }
+    private companion object {
+        const val MAX_PAGE_OUTCOMES = 16
+        const val MAX_MISSING_TARGETS = RenderResidencyProbe.MAX_DESCRIBED_KEYS
+    }
 }
 
 internal data class LayerQuality(
@@ -446,6 +458,8 @@ internal data class CanvasStopMeasurement(
 private const val MAX_TRACE_ENTRIES = 1024
 /** Page-demand passes kept between checkpoints; each scrollbar page change starts one (Phase 7 §14). */
 private const val MAX_PAGE_DEMANDS = 1024
+/** Cache admissions/removals and reclaim requests kept between checkpoints (Phase 7 §17.51). */
+private const val MAX_RESIDENCY_EVENTS = 16384
 
 internal class CanvasMeasurementRecorder(
     private val clock: () -> Long,
@@ -482,6 +496,8 @@ internal class CanvasMeasurementRecorder(
     private var traceOverflowCount = 0L
     private val pageDemands = ArrayDeque<Map<String, Any?>>()
     private var pageDemandOverflowCount = 0L
+    private val residencyEvents = ArrayDeque<Map<String, Any?>>()
+    private var residencyOverflowCount = 0L
     // What each pane shows: its newest committed pane, plus frames drawn since then whose commit is
     // still pending. A traversal that changes nothing commits only with the next real render (§17.12).
     private val displayedPanes = linkedMapOf<String, DisplayedPane>()
@@ -802,6 +818,12 @@ internal class CanvasMeasurementRecorder(
         pageDemands.addLast(value)
     }
 
+    /** One [RenderResidencyProbe] event. Its own overflow count keeps the contract's [overflowCount] at zero. */
+    @Synchronized fun residency(value: Map<String, Any?>) {
+        if (residencyEvents.size >= MAX_RESIDENCY_EVENTS) { residencyEvents.removeFirst(); residencyOverflowCount++ }
+        residencyEvents.addLast(value)
+    }
+
     @Synchronized fun workload(value: Map<String, Any?>) {
         cacheState = value["cacheState"] as? String ?: "first-open"
         currentWorkload = value
@@ -923,6 +945,7 @@ internal class CanvasMeasurementRecorder(
             "tasks" to tasks.toList(), "workloads" to workloads.toList(), "overflowCount" to overflowCount,
             "coldViews" to coldViews.values.map { it.toMap() },
             "pageDemands" to pageDemands.toList(), "pageDemandOverflowCount" to pageDemandOverflowCount,
+            "residencyEvents" to residencyEvents.toList(), "residencyOverflowCount" to residencyOverflowCount,
             "renderDispatchCounts" to renderDispatchCounts.toMap(),
             "measurementCost" to mapOf("sampleCount" to sampleCount, "totalNanos" to totalCostNanos,
                 "maxNanos" to maxCostNanos, "retainedBytesEstimate" to
@@ -947,6 +970,7 @@ internal class CanvasMeasurementRecorder(
         frameCosts.keys.retainAll(frames.keys)
         tasks.clear()
         pageDemands.clear()
+        residencyEvents.clear()
         workloads.clear()
         // The current mutable workload may still receive its observed content sample.
         if (currentWorkload.isNotEmpty()) workloads.addLast(currentWorkload)

@@ -57,6 +57,8 @@ internal class PdfRenderCoordinator(
     private val transitionHeadroomBytes: Long? = null,
 ) : AutoCloseable {
     private val probe = RenderTaskProbe("pdf", memoryOwnerId)
+    private val residency = com.lavacrafter.notes.performance.RenderResidencyProbe("pdf", { probe.ownerId })
+    private var renderingStartedAtNanos: Long? = null
 
     fun setMeasurementOwner(ownerId: String) { probe.ownerId = ownerId }
     fun measurementMemory(): Map<String, Any?> = synchronized(lock) {
@@ -66,7 +68,26 @@ internal class PdfRenderCoordinator(
             "inFlightScope" to "active-output-upper-bound;physical-allocation-reported-separately",
             "retiredGuardBytes" to recycleGuard.retiredByteCount(),
             "allocatorAccountingScope" to "connected-controlled-pixel-storage;excludes-pdfium-internals-ink-meshes-gpu-other-native",
-            "scratchBytes" to 0L, "scratchScope" to "no-separate-canvas-output-scratch;uncontrolled-native-excluded")
+            "scratchBytes" to 0L, "scratchScope" to "no-separate-canvas-output-scratch;uncontrolled-native-excluded",
+            "workerTile" to renderingKey?.let { com.lavacrafter.notes.performance.rasterKeyLabel(it) },
+            "workerStartedAtNanos" to renderingStartedAtNanos, "memoryOwnerId" to memoryOwnerId)
+    }
+
+    /** Measurement only (Phase 7 §17.51): where each key stands now, and its last admission/removal. */
+    fun measurementKeyStates(keys: Collection<PdfRasterKey>): List<Map<String, Any?>> = synchronized(lock) {
+        keys.take(com.lavacrafter.notes.performance.RenderResidencyProbe.MAX_DESCRIBED_KEYS).map { key ->
+            val state = when {
+                when (key) { is PdfHighTileKey -> highCache.peek(key); is PdfBaseKey -> baseCache.peek(key) } -> "cached"
+                renderingKey == key -> "rendering"
+                queue.contains(key) -> "queued"
+                key in allocatorBlockedKeys -> "blocked-global-budget"
+                key in locallyBlockedKeys -> "blocked-local-budget"
+                key in failures -> "failed"
+                currentDemand.requestsByKey.containsKey(key) -> "requested-not-queued"
+                else -> "not-requested"
+            }
+            residency.describe(key) + mapOf("state" to state)
+        }
     }
     companion object {
         private const val TAG: String = "PdfRenderCoordinator"
@@ -158,6 +179,7 @@ internal class PdfRenderCoordinator(
 
     fun publishDemand(demand: PdfTileDemand) {
         val obsoleteRevisions = LinkedHashSet<PdfSourceRevision>()
+        residency.cause("demand")
         synchronized(lock) {
             if (closed || demand.revision < currentDemand.revision) return
             val admissionPlan = publishWorkingSet(demand)
@@ -279,6 +301,7 @@ internal class PdfRenderCoordinator(
 
     fun acknowledgePresentationRegions(token: PresentationToken?, draws: List<PresentationDraw>) {
         if (token == null) return
+        residency.cause("presentation")
         synchronized(lock) {
             if (closed || token.revision != currentDemand.revision || token.generation != presentationGeneration ||
                 latestRevisionByPath[token.source.canonicalPath] != token.source) return
@@ -430,6 +453,7 @@ internal class PdfRenderCoordinator(
 
     @Suppress("DEPRECATION")
     fun trimMemory(level: Int) {
+        residency.cause("memory-pressure:$level")
         when (level) {
             // Hidden or in the background: keep only what is on screen (or was, when the view went
             // inactive first) so returning shows it at once. Stale work stops and everything else,
@@ -525,6 +549,7 @@ internal class PdfRenderCoordinator(
 
     /** Stops work for a detached viewport while preserving reusable cache entries. */
     fun clearDemand(): Long = synchronized(lock) {
+        residency.cause("clear-demand")
         if (closed) return@synchronized currentDemand.revision
         shownBeforeClearKeys = shownBeforeClearKeys + currentVisibleHighLocked() + currentVisibleBaseLocked()
         currentDemand = PdfTileDemand.empty(currentDemand.revision + 1L)
@@ -543,6 +568,7 @@ internal class PdfRenderCoordinator(
     }
 
     fun clear() {
+        residency.cause("clear")
         synchronized(lock) {
             currentDemand = PdfTileDemand.empty(currentDemand.revision + 1L)
             displayProtectedKeys = emptySet()
@@ -565,6 +591,7 @@ internal class PdfRenderCoordinator(
     }
 
     override fun close() {
+        residency.cause("close")
         synchronized(lock) {
             if (closed) return
             closed = true
@@ -660,6 +687,7 @@ internal class PdfRenderCoordinator(
             }
             val generation = renderGeneration
             renderingKey = job.key
+            if (residency.active) renderingStartedAtNanos = android.os.SystemClock.elapsedRealtimeNanos()
             renderingGeneration = generation
             if (lease != null) transientLeases[job.key] = lease
             // Even cancellation before dispatcher entry must reach reservation cleanup.
@@ -719,6 +747,7 @@ internal class PdfRenderCoordinator(
         var probeStage: String? = null
         var probeReason: String? = null
         var probeBytes: Long? = null
+        residency.cause("worker-complete")
         synchronized(lock) {
             (result as? PdfBackendRenderResult.Success)?.bitmap?.let { bitmap ->
                 val consumer = memoryConsumer
@@ -958,7 +987,14 @@ internal class PdfRenderCoordinator(
         pressureEvent?.let(onPressureReplan)
     }
 
-    private fun admitLocked(request: PdfRasterRequest, bitmap: Bitmap): PdfCacheAdmission = when (val key = request.key) {
+    private fun admitLocked(request: PdfRasterRequest, bitmap: Bitmap): PdfCacheAdmission {
+        residency.cause("admit")
+        return admitByKindLocked(request, bitmap).also {
+            if (it == PdfCacheAdmission.ADMITTED) residency.admitted(request.key)
+        }
+    }
+
+    private fun admitByKindLocked(request: PdfRasterRequest, bitmap: Bitmap): PdfCacheAdmission = when (val key = request.key) {
         is PdfBaseKey -> baseCache.put(
             PdfBitmapSnapshot(key, bitmap, request.renderScale, uptimeMillis(), request.pageRect),
             protectedKeys = currentVisibleBaseLocked(),
@@ -1151,8 +1187,14 @@ internal class PdfRenderCoordinator(
         transientLeases.remove(key)?.let { if (!bitmapOwned) memoryConsumer?.release(it) }
     }
 
-    private fun onBaseCacheEntryRemoved(snapshot: PdfBitmapSnapshot<PdfBaseKey>) = releaseResidentLease(snapshot.key)
-    private fun onHighCacheEntryRemoved(snapshot: PdfBitmapSnapshot<PdfHighTileKey>) = releaseResidentLease(snapshot.key)
+    private fun onBaseCacheEntryRemoved(snapshot: PdfBitmapSnapshot<PdfBaseKey>) {
+        residency.removed(snapshot.key, snapshot.allocationBytes)
+        releaseResidentLease(snapshot.key)
+    }
+    private fun onHighCacheEntryRemoved(snapshot: PdfBitmapSnapshot<PdfHighTileKey>) {
+        residency.removed(snapshot.key, snapshot.allocationBytes)
+        releaseResidentLease(snapshot.key)
+    }
 
     private fun releaseResidentLease(key: PdfRasterKey) {
         synchronized(lock) { residentLeases.remove(key) }
@@ -1214,10 +1256,14 @@ internal class PdfRenderCoordinator(
 
     private fun onAllocatorReclaim(request: RenderMemoryAllocator.ReclaimRequest) {
         scope.launch {
+            residency.cause(com.lavacrafter.notes.performance.RenderResidencyProbe.reclaimCause(
+                request.incomingOwnerId, request.incomingPriority.name))
             synchronized(lock) {
                 if (closed) return@synchronized
                 val keys = residentLeases.filterValues { it.id in request.leaseIds }.keys
                     .filterTo(hashSetOf()) { it !in displayProtectedKeys && it !in currentDemand.visibleKeys }
+                residency.reclaimRequested(request.incomingOwnerId, request.incomingTag, request.incomingPriority.name,
+                    request.targetBytes, request.leaseIds.size, keys.size)
                 if (keys.isEmpty()) return@synchronized
                 baseCache.invalidate { it in keys }
                 highCache.invalidate { it in keys }

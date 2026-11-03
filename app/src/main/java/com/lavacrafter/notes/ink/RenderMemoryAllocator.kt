@@ -80,6 +80,9 @@ internal class RenderMemoryAllocator(
         val leaseIds: Set<Long>,
         val targetBytes: Long,
         val incomingPriority: Priority,
+        /** Whose reservation caused this reclaim; measurement attribution only. */
+        val incomingOwnerId: String? = null,
+        val incomingTag: String? = null,
     )
 
     data class ConsumerCallbacks(
@@ -508,6 +511,8 @@ internal class RenderMemoryAllocator(
                 leaseIds = records.mapTo(linkedSetOf()) { it.lease.id },
                 targetBytes = records.sumOf { it.request.bytes },
                 incomingPriority = incoming.priority,
+                incomingOwnerId = incoming.ownerId,
+                incomingTag = incoming.tag,
             )
         }
         return CallbackBatch(reclaim = reclaim)

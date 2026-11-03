@@ -1681,6 +1681,15 @@ class ProfileMeasurementJournalTest(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual(["cancelled", "applied"], [item["outcome"] for item in merged["pageDemands"]])
         self.assertEqual(1, merged["pageDemandOverflowCount"])
+        self.assertNotIn("residencyEvents", merged)
+
+        first["residencyEvents"], first["residencyOverflowCount"] = [{"event": "admitted"}], 2
+        second["residencyEvents"], second["residencyOverflowCount"] = [{"event": "removed"}], 1
+        with tempfile.TemporaryDirectory() as directory:
+            merged, error = run._merge_measurement_segments([first, second], Path(directory) / "report.json", None)
+        self.assertIsNone(error)
+        self.assertEqual(["admitted", "removed"], [item["event"] for item in merged["residencyEvents"]])
+        self.assertEqual(3, merged["residencyOverflowCount"])
 
     def test_duplicate_ids_and_earlier_incompatible_header_cannot_be_hidden(self):
         first = ProfileCanvasPerformanceParserTest.measurement()

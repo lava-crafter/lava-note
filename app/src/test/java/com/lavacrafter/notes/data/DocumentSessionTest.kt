@@ -92,10 +92,52 @@ class DocumentSessionTest {
         session.updateDemand(demand.copy(visiblePageIds = setOf(3L)))
         assertEquals(listOf(2L, 1L, 3L, 4L), loads)
 
-        // Only ready neighbours stay: a fast pass does not load 4's neighbour or restore it from warm.
+        // A fast pass loads no neighbour from storage: ready 3 stays, 2 leaves.
         session.updateDemand(demand.copy(visiblePageIds = setOf(4L), motion = DocumentViewportMotion.FastFling))
         assertEquals(setOf(3L, 4L), readyIds(session))
         assertEquals(listOf(2L, 1L, 3L, 4L), loads)
+    }
+
+    @Test
+    fun `a fast pass shows a warm neighbour again before it scrolls in but reads none from storage`() = runBlocking {
+        val loads = mutableListOf<Long>()
+        var contentRevision = 1L
+        val session = PageBackedDocumentSession(
+            noteId = 9L, branchId = "main",
+            manifestLoader = { NoteManifest(9L, "main", contentRevision, pages, listOf(defaultNoteBranch()), 0) },
+            pageLoader = { _, pageId ->
+                loads += pageId
+                DocumentPageSnapshot(pageId = pageId, pageIndex = pages.single { it.pageId == pageId }.pageIndex)
+            },
+        )
+        val demand = DocumentPageDemand("pane", setOf(1L), motion = DocumentViewportMotion.SlowPan)
+        session.updateDemand(demand)
+        session.updateDemand(demand.copy(visiblePageIds = setOf(4L)))
+        assertEquals(setOf(3L, 4L), readyIds(session))
+
+        // Flinging back onto 3: warm 2 is published before it enters, ready 4 stays.
+        val recorder = CanvasMeasurementRecorder(clock = { 0L })
+        val probe = PageDemandProbe(recorder, emptyMap(), clock = { 0L })
+        val fast = withContext(probe) {
+            session.updateDemand(demand.copy(visiblePageIds = setOf(3L), motion = DocumentViewportMotion.FastFling))
+        }
+        probe.finish("applied")
+        assertEquals(listOf(2L, 3L, 4L), fast.readyPages.map { it.pageId })
+        assertEquals(listOf(1L, 2L, 4L, 3L), loads)
+        @Suppress("UNCHECKED_CAST")
+        val pass = (recorder.snapshot()["pageDemands"] as List<Map<String, Any?>>).single()
+        @Suppress("UNCHECKED_CAST")
+        assertEquals(listOf(2L to "warm"), (pass["pageLoads"] as List<Map<String, Any?>>).map { it["pageId"] to it["source"] })
+
+        // After a content change a warm page needs a read, so a fast pass leaves it unloaded.
+        session.updateDemand(demand.copy(visiblePageIds = setOf(4L)))
+        assertEquals(setOf(3L, 4L), readyIds(session))
+        contentRevision += 1L
+        session.updateDemand(demand.copy(visiblePageIds = setOf(4L), motion = DocumentViewportMotion.FastFling))
+        assertEquals(setOf(4L), readyIds(session))
+        session.updateDemand(demand.copy(visiblePageIds = setOf(3L), motion = DocumentViewportMotion.FastFling))
+        assertEquals(setOf(3L, 4L), readyIds(session))
+        assertEquals(listOf(1L, 2L, 4L, 3L, 4L, 3L), loads)
     }
 
     @Test

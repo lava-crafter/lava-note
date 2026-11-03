@@ -923,13 +923,24 @@ class PageBackgroundRenderer internal constructor(
                     drawnTiles = highDrawCount,
                 )
             }
-            if (state.qualityCollector != null) {
+            state.qualityCollector?.let { collector ->
                 measuredHighPageComplete = rasterRegionsCover(RectF(visibleLocal.left, visibleLocal.top,
                     visibleLocal.right, visibleLocal.bottom).toQualityRect(), successfulDraws.filter { draw ->
                     coverage.firstOrNull { it.key == draw.key }?.renderScale?.let {
                         it + 1e-6 >= state.viewportTransform.safeScale
                     } == true
                 }.flatMap { it.regions })
+                // Attribution for a page short of HIGH (Phase 7 §17.51): planned targets not drawn
+                // at target density, and where each one stands.
+                if (!measuredHighPageComplete) {
+                    val drawnAtTarget = successfulDraws.mapNotNullTo(hashSetOf()) { draw ->
+                        draw.key.takeIf { coverage.firstOrNull { it.key == draw.key }?.renderScale?.let { scale ->
+                            scale + 1e-6 >= state.viewportTransform.safeScale } == true }
+                    }
+                    val missing = plan.targetVisibleTileKeys.filter { it !in drawnAtTarget }
+                    collector.missingTargets(coordinator.measurementKeyStates(missing).map { it + ("pageIndex" to pageIndex) },
+                        missing.size)
+                }
             }
         } finally {
             if (pageContent?.type == PageContentType.PDF) state.qualityCollector?.let {

@@ -1471,6 +1471,8 @@ internal fun CanvasScreen(
 
         val profileInputSnapshotProvider = remember(noteId) { java.util.concurrent.atomic.AtomicReference<((Boolean) -> Map<String, Any?>)?>(null) }
         val profileLastInputObservation = remember(noteId) { java.util.concurrent.atomic.AtomicReference<Map<String, Any?>>(emptyMap()) }
+        // Chrome drawn over the canvas swallows touches there; edit targets must avoid it.
+        val profileChromeBoundsInWindow = remember(noteId) { java.util.concurrent.atomic.AtomicReference<() -> List<RectF>>({ emptyList() }) }
         fun profileSurfaceBoundsInWindow(): RectF? {
             val view = persistentLayerHostRef.value?.takeIf { it.isAttachedToWindow && it.width > 0 && it.height > 0 } ?: return null
             val location = IntArray(2)
@@ -1522,7 +1524,8 @@ internal fun CanvasScreen(
                         if (layout == null || bounds == null) null else com.lavacrafter.notes.automation.visibleProfileEraseTarget(
                             drawingData, layout, CanvasViewportTransform(position.scale, 0f, 0f,
                                 screenOriginDocumentX = position.screenOriginDocumentX,
-                                screenOriginDocumentY = position.screenOriginDocumentY), bounds)
+                                screenOriginDocumentY = position.screenOriginDocumentY), bounds,
+                            obstructions = profileChromeBoundsInWindow.get().invoke())
                     },
                     hasStroke = { id ->
                         val lock = drawingData.lock.readLock()
@@ -1679,6 +1682,14 @@ internal fun CanvasScreen(
             topAnchorY = fastScrollTopAnchorPx,
         )
         if (ProfileCanvasAutomationBridge.enabled) {
+            val chromeInCanvas = listOfNotNull(toolbarBoundsPx, sidebarToggleBounds, canvasMoreBounds)
+            profileChromeBoundsInWindow.set {
+                val surface = profileSurfaceBoundsInWindow()
+                if (surface == null) emptyList() else chromeInCanvas.map { bounds ->
+                    RectF(surface.left + bounds.left, surface.top + bounds.top, surface.left + bounds.right, surface.top + bounds.bottom)
+                } + RectF(surface.left + fastScrollTrack.left, surface.top + fastScrollTrack.top,
+                    surface.left + fastScrollTrack.right, surface.top + fastScrollTrack.bottom)
+            }
             profileInputSnapshotProvider.set { includeContent ->
                 val position = viewportController.currentPreciseViewportPosition()
                 val surface = profileSurfaceBoundsInWindow()
@@ -1717,6 +1728,7 @@ internal fun CanvasScreen(
                     "lastViewportFlingEvidence" to touchNavigationController.profileLastFlingEvidence,
                     "flingStartCount" to viewportController.profileFlingStartCount,
                     "directTouchOverscroll" to viewportController.hasDirectTouchOverscroll(),
+                    "chromeBoundsInWindow" to profileChromeBoundsInWindow.get().invoke().map { listOf(it.left, it.top, it.right, it.bottom) },
                     "scrollbarThumb" to surface?.let { RectF(it.left + thumb.left, it.top + thumb.top, it.left + thumb.right, it.top + thumb.bottom) },
                     "scrollbarTrack" to surface?.let { RectF(it.left + fastScrollTrack.left, it.top + fastScrollTrack.top,
                         it.left + fastScrollTrack.right, it.top + fastScrollTrack.bottom) },

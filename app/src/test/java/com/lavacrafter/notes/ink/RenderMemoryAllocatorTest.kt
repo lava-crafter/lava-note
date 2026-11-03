@@ -375,6 +375,29 @@ class RenderMemoryAllocatorTest {
     }
 
     @Test
+    fun reclaimNamesTheReservationThatCausedItForAttribution() {
+        val allocator = RenderMemoryAllocator(capBytes = 100L)
+        lateinit var holder: RenderMemoryAllocator.ConsumerHandle
+        lateinit var lease: RenderMemoryAllocator.Lease
+        val received = mutableListOf<RenderMemoryAllocator.ReclaimRequest>()
+        holder = allocator.registerConsumer("history-1", RenderMemoryAllocator.ConsumerCallbacks(onReclaim = { reclaim ->
+            received += reclaim
+            holder.release(lease)
+        }))
+        lease = (holder.reserve(request("history-1", 80L, RenderMemoryAllocator.Priority.OLD_BUCKET,
+            RenderMemoryAllocator.Residency.RESIDENT)) as RenderMemoryAllocator.Reservation.Granted).lease
+        val pdf = allocator.registerConsumer("pdf-2")
+
+        val granted = pdf.reserve(request("pdf-2", 70L, tag = "visible-tile")) as RenderMemoryAllocator.Reservation.Granted
+
+        val reclaim = received.single()
+        assertEquals("pdf-2", reclaim.incomingOwnerId)
+        assertEquals("visible-tile", reclaim.incomingTag)
+        assertEquals(RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH, reclaim.incomingPriority)
+        pdf.release(granted.lease); holder.close(); pdf.close()
+    }
+
+    @Test
     fun visibleExactSynchronouslyReclaimsSpeculativeAndCallbackCanReenter() {
         val allocator = RenderMemoryAllocator(capBytes = 100L)
         lateinit var speculative: RenderMemoryAllocator.ConsumerHandle

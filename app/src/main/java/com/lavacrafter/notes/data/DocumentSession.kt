@@ -439,9 +439,10 @@ internal class PageBackedDocumentSession(
                     val landing = demand.predictedLandingPageIds.ifEmpty { visible }
                     result += landing
                     // A brief fast pass (a pan's first sample) must not unpublish neighbours a pane
-                    // already has; it still loads none.
+                    // already has. A neighbour still warm costs no read, so it is shown again before
+                    // it scrolls in rather than one frame after; the pass still loads none from storage.
                     neighbours(landing.filterTo(linkedSetOf(), indexById::containsKey), demand.adjacentPageCount)
-                        .filterTo(result) { states[it] is DocumentPageState.Ready }
+                        .filterTo(result) { states[it] is DocumentPageState.Ready || isWarmCurrent(it, manifest) }
                 }
                 DocumentViewportMotion.Pinch -> {
                     result += visible
@@ -458,6 +459,10 @@ internal class PageBackedDocumentSession(
             }
         }
         return result
+    }
+
+    private fun isWarmCurrent(pageId: Long, manifest: NoteManifest): Boolean = synchronized(retirementLock) {
+        warmPages[pageId]?.contentRevision == manifest.contentRevision
     }
 
     private fun snapshot(manifest: NoteManifest, evicted: Set<Long>): DocumentMaterialization {

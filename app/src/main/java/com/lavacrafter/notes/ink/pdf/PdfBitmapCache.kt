@@ -54,6 +54,9 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
 
     fun contains(key: K): Boolean = get(key) != null
 
+    /** Measurement only: residency without touching LRU order or hit/miss counts. */
+    fun peek(key: K): Boolean = synchronized(lock) { entries.containsKey(key) }
+
     fun put(
         snapshot: PdfBitmapSnapshot<K>,
         protectedKeys: Set<K>,
