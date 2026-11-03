@@ -135,7 +135,9 @@ internal object PdfMotionPolicy {
 
     /**
      * The document band just past the viewport edge the motion is heading to, or null when no band is
-     * owed: only the moving states P7-D opened to visible HIGH plan one (P7-G, §17.36).
+     * owed: the moving states P7-D opened to visible HIGH (P7-G, §17.36), and a small move, which always
+     * plans visible HIGH but whose one-ring guard stops at the visible pages, so the next page's first
+     * row used to be requested only once it was already on screen (P7-H, §17.53).
      */
     fun lookaheadBand(
         viewport: RectF,
@@ -144,8 +146,13 @@ internal object PdfMotionPolicy {
         speculativeWorkAllowed: Boolean,
         direction: PdfTileGuardDirection,
     ): RectF? {
-        if (!highRequiredWhileMoving || !speculativeWorkAllowed) return null
-        if (state != PdfViewportMotionState.MEDIUM_MOVE && state != PdfViewportMotionState.FAR_OR_FAST_MOVE) return null
+        if (!speculativeWorkAllowed) return null
+        val owed = when (state) {
+            PdfViewportMotionState.SMALL_MOVE -> true
+            PdfViewportMotionState.MEDIUM_MOVE, PdfViewportMotionState.FAR_OR_FAST_MOVE -> highRequiredWhileMoving
+            else -> false
+        }
+        if (!owed) return null
         val depth = viewport.height() * LOOKAHEAD_VIEWPORT_FRACTION
         if (!(depth > 0f)) return null
         return when (direction) {

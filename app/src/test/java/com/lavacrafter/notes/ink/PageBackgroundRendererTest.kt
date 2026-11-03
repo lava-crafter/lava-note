@@ -305,18 +305,32 @@ class PageBackgroundRendererTest {
 
         assertEquals(listOf(0f, 800f, 1_000f, 900f), band(PdfViewportMotionState.FAR_OR_FAST_MOVE))
         assertEquals(listOf(0f, 300f, 1_000f, 400f), band(PdfViewportMotionState.MEDIUM_MOVE, direction = com.lavacrafter.notes.ink.pdf.PdfTileGuardDirection.TOP))
+        // P7-H (§17.53): a small move always plans visible HIGH, so it owes the band whatever the quality class.
+        assertEquals(listOf(0f, 800f, 1_000f, 900f), band(PdfViewportMotionState.SMALL_MOVE))
+        assertEquals(listOf(0f, 800f, 1_000f, 900f), band(PdfViewportMotionState.SMALL_MOVE, required = false))
         listOf(
-            band(PdfViewportMotionState.SETTLED), band(PdfViewportMotionState.SMALL_MOVE),
+            band(PdfViewportMotionState.SETTLED),
             band(PdfViewportMotionState.ZOOM_UNSETTLED), band(PdfViewportMotionState.REALTIME_INK),
             band(PdfViewportMotionState.FAR_OR_FAST_MOVE, required = false),
             band(PdfViewportMotionState.FAR_OR_FAST_MOVE, speculative = false),
+            band(PdfViewportMotionState.SMALL_MOVE, speculative = false),
+            band(PdfViewportMotionState.SMALL_MOVE, direction = com.lavacrafter.notes.ink.pdf.PdfTileGuardDirection.NONE),
             band(PdfViewportMotionState.FAR_OR_FAST_MOVE, direction = com.lavacrafter.notes.ink.pdf.PdfTileGuardDirection.NONE),
         ).forEach { assertEquals(null, it) }
     }
 
     /** P7-G (Phase 7 §17.36): a fling toward the next page plans its entering band before it is visible. */
     @Test
-    fun movingTowardTheNextPagePlansItsEnteringBandAsGuardHigh() {
+    fun movingTowardTheNextPagePlansItsEnteringBandAsGuardHigh() = assertEnteringBandIsGuardHigh(
+        com.lavacrafter.notes.ink.pdf.PdfViewportMotionSnapshot.Settled.copy(
+            state = PdfViewportMotionState.FAR_OR_FAST_MOVE, highRequiredWhileMoving = true))
+
+    /** P7-H (Phase 7 §17.53): a slow pan reaches the next page with its first row already requested. */
+    @Test
+    fun aSmallMoveTowardTheNextPagePlansItsEnteringBandAsGuardHigh() = assertEnteringBandIsGuardHigh(
+        com.lavacrafter.notes.ink.pdf.PdfViewportMotionSnapshot.Settled.copy(state = PdfViewportMotionState.SMALL_MOVE))
+
+    private fun assertEnteringBandIsGuardHigh(motion: com.lavacrafter.notes.ink.pdf.PdfViewportMotionSnapshot) {
         val context = RuntimeEnvironment.getApplication()
         val root = File(context.cacheDir, "pdf-lookahead").apply { deleteRecursively(); mkdirs() }
         val store = NoteContentFileStore(context, root)
@@ -349,8 +363,7 @@ class PageBackgroundRendererTest {
             rasterTargetScale = 1f, contentRevision = 1L, noteId = 7L, activeBranchId = "main",
             noteContentFileStore = store, pageBackgroundRenderer = renderer,
             scrollDirection = ScrollDirection.Down,
-            pdfMotion = com.lavacrafter.notes.ink.pdf.PdfViewportMotionSnapshot.Settled.copy(
-                state = PdfViewportMotionState.FAR_OR_FAST_MOVE, highRequiredWhileMoving = true),
+            pdfMotion = motion,
         )
         val nextPage = PdfPageIdentity(7L, "pdf/source.pdf", 1)
         fun nextPageHigh() = rastered.count { (it.key as? com.lavacrafter.notes.ink.pdf.PdfHighTileKey)?.identity == nextPage }
