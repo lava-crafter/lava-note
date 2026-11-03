@@ -28,6 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.Closeable
 
 internal class CanvasImageImportController(
     private val noteId: Long,
@@ -50,6 +51,7 @@ internal class CanvasImageImportController(
         centerYOnPage: Float? = null,
         assetPolicy: ImageImportAssetPolicy = ImageImportAssetPolicy.PRESERVE_SOURCE,
         placement: ImageObjectData? = null,
+        sourceLease: Closeable? = null,
         onStarted: () -> Unit,
         onImported: (ImageObjectData) -> Unit,
         onError: (String) -> Unit,
@@ -94,6 +96,6 @@ internal class CanvasImageImportController(
             } finally {
                 onFinished()
             }
-        }
+        }.also { job -> job.invokeOnCompletion { sourceLease?.close() } }
     }
 }

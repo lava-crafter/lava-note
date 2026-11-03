@@ -22,6 +22,16 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ImageCropControllerTest {
+    @Test fun singleImageDeleteClearsClipboardUnlessCutKeepsIt() {
+        for (keepClipboard in listOf(false, true)) {
+            val fixture = Fixture()
+            val image = fixture.images.single()
+            fixture.selection.clipboardImageObject = image
+            assertTrue(fixture.controller.deleteSelection(image.id, keepClipboard))
+            assertEquals(if (keepClipboard) image else null, fixture.selection.clipboardImageObject)
+        }
+    }
+
     @Test fun completedCropIsOneHistoryStepAndDraftNeverMutatesOrPersistsDocument() {
         val fixture = Fixture()
         val original = fixture.images.single()

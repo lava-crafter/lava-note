@@ -515,6 +515,7 @@ internal class CanvasSelectionController(
         }
         if (selectedImageObjectId != null) {
             val removedImage = imageSelectionController.removeSelectedImage(selectedImageObjectId) ?: return false
+            if (!keepClipboard) selectionSessionController.clearClipboard()
             synchronized(historyController) {
                 historyController.addUndoAction(HistoryAction.RemoveImageObjects(listOf(removedImage)))
                 historyController.clearRedo()

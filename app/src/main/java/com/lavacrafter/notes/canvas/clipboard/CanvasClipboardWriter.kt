@@ -3,17 +3,52 @@ package com.lavacrafter.notes.canvas.clipboard
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import com.lavacrafter.notes.data.ImageCropRect
 import androidx.core.content.FileProvider
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
 import java.io.File
+import java.io.Closeable
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal class CanvasClipboardWriter(private val context: Context) {
+internal class CanvasClipboardWriter(context: Context) : Closeable, ClipboardManager.OnPrimaryClipChangedListener {
     private val appContext = context.applicationContext
+    private val clipboard by lazy { appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager }
+    private var original: ClipboardOriginal? = null
+    private var snapshotUri: Uri? = null
+    private var listening = false
+    private var closed = false
+
+    @Synchronized
+    fun acquireOriginal(image: ImageObjectData): Closeable? =
+        original?.takeIf { it.file.path == image.sourcePath }?.acquire()
+
+    @Synchronized
+    fun releaseOriginalUnless(sourcePath: String?) {
+        if (original?.file?.path == sourcePath) return
+        original?.close()
+        original = null
+    }
+
+    @Synchronized
+    override fun onPrimaryClipChanged() {
+        val uri = snapshotUri ?: return
+        val clip = runCatching { clipboard.primaryClip }.getOrElse { return }
+        if (clip == null || (0 until clip.itemCount).none { clip.getItemAt(it).uri == uri }) {
+            releaseOriginalUnless(null)
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        closed = true
+        if (listening) clipboard.removePrimaryClipChangedListener(this)
+        listening = false
+        releaseOriginalUnless(null)
+    }
 
     suspend fun writeImage(
         noteId: Long,
@@ -27,11 +62,10 @@ internal class CanvasClipboardWriter(private val context: Context) {
             val directory = File(appContext.cacheDir, "canvas_clipboard").apply { mkdirs() }
             val cropped = image.crop != ImageCropRect()
             val extension = if (cropped) "png" else source.extension.takeIf { it.isNotBlank() } ?: "webp"
-            val originals = File(appContext.filesDir, "canvas_clipboard").apply { mkdirs() }
-            val original = File.createTempFile("original-", ".${source.extension.ifBlank { "webp" }}", originals)
-            val snapshot = File.createTempFile("clipboard-", ".$extension", directory)
+            val copiedOriginal = ClipboardOriginal.copy(appContext, source)
+            var snapshot: File? = null
             try {
-                source.copyTo(original, overwrite = true)
+                snapshot = File.createTempFile("clipboard-", ".$extension", directory)
                 writeSnapshot(source, snapshot, image)
                 if (snapshot.length() <= 0L) throw IOException("Clipboard snapshot is empty")
                 val uri = FileProvider.getUriForFile(
@@ -40,14 +74,28 @@ internal class CanvasClipboardWriter(private val context: Context) {
                     snapshot,
                 )
                 val clip = ClipData.newUri(appContext.contentResolver, "Lava Note image", uri)
-                val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(clip)
+                synchronized(this@CanvasClipboardWriter) {
+                    check(!closed) { "Clipboard writer is closed" }
+                    val previousUri = snapshotUri
+                    snapshotUri = uri
+                    try {
+                        clipboard.setPrimaryClip(clip)
+                    } catch (error: Throwable) {
+                        snapshotUri = previousUri
+                        throw error
+                    }
+                    original?.close()
+                    original = copiedOriginal
+                    if (!listening) {
+                        clipboard.addPrimaryClipChangedListener(this@CanvasClipboardWriter)
+                        listening = true
+                    }
+                }
                 directory.listFiles()?.filter { it != snapshot && it.isFile }?.forEach { it.delete() }
-                originals.listFiles()?.filter { it != original && it.isFile }?.forEach { it.delete() }
-                image.copy(sourcePath = original.absolutePath)
+                image.copy(sourcePath = copiedOriginal.file.absolutePath)
             } catch (error: Throwable) {
-                original.delete()
-                snapshot.delete()
+                copiedOriginal.close()
+                snapshot?.delete()
                 throw error
             }
         }

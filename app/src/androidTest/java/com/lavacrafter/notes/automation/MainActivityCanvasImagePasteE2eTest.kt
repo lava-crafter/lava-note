@@ -224,10 +224,13 @@ class MainActivityCanvasImagePasteE2eTest {
         val originalAsset = File(fixture.fileStore.noteDir(noteId), before.sourcePath)
         assertTrue(originalAsset.isFile)
         val originalBytes = originalAsset.readBytes()
+        val originalsDirectory = File(fixture.context.noBackupFilesDir, "canvas_clipboard")
+        val previousCopies = originalsDirectory.listFiles().orEmpty().toSet()
         composeRule.onNodeWithText(text(R.string.canvas_cut)).performClick()
         composeRule.waitUntil(15_000L) {
             fixture.imageObjects(noteId).isEmpty() && !originalAsset.exists()
         }
+        val clipboardOriginal = originalsDirectory.listFiles().orEmpty().single { it !in previousCopies }
         longPressAtCenter(center)
         composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
         waitForImageCount(fixture, noteId, 1)
@@ -239,6 +242,8 @@ class MainActivityCanvasImagePasteE2eTest {
         assertEquals(before.width, pasted.width, 0.01f)
         assertEquals(before.height, pasted.height, 0.01f)
         assertEquals(before.rotationDegrees, pasted.rotationDegrees, 0.01f)
+        composeRule.onNodeWithText(text(R.string.canvas_delete)).performClick()
+        composeRule.waitUntil(15_000L) { !clipboardOriginal.exists() }
     }
 
     @Test
