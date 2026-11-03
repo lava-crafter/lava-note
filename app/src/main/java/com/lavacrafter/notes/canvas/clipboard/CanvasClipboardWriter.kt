@@ -13,6 +13,8 @@ import java.io.Closeable
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 internal class CanvasClipboardWriter(context: Context) : Closeable, ClipboardManager.OnPrimaryClipChangedListener {
     private val appContext = context.applicationContext
@@ -55,48 +57,50 @@ internal class CanvasClipboardWriter(context: Context) : Closeable, ClipboardMan
         image: ImageObjectData,
         fileStore: NoteContentFileStore?,
     ): Result<ImageObjectData> = withContext(Dispatchers.IO) {
-        runCatching {
-            val source = fileStore?.let { resolveSource(noteId, image.sourcePath, it) }
-                ?: File(image.sourcePath).takeIf { it.isAbsolute && it.isFile }
-                ?: throw IOException("Image asset is unavailable")
-            val directory = File(appContext.cacheDir, "canvas_clipboard").apply { mkdirs() }
-            val cropped = image.crop != ImageCropRect()
-            val extension = if (cropped) "png" else source.extension.takeIf { it.isNotBlank() } ?: "webp"
-            val copiedOriginal = ClipboardOriginal.copy(appContext, source)
-            var snapshot: File? = null
-            try {
-                snapshot = File.createTempFile("clipboard-", ".$extension", directory)
-                writeSnapshot(source, snapshot, image)
-                if (snapshot.length() <= 0L) throw IOException("Clipboard snapshot is empty")
-                val uri = FileProvider.getUriForFile(
-                    appContext,
-                    "${appContext.packageName}.clipboard-files",
-                    snapshot,
-                )
-                val clip = ClipData.newUri(appContext.contentResolver, "Lava Note image", uri)
-                synchronized(this@CanvasClipboardWriter) {
-                    check(!closed) { "Clipboard writer is closed" }
-                    val previousUri = snapshotUri
-                    snapshotUri = uri
-                    try {
-                        clipboard.setPrimaryClip(clip)
-                    } catch (error: Throwable) {
-                        snapshotUri = previousUri
-                        throw error
+        copyMutex.withLock {
+            runCatching {
+                val source = fileStore?.let { resolveSource(noteId, image.sourcePath, it) }
+                    ?: File(image.sourcePath).takeIf { it.isAbsolute && it.isFile }
+                    ?: throw IOException("Image asset is unavailable")
+                val directory = File(appContext.cacheDir, "canvas_clipboard").apply { mkdirs() }
+                val cropped = image.crop != ImageCropRect()
+                val extension = if (cropped) "png" else source.extension.takeIf { it.isNotBlank() } ?: "webp"
+                val copiedOriginal = ClipboardOriginal.copy(appContext, source)
+                var snapshot: File? = null
+                try {
+                    snapshot = File.createTempFile("clipboard-", ".$extension", directory)
+                    writeSnapshot(source, snapshot, image)
+                    if (snapshot.length() <= 0L) throw IOException("Clipboard snapshot is empty")
+                    val uri = FileProvider.getUriForFile(
+                        appContext,
+                        "${appContext.packageName}.clipboard-files",
+                        snapshot,
+                    )
+                    val clip = ClipData.newUri(appContext.contentResolver, "Lava Note image", uri)
+                    synchronized(this@CanvasClipboardWriter) {
+                        check(!closed) { "Clipboard writer is closed" }
+                        val previousUri = snapshotUri
+                        snapshotUri = uri
+                        try {
+                            clipboard.setPrimaryClip(clip)
+                        } catch (error: Throwable) {
+                            snapshotUri = previousUri
+                            throw error
+                        }
+                        original?.close()
+                        original = copiedOriginal
+                        if (!listening) {
+                            clipboard.addPrimaryClipChangedListener(this@CanvasClipboardWriter)
+                            listening = true
+                        }
                     }
-                    original?.close()
-                    original = copiedOriginal
-                    if (!listening) {
-                        clipboard.addPrimaryClipChangedListener(this@CanvasClipboardWriter)
-                        listening = true
-                    }
+                    directory.listFiles()?.filter { it != snapshot && it.isFile }?.forEach { it.delete() }
+                    image.copy(sourcePath = copiedOriginal.file.absolutePath)
+                } catch (error: Throwable) {
+                    copiedOriginal.close()
+                    snapshot?.delete()
+                    throw error
                 }
-                directory.listFiles()?.filter { it != snapshot && it.isFile }?.forEach { it.delete() }
-                image.copy(sourcePath = copiedOriginal.file.absolutePath)
-            } catch (error: Throwable) {
-                copiedOriginal.close()
-                snapshot?.delete()
-                throw error
             }
         }
     }
@@ -116,5 +120,9 @@ internal class CanvasClipboardWriter(context: Context) : Closeable, ClipboardMan
         val imageRelative = File(fileStore.imageAssetsDir(noteId), normalized.removePrefix("images/"))
         if (imageRelative.isFile) return imageRelative
         return File(normalized).takeIf { it.isAbsolute && it.isFile }
+    }
+
+    private companion object {
+        val copyMutex = Mutex()
     }
 }
