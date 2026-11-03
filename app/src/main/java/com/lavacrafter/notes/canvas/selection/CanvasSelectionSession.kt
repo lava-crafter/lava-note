@@ -86,6 +86,7 @@ internal fun rememberCanvasSelectionSession(
     buildStrokeFromData: (StrokeData, Float, Float) -> Stroke?,
 ): CanvasSelectionSession {
     val imageCropSession = remember(noteId, selectionController) { ImageCropSession() }
+    val gestureState = remember(noteId, selectionController) { CanvasSelectionGestureState() }
     val uiController = remember(
         noteId,
         imageCropSession,
@@ -153,6 +154,7 @@ internal fun rememberCanvasSelectionSession(
             updateMathWidgetById = updateMathWidgetById,
             persistSelectionMutation = persistSelectionMutation,
             imageCropSession = imageCropSession,
+            gestureState = gestureState,
         )
     }
 
@@ -210,6 +212,7 @@ internal fun rememberCanvasSelectionSession(
             selectionBoundsFromStrokeDataProvider = selectionBoundsFromStrokeDataProvider,
             selectionBoundsFromStrokesProvider = selectionBoundsFromStrokesProvider,
             selectionSessionController = selectionSessionController,
+            gestureState = gestureState,
         )
     }
 

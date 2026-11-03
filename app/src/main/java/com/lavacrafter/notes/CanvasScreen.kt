@@ -1135,10 +1135,12 @@ internal fun CanvasScreen(
     LaunchedEffect(loadVersion, selectedImageObjectId) {
         if (imageCropSession.draft?.before?.id != selectedImageObjectId) imageCropSession.cancel()
     }
-    LaunchedEffect(documentState.sceneContentRevision) {
-        val before = imageCropSession.draft?.before
-        if (before != null && imageSelectionController.selectedImageObject(before.id) != before) {
-            selectionUiController.finishImageCrop(commit = false)
+    if (imageCropDraft != null) {
+        LaunchedEffect(documentState.sceneContentRevision) {
+            val before = imageCropSession.draft?.before
+            if (before != null && imageSelectionController.selectedImageObject(before.id) != before) {
+                selectionUiController.finishImageCrop(commit = false)
+            }
         }
     }
     SideEffect {

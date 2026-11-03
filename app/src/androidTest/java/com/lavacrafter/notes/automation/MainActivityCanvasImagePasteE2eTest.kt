@@ -247,6 +247,155 @@ class MainActivityCanvasImagePasteE2eTest {
     }
 
     @Test
+    fun slowMoveResizeAndClipboardWithStylus() = verifySlowMoveResizeAndClipboard(cropFirst = false, finger = false)
+
+    @Test
+    fun fingerDoesNotDeformSelectedImage() = verifySlowMoveResizeAndClipboard(cropFirst = false, finger = true)
+
+    @Test
+    fun croppedImageSlowMoveResizeAndClipboardWithStylus() = verifySlowMoveResizeAndClipboard(cropFirst = true, finger = false)
+
+    @Test
+    fun fingerDoesNotDeformCroppedImage() = verifySlowMoveResizeAndClipboard(cropFirst = true, finger = true)
+
+    @Test
+    fun rotatedImageSlowMoveResizeAndClipboard() = verifySlowMoveResizeAndClipboard(cropFirst = false, finger = false, rotated = true)
+
+    @Test
+    fun croppedRotatedImageSlowMoveResizeAndClipboard() = verifySlowMoveResizeAndClipboard(cropFirst = true, finger = false, rotated = true)
+
+    private fun verifySlowMoveResizeAndClipboard(cropFirst: Boolean, finger: Boolean, rotated: Boolean = false) {
+        val fixture = DeviceTestFixture()
+        val testId = "IMAGE-SLOW-TRANSFORM-$cropFirst-$finger-$rotated"
+        fixture.reset(TestRun.runId, testId)
+        val noteId = fixture.seedNote(TestRun.runId, testId, "Slow image transform")
+        composeRule.waitUntil(15_000L) { composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
+        composeRule.waitUntil(30_000L) {
+            composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
+        }
+        installTestImageInClipboard(fixture.context, width = 320, height = 200)
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_lasso)).performClick()
+        longPressAtCenter(composeRule.onAllNodesWithTag("canvas-surface")[0].fetchSemanticsNode().boundsInRoot.center)
+        composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
+        waitForImageCount(fixture, noteId, 1)
+        if (cropFirst) {
+            composeRule.onNodeWithTag("image-crop").performClick()
+            val left = selectionHandleScreenPoint(SelectionHandle.LEFT_CENTER)
+            val right = selectionHandleScreenPoint(SelectionHandle.RIGHT_CENTER)
+            injectInputPath(left, left + (right - left) * 0.25f,
+                android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
+            composeRule.onNodeWithTag("image-crop-done").performClick()
+            composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single().crop.left > 0.1f }
+        }
+        if (rotated) {
+            rotateSelectedImageWithStylus()
+            composeRule.waitUntil(15_000L) { kotlin.math.abs(fixture.imageObjects(noteId).single().rotationDegrees) > 100f }
+        }
+        val before = fixture.imageObjects(noteId).single()
+        val originalBytes = File(fixture.fileStore.noteDir(noteId), before.sourcePath).readBytes()
+        val displayScale = (selectionHandleScreenPoint(SelectionHandle.RIGHT_CENTER) -
+            selectionHandleScreenPoint(SelectionHandle.LEFT_CENTER)).getDistance() / before.width
+        val center = selectionHandleScreenPoint(SelectionHandle.MOVE)
+        val delta = androidx.compose.ui.geometry.Offset(72f, 54f)
+        injectSlowTransform(center, center + delta, finger)
+        if (finger) {
+            assertEquals("ordinary lasso fingers navigate and must not deform the image", before, fixture.imageObjects(noteId).single())
+            return
+        }
+        composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single() != before }
+        val moved = fixture.imageObjects(noteId).single()
+        assertEquals("move width", before.width, moved.width, 0.1f)
+        assertEquals("move height", before.height, moved.height, 0.1f)
+        assertEquals("move x", before.xOnPage + delta.x / displayScale, moved.xOnPage, 2f)
+        assertEquals("move y", before.yOnPage + delta.y / displayScale, moved.yOnPage, 2f)
+        val topLeft = selectionHandleScreenPoint(SelectionHandle.TOP_LEFT)
+        val bottomRight = selectionHandleScreenPoint(SelectionHandle.BOTTOM_RIGHT)
+        injectSlowTransform(bottomRight, bottomRight + (bottomRight - topLeft) * 0.2f, finger)
+        composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single() != moved }
+        val resized = fixture.imageObjects(noteId).single()
+        captureCrop("slow-transform-$cropFirst-$finger-$rotated")
+        assertEquals("corner resize width", moved.width * 1.2f, resized.width, 2f)
+        assertEquals("corner resize height", moved.height * 1.2f, resized.height, 2f)
+        assertEquals("resize aspect ratio", moved.width / moved.height, resized.width / resized.height, 0.01f)
+        val centerDelta = (bottomRight - topLeft) * 0.1f
+        assertEquals("opposite anchor x", moved.xOnPage + centerDelta.x / displayScale - moved.width * 0.1f, resized.xOnPage, 2f)
+        assertEquals("opposite anchor y", moved.yOnPage + centerDelta.y / displayScale - moved.height * 0.1f, resized.yOnPage, 2f)
+        assertEquals(before.rotationDegrees, resized.rotationDegrees, 0.01f)
+        assertEquals(before.crop, resized.crop)
+        val reselectCenter = selectionHandleScreenPoint(SelectionHandle.MOVE)
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_undo)).performClick()
+        composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single() == moved }
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_redo)).performClick()
+        composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single() == resized }
+        injectInputPath(reselectCenter, reselectCenter,
+            android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
+        verifyAllResizeHandles(fixture, noteId, resized)
+        composeRule.onNodeWithText(text(R.string.canvas_copy)).performClick()
+        waitForReadableClipboardImage(fixture.context)
+        composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
+        waitForImageCount(fixture, noteId, 2)
+        val pasted = fixture.imageObjects(noteId).single { it.id != resized.id }
+        assertEquals(resized.crop, pasted.crop)
+        assertEquals(resized.width, pasted.width, 0.1f)
+        assertEquals(resized.height, pasted.height, 0.1f)
+        assertEquals(resized.rotationDegrees, pasted.rotationDegrees, 0.01f)
+        org.junit.Assert.assertArrayEquals(originalBytes, File(fixture.fileStore.noteDir(noteId), pasted.sourcePath).readBytes())
+    }
+
+    private fun verifyAllResizeHandles(fixture: DeviceTestFixture, noteId: Long, before: com.lavacrafter.notes.data.ImageObjectData) {
+        val pairs = listOf(
+            SelectionHandle.TOP_LEFT to SelectionHandle.BOTTOM_RIGHT,
+            SelectionHandle.TOP_RIGHT to SelectionHandle.BOTTOM_LEFT,
+            SelectionHandle.BOTTOM_RIGHT to SelectionHandle.TOP_LEFT,
+            SelectionHandle.BOTTOM_LEFT to SelectionHandle.TOP_RIGHT,
+            SelectionHandle.TOP_CENTER to SelectionHandle.BOTTOM_CENTER,
+            SelectionHandle.BOTTOM_CENTER to SelectionHandle.TOP_CENTER,
+            SelectionHandle.LEFT_CENTER to SelectionHandle.RIGHT_CENTER,
+            SelectionHandle.RIGHT_CENTER to SelectionHandle.LEFT_CENTER,
+        )
+        val center = selectionHandleScreenPoint(SelectionHandle.MOVE)
+        for ((handle, opposite) in pairs) {
+            val start = selectionHandleScreenPoint(handle)
+            val anchor = selectionHandleScreenPoint(opposite)
+            val sx = if (handle == SelectionHandle.TOP_CENTER || handle == SelectionHandle.BOTTOM_CENTER) 1f else 0.85f
+            val sy = if (handle == SelectionHandle.LEFT_CENTER || handle == SelectionHandle.RIGHT_CENTER) 1f else 0.85f
+            injectSlowTransform(start, anchor + (start - anchor) * 0.85f, finger = false)
+            try { composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single() != before } }
+            catch (failure: androidx.compose.ui.test.ComposeTimeoutException) {
+                throw AssertionError("$handle did not resize: start=$start opposite=$anchor", failure)
+            }
+            val after = fixture.imageObjects(noteId).single()
+            assertEquals("$handle width", before.width * sx, after.width, 2f)
+            assertEquals("$handle height", before.height * sy, after.height, 2f)
+            assertEquals("$handle rotation", before.rotationDegrees, after.rotationDegrees, 0.01f)
+            assertEquals("$handle crop", before.crop, after.crop)
+            val actualAnchor = selectionHandleScreenPoint(opposite)
+            assertTrue("$handle must keep its opposite anchor: $anchor -> $actualAnchor", (actualAnchor - anchor).getDistance() < 4f)
+            composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_undo)).performClick()
+            composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single() == before }
+            injectInputPath(center, center, android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
+        }
+    }
+
+    private fun injectSlowTransform(start: androidx.compose.ui.geometry.Offset, end: androidx.compose.ui.geometry.Offset, finger: Boolean) {
+        if (finger) SystemClock.sleep(600)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val downTime = SystemClock.uptimeMillis()
+        for (step in 0..21) {
+            val fraction = minOf(step, 20) / 20f
+            injectFingerEvent(instrumentation, downTime, SystemClock.uptimeMillis(),
+                when (step) { 0 -> android.view.MotionEvent.ACTION_DOWN; 21 -> android.view.MotionEvent.ACTION_UP; else -> android.view.MotionEvent.ACTION_MOVE },
+                (start.x + (end.x - start.x) * fraction).toInt() to (start.y + (end.y - start.y) * fraction).toInt(),
+                toolType = if (finger) android.view.MotionEvent.TOOL_TYPE_FINGER else android.view.MotionEvent.TOOL_TYPE_STYLUS,
+                source = if (finger) android.view.InputDevice.SOURCE_TOUCHSCREEN else android.view.InputDevice.SOURCE_STYLUS)
+            composeRule.waitForIdle()
+            SystemClock.sleep(16)
+        }
+    }
+
+    @Test
     fun lassoRequiresLongPressAndCopiedOrCutImageCanBePastedAgain() {
         val fixture = DeviceTestFixture()
         val testId = "CANVAS-IMAGE-PASTE-E2E-01"

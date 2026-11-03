@@ -91,6 +91,7 @@ internal class CanvasSelectionController(
     private val updateMathWidgetById: (Long, (MathWidget) -> MathWidget) -> Unit,
     private val persistSelectionMutation: (List<Int>, List<Stroke>) -> Unit,
     val imageCropSession: ImageCropSession,
+    private val gestureState: CanvasSelectionGestureState = CanvasSelectionGestureState(),
 ) {
     fun beginImageCrop(): Boolean {
         val elements = strokeSelectionState.elementSelection()
@@ -116,8 +117,8 @@ internal class CanvasSelectionController(
         selectImageObject(result, showMenu = true)
     }
     private var refreshSelectionOverlay: (Boolean, Boolean) -> Unit = { _, _ -> }
-    private var transformStartImages: List<ImageObjectData> = emptyList()
-    private var transformStartMathWidgets: List<MathWidget> = emptyList()
+    private var transformStartImages by gestureState::images
+    private var transformStartMathWidgets by gestureState::mathWidgets
 
     fun mathTransformPreviewWidgets(): List<MathWidget> = transformStartMathWidgets
 
