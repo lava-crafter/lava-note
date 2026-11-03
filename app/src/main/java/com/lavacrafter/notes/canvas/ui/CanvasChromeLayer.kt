@@ -72,6 +72,7 @@ internal data class CanvasToolbarUiState(
     val activeStylusStroke: Boolean = false,
     val onMoreBoundsChanged: (Rect?) -> Unit = {},
     val onSidebarToggleBoundsChanged: (Rect?) -> Unit = {},
+    val historyEditingEnabled: Boolean = true,
 ) {
     companion object {
         fun from(
@@ -233,6 +234,7 @@ internal fun BoxScope.CanvasToolbarChrome(
         onFlushPendingShapeStrokesForModeChange = controller.mathActions.onFlushPendingShapeStrokesForModeChange,
         onUndo = controller.toolbarActions.onUndo,
         onRedo = controller.toolbarActions.onRedo,
+        historyEditingEnabled = toolbarUiState.historyEditingEnabled,
         onAddPage = controller.toolbarActions.onAddPage,
         twoFingerScrollOnlyEnabled = toolbarUiState.twoFingerScrollOnlyEnabled,
         onTwoFingerScrollOnlyChange = toolbarUiState.onTwoFingerScrollOnlyChange,

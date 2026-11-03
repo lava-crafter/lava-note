@@ -220,7 +220,10 @@ class StrokeSelectionState {
     val selectedImageObjectIds = linkedSetOf<Long>()
     val selectedMathWidgetIds = linkedSetOf<Long>()
     var clipboardStrokeData: List<StrokeData> = emptyList()
-    var clipboardImageObject: ImageObjectData? = null
+    private val clipboardImageObjectState = mutableStateOf<ImageObjectData?>(null)
+    var clipboardImageObject: ImageObjectData?
+        get() = clipboardImageObjectState.value
+        set(value) { clipboardImageObjectState.value = value }
     var clipboardElements: CanvasElementClipboardPayload?
         get() = clipboardElementsState.value
         set(value) {

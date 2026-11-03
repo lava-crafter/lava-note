@@ -94,6 +94,7 @@ data class CanvasSceneSnapshot(
     val mathWidgets: List<MathWidget>,
     val noteContentFileStore: NoteContentFileStore?,
     val isInteracting: Boolean,
+    val imagePreviewOverride: ImageObjectData? = null,
 )
 
 data class CanvasSceneInput(
@@ -113,6 +114,7 @@ data class CanvasSceneInput(
     val viewportTransform: CanvasViewportTransform,
     val viewportRect: RectF,
     val isInteracting: Boolean,
+    val imagePreviewOverride: ImageObjectData? = null,
 )
 
 /**
@@ -180,7 +182,9 @@ internal class CanvasSceneCoordinator {
     private fun buildSnapshot(input: CanvasSceneInput, generation: CanvasSceneGeneration): CanvasSceneSnapshot {
         CanvasPerformanceMetrics.recordSceneFullBuild()
         val pageContents = input.pageContents.toList()
-        val imageObjects = input.imageObjects.toList()
+        val imageObjects = input.imageObjects.map { image ->
+            input.imagePreviewOverride?.takeIf { it.id == image.id } ?: image
+        }
         val mathWidgets = input.mathWidgets.toList()
         val pageIds = input.pageLayout?.orderedPageSpecs()?.map { it.pageId }
             ?: pageContents.map { it.pageId }
@@ -278,6 +282,7 @@ internal class CanvasSceneCoordinator {
             mathWidgets = mathWidgets,
             noteContentFileStore = input.noteContentFileStore,
             isInteracting = input.isInteracting,
+            imagePreviewOverride = input.imagePreviewOverride,
         )
     }
 
@@ -287,6 +292,7 @@ internal class CanvasSceneCoordinator {
 
     private fun canReuseContent(snapshot: CanvasSceneSnapshot, input: CanvasSceneInput): Boolean {
         return sameDocument(snapshot, input) &&
+            snapshot.imagePreviewOverride == input.imagePreviewOverride &&
             snapshot.sceneContentRevision == input.sceneContentRevision &&
             snapshot.drawingData === input.drawingData &&
             snapshot.contentRevision.drawing == input.drawingData.contentRevision &&

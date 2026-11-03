@@ -90,14 +90,15 @@ internal class CanvasSelectionOverlayController(
     private val selectionBoundsFromStrokeDataProvider: (List<StrokeData>) -> SelectionBounds?,
     private val selectionBoundsFromStrokesProvider: (List<Stroke>) -> SelectionBounds?,
     selectionSessionController: SelectionSessionController,
+    private val gestureState: CanvasSelectionGestureState = CanvasSelectionGestureState(),
 ) {
-    private var activePointerId: Int = -1
-    private var selectionOverlayLongPressDetector: GestureDetector? = null
+    private var activePointerId by gestureState::activePointerId
+    private var longPressDetector by gestureState::longPressDetector
     private val lassoInputHandler = LassoInputHandler(selectionSessionController)
     private val mathWidgetRenderer = MathWidgetRenderer()
 
     fun setSelectionOverlayLongPressDetector(detector: GestureDetector?) {
-        selectionOverlayLongPressDetector = detector
+        longPressDetector = detector
     }
 
     fun resetInputState() {
@@ -264,7 +265,7 @@ internal class CanvasSelectionOverlayController(
         input: CanvasSelectionOverlayTouchInput,
     ): Boolean {
         if (!isLassoGestureAction(input.event.actionMasked)) return false
-        selectionOverlayLongPressDetector?.onTouchEvent(input.event)
+        longPressDetector?.onTouchEvent(input.event)
         val modeBefore = selectionController.mode
         val handled = lassoInputHandler.handleLassoTouchEvent(
             event = input.event,

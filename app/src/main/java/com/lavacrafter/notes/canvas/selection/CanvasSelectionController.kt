@@ -90,10 +90,35 @@ internal class CanvasSelectionController(
     private val replaceImageObject: (ImageObjectData) -> Unit,
     private val updateMathWidgetById: (Long, (MathWidget) -> MathWidget) -> Unit,
     private val persistSelectionMutation: (List<Int>, List<Stroke>) -> Unit,
+    val imageCropSession: ImageCropSession,
+    private val gestureState: CanvasSelectionGestureState = CanvasSelectionGestureState(),
 ) {
+    fun beginImageCrop(): Boolean {
+        val elements = strokeSelectionState.elementSelection()
+        if (selectedToolTypeProvider() != ToolType.LASSO || elements.size != 1) return false
+        val id = elements.imageObjectIds.singleOrNull() ?: return false
+        val image = imageObjectsProvider().firstOrNull { it.id == id } ?: return false
+        imageCropSession.begin(image)
+        openSelectionMenu()
+        return true
+    }
+
+    fun finishImageCrop(commit: Boolean) {
+        val draft = imageCropSession.finish() ?: return
+        val current = imageObjectsProvider().firstOrNull { it.id == draft.before.id } ?: return
+        val result = if (commit && current == draft.before) draft.result else current
+        if (result != current) {
+            replaceImageObject(result)
+            historyController.addUndoAction(HistoryAction.ReplaceImageObjects(listOf(current), listOf(result)))
+            historyController.clearRedo()
+            persistImageObjects()
+            historyRedrawScheduler.requestRedraw("image-cropped")
+        }
+        selectImageObject(result, showMenu = true)
+    }
     private var refreshSelectionOverlay: (Boolean, Boolean) -> Unit = { _, _ -> }
-    private var transformStartImages: List<ImageObjectData> = emptyList()
-    private var transformStartMathWidgets: List<MathWidget> = emptyList()
+    private var transformStartImages by gestureState::images
+    private var transformStartMathWidgets by gestureState::mathWidgets
 
     fun mathTransformPreviewWidgets(): List<MathWidget> = transformStartMathWidgets
 
@@ -119,6 +144,7 @@ internal class CanvasSelectionController(
     }
 
     fun clearSelectionUi() {
+        imageCropSession.cancel()
         selectionController.clearSelection()
         strokeSelectionState.clearElementSelection()
         selectedImageObjectIdSetter(null)
@@ -383,6 +409,7 @@ internal class CanvasSelectionController(
     }
 
     fun copySelection(selectedImageObjectId: Long?, toStrokeData: (Stroke) -> StrokeData): Boolean {
+        if (imageCropSession.draft != null) return false
         val selectedImageObject = imageSelectionController.selectedImageObject(selectedImageObjectId)
         val elementSelection = strokeSelectionState.elementSelection()
         if (selectedImageObject == null && !elementSelection.isEmpty) {
@@ -443,6 +470,7 @@ internal class CanvasSelectionController(
     }
 
     fun deleteSelection(selectedImageObjectId: Long?, keepClipboard: Boolean = false): Boolean {
+        if (imageCropSession.draft != null) return false
         val elements = strokeSelectionState.elementSelection()
         if (selectedImageObjectId == null &&
             (elements.imageObjectIds.isNotEmpty() || elements.mathWidgetIds.isNotEmpty())
@@ -488,6 +516,7 @@ internal class CanvasSelectionController(
         }
         if (selectedImageObjectId != null) {
             val removedImage = imageSelectionController.removeSelectedImage(selectedImageObjectId) ?: return false
+            if (!keepClipboard) selectionSessionController.clearClipboard()
             synchronized(historyController) {
                 historyController.addUndoAction(HistoryAction.RemoveImageObjects(listOf(removedImage)))
                 historyController.clearRedo()

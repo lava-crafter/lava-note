@@ -239,6 +239,7 @@ internal fun BoxScope.CanvasToolbarLayer(
     onPenPresetEdited: (BrushPresetId) -> Unit = {},
     onDeletePenPreset: (BrushPresetId) -> Unit = {},
     onMovePenPreset: (BrushPresetId, Int) -> Unit = { _, _ -> },
+    historyEditingEnabled: Boolean = true,
 ) {
     var colorEditTarget by remember { mutableStateOf<ColorEditTarget?>(null) }
     LaunchedEffect(activeMenuTool) {
@@ -652,6 +653,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_undo),
                     onClick = { performToolbarAction(ToolbarAction.UNDO) },
                     modifier = Modifier.automationTag(AutomationTags.canvasActionUndo),
+                    enabled = historyEditingEnabled,
                     buttonSize = metrics.actionSlotSize,
                     iconSize = metrics.glyphSize(),
                 )
@@ -663,6 +665,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_redo),
                     onClick = { performToolbarAction(ToolbarAction.REDO) },
                     modifier = Modifier.automationTag(AutomationTags.canvasActionRedo),
+                    enabled = historyEditingEnabled,
                     buttonSize = metrics.actionSlotSize,
                     iconSize = metrics.glyphSize(),
                 )

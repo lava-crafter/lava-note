@@ -111,6 +111,7 @@ internal fun List<ImageObjectData>.normalizedImageObjects(): List<ImageObjectDat
                 imageObject.width.isFinite() &&
                 imageObject.height.isFinite()
         }
+        .map { image -> if (image.crop.isValid()) image else image.copy(crop = ImageCropRect()) }
         .sortedWith(compareBy<ImageObjectData> { it.pageIndex }.thenBy { it.id })
         .toList()
 }
