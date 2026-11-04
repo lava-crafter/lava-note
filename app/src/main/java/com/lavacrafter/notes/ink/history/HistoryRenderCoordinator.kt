@@ -610,6 +610,9 @@ internal class HistoryRenderCoordinator(
 
     private fun enqueueMissingLocked() {
         val demand = currentDemand ?: return
+        // REPAIR_PEAK_* suspends every HistoryHighKey, not just mutationDirtyTargetKeys: a peak over the
+        // limit means not even one new tile fits, so any new HIGH raster could evict the fallback HIGH
+        // that is still being held. Intentional conservative rejection (canvas-joint-phase4.md decision A).
         demand.requiredRequests.forEach { request ->
             if (request.key is HistoryHighKey &&
                 (demand.budgetBlockedVisibleHighCount > 0 ||
