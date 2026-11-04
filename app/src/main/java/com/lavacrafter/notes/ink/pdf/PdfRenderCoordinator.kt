@@ -102,6 +102,7 @@ internal class PdfRenderCoordinator(
     private val bitmapBackedTransientKeys = HashSet<PdfRasterKey>()
     private val residentLeases = LinkedHashMap<PdfRasterKey, RenderMemoryAllocator.Lease>()
     private val allocatorBlockedKeys = LinkedHashSet<PdfRasterKey>()
+    private var ownReleaseGeneration = Long.MIN_VALUE
     private val baseCache = PdfBaseCache(baseCacheBytes, recycleGuard, ::onBaseCacheEntryRemoved)
     private val highCache = PdfHighTileCache(highCacheBytes, recycleGuard, ::onHighCacheEntryRemoved)
     private val memoryConsumer = memoryAllocator?.registerConsumer(
@@ -600,8 +601,12 @@ internal class PdfRenderCoordinator(
                         } else {
                             probeStage = "rejected"
                             probeReason = if (leaseReady) admission.name.lowercase() else "budget"
-                            recycleGuard.retire(result.bitmap)
+                            recycleGuard.retireUnadmitted(result.bitmap)
                             releaseTransientLeaseLocked(job.key)
+                            // Both calls above return this output's own charge now; that release is
+                            // not new capacity for retrying the output it just rejected.
+                            ownReleaseGeneration = memoryAllocator?.snapshot(includeShadowAccounting = false)?.generation
+                                ?: ownReleaseGeneration
                             admissionFailureCount += 1L
                             lastAdmissionFailureReason = if (leaseReady) admission.name else "GLOBAL_BUDGET_RESIZE"
                             if (!leaseReady) {
@@ -999,7 +1004,7 @@ internal class PdfRenderCoordinator(
     private fun onAllocatorBudgetAvailable(generation: Long) {
         scope.launch {
             synchronized(lock) {
-                if (closed) return@synchronized
+                if (closed || generation <= ownReleaseGeneration) return@synchronized
                 allocatorBlockedKeys.clear()
                 if (degradedState?.reason == PdfDegradedReason.GLOBAL_BUDGET &&
                     generation > (degradedState?.allocatorGeneration ?: Long.MAX_VALUE)
