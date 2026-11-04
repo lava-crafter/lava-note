@@ -611,6 +611,8 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         val x = (opened.screenLeft + opened.screenRight) / 2f
         val y = (opened.screenTop + opened.screenBottom) / 2f
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        // The stop is admitted on DOWN, so its HIGH completion may land before UP returns.
+        val stopStartedAt = SystemClock.elapsedRealtime()
         val downTime = SystemClock.uptimeMillis()
         val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0).apply {
             source = InputDevice.SOURCE_TOUCHSCREEN
@@ -630,7 +632,7 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         } finally {
             up.recycle()
         }
-        return SystemClock.elapsedRealtime()
+        return stopStartedAt
     }
 
     private fun injectTouchGesture(
