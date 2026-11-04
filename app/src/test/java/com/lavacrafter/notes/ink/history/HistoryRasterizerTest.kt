@@ -1,6 +1,8 @@
 package com.lavacrafter.notes.ink.history
 
 import android.graphics.Canvas
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.RectF
 import androidx.ink.strokes.Stroke as InkStroke
@@ -8,8 +10,12 @@ import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -20,6 +26,111 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [27, 28, 35])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class HistoryRasterizerTest {
+    @Test
+    fun closeIsIdempotentAndRejectsLaterRasterWithoutDrawing() {
+        var draws = 0
+        val rasterizer = AndroidHistoryRasterizer { _, _, _ -> draws++ }
+        rasterizer.close()
+        rasterizer.close()
+
+        assertTrue(rasterizer.rasterize(request(false)) { false } is HistoryRasterResult.StaleOrCanceled)
+        assertEquals(0, draws)
+    }
+
+    @Test
+    fun closeFromActiveDrawDefersRetirementUntilTheCallReturns() {
+        lateinit var rasterizer: AndroidHistoryRasterizer
+        var draws = 0
+        val active = AndroidHistoryRasterizer::class.java.getDeclaredField("activeRasterCalls").apply { isAccessible = true }
+        rasterizer = AndroidHistoryRasterizer { _, _, _ ->
+            draws++
+            rasterizer.close()
+            assertEquals(1, active.getInt(rasterizer))
+        }
+        assertTrue(rasterizer.rasterize(request(false)) { false } is HistoryRasterResult.StaleOrCanceled)
+        assertEquals(1, draws)
+        assertEquals(0, active.getInt(rasterizer))
+    }
+
+    @Test
+    @Config(sdk = [35])
+    fun closeDuringDrawAllowsActiveCallToRetireAndRejectsLaterDraws() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        var draws = 0
+        val rasterizer = AndroidHistoryRasterizer { _, _, _ ->
+            draws++
+            entered.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+        }
+        val result = AtomicReference<HistoryRasterResult>()
+        val rasterRequest = request(false)
+        val worker = Thread { result.set(rasterizer.rasterize(rasterRequest) { false }) }
+        worker.start()
+        try {
+            assertTrue("worker must enter drawing, result=${result.get()}", entered.await(2, TimeUnit.SECONDS))
+            rasterizer.close()
+        } finally {
+            release.countDown()
+            worker.join(5_000)
+        }
+
+        assertFalse(worker.isAlive)
+        assertTrue(result.get() is HistoryRasterResult.StaleOrCanceled)
+        assertEquals(0, AndroidHistoryRasterizer::class.java.getDeclaredField("activeRasterCalls").run {
+            isAccessible = true
+            getInt(rasterizer)
+        })
+        assertTrue(rasterizer.rasterize(request(false)) { false } is HistoryRasterResult.StaleOrCanceled)
+        assertEquals(1, draws)
+    }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun capturedCanvasIsDetachedAfterSuccessAndBitmapOwnershipTransfers() {
+        var captured: Canvas? = null
+        val result = AndroidHistoryRasterizer { canvas, _, _ ->
+            captured = canvas
+            canvas.drawColor(Color.BLUE)
+        }
+            .rasterize(request(false)) { false } as HistoryRasterResult.Success
+
+        val bitmap = result.bitmap!!
+        try {
+            assertTrue(bitmap.isMutable)
+            assertFalse(bitmap.isRecycled)
+            assertEquals(0, captured!!.width)
+            assertEquals(Color.BLUE, bitmap.getPixel(40, 80))
+            captured!!.drawColor(Color.RED)
+            assertEquals(Color.BLUE, bitmap.getPixel(40, 80))
+        } finally { bitmap.recycle() }
+    }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun capturedCanvasIsDetachedAndCanceledBitmapIsRecycled() {
+        var captured: Canvas? = null
+        var capturedBitmap: Bitmap? = null
+        var checks = 0
+        val result = AndroidHistoryRasterizer { canvas, _, _ ->
+            captured = canvas
+            capturedBitmap = Canvas::class.java.getDeclaredField("mBitmap").run {
+                isAccessible = true
+                get(canvas) as Bitmap
+            }
+            canvas.drawColor(Color.BLUE)
+        }.rasterize(request(false)) {
+            checks++
+            checks > 2
+        }
+
+        assertTrue(result is HistoryRasterResult.StaleOrCanceled)
+        assertEquals(0, captured!!.width)
+        assertTrue(capturedBitmap!!.isRecycled)
+        captured!!.drawColor(Color.RED)
+        assertTrue(checks >= 3)
+    }
+
     @Test
     @Suppress("DEPRECATION")
     fun canvasAndRendererMatricesStayAlignedAcrossPlatformRenderPaths() {

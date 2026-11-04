@@ -19,7 +19,7 @@ internal class HistoryVectorDrawPlan(
     val remaining = remainingHistoryRects(dirtyRects.mapNotNull { it.intersection(viewport) }, excludedRepairRects)
     val visible = candidates(page, visibleRects)
     val repair = candidates(page, remaining.rects)
-    val append = candidates(page, visibleRects, appendIds)
+    val append = candidates(page, remainingHistoryRects(visibleRects, excludedRepairRects).rects, appendIds)
     val dirtyPath = Path().apply {
         // WINDING forms a union, so overlapping dirty rectangles never draw alpha twice.
         dirtyRects.forEach { addRect(it.left, it.top, it.right, it.bottom, Path.Direction.CW) }

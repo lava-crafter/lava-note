@@ -7,5 +7,10 @@ import kotlinx.coroutines.CoroutineDispatcher
 internal class QueuedRasterTestDispatcher : CoroutineDispatcher() {
     private val tasks = ArrayDeque<Runnable>()
     override fun dispatch(context: CoroutineContext, block: Runnable) { tasks.addLast(block) }
+    fun runNext(): Boolean {
+        val task = tasks.removeFirstOrNull() ?: return false
+        task.run()
+        return true
+    }
     fun runAll() { while (tasks.isNotEmpty()) tasks.removeFirst().run() }
 }

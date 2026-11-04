@@ -24,7 +24,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
 @Composable
@@ -44,7 +43,7 @@ internal fun CanvasLifecyclePersistenceBridge(
         if (!exitNavigationInProgress.compareAndSet(false, true)) {
             return@BackHandler
         }
-        persistenceScope.launch {
+        persistenceScope.launchCanvasPersistenceWork {
             try {
                 flushViewport()
                 compactNow()?.join()
@@ -58,7 +57,7 @@ internal fun CanvasLifecyclePersistenceBridge(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 flushPendingShapeStrokes("lifecycle-${event.name}")
-                persistenceScope.launch {
+                persistenceScope.launchCanvasPersistenceWork {
                     flushViewport()
                     flushJournal().join()
                 }
@@ -69,7 +68,7 @@ internal fun CanvasLifecyclePersistenceBridge(
             lifecycleOwner.lifecycle.removeObserver(observer)
             if (!exitNavigationInProgress.get()) {
                 flushPendingShapeStrokes("dispose")
-                persistenceScope.launch {
+                persistenceScope.launchCanvasPersistenceWork {
                     flushViewport()
                     flushJournal().join()
                 }

@@ -27,6 +27,143 @@ class PdfRenderCoordinatorTest {
     private lateinit var revision: PdfSourceRevision
     private lateinit var identity: PdfPageIdentity
 
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test
+    fun partialCanvasClipKeepsUndrawnOldContributionProtected() {
+        val page = PdfPageTileRect(0f, 0f, 64f, 64f)
+        val old = PdfRasterRequest.highTile(PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), 0, 0, 64), source, page)
+        val replacement = PdfRasterRequest.highTile(PdfHighTileKey(identity, revision, PdfScaleBucketId(2_000), 0, 0, 128), source, page)
+        val coordinator = PdfRenderCoordinator(object : PdfRasterizer {
+            override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult =
+                PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
+        }, 64L * 64 * 4, 64L * 64 * 4 + 128L * 128 * 4)
+        val output = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(old)))
+            assertTrue(eventually { coordinator.state(old.key) == PdfRasterState.CACHED })
+            coordinator.selectPresentation(1, identity, revision, page, page, PdfBaseKey(identity, revision), true)
+            coordinator.publishDemand(PdfTileDemand(2, visibleHigh = listOf(replacement)))
+            assertTrue(eventually { coordinator.state(replacement.key) == PdfRasterState.CACHED })
+            val canvas = android.graphics.Canvas(output)
+            canvas.clipRect(0f, 0f, 32f, 64f)
+            val regions = com.lavacrafter.notes.ink.pdfClippedDrawRegions(canvas,
+                android.graphics.RectF(0f, 0f, 64f, 64f), android.graphics.RectF(0f, 0f, 64f, 64f), emptyList())
+            assertEquals(listOf(com.lavacrafter.notes.performance.QualityRect(0.0, 0.0, 32.0, 64.0)), regions)
+            val token = coordinator.selectPresentation(2, identity, revision, page, page, PdfBaseKey(identity, revision), true)!!
+            val before = coordinator.displayProtectedBytes()
+            coordinator.acknowledgePresentationRegions(token, listOf(PdfRenderCoordinator.PresentationDraw(replacement.key, regions)))
+            assertEquals("undrawn right half cannot retire the old display", before, coordinator.displayProtectedBytes())
+            val full = coordinator.selectPresentation(2, identity, revision, page, page, PdfBaseKey(identity, revision), true)!!
+            coordinator.acknowledgePresentationRegions(full, listOf(PdfRenderCoordinator.PresentationDraw(replacement.key,
+                listOf(com.lavacrafter.notes.performance.QualityRect(0.0, 0.0, 64.0, 64.0)))))
+            assertTrue(coordinator.displayProtectedBytes() < before)
+        } finally { coordinator.close(); output.recycle() }
+    }
+
+    @Test
+    fun oneSourceTileKeepsEveryContributionUntilBothReplacementRegionsActuallyDraw() {
+        val secondStarted = CountDownLatch(1)
+        val releaseSecond = CountDownLatch(1)
+        val page = PdfPageTileRect(0f, 0f, 512f, 64f)
+        val old = PdfRasterRequest.highTile(PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), 0, 0, 512), source, page)
+        val targets = (0..1).map { x -> PdfRasterRequest.highTile(
+            PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), x, 0, 256), source, page) }
+        val coordinator = PdfRenderCoordinator(object : PdfRasterizer {
+            override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult {
+                if (request.key == targets[1].key) { secondStarted.countDown(); check(releaseSecond.await(5, TimeUnit.SECONDS)) }
+                return PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
+            }
+        }, baseCacheBytes = 512L * 64 * 4, highCacheBytes = 512L * 64 * 4)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(old)))
+            assertTrue(eventually { coordinator.state(old.key) == PdfRasterState.CACHED })
+            val original = coordinator.getHigh(old.key as PdfHighTileKey)!!.bitmap
+            coordinator.publishDemand(PdfTileDemand(2, visibleHigh = targets))
+            assertTrue(secondStarted.await(2, TimeUnit.SECONDS))
+            val first = coordinator.selectPresentation(2, identity, revision, page, page, PdfBaseKey(identity, revision), true)!!
+            assertEquals(setOf(old.key, targets[0].key), first.high.map { it.key }.toSet())
+            coordinator.acknowledgePresentation(first, first.high.mapTo(linkedSetOf()) { it.key })
+            assertFalse("first actual replacement leaves the second source contribution alive", original.isRecycled)
+            releaseSecond.countDown()
+            assertTrue(eventually { coordinator.state(targets[1].key) == PdfRasterState.CACHED })
+            assertFalse("raster completion alone cannot retire the old display", original.isRecycled)
+            val last = coordinator.selectPresentation(2, identity, revision, page, page, PdfBaseKey(identity, revision), true)!!
+            assertEquals(targets.map { it.key }.toSet(), last.high.map { it.key }.toSet())
+            coordinator.acknowledgePresentation(first, targets.mapTo(linkedSetOf()) { it.key })
+            assertFalse("superseded presentation token is ignored", original.isRecycled)
+            val drawPass = coordinator.acquireDrawPass()
+            coordinator.acknowledgePresentation(last, last.high.mapTo(linkedSetOf()) { it.key })
+            assertNull(coordinator.getHigh(old.key))
+            assertFalse("retirement retains physical lifetime until the draw guard closes", original.isRecycled)
+            drawPass.close()
+            assertTrue(original.isRecycled)
+        } finally { releaseSecond.countDown(); coordinator.close() }
+    }
+
+    @Test
+    fun globalGrantAndLocalProtectedRefusalSuspendWithoutDiscardingTheOnlyClearDisplay() {
+        val allocator = RenderMemoryAllocator(1_024L)
+        val rasterizer = FakeRasterizer()
+        val coordinator = PdfRenderCoordinator(rasterizer, baseCacheBytes = 64, highCacheBytes = 64,
+            memoryAllocator = allocator, memoryOwnerId = "local-refusal", transitionHeadroomBytes = 0)
+        val page = PdfPageTileRect(0f, 0f, 4f, 4f)
+        val old = highRequest(0).copy(pageRect = page, widthPx = 4, heightPx = 4)
+        val replacement = highRequest(0, PdfScaleBucketId(1_250)).copy(pageRect = page, widthPx = 4, heightPx = 4)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(old)))
+            assertTrue(eventually { coordinator.state(old.key) == PdfRasterState.CACHED })
+            val original = coordinator.getHigh(old.key as PdfHighTileKey)!!.bitmap
+            val oldToken = coordinator.selectPresentation(1, identity, revision, page, page, PdfBaseKey(identity, revision), true)!!
+            coordinator.acknowledgePresentation(oldToken, setOf(old.key))
+            val demand = PdfTileDemand(2, visibleHigh = listOf(replacement))
+            coordinator.publishDemand(demand)
+            assertTrue(eventually { coordinator.snapshot().lastAdmissionFailureReason == "PROTECTED_NO_SPACE" })
+            assertFalse(original.isRecycled)
+            assertNotNull(coordinator.getHigh(old.key))
+            assertEquals(2, rasterizer.callCount.get())
+            repeat(5) { coordinator.publishDemand(demand) }
+            assertEquals("identical demand cannot spin after local refusal", 2, rasterizer.callCount.get())
+            assertTrue(allocator.snapshot().grantedBytes <= allocator.capBytes)
+            // Dropping this viewport's demand makes its old display reclaimable; no cap was raised.
+            coordinator.clearDemand()
+            coordinator.publishDemand(PdfTileDemand(4, visibleHigh = listOf(replacement.copy(pageRect = page.copy(right = 3f)))))
+            assertTrue(eventually { coordinator.state(replacement.key) == PdfRasterState.CACHED })
+        } finally { coordinator.close() }
+        assertEquals(0L, allocator.snapshot().grantedBytes)
+    }
+
+    @Test
+    fun smallestBucketLocalRefusalStillReportsInfeasibleReplacementWithoutRetrying() {
+        val dispatcher = com.lavacrafter.notes.ink.QueuedRasterTestDispatcher()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + dispatcher)
+        val rasterizer = FakeRasterizer()
+        val coordinator = PdfRenderCoordinator(rasterizer, 64, 64, scope = scope, transitionHeadroomBytes = 0)
+        val page = PdfPageTileRect(0f, 0f, 4f, 4f)
+        val old = highRequest(0, PdfScaleBucketPolicy.DEFAULT_BUCKETS.first()).copy(pageRect = page, widthPx = 4, heightPx = 4)
+        val target = old.copy(key = (old.key as PdfHighTileKey).copy(fixedTileEdgePx = 256))
+        try {
+            coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(old)))
+            dispatcher.runAll()
+            val original = coordinator.getHigh(old.key as PdfHighTileKey)!!.bitmap
+            val demand = PdfTileDemand(2, visibleHigh = listOf(target))
+            coordinator.publishDemand(demand)
+            dispatcher.runAll()
+            assertEquals("absence of a lower bucket is not success", PdfDegradedReason.PROTECTED_NO_SPACE,
+                coordinator.snapshot().degradedState?.reason)
+            repeat(5) { coordinator.publishDemand(demand); dispatcher.runAll() }
+            assertEquals(2, rasterizer.callCount.get())
+            assertFalse(original.isRecycled)
+            assertNotNull(coordinator.getHigh(old.key))
+            assertEquals(1, coordinator.snapshot().missingVisibleCount)
+            // A real geometry/demand change is a recovery trigger even within one revision.
+            coordinator.publishDemand(demand.copy(visibleHigh = listOf(target.copy(pageRect = page.copy(right = 3f)))))
+            dispatcher.runAll()
+            assertEquals(PdfRasterState.CACHED, coordinator.state(target.key))
+            assertEquals(3, rasterizer.callCount.get())
+            assertNull(coordinator.snapshot().degradedState)
+        } finally { coordinator.close(); dispatcher.runAll() }
+    }
+
     @Test
     fun coverageMatchesDocumentRegionsAcrossBucketsAndTileEdgesNotEqualCoordinates() {
         val rasterizer = FakeRasterizer()
@@ -662,6 +799,39 @@ class PdfRenderCoordinatorTest {
     }
 
     @Test
+    fun delayedBudgetCallbackCannotRetryANewerDeniedDemand() {
+        val allocator = RenderMemoryAllocator(1_024L)
+        val blocker = allocator.registerConsumer("delayed-budget-blocker")
+        val blockRequest = RenderMemoryAllocator.Request(
+            "delayed-budget-blocker", "pane", null, RenderMemoryAllocator.ResourceKind.SCRATCH,
+            RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH, null, 1, allocator.capBytes, tag = "held")
+        var held = (blocker.reserve(blockRequest) as RenderMemoryAllocator.Reservation.Granted).lease
+        val dispatcher = com.lavacrafter.notes.ink.QueuedRasterTestDispatcher()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + dispatcher)
+        val rasterizer = FakeRasterizer()
+        val coordinator = PdfRenderCoordinator(rasterizer, 1_024, 1_024, scope = scope,
+            memoryAllocator = allocator, memoryOwnerId = "delayed-budget-pdf")
+        try {
+            val high = highRequest(0)
+            coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(high)))
+            assertEquals(PdfDegradedReason.GLOBAL_BUDGET, coordinator.snapshot().degradedState?.reason)
+            blocker.release(held) // Queues a wakeup, without delivering it yet.
+            coordinator.clearDemand() // Cancels the old owner's admission turn.
+            held = (blocker.reserve(blockRequest) as RenderMemoryAllocator.Reservation.Granted).lease
+            coordinator.publishDemand(PdfTileDemand(3, visibleHigh = listOf(high)))
+            val denied = allocator.snapshot().deniedCount
+            dispatcher.runAll()
+            assertEquals("an old generation must not wake a newer budget denial", denied, allocator.snapshot().deniedCount)
+            assertEquals(0, rasterizer.callCount.get())
+            blocker.release(held)
+            dispatcher.runAll()
+            assertEquals(PdfRasterState.CACHED, coordinator.state(high.key))
+            assertEquals(1, rasterizer.callCount.get())
+        } finally { coordinator.close(); blocker.release(held); blocker.close(); dispatcher.runAll() }
+        assertEquals(0L, allocator.snapshot().grantedBytes)
+    }
+
+    @Test
     fun globalBudgetDenialKeepsDesiredHighAndRecoversAfterLeaseRelease() {
         val allocator = RenderMemoryAllocator(capBytes = 1_024L)
         val blocker = allocator.registerConsumer("blocker")
@@ -797,6 +967,31 @@ class PdfRenderCoordinatorTest {
             assertEquals(0, allocator.snapshot().leaseCount)
             coordinator.close()
         }
+    }
+
+    @Test
+    fun rasterizerErrorReturnsLeaseAndWorkerSlotBeforePropagating() {
+        val request = highRequest(0)
+        val allocator = RenderMemoryAllocator(request.estimatedBytes)
+        val dispatcher = com.lavacrafter.notes.ink.QueuedRasterTestDispatcher()
+        val uncaught = mutableListOf<Throwable>()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + dispatcher +
+            kotlinx.coroutines.CoroutineExceptionHandler { _, error -> uncaught += error })
+        val rasterizer = object : PdfRasterizer {
+            override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult =
+                throw StackOverflowError("injected non-Exception error")
+        }
+        val coordinator = PdfRenderCoordinator(rasterizer, 1024, 1024, scope = scope, memoryAllocator = allocator)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(request)))
+            dispatcher.runAll()
+            assertTrue(uncaught.single() is StackOverflowError)
+            assertEquals(0L, allocator.snapshot().grantedBytes)
+            assertEquals(0, allocator.snapshot().leaseCount)
+            assertEquals(0L, coordinator.measurementMemory()["inFlightReservedBytes"])
+        } finally { coordinator.close() }
+        assertEquals(0L, allocator.snapshot().grantedBytes)
+        assertEquals(0, allocator.snapshot().leaseCount)
     }
 
     private fun coordinator(

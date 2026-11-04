@@ -29,6 +29,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
 import android.os.Looper
+import android.os.Handler
 import android.graphics.RectF
 import android.util.Log
 import android.util.AttributeSet
@@ -151,6 +152,7 @@ class HistoryCanvasView : View {
         private const val FAST_SCROLL_IDLE_SETTLE_MS: Long = 96L
         private const val HISTORY_HOLD_IDLE_MS: Long = 180L
         private val NEXT_PDF_VIEWPORT_ID = AtomicLong(1L)
+        private val historyCallbackHandler by lazy { Handler(Looper.getMainLooper()) }
     }
 
     private var drawingData: DrawingData? = null
@@ -200,6 +202,10 @@ class HistoryCanvasView : View {
     private var isFastScrolling: Boolean = false
     @Volatile
     private var pendingFastScrollSettle: Boolean = false
+    private var detachedFromWindow: Boolean = false
+    private val historyCallbackGate = Any()
+    private val historyCallbackToken = Any()
+    @Volatile private var historyCallbacksClosed = false
     private var lastViewportRectSample: RectF? = null
     private var lastViewportRectSampleUptimeMs: Long = 0L
     private var lastViewportMotionRectSample: RectF? = null
@@ -390,6 +396,7 @@ class HistoryCanvasView : View {
     }
     private val fastScrollSettleRunnable = Runnable {
         pendingFastScrollSettle = false
+        if (detachedFromWindow || !renderingActive) return@Runnable
         val elapsedMs = SystemClock.uptimeMillis() - lastViewportRectSampleUptimeMs
         if (!isFastScrolling || elapsedMs < FAST_SCROLL_IDLE_SETTLE_MS) {
             if (isFastScrolling) {
@@ -588,9 +595,16 @@ class HistoryCanvasView : View {
     private fun handleHistoryTileCached(event: HistoryTileCachedEvent) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             val token = com.lavacrafter.notes.performance.RenderNotificationProbe.current()
-            post { com.lavacrafter.notes.performance.RenderNotificationProbe.trace(token) { handleHistoryTileCached(event) } }
+            synchronized(historyCallbackGate) {
+                if (historyCallbacksClosed) return
+                historyCallbackHandler.postAtTime(Runnable {
+                    com.lavacrafter.notes.performance.RenderNotificationProbe.trace(token) { handleHistoryTileCached(event) }
+                }, historyCallbackToken, SystemClock.uptimeMillis())
+            }
             return
         }
+        // Check before reading scene/anchor state or looking up the host bridge.
+        if (historyCallbacksClosed) return
         publishHistoryUiUpdate(HistorySnapshotUiUpdatePolicy.resolve(event, historySnapshotUiUpdateContext()))
     }
 
@@ -1727,6 +1741,7 @@ class HistoryCanvasView : View {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        detachedFromWindow = false
         if (renderingActive) {
             registerSnapshotListeners()
             schedulePdfViewportPlan()
@@ -1734,6 +1749,14 @@ class HistoryCanvasView : View {
     }
 
     override fun onDetachedFromWindow() {
+        detachedFromWindow = true
+        synchronized(historyCallbackGate) {
+            // Renderer close is terminal for this View. Do not reopen this gate on
+            // attach: a copied callback from the retired renderer is still stale.
+            historyCallbacksClosed = true
+            historyCallbackHandler.removeCallbacksAndMessages(historyCallbackToken)
+        }
+        onHistorySnapshotUiUpdate = null
         historyFastScrollContactActive = false
         cancelHistoryHold()
         unregisterSnapshotListeners()
@@ -1742,6 +1765,7 @@ class HistoryCanvasView : View {
         cancelStableRenderScaleApply()
         cancelDeferredHistoryCatchUp()
         cancelRealtimeInputSettle()
+        cancelFastScrollSettle()
         cancelIdleHistoryPrefetch("detached")
         cancelPdfViewportPlan()
         pdfViewportMotionTracker.reset()
@@ -2338,6 +2362,7 @@ class HistoryCanvasView : View {
     }
 
     private fun scheduleFastScrollSettleIfNeeded() {
+        if (detachedFromWindow || !renderingActive) return
         if (pendingFastScrollSettle) {
             return
         }

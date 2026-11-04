@@ -187,6 +187,10 @@ internal fun rememberCanvasSession(
             completionTracker = completionTracker,
         )
     }
+    DisposableEffect(persistenceController) {
+        onDispose { persistenceController.retire() }
+    }
+
     val pdfImportController = remember(noteId, contentRepository, persistenceController, scope) {
         CanvasPdfImportController(
             noteId = noteId,

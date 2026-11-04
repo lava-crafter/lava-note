@@ -231,6 +231,13 @@ internal data class LayerQuality(
     val capacity: Map<String, Any?> = emptyMap(),
     val unknownReason: String? = null,
 ) {
+    /** Current content covers the view; resolution/stop latency are separate gates. */
+    val contentCovered get() = (applicability == "not-applicable" && contentValid) ||
+        (applicability == "applicable" && requiredArea > 0.0 && contentValid &&
+            listOf(requiredArea, missingArea, lowArea, nearHighArea, highArea, invalidContentArea)
+                .all { it.isFinite() && it >= 0.0 } &&
+            missingArea + invalidContentArea <= requiredArea * 1e-6 &&
+            lowArea + nearHighArea + highArea >= requiredArea * (1.0 - 1e-6))
     val complete get() = (applicability == "not-applicable" && contentValid) ||
         (applicability == "applicable" && requiredArea > 0.0 && contentValid &&
             missingArea + lowArea + nearHighArea + invalidContentArea <= requiredArea * 1e-6 &&
@@ -682,12 +689,37 @@ internal class CanvasMeasurementRecorder(
         peakRetainedBytesEstimate = maxOf(peakRetainedBytesEstimate, frames.size * 2048L + stops.size * 1024L + tasks.size * 256L)
     }
     @Synchronized fun noteOverflow() { overflowCount++ }
+    @Synchronized fun evidenceOverflowCount() = overflowCount
 
     @Synchronized fun latestStop(ownerId: String) = stops.values.lastOrNull { it.target.ownerId == ownerId }?.copy()
     @Synchronized fun stop(id: Long) = stops[id]?.let { it.copy(publicationStages = LinkedHashMap(it.publicationStages)) }
     @Synchronized fun hasPendingStops() = stops.values.any { it.status == "pending" }
     @Synchronized fun hasPendingMeasurements() = hasPendingStops() || coldViews.values.any { it["status"] == "pending" }
     @Synchronized fun ownerIdentities() = identities.values.toList()
+    /** A previous traversal cannot satisfy a newly requested profile work window. */
+    @Synchronized fun jointHighFrameAfter(atNanos: Long, owners: Set<String>): Map<String, Any?>? {
+        val frame = frames.values.lastOrNull { it.committedAtNanos != null } ?: return null
+        if (owners.isEmpty() || frame.drawnAtNanos < atNanos || (frame.committedAtNanos ?: 0L) < atNanos ||
+            !identities.keys.containsAll(owners)) return null
+        if (owners.any { owner -> frame.panes.none { it.identity.ownerId == owner &&
+                it.identity == identities[owner] && it.complete } }) return null
+        return frame.asMap()
+    }
+    /** Lifecycle evidence is fresh, identity-exact and fully covered, but not a HIGH verdict. */
+    @Synchronized fun jointContentFrameAfter(atNanos: Long, expected: List<Map<String, Any?>>): Map<String, Any?>? {
+        val frame = frames.values.lastOrNull { it.committedAtNanos != null } ?: return null
+        if (expected.isEmpty() || expected.map { it["ownerId"] }.toSet().size != expected.size ||
+            frame.drawnAtNanos < atNanos || (frame.committedAtNanos ?: 0L) < frame.drawnAtNanos) return null
+        if (expected.any { item -> frame.panes.none { pane ->
+                val identity = pane.identity
+                identity.valid && identity == identities[identity.ownerId] &&
+                    identity.ownerId == item["ownerId"] && identity.noteId == item["noteId"] &&
+                    identity.branchId == item["branchId"] && identity.contentRevision == item["contentRevision"] &&
+                    pane.layers.size == 2 && pane.layers.map { it.layer }.toSet() == setOf("pdf", "ink") &&
+                    pane.layers.all { it.contentCovered }
+            } }) return null
+        return frame.asMap()
+    }
     @Synchronized fun jointHighComplete(): Boolean = frames.values.lastOrNull { it.committedAtNanos != null }?.let { frame ->
         identities.isNotEmpty() && identities.all { (owner, identity) -> frame.panes.any { it.identity.ownerId == owner && it.identity == identity && it.complete } }
     } == true

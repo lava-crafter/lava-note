@@ -1,0 +1,397 @@
+"""Fail-closed legacy joint result plus revised 4.1C lifecycle / 4.1D budget results.
+
+The lifecycle result does not prove the separate pixel/fairness mechanism suite.
+Legacy input is never retroactively accepted under the revised scope.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import statistics
+from pathlib import Path
+
+STAGES = ("open", "cold", "warm", "scale675", "scale10", "edit", "hidden", "restored", "trim", "closed")
+MIB = 1024 * 1024
+
+
+def _integer(v, positive=False):
+    return type(v) is int and (v > 0 if positive else v >= 0)
+
+
+def _med(xs):
+    return statistics.median(xs) if xs else None
+
+
+def _analyze(data):
+    reasons, missing = [], []
+    scoped = {name: [] for name in ("shared", "quality", "systemBudget")}
+    def need(ok, message, absent=False, scope="shared"):
+        if not ok:
+            (missing if absent else reasons).append(message)
+            scoped[scope].append(message)
+    if not isinstance(data, dict):
+        return {"passed": False, "evidenceInsufficient": True, "reasons": ["schema: batch must be object"], "metrics": {}}
+    contract = data.get("contract")
+    outcome_scope = data.get("persistenceOutcomeScope")
+    if "persistenceOutcomeScope" in data:
+        need(outcome_scope == "process-cumulative-observed-failure-events-v1",
+             "schema: persistence outcome scope")
+    elif any(isinstance(r, dict) and (r.get("persistenceFailureEvents", 0) != 0 or r.get("persistenceCancellationEvents", 0) != 0)
+             for r in (data.get("records", []) if isinstance(data.get("records", []), list) else [])):
+        need(False, "evidenceInsufficient: persistence outcome events lack scope", True)
+    is_v2 = contract == "phase41c-memory-v2"
+    revised = data.get("acceptanceRevision") == "phase41c-lifecycle-v3"
+    if revised:
+        need(data.get("persistenceCompletionScope") == "production-jobs-within-original-close-window-v1",
+             "evidenceInsufficient: revised lifecycle persistence completion scope is not registered", True)
+    need(data.get("lifecycleReferenceDiagnostics", False) is False,
+         "evidenceInsufficient: lifecycle reference diagnostic is not acceptance evidence", True)
+    # Older registered APKs predate this marker. New diagnostic clones must
+    # report their actual ApplicationInfo flag, not a requested CLI mode.
+    debuggable = data.get("profileAppDebuggable", False)
+    need(type(debuggable) is bool, "schema: profileAppDebuggable")
+    need(debuggable is False,
+         "evidenceInsufficient: debuggable Profile clone is not acceptance evidence", True)
+    if "lifecycleDiagnosticMode" in data:
+        mode = data["lifecycleDiagnosticMode"]
+        need(mode in ("none", "full", "memory-only"), "schema: lifecycle diagnostic mode")
+        need(data.get("lifecycleReferenceDiagnostics", False) is (mode != "none"),
+             "schema: diagnostic mode/marker mismatch")
+        need(data.get("lifecycleWeakReferenceDiagnostics") is (mode == "full") and
+             data.get("artGcProgressDiagnostics") is (mode == "full"), "schema: diagnostic probe flags")
+        need(mode == "none", "evidenceInsufficient: memory diagnostic mode is not acceptance evidence", True)
+    else:
+        mode = "none"
+    for flag in ("lifecycleReferenceDiagnostics", "lifecycleWeakReferenceDiagnostics", "artGcProgressDiagnostics",
+                 "sdkBufferReferenceDiagnostics", "sdkNativePointerObserverDiagnostics", "naturalClosedFrameDiagnostics",
+                 "inkGraphicsRetirementDiagnostics"):
+        value = data.get(flag, False)
+        need(type(value) is bool, f"schema: {flag}")
+        need(value is False, f"evidenceInsufficient: {flag} diagnostic is not acceptance evidence", True)
+    need(not data.get("inkGraphicsRetirementDiagnosticFinal"),
+         "evidenceInsufficient: Graphics retirement diagnostic is not acceptance evidence", True)
+    for i, record in enumerate(data.get("records", []) if isinstance(data.get("records", []), list) else []):
+        if isinstance(record, dict):
+            for field in ("diagnostic", "lifecycleReferences", "lifecycleDiagnosticMemory", "artGcProgressDiagnostic",
+                          "sdkBufferReferences", "sdkNativePointers", "naturalClosedFrameDiagnostic", "naturalClosedFrameDiagnosticFinal"):
+                diagnostic = record.get(field)
+                need(diagnostic is None or diagnostic == "" or diagnostic == {} or diagnostic == [],
+                     f"evidenceInsufficient: record[{i}].{field} diagnostic is not acceptance evidence", True)
+    for k, v in (("schemaVersion", 1), ("contract", contract if contract in ("phase41c-memory-v1", "phase41c-memory-v2") else "phase41c-memory-v1"), ("completedCycles", 30)):
+        need(data.get(k) == v and type(data.get(k)) is type(v), f"schema: {k}")
+    need(type(data.get("runId")) is str and bool(data.get("runId")), "schema: runId")
+    for k in ("iteration", "processId"):
+        need(_integer(data.get(k), True), f"schema: {k}")
+    need(type(data.get("processStartTicks")) is str and bool(data.get("processStartTicks")), "schema: processStartTicks")
+    pane, density, cap = data.get("paneCount"), data.get("density"), data.get("productionCapBytes")
+    need(type(pane) is int and pane in (1, 2, 3), "schema: paneCount")
+    need(type(density) is int and density in (1000, 5000), "schema: density")
+    need(_integer(cap, True), "schema: productionCapBytes")
+    fixture = data.get("fixture")
+    if not isinstance(fixture, dict):
+        reasons.append("schema: fixture")
+    else:
+        need(fixture.get("pdfPageCount") == 100 and type(fixture.get("pdfPageCount")) is int, "schema: fixture.pdfPageCount")
+        need(fixture.get("strokeCount") == 10000 and type(fixture.get("strokeCount")) is int, "schema: fixture.strokeCount")
+        need(type(fixture.get("visiblePageStrokeCount")) is int and fixture.get("visiblePageStrokeCount") == density, "schema: fixture.visiblePageStrokeCount")
+        need(fixture.get("pdfKind") == "mixed" and fixture.get("version") == ("phase41c-memory-v2" if is_v2 else "phase41c-memory-v1"), "schema: fixture identity")
+        if is_v2:
+            need(data.get("fixturePreparationScope") == "isolated-before-measured-process;pdf-creator-not-workload",
+                 "schema: isolated fixture preparation scope")
+            need(_integer(fixture.get("preparedByPid"), True) and fixture.get("preparedByPid") != data.get("processId") and
+                 type(fixture.get("preparedProcessStartTicks")) is str and bool(fixture.get("preparedProcessStartTicks")),
+                 "schema: PDF creator must be an independent process")
+            for field, value in (("pageWidth", 1190), ("pageHeight", 1684), ("tileFactor", 2)):
+                need(type(fixture.get(field)) is int and fixture.get(field) == value, f"schema: fixture.{field}")
+        h = fixture.get("sha256")
+        need(type(h) is str and len(h) == 64 and all(c in "0123456789abcdefABCDEF" for c in h), "schema: fixture.sha256")
+    need("failure" in data and data.get("failure") is None, "schema: failure must exist and be null")
+    records = data.get("records")
+    need(isinstance(records, list), "schema: records")
+    if not isinstance(records, list): records = []
+    valid, seen, times, sample_times = [], set(), [], []
+    for i, r in enumerate(records):
+        prefix = f"record[{i}]"
+        if not isinstance(r, dict): reasons.append(f"schema: {prefix} object"); continue
+        kind, cyc, stage, t = r.get("kind"), r.get("cycle"), r.get("stage"), r.get("atNanos")
+        need(kind in ("sample", "checkpoint"), f"schema: {prefix}.kind")
+        need(_integer(t, True), f"schema: {prefix}.atNanos")
+        need(type(cyc) is int and cyc in (-2, -1, *range(30)), f"schema: {prefix}.cycle")
+        need(type(stage) is str and stage in STAGES, f"schema: {prefix}.stage")
+        if _integer(t, True): times.append(t)
+        if kind == "sample" and _integer(t, True): sample_times.append(t)
+        if type(cyc) is int and cyc in (-2, -1, *range(30)) and stage in STAGES:
+            key = (cyc, stage)
+            if kind == "checkpoint":
+                need(key not in seen, f"schema: duplicate checkpoint {key}")
+                seen.add(key)
+            valid.append((cyc, stage, kind, r))
+        for field in ("nativeHeapAllocatedBytes", "rssKb", "rssHighWaterKb"):
+            need(_integer(r.get(field), True), f"schema: {prefix}.{field}")
+        need(type(r.get("measurementOverflowCount")) is int and r.get("measurementOverflowCount") == 0,
+             f"evidenceInsufficient: {prefix}.measurement overflow", True)
+        if "pssKb" in r and r["pssKb"] is not None: need(_integer(r["pssKb"], True), f"schema: {prefix}.pssKb")
+        for objname, fields in (("allocator", ("capBytes", "grantedBytes", "peakGrantedBytes", "retiredBytes", "leaseCount")),
+                                ("allocationLifetime", ("actualAllocatedBytes", "delayedRetirementBytes", "observedTwoLayerPeakBytes", "allocationCount", "physicalReleaseCount"))):
+            obj = r.get(objname)
+            need(isinstance(obj, dict), f"schema: {prefix}.{objname}")
+            if isinstance(obj, dict):
+                for f in fields: need(_integer(obj.get(f)), f"schema: {prefix}.{objname}.{f}")
+        if kind == "checkpoint":
+            if outcome_scope == "process-cumulative-observed-failure-events-v1" and stage == "closed":
+                for field in ("persistenceFailureEvents", "persistenceCancellationEvents"):
+                    value = r.get(field)
+                    need(_integer(value), f"evidenceInsufficient: {prefix}.{field} missing or invalid", True)
+                    if _integer(value): need(value == 0, f"hardlimitfail: {prefix}.{field} nonzero")
+            need(r.get("valid") is True, f"hardlimitfail: {prefix} invalid checkpoint")
+            need(r.get("accountingCoherent", True) is True, f"evidenceInsufficient: {prefix} accounting snapshot raced", True)
+            if revised:
+                need(r.get("accountingCoherent") is True and r.get("collectionWindowStable") is True,
+                     f"evidenceInsufficient: {prefix} coherent stable checkpoint required", True)
+                start, end = r.get("collectionStartedAtNanos"), r.get("collectionEndedAtNanos")
+                need(_integer(start, True) and _integer(end, True) and _integer(t, True) and start <= t <= end,
+                     f"evidenceInsufficient: {prefix} collection interval", True)
+                a = r.get("allocator", {})
+                generation = a.get("generation") if isinstance(a, dict) else None
+                attempts = r.get("accountingSnapshotAttempts")
+                need(_integer(generation) and _integer(r.get("accountingAfterGeneration")) and
+                     generation == r.get("accountingAfterGeneration") and _integer(attempts, True) and attempts <= 8,
+                     f"evidenceInsufficient: {prefix} accounting bracket", True)
+            ident = r.get("identity")
+            need(isinstance(ident, list), f"schema: {prefix}.identity")
+            if isinstance(ident, list):
+                need(len(ident) == (0 if stage in ("hidden", "closed") else pane), f"schema: {prefix}.identity coverage", True)
+                owners=[]
+                for item in ident:
+                    good=isinstance(item,dict) and type(item.get("ownerId")) is str and bool(item.get("ownerId")) and _integer(item.get("noteId"),True) and type(item.get("branchId")) is str and bool(item.get("branchId")) and _integer(item.get("contentRevision"))
+                    need(good, f"schema: {prefix}.identity item")
+                    if good: owners.append(item["ownerId"])
+                need(len(owners)==len(set(owners)),f"schema: {prefix}.duplicate ownerId")
+            input_state=r.get("inputState")
+            visible=stage not in ("hidden","closed"); count=pane if visible and type(pane) is int else 0
+            need(isinstance(input_state,list) and isinstance(ident,list) and len(input_state)==count and len(ident)==count and all(isinstance(x,dict) for x in input_state),f"evidenceInsufficient: {prefix}.inputState coverage",True)
+            if visible and isinstance(input_state,list) and type(density) is int:
+                target={"open":1.,"cold":1.,"warm":1.,"scale675":6.75,"scale10":10.,"edit":1.,"restored":1.,"trim":1.}.get(stage)
+                for state in input_state:
+                    scale=state.get("scale"); strokes=state.get("visibleStrokeCount")
+                    if target is not None: need(type(scale) in (int,float) and math.isfinite(scale) and scale>0 and abs(scale-target)<=target*.03,f"evidenceInsufficient: {prefix}.scale",True)
+                    if stage in ("open","cold","warm","scale675","scale10","edit","restored","trim"): need(type(strokes) is int and strokes==density,f"evidenceInsufficient: {prefix}.visibleStrokeCount",True)
+            frame=r.get("commonFrame"); requested=r.get("requestedAtNanos")
+            if visible:
+                need(isinstance(frame,dict) and _integer(requested,True),f"evidenceInsufficient: {prefix}.frame",True)
+                if isinstance(frame,dict):
+                    drawn,committed,panes=frame.get("drawnAtNanos"),frame.get("committedAtNanos"),frame.get("panes")
+                    need(_integer(drawn,True) and _integer(committed,True) and _integer(requested,True) and drawn>=requested and committed>=drawn and _integer(t,True) and t>=committed,f"evidenceInsufficient: {prefix}.frame time",True)
+                    need(isinstance(panes,list) and len(panes)==pane,f"evidenceInsufficient: {prefix}.frame panes",True)
+                    if isinstance(panes,list) and isinstance(ident,list):
+                        frame_owners = [fp.get("identity", {}).get("ownerId") for fp in panes if isinstance(fp, dict)]
+                        need(len(frame_owners) == len(set(frame_owners)), f"evidenceInsufficient: {prefix}.duplicate frame owner", True)
+                        for item in ident:
+                            fp = next((p for p in panes if isinstance(p,dict) and isinstance(p.get("identity"),dict) and
+                                       p["identity"].get("ownerId") == item.get("ownerId")), {})
+                            fi=fp.get("identity") if isinstance(fp,dict) else None
+                            need(isinstance(fi,dict) and all(fi.get(k)==item.get(k) and type(fi.get(k)) is type(item.get(k)) for k in ("ownerId","noteId","branchId","contentRevision")),f"evidenceInsufficient: {prefix}.frame identity",True)
+                            layers=fp.get("layers") if isinstance(fp,dict) else None
+                            need(isinstance(layers,list) and len(layers)==2 and {x.get("layer") for x in layers if isinstance(x,dict)} == {"pdf","ink"},f"evidenceInsufficient: {prefix}.layers",True)
+                            if isinstance(layers,list):
+                                for q in layers:
+                                    if not isinstance(q,dict) or q.get("layer") not in ("pdf","ink"): continue
+                                    req=q.get("requiredArea"); vals=[q.get(k) for k in ("missingArea","lowArea","nearHighArea","invalidContentArea","highArea")]
+                                    valid_content=q.get("contentValid") is True and (q.get("applicability")=="not-applicable" or q.get("applicability")=="applicable" and type(req) in (int,float) and math.isfinite(req) and req>0 and all(type(v) in (int,float) and math.isfinite(v) and v>=0 for v in vals) and vals[0]+vals[3]<=req*1e-6 and sum(vals[1:3])+vals[4]>=req*(1-1e-6))
+                                    need(valid_content,f"evidenceInsufficient: {prefix}.{q.get('layer')} current content coverage",True)
+                                    high=valid_content and (q.get("applicability")=="not-applicable" or sum(vals[:4])<=req*1e-6 and vals[4]>=req*(1-1e-6))
+                                    need(high,f"evidenceInsufficient: {prefix}.{q.get('layer')} quality",True,scope="quality")
+            if stage == "closed":
+                job_count = r.get("pendingPersistenceJobs")
+                if revised and (type(job_count) is not int or job_count < 0):
+                    need(False, f"evidenceInsufficient: {prefix}.pendingPersistenceJobs must be a non-negative integer", True)
+                elif revised or data.get("persistenceCompletionScope") == "production-jobs-within-original-close-window-v1":
+                    need(type(job_count) is int and job_count == 0,
+                         f"hardlimitfail: closed persistence work remains")
+                a, l = r.get("allocator", {}), r.get("allocationLifetime", {})
+                need(a.get("grantedBytes") == 0 and a.get("leaseCount") == 0 and a.get("retiredBytes") == 0 and l.get("actualAllocatedBytes") == 0 and l.get("delayedRetirementBytes") == 0 and l.get("allocationCount") == l.get("physicalReleaseCount"), f"hardlimitfail: closed resources remain")
+            if is_v2 and stage == "edit":
+                edit = r.get("edit", {})
+                admitted = edit.get("editInput", {}) if isinstance(edit, dict) else {}
+                before = r.get("beforeContentRevision")
+                need(isinstance(edit, dict) and edit.get("inputAccepted") is True and
+                     _integer(edit.get("erasedStrokeCount"), True) and edit.get("beforeScale") == 10 and
+                     isinstance(admitted, dict) and admitted.get("inputAccepted") is True and
+                     admitted.get("admissionObserved") is True and admitted.get("targetRemoved") is True and
+                     _integer(r.get("beforeStrokeCount"), True) and _integer(r.get("restoredStrokeCount"), True) and
+                     r.get("restoredStrokeCount") == r.get("beforeStrokeCount") and
+                     _integer(r.get("undoSteps"), True) and _integer(admitted.get("inputDispatchCount"), True) and
+                     r["undoSteps"] <= admitted["inputDispatchCount"] and
+                     _integer(before) and isinstance(ident, list) and bool(ident) and
+                     all(_integer(i.get("contentRevision")) and i["contentRevision"] > before for i in ident),
+                     f"evidenceInsufficient: {prefix}.actual high-scale edit", True)
+        alloc=r.get("allocator")
+        need(isinstance(alloc,dict) and alloc.get("capBytes") == cap, f"hardlimitfail: allocator cap mismatch")
+    need(len(times) == len(records) and times == sorted(times) and len(set(times)) == len(times), "schema: timestamps must strictly increase")
+    need(all(b-a <= 2_000_000_000 for a, b in zip(sample_times, sample_times[1:])), "evidenceInsufficient: sample gap exceeds 2s")
+    need(len(sample_times)>=2,"evidenceInsufficient: fewer than two samples",True)
+    pss_times = [r["atNanos"] for r in records if isinstance(r,dict) and
+                 _integer(r.get("atNanos"),True) and _integer(r.get("pssKb"),True)]
+    need(all(b-a <= 2_000_000_000 for a,b in zip(pss_times,pss_times[1:])),
+         "evidenceInsufficient: PSS sample gap exceeds 2s", True)
+    hwm=[r["rssHighWaterKb"] for r in records if isinstance(r,dict) and _integer(r.get("rssHighWaterKb"),True)]
+    need(all(a<=b for a,b in zip(hwm,hwm[1:])),"evidenceInsufficient: RSS high-water decreased",True,scope="systemBudget")
+    if _integer(cap,True):
+        for r in records:
+            if not isinstance(r,dict): continue
+            a,l=r.get("allocator"),r.get("allocationLifetime")
+            if not isinstance(a,dict) or not isinstance(l,dict): continue
+            for field in ("grantedBytes","peakGrantedBytes"):
+                value=a.get(field)
+                if _integer(value): need(value<=cap,f"hardlimitfail: {field} exceeds cap")
+            peak=l.get("observedTwoLayerPeakBytes")
+            if _integer(peak): need(peak<=cap,"hardlimitfail: controlled peak exceeds cap")
+            granted,physical=a.get("grantedBytes"),l.get("actualAllocatedBytes")
+            if _integer(granted) and _integer(a.get("retiredBytes")):
+                need(a["retiredBytes"]<=granted,"hardlimitfail: retired bytes exceed granted")
+            if _integer(l.get("allocationCount")) and _integer(l.get("physicalReleaseCount")):
+                need(l["physicalReleaseCount"]<=l["allocationCount"],"hardlimitfail: releases exceed allocations")
+            if r.get("accountingCoherent", True) is True and _integer(granted) and _integer(physical):
+                need(physical<=granted,"hardlimitfail: physical live exceeds granted")
+    cycles = range(-2, 30)
+    by = {(c,s): [] for c in cycles for s in STAGES}
+    for c,s,k,r in valid:
+        by[(c,s)].append((k,r))
+    need([(c,s) for c,s,k,r in valid if k=="checkpoint"] == [(c,s) for c in cycles for s in STAGES],
+         "evidenceInsufficient: checkpoints must cover two warmup and 30 ordered cycles", True)
+    for c in cycles:
+        for s in STAGES:
+            rows = by[(c,s)]
+            need(any(k == "checkpoint" for k,_ in rows), f"evidenceInsufficient: missing checkpoint cycle {c} {s}", True)
+            need(any(_integer(r.get("pssKb"),True) and r.get("collectionWindowStable",True) is True for _,r in rows),
+                 f"evidenceInsufficient: missing PSS cycle {c} {s}", True)
+    bounds = {"pssKb": (128+64*(pane-1))*1024, "nativeHeapAllocatedBytes": (64+32*(pane-1))*MIB, "rssHighWaterKb": (256+64*(pane-1))*1024} if type(pane) is int and pane in (1,2,3) else {}
+    for metric, allowance in bounds.items():
+        for r in records:
+            if not isinstance(r, dict): continue
+            value = r.get(metric)
+            if _integer(value, True): need(value <= (cap//1024 if metric.endswith("Kb") else cap) + allowance, f"hardlimitfail: {metric} bound",scope="systemBudget")
+    closed = [r for c,s,k,r in valid if s == "closed" and k == "checkpoint"]
+    first = [r for r in closed if r.get("cycle") in range(5) and _integer(r.get("nativeHeapAllocatedBytes"), True) and _integer(r.get("pssKb"), True)]
+    last = [r for r in closed if r.get("cycle") in range(25,30) and _integer(r.get("nativeHeapAllocatedBytes"), True) and _integer(r.get("pssKb"), True)]
+    need(len(first) == 5 and len(last) == 5,
+         "evidenceInsufficient: closed growth requires five valid native/PSS checkpoints at each endpoint", True)
+    if len(first) == len(last) == 5:
+        nd = _med([r["nativeHeapAllocatedBytes"] for r in last]) - _med([r["nativeHeapAllocatedBytes"] for r in first])
+        pd = _med([r["pssKb"] for r in last]) - _med([r["pssKb"] for r in first])
+        need(nd <= 8*MIB, "hardlimitfail: native growth")
+        need(pd <= 16*1024, "hardlimitfail: PSS growth")
+    else: nd = pd = None
+    reasons.extend(missing)
+    reasons=list(dict.fromkeys(reasons))
+    insufficient=bool(missing) or any(x.startswith(("evidenceInsufficient","schema:")) for x in reasons)
+    metric_records=[r for r in records if isinstance(r, dict)]
+    maxima={name:max((r[name] for r in metric_records if _integer(r.get(name),True)),default=None)
+            for name in ("nativeHeapAllocatedBytes","pssKb","rssKb","rssHighWaterKb")}
+    maxima["controlledLifetimePeakBytes"]=max((r.get("allocationLifetime",{}).get("observedTwoLayerPeakBytes") for r in metric_records if isinstance(r.get("allocationLifetime"),dict) and _integer(r["allocationLifetime"].get("observedTwoLayerPeakBytes"))),default=None)
+    # Direct schema failures also apply to every scope; never classify by truncated reasons.
+    classified = {r for values in scoped.values() for r in values}
+    shared = list(dict.fromkeys(scoped["shared"] + [r for r in reasons if r not in classified]))
+    def result_for(extra, measurement_only=False):
+        failures = list(dict.fromkeys(shared + extra))
+        if measurement_only:
+            failures = [r for r in failures if r.startswith(("schema:", "evidenceInsufficient:"))]
+        return {"passed": not failures, "evidenceInsufficient": any(r.startswith(("schema:", "evidenceInsufficient:")) for r in failures),
+                "reasons": failures[:15]}
+    registration = [] if revised and is_v2 else ["evidenceInsufficient: revised lifecycle contract not registered in this batch"]
+    return {"passed": not reasons, "evidenceInsufficient": insufficient, "missingCount":len(missing),
+            "assessments": {"measurementValidity": result_for(scoped["systemBudget"], measurement_only=True),
+                "phase41cLifecycle": dict(result_for(registration), mechanismEvidenceRequired=True),
+                "phase41dSystemBudget": dict(result_for(scoped["systemBudget"]),
+                    workloadScope="lifecycle-window" if revised else "joint-high-window",
+                    stageAcceptanceAsserted=False),
+                "fullHighQuality": result_for(scoped["quality"])},
+            "acceptanceRevision": data.get("acceptanceRevision", "legacy-joint"),
+            "reasons": reasons[:15], "metrics": {"nativeGrowthBytes": nd, "pssGrowthKb": pd,
+            "observedMax":maxima,"pssScope": "sampled-upper-observation", "rssScope": "rss-kernel-high-water", "allocationScope": "controlled-lifetime"}}
+
+
+def analyze(data):
+    try:
+        return _analyze(data)
+    except Exception as exc:
+        return {"passed":False,"evidenceInsufficient":True,"missingCount":0,
+                "reasons":[f"schema: malformed input ({type(exc).__name__})"],"metrics":{}}
+
+
+def _analyze_matrix(batches):
+    reasons=[]
+    if not isinstance(batches, list): batches=[]; reasons.append("schema: matrix must be list")
+    keys, runs, processes, fixtures = set(), set(), set(), {}
+    contracts, geometries = set(), {}
+    results=[]
+    for b in batches:
+        if not isinstance(b, dict): reasons.append("schema: batch object"); continue
+        result=analyze(b); results.append(result)
+        contracts.add(b.get("contract"))
+        key=(b.get("paneCount"),b.get("density"))
+        try: keys.add(key)
+        except TypeError: reasons.append("schema: malformed pane/density key"); continue
+        run=(b.get("runId"),b.get("iteration"))
+        if run in runs: reasons.append("schema: duplicate runId/iteration")
+        runs.add(run)
+        proc=(b.get("processId"),b.get("processStartTicks"))
+        if proc in processes: reasons.append("schema: duplicate process identity")
+        processes.add(proc)
+        sha=b.get("fixture",{}).get("sha256") if isinstance(b.get("fixture"),dict) else None
+        fixture=b.get("fixture",{})
+        geometry=tuple(fixture.get(k) for k in ("pageWidth", "pageHeight", "tileFactor")) if isinstance(fixture,dict) else None
+        if key in geometries and geometries[key] != geometry: reasons.append("schema: group fixture geometry mismatch")
+        geometries[key]=geometry
+        if key in fixtures and fixtures[key] != sha: reasons.append("schema: group fixture sha mismatch")
+        fixtures[key]=sha
+    expected={(p,d) for p in (1,2,3) for d in (1000,5000)}
+    if keys != expected: reasons.append("evidenceInsufficient: matrix groups must be six pane/density pairs")
+    if len(contracts) > 1: reasons.append("schema: matrix contracts must not be mixed")
+    for key in expected:
+        if sum(isinstance(b,dict) and (b.get("paneCount"),b.get("density"))==key for b in batches) != 3:
+            reasons.append(f"evidenceInsufficient: group {key} requires three batches")
+    matrix_reasons = list(reasons)
+    assessments = {}
+    for scope in ("measurementValidity", "phase41cLifecycle", "phase41dSystemBudget", "fullHighQuality"):
+        failures = list(matrix_reasons)
+        for result in results:
+            assessment = result.get("assessments", {}).get(scope)
+            if not isinstance(assessment, dict):
+                failures.append("evidenceInsufficient: missing batch assessment")
+            elif not assessment.get("passed"):
+                failures.extend(assessment.get("reasons", []) or ["evidenceInsufficient: batch assessment failed"])
+        failures = list(dict.fromkeys(failures))
+        assessments[scope] = {"passed": not failures, "evidenceInsufficient": any(r.startswith(("schema:", "evidenceInsufficient:")) for r in failures), "reasons": failures[:15]}
+    assessments["phase41cLifecycle"]["mechanismEvidenceRequired"] = True
+    assessments["phase41dSystemBudget"]["stageAcceptanceAsserted"] = False
+    reasons.extend(r for result in results for r in result["reasons"])
+    reasons=list(dict.fromkeys(reasons))
+    return {"passed":not reasons,"evidenceInsufficient":any("evidenceInsufficient" in r or r.startswith("schema") for r in reasons),"reasons":reasons[:15],"assessments":assessments,
+            "metrics":{"batchCount":len(batches),"batches":results}}
+
+
+def analyze_matrix(batches):
+    try:
+        return _analyze_matrix(batches)
+    except Exception as exc:
+        return {"passed": False, "evidenceInsufficient": True,
+                "reasons": [f"schema: malformed matrix ({type(exc).__name__})"], "metrics": {}}
+
+
+def main():
+    p=argparse.ArgumentParser(); p.add_argument("--input", required=True); p.add_argument("--output",required=True); p.add_argument("--matrix",action="store_true")
+    a=p.parse_args()
+    try:
+        if a.matrix:
+            paths=[x for x in sorted(Path(a.input).glob("phase41c-memory-*.json")) if "analysis" not in x.stem]
+            value=analyze_matrix([json.loads(x.read_text()) for x in paths])
+        else: value=analyze(json.loads(Path(a.input).read_text()))
+    except (OSError, ValueError, TypeError):
+        value={"passed":False,"evidenceInsufficient":True,"reasons":["schema: missing or malformed input file"],"metrics":{}}
+    Path(a.output).write_text(json.dumps(value,indent=2,allow_nan=False)+"\n")
+    return 0 if value.get("passed") else 1
+
+
+if __name__ == "__main__": raise SystemExit(main())

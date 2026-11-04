@@ -44,6 +44,165 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class BaseHighInkHistoryRendererTest {
     @Test
+    fun closeDropsImmutableInkScenesEvenWhenTheRendererRemainsReachable() {
+        val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val data = DrawingData().apply { strokes.add(testStroke(1)) }
+        val renderer = BaseHighInkHistoryRenderer(4_000_000, 4_000_000,
+            rasterizer = HistoryRasterizer { _, _ -> HistoryRasterResult.Success(null, emptySet()) })
+        fun field(name: String): Any? = renderer.javaClass.getDeclaredField(name).run {
+            isAccessible = true
+            get(renderer)
+        }
+        val original = state(data, background)
+        try {
+            renderer.prepare(original)
+            assertTrue(field("scene") != null)
+            data.strokes.add(testStroke(2))
+            val lateCompletion = renderer.prepareDemand(original.copy(contentRevision = data.contentRevision, sceneGeneration = 2))
+            renderer.close()
+            renderer.close() // Idempotent; Bitmap retirement remains coordinator-owned.
+            lateCompletion?.invoke() // An already prepared tail cannot resurrect closed state.
+            for (name in listOf("scene", "mutationSourceScene", "sourceMutationAnalysis", "demand",
+                "preparedViewport", "preparedStableScale", "vectorRendererCache", "readyCallback")) {
+                assertEquals("closed renderer retains $name", null, field(name))
+            }
+            assertTrue((field("preparedVectors") as Map<*, *>).isEmpty())
+            assertTrue((field("provenMutationIdentities") as Set<*>).isEmpty())
+            assertTrue((field("measuredBoundsByPage") as Map<*, *>).isEmpty())
+            assertFalse(renderer.needsSynchronousContentPreparation(original))
+            assertEquals(null, renderer.prepareDemand(original))
+            renderer.prepare(original)
+            assertEquals(null, field("scene"))
+            val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            try {
+                renderer.render(Canvas(bitmap), original) { error("closed renderer must never draw old Ink") }
+                assertEquals(Color.TRANSPARENT, bitmap.getPixel(20, 20))
+            } finally { bitmap.recycle() }
+        } finally {
+            renderer.close()
+            background.close()
+        }
+    }
+
+    @Test
+    fun firstActuallyPresentedRepairTileShrinksCandidatesBeforeTheSecondTileIsReady() {
+        val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val deleted = testStroke(1, RectF(0f, 0f, 600f, 100f))
+        val survivors = listOf(testStroke(2, RectF(20f, 20f, 40f, 40f)),
+            testStroke(3, RectF(550f, 20f, 570f, 40f)))
+        val data = DrawingData().apply { strokes.addAll(listOf(deleted) + survivors) }
+        val originalRevision = data.contentRevision
+        val firstStarted = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        val secondStarted = CountDownLatch(1)
+        val releaseSecond = CountDownLatch(1)
+        fun paint(canvas: Canvas, stroke: Stroke) = canvas.drawRect(checkNotNull(stroke.bounds), Paint().apply {
+            color = if (stroke.id == 1) Color.RED else Color.argb(128, 0, 0, 255)
+        })
+        val rasterizer = HistoryRasterizer { request, canceled ->
+            val key = request.key
+            if (key is HistoryHighKey && key.pageIdentity.content.contentRevision != originalRevision) {
+                if (key.tileX == 0) { firstStarted.countDown(); check(releaseFirst.await(10, TimeUnit.SECONDS)) }
+                else { secondStarted.countDown(); check(releaseSecond.await(10, TimeUnit.SECONDS)) }
+            }
+            if (canceled()) HistoryRasterResult.StaleOrCanceled else {
+                val bitmap = Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888)
+                Canvas(bitmap).apply {
+                    scale(request.renderScale, request.renderScale)
+                    translate(-request.renderDocumentRect.left, -request.renderDocumentRect.top)
+                    request.page.strokeSequence().forEach { paint(this, it.stroke) }
+                }
+                HistoryRasterResult.Success(bitmap, request.page.strokesById.keys)
+            }
+        }
+        val probe = HistoryEditCostProbe()
+        val renderer = BaseHighInkHistoryRenderer(4_000_000, 4_000_000, rasterizer = rasterizer, costProbe = probe)
+        var current = state(data, background).copy(canvasDimensions = Size(600, 100),
+            viewportRect = RectF(0f, 0f, 600f, 100f))
+        val bitmap = Bitmap.createBitmap(600, 100, Bitmap.Config.ARGB_8888)
+        fun frame(): HistoryEditCostProbe.Sample {
+            bitmap.eraseColor(Color.TRANSPARENT)
+            val canvas = Canvas(bitmap)
+            renderer.render(canvas, current) { ink -> paint(canvas, data.strokes.first { it.inkStroke === ink }) }
+            for (x in listOf(25, 555)) assertEquals(128, Color.alpha(bitmap.getPixel(x, 25)))
+            assertEquals("deleted ink never reappears", Color.TRANSPARENT, bitmap.getPixel(100, 50))
+            return checkNotNull(probe.latest())
+        }
+        try {
+            renderer.prepare(current)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            data.strokes.remove(deleted)
+            current = current.copy(contentRevision = data.contentRevision, sceneGeneration = 2,
+                historyInvalidationScope = HistoryInvalidationScope.strokesRemoved(listOf(deleted)))
+            renderer.prepare(current)
+            assertTrue(firstStarted.await(2, TimeUnit.SECONDS))
+            val before = frame()
+            assertEquals(2, before.candidateCount)
+            assertEquals(2, before.drawnStrokeCount)
+            releaseFirst.countDown()
+            assertTrue(secondStarted.await(2, TimeUnit.SECONDS))
+            renderer.prepare(current) // Raster arrival alone is not a presentation acknowledgement.
+            assertEquals(1, frame().drawnStrokeCount)
+            renderer.prepare(current) // The first successful draw now releases its region plan.
+            val partial = frame()
+            assertEquals("only the right region still needs candidates", 1, partial.candidateCount)
+            assertEquals(1, partial.drawnStrokeCount)
+            assertTrue(partial.remainingRepairArea > 0 && partial.remainingRepairArea < before.remainingRepairArea)
+            assertTrue("second HIGH is still in flight", renderer.hasPendingPrefetchWork())
+            releaseSecond.countDown()
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            renderer.prepare(current)
+            assertEquals(0, frame().drawnStrokeCount)
+            renderer.prepare(current)
+            assertEquals(0, frame().candidateCount)
+        } finally {
+            releaseFirst.countDown(); releaseSecond.countDown()
+            renderer.close(); bitmap.recycle(); background.close()
+        }
+    }
+
+    @Test
+    fun oneFrameAcknowledgesEveryDrawnHighTileSoRemovalTransitionFinishes() {
+        val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val deleted = testStroke(1, RectF(0f, 0f, 600f, 100f))
+        val data = DrawingData().apply {
+            strokes.addAll(listOf(deleted, testStroke(2, RectF(20f, 20f, 40f, 40f)),
+                testStroke(3, RectF(550f, 20f, 570f, 40f))))
+        }
+        val renderer = BaseHighInkHistoryRenderer(4_000_000, 4_000_000, rasterizer = HistoryRasterizer { request, canceled ->
+            if (canceled()) HistoryRasterResult.StaleOrCanceled else HistoryRasterResult.Success(
+                Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888),
+                request.page.strokesById.keys)
+        })
+        val coordinator = renderer.javaClass.getDeclaredField("coordinator").run {
+            isAccessible = true
+            get(renderer) as HistoryRenderCoordinator
+        }
+        var current = state(data, background).copy(canvasDimensions = Size(600, 100),
+            viewportRect = RectF(0f, 0f, 600f, 100f))
+        val bitmap = Bitmap.createBitmap(600, 100, Bitmap.Config.ARGB_8888)
+        try {
+            renderer.prepare(current)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            data.strokes.remove(deleted)
+            current = current.copy(contentRevision = data.contentRevision, sceneGeneration = 2,
+                historyInvalidationScope = HistoryInvalidationScope.strokesRemoved(listOf(deleted)))
+            renderer.prepare(current)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            renderer.prepare(current)
+            assertTrue("fixture must present several HIGH tiles in one page draw",
+                coordinator.committedHighKeys().size >= 2)
+            assertEquals(HistoryMutationKind.REMOVE, coordinator.highPresentation().mutationKind)
+            // A single draw of all current tiles is the replacement proof. Acknowledging only the
+            // first tile of the page leaves the transition (and its fallbacks) pinned forever.
+            renderer.render(Canvas(bitmap), current) {}
+            assertEquals(HistoryMutationKind.NONE, coordinator.highPresentation().mutationKind)
+        } finally {
+            renderer.close(); bitmap.recycle(); background.close()
+        }
+    }
+
+    @Test
     fun regionalReuseAcrossBucketsComposesOnlyTheAppendedInkAgainstCurrentSceneReference() {
         val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
         val oldStroke = testStroke(42, RectF(0f, 0f, 640f, 100f))

@@ -1,7 +1,14 @@
 # Documentation
 
-This directory contains documentation for the currently implemented application.
-The staged UI optimization plan and acceptance records are indexed under [`plans`](./archive/plans/README.md).
+This directory contains documentation for the currently implemented application
+and the active, scoped PDF/ink optimization roadmap below. Historical plans are
+not current execution requirements. The staged UI optimization plan and
+acceptance records are indexed under [`plans`](./archive/plans/README.md).
+
+## Active optimization roadmap
+
+- [`performance/canvas-joint-optimization-plan.md`](./performance/canvas-joint-optimization-plan.md) — the single sequential execution plan, including prerequisites, scope, validation, and stop conditions for each phase.
+- [`performance/README.md`](./performance/README.md) — evidence and historical-method index; it does not define a second execution contract.
 
 ## Current system documentation
 

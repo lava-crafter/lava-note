@@ -58,6 +58,7 @@ import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 import com.lavacrafter.notes.performance.CanvasPerformanceSnapshot
 import com.lavacrafter.notes.performance.RenderAllocationProbe
+import com.lavacrafter.notes.ink.RenderMemoryCoordinator
 import com.lavacrafter.notes.ui.adaptive.calculateLavaWindowClass
 import com.lavacrafter.notes.workspace.PaneId
 import com.lavacrafter.notes.workspace.OpenNoteResult
@@ -106,6 +107,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     private val inputDriver = ProfileJointInputDriver(::dispatchTouchEvent)
     private var measurementFileAnnounced = false
     private var measurementSegmentCount = 0
+    private var memoryProbe: ProfileMemoryAcceptanceProbe? = null
+    private var memoryCompletedCycles = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -124,10 +127,14 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             lifecycleScope.launch {
                 try { runWorkload() } catch (error: Throwable) {
                     withContext(NonCancellable) {
+                        memoryProbe?.let { probe ->
+                            withContext(Dispatchers.IO) { probe.close() }
+                            probe.publish(memoryCompletedCycles, error.message ?: error::class.java.simpleName)
+                        }
                         runCatching { writeMeasurementCheckpoint(error.message ?: error::class.java.simpleName) }
                         event(
                             "profile-canvas-performance-failed",
-                            mapOf("error" to (error.message ?: error::class.java.simpleName)),
+                            profileFailureEventValues(error.message ?: error::class.java.simpleName),
                         )
                     }
                 }
@@ -154,6 +161,11 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
 
     private suspend fun runWorkload() {
         check(BuildConfig.APPLICATION_ID.endsWith(".profile")) { "Fixtures require an isolated profile package" }
+        if (intent.getStringExtra("focusedKind") == "memory-fixture-prep") {
+            val metadata = withContext(Dispatchers.IO) { prepareMemoryPdfFixture() }
+            event("memory-fixture-prepared", mapOf("fixture" to metadata, "measurementProcess" to false))
+            return
+        }
         val overheadProbe = intent.getBooleanExtra("measurementOverheadProbe", false)
         CanvasPerformanceMetrics.reset(measurementDetails = !overheadProbe || !intent.getBooleanExtra("measurementDisabled", false))
         ProfileCanvasAutomationBridge.clear()
@@ -181,7 +193,22 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         )
 
         appContainer = AppContainer(applicationContext)
-        val fixtures = withContext(Dispatchers.IO) { prepareFixtures() }
+        val memoryMode = intent.getStringExtra("focusedKind") == "memory"
+        val memoryDiagnostics = ProfileMemoryDiagnosticMode.resolve(
+            intent.getBooleanExtra("lifecycleReferenceDiagnostics", false), intent.getStringExtra("lifecycleDiagnosticMode"))
+        val graphicsRetirementRequested = intent.getBooleanExtra("inkGraphicsRetirementDiagnostics", false)
+        require(!graphicsRetirementRequested || memoryMode) { "Graphics retirement diagnostics require memory workload" }
+        memoryDiagnostics.graphicsRetirementEnabled(graphicsRetirementRequested)
+        val sdkNativePointerObserverDiagnostics = intent.getBooleanExtra("sdkNativePointerObserverDiagnostics", false)
+        require(!sdkNativePointerObserverDiagnostics || memoryMode) {
+            "Native pointer observer diagnostics require memory workload"
+        }
+        val nativePointerObserverDiagnostics = memoryDiagnostics.nativePointerObserverEnabled(sdkNativePointerObserverDiagnostics)
+        if (memoryMode && memoryDiagnostics.referencesEnabled) {
+            ProfileCanvasAutomationBridge.enableLifecycleReferenceDiagnostics(
+                includeSdkNativePointerCallbacks = nativePointerObserverDiagnostics)
+        }
+        val fixtures = withContext(Dispatchers.IO) { if (memoryMode) prepareMemoryFixtures() else prepareFixtures() }
         withContext(Dispatchers.Main) {
             workspaceViewModel = ViewModelProvider(this@ProfileCanvasPerformanceActivity, appContainer.viewModelFactory)[WorkspaceViewModel::class.java]
             libraryViewModel = ViewModelProvider(this@ProfileCanvasPerformanceActivity, appContainer.viewModelFactory)[WorkspaceLibraryViewModel::class.java]
@@ -207,6 +234,11 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                     )
                 }
             }
+        }
+
+        if (memoryMode) {
+            runMemoryAcceptance(fixtures)
+            return
         }
 
         if (overheadProbe) {
@@ -829,13 +861,15 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         }
     }
 
-    private suspend fun eraseThenMove(session: ProfileCanvasAutomationSession, index: Int): Map<String, Any?> {
+    private suspend fun eraseThenMove(session: ProfileCanvasAutomationSession, index: Int,
+        beforeEdit: suspend (ProfileEditTarget) -> Unit = {}): Map<String, Any?> {
         val beforeCount = session.strokeCountOnMain()
         withContext(Dispatchers.Main) { session.selectTool(ToolType.ERASER) }
         val toolReady = awaitCondition(1_000L) {
             withContext(Dispatchers.Main) { session.inputStateSnapshot()["selectedToolType"] == ToolType.ERASER.name }
         }
         val target = withContext(Dispatchers.Main) { session.eraseTargetInWindow() }
+        if (target != null) beforeEdit(target)
         val beforeRevision = withContext(Dispatchers.Main) { session.contentRevision() }
         val editStarted = System.nanoTime()
         withContext(Dispatchers.Main) { CanvasPerformanceMetrics.editFrames?.let {
@@ -1092,7 +1126,28 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             }
             result.size >= count
         }
-        check(ready) { "Canvas sessions not ready noteId=$noteId expected=$count actual=${result.size}" }
+        if (!ready) {
+            val diagnostic = withContext(Dispatchers.Main) {
+                val state = workspaceViewModel.state.value
+                mapOf("noteId" to noteId, "expected" to count, "qualifiedCount" to result.size,
+                    "workspaceId" to state.workspaceId.value, "focusedPaneId" to state.focusedPaneId.value,
+                    "tabs" to state.tabs.values.map { mapOf("tabId" to it.tabId.value, "noteId" to it.noteId,
+                        "branchInitialized" to it.persistedViewState.branchInitialized,
+                        "activeBranchId" to it.persistedViewState.activeBranchId,
+                        "destination" to it.persistedViewState.destination.toString(),
+                        "availability" to it.availability.name) },
+                    "panes" to state.panes.values.map { mapOf("paneId" to it.paneId.value,
+                        "activeTabId" to it.activeTabId?.value, "tabIds" to it.tabIds.map { id -> id.value }) },
+                    "branchLoads" to ProfileCanvasAutomationBridge.branchLoadSnapshot(noteId),
+                    "registeredSessions" to ProfileCanvasAutomationBridge.sessionsForNote(noteId).map { session ->
+                        session.readinessSnapshot() + mapOf("ownerId" to session.sessionId,
+                            "excluded" to (session.sessionId in excludedSessionIds), "ready" to session.isReady(),
+                            "strokeCount" to session.strokeCount(), "minimumStrokeCount" to minimumStrokeCount)
+                    })
+            }
+            event("canvas-readiness-timeout", diagnostic)
+            error("Canvas sessions not ready: ${JSONObject(diagnostic)}")
+        }
         return result.take(count)
     }
 
@@ -1276,6 +1331,398 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     )
 
     private data class JointFixture(val noteId: Long, val pdfKind: String, val inkKind: String)
+
+    /** PDF authoring is a different workload from opening a note; never run it in a measured batch. */
+    private fun prepareMemoryPdfFixture(): Map<String, Any> {
+        val source = File(cacheDir, "phase41c-memory-v2.pdf")
+        val metadataFile = File(cacheDir, "phase41c-memory-v2-metadata.json")
+        val identity = ProfileMemoryAcceptanceProbe.processIdentity()
+        val metadata = ProfileJointFixtureContent.createPdf(source, 100, "mixed", tileFactor = 2)
+            .filterKeys { it != "file" } + mapOf(
+                "preparedByPid" to identity.getValue("processId"),
+                "preparedProcessStartTicks" to identity.getValue("processStartTicks"))
+        val temporary = File(cacheDir, metadataFile.name + ".tmp")
+        temporary.writeText(JSONObject(metadata).toString())
+        check(temporary.renameTo(metadataFile)) { "Cannot publish prepared memory fixture identity" }
+        return metadata
+    }
+
+    private suspend fun prepareMemoryFixtures(): Fixtures {
+        check(applicationContext.packageName == "${BuildConfig.APPLICATION_ID}" &&
+            applicationContext.packageName.endsWith(".profile")) { "Memory fixtures require isolated profile storage" }
+        val density = intent.getIntExtra("memoryDensity", 1_000)
+        require(density == 1_000 || density == 5_000)
+        val database = AppDatabase.getDatabase(applicationContext)
+        val fileStore = NoteContentFileStore(applicationContext)
+        database.noteDao().getAllNotesSnapshot().forEach { fileStore.deleteNoteFiles(it.id) }
+        database.clearAllTables()
+        val repository = appContainer.noteContentRepository
+        val noteId = database.noteDao().insertNote(NoteEntity(title = "4.1C memory v1 / $density", folderId = null))
+        repository.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
+        val source = File(cacheDir, "phase41c-memory-v2.pdf")
+        val metadataFile = File(cacheDir, "phase41c-memory-v2-metadata.json")
+        check(source.isFile && metadataFile.isFile) { "Memory PDF must be prepared in an independent process" }
+        val saved = JSONObject(metadataFile.readText())
+        val metadata = saved.keys().asSequence().associateWith { saved.get(it) }
+        val preparedByPid = (metadata["preparedByPid"] as? Number)?.toInt()
+        val preparedStart = metadata["preparedProcessStartTicks"] as? String
+        check(preparedByPid != null && preparedByPid > 0 && preparedByPid != android.os.Process.myPid() &&
+            !preparedStart.isNullOrBlank()) { "PDF creator cannot be the measured process" }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        source.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) { val read = input.read(buffer); if (read < 0) break; digest.update(buffer, 0, read) }
+        }
+        check(digest.digest().joinToString("") { "%02x".format(it) } == metadata["sha256"]) {
+            "Cached memory fixture does not match its frozen PDF identity"
+        }
+        // Reuse identical PDF bytes across the three independent process batches. PdfDocument
+        // metadata can include a creation timestamp; re-generating would change fixture identity.
+        check(repository.importPdf(noteId, DEFAULT_NOTE_BRANCH_ID, Uri.fromFile(source), 0) != null)
+        val pages = repository.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
+            .filter { it.pageKind == NotePageKind.PDF }.mapIndexed { i, p -> p.copy(pageIndex = i) }
+        check(pages.size == 100)
+        repository.savePageContents(noteId, DEFAULT_NOTE_BRANCH_ID, pages)
+        // Keep the dense near-origin cluster visible even at 10x in a narrow pane; the other
+        // strokes are on distant pages. No content is removed to make a high-scale group pass.
+        val dense = ProfileJointFixtureContent.strokes(density, listOf(pages.first()), "dense").mapIndexed { i, s ->
+            s.copy(points = listOf(PointData(40f + (i % 20) * .25f, 64f + (i / 20 % 20) * .25f, .65f, 0),
+                PointData(42f + (i % 20) * .25f, 65f + (i / 20 % 20) * .25f, .65f, 8)),
+                color = if (i % 4 == 0) Color.argb(128, 20, 60, 170) else Color.BLACK, width = .6f)
+        }
+        val rest = ProfileJointFixtureContent.strokes(10_000 - density, pages.drop(10), "distributed")
+            .mapIndexed { i, s -> s.copy(id = density + i + 1) }
+        val strokes = dense + rest
+        registerFixtureBounds(noteId, strokes)
+        StrokeBranchStore(fileStore, appContainer.strokeManager, ProtoBuf).writeSnapshot(noteId, DEFAULT_NOTE_BRANCH_ID, strokes)
+        BranchPageStore(fileStore, appContainer.strokeManager, ProtoBuf).replaceFromLegacy(
+            noteId, DEFAULT_NOTE_BRANCH_ID, pages, strokes, emptyList(), emptyList(), 0)
+        fixtureCatalog[noteId] = metadata.filterKeys { it != "file" } + mapOf(
+            "version" to "phase41c-memory-v2", "fixtureId" to "phase41c-memory-v2:$density",
+            "pdfKind" to "mixed", "pdfPageCount" to 100, "strokeCount" to 10_000, "visiblePageStrokeCount" to density)
+        val math = repository.ensureDefaultMathWorkspacePage(noteId)
+        return Fixtures(mapOf(1_000 to noteId), emptyMap(), noteId, math.workspaceId, math.workspacePageId,
+            listOf(JointFixture(noteId, "mixed", "dense")))
+    }
+
+    private suspend fun runMemoryAcceptance(fixtures: Fixtures) {
+        val noteId = fixtures.mixedNoteId
+        val panes = intent.getIntExtra("memoryPanes", 1)
+        val density = intent.getIntExtra("memoryDensity", 1_000)
+        val acceptance = intent.getStringExtra("memoryAcceptance") ?: "joint"
+        val memoryDiagnostics = ProfileMemoryDiagnosticMode.resolve(
+            intent.getBooleanExtra("lifecycleReferenceDiagnostics", false), intent.getStringExtra("lifecycleDiagnosticMode"))
+        val nativePointerObserverDiagnostics = memoryDiagnostics.nativePointerObserverEnabled(
+            intent.getBooleanExtra("sdkNativePointerObserverDiagnostics", false))
+        val graphicsRetirementEnabled = memoryDiagnostics.graphicsRetirementEnabled(
+            intent.getBooleanExtra("inkGraphicsRetirementDiagnostics", false))
+        val graphicsRetirementProbe = if (graphicsRetirementEnabled) ProfileInkGraphicsRetirementProbe() else null
+        val closeFrameProbe = if (memoryDiagnostics.closeFrameEnabled &&
+            android.os.Build.VERSION.SDK_INT >= 29) {
+            ProfileClosedFrameProbe()
+        } else null
+        require(acceptance in setOf("joint", "phase41c-lifecycle"))
+        val revisedLifecycle = acceptance == "phase41c-lifecycle"
+        require(panes in 1..3)
+        val file = File(requireNotNull(getExternalFilesDir(null)), "phase41c-memory-$runId-$iteration.json")
+        val measuredProcessIdentity = ProfileMemoryAcceptanceProbe.processIdentity()
+        val probe = ProfileMemoryAcceptanceProbe(applicationContext, file, mapOf(
+            "schemaVersion" to 1, "contract" to "phase41c-memory-v2", "runId" to runId,
+            "profileAppDebuggable" to ((applicationInfo.flags and
+                android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0),
+            "iteration" to iteration, "paneCount" to panes, "density" to density,
+            "productionCapBytes" to RenderMemoryCoordinator.allocatorSnapshot(this).capBytes,
+            "fixturePreparationScope" to "isolated-before-measured-process;pdf-creator-not-workload",
+            "fixture" to fixtureCatalog.getValue(noteId), "refreshRateHz" to display?.refreshRate,
+            "trajectoryVersion" to "phase41c-memory-programmatic-v2", "warmupCycles" to 2,
+            "acceptanceRevision" to if (revisedLifecycle) "phase41c-lifecycle-v3" else "legacy-joint",
+            "lifecycleReferenceDiagnostics" to intent.getBooleanExtra("lifecycleReferenceDiagnostics", false),
+            "lifecycleDiagnosticMode" to memoryDiagnostics.wireName,
+            "lifecycleWeakReferenceDiagnostics" to memoryDiagnostics.referencesEnabled,
+            "sdkBufferReferenceDiagnostics" to false,
+            "sdkNativePointerObserverDiagnostics" to nativePointerObserverDiagnostics,
+            "inkGraphicsRetirementDiagnostics" to graphicsRetirementEnabled,
+            "artGcProgressDiagnostics" to memoryDiagnostics.gcProgressEnabled,
+            "naturalClosedFrameDiagnostics" to (closeFrameProbe != null),
+            "naturalClosedFrameDiagnosticsSupported" to (android.os.Build.VERSION.SDK_INT >= 29),
+            "persistenceCompletionScope" to "production-jobs-within-original-close-window-v1",
+            "persistenceOutcomeScope" to "process-cumulative-observed-failure-events-v1",
+        ) + measuredProcessIdentity)
+        memoryProbe = probe
+        probe.publish(0)
+        event("memory-file", mapOf("measurementPath" to file.absolutePath))
+        suspend fun closeTabs() {
+            withContext(Dispatchers.Main) {
+                val state = workspaceViewModel.state.value
+                val refs = state.tabs.values.mapNotNull { tab ->
+                    state.panes.values.firstOrNull { tab.tabId in it.tabIds }?.let { pane ->
+                        WorkspaceTabRef(state.workspaceId, pane.paneId, tab.tabId, tab.noteId)
+                    }
+                }
+                refs.forEach(workspaceViewModel::close)
+            }
+            check(awaitCondition(15_000) {
+                ProfileCanvasAutomationBridge.sessionsForNote(noteId).isEmpty() &&
+                    RenderMemoryCoordinator.allocatorSnapshot(this).grantedBytes == 0L &&
+                    ProfileCanvasAutomationBridge.pendingPersistenceJobs() == 0 &&
+                    RenderAllocationProbe.snapshot()["actualAllocatedBytes"] == 0L
+            }) { "close did not physically release controlled resources" }
+            check(ProfileCanvasAutomationBridge.persistenceOutcomeSnapshot().values.all { it == 0L }) {
+                "observed production persistence failure/cancellation; Job completion is not success"
+            }
+        }
+        suspend fun identity(sessions: List<ProfileCanvasAutomationSession>) = withContext(Dispatchers.Main) {
+            sessions.map { session -> mapOf("ownerId" to session.sessionId, "noteId" to noteId,
+                "branchId" to session.branchId(), "contentRevision" to session.contentRevision(),
+                "inputState" to session.inputSnapshot()) }
+        }
+        var frameEvidence: Map<String, Any?>? = null
+        var requestedAtNanos = 0L
+        var traversalRequests = 0
+        var frameIdentities = emptyList<Map<String, Any?>>()
+        suspend fun awaitCurrentFrame(sessions: List<ProfileCanvasAutomationSession>): Boolean {
+            var lastRequestedAt = requestedAtNanos
+            while (SystemClock.elapsedRealtimeNanos() - requestedAtNanos < PDF_CONVERGENCE_TIMEOUT_MS * 1_000_000L) {
+                val found = withContext(Dispatchers.Main) {
+                    val current = identity(sessions)
+                    val measurement = CanvasPerformanceMetrics.measurement
+                    // The session revision and committed frame must agree in the same Main turn.
+                    // A freshly drawn frame can still carry a revision older than the session.
+                    val content = measurement?.jointContentFrameAfter(requestedAtNanos, current)
+                    frameEvidence = if (revisedLifecycle) content else content?.let {
+                        measurement?.jointHighFrameAfter(requestedAtNanos, sessions.mapTo(linkedSetOf()) { it.sessionId })
+                    }
+                    if (frameEvidence != null) frameIdentities = current
+                    frameEvidence != null
+                }
+                if (found) return true
+                val now = SystemClock.elapsedRealtimeNanos()
+                if (now - lastRequestedAt >= 100_000_000L) {
+                    sessions.forEach { it.requestDraw() }
+                    traversalRequests++
+                    lastRequestedAt = now
+                }
+                delay(25L)
+            }
+            return false
+        }
+        suspend fun checkpoint(sessions: List<ProfileCanvasAutomationSession>, valid: Boolean = true,
+            extra: Map<String, Any?> = emptyMap()) {
+            val frameValid = sessions.isEmpty() || awaitCurrentFrame(sessions)
+            val identities = if (sessions.isEmpty()) emptyList() else frameIdentities
+            probe.checkpoint(valid && frameValid, identities, mapOf("inputState" to identities.map { it["inputState"] },
+                "requestedAtNanos" to requestedAtNanos, "commonFrame" to frameEvidence,
+                "measurementTraversalRequests" to traversalRequests) + extra)
+            check(valid && frameValid) { "memory stage did not complete its real production action/current frame" }
+        }
+        suspend fun settle(sessions: List<ProfileCanvasAutomationSession>): Boolean {
+            requestedAtNanos = SystemClock.elapsedRealtimeNanos()
+            frameEvidence = null
+            frameIdentities = emptyList()
+            traversalRequests = 1
+            sessions.forEach { it.requestDraw() }
+            return awaitCurrentFrame(sessions)
+        }
+        closeTabs() // Discard the setup canvas before the two fixed warmup cycles.
+        // Keep owner/session lambdas out of the suspended closed checkpoint and JSON
+        // publication. They capture the real document and Views; the driver must not
+        // extend a disposed pane's native lifetime while measuring its release.
+        suspend fun exerciseVisibleCycle(cycle: Int) {
+            probe.enter(cycle, "open")
+            val first = switchToSingleNote(noteId, requireLoadedStrokes = true)
+            for (p in 2..panes) {
+                val target = workspaceViewModel.state.value.focusedPaneId
+                check(SplitDirection.entries.firstNotNullOfOrNull { direction ->
+                    workspaceViewModel.splitPaneWithNote(target, direction, noteId)
+                } != null) { "could not create memory pane $p" }
+            }
+            var sessions = awaitReadySessions(noteId, panes, minimumStrokeCount = density)
+            suspend fun resetScale(scale: Float) {
+                // A ready, current registration must have completed production initial fit.
+                // Reacquire after split/restore rather than driving detached old sessions.
+                sessions = awaitReadySessions(noteId, panes, minimumStrokeCount = density)
+                sessions.forEach { s ->
+                    s.beginViewportInteraction()
+                    s.zoomBy(scale / (s.inputSnapshot()["scale"] as Number).toFloat())
+                    s.jumpToPage(0)
+                    s.endViewportInteraction()
+                }
+            }
+            resetScale(1f)
+            checkpoint(sessions, settle(sessions) && sessions.all { profileScaleMatches(it.inputSnapshot()["scale"], 1.0) })
+            for (stage in listOf("cold", "warm", "scale675", "scale10")) {
+                probe.enter(cycle, stage)
+                if (stage == "cold") sessions.forEach { it.clearRasterCaches() }
+                val scale = when (stage) { "scale675" -> 6.75f; "scale10" -> 10f; else -> 1f }
+                resetScale(scale)
+                val ready = settle(sessions)
+                val states = sessions.map { it.inputSnapshot() }
+                val valid = ready && states.all { profileScaleMatches(it["scale"], scale.toDouble()) &&
+                    (it["visibleStrokeCount"] as? Number)?.toInt() == density }
+                checkpoint(sessions, valid, mapOf("requestedScale" to scale, "actualVisibleDensity" to states.map { it["visibleStrokeCount"] }))
+            }
+            // A full visible cycle can exceed the recorder's bounded task queue.
+            // Spool every pre-edit task before the real edit burst; the existing
+            // segment exporter retains pending targets and the current committed frame.
+            writeMeasurementCheckpoint()
+            probe.enter(cycle, "edit")
+            // Edit the displayed high-scale content before returning to the 1x lifecycle.
+            // This is a real stylus edit, not a synthetic repository mutation.
+            check(sessions.all { profileScaleMatches(it.inputSnapshot()["scale"], 10.0) }) {
+                "edit must start on the actual 10x presentation"
+            }
+            check(settle(sessions)) { "edit precondition did not settle" }
+            // Splitting panes or toggling runtime can replace the bridge registration.
+            // Never send tool/edit/undo actions through the pre-split captured session.
+            val editSession = ProfileCanvasAutomationBridge.sessionsForNote(noteId)
+                .singleOrNull { it.sessionId == first.sessionId }
+                ?: error("Edit owner is no longer registered")
+            val beforeRevision = editSession.contentRevision()
+            var editedPageId: Long? = null
+            var beforeEditIds: Set<Int> = emptySet()
+            val editResult = eraseThenMove(editSession, cycle + 2) { target ->
+                withContext(Dispatchers.Main) {
+                    beforeEditIds = requireNotNull(editSession.strokeIdsForPage(target.pageId)) {
+                        "Cannot observe the real edited page's stroke IDs"
+                    }
+                    check(target.strokeId in beforeEditIds) { "Edit target is not on the observed page" }
+                    editedPageId = target.pageId
+                }
+            }
+            val pageId = requireNotNull(editedPageId) { "No observed edit page" }
+            suspend fun currentEditedPageIds(): Set<Int> = withContext(Dispatchers.Main) {
+                requireNotNull(editSession.strokeIdsForPage(pageId)) { "Edited page is no longer observable" }
+            }
+            val beforeStrokeCount = beforeEditIds.size
+            val edit = editResult + mapOf("erasedStrokeCount" to (beforeStrokeCount - currentEditedPageIds().size),
+                "strokeCountScope" to "edited-page-stroke-ids-v1")
+            val removed = profileAcceptedEraseDeletion(edit, beforeRevision, editSession.contentRevision())
+            val maxUndoSteps = ((edit["editInput"] as? Map<*, *>)?.get("inputDispatchCount") as? Number)?.toInt() ?: 0
+            // A drag can publish several real erase transactions. Undo only those new
+            // deletions, stopping at the exact pre-edit count; never undo old fixture history.
+            val restoration = restoreProfileErasedStrokeIds(removed, beforeEditIds, maxUndoSteps,
+                currentStrokeIds = { currentEditedPageIds() }, undo = { editSession.undo() },
+                awaitProgress = { beforeUndo -> awaitCondition(STROKE_COMMIT_TIMEOUT_MS) {
+                    currentEditedPageIds().intersect(beforeEditIds).size > beforeUndo.size
+                 } })
+            val restorationEvidence = mapOf("edit" to edit, "beforeContentRevision" to beforeRevision,
+                "beforeStrokeCount" to beforeStrokeCount, "restoredStrokeCount" to restoration.strokeCount,
+                "undoSteps" to restoration.undoSteps, "maxUndoSteps" to maxUndoSteps,
+                "restorationScope" to "edited-page-stroke-ids-v1", "restoredExactStrokeIds" to restoration.complete,
+                "restoredPageId" to pageId,
+                "editSessionRebound" to (editSession !== first), "editOwnerId" to editSession.sessionId)
+            // Preserve the actual edit/restoration failure before the density readiness
+            // gate in resetScale can replace it with a generic session timeout.
+            if (!restoration.complete) checkpoint(sessions, false, restorationEvidence)
+            resetScale(1f)
+            val restored = restoration.complete
+            val complete = edit["inputAccepted"] == true && removed && restored && settle(sessions) && sessions.all {
+                (it.inputSnapshot()["visibleStrokeCount"] as? Number)?.toInt() == density
+            }
+            checkpoint(sessions, complete, restorationEvidence)
+            probe.enter(cycle, "hidden")
+            val paneIds = workspaceViewModel.state.value.panes.keys.toList()
+            paneIds.forEach { pane -> workspaceViewModel.openMath(pane, noteId,
+                MathEmbedReturnTarget(noteId = noteId, workspaceId = fixtures.mathWorkspaceId,
+                    workspacePageId = fixtures.mathWorkspacePageId,
+                    viewportCenterDocumentX = 500f, viewportCenterDocumentY = 700f)) }
+            checkpoint(emptyList(), awaitCondition(10_000) {
+                ProfileCanvasAutomationBridge.sessionsForNote(noteId).all { !it.isRuntimeActiveOnMain() }
+            })
+            probe.enter(cycle, "restored")
+            paneIds.forEach { workspaceViewModel.showCanvas(it, noteId) }
+            sessions = awaitReadySessions(noteId, panes, minimumStrokeCount = density)
+            checkpoint(sessions, settle(sessions))
+            probe.enter(cycle, "trim")
+            RenderMemoryCoordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            checkpoint(sessions, settle(sessions))
+        }
+        val decor = window.decorView
+        suspend fun observeGraphicsBeforeClose(cycle: Int) {
+            val observer = graphicsRetirementProbe ?: return
+            withContext(Dispatchers.Main) {
+                // One bounded, read-only traversal of our existing View tree. Never
+                // invoke SDK cleanup, create a renderer, request frames, or retain Views.
+                val stack = java.util.ArrayDeque<android.view.View>()
+                val targets = mutableListOf<Any>()
+                stack.add(decor)
+                var visited = 0
+                var complete = true
+                while (stack.isNotEmpty()) {
+                    if (++visited > 512) { complete = false; break }
+                    val view = stack.removeLast()
+                    if (view.javaClass.name == "androidx.ink.authoring.InProgressStrokesView") targets.add(view)
+                    if (view is android.view.ViewGroup) {
+                        if (stack.size + view.childCount > 512) { complete = false; break }
+                        for (index in 0 until view.childCount) stack.add(view.getChildAt(index))
+                    }
+                }
+                observer.capture(cycle, targets, panes, complete)
+            }
+        }
+        val closeFrameListener = closeFrameProbe?.let { frames ->
+            android.view.ViewTreeObserver.OnDrawListener {
+                val ticket = frames.onRootDraw(SystemClock.elapsedRealtimeNanos(),
+                    workspaceViewModel.state.value.tabs.size,
+                    ProfileCanvasAutomationBridge.sessionsForNote(noteId).size,
+                    decor.isHardwareAccelerated)
+                if (ticket != null) {
+                    // A commit is not a GPU fence. Observe only a natural traversal:
+                    // no invalidate, sleep, wait, cache purge, or native free.
+                    decor.viewTreeObserver.registerFrameCommitCallback {
+                        frames.onCommit(ticket, SystemClock.elapsedRealtimeNanos())
+                    }
+                }
+            }
+        }
+        if (closeFrameListener != null) withContext(Dispatchers.Main) {
+            decor.viewTreeObserver.addOnDrawListener(closeFrameListener)
+        }
+        try {
+            for (cycle in -2 until 30) {
+                exerciseVisibleCycle(cycle)
+                observeGraphicsBeforeClose(cycle)
+                probe.enter(cycle, "closed")
+                closeFrameProbe?.beginClose(cycle, SystemClock.elapsedRealtimeNanos())
+                closeTabs()
+                checkpoint(emptyList(), extra = closeFrameProbe?.let { frames -> mapOf(
+                    "naturalClosedFrameDiagnostic" to (frames.snapshot() + mapOf(
+                        "snapshotAtNanos" to SystemClock.elapsedRealtimeNanos()))) }.orEmpty())
+                closeFrameProbe?.endClose(cycle)
+                graphicsRetirementProbe?.let { observer ->
+                    // Original closed checkpoint is already written. State access
+                    // is on Main; no wait for a transaction/GC and no extra draw.
+                    val snapshot = withContext(Dispatchers.Main) {
+                        val started = SystemClock.elapsedRealtimeNanos()
+                        observer.snapshot(cycle) + mapOf("collectionStartedAtNanos" to started,
+                            "collectionEndedAtNanos" to SystemClock.elapsedRealtimeNanos())
+                    }
+                    event("memory-graphics-retirement-diagnostic", mapOf(
+                        "cycle" to cycle, "stage" to "closed", "diagnosticMode" to memoryDiagnostics.wireName,
+                        "scope" to "incremental-graphics-retirement-not-acceptance",
+                        "retirement" to snapshot.filterKeys { it != "byCycle" && it != "captures" }) + measuredProcessIdentity)
+                }
+                if (cycle >= 0) memoryCompletedCycles = cycle + 1
+                probe.publish(memoryCompletedCycles)
+                writeMeasurementCheckpoint()
+                event("memory-cycle", mapOf("cycle" to cycle, "paneCount" to panes, "density" to density))
+            }
+            withContext(Dispatchers.IO) { probe.close() }
+            // Preserve late commit times separately; never rewrite prior raw reads.
+            probe.publish(memoryCompletedCycles, extraHeader = (closeFrameProbe?.let {
+                mapOf("naturalClosedFrameDiagnosticFinal" to (it.snapshot() + mapOf(
+                    "snapshotAtNanos" to SystemClock.elapsedRealtimeNanos()))) }.orEmpty()) +
+                (graphicsRetirementProbe?.let { observer -> mapOf("inkGraphicsRetirementDiagnosticFinal" to
+                    withContext(Dispatchers.Main) { observer.snapshot(29) }) }.orEmpty()))
+            memoryProbe = null
+            event("measurement-focused-complete", mapOf("focusedKind" to "memory", "completedCycles" to memoryCompletedCycles,
+                "baselineEligible" to false, "paneCount" to panes, "density" to density))
+        } finally {
+            if (closeFrameListener != null) withContext(NonCancellable + Dispatchers.Main) {
+                if (decor.viewTreeObserver.isAlive) decor.viewTreeObserver.removeOnDrawListener(closeFrameListener)
+            }
+        }
+    }
 
     private suspend fun prepareFixtures(): Fixtures {
         check(applicationContext.packageName.endsWith(".profile")) { "Refusing to alter non-profile notes" }

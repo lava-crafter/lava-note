@@ -68,6 +68,7 @@ import androidx.ink.authoring.InProgressStrokesView
 import com.lavacrafter.notes.*
 import com.lavacrafter.notes.canvas.logCanvasDebug
 import com.lavacrafter.notes.canvas.CanvasLifecyclePersistenceBridge
+import com.lavacrafter.notes.canvas.launchCanvasPersistenceWork
 import com.lavacrafter.notes.canvas.DocumentPageMotionTracker
 import com.lavacrafter.notes.data.DocumentPageDemandDebugDiagnostics
 import com.lavacrafter.notes.canvas.CanvasLoadUiResetController
@@ -421,6 +422,12 @@ internal fun CanvasScreen(
         runtimeId = historyRuntimeId,
     )
     val documentState = session.documentState
+    DisposableEffect(documentState) {
+        if (ProfileCanvasAutomationBridge.enabled) {
+            ProfileCanvasAutomationBridge.observeLifecycleReference("document-state", documentState)
+        }
+        onDispose { }
+    }
     val missingPreviewBackfillSession = remember(noteId) {
         com.lavacrafter.notes.canvas.MissingPreviewBackfillSession()
     }
@@ -1511,6 +1518,15 @@ internal fun CanvasScreen(
             return RectF(location[0].toFloat(), location[1].toFloat(), (location[0] + view.width).toFloat(), (location[1] + view.height).toFloat())
         }
         if (ProfileCanvasAutomationBridge.enabled) {
+            // Existing drivers may retain this session across pane/toolbar layout changes.
+            // Read the current bound instead of capturing the registration-time geometry.
+            val profileMinCanvasScale = rememberUpdatedState(minCanvasScale)
+            val profileLayoutReady = rememberUpdatedState(!noteLoading && pageLayout != null &&
+                initialViewportSet && maxWidth > 0f && maxHeight > 0f)
+            val profileReadiness = rememberUpdatedState(mapOf(
+                "noteLoading" to noteLoading, "pageLayoutAvailable" to (pageLayout != null),
+                "initialViewportSet" to initialViewportSet, "viewportWidth" to maxWidth,
+                "viewportHeight" to maxHeight, "runtimeActive" to runtimeActive))
             DisposableEffect(
                 noteId,
                 documentDemandOwnerId,
@@ -1522,9 +1538,12 @@ internal fun CanvasScreen(
                     sessionId = documentDemandOwnerId,
                     noteId = noteId,
                     isReady = {
-                        !noteLoading && pageLayout != null && persistentLayerHostRef.value != null
+                        profileLayoutReady.value && profileSurfaceBoundsInWindow() != null
                     },
                     isRuntimeActive = { runtimeActive },
+                    readinessSnapshot = {
+                        profileReadiness.value + mapOf("surfaceAttached" to (profileSurfaceBoundsInWindow() != null))
+                    },
                     contentRevision = { drawingData.contentRevision },
                     branchId = { activeBranchId },
                     strokeCount = { drawingData.lock.readLock().let { lock ->
@@ -1549,6 +1568,18 @@ internal fun CanvasScreen(
                         val lock = drawingData.lock.readLock()
                         lock.lock()
                         try { drawingData.strokes.any { it.id == id } } finally { lock.unlock() }
+                    },
+                    strokeIdsForPage = { pageId ->
+                        val layout = viewportController.currentPageLayout()
+                        val page = layout?.orderedPageSpecs()?.firstOrNull { it.pageId == pageId }
+                        if (layout == null || page == null) null else {
+                            val lock = drawingData.lock.readLock()
+                            lock.lock()
+                            try {
+                                drawingData.strokes.strokesInPage(pageId, page.index,
+                                    pageRect = layout.pageRect(page)).mapTo(linkedSetOf()) { it.id }
+                            } finally { lock.unlock() }
+                        }
                     },
                     writablePageBoundsInWindow = {
                         val layout = viewportController.currentPageLayout()
@@ -1609,7 +1640,7 @@ internal fun CanvasScreen(
                         markHistoryZoomObserved()
                         viewportController.markUserViewportInteraction()
                         canvasUiState.updateViewport(
-                                current.copy(scale = (current.scale * factor).coerceIn(minCanvasScale, 10f))
+                                current.copy(scale = (current.scale * factor).coerceIn(profileMinCanvasScale.value, 10f))
                         )
                     },
                     endViewportInteraction = {
@@ -1705,6 +1736,10 @@ internal fun CanvasScreen(
                     finally { unlock() }
                 }
                 mapOf("scale" to position.scale, "originX" to position.screenOriginDocumentX,
+                    "toolbarBoundsInWindow" to toolbarBoundsPx?.let { bounds -> surface?.let {
+                        listOf(bounds.left + it.left, bounds.top + it.top,
+                            bounds.right + it.left, bounds.bottom + it.top)
+                    } },
                     "documentMotion" to persistentLayerHostRef.value?.measurementMotionState(),
                     "originY" to position.screenOriginDocumentY, "navigationActive" to (isTransforming || viewportController.isNavigationAnimationActive()),
                     "scrollbarInteractive" to fastScrollState.interactive,
@@ -1747,6 +1782,8 @@ internal fun CanvasScreen(
                     thumbCenterY = thumbBounds.center.y,
                     thumbHeight = thumbBounds.height,
                     observedUptimeMs = SystemClock.elapsedRealtime(),
+                    visible = fastScrollState.visible,
+                    interactive = fastScrollState.interactive,
                 ),
             )
         }
@@ -1971,7 +2008,7 @@ internal fun CanvasScreen(
         DisposableEffect(retainedDocumentSession, documentDemandOwnerId) {
             onDispose {
                 retainedDocumentSession?.let { pageSession ->
-                    persistenceScope.launch {
+                    persistenceScope.launchCanvasPersistenceWork {
                         runCatching { persistenceController.flush().join() }
                         runCatching { pageSession.removeDemand(documentDemandOwnerId) }
                     }
@@ -2304,7 +2341,12 @@ internal fun CanvasScreen(
                             false
                         }
                     },
-                    onHistoryCanvasViewCreated = { historyCanvasViewRef.value = it },
+                    onHistoryCanvasViewCreated = {
+                        historyCanvasViewRef.value = it
+                        if (ProfileCanvasAutomationBridge.enabled && it != null) {
+                            ProfileCanvasAutomationBridge.observeLifecycleReference("canvas-view", it)
+                        }
+                    },
                     onLowLatencyHostCreated = { lowLatencyHostRef.value = it },
                     onInProgressViewCreated = { inkView ->
                         inProgressViewRef.value = inkView
@@ -2492,6 +2534,18 @@ internal fun CanvasScreen(
                             mathOwnsDown = false,
                             isPalmLikeTouch = isPalmLikeTouch,
                         )
+                        if (BuildConfig.DEBUG && action == CanvasPointerAction.Down) {
+                            com.lavacrafter.notes.canvas.ui.CanvasFastScrollDebugDiagnostics.publishDown(
+                                com.lavacrafter.notes.canvas.ui.CanvasFastScrollDownDebugSnapshot(
+                                    noteId = noteId, x = rawEvent.x, y = rawEvent.y,
+                                    thumbHit = fastScrollTrack.containsThumb(Offset(rawEvent.x, rawEvent.y), scrollProgress),
+                                    interactive = fastScrollState.interactive,
+                                    twoFingerOnly = twoFingerScrollOnlyEnabledState.value,
+                                    stylus = isStylusOrEraser, palm = isPalmLikeTouch,
+                                    owner = inputOwner.name, observedUptimeMs = SystemClock.elapsedRealtime(),
+                                )
+                            )
+                        }
                         if (ProfileCanvasAutomationBridge.enabled) profileLastInputObservation.set(mapOf(
                             "rawX" to rawEvent.x, "rawY" to rawEvent.y, "action" to action.name,
                             "fastScrollGutterHit" to fastScrollGutterHit, "owner" to inputOwner.name,

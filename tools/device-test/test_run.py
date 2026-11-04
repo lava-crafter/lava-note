@@ -1,11 +1,12 @@
 import importlib.util
 import copy
 import json
+import subprocess
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 
 MODULE_PATH = Path(__file__).with_name("run.py")
@@ -84,6 +85,68 @@ class TaskDraftRecoveryRunnerTest(unittest.TestCase):
 
 
 class PdfPerformanceParserTest(unittest.TestCase):
+    def test_memory_peak_excludes_fixture_wrong_pid_and_outside_measured_window(self):
+        identity = {"processId": 3009, "processStartTicks": "100", "measurementStartedAtNanos": 10_000_000_000,
+                    "measurementEndedAtNanos": 20_000_000_000}
+        def sample(pid, t, pss):
+            return {"totalPssKb": pss, "nativeHeapKb": pss // 2, "hostCommandDurationSeconds": .1,
+                    "attribution": {"identityAndClockValid": True, "processId": pid,
+                        "package": run.PROFILE_APP_PACKAGE, "deviceElapsedRealtimeMillis": t}}
+        samples = [sample(2768, 12000, 945421), sample(3009, 12000, 506952),
+                   sample(3009, 9000, 900000), sample(3009, 19950, 999000)]
+        self.assertEqual({"totalPssKb": 506952, "nativeHeapKb": 253476},
+                         run.measured_memory_peak(samples, [identity], run.PROFILE_APP_PACKAGE))
+        self.assertEqual(945421, samples[0]["totalPssKb"])  # No evidence discarded or rewritten.
+        empty = {"totalPssKb": None, "nativeHeapKb": None}
+        self.assertEqual(empty, run.measured_memory_peak(samples, [], run.PROFILE_APP_PACKAGE))
+        self.assertEqual(empty, run.measured_memory_peak(samples[:1], [identity], run.PROFILE_APP_PACKAGE))
+        for key, value in (("package", run.DEBUG_APP_PACKAGE), ("identityAndClockValid", False)):
+            s = sample(3009, 12000, 900000); s["attribution"][key] = value
+            self.assertEqual(empty, run.measured_memory_peak([s], [identity], run.PROFILE_APP_PACKAGE))
+
+    def test_memory_peak_identity_requires_real_pid_startticks_and_raw_intervals(self):
+        d = {"processId": 3009, "processStartTicks": "100", "records": [
+            {"collectionStartedAtNanos": 10, "atNanos": 11, "collectionEndedAtNanos": 12},
+            {"collectionStartedAtNanos": 20, "atNanos": 21, "collectionEndedAtNanos": 22}]}
+        self.assertEqual({"processId": 3009, "processStartTicks": "100", "measurementStartedAtNanos": 10,
+                          "measurementEndedAtNanos": 22}, run.memory_peak_identity(d))
+        for field, value in (("processId", True), ("processStartTicks", ""), ("records", []),
+                             ("records", [{"collectionStartedAtNanos": 20, "atNanos": 1, "collectionEndedAtNanos": 22}])):
+            bad = dict(d); bad[field] = value
+            self.assertIsNone(run.memory_peak_identity(bad))
+
+    def test_sampler_stop_detects_join_failure_and_preserves_error(self):
+        from unittest.mock import Mock
+        sampler = run.DeviceStatsSampler("adb", "serial")
+        sampler._thread = Mock()
+        sampler._thread.is_alive.return_value = True
+        with self.assertRaisesRegex(RuntimeError, "did not stop"):
+            sampler.stop()
+        sampler._thread.join.assert_called_once_with(timeout=run.DeviceStatsSampler.STOP_TIMEOUT_SECONDS)
+        sampler._thread.is_alive.return_value = False
+        sampler.error = "sampler command failed"
+        with self.assertRaisesRegex(RuntimeError, "command failed"):
+            sampler.stop()
+
+    def test_sampler_timeout_is_reported_and_does_not_start_the_next_command(self):
+        sampler = run.DeviceStatsSampler("adb", "serial")
+        with patch.object(run, "command", side_effect=run.subprocess.TimeoutExpired("adb", 5)) as cmd:
+            sampler._run()
+            self.assertEqual(1, cmd.call_count)
+            self.assertEqual(5.0, cmd.call_args.kwargs["timeout"])
+        with self.assertRaisesRegex(RuntimeError, "sampler command failed"):
+            sampler.stop()
+
+    def test_sampler_stop_between_commands_prevents_second_command(self):
+        sampler = run.DeviceStatsSampler("adb", "serial")
+        def stop_in_command(*args, **kwargs):
+            sampler._stop.set()
+            return run.subprocess.CompletedProcess(args, 0, "frames", "")
+        with patch.object(run, "command", side_effect=stop_in_command) as cmd:
+            sampler._run()
+        self.assertEqual(1, cmd.call_count)
+        self.assertEqual([], sampler.memory_samples())
+
     @staticmethod
     def demand(
         *,
@@ -537,6 +600,152 @@ class PdfPerformanceParserTest(unittest.TestCase):
         mem = run.parse_meminfo("Native Heap    67496    67408\n            TOTAL PSS:   271583            TOTAL RSS: 415976\n")
         self.assertEqual({"jankyFrames": 197, "totalFrames": 372}, gfx)
         self.assertEqual({"totalPssKb": 271583, "nativeHeapKb": 67496}, mem)
+
+    def test_render_memory_uses_live_stats_without_enabling_unrelated_suites(self):
+        for suite in ("render-memory", "pdf-performance", *run.PROFILE_SUITES):
+            self.assertTrue(run.should_sample_device_stats(suite))
+        for suite in ("smoke", "all", "pdf-regression"):
+            self.assertFalse(run.should_sample_device_stats(suite))
+
+    def test_memory_profile_accepts_three_batches_without_relaxing_other_focused_modes(self):
+        import sys
+        base = ["run.py", "--suite", "profile-canvas-performance", "--canvas-focused", "--iterations", "3"]
+        with patch.object(sys, "argv", base + ["--canvas-focused-kind", "memory", "--memory-panes", "3", "--memory-density", "5000"]):
+            args = run.parse_args()
+            self.assertEqual((3, 3, 5000), (args.iterations, args.memory_panes, args.memory_density))
+        with patch.object(sys, "argv", base + ["--canvas-focused-kind", "edit-cost"]), \
+                patch.object(sys, "stderr"):
+            with self.assertRaises(SystemExit): run.parse_args()
+
+    def test_memory_only_mode_requires_explicit_diagnostic_marker_and_memory_scope(self):
+        import sys
+        base = ["run.py", "--suite", "profile-canvas-performance", "--canvas-focused", "--canvas-focused-kind", "memory"]
+        with patch.object(sys, "argv", base + ["--memory-lifecycle-reference-probe", "--memory-diagnostic-mode", "memory-only"]):
+            args = run.parse_args()
+            self.assertTrue(args.memory_lifecycle_reference_probe)
+            self.assertEqual("memory-only", args.memory_diagnostic_mode)
+        for bad in (base + ["--memory-diagnostic-mode", "memory-only"],
+                    ["run.py", "--suite", "smoke", "--memory-lifecycle-reference-probe", "--memory-diagnostic-mode", "memory-only"]):
+            with patch.object(sys, "argv", bad), patch.object(sys, "stderr"):
+                with self.assertRaises(SystemExit): run.parse_args()
+
+    def test_sampler_keeps_live_memory_evidence_after_process_exit(self):
+        sampler = run.DeviceStatsSampler("adb", "serial")
+        class Result:
+            returncode = 0
+            stderr = ""
+            def __init__(self, stdout):
+                self.stdout = stdout
+        live = "Native Heap    1234    1200\nTOTAL PSS: 5678\n"
+        with patch.object(run, "command", side_effect=[Result("frames"), Result(live)]), \
+                patch.object(sampler._stop, "wait", side_effect=lambda _: sampler._stop.set()):
+            sampler._run()
+        self.assertEqual({"totalPssKb": None, "nativeHeapKb": None}, sampler.peak_memory())
+        samples = sampler.memory_samples()
+        self.assertEqual(1, len(samples))
+        self.assertEqual(5678, samples[0]["totalPssKb"])
+        self.assertGreaterEqual(samples[0]["elapsedSeconds"], 0)
+        samples[0]["totalPssKb"] = 0
+        sampler._stop.clear()
+        with patch.object(run, "command", return_value=Result("No process found for: package")), \
+                patch.object(sampler._stop, "wait", side_effect=lambda _: sampler._stop.set()):
+            sampler._run()
+        self.assertEqual(live, sampler.last_valid("meminfo.txt"))
+        self.assertEqual(5678, sampler.memory_samples()[0]["totalPssKb"])
+        self.assertEqual(1, len(sampler.memory_samples()))
+
+    def test_sampler_freezes_the_selected_workload_package_not_the_import_default(self):
+        for package in (run.DEBUG_APP_PACKAGE, run.PROFILE_APP_PACKAGE):
+            with self.subTest(package=package):
+                with patch.object(run, "APP_PACKAGE", package):
+                    sampler = run.DeviceStatsSampler("adb", "serial")
+                other = run.PROFILE_APP_PACKAGE if package == run.DEBUG_APP_PACKAGE else run.DEBUG_APP_PACKAGE
+                result = type("Result", (), {"returncode": 0, "stdout": "No process found", "stderr": ""})()
+                with patch.object(run, "APP_PACKAGE", other), \
+                        patch.object(run, "command", return_value=result) as command, \
+                        patch.object(sampler._stop, "wait", side_effect=lambda _: sampler._stop.set()):
+                    sampler._run()
+                self.assertEqual([
+                    call("adb", "serial", "shell", "dumpsys", "gfxinfo", package, check=False, timeout=5.0),
+                    call("adb", "serial", "shell", "dumpsys", "meminfo", "--local", package, check=False, timeout=5.0),
+                ], command.call_args_list)
+
+    def test_meminfo_collection_never_enters_the_measured_app_gc_path(self):
+        self.assertEqual(("shell", "dumpsys", "meminfo", "--local"), run.MEMINFO_DUMP_ARGS)
+        self.assertEqual(run.MEMINFO_DUMP_ARGS, run.DeviceStatsSampler._COMMANDS["meminfo.txt"])
+        # Final collection must use the same guarded mode as periodic sampling.
+        source = Path(run.__file__).read_text(encoding="utf-8")
+        self.assertIn('"meminfo.txt": (*MEMINFO_DUMP_ARGS, APP_PACKAGE)', source)
+        self.assertNotIn('("shell", "dumpsys", "meminfo", APP_PACKAGE)', source)
+
+    def test_local_meminfo_preserves_pss_without_treating_unavailable_heap_as_zero(self):
+        local = "Native Heap 70777 70752 8 10 74104 0 0 0\nTOTAL PSS: 222882 TOTAL RSS: 372904\n"
+        self.assertEqual({"totalPssKb": 222882, "nativeHeapKb": 70777}, run.parse_meminfo(local))
+
+    def _local_attribution_dump(self, package=None):
+        package = package or run.PROFILE_APP_PACKAGE
+        return ("Applications Memory Usage (in Kilobytes):\nUptime: 2000 Realtime: 3000\n"
+                f"** MEMINFO in pid 123 [{package}] **\n"
+                "Native Heap 70777 70752 8 10 74104 0 0 0\n"
+                "\n App Summary\n Pss(KB) Rss(KB)\n"
+                "Java Heap: 300 400\nNative Heap: 70752 74104\nCode: 10 20\n"
+                "Stack: 5 6\nGraphics: 200 200\nPrivate Other: 100\nSystem: 90\n"
+                "TOTAL PSS: 71457 TOTAL RSS: 74830 TOTAL SWAP PSS: 0\n")
+
+    def test_local_attribution_preserves_identity_elapsed_realtime_categories_and_zero_swap(self):
+        parsed = run.parse_local_meminfo_attribution(self._local_attribution_dump(), run.PROFILE_APP_PACKAGE)
+        self.assertTrue(parsed["identityAndClockValid"])
+        self.assertEqual((123, run.PROFILE_APP_PACKAGE, 2000, 3000), tuple(parsed[k] for k in
+            ("processId", "package", "deviceUptimeMillis", "deviceElapsedRealtimeMillis")))
+        self.assertEqual({"javaHeapPssKb": 300, "nativeHeapSummaryPssKb": 70752,
+            "codePssKb": 10, "stackPssKb": 5, "graphicsPssKb": 200,
+            "privateOtherPssKb": 100, "systemPssKb": 90, "totalPssKb": 71457,
+            "totalSwapPssKb": 0}, parsed["categories"])
+        self.assertEqual([], parsed["missingCategories"])
+        self.assertNotIn("nativeHeapAllocatedBytes", parsed)
+
+    def test_local_attribution_missing_identity_clock_and_categories_are_not_zero(self):
+        parsed = run.parse_local_meminfo_attribution("Native Heap 1 0 0\nTOTAL PSS: 2\n", run.PROFILE_APP_PACKAGE)
+        self.assertFalse(parsed["identityAndClockValid"])
+        self.assertIsNone(parsed["processId"])
+        self.assertIsNone(parsed["deviceElapsedRealtimeMillis"])
+        self.assertTrue(all(value is None for value in parsed["categories"].values()))
+
+    def test_local_attribution_rejects_wrong_package_multiple_processes_and_invalid_clock(self):
+        text = self._local_attribution_dump()
+        for changed in (text.replace(run.PROFILE_APP_PACKAGE, run.DEBUG_APP_PACKAGE),
+                        text + f"** MEMINFO in pid 124 [{run.PROFILE_APP_PACKAGE}] **\n",
+                        text.replace("Realtime: 3000", "Realtime: 1"),
+                        text + "Uptime: 2000 Realtime: 3000\n"):
+            with self.subTest(changed=changed):
+                parsed = run.parse_local_meminfo_attribution(changed, run.PROFILE_APP_PACKAGE)
+                self.assertFalse(parsed["identityAndClockValid"])
+
+    def test_local_attribution_never_uses_native_table_pss_as_summary_or_missing_swap(self):
+        text = self._local_attribution_dump().replace("Native Heap: 70752 74104\n", "")
+        text = text.replace(" TOTAL SWAP PSS: 0", "")
+        parsed = run.parse_local_meminfo_attribution(text, run.PROFILE_APP_PACKAGE)
+        self.assertIsNone(parsed["categories"]["nativeHeapSummaryPssKb"])
+        self.assertIsNone(parsed["categories"]["totalSwapPssKb"])
+        self.assertEqual(71457, parsed["categories"]["totalPssKb"])
+
+    def test_sampler_adds_local_attribution_without_extra_commands_and_returns_isolated_copy(self):
+        with patch.object(run, "APP_PACKAGE", run.PROFILE_APP_PACKAGE):
+            sampler = run.DeviceStatsSampler("adb", "serial")
+        results = [type("Result", (), {"returncode": 0, "stdout": value, "stderr": ""})()
+                   for value in ("frames", self._local_attribution_dump())]
+        with patch.object(run, "command", side_effect=results) as command, \
+                patch.object(sampler._stop, "wait", side_effect=lambda _: sampler._stop.set()):
+            sampler._run()
+        self.assertEqual(2, command.call_count)
+        self.assertEqual(call("adb", "serial", "shell", "dumpsys", "meminfo", "--local",
+                              run.PROFILE_APP_PACKAGE, check=False, timeout=5.0), command.call_args_list[-1])
+        samples = sampler.memory_samples()
+        self.assertGreaterEqual(samples[0]["hostCommandDurationSeconds"], 0)
+        self.assertEqual(123, samples[0]["attribution"]["processId"])
+        samples[0]["attribution"]["categories"]["totalPssKb"] = 0
+        self.assertEqual(71457, sampler.memory_samples()[0]["attribution"]["categories"]["totalPssKb"])
+        self.assertEqual({"totalPssKb": 71457, "nativeHeapKb": 70777}, sampler.peak_memory())
 
     def test_event_parser_aggregates_benchmark_samples_and_selects_policy(self):
         lines = []
@@ -1460,6 +1669,31 @@ class ProfileDeviceIdentityGuardTest(unittest.TestCase):
 
 
 class ProfileMeasurementJournalTest(unittest.TestCase):
+    def test_partial_pull_keeps_valid_downloaded_parts_and_does_not_reuse_stale_parts(self):
+        original = ProfileCanvasPerformanceParserTest.measurement()
+        source = f"/sdcard/Android/data/{run.PROFILE_APP_PACKAGE}/files/joint-measurement-r-1.json"
+        calls = []
+        def collect(_adb, _serial, *args, **kwargs):
+            calls.append(args)
+            self.assertIn("timeout", kwargs)
+            self.assertLessEqual(kwargs["timeout"], 30)
+            if args[0] == "shell": self.assertLessEqual(kwargs["timeout"], 15)
+            if args == ("shell", "cat", source):
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"checkpointVersion": 1, "segmentCount": 2}), stderr="")
+            if args[0] == "pull":
+                (Path(args[-1]) / source.replace(".json", "-part-00001.json").rsplit("/", 1)[-1]).write_text(json.dumps(original))
+                return SimpleNamespace(returncode=1, stdout="one copied", stderr="device disconnected")
+            self.assertEqual(source.replace(".json", "-part-00002.json"), args[-1])
+            return SimpleNamespace(returncode=1, stdout="", stderr="device offline")
+        with tempfile.TemporaryDirectory() as directory, patch.object(run, "command", side_effect=collect):
+            artifact = Path(directory) / "measurement.json"
+            journal = artifact.with_name("measurement-journal"); journal.mkdir()
+            (journal / source.replace(".json", "-part-00002.json").rsplit("/", 1)[-1]).write_text(json.dumps(original))
+            merged, error = run._retrieve_profile_measurement("adb", "serial", {"measurementPath": source}, "r", 1, artifact)
+            self.assertEqual("missing_measurement_part_00002", error)
+            self.assertEqual(original["frames"], merged["frames"])
+            self.assertTrue(artifact.with_name("measurement-part-00001.json").is_file())
+
     def test_mixed_schema_versions_cannot_be_merged_into_one_measurement(self):
         first = ProfileCanvasPerformanceParserTest.measurement()
         second = json.loads(json.dumps(first)); second["schemaVersion"] = 2
@@ -1547,6 +1781,83 @@ class ProfileMeasurementJournalTest(unittest.TestCase):
                 )
             self.assertIsNone(value)
             self.assertEqual("malformed_measurement_manifest", error)
+
+    def test_manifest_timeout_is_explicit_and_bounded(self):
+        event = {"measurementPath": f"/sdcard/Android/data/{run.PROFILE_APP_PACKAGE}/files/joint-measurement-r-1.json"}
+        def timeout(*_args, **kwargs):
+            self.assertEqual(15, kwargs["timeout"])
+            raise subprocess.TimeoutExpired("adb", kwargs["timeout"])
+        with patch.object(run, "command", side_effect=timeout):
+            value, error = run._retrieve_profile_measurement("adb", "serial", event, "r", 1, Path(tempfile.gettempdir()) / "timeout.json")
+        self.assertIsNone(value)
+        self.assertEqual("measurement_manifest_retrieval_timeout", error)
+
+    def test_pull_timeout_preserves_arrived_parts_and_stops_further_commands(self):
+        original = ProfileCanvasPerformanceParserTest.measurement()
+        source = f"/sdcard/Android/data/{run.PROFILE_APP_PACKAGE}/files/joint-measurement-r-1.json"
+        calls = []
+        def collect(_adb, _serial, *args, **kwargs):
+            calls.append(args)
+            if args[0] == "shell":
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"checkpointVersion": 1, "segmentCount": 2}), stderr="")
+            self.assertEqual(30, kwargs["timeout"])
+            (Path(args[-1]) / source.replace(".json", "-part-00001.json").rsplit("/", 1)[-1]).write_text(json.dumps(original))
+            raise subprocess.TimeoutExpired("adb", kwargs["timeout"])
+        with tempfile.TemporaryDirectory() as directory, patch.object(run, "command", side_effect=collect):
+            artifact = Path(directory) / "timeout.json"
+            value, error = run._retrieve_profile_measurement("adb", "serial", {"measurementPath": source}, "r", 1, artifact)
+            self.assertEqual("measurement_part_00002_retrieval_timeout", error)
+            self.assertEqual(original["frames"], value["frames"])
+            self.assertTrue(artifact.is_file())
+        self.assertEqual(2, len(calls))
+
+    def test_total_budget_exhaustion_prevents_next_adb_command(self):
+        source = f"/sdcard/Android/data/{run.PROFILE_APP_PACKAGE}/files/joint-measurement-r-1.json"
+        response = SimpleNamespace(returncode=0, stdout=json.dumps({"checkpointVersion": 1, "segmentCount": 2}), stderr="")
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(run, "command", return_value=response) as command, \
+                patch.object(run.time, "monotonic", side_effect=[0, 1, 121]):
+            value, error = run._retrieve_profile_measurement("adb", "serial", {"measurementPath": source}, "r", 1, Path(directory) / "timeout.json")
+            self.assertIsNone(value)
+            self.assertEqual("measurement_part_00001_retrieval_timeout", error)
+            self.assertEqual(1, command.call_count)
+
+    def test_pull_timeout_is_not_success_even_when_all_parts_arrive(self):
+        original = ProfileCanvasPerformanceParserTest.measurement()
+        source = f"/sdcard/Android/data/{run.PROFILE_APP_PACKAGE}/files/joint-measurement-r-1.json"
+        def collect(_adb, _serial, *args, **kwargs):
+            if args[0] == "shell":
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"checkpointVersion": 1, "segmentCount": 1}), stderr="")
+            (Path(args[-1]) / source.replace(".json", "-part-00001.json").rsplit("/", 1)[-1]).write_text(json.dumps(original))
+            raise subprocess.TimeoutExpired("adb", kwargs["timeout"])
+        with tempfile.TemporaryDirectory() as directory, patch.object(run, "command", side_effect=collect):
+            value, error = run._retrieve_profile_measurement("adb", "serial", {"measurementPath": source}, "r", 1, Path(directory) / "timeout.json")
+            self.assertEqual(original["frames"], value["frames"])
+            self.assertEqual("measurement_journal_retrieval_timeout", error)
+
+    def test_large_journal_uses_bounded_compressed_transport_with_original_validation(self):
+        import io
+        import tarfile
+        original = ProfileCanvasPerformanceParserTest.measurement()
+        source = f"/sdcard/Android/data/{run.PROFILE_APP_PACKAGE}/files/joint-measurement-r-1.json"
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+            for index in range(1, 33):
+                data = json.dumps(original).encode()
+                member = tarfile.TarInfo(f"joint-measurement-r-1-part-{index:05d}.json")
+                member.size = len(data)
+                archive.addfile(member, io.BytesIO(data))
+        def collect(_adb, _serial, *args, **kwargs):
+            if args[0] == "shell":
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"checkpointVersion": 1, "segmentCount": 32}), stderr="")
+            self.assertEqual(("exec-out", "tar", "-czf"), args[:3])
+            self.assertFalse(kwargs["text"])
+            self.assertLessEqual(kwargs["timeout"], 90)
+            return SimpleNamespace(returncode=0, stdout=buffer.getvalue(), stderr=b"")
+        with tempfile.TemporaryDirectory() as directory, patch.object(run, "command", side_effect=collect):
+            value, error = run._retrieve_profile_measurement("adb", "s", {"measurementPath": source}, "r", 1, Path(directory) / "large.json")
+            self.assertIsNone(error)
+            self.assertEqual(original["frames"], value["frames"])
 
 
 if __name__ == "__main__":

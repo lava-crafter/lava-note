@@ -1,0 +1,68 @@
+package com.lavacrafter.notes.ink.history
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Matrix
+import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.lavacrafter.notes.data.PointData
+import com.lavacrafter.notes.data.StrokeData
+import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.manager.StrokeManager
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertNotSame
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Real SDK scratch reuse: independent immutable output and pixels, never a memory verdict. */
+@RunWith(AndroidJUnit4::class)
+class StrokeRebuildBatchDeviceTest {
+    @Test fun batchResetPreservesBrushInputsShapeAndPixelsAfterFurtherRebuilds() {
+        val manager = StrokeManager()
+        val data = (1..40).map { id ->
+            StrokeData(id = id, points = listOf(
+                PointData(8f + id, 8f + id, .3f, 0),
+                PointData(40f + id, 18f + id, .9f, 8),
+                PointData(65f + id, 28f + id, .6f, 24)),
+                color = if (id % 2 == 0) 0x802060c0.toInt() else 0xff204020.toInt(),
+                width = if (id % 3 == 0) 4f else 1.5f, toolType = if (id % 3 == 0) 1 else 0,
+                pageIndex = 0, pageId = 19L)
+        }
+        val expected = data.map { checkNotNull(manager.buildStrokeFromData(it)) }
+        val actual = manager.rebuildStrokeBatch { rebuild ->
+            val outputs = data.map { checkNotNull(rebuild(it)) }
+            // Reuse/clear after obtaining outputs must not mutate their native meshes.
+            repeat(100) { checkNotNull(rebuild(data[it % data.size].copy(id = 100 + it))) }
+            outputs
+        }
+        actual.zip(expected).forEach { (a, e) ->
+            assertEquals(manager.toStrokeData(e), manager.toStrokeData(a))
+            assertEquals(e.bounds, a.bounds)
+            assertFalse(a.inkStroke === e.inkStroke)
+        }
+        val sameParameters = actual.groupBy { it.brush }
+        sameParameters.values.forEach { strokes ->
+            strokes.forEach { assertSame(strokes.first().inkStroke.brush, it.inkStroke.brush) }
+        }
+        // Ended load scratch must not become a hidden cross-load brush owner.
+        val nextBatch = manager.rebuildStrokeBatch { rebuild -> checkNotNull(rebuild(data.first())) }
+        assertNotSame(actual.first().inkStroke.brush, nextBatch.inkStroke.brush)
+        val expectedPixels = raster(expected)
+        val actualPixels = raster(actual)
+        assertTrue("comparison must contain actual Ink", expectedPixels.any { it != 0 })
+        assertTrue("batch scratch changed current pixels", expectedPixels.contentEquals(actualPixels))
+    }
+
+    private fun raster(strokes: List<Stroke>): IntArray {
+        val bitmap = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(bitmap)
+            val renderer = CanvasStrokeRenderer.create()
+            strokes.forEach { renderer.draw(canvas, it.inkStroke, Matrix()) }
+            return IntArray(128 * 128).also { bitmap.getPixels(it, 0, 128, 0, 0, 128, 128) }
+        } finally { bitmap.recycle() }
+    }
+}

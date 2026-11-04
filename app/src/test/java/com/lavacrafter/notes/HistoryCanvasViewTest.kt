@@ -509,6 +509,46 @@ class HistoryCanvasViewTest {
     }
 
     @Test
+    fun fastScrollSettleRunnableAfterDetachDoesNotScheduleViewportWork() {
+        val view = testHistoryCanvasView()
+        view.initData(DrawingData())
+        view.canvasDimensions = Size(100, 10_000)
+        view.viewportRect = RectF(0f, 0f, 100f, 100f)
+        view.viewportRect = RectF(0f, 10_000f, 100f, 10_100f)
+        setPrivateLong(view, "lastViewportRectSampleUptimeMs", SystemClock.uptimeMillis() - 200L)
+
+        HistoryCanvasView::class.java.getDeclaredMethod("onDetachedFromWindow").apply {
+            isAccessible = true
+        }.invoke(view)
+        assertFalse(getPrivateBoolean(view, "pendingFastScrollSettle"))
+        assertFalse(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
+
+        runPrivateRunnable(view, "fastScrollSettleRunnable")
+
+        assertFalse(getPrivateBoolean(view, "pendingFastScrollSettle"))
+        assertFalse(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
+    }
+
+    @Test
+    fun fastScrollSettleRunnableAfterRenderingDeactivationDoesNotScheduleViewportWork() {
+        val view = testHistoryCanvasView()
+        view.initData(DrawingData())
+        view.canvasDimensions = Size(100, 10_000)
+        view.viewportRect = RectF(0f, 0f, 100f, 100f)
+        view.viewportRect = RectF(0f, 10_000f, 100f, 10_100f)
+        setPrivateLong(view, "lastViewportRectSampleUptimeMs", SystemClock.uptimeMillis() - 200L)
+
+        view.setRenderingActive(false)
+        assertFalse(getPrivateBoolean(view, "pendingFastScrollSettle"))
+        assertFalse(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
+
+        runPrivateRunnable(view, "fastScrollSettleRunnable")
+
+        assertFalse(getPrivateBoolean(view, "pendingFastScrollSettle"))
+        assertFalse(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
+    }
+
+    @Test
     fun stableRenderScaleApplyRunnableDefersWithoutPollingWhileHoldRemainsActive() {
         val view = testHistoryCanvasView()
 
@@ -1170,6 +1210,134 @@ class HistoryCanvasViewTest {
         assertTrue(prepared.historyCoverageReuseContextSignature?.isNotEmpty() == true)
         assertTrue(completionWakeupReceived)
     }
+
+    @Test
+    fun historyTileCachedWorkerCallbackIsDeliveredOnMainOnce() {
+        val renderer = RecordingDemandHistoryRenderer()
+        val view = testHistoryCanvasView(renderer)
+        view.applyRenderInputs(renderInputs(DrawingData()))
+        view.layout(0, 0, 100, 100)
+        invokePrivate(view, "onDraw", Canvas::class.java, Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)))
+        val prepared = renderer.preparedStates.single()
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        activity.setContentView(view)
+        var updates = 0
+        val token = com.lavacrafter.notes.performance.RenderNotificationToken("ink", "owner", 0L, 1L)
+        view.onHistorySnapshotUiUpdate = {
+            assertSame(Looper.getMainLooper(), Looper.myLooper())
+            assertEquals(token, com.lavacrafter.notes.performance.RenderNotificationProbe.current())
+            updates++
+        }
+        try {
+            historyCallbackWorker {
+                com.lavacrafter.notes.performance.RenderNotificationProbe.trace(token) {
+                    prepared.onHistoryTileCached?.invoke(historyTileCachedEvent(prepared))
+                }
+            }
+            assertEquals(0, updates)
+            assertTrue(hasHistoryCallback(view))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(1, updates)
+            assertNull(com.lavacrafter.notes.performance.RenderNotificationProbe.current())
+        } finally { activity.finish() }
+    }
+
+    @Test
+    fun detachBeforeMainDrainCancelsHistoryTileCachedOwnerCallback() {
+        val renderer = RecordingDemandHistoryRenderer()
+        val view = testHistoryCanvasView(renderer)
+        view.applyRenderInputs(renderInputs(DrawingData()))
+        view.layout(0, 0, 100, 100)
+        invokePrivate(view, "onDraw", Canvas::class.java, Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)))
+        val prepared = renderer.preparedStates.single()
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        activity.setContentView(view)
+        var updates = 0
+        view.onHistorySnapshotUiUpdate = { updates++ }
+        try {
+            historyCallbackWorker { prepared.onHistoryTileCached?.invoke(historyTileCachedEvent(prepared)) }
+            assertTrue(hasHistoryCallback(view))
+            activity.setContentView(View(activity))
+            assertFalse("Detach must remove the retaining message", hasHistoryCallback(view))
+            assertNull(view.onHistorySnapshotUiUpdate)
+            // Even a stale binding must not reopen a retired renderer's delivery.
+            view.onHistorySnapshotUiUpdate = { updates++ }
+            prepared.onHistoryTileCached?.invoke(historyTileCachedEvent(prepared))
+            historyCallbackWorker { prepared.onHistoryTileCached?.invoke(historyTileCachedEvent(prepared)) }
+            assertFalse(hasHistoryCallback(view))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(0, updates)
+        } finally { activity.finish() }
+    }
+
+    @Test
+    fun closingHistoryCallbackOwnerDoesNotCancelAnotherViewsDelivery() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val root = android.widget.LinearLayout(activity)
+        activity.setContentView(root)
+        fun fixture(): Pair<HistoryCanvasView, InkHistoryRenderState> {
+            val renderer = RecordingDemandHistoryRenderer()
+            val view = testHistoryCanvasView(renderer)
+            view.applyRenderInputs(renderInputs(DrawingData()))
+            view.layout(0, 0, 100, 100)
+            invokePrivate(view, "onDraw", Canvas::class.java, Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)))
+            root.addView(view)
+            return view to renderer.preparedStates.single()
+        }
+        val (closed, oldState) = fixture()
+        val (active, currentState) = fixture()
+        var deliveries = 0
+        active.onHistorySnapshotUiUpdate = { deliveries++ }
+        try {
+            historyCallbackWorker {
+                oldState.onHistoryTileCached?.invoke(historyTileCachedEvent(oldState))
+                currentState.onHistoryTileCached?.invoke(historyTileCachedEvent(currentState))
+            }
+            root.removeView(closed)
+            assertFalse(hasHistoryCallback(closed))
+            assertTrue(hasHistoryCallback(active))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(1, deliveries)
+            active.setRenderingActive(false)
+            currentState.onHistoryTileCached?.invoke(historyTileCachedEvent(currentState))
+            assertEquals(1, deliveries)
+            active.setRenderingActive(true)
+            currentState.onHistoryTileCached?.invoke(historyTileCachedEvent(currentState))
+            assertEquals(2, deliveries)
+        } finally { activity.finish() }
+    }
+
+    private fun hasHistoryCallback(view: HistoryCanvasView): Boolean {
+        val handler = (HistoryCanvasView::class.java.getDeclaredField("historyCallbackHandler\$delegate")
+            .apply { isAccessible = true }.get(null) as Lazy<*>).value as android.os.Handler
+        val token = HistoryCanvasView::class.java.getDeclaredField("historyCallbackToken")
+            .apply { isAccessible = true }.get(view)
+        return handler.hasMessages(0, token)
+    }
+
+    private fun historyCallbackWorker(block: () -> Unit) {
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+        val worker = Thread { try { block() } catch (error: Throwable) { failure.set(error) } }
+        worker.start()
+        worker.join(5_000)
+        assertFalse("Worker must not wait for Main", worker.isAlive)
+        failure.get()?.let { throw AssertionError("Worker failed", it) }
+    }
+
+    private fun historyTileCachedEvent(prepared: InkHistoryRenderState) = HistoryTileCachedEvent(
+        requestClass = HistoryRenderRequestClass.VisibleExact,
+        anchorGeneration = prepared.historyCoverageAnchorGeneration,
+        sceneGeneration = prepared.sceneGeneration,
+        contentRevision = prepared.contentRevision,
+        noteId = prepared.noteId,
+        branchId = prepared.activeBranchId,
+        reuseContextSignature = prepared.historyCoverageReuseContextSignature,
+        pageId = 0L,
+        scaleBucketBits = 1f.toBits(),
+        tileX = 0,
+        tileY = 0,
+        affectsCurrentPresentation = true,
+    )
 
     @Test
     fun coordinatedHistoryDrawPreparesNewContentBeforePresentingButDoesNotReplanPan() {

@@ -5,12 +5,265 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.ArrayDeque
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RenderMemoryAllocatorTest {
+    @Test
+    fun protectedInfeasibleHeadDoesNotBlockSmallerFeasibleWaiter() {
+        val allocator = RenderMemoryAllocator(100, transitionHeadroomBytes = 0)
+        val holder = allocator.registerConsumer("protected")
+        val protected = (holder.reserve(request("protected", 80).copy(
+            residency = RenderMemoryAllocator.Residency.RESIDENT, reclaimable = false)) as
+            RenderMemoryAllocator.Reservation.Granted).lease
+        val notifications = AtomicLong()
+        val first = allocator.registerConsumer("large", RenderMemoryAllocator.ConsumerCallbacks(
+            onBudgetAvailable = { notifications.incrementAndGet() }))
+        val second = allocator.registerConsumer("small")
+        assertTrue(first.reserve(request("large", 40)) is RenderMemoryAllocator.Reservation.Denied)
+        val small = second.reserve(request("small", 10)) as RenderMemoryAllocator.Reservation.Granted
+        assertEquals(90L, allocator.snapshot().grantedBytes)
+        assertEquals(0L, notifications.get())
+        holder.release(protected)
+        assertEquals(1L, notifications.get())
+        val large = first.reserve(request("large", 40)) as RenderMemoryAllocator.Reservation.Granted
+        first.release(large.lease); second.release(small.lease)
+        holder.close(); first.close(); second.close()
+        assertEquals(0L, allocator.snapshot().grantedBytes)
+    }
+
+    @Test
+    fun temporarilyInFlightHeadRemainsQueuedAndRegainsTurnAfterRelease() {
+        val allocator = RenderMemoryAllocator(100, transitionHeadroomBytes = 0)
+        val holder = allocator.registerConsumer("worker")
+        val inFlight = (holder.reserve(request("worker", 80)) as RenderMemoryAllocator.Reservation.Granted).lease
+        val first = allocator.registerConsumer("large")
+        val second = allocator.registerConsumer("small")
+        assertTrue(first.reserve(request("large", 40)) is RenderMemoryAllocator.Reservation.Denied)
+        val small = second.reserve(request("small", 10)) as RenderMemoryAllocator.Reservation.Granted
+        holder.release(inFlight)
+        assertTrue(second.reserve(request("small", 10)) is RenderMemoryAllocator.Reservation.Denied)
+        val large = first.reserve(request("large", 40)) as RenderMemoryAllocator.Reservation.Granted
+        first.release(large.lease); second.release(small.lease)
+        first.close(); second.close(); holder.close()
+    }
+
+    @Test
+    fun observedReservationPeakSurvivesResizeAndPhysicalRelease() {
+        val allocator = RenderMemoryAllocator(100)
+        val owner = allocator.registerConsumer("peak")
+        val first = (owner.reserve(request("peak", 40)) as RenderMemoryAllocator.Reservation.Granted).lease
+        val second = (owner.reserve(request("peak", 20)) as RenderMemoryAllocator.Reservation.Granted).lease
+        assertEquals(60L, allocator.snapshot().peakGrantedBytes)
+        assertTrue(owner.resize(second, 50))
+        assertEquals(90L, allocator.snapshot().peakGrantedBytes)
+        assertTrue(owner.resize(second, 10))
+        owner.release(first); owner.release(second); owner.close()
+        assertEquals(0L, allocator.snapshot().grantedBytes)
+        assertEquals(90L, allocator.snapshot().peakGrantedBytes)
+    }
+
+    @Test
+    fun retiringDisplayProtectionWakesEligibleWaiterToReclaimRedundantResidentPixels() {
+        val allocator = RenderMemoryAllocator(100)
+        lateinit var owner: RenderMemoryAllocator.ConsumerHandle
+        lateinit var lease: RenderMemoryAllocator.Lease
+        owner = allocator.registerConsumer("display", RenderMemoryAllocator.ConsumerCallbacks(
+            onReclaim = { reclaim -> if (lease.id in reclaim.leaseIds) owner.release(lease) }))
+        val protected = request("display", 100, RenderMemoryAllocator.Priority.OLD_BUCKET)
+            .copy(residency = RenderMemoryAllocator.Residency.RESIDENT, reclaimable = false)
+        lease = (owner.reserve(protected) as RenderMemoryAllocator.Reservation.Granted).lease
+        val notifications = ArrayDeque<Long>()
+        val waiter = allocator.registerConsumer("repair", RenderMemoryAllocator.ConsumerCallbacks(
+            onBudgetAvailable = { notifications.add(it) }))
+        assertTrue(waiter.reserve(request("repair", 100)) is RenderMemoryAllocator.Reservation.Denied)
+        assertTrue(notifications.isEmpty())
+        // Actual replacement has drawn, but the redundant source remains in spare local cache.
+        // No pixels were physically released; a retry can now legitimately reclaim them.
+        val redundant = protected.copy(reclaimable = true)
+        assertTrue(owner.retag(lease, redundant))
+        assertEquals("new reclaim eligibility must wake the waiting owner", 1, notifications.size)
+        val generation = allocator.snapshot().generation
+        repeat(5) { assertTrue(owner.retag(lease, redundant)) }
+        assertEquals("unchanged tags are not new budget generations", generation, allocator.snapshot().generation)
+        assertEquals(1, notifications.size)
+        val replacement = waiter.reserve(request("repair", 100)) as RenderMemoryAllocator.Reservation.Granted
+        waiter.release(replacement.lease)
+        owner.close(); waiter.close()
+        assertEquals(0L, allocator.snapshot().grantedBytes)
+    }
+
+    @Test
+    fun fifoWaitersCannotBeBargedAndEachGetsOneTurn() {
+        val allocator = RenderMemoryAllocator(100)
+        val callbacks = ArrayDeque<() -> Unit>()
+        val holder = allocator.registerConsumer("holder")
+        val held = (holder.reserve(request("holder", 100)) as RenderMemoryAllocator.Reservation.Granted).lease
+        fun waiter(owner: String) = allocator.registerConsumer(owner,
+            RenderMemoryAllocator.ConsumerCallbacks(onBudgetAvailable = { callbacks.add { } }))
+        val first = waiter("first")
+        val second = waiter("second")
+        val r1 = request("first", 100)
+        val r2 = request("second", 100)
+        assertTrue(first.reserve(r1) is RenderMemoryAllocator.Reservation.Denied)
+        assertTrue(second.reserve(r2) is RenderMemoryAllocator.Reservation.Denied)
+
+        holder.release(held)
+        assertEquals(1, callbacks.size)
+        val barging = holder.reserve(request("holder", 100)) as RenderMemoryAllocator.Reservation.Denied
+        assertEquals(RenderMemoryAllocator.DeniedReason.OWNER_TURN_PENDING, barging.reason)
+        val firstLease = (first.reserve(r1) as RenderMemoryAllocator.Reservation.Granted).lease
+        assertTrue(second.reserve(r2) is RenderMemoryAllocator.Reservation.Denied)
+        // Only the eligible first owner is notified until it takes its turn.
+        assertEquals(1, callbacks.size)
+        first.release(firstLease)
+        assertTrue(second.reserve(r2) is RenderMemoryAllocator.Reservation.Granted)
+    }
+
+    @Test
+    fun changedImpossibleWaiterCannotStrandTheNextOwner() {
+        val allocator = RenderMemoryAllocator(100)
+        val holder = allocator.registerConsumer("holder")
+        val held = (holder.reserve(request("holder", 100)) as RenderMemoryAllocator.Reservation.Granted).lease
+        val first = allocator.registerConsumer("first")
+        val notifications = AtomicLong()
+        val second = allocator.registerConsumer("second", RenderMemoryAllocator.ConsumerCallbacks(
+            onBudgetAvailable = { notifications.incrementAndGet() }))
+        assertTrue(first.reserve(request("first", 50)) is RenderMemoryAllocator.Reservation.Denied)
+        assertTrue(second.reserve(request("second", 50)) is RenderMemoryAllocator.Reservation.Denied)
+        val impossible = first.reserve(request("first", 101)) as RenderMemoryAllocator.Reservation.Denied
+        assertEquals(RenderMemoryAllocator.DeniedReason.REQUEST_EXCEEDS_CAP, impossible.reason)
+        holder.release(held)
+        assertEquals(1L, notifications.get())
+        val granted = second.reserve(request("second", 50)) as RenderMemoryAllocator.Reservation.Granted
+        second.release(granted.lease)
+        assertEquals(0L, allocator.snapshot().grantedBytes)
+    }
+
+    @Test
+    fun declaredNextReplacementReservesItsBoundRatherThanAFixedPercentage() {
+        val allocator = RenderMemoryAllocator(100, transitionHeadroomBytes = 5)
+        val history = allocator.registerConsumer("history")
+        val pdf = allocator.registerConsumer("pdf")
+        history.publishWorkingSet(listOf(workingSet("history", 30).copy(
+            priority = RenderMemoryAllocator.Priority.TRANSITION_HEADROOM)))
+        pdf.publishWorkingSet(listOf(workingSet("pdf", 20).copy(
+            priority = RenderMemoryAllocator.Priority.TRANSITION_HEADROOM)))
+        val speculative = allocator.registerConsumer("spec")
+        val spare = (speculative.reserve(request("spec", 50, RenderMemoryAllocator.Priority.SPECULATIVE)) as
+            RenderMemoryAllocator.Reservation.Granted).lease
+        assertTrue(speculative.reserve(request("spec", 1, RenderMemoryAllocator.Priority.SPECULATIVE)) is
+            RenderMemoryAllocator.Reservation.Denied)
+        val inkOutput = (history.reserve(request("history", 30)) as RenderMemoryAllocator.Reservation.Granted).lease
+        val pdfOutput = (pdf.reserve(request("pdf", 20)) as RenderMemoryAllocator.Reservation.Granted).lease
+        assertEquals(100L, allocator.snapshot().grantedBytes)
+        speculative.cancelWaitingReservation()
+        speculative.release(spare)
+        history.release(inkOutput)
+        pdf.release(pdfOutput)
+        assertEquals(0L, allocator.snapshot().grantedBytes)
+    }
+
+    @Test
+    fun waitingAdmissionSkipsHigherPriorityFirstAndStaleHeadIsRemoved() {
+        val allocator = RenderMemoryAllocator(100)
+        val pending = ArrayDeque<() -> Unit>()
+        val holder = allocator.registerConsumer("holder")
+        val held = (holder.reserve(request("holder", 100)) as RenderMemoryAllocator.Reservation.Granted).lease
+        fun handle(owner: String) = allocator.registerConsumer(owner,
+            RenderMemoryAllocator.ConsumerCallbacks(onBudgetAvailable = { pending.add { } }))
+        val low = handle("low")
+        val high = handle("high")
+        val lowRequest = request("low", 100, RenderMemoryAllocator.Priority.SPECULATIVE)
+        val highRequest = request("high", 100)
+        assertTrue(low.reserve(lowRequest) is RenderMemoryAllocator.Reservation.Denied)
+        assertTrue(high.reserve(highRequest) is RenderMemoryAllocator.Reservation.Denied)
+        holder.release(held)
+        val highLease = (high.reserve(highRequest) as RenderMemoryAllocator.Reservation.Granted).lease
+        assertTrue(low.reserve(lowRequest) is RenderMemoryAllocator.Reservation.Denied)
+        high.release(highLease)
+        assertTrue(low.reserve(lowRequest) is RenderMemoryAllocator.Reservation.Granted)
+    }
+
+    @Test
+    fun staleWorkingSetWaiterAndImpossibleRequestDoNotBlockAdmission() {
+        val allocator = RenderMemoryAllocator(100)
+        val callbacks = ArrayDeque<() -> Unit>()
+        val holder = allocator.registerConsumer("holder")
+        val held = (holder.reserve(request("holder", 100)) as RenderMemoryAllocator.Reservation.Granted).lease
+        val stale = allocator.registerConsumer("stale", RenderMemoryAllocator.ConsumerCallbacks(
+            onBudgetAvailable = { callbacks.add { } },
+        ))
+        val viable = allocator.registerConsumer("viable", RenderMemoryAllocator.ConsumerCallbacks(
+            onBudgetAvailable = { callbacks.add { } },
+        ))
+        assertTrue(stale.reserve(request("stale", 100)) is RenderMemoryAllocator.Reservation.Denied)
+        assertTrue(viable.reserve(request("viable", 100)) is RenderMemoryAllocator.Reservation.Denied)
+        stale.publishWorkingSet(listOf(workingSet("stale", 1)))
+        val generation = allocator.snapshot().generation
+        stale.publishWorkingSet(emptyList())
+        assertEquals(generation + 1, allocator.snapshot().generation)
+        val unchanged = stale.publishWorkingSet(emptyList())
+        assertEquals(generation + 1, unchanged.generation)
+        holder.release(held)
+        assertTrue(viable.reserve(request("viable", 100)) is RenderMemoryAllocator.Reservation.Granted)
+
+        val impossible = allocator.registerConsumer("impossible")
+        assertTrue(impossible.reserve(request("impossible", 101)) is RenderMemoryAllocator.Reservation.Denied)
+    }
+
+    @Test
+    fun delayedNotificationsAreSingleAndOnlyEligibleHeadCanReserve() {
+        val allocator = RenderMemoryAllocator(100)
+        val notifications = ArrayDeque<() -> Unit>()
+        val holder = allocator.registerConsumer("holder")
+        val lease = (holder.reserve(request("holder", 100)) as RenderMemoryAllocator.Reservation.Granted).lease
+        val attempts = mutableListOf<RenderMemoryAllocator.Reservation>()
+        lateinit var first: RenderMemoryAllocator.ConsumerHandle
+        lateinit var second: RenderMemoryAllocator.ConsumerHandle
+        first = allocator.registerConsumer("first", RenderMemoryAllocator.ConsumerCallbacks(
+            onBudgetAvailable = { notifications.add { attempts.add(first.reserve(request("first", 100))) } },
+        ))
+        second = allocator.registerConsumer("second", RenderMemoryAllocator.ConsumerCallbacks(
+            onBudgetAvailable = { notifications.add { attempts.add(second.reserve(request("second", 100))) } },
+        ))
+        assertTrue(first.reserve(request("first", 100)) is RenderMemoryAllocator.Reservation.Denied)
+        assertTrue(second.reserve(request("second", 100)) is RenderMemoryAllocator.Reservation.Denied)
+        holder.release(lease)
+        assertEquals(1, notifications.size)
+        notifications.removeFirst().invoke()
+        assertTrue(attempts.single() is RenderMemoryAllocator.Reservation.Granted)
+        // Notification delivery may lag; the ineligible second owner cannot take capacity.
+        assertTrue(second.reserve(request("second", 100)) is RenderMemoryAllocator.Reservation.Denied)
+        assertTrue(notifications.isEmpty())
+    }
+
+    @Test
+    fun cancelingWaiterAdvancesHeadWithoutCallbackStorm() {
+        val allocator = RenderMemoryAllocator(100)
+        val notifications = ArrayDeque<() -> Unit>()
+        val holder = allocator.registerConsumer("holder")
+        val lease = (holder.reserve(request("holder", 100)) as RenderMemoryAllocator.Reservation.Granted).lease
+        val canceled = allocator.registerConsumer("canceled", RenderMemoryAllocator.ConsumerCallbacks(
+            onBudgetAvailable = { notifications.add { } },
+        ))
+        val next = allocator.registerConsumer("next", RenderMemoryAllocator.ConsumerCallbacks(
+            onBudgetAvailable = { notifications.add { } },
+        ))
+        assertTrue(canceled.reserve(request("canceled", 100)) is RenderMemoryAllocator.Reservation.Denied)
+        assertTrue(next.reserve(request("next", 100)) is RenderMemoryAllocator.Reservation.Denied)
+        canceled.cancelWaitingReservation()
+        val generation = allocator.snapshot().generation
+        next.publishWorkingSet(emptyList())
+        assertEquals(generation, allocator.snapshot().generation)
+        holder.release(lease)
+        assertTrue(next.reserve(request("next", 100)) is RenderMemoryAllocator.Reservation.Granted)
+        assertEquals(1, notifications.size)
+    }
+
     @Test
     fun acquireResizeTransferReleaseConservesBytesWithoutDoubleCounting() {
         val allocator = RenderMemoryAllocator(capBytes = 100L)

@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.data
 
+import com.lavacrafter.notes.math.MathWidget
 import java.io.Closeable
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -87,8 +88,12 @@ internal class PageBackedDocumentSession(
     private val manifestLoader: suspend () -> NoteManifest,
     private val pageLoader: suspend (NoteManifest, Long) -> DocumentPageSnapshot,
     private val maxMaterializedBytes: Long = defaultDocumentMaterializedBytes(),
+    private val mathWidgetLoader: (suspend (NoteManifest, Long) -> List<MathWidget>)? = null,
 ) : DocumentSession {
     private val mutex = Mutex()
+    // close() is synchronous and may race a suspending loader holding mutex.
+    // Only publication is locked here; never hold this monitor across I/O.
+    private val retirementLock = Any()
     private val demands = ConcurrentHashMap<String, DocumentPageDemand>()
     private val states = ConcurrentHashMap<Long, DocumentPageState>()
     @Volatile private var currentManifest: NoteManifest? = null
@@ -103,14 +108,14 @@ internal class PageBackedDocumentSession(
 
     override suspend fun updateDemand(demand: DocumentPageDemand): DocumentMaterialization = mutex.withLock {
         checkOpen()
-        demands[demand.ownerId] = demand
+        publishIfOpen { demands[demand.ownerId] = demand }
         demandRevision += 1L
         materializeLocked(loadManifestLocked(refresh = true))
     }
 
     override suspend fun removeDemand(ownerId: String): DocumentMaterialization = mutex.withLock {
         checkOpen()
-        demands.remove(ownerId)
+        publishIfOpen { demands.remove(ownerId) }
         demandRevision += 1L
         materializeLocked(loadManifestLocked(refresh = false))
     }
@@ -121,7 +126,7 @@ internal class PageBackedDocumentSession(
         val validIds = manifest.pages.asSequence().map(PageContentData::pageId).filter(pageIds::contains).toList()
         validIds.map { pageId ->
             val ready = states[pageId] as? DocumentPageState.Ready
-            ready?.snapshot ?: pageLoader(manifest, pageId)
+            (ready?.snapshot ?: pageLoader(manifest, pageId)).also { checkOpen() }
         }
     }
 
@@ -130,21 +135,31 @@ internal class PageBackedDocumentSession(
         val manifest = loadManifestLocked(refresh = false)
         val validIds = manifest.pages.map(PageContentData::pageId).filter(pageIds::contains)
         val reloadedPages = validIds.map { pageId ->
-            pageLoader(manifest, pageId).also { reloaded ->
+            val ready = states[pageId] as? DocumentPageState.Ready
+            val mathLoader = mathWidgetLoader
+            val reloaded = if (ready != null && mathLoader != null) {
+                ready.snapshot.copy(mathWidgets = mathLoader(manifest, pageId))
+            } else {
+                pageLoader(manifest, pageId)
+            }
+            reloaded.also {
+                checkOpen()
                 if (reloaded.pageId != pageId) {
                     throw IOException("Page loader returned ${reloaded.pageId} for requested page $pageId")
                 }
             }
         }
-        reloadedPages.map { reloaded ->
-            val ready = states[reloaded.pageId] as? DocumentPageState.Ready
-            if (ready == null) {
-                reloaded
-            } else {
-                // A math-only refresh must not discard ink/images from the retained page snapshot.
-                val refreshed = ready.snapshot.copy(mathWidgets = reloaded.mathWidgets)
-                states[reloaded.pageId] = ready.copy(snapshot = refreshed, estimatedBytes = estimatePageBytes(refreshed))
-                refreshed
+        publishIfOpen {
+            reloadedPages.map { reloaded ->
+                val ready = states[reloaded.pageId] as? DocumentPageState.Ready
+                if (ready == null) {
+                    reloaded
+                } else {
+                    // A math-only refresh must not discard ink/images from the retained page snapshot.
+                    val refreshed = ready.snapshot.copy(mathWidgets = reloaded.mathWidgets)
+                    states[reloaded.pageId] = ready.copy(snapshot = refreshed, estimatedBytes = estimatePageBytes(refreshed))
+                    refreshed
+                }
             }
         }
     }
@@ -155,7 +170,7 @@ internal class PageBackedDocumentSession(
         val evicted = states.entries
             .filter { (pageId, state) -> state is DocumentPageState.Ready && pageId !in protected }
             .mapTo(linkedSetOf()) { it.key }
-        evicted.forEach { states[it] = DocumentPageState.Unloaded }
+        publishIfOpen { evicted.forEach { states[it] = DocumentPageState.Unloaded } }
         evicted
     }
 
@@ -165,10 +180,17 @@ internal class PageBackedDocumentSession(
         states.values.sumOf { (it as? DocumentPageState.Ready)?.estimatedBytes ?: 0L }
 
     override fun close() {
-        closed = true
-        states.clear()
-        demands.clear()
-        currentManifest = null
+        synchronized(retirementLock) {
+            closed = true
+            states.clear()
+            demands.clear()
+            currentManifest = null
+        }
+    }
+
+    private inline fun <T> publishIfOpen(block: () -> T): T = synchronized(retirementLock) {
+        checkOpen()
+        block()
     }
 
     private suspend fun loadManifestLocked(refresh: Boolean): NoteManifest {
@@ -176,19 +198,21 @@ internal class PageBackedDocumentSession(
         val previous = currentManifest
         val loaded = manifestLoader()
         require(loaded.noteId == noteId && loaded.branchId == branchId)
-        currentManifest = loaded
-        val validIds = loaded.pages.mapTo(hashSetOf(), PageContentData::pageId)
-        states.keys.retainAll(validIds)
-        if (previous != null && previous.revision != loaded.revision) {
-            states.replaceAll { _, state ->
-                if (state is DocumentPageState.Ready || state is DocumentPageState.Failed) {
-                    DocumentPageState.Unloaded
-                } else {
-                    state
+        publishIfOpen {
+            currentManifest = loaded
+            val validIds = loaded.pages.mapTo(hashSetOf(), PageContentData::pageId)
+            states.keys.retainAll(validIds)
+            if (previous != null && previous.revision != loaded.revision) {
+                states.replaceAll { _, state ->
+                    if (state is DocumentPageState.Ready || state is DocumentPageState.Failed) {
+                        DocumentPageState.Unloaded
+                    } else {
+                        state
+                    }
                 }
             }
+            loaded.pages.forEach { states.putIfAbsent(it.pageId, DocumentPageState.Unloaded) }
         }
-        loaded.pages.forEach { states.putIfAbsent(it.pageId, DocumentPageState.Unloaded) }
         return loaded
     }
 
@@ -196,28 +220,33 @@ internal class PageBackedDocumentSession(
         val protected = protectedPageIds(manifest)
         val revision = demandRevision
         protected.forEach { pageId ->
-            if (states[pageId] is DocumentPageState.Ready) {
-                val ready = states.getValue(pageId) as DocumentPageState.Ready
-                states[pageId] = ready.copy(lastAccessSequence = ++accessSequence)
-                return@forEach
+            val alreadyReady = publishIfOpen {
+                (states[pageId] as? DocumentPageState.Ready)?.also { ready ->
+                    states[pageId] = ready.copy(lastAccessSequence = ++accessSequence)
+                } != null
             }
-            states[pageId] = DocumentPageState.Loading(revision)
+            if (alreadyReady) return@forEach
+            publishIfOpen { states[pageId] = DocumentPageState.Loading(revision) }
             try {
                 val snapshot = pageLoader(manifest, pageId)
                 if (snapshot.pageId != pageId) {
                     throw IOException("Page loader returned ${snapshot.pageId} for requested page $pageId")
                 }
-                states[pageId] = DocumentPageState.Ready(
-                    snapshot = snapshot,
-                    estimatedBytes = estimatePageBytes(snapshot),
-                    lastAccessSequence = ++accessSequence,
-                )
+                publishIfOpen {
+                    states[pageId] = DocumentPageState.Ready(
+                        snapshot = snapshot,
+                        estimatedBytes = estimatePageBytes(snapshot),
+                        lastAccessSequence = ++accessSequence,
+                    )
+                }
             } catch (failure: Throwable) {
                 if (failure is CancellationException) {
-                    states[pageId] = DocumentPageState.Unloaded
+                    synchronized(retirementLock) {
+                        if (!closed) states[pageId] = DocumentPageState.Unloaded
+                    }
                     throw failure
                 }
-                states[pageId] = DocumentPageState.Failed(failure, revision)
+                publishIfOpen { states[pageId] = DocumentPageState.Failed(failure, revision) }
                 throw failure
             }
         }
@@ -227,7 +256,7 @@ internal class PageBackedDocumentSession(
             .filter { (pageId, state) -> state is DocumentPageState.Ready && pageId !in protected }
             .sortedBy { (_, state) -> (state as DocumentPageState.Ready).lastAccessSequence }
             .forEach { (pageId, _) ->
-                states[pageId] = DocumentPageState.Unloaded
+                publishIfOpen { states[pageId] = DocumentPageState.Unloaded }
                 evicted += pageId
             }
 
@@ -238,11 +267,11 @@ internal class PageBackedDocumentSession(
                 .filter { (pageId, state) -> state is DocumentPageState.Ready && pageId !in protected }
                 .sortedBy { (_, state) -> (state as DocumentPageState.Ready).lastAccessSequence }
                 .forEach { (pageId, _) ->
-                    states[pageId] = DocumentPageState.Unloaded
+                    publishIfOpen { states[pageId] = DocumentPageState.Unloaded }
                     evicted += pageId
                 }
         }
-        return snapshot(manifest, evicted)
+        return publishIfOpen { snapshot(manifest, evicted) }
     }
 
     private fun protectedPageIds(manifest: NoteManifest): Set<Long> {

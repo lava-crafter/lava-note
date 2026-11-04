@@ -8,6 +8,8 @@ import android.util.Log
 import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.ink.RenderMemoryAllocator
 import com.lavacrafter.notes.ink.RenderMemoryCoordinator
+import com.lavacrafter.notes.ink.rasterRegionsCover
+import com.lavacrafter.notes.performance.QualityRect
 import com.lavacrafter.notes.performance.RenderTaskProbe
 import java.util.LinkedHashSet
 import java.util.concurrent.atomic.AtomicLong
@@ -52,6 +54,7 @@ internal class PdfRenderCoordinator(
     private val onPressureReplan: (PdfPressureReplan) -> Unit = {},
     private val memoryAllocator: RenderMemoryAllocator? = null,
     private val memoryOwnerId: String = "pdf-test-${OWNER_SEQUENCE.incrementAndGet()}",
+    private val transitionHeadroomBytes: Long? = null,
 ) : AutoCloseable {
     private val probe = RenderTaskProbe("pdf", memoryOwnerId)
 
@@ -102,6 +105,16 @@ internal class PdfRenderCoordinator(
     private val bitmapBackedTransientKeys = HashSet<PdfRasterKey>()
     private val residentLeases = LinkedHashMap<PdfRasterKey, RenderMemoryAllocator.Lease>()
     private val allocatorBlockedKeys = LinkedHashSet<PdfRasterKey>()
+    private val locallyBlockedKeys = LinkedHashSet<PdfRasterKey>()
+    private var displayProtectedKeys = emptySet<PdfRasterKey>()
+    private var presentationGeneration = 0L
+
+    internal data class PresentationToken(
+        val revision: Long, val generation: Long, val identity: PdfPageIdentity,
+        val source: PdfSourceRevision, val pageRect: PdfPageTileRect, val region: PdfPageTileRect,
+        val high: List<PdfBitmapSnapshot<PdfHighTileKey>>, val base: PdfBitmapSnapshot<PdfBaseKey>?,
+    )
+    internal data class PresentationDraw(val key: PdfRasterKey, val regions: List<QualityRect>)
     private var ownReleaseGeneration = Long.MIN_VALUE
     private val baseCache = PdfBaseCache(baseCacheBytes, recycleGuard, ::onBaseCacheEntryRemoved)
     private val highCache = PdfHighTileCache(highCacheBytes, recycleGuard, ::onHighCacheEntryRemoved)
@@ -138,6 +151,7 @@ internal class PdfRenderCoordinator(
     private var admissionFailureCount = 0L
     private var lastAdmissionFailureReason: String? = null
     private var allocatorPlanGeneration = 0L
+    private var lastBudgetRetryGeneration = Long.MIN_VALUE
     private var degradedState: PdfDegradedState? = null
     private var closed = false
 
@@ -151,8 +165,15 @@ internal class PdfRenderCoordinator(
                 val previous = latestRevisionByPath.put(path, key.sourceRevision)
                 if (previous != null && previous != key.sourceRevision) obsoleteRevisions += previous
             }
-            val previousDemandRevision = currentDemand.revision
+            val demandChanged = currentDemand != demand
             currentDemand = demand
+            if (demandChanged) {
+                failures.keys.removeAll(locallyBlockedKeys)
+                locallyBlockedKeys.clear()
+                pressureReplansByRevision.remove(demand.revision)
+                memoryConsumer?.cancelWaitingReservation()
+                presentationGeneration += 1L
+            }
             demand.requestsByKey.values.distinctBy { it.key.identity }.forEach { request ->
                 request.pageRect?.let { rect ->
                     baseCache.invalidateGeometry(request.key.identity, rect)
@@ -161,7 +182,7 @@ internal class PdfRenderCoordinator(
             }
             probe.demand(demand.revision)
             allocatorPlanGeneration = admissionPlan?.generation ?: allocatorPlanGeneration
-            if (previousDemandRevision != demand.revision) allocatorBlockedKeys.clear()
+            if (demandChanged) allocatorBlockedKeys.clear()
             allocatorBlockedKeys.removeIf { it !in demand.requiredKeys }
             if (admissionPlan?.fitsProcessCap == false && demand.visibleHigh.isNotEmpty()) {
                 degradedState = PdfDegradedState(
@@ -171,7 +192,7 @@ internal class PdfRenderCoordinator(
                     recoveryTrigger = "VIEWPORT_SHRINK_OR_PROCESS_CAP_INCREASE",
                     allocatorGeneration = admissionPlan.generation,
                 )
-            } else if (degradedState?.demandRevision != demand.revision) {
+            } else if (demandChanged || degradedState?.demandRevision != demand.revision) {
                 degradedState = null
             }
             if (completedHighDemandRevision != demand.revision) {
@@ -195,6 +216,7 @@ internal class PdfRenderCoordinator(
                     queue.offer(request, demand.priorityByKey.getValue(key), demand.revision)
                 }
             }
+            refreshDisplayProtectionLocked()
             retagResidentLeasesLocked()
             reevaluateRetryWakeupLocked()
         }
@@ -224,6 +246,120 @@ internal class PdfRenderCoordinator(
                      pageRect: PdfPageTileRect, region: PdfPageTileRect): List<PdfBitmapSnapshot<PdfHighTileKey>> =
         highCache.intersecting(identity, revision, pageRect, region)
     fun acquireDrawPass(): PdfBitmapDrawPass = recycleGuard.acquireDrawPass()
+
+    private fun PdfPageTileRect.qualityRect() = QualityRect(left.toDouble(), top.toDouble(), right.toDouble(), bottom.toDouble())
+
+    /** Select and pin contributing coverage while serialized with local admission/reclaim. */
+    fun selectPresentation(revision: Long, identity: PdfPageIdentity, source: PdfSourceRevision,
+                           pageRect: PdfPageTileRect, region: PdfPageTileRect,
+                           baseKey: PdfBaseKey, highEnabled: Boolean): PresentationToken? = synchronized(lock) {
+        if (closed || revision != currentDemand.revision || latestRevisionByPath[source.canonicalPath] != source) return@synchronized null
+        val base = baseCache.get(baseKey)?.takeIf { it.pageRect == pageRect }
+        val high = if (highEnabled) selectHighLocked(identity, source, pageRect, region, base?.renderScale ?: 0f) else emptyList()
+        val claimed = high.mapNotNull { PdfTilePlanner.tileRect(pageRect, it.key)?.qualityRect() }
+        val visibleBase = base?.takeUnless { rasterRegionsCover(region.qualityRect(), claimed) }
+        val newlySelected = (high.map { it.key } + listOfNotNull(visibleBase?.key)).toSet() - displayProtectedKeys
+        displayProtectedKeys = displayProtectedKeys + newlySelected
+        if (newlySelected.isNotEmpty()) retagResidentLeasesLocked(newlySelected)
+        presentationGeneration += 1L
+        PresentationToken(revision, presentationGeneration, identity, source, pageRect, region, high, visibleBase)
+    }
+
+    fun acknowledgePresentation(token: PresentationToken?, successfulKeys: Set<PdfRasterKey>) {
+        if (token == null) return
+        val draws = token.high.filter { it.key in successfulKeys }.mapNotNull { snapshot ->
+            PdfTilePlanner.tileRect(token.pageRect, snapshot.key)?.let {
+                PresentationDraw(snapshot.key, listOf(it.qualityRect())) }
+        } + listOfNotNull(token.base?.takeIf { it.key in successfulKeys }?.let {
+            PresentationDraw(it.key, listOf(token.pageRect.qualityRect())) })
+        acknowledgePresentationRegions(token, draws)
+    }
+
+    fun acknowledgePresentationRegions(token: PresentationToken?, draws: List<PresentationDraw>) {
+        if (token == null) return
+        synchronized(lock) {
+            if (closed || token.revision != currentDemand.revision || token.generation != presentationGeneration ||
+                latestRevisionByPath[token.source.canonicalPath] != token.source) return
+            val selectedKeys = token.high.map { it.key } + listOfNotNull(token.base?.key)
+            val validDraws = draws.filter { it.key in selectedKeys && it.regions.isNotEmpty() }
+            val successfulKeys = validDraws.mapTo(hashSetOf()) { it.key }
+            val retired = displayProtectedKeys.filterTo(linkedSetOf()) { key ->
+                if (key.identity != token.identity || key.sourceRevision != token.source || key in successfulKeys) return@filterTo false
+                val snapshot = when (key) { is PdfBaseKey -> baseCache.get(key); is PdfHighTileKey -> highCache.get(key) }
+                    ?: return@filterTo true
+                if (snapshot.pageRect != token.pageRect) return@filterTo false
+                val core = (key as? PdfHighTileKey)?.let { PdfTilePlanner.tileRect(token.pageRect, it) } ?: token.pageRect
+                val visible = core.qualityRect().intersect(token.region.qualityRect()) ?: return@filterTo true
+                val replacement = validDraws.filter { draw ->
+                    val scale = token.high.firstOrNull { it.key == draw.key }?.renderScale ?: token.base?.renderScale ?: 0f
+                    scale + 1e-6f >= snapshot.renderScale
+                }.flatMap { it.regions }
+                rasterRegionsCover(visible, replacement)
+            }
+            displayProtectedKeys = displayProtectedKeys - retired
+            if (retired.isEmpty()) return
+            val disposable = retired.filterTo(hashSetOf()) { it !in currentDemand.requiredKeys }
+            // Retirement ends display protection, not content reuse. Retain redundant buckets in
+            // spare cache capacity so zooming back need not raster again. Only pressure evicts.
+            if (disposable.isNotEmpty() && locallyBlockedKeys.isNotEmpty()) {
+                highCache.invalidate { it in disposable }
+                baseCache.invalidate { it in disposable }
+                failures.keys.removeAll(locallyBlockedKeys)
+                locallyBlockedKeys.clear()
+                publishWorkingSet(currentDemand)
+                enqueueMissingLocked()
+                pumpLocked()
+            }
+            highCache.trimToBytes(highCache.budgetBytes, currentVisibleHighLocked())
+            baseCache.trimToBytes(baseCache.budgetBytes, currentVisibleBaseLocked())
+            retagResidentLeasesLocked(retired)
+        }
+    }
+
+    fun displayProtectedBytes(): Long = synchronized(lock) {
+        displayProtectedKeys.sumOf { key -> when (key) {
+            is PdfBaseKey -> baseCache.get(key)?.allocationBytes ?: 0L
+            is PdfHighTileKey -> highCache.get(key)?.allocationBytes ?: 0L
+        } }
+    }
+
+    private fun selectHighLocked(identity: PdfPageIdentity, source: PdfSourceRevision,
+                                 pageRect: PdfPageTileRect, region: PdfPageTileRect,
+                                 minimumScale: Float = 0f): List<PdfBitmapSnapshot<PdfHighTileKey>> {
+        val claimed = mutableListOf<QualityRect>()
+        return highCache.intersecting(identity, source, pageRect, region)
+            .filter { it.renderScale >= minimumScale }.sortedWith(
+                compareByDescending<PdfBitmapSnapshot<PdfHighTileKey>> { it.renderScale }
+                    .thenByDescending { it.key in currentDemand.visibleKeys }).filter { snapshot ->
+                val rect = PdfTilePlanner.tileRect(pageRect, snapshot.key)?.qualityRect()
+                    ?.intersect(region.qualityRect()) ?: return@filter false
+                val contributes = !rasterRegionsCover(rect, claimed)
+                if (contributes) claimed += rect
+                contributes
+            }
+    }
+
+    private fun refreshDisplayProtectionLocked() {
+        val demand = currentDemand
+        displayProtectedKeys = displayProtectedKeys.filterTo(linkedSetOf()) { key ->
+            demand.visibleHigh.any { target -> target.key.identity == key.identity && target.key.sourceRevision == key.sourceRevision &&
+                target.pageRect?.let { page ->
+                    val old = (key as? PdfHighTileKey)?.let { PdfTilePlanner.tileRect(page, it) } ?: page
+                    val current = (target.key as? PdfHighTileKey)?.let { PdfTilePlanner.tileRect(page, it) } ?: page
+                    old.qualityRect().intersect(current.qualityRect()) != null
+                } == true } || key in demand.visibleBase.map { it.key }
+        }
+        demand.visibleHigh.groupBy { it.key.identity }.forEach { (identity, targets) ->
+            val page = targets.first().pageRect ?: return@forEach
+            targets.forEach { target ->
+                val region = PdfTilePlanner.tileRect(page, target.key as PdfHighTileKey) ?: return@forEach
+                displayProtectedKeys = displayProtectedKeys + selectHighLocked(identity, target.key.sourceRevision, page, region).map { it.key }
+            }
+        }
+        displayProtectedKeys = displayProtectedKeys + demand.visibleBase.mapNotNull { request ->
+            (request.key as? PdfBaseKey)?.takeIf { baseCache.contains(it) }
+        }
+    }
 
     fun addOnResourceReadyListener(listener: (PdfResourceReady) -> Unit) {
         synchronized(lock) { readyListeners += listener }
@@ -301,6 +437,8 @@ internal class PdfRenderCoordinator(
                 synchronized(lock) {
                     if (closed) return
                     currentDemand = PdfTileDemand.empty(currentDemand.revision + 1L)
+                    displayProtectedKeys = emptySet()
+                    locallyBlockedKeys.clear()
                     queue.clear()
                     failures.clear()
                     terminalSources.clear()
@@ -333,6 +471,9 @@ internal class PdfRenderCoordinator(
     fun clearDemand(): Long = synchronized(lock) {
         if (closed) return@synchronized currentDemand.revision
         currentDemand = PdfTileDemand.empty(currentDemand.revision + 1L)
+        displayProtectedKeys = emptySet()
+        locallyBlockedKeys.clear()
+        retagResidentLeasesLocked()
         queue.clear()
         failures.clear()
         pressureReplansByRevision.clear()
@@ -347,6 +488,8 @@ internal class PdfRenderCoordinator(
     fun clear() {
         synchronized(lock) {
             currentDemand = PdfTileDemand.empty(currentDemand.revision + 1L)
+            displayProtectedKeys = emptySet()
+            locallyBlockedKeys.clear()
             queue.clear()
             failures.clear()
             terminalSources.clear()
@@ -368,6 +511,8 @@ internal class PdfRenderCoordinator(
             if (closed) return
             closed = true
             currentDemand = PdfTileDemand.empty(currentDemand.revision + 1L)
+            displayProtectedKeys = emptySet()
+            locallyBlockedKeys.clear()
             queue.clear()
             failures.clear()
             terminalPages.clear()
@@ -397,7 +542,7 @@ internal class PdfRenderCoordinator(
         val now = uptimeMillis()
         missing.forEach { key ->
             if (key == blockedKey) return@forEach
-            if (key in allocatorBlockedKeys) return@forEach
+            if (key in allocatorBlockedKeys || key in locallyBlockedKeys) return@forEach
             if (key is PdfHighTileKey && currentDemand.revision in pressureReplansByRevision) return@forEach
             val failure = failures[key]
             if (key.sourceRevision in terminalSources || isTerminalPageLocked(key) || failure?.terminal == true) {
@@ -426,7 +571,7 @@ internal class PdfRenderCoordinator(
         while (true) {
             val job = queue.poll() ?: return
             val currentPriority = currentDemand.priorityByKey[job.key] ?: continue
-            if (isCachedLocked(job.key) || hasTerminalFailureLocked(job.key)) continue
+            if (isCachedLocked(job.key) || hasTerminalFailureLocked(job.key) || job.key in locallyBlockedKeys) continue
             if (currentPriority == PdfRasterPriority.GUARD_HIGH &&
                 queue.any { it.priority.order < PdfRasterPriority.GUARD_HIGH.order }
             ) {
@@ -469,16 +614,23 @@ internal class PdfRenderCoordinator(
         probe.event(job.key, job.demandRevision, "raster-start", bytes = job.request.estimatedBytes)
         val recordTiming = BuildConfig.DEBUG && Log.isLoggable(TAG, Log.DEBUG)
         val startedNanos = if (recordTiming) SystemClock.elapsedRealtimeNanos() else 0L
-        val result = com.lavacrafter.notes.performance.NativeRasterProbe.trace(probe, job.key, job.demandRevision) { try { rasterizer.rasterize(job.request) {
-            synchronized(lock) {
-                closed || generation != renderGeneration || renderingKey != job.key || job.key !in currentDemand.requiredKeys ||
-                latestRevisionByPath[job.key.sourceRevision.canonicalPath] != job.key.sourceRevision
-            }
-        } } catch (_: OutOfMemoryError) {
-            PdfBackendRenderResult.OutOfMemory
-        } catch (error: Exception) {
-            PdfBackendRenderResult.RenderError(error)
-        } }
+        val result = try {
+            com.lavacrafter.notes.performance.NativeRasterProbe.trace(probe, job.key, job.demandRevision) { try { rasterizer.rasterize(job.request) {
+                synchronized(lock) {
+                    closed || generation != renderGeneration || renderingKey != job.key || job.key !in currentDemand.requiredKeys ||
+                    latestRevisionByPath[job.key.sourceRevision.canonicalPath] != job.key.sourceRevision
+                }
+            } } catch (_: OutOfMemoryError) {
+                PdfBackendRenderResult.OutOfMemory
+            } catch (error: Exception) {
+                PdfBackendRenderResult.RenderError(error)
+            } }
+        } catch (error: Throwable) {
+            // Any other Error still propagates, but only after the worker slot and transient lease
+            // are returned: unregisterConsumer() never reclaims a live lease.
+            complete(job, PdfBackendRenderResult.RenderError(error), generation)
+            throw error
+        }
         probe.event(
             job.key,
             job.demandRevision,
@@ -580,7 +732,7 @@ internal class PdfRenderCoordinator(
                                         resourceKindFor(job.key),
                                         RenderMemoryAllocator.Residency.RESIDENT,
                                         currentDemand.revision,
-                                    ).copy(bytes = bytes),
+                                    ).copy(bytes = bytes, reclaimable = isReclaimableLocked(job.key)),
                                 )
                                 residentLeases[job.key] = lease
                             }
@@ -619,6 +771,16 @@ internal class PdfRenderCoordinator(
                                     allocatorGeneration = allocatorPlanGeneration,
                                 )
                             } else {
+                                locallyBlockedKeys += job.key
+                                memoryConsumer?.cancelWaitingReservation()
+                                degradedState = PdfDegradedState(
+                                    demandRevision = currentDemand.revision,
+                                    desiredBucket = (job.key as? PdfHighTileKey)?.scaleBucketId,
+                                    reason = if (admission == PdfCacheAdmission.TOO_LARGE)
+                                        PdfDegradedReason.CACHE_ENTRY_TOO_LARGE else PdfDegradedReason.PROTECTED_NO_SPACE,
+                                    recoveryTrigger = "VIEWPORT_OR_PRESENTATION_CHANGE",
+                                    allocatorGeneration = memoryAllocator?.snapshot()?.generation ?: allocatorPlanGeneration,
+                                )
                                 failures[job.key] = PdfRasterFailure(
                                     PdfRasterFailureReason.CACHE_ADMISSION,
                                     uptimeMillis(),
@@ -759,6 +921,12 @@ internal class PdfRenderCoordinator(
             PdfBitmapSnapshot(key, bitmap, request.renderScale, uptimeMillis(), request.pageRect),
             protectedKeys = currentVisibleHighLocked(),
             guardKeys = currentDemand.guardKeys,
+            maxResidentBytes = highCache.budgetBytes + if (key in currentDemand.visibleKeys &&
+                displayProtectedKeys.any { it is PdfHighTileKey && it !in currentDemand.visibleKeys }) {
+                transitionHeadroomBytes ?: maxOf(request.estimatedBytes,
+                    displayProtectedKeys.filterIsInstance<PdfHighTileKey>()
+                        .maxOfOrNull { highCache.get(it)?.allocationBytes ?: 0L } ?: 0L)
+            } else 0L,
         )
     }
 
@@ -875,10 +1043,10 @@ internal class PdfRenderCoordinator(
         PdfTerminalPage(key.identity, key.sourceRevision) in terminalPages
 
     private fun currentVisibleBaseLocked(): Set<PdfBaseKey> =
-        currentDemand.visibleBase.mapTo(LinkedHashSet()) { it.key as PdfBaseKey }
+        currentDemand.visibleBase.mapTo(LinkedHashSet()) { it.key as PdfBaseKey } + displayProtectedKeys.filterIsInstance<PdfBaseKey>()
 
     private fun currentVisibleHighLocked(): Set<PdfHighTileKey> =
-        currentDemand.visibleHigh.mapTo(LinkedHashSet()) { it.key as PdfHighTileKey }
+        currentDemand.visibleHigh.mapTo(LinkedHashSet()) { it.key as PdfHighTileKey } + displayProtectedKeys.filterIsInstance<PdfHighTileKey>()
 
     private fun publishWorkingSet(demand: PdfTileDemand): RenderMemoryAllocator.AdmissionPlan? {
         val consumer = memoryConsumer ?: return null
@@ -892,6 +1060,11 @@ internal class PdfRenderCoordinator(
                 add(memoryRequest(request, RenderMemoryAllocator.Priority.VISIBLE_FALLBACK_BASE,
                     RenderMemoryAllocator.ResourceKind.WORKING_SET, RenderMemoryAllocator.Residency.RESIDENT,
                     demand.revision))
+            }
+            demand.visibleHigh.filter { !isCachedLocked(it.key) }.maxByOrNull { it.estimatedBytes }?.let { next ->
+                add(memoryRequest(next, RenderMemoryAllocator.Priority.TRANSITION_HEADROOM,
+                    RenderMemoryAllocator.ResourceKind.WORKING_SET, RenderMemoryAllocator.Residency.TRANSIENT,
+                    demand.revision).copy(tag = "next-replacement"))
             }
         }
         return consumer.publishWorkingSet(requests)
@@ -935,12 +1108,14 @@ internal class PdfRenderCoordinator(
         // Physical recycling, not cache-key removal, owns the release callback.
     }
 
-    private fun retagResidentLeasesLocked() {
+    private fun retagResidentLeasesLocked(affectedKeys: Set<PdfRasterKey>? = null) {
         val consumer = memoryConsumer ?: return
         val visibleHighKeys = currentDemand.visibleHigh.mapTo(linkedSetOf()) { it.key }
         val visibleBaseKeys = currentDemand.visibleBase.mapTo(linkedSetOf()) { it.key }
         val nearPageBaseKeys = currentDemand.nearPageBase.mapTo(linkedSetOf()) { it.key }
-        residentLeases.forEach { (key, lease) ->
+        val affected = affectedKeys ?: residentLeases.keys
+        affected.forEach { key ->
+            val lease = residentLeases[key] ?: return@forEach
             val request = currentDemand.requestsByKey[key]
             val priority = when {
                 key in visibleHighKeys ->
@@ -953,13 +1128,15 @@ internal class PdfRenderCoordinator(
                 else -> RenderMemoryAllocator.Priority.OLD_BUCKET
             }
             val bytes = lease.snapshot()?.bytes ?: return@forEach
+            val reclaimable = isReclaimableLocked(key)
             if (request == null) {
-                consumer.retag(lease, memoryRequestForKey(key, priority, bytes))
+                consumer.retag(lease, memoryRequestForKey(key, priority, bytes).copy(reclaimable = reclaimable))
             } else {
                 consumer.retag(
                     lease,
                     memoryRequest(request, priority, resourceKindFor(key),
-                        RenderMemoryAllocator.Residency.RESIDENT, currentDemand.revision).copy(bytes = bytes),
+                        RenderMemoryAllocator.Residency.RESIDENT, currentDemand.revision).copy(bytes = bytes,
+                            reclaimable = reclaimable),
                 )
             }
         }
@@ -985,16 +1162,20 @@ internal class PdfRenderCoordinator(
         tag = key.toString(),
     )
 
+    // Must match what onAllocatorReclaim will actually drop. An advertised-but-refused lease
+    // keeps another owner's waiter eligible forever and stalls every same-priority admission.
+    private fun isReclaimableLocked(key: PdfRasterKey): Boolean =
+        key !in displayProtectedKeys && key !in currentDemand.visibleKeys
+
     private fun onAllocatorReclaim(request: RenderMemoryAllocator.ReclaimRequest) {
         scope.launch {
-            val keys = synchronized(lock) {
-                residentLeases.filterValues { it.id in request.leaseIds }.keys.toSet()
-            }
-            if (keys.isEmpty()) return@launch
-            baseCache.invalidate { it in keys }
-            highCache.invalidate { it in keys }
             synchronized(lock) {
                 if (closed) return@synchronized
+                val keys = residentLeases.filterValues { it.id in request.leaseIds }.keys
+                    .filterTo(hashSetOf(), ::isReclaimableLocked)
+                if (keys.isEmpty()) return@synchronized
+                baseCache.invalidate { it in keys }
+                highCache.invalidate { it in keys }
                 enqueueMissingLocked()
                 pumpLocked()
             }
@@ -1004,7 +1185,10 @@ internal class PdfRenderCoordinator(
     private fun onAllocatorBudgetAvailable(generation: Long) {
         scope.launch {
             synchronized(lock) {
-                if (closed || generation <= ownReleaseGeneration) return@synchronized
+                if (closed) return@synchronized
+                if (generation <= lastBudgetRetryGeneration || generation <= ownReleaseGeneration ||
+                    generation <= (degradedState?.allocatorGeneration ?: Long.MIN_VALUE)) return@synchronized
+                lastBudgetRetryGeneration = generation
                 allocatorBlockedKeys.clear()
                 if (degradedState?.reason == PdfDegradedReason.GLOBAL_BUDGET &&
                     generation > (degradedState?.allocatorGeneration ?: Long.MAX_VALUE)

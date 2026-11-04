@@ -14,6 +14,10 @@ import com.lavacrafter.notes.manager.StrokePoint
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.ToolType
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +37,155 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class CanvasPersistenceControllerTest {
+    @Test
+    fun retirementCannotBeUndoneByAnAppendCallbackRegistrationAlreadyInProgress() {
+        assertRetirementDisarmsConcurrentPost(expectedAppendCount = 1) { controller, _ ->
+            controller.persistStrokeAdded("main", testStroke(1))
+        }
+    }
+
+    @Test
+    fun retirementCannotBeUndoneByAnAutoCompactRegistrationAlreadyInProgress() {
+        assertRetirementDisarmsConcurrentPost { controller, _ -> controller.setPendingOperationCount(200) }
+    }
+
+    @Test
+    fun retirementCannotBeUndoneByAnAutoCompactCallbackReschedulingItself() {
+        assertRetirementDisarmsConcurrentPost(
+            setup = { controller ->
+                controller.onRealtimeInputStarted()
+                controller.setPendingOperationCount(200)
+            },
+        ) { _, dispatcher -> dispatcher.advanceBy(1_000) }
+    }
+
+    @Test
+    fun concurrentRetirementPublishesExactlyOneJobBeforeReleasingSchedulingLock() {
+        val dispatcher = FakePersistenceCallbackDispatcher()
+        val controller = controller(contentRepository = RecordingDocumentSource(), callbackDispatcher = dispatcher)
+        val gate = CallbackGate()
+        dispatcher.nextRemoveGate.set(gate)
+        val first = FutureTask { controller.retire() }
+        val firstThread = Thread(first).apply { start() }
+        assertTrue(gate.entered.await(2, TimeUnit.SECONDS))
+        val second = FutureTask { controller.retire() }
+        val secondThread = Thread(second).apply { start() }
+        try {
+            awaitBlockedOrFinished(secondThread)
+        } finally {
+            gate.release.countDown()
+        }
+        val firstJob = first.get(2, TimeUnit.SECONDS)
+        val secondJob = second.get(2, TimeUnit.SECONDS)
+        runBlocking { firstJob.join(); secondJob.join() }
+        firstThread.join(2_000)
+        secondThread.join(2_000)
+        assertTrue(firstJob === secondJob)
+    }
+
+    private fun assertRetirementDisarmsConcurrentPost(
+        setup: (CanvasPersistenceController) -> Unit = {},
+        expectedAppendCount: Int = 0,
+        action: (CanvasPersistenceController, FakePersistenceCallbackDispatcher) -> Unit,
+    ) {
+        val dispatcher = FakePersistenceCallbackDispatcher()
+        val repository = RecordingDocumentSource()
+        val controller = controller(contentRepository = repository, callbackDispatcher = dispatcher)
+        setup(controller)
+        val gate = CallbackGate()
+        dispatcher.nextPostGate.set(gate)
+        val posting = FutureTask { action(controller, dispatcher) }
+        val postingThread = Thread(posting).apply { start() }
+        assertTrue(gate.entered.await(2, TimeUnit.SECONDS))
+        val retiring = FutureTask { controller.retire() }
+        val retiringThread = Thread(retiring).apply { start() }
+        try {
+            // New code blocks retirement behind registration; old code finishes its
+            // removal first. Either interleaving is reached without sleep, then released.
+            awaitBlockedOrFinished(retiringThread)
+        } finally {
+            gate.release.countDown()
+        }
+        posting.get(2, TimeUnit.SECONDS)
+        runBlocking { retiring.get(2, TimeUnit.SECONDS).join(); controller.flush().join() }
+        postingThread.join(2_000)
+        retiringThread.join(2_000)
+        assertEquals(0, dispatcher.pendingCallbackCount())
+        assertTrue(repository.compactCalls.isEmpty())
+        assertEquals(expectedAppendCount, repository.appendMutationCalls.sumOf { it.size })
+    }
+
+    private fun awaitBlockedOrFinished(thread: Thread) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        while (thread.isAlive && thread.state != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+            Thread.yield()
+        }
+        assertTrue("thread must reach the gated monitor or finish", !thread.isAlive || thread.state == Thread.State.BLOCKED)
+    }
+
+    private class CallbackGate {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+
+        fun awaitRelease() {
+            entered.countDown()
+            check(release.await(5, TimeUnit.SECONDS)) { "callback gate was not released" }
+        }
+    }
+
+    @Test
+    fun retirementFlushesJournalAndDisarmsDelayedCompactionWithoutStartingNewWork() = runBlocking {
+        val dispatcher = FakePersistenceCallbackDispatcher()
+        val repository = RecordingDocumentSource()
+        val controller = controller(contentRepository = repository, callbackDispatcher = dispatcher)
+        controller.persistStrokeAdded("main", testStroke(1))
+        controller.persistStrokeAdded("main", testStroke(2))
+        controller.setPendingOperationCount(200)
+        val retirement = controller.retire()
+        retirement.join()
+        assertTrue(retirement === controller.retire())
+        assertEquals(listOf("append:2"), repository.events)
+        dispatcher.advanceBy(10_000)
+        controller.flush().join()
+        assertEquals(0, repository.compactCalls.size)
+        // A late accepted completion is still durably appended, never dropped or timed.
+        controller.persistStrokeAdded("main", testStroke(3))
+        controller.flush().join()
+        assertEquals(listOf("append:2", "append:1"), repository.events)
+        dispatcher.advanceBy(10_000)
+        assertEquals(0, repository.compactCalls.size)
+    }
+
+    @Test
+    fun retirementCannotCompleteWhileAnExistingNativeCompactionIsBlocked() = runBlocking {
+        val repository = RecordingDocumentSource().apply {
+            compactStartedBarrier = CompletableDeferred()
+            allowCompactToFinishBarrier = CompletableDeferred()
+        }
+        val controller = controller(contentRepository = repository, callbackDispatcher = FakePersistenceCallbackDispatcher())
+        controller.persistStrokeAdded("main", testStroke(1))
+        val compact = checkNotNull(controller.compactNow())
+        repository.compactStartedBarrier!!.await()
+        val retiring = controller.retire()
+        assertFalse(retiring.isCompleted)
+        repository.allowCompactToFinishBarrier!!.complete(Unit)
+        retiring.join()
+        assertTrue(compact.isCompleted)
+        assertEquals(1, repository.compactCalls.size)
+    }
+
+    @Test
+    fun previewRefreshInsidePersistenceOperationCannotJoinBehindItsOwnQueue() = runBlocking {
+        val repository = RecordingDocumentSource()
+        val controller = controller(contentRepository = repository, callbackDispatcher = FakePersistenceCallbackDispatcher())
+        kotlinx.coroutines.withTimeout(2_000) {
+            controller.persistChanges("page operation") {
+                controller.refreshPreviewForCurrentBranch("page operation")
+            }.join()
+        }
+        assertEquals(listOf("main"), repository.refreshPreviewCalls)
+    }
+
     @Test
     fun appendMutationsAreBatchedIntoSingleRepositoryWrite() {
         val dispatcher = FakePersistenceCallbackDispatcher()
@@ -291,6 +444,65 @@ class CanvasPersistenceControllerTest {
         assertEquals(listOf("main", "main"), repository.refreshPreviewCalls)
     }
 
+    @Test
+    fun swallowedAppendFailureIsReportedEvenWhenQueueAndRetirementComplete() = runBlocking {
+        val repository = RecordingDocumentSource().apply { appendFailure = IllegalStateException("disk write failed") }
+        var failures = 0
+        val controller = controller(repository, FakePersistenceCallbackDispatcher(),
+            onPersistenceFailure = { failures++ })
+        controller.persistStrokesRemoved("main", listOf(7))
+        controller.retire().join()
+        assertEquals(1, failures)
+        assertFalse(controller.hasUnflushedChanges())
+        // Existing production recovery policy remains logging/returning, but tests
+        // and Profile can no longer mistake the normal Job completion for success.
+    }
+
+    @Test
+    fun previewFailedAndThrownExceptionBothReportFailureWithoutPublishing() = runBlocking {
+        val repository = RecordingDocumentSource()
+        var failures = 0
+        val published = mutableListOf<NotePreviewGenerationResult>()
+        val controller = controller(repository, FakePersistenceCallbackDispatcher(),
+            onPreviewPathUpdated = published::add, onPersistenceFailure = { failures++ })
+        repository.previewResult = NotePreviewGenerationResult.Failed(IllegalStateException("render"))
+        controller.refreshPreviewForCurrentBranch("failed result")
+        repository.previewFailure = IllegalStateException("read")
+        controller.refreshPreviewForCurrentBranch("thrown")
+        assertEquals(2, failures)
+        assertTrue(published.isEmpty())
+    }
+
+    @Test
+    fun compactPreviewFailureRemainsObservableAfterSuccessfulJournalCompletion() = runBlocking {
+        val repository = RecordingDocumentSource().apply {
+            compactResult = NotePreviewGenerationResult.Failed(IllegalStateException("preview"))
+        }
+        var failures = 0
+        val controller = controller(repository, FakePersistenceCallbackDispatcher(),
+            onPersistenceFailure = { failures++ })
+        controller.setPendingOperationCount(1)
+        controller.compactNow()?.join()
+        assertEquals(1, failures)
+        assertEquals(0, controller.pendingOperationCount.get())
+    }
+
+    @Test
+    fun compactExceptionAndPreviewPublicationExceptionAreObserved() = runBlocking {
+        val repository = RecordingDocumentSource().apply {
+            compactFailure = IllegalStateException("compact write")
+        }
+        var failures = 0
+        val controller = controller(repository, FakePersistenceCallbackDispatcher(),
+            onPreviewPathUpdated = { throw IllegalStateException("publication") }, onPersistenceFailure = { failures++ })
+        controller.setPendingOperationCount(1)
+        controller.compactNow()?.join()
+        assertEquals(1, failures)
+        assertEquals(1, controller.pendingOperationCount.get())
+        controller.refreshPreviewForCurrentBranch("callback throws")
+        assertEquals(2, failures)
+    }
+
     private fun controller(
         contentRepository: DocumentSource,
         callbackDispatcher: FakePersistenceCallbackDispatcher,
@@ -298,6 +510,7 @@ class CanvasPersistenceControllerTest {
         currentBranchId: () -> String = { "main" },
         onPreviewPathUpdated: (NotePreviewGenerationResult) -> Unit = {},
         snapshotCurrentStrokes: () -> List<Stroke> = { emptyList() },
+        onPersistenceFailure: () -> Unit = {},
     ): CanvasPersistenceController {
         return CanvasPersistenceController(
             noteId = 1L,
@@ -310,6 +523,7 @@ class CanvasPersistenceControllerTest {
             completionTracker = completionTracker,
             callbackDispatcher = callbackDispatcher,
             clock = callbackDispatcher::currentTimeMillis,
+            onPersistenceFailure = onPersistenceFailure,
         )
     }
 
@@ -332,6 +546,9 @@ class CanvasPersistenceControllerTest {
         var compactResult: NotePreviewGenerationResult = NotePreviewGenerationResult.Empty
         var compactStartedBarrier: CompletableDeferred<Unit>? = null
         var allowCompactToFinishBarrier: CompletableDeferred<Unit>? = null
+        var appendFailure: Exception? = null
+        var previewFailure: Exception? = null
+        var compactFailure: Exception? = null
 
         override suspend fun loadNote(noteId: Long): NoteLoadResult = throw UnsupportedOperationException()
 
@@ -346,6 +563,7 @@ class CanvasPersistenceControllerTest {
         override suspend fun appendAdd(noteId: Long, stroke: Stroke) = Unit
 
         override suspend fun appendMutations(noteId: Long, mutations: List<BranchNoteMutation>) {
+            appendFailure?.let { throw it }
             appendMutationCalls += mutations
             events += "append:${mutations.size}"
         }
@@ -362,6 +580,7 @@ class CanvasPersistenceControllerTest {
             branchId: String,
             strokes: List<Stroke>,
         ): NotePreviewGenerationResult {
+            compactFailure?.let { throw it }
             compactCalls += branchId to strokes
             events += "compact:${strokes.size}"
             compactStartedBarrier?.complete(Unit)
@@ -370,6 +589,7 @@ class CanvasPersistenceControllerTest {
         }
 
         override suspend fun refreshPreview(noteId: Long, branchId: String): NotePreviewGenerationResult {
+            previewFailure?.let { throw it }
             refreshPreviewCalls += branchId
             return previewResult
         }
@@ -386,24 +606,31 @@ class CanvasPersistenceControllerTest {
         )
 
         private val scheduledTasks = mutableListOf<ScheduledTask>()
+        val nextPostGate = AtomicReference<CallbackGate?>(null)
+        val nextRemoveGate = AtomicReference<CallbackGate?>(null)
         private var nowMs: Long = 0L
 
         override fun postDelayed(runnable: Runnable, delayMs: Long) {
-            scheduledTasks += ScheduledTask(runnable = runnable, dueAtMs = nowMs + delayMs)
+            nextPostGate.getAndSet(null)?.awaitRelease()
+            synchronized(scheduledTasks) {
+                scheduledTasks += ScheduledTask(runnable = runnable, dueAtMs = nowMs + delayMs)
+            }
         }
 
         override fun removeCallbacks(runnable: Runnable) {
-            scheduledTasks.removeAll { it.runnable == runnable }
+            nextRemoveGate.getAndSet(null)?.awaitRelease()
+            synchronized(scheduledTasks) { scheduledTasks.removeAll { it.runnable == runnable } }
         }
+
+        fun pendingCallbackCount(): Int = synchronized(scheduledTasks) { scheduledTasks.size }
 
         fun advanceBy(delayMs: Long) {
             val targetTimeMs = nowMs + delayMs
             while (true) {
-                val nextTask = scheduledTasks.minByOrNull { it.dueAtMs } ?: break
-                if (nextTask.dueAtMs > targetTimeMs) {
-                    break
-                }
-                scheduledTasks.remove(nextTask)
+                val nextTask = synchronized(scheduledTasks) {
+                    scheduledTasks.minByOrNull { it.dueAtMs }?.takeIf { it.dueAtMs <= targetTimeMs }
+                        ?.also { scheduledTasks.remove(it) }
+                } ?: break
                 nowMs = nextTask.dueAtMs
                 nextTask.runnable.run()
             }

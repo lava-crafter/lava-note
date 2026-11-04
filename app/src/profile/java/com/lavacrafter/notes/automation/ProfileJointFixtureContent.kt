@@ -25,7 +25,8 @@ internal object ProfileJointFixtureContent {
     private const val PDF_HEIGHT = 842
     private val kinds = setOf("light", "fine", "vector", "scan", "mixed")
 
-    fun createPdf(destination: File, pageCount: Int, kind: String): Map<String, Any> {
+    fun createPdf(destination: File, pageCount: Int, kind: String, tileFactor: Int = 1): Map<String, Any> {
+        require(tileFactor == 1 || tileFactor == 2) { "tileFactor must be 1 or 2" }
         val normalized = kind.lowercase()
         require(normalized in kinds) { "Unknown fixture kind: $kind" }
         require(pageCount > 0) { "pageCount must be positive" }
@@ -39,20 +40,27 @@ internal object ProfileJointFixtureContent {
         val document = PdfDocument()
         try {
             repeat(pageCount) { index ->
-                val page = document.startPage(PdfDocument.PageInfo.Builder(PDF_WIDTH, PDF_HEIGHT, index + 1).create())
+                val pageWidth = PDF_WIDTH * tileFactor
+                val pageHeight = PDF_HEIGHT * tileFactor
+                val page = document.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, index + 1).create())
                 val canvas = page.canvas
                 canvas.drawColor(Color.WHITE)
-                canvas.drawText("Joint fixture $VERSION / $normalized / page ${index + 1}", 28f, 44f, textPaint)
-                when (normalized) {
-                    "light" -> Unit
-                    "fine" -> drawFine(canvas, finePaint)
-                    "vector" -> drawVectors(canvas, finePaint)
-                    "scan" -> canvas.drawBitmap(bitmap!!, 0f, 0f, null)
-                    "mixed" -> {
-                        canvas.drawBitmap(bitmap!!, null, android.graphics.RectF(0f, 0f, PDF_WIDTH.toFloat(), PDF_HEIGHT.toFloat()), null)
-                        drawFine(canvas, finePaint)
-                        drawVectors(canvas, finePaint)
+                repeat(tileFactor * tileFactor) { tile ->
+                    val save = canvas.save()
+                    canvas.translate((tile % tileFactor * PDF_WIDTH).toFloat(), (tile / tileFactor * PDF_HEIGHT).toFloat())
+                    canvas.drawText("Joint fixture $VERSION / $normalized / page ${index + 1}", 28f, 44f, textPaint)
+                    when (normalized) {
+                        "light" -> Unit
+                        "fine" -> drawFine(canvas, finePaint)
+                        "vector" -> drawVectors(canvas, finePaint)
+                        "scan" -> canvas.drawBitmap(bitmap!!, 0f, 0f, null)
+                        "mixed" -> {
+                            canvas.drawBitmap(bitmap!!, null, android.graphics.RectF(0f, 0f, PDF_WIDTH.toFloat(), PDF_HEIGHT.toFloat()), null)
+                            drawFine(canvas, finePaint)
+                            drawVectors(canvas, finePaint)
+                        }
                     }
+                    canvas.restoreToCount(save)
                 }
                 document.finishPage(page)
             }
@@ -83,15 +91,16 @@ internal object ProfileJointFixtureContent {
             "sha256" to digest,
             "bytes" to destination.length(),
             "pageCount" to pageCount,
-            "pageWidth" to PDF_WIDTH,
-            "pageHeight" to PDF_HEIGHT,
+            "pageWidth" to PDF_WIDTH * tileFactor,
+            "pageHeight" to PDF_HEIGHT * tileFactor,
+            "tileFactor" to tileFactor,
             "complexity" to complexity,
-            "expectedMarksPerPage" to expectedMarksPerPage,
+            "expectedMarksPerPage" to expectedMarksPerPage * tileFactor * tileFactor,
             "complexityCounts" to linkedMapOf(
-                "textLinesPerPage" to 1,
-                "fineGridLinesPerPage" to if (normalized == "fine" || normalized == "mixed") 10_800 else 0,
-                "vectorPathsPerPage" to if (normalized == "vector" || normalized == "mixed") 600 else 0,
-                "rasterImagesPerPage" to if (normalized == "scan" || normalized == "mixed") 1 else 0,
+                "textLinesPerPage" to tileFactor * tileFactor,
+                "fineGridLinesPerPage" to (if (normalized == "fine" || normalized == "mixed") 10_800 else 0) * tileFactor * tileFactor,
+                "vectorPathsPerPage" to (if (normalized == "vector" || normalized == "mixed") 600 else 0) * tileFactor * tileFactor,
+                "rasterImagesPerPage" to (if (normalized == "scan" || normalized == "mixed") 1 else 0) * tileFactor * tileFactor,
             ),
         )
     }

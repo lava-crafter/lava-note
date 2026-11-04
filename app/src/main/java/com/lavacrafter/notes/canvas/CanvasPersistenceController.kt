@@ -29,12 +29,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 internal interface PersistenceCallbackDispatcher {
+    /** Register only; never run [runnable] inline. */
     fun postDelayed(runnable: Runnable, delayMs: Long)
 
     fun removeCallbacks(runnable: Runnable)
@@ -63,6 +65,11 @@ internal class CanvasPersistenceController(
     private val completionTracker: AndroidxInkCompletionTracker = AndroidxInkCompletionTracker(),
     private val callbackDispatcher: PersistenceCallbackDispatcher = MainThreadPersistenceCallbackDispatcher(),
     private val clock: () -> Long = { SystemClock.uptimeMillis() },
+    private val onPersistenceFailure: () -> Unit = {
+        if (com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge.enabled) {
+            com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge.persistenceWorkFailed()
+        }
+    },
 ) {
     val pendingOperationCount = AtomicInteger(0)
     val exitNavigationInProgress = AtomicBoolean(false)
@@ -80,6 +87,8 @@ internal class CanvasPersistenceController(
     private var appendFlushScheduled = false
     private var autoCompactScheduled = false
     private var realtimeInputActive = false
+    private var retired = false
+    private val retirementJobRef = AtomicReference<Job?>(null)
     private var lastInputActivityUptimeMs = NO_PENDING_ACTIVITY_UPTIME_MS
 
     fun persistChanges(label: String, block: suspend () -> Unit): Job {
@@ -90,9 +99,41 @@ internal class CanvasPersistenceController(
                 if (t is java.util.concurrent.CancellationException) {
                     throw t
                 }
+                onPersistenceFailure()
                 android.util.Log.e("CanvasScreen", "$label failed", t)
             }
+        }.also(::observePersistenceJob)
+    }
+
+    private fun observePersistenceJob(job: Job) {
+        if (com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge.enabled) {
+            com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge.observePersistenceJob(job)
         }
+    }
+
+    /** Finish journal/preview work, but never leave delayed native work on a disposed owner. */
+    fun retire(): Job {
+        val job = synchronized(schedulingLock) {
+            retirementJobRef.get()?.let { return it }
+            retired = true
+            appendFlushScheduled = false
+            autoCompactScheduled = false
+            callbackDispatcher.removeCallbacks(flushPendingAppendsRunnable)
+            callbackDispatcher.removeCallbacks(autoCompactRunnable)
+            // Publish the one retirement job before another caller can enter. Start it
+            // outside the monitor: even an Unconfined scope must not do journal I/O here.
+            val finalCompact = requestedCompactJobRef.get()
+            persistenceScope.launch(start = CoroutineStart.LAZY) {
+                flush().join()
+                finalCompact?.join()
+                flush().join()
+            }.also(retirementJobRef::set)
+        }
+        // Keep the durable journal; disposal is not a new compaction trigger.
+        // Existing requested/native work must finish rather than being cancelled.
+        observePersistenceJob(job)
+        job.start()
+        return job
     }
 
     fun persistChangesAfterAndroidxInkCompletion(label: String, block: suspend () -> Unit): Job {
@@ -103,7 +144,7 @@ internal class CanvasPersistenceController(
                 persistenceQueue.flush().join()
                 persistChanges(label, block).join()
             }
-        }
+        }.also(::observePersistenceJob)
     }
 
     fun recordPendingOperation() {
@@ -167,7 +208,7 @@ internal class CanvasPersistenceController(
 
     fun flush(): Job {
         flushPendingAppendMutations()
-        return persistenceQueue.flush()
+        return persistenceQueue.flush().also(::observePersistenceJob)
     }
 
     fun hasUnflushedChanges(): Boolean = synchronized(schedulingLock) {
@@ -189,22 +230,34 @@ internal class CanvasPersistenceController(
     }
 
     suspend fun refreshPreviewForBranch(branchId: String, reason: String) {
+        // This may be called from inside PersistenceQueue itself (page operations).
+        // Track separate scope-owned work, never enqueue and join behind that caller.
+        val job = persistenceScope.launch { refreshPreviewWork(branchId, reason) }
+        observePersistenceJob(job)
+        job.join()
+    }
+
+    private suspend fun refreshPreviewWork(branchId: String, reason: String) {
         try {
             when (val result = contentRepository.refreshPreview(noteId, branchId)) {
                 is NotePreviewGenerationResult.Generated,
                 NotePreviewGenerationResult.Empty,
                 -> onPreviewPathUpdated(result)
 
-                is NotePreviewGenerationResult.Failed -> android.util.Log.e(
-                    "CanvasScreen",
-                    "preview refresh failed noteId=$noteId branchId=$branchId reason=$reason",
-                    result.cause,
-                )
+                is NotePreviewGenerationResult.Failed -> {
+                    onPersistenceFailure()
+                    android.util.Log.e(
+                        "CanvasScreen",
+                        "preview refresh failed noteId=$noteId branchId=$branchId reason=$reason",
+                        result.cause,
+                    )
+                }
             }
         } catch (throwable: Throwable) {
             if (throwable is java.util.concurrent.CancellationException) {
                 throw throwable
             }
+            onPersistenceFailure()
             android.util.Log.e(
                 "CanvasScreen",
                 "preview refresh failed noteId=$noteId branchId=$branchId reason=$reason",
@@ -228,6 +281,7 @@ internal class CanvasPersistenceController(
             }
         }
         requestedCompactJobRef.set(job)
+        observePersistenceJob(job)
         job.invokeOnCompletion {
             requestedCompactJobRef.compareAndSet(job, null)
         }
@@ -243,21 +297,18 @@ internal class CanvasPersistenceController(
             markInputActivityLocked()
             pendingOperationCount.addAndGet(mutations.size)
         }
-        scheduleAppendFlush()
+        if (synchronized(schedulingLock) { retired }) flushPendingAppendMutations() else scheduleAppendFlush()
         rescheduleAutoCompact()
     }
 
     private fun scheduleAppendFlush() {
-        val shouldSchedule = synchronized(schedulingLock) {
-            if (appendFlushScheduled) {
-                false
-            } else {
+        synchronized(schedulingLock) {
+            if (!retired && !appendFlushScheduled) {
                 appendFlushScheduled = true
-                true
+                // Handler registration/removal must be atomic with retirement. The
+                // dispatcher only schedules callbacks; it does not execute them inline.
+                callbackDispatcher.postDelayed(flushPendingAppendsRunnable, APPEND_BATCH_DELAY_MS)
             }
-        }
-        if (shouldSchedule) {
-            callbackDispatcher.postDelayed(flushPendingAppendsRunnable, APPEND_BATCH_DELAY_MS)
         }
     }
 
@@ -281,7 +332,7 @@ internal class CanvasPersistenceController(
 
     private fun runAutoCompactIfEligible() {
         val resolution = synchronized(schedulingLock) {
-            if (pendingOperationCount.get() < AUTO_COMPACT_THRESHOLD) {
+            val decision = if (retired || pendingOperationCount.get() < AUTO_COMPACT_THRESHOLD) {
                 autoCompactScheduled = false
                 AutoCompactResolution.NoOp
             } else if (
@@ -302,10 +353,14 @@ internal class CanvasPersistenceController(
                     AutoCompactResolution.Run
                 }
             }
+            if (decision is AutoCompactResolution.Reschedule) {
+                callbackDispatcher.postDelayed(autoCompactRunnable, decision.delayMs)
+            }
+            decision
         }
         when (resolution) {
             AutoCompactResolution.NoOp -> Unit
-            is AutoCompactResolution.Reschedule -> callbackDispatcher.postDelayed(autoCompactRunnable, resolution.delayMs)
+            is AutoCompactResolution.Reschedule -> Unit
             AutoCompactResolution.Run -> {
                 flushPendingAppendMutations()
                 compactInternal()
@@ -314,18 +369,14 @@ internal class CanvasPersistenceController(
     }
 
     private fun rescheduleAutoCompact() {
-        callbackDispatcher.removeCallbacks(autoCompactRunnable)
-        val delayMs = synchronized(schedulingLock) {
-            if (pendingOperationCount.get() < AUTO_COMPACT_THRESHOLD) {
+        synchronized(schedulingLock) {
+            callbackDispatcher.removeCallbacks(autoCompactRunnable)
+            if (retired || pendingOperationCount.get() < AUTO_COMPACT_THRESHOLD) {
                 autoCompactScheduled = false
-                null
             } else {
                 autoCompactScheduled = true
-                remainingAutoCompactDelayLocked(clock())
+                callbackDispatcher.postDelayed(autoCompactRunnable, remainingAutoCompactDelayLocked(clock()))
             }
-        }
-        if (delayMs != null) {
-            callbackDispatcher.postDelayed(autoCompactRunnable, delayMs)
         }
     }
 
@@ -365,6 +416,7 @@ internal class CanvasPersistenceController(
             var compactSucceeded = false
             try {
                 val previewResult = contentRepository.compact(noteId, branchId, currentStrokes)
+                if (previewResult is NotePreviewGenerationResult.Failed) onPersistenceFailure()
                 compactSucceeded = true
                 onPreviewPathUpdated(previewResult)
             } finally {

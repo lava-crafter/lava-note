@@ -18,6 +18,7 @@ limitations under the License.
 
 import android.content.Context
 import android.net.Uri
+import com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.isRenderableOnMainNote
 import com.lavacrafter.notes.math.matchesCanvasNotePage
@@ -238,6 +239,26 @@ class NoteContentRepository(
                                 pageIndex,
                                 branchStore.ensureBranches(noteId),
                             )
+                        }
+                    }
+                }
+            },
+            mathWidgetLoader = { manifest, pageId ->
+                withContext(Dispatchers.IO) {
+                    mutexFor(noteId).withLock {
+                        if (pageStoreReadyLocked(noteId, branchId)) {
+                            val stored = branchPageStore.readManifest(noteId, branchId)
+                            require(stored.revision >= manifest.revision) { "Page manifest revision moved backwards" }
+                            val page = stored.pages.firstOrNull { it.pageId == pageId }
+                                ?: throw IndexOutOfBoundsException("Unknown pageId=$pageId")
+                            resolveMathEmbedWidgets(sharedContentStore.readMathWorkspaceWidgets(noteId) +
+                                branchPageStore.readPageMathWidgets(noteId, branchId, stored, pageId))
+                                .filter { it.isRenderableOnMainNote() && it.matchesCanvasNotePage(page.pageIndex) }
+                        } else {
+                            val pageIndex = manifest.pages.firstOrNull { it.pageId == pageId }?.pageIndex
+                                ?: throw IndexOutOfBoundsException("Unknown legacy pageId=$pageId")
+                            mathWorkspaceService.loadMathWidgets(noteId, branchId)
+                                .filter { it.isRenderableOnMainNote() && it.matchesCanvasNotePage(pageIndex) }
                         }
                     }
                 }
@@ -492,8 +513,20 @@ class NoteContentRepository(
         }
     }
 
-    override suspend fun loadNoteBranches(noteId: Long): List<NoteBranchMeta> = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock { noteBranchService.list(noteId) }
+    override suspend fun loadNoteBranches(noteId: Long): List<NoteBranchMeta> {
+        val observation = if (ProfileCanvasAutomationBridge.enabled) ProfileCanvasAutomationBridge.beginBranchLoad(noteId) else 0L
+        var failed = true
+        try {
+            return withContext(Dispatchers.IO) {
+                if (ProfileCanvasAutomationBridge.enabled) ProfileCanvasAutomationBridge.branchLoadStage(observation, "waiting-note-lock")
+                mutexFor(noteId).withLock {
+                    if (ProfileCanvasAutomationBridge.enabled) ProfileCanvasAutomationBridge.branchLoadStage(observation, "reading-branch-index")
+                    noteBranchService.list(noteId).also { failed = false }
+                }
+            }
+        } finally {
+            if (ProfileCanvasAutomationBridge.enabled) ProfileCanvasAutomationBridge.finishBranchLoad(observation, failed)
+        }
     }
 
     override suspend fun loadNoteBranchContent(noteId: Long, branchId: String): NoteBranchContent = withContext(Dispatchers.IO) {

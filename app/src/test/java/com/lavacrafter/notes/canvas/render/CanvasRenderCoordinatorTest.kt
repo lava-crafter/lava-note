@@ -23,6 +23,50 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class CanvasRenderCoordinatorTest {
     @Test
+    fun workerResourceReadyMustNotMutateTheUiEventQueue() {
+        val fixture = fixture(withPdf = true)
+        val participant = RecordingParticipant(CanvasRenderResourceKind.Pdf)
+        fixture.coordinator.register(participant)
+        fixture.coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+        val pending = CanvasRenderCoordinator::class.java.getDeclaredField("pendingEvents").apply { isAccessible = true }
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+        val worker = Thread {
+            try {
+                fixture.coordinator.dispatch(CanvasRenderEvent.ResourceReady(fixture.pdfIdentity(), CanvasRenderWorkClass.VisibleExact))
+            } catch (error: Throwable) { failure.set(error) }
+        }
+        worker.start()
+        worker.join(5_000)
+        assertFalse(worker.isAlive)
+        failure.get()?.let { throw AssertionError(it) }
+        assertTrue("Worker completion must be marshalled before touching the UI-owned ArrayList",
+            (pending.get(fixture.coordinator) as List<*>).isEmpty())
+        assertEquals(1, participant.cycles)
+        fixture.runUi()
+        assertEquals(2, participant.cycles)
+        assertTrue(participant.events.last().single() is CanvasRenderEvent.ResourceReady)
+    }
+
+    @Test
+    fun queuedWorkerReadyIsDiscardedAfterDetach() {
+        val fixture = fixture(withPdf = true)
+        val participant = RecordingParticipant(CanvasRenderResourceKind.Pdf)
+        fixture.coordinator.register(participant)
+        fixture.coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+        val worker = Thread {
+            fixture.coordinator.dispatch(CanvasRenderEvent.ResourceReady(fixture.pdfIdentity(), CanvasRenderWorkClass.VisibleExact))
+        }
+        worker.start()
+        worker.join(5_000)
+        assertFalse(worker.isAlive)
+        fixture.coordinator.detach()
+        fixture.runUi()
+        assertEquals(1, participant.cycles)
+    }
+
+    @Test
     fun multipleEventsInOneUiLoopProduceOnePlanCycle() {
         val fixture = fixture()
         val participant = RecordingParticipant(CanvasRenderResourceKind.InkHistory)

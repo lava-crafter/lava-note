@@ -7,6 +7,7 @@ import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.manager.StrokePoint
+import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
@@ -75,6 +76,61 @@ class BranchPageStoreTest {
 
         assertEquals(listOf(1), loaded.map { it.id })
         assertFalse(reads.any { it.contains("/pages/${pages[1].pageId}/") })
+    }
+
+    @Test
+    fun `math-only page read matches normal read order and rejects unknown page`() {
+        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
+        val page = pages().first()
+        val widgets = listOf(MathWidget(id = 20L, notePageId = page.pageId), MathWidget(id = 10L, notePageId = page.pageId))
+        store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), widgets, 0)
+        val manifest = store.readManifest(noteId, branchId)
+
+        val normal = store.readPage(noteId, branchId, manifest, page.pageId)
+        assertEquals(normal.mathWidgets, store.readPageMathWidgets(noteId, branchId, manifest, page.pageId))
+        assertEquals(listOf(20L, 10L), normal.mathWidgets.map { it.id })
+        assertTrue(normal.strokes.isEmpty())
+        try {
+            store.readPageMathWidgets(noteId, branchId, manifest, 999L)
+            throw AssertionError("Expected unknown page rejection")
+        } catch (_: IOException) {
+        }
+    }
+
+    @Test
+    fun `large batch validates each commit once per shard read and never across reads`() {
+        val reads = mutableListOf<File>()
+        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf, onFileRead = { reads += it })
+        val page = pages().first()
+        store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        store.appendMutations(noteId, branchId, (1..1000).map { id ->
+            BranchNoteMutation(branchId, OpType.ADD, testStroke(id, page))
+        })
+        val transaction = fileStore.branchPageTransactionsDir(noteId, branchId).listFiles()!!.single()
+        repeat(2) {
+            reads.clear()
+            assertEquals((1..1000).toList(), store.readPageStrokeData(noteId, branchId, page.pageId).map { it.id })
+            // One recovery scan, one publication check; not 1000 full transaction decodes.
+            assertEquals(2, reads.count { it == transaction })
+        }
+        assertTrue(transaction.delete())
+        reads.clear()
+        assertTrue(store.readPageStrokeData(noteId, branchId, page.pageId).isEmpty())
+        // Negative results are also reused locally, but no prior positive result survives.
+        assertEquals(1, reads.count { it == transaction })
+    }
+
+    @Test(expected = IOException::class)
+    fun `previously read commit does not hide later transaction corruption`() {
+        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
+        val page = pages().first()
+        store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.ADD, testStroke(1, page))))
+        assertEquals(listOf(1), store.readPageStrokeData(noteId, branchId, page.pageId).map { it.id })
+        val transaction = fileStore.branchPageTransactionsDir(noteId, branchId).listFiles()!!.single()
+        transaction.writeText("corrupt transaction")
+        File(transaction.parentFile, transaction.name + ".bak").delete()
+        store.readPageStrokeData(noteId, branchId, page.pageId)
     }
 
     @Test

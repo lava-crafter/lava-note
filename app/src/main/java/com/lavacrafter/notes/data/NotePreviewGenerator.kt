@@ -34,7 +34,10 @@ sealed interface NotePreviewGenerationResult {
 internal class NotePreviewGenerator(
     context: Context,
     private val fileStore: NoteContentFileStore,
-    private val pagePainter: NotePreviewPagePainter = NotePdfPagePainter(context.applicationContext),
+    private val pagePainter: NotePreviewPagePainter = NotePdfPagePainter(
+        context.applicationContext,
+        retainInkCacheBetweenPages = false,
+    ),
     private val renderConfigProvider: suspend () -> MathRenderConfig = {
         MathRenderConfig.fromDecimalPlaces(AppPreferences(context.applicationContext).mathDecimalPlaces.first())
     },
@@ -57,54 +60,55 @@ internal class NotePreviewGenerator(
             return NotePreviewGenerationResult.Failed(error)
         }
         try {
-            val canvas = Canvas(bitmap)
-            val frame = resolvePreviewPageFrame(firstPage.widthPx, firstPage.heightPx)
-            val drawingData = DrawingData().apply { strokes.addAll(content.strokes) }
-            val handlesByPath = linkedMapOf<String, com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle>()
-            val pdfStatus = try {
-                canvas.save()
-                try {
-                    canvas.translate(frame.offsetX, frame.offsetY)
-                    canvas.scale(frame.scale, frame.scale)
-                    canvas.clipRect(0f, 0f, firstPage.widthPx, firstPage.heightPx)
-                    pagePainter.drawPdfAndInkPage(
-                        canvas = canvas,
-                        noteId = noteId,
-                        drawingData = drawingData,
-                        pageLayout = pageLayout,
-                        pageSpec = firstPage,
-                        canvasConfig = CanvasConfig(),
-                        pageContents = content.pageContents,
-                        noteContentFileStore = fileStore,
-                        handlesByPath = handlesByPath,
-                        mathWidgets = content.mathWidgets,
-                        mathRenderConfig = renderConfigProvider(),
-                        outputScale = frame.scale,
-                    )
+            return com.lavacrafter.notes.ink.withBitmapCanvas(bitmap) { canvas ->
+                val frame = resolvePreviewPageFrame(firstPage.widthPx, firstPage.heightPx)
+                val drawingData = DrawingData().apply { strokes.addAll(content.strokes) }
+                val handlesByPath = linkedMapOf<String, com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle>()
+                val pdfStatus = try {
+                    canvas.save()
+                    try {
+                        canvas.translate(frame.offsetX, frame.offsetY)
+                        canvas.scale(frame.scale, frame.scale)
+                        canvas.clipRect(0f, 0f, firstPage.widthPx, firstPage.heightPx)
+                        pagePainter.drawPdfAndInkPage(
+                            canvas = canvas,
+                            noteId = noteId,
+                            drawingData = drawingData,
+                            pageLayout = pageLayout,
+                            pageSpec = firstPage,
+                            canvasConfig = CanvasConfig(),
+                            pageContents = content.pageContents,
+                            noteContentFileStore = fileStore,
+                            handlesByPath = handlesByPath,
+                            mathWidgets = content.mathWidgets,
+                            mathRenderConfig = renderConfigProvider(),
+                            outputScale = frame.scale,
+                        )
+                    } finally {
+                        canvas.restore()
+                    }
+                } catch (error: Throwable) {
+                    return NotePreviewGenerationResult.Failed(error)
                 } finally {
-                    canvas.restore()
+                    handlesByPath.values.forEach { handle -> runCatching { handle.close() } }
                 }
-            } catch (error: Throwable) {
-                return NotePreviewGenerationResult.Failed(error)
-            } finally {
-                handlesByPath.values.forEach { handle -> runCatching { handle.close() } }
-            }
-            if (pdfStatus == PdfBackgroundRenderStatus.Failed) {
-                return NotePreviewGenerationResult.Failed(
-                    IllegalStateException("Unable to render first-page PDF for noteId=$noteId"),
-                )
-            }
+                if (pdfStatus == PdfBackgroundRenderStatus.Failed) {
+                    return NotePreviewGenerationResult.Failed(
+                        IllegalStateException("Unable to render first-page PDF for noteId=$noteId"),
+                    )
+                }
 
-            val previewFile = fileStore.previewFile(noteId)
-            return try {
-                writeAtomically(previewFile, bitmap)
-                Log.d(
-                    TAG,
-                    "generate success noteId=$noteId path=${previewFile.absolutePath} strokes=${content.strokes.size} pageCount=${content.pageContents.size}",
-                )
-                NotePreviewGenerationResult.Generated(previewFile.absolutePath)
-            } catch (error: Throwable) {
-                NotePreviewGenerationResult.Failed(error)
+                val previewFile = fileStore.previewFile(noteId)
+                try {
+                    writeAtomically(previewFile, bitmap)
+                    Log.d(
+                        TAG,
+                        "generate success noteId=$noteId path=${previewFile.absolutePath} strokes=${content.strokes.size} pageCount=${content.pageContents.size}",
+                    )
+                    NotePreviewGenerationResult.Generated(previewFile.absolutePath)
+                } catch (error: Throwable) {
+                    NotePreviewGenerationResult.Failed(error)
+                }
             }
         } finally {
             bitmap.recycle()

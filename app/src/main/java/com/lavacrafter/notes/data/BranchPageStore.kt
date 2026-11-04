@@ -204,17 +204,15 @@ internal class BranchPageStore(
         val page = manifest.pages.firstOrNull { it.pageId == pageId }
             ?: throw IOException("Unknown pageId=$pageId noteId=$noteId branchId=$branchId")
         val directory = pageGenerationDir(noteId, branchId, pageId, manifest.storageGeneration)
-        val strokes = readPageStrokeData(noteId, branchId, manifest, pageId).mapNotNull { data ->
-            strokeManager.buildStrokeFromData(data.copy(pageId = pageId, pageIndex = page.pageIndex))
+        val strokes = strokeManager.rebuildStrokeBatch { rebuild ->
+            readPageStrokeData(noteId, branchId, manifest, pageId).mapNotNull { data ->
+                rebuild(data.copy(pageId = pageId, pageIndex = page.pageIndex))
+            }
         }
-        val widgets = readMath(directory).map { widget ->
-            widget.copy(notePageId = pageId, pageIndex = notePageIndexToStoredMathPageIndex(page.pageIndex))
-        }
+        val widgets = readPageMathWidgets(noteId, branchId, manifest, pageId)
         val images = readImages(directory).map { image ->
             image.copy(pageId = pageId, pageIndex = page.pageIndex)
         }
-        ensureNextMathWidgetIdAtLeast((widgets.maxOfOrNull(MathWidget::id) ?: 0L) + 1L)
-        ensureNextMathDependencyGroupIdAtLeast((widgets.mapNotNull { it.dependency?.groupId }.maxOrNull() ?: 0L) + 1L)
         return DocumentPageSnapshot(
             pageId = pageId,
             pageIndex = page.pageIndex,
@@ -223,6 +221,23 @@ internal class BranchPageStore(
             mathWidgets = widgets,
             imageObjects = images,
         )
+    }
+
+    /** Refreshing math must not construct then discard the page's immutable native ink. */
+    internal fun readPageMathWidgets(
+        noteId: Long,
+        branchId: String,
+        manifest: PageStoreManifestSnapshot,
+        pageId: Long,
+    ): List<MathWidget> {
+        val page = manifest.pages.firstOrNull { it.pageId == pageId }
+            ?: throw IOException("Unknown pageId=$pageId noteId=$noteId branchId=$branchId")
+        val widgets = readMath(pageGenerationDir(noteId, branchId, pageId, manifest.storageGeneration)).map { widget ->
+            widget.copy(notePageId = pageId, pageIndex = notePageIndexToStoredMathPageIndex(page.pageIndex))
+        }
+        ensureNextMathWidgetIdAtLeast((widgets.maxOfOrNull(MathWidget::id) ?: 0L) + 1L)
+        ensureNextMathDependencyGroupIdAtLeast((widgets.mapNotNull { it.dependency?.groupId }.maxOrNull() ?: 0L) + 1L)
+        return widgets
     }
 
     internal fun readPageStrokeData(noteId: Long, branchId: String, pageId: Long): List<StrokeData> =
@@ -417,9 +432,16 @@ internal class BranchPageStore(
         val snapshot = readStrokeSnapshot(directory)
         val map = linkedMapOf<Int, StrokeData>()
         if (snapshot.clearEpoch == manifest.clearEpoch) snapshot.strokes.forEach { map[it.id] = it }
+        // A batch can contain thousands of ADD records sharing one transaction. Decoding
+        // that whole transaction for every record makes replay quadratic while holding
+        // the repository's note lock. Reuse only within this shard read: subsequent reads
+        // must revalidate publication, missing files and corruption from disk.
+        val committedBySequence = mutableMapOf<Long, Boolean>()
         readRecords(File(directory, "strokes.ops")).forEach { record ->
             if (record.clearEpoch != manifest.clearEpoch ||
-                !transactionCommitted(noteId, branchId, record.transactionSequence)) return@forEach
+                !committedBySequence.getOrPut(record.transactionSequence) {
+                    transactionCommitted(noteId, branchId, record.transactionSequence)
+                }) return@forEach
             when (record.operation.type) {
                 OpType.ADD -> record.operation.stroke?.let { map[it.id] = it }
                 OpType.REMOVE_MANY -> record.operation.targetIds.forEach(map::remove)
