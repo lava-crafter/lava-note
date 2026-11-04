@@ -675,17 +675,24 @@ internal class HistoryRenderCoordinator(
     private fun render(job: HistoryRasterQueueJob, generation: Long) {
         probe.event(job.key, job.demandRevision, "raster-start", bytes = job.request.estimatedBytes)
         if (job.key is HistoryHighKey) CanvasPerformanceMetrics.recordHistoryHighRasterStart()
-        val result = com.lavacrafter.notes.performance.NativeRasterProbe.trace(probe, job.key, job.demandRevision) { try {
-            rasterizer.rasterize(job.request) {
-                synchronized(lock) {
-                    shouldCancelRasterLocked(job, generation)
+        val result = try {
+            com.lavacrafter.notes.performance.NativeRasterProbe.trace(probe, job.key, job.demandRevision) { try {
+                rasterizer.rasterize(job.request) {
+                    synchronized(lock) {
+                        shouldCancelRasterLocked(job, generation)
+                    }
                 }
-            }
-        } catch (_: OutOfMemoryError) {
-            HistoryRasterResult.Failure
-        } catch (_: Exception) {
-            HistoryRasterResult.Failure
-        } }
+            } catch (_: OutOfMemoryError) {
+                HistoryRasterResult.Failure
+            } catch (_: Exception) {
+                HistoryRasterResult.Failure
+            } }
+        } catch (error: Throwable) {
+            // Any other Error still propagates, but only after the worker slot and transient lease
+            // are returned: unregisterConsumer() never reclaims a live lease.
+            complete(job, HistoryRasterResult.Failure, generation)
+            throw error
+        }
         probe.event(
             job.key,
             job.demandRevision,

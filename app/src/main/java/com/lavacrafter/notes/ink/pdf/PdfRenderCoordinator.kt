@@ -614,16 +614,23 @@ internal class PdfRenderCoordinator(
         probe.event(job.key, job.demandRevision, "raster-start", bytes = job.request.estimatedBytes)
         val recordTiming = BuildConfig.DEBUG && Log.isLoggable(TAG, Log.DEBUG)
         val startedNanos = if (recordTiming) SystemClock.elapsedRealtimeNanos() else 0L
-        val result = com.lavacrafter.notes.performance.NativeRasterProbe.trace(probe, job.key, job.demandRevision) { try { rasterizer.rasterize(job.request) {
-            synchronized(lock) {
-                closed || generation != renderGeneration || renderingKey != job.key || job.key !in currentDemand.requiredKeys ||
-                latestRevisionByPath[job.key.sourceRevision.canonicalPath] != job.key.sourceRevision
-            }
-        } } catch (_: OutOfMemoryError) {
-            PdfBackendRenderResult.OutOfMemory
-        } catch (error: Exception) {
-            PdfBackendRenderResult.RenderError(error)
-        } }
+        val result = try {
+            com.lavacrafter.notes.performance.NativeRasterProbe.trace(probe, job.key, job.demandRevision) { try { rasterizer.rasterize(job.request) {
+                synchronized(lock) {
+                    closed || generation != renderGeneration || renderingKey != job.key || job.key !in currentDemand.requiredKeys ||
+                    latestRevisionByPath[job.key.sourceRevision.canonicalPath] != job.key.sourceRevision
+                }
+            } } catch (_: OutOfMemoryError) {
+                PdfBackendRenderResult.OutOfMemory
+            } catch (error: Exception) {
+                PdfBackendRenderResult.RenderError(error)
+            } }
+        } catch (error: Throwable) {
+            // Any other Error still propagates, but only after the worker slot and transient lease
+            // are returned: unregisterConsumer() never reclaims a live lease.
+            complete(job, PdfBackendRenderResult.RenderError(error), generation)
+            throw error
+        }
         probe.event(
             job.key,
             job.demandRevision,

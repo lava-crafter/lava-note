@@ -1045,6 +1045,36 @@ class HistoryRenderCoordinatorTest {
         }
     }
 
+    @Test
+    fun rasterizerErrorReturnsLeaseAndWorkerSlotBeforePropagating() {
+        val request = highRequest(content, 0)
+        val allocator = RenderMemoryAllocator(request.estimatedBytes)
+        val dispatcher = com.lavacrafter.notes.ink.QueuedRasterTestDispatcher()
+        val uncaught = mutableListOf<Throwable>()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + dispatcher +
+            kotlinx.coroutines.CoroutineExceptionHandler { _, error -> uncaught += error })
+        var calls = 0
+        val rasterizer = HistoryRasterizer { req, _ ->
+            if (++calls == 1) throw StackOverflowError("injected non-Exception error")
+            HistoryRasterResult.Success(Bitmap.createBitmap(req.widthPx, req.heightPx, Bitmap.Config.ARGB_8888), emptySet())
+        }
+        val coordinator = HistoryRenderCoordinator(rasterizer, 64, 64, scope = scope, memoryAllocator = allocator)
+        try {
+            coordinator.publishDemand(demand(1, listOf(request)))
+            dispatcher.runAll()
+            assertTrue(uncaught.single() is StackOverflowError)
+            assertEquals(0L, allocator.snapshot().grantedBytes)
+            assertEquals(0, allocator.snapshot().leaseCount)
+            // The worker slot is free again: a new demand revision retries and is admitted.
+            coordinator.publishDemand(demand(2, listOf(request)))
+            dispatcher.runAll()
+            assertEquals(2, calls)
+            assertTrue(coordinator.getHigh(request.key as HistoryHighKey) != null)
+        } finally { coordinator.close() }
+        assertEquals(0L, allocator.snapshot().grantedBytes)
+        assertEquals(0, allocator.snapshot().leaseCount)
+    }
+
     private fun coordinator(rasterizer: HistoryRasterizer) = HistoryRenderCoordinator(
         rasterizer = rasterizer,
         baseCacheBytes = 1_024L * 1_024L,

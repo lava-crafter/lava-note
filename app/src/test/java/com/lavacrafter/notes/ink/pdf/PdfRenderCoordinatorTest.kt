@@ -969,6 +969,31 @@ class PdfRenderCoordinatorTest {
         }
     }
 
+    @Test
+    fun rasterizerErrorReturnsLeaseAndWorkerSlotBeforePropagating() {
+        val request = highRequest(0)
+        val allocator = RenderMemoryAllocator(request.estimatedBytes)
+        val dispatcher = com.lavacrafter.notes.ink.QueuedRasterTestDispatcher()
+        val uncaught = mutableListOf<Throwable>()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + dispatcher +
+            kotlinx.coroutines.CoroutineExceptionHandler { _, error -> uncaught += error })
+        val rasterizer = object : PdfRasterizer {
+            override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult =
+                throw StackOverflowError("injected non-Exception error")
+        }
+        val coordinator = PdfRenderCoordinator(rasterizer, 1024, 1024, scope = scope, memoryAllocator = allocator)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(request)))
+            dispatcher.runAll()
+            assertTrue(uncaught.single() is StackOverflowError)
+            assertEquals(0L, allocator.snapshot().grantedBytes)
+            assertEquals(0, allocator.snapshot().leaseCount)
+            assertEquals(0L, coordinator.measurementMemory()["inFlightReservedBytes"])
+        } finally { coordinator.close() }
+        assertEquals(0L, allocator.snapshot().grantedBytes)
+        assertEquals(0, allocator.snapshot().leaseCount)
+    }
+
     private fun coordinator(
         rasterizer: FakeRasterizer,
         uptime: () -> Long = { System.currentTimeMillis() },
