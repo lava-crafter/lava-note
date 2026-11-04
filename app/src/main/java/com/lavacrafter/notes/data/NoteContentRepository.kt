@@ -601,6 +601,7 @@ class NoteContentRepository(
         centerXOnPage: Float?,
         centerYOnPage: Float?,
         assetPolicy: ImageImportAssetPolicy,
+        placement: ImageObjectData?,
     ): ImageImportResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
@@ -615,6 +616,7 @@ class NoteContentRepository(
                     centerXOnPage = centerXOnPage,
                     centerYOnPage = centerYOnPage,
                     assetPolicy = assetPolicy,
+                    placement = placement,
                 )
             }
         }

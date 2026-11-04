@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="canvas_crop_picture">裁剪图片</string>
+    <string name="canvas_crop_done">✓ 完成</string>
+    <string name="canvas_crop_cancel">✕ 取消</string>
     <string name="canvas_note_loading_wait">笔记仍在加载，请稍候。</string>
     <string name="canvas_pdf_import_wait">PDF 正在导入，请稍候。</string>
     <string name="canvas_operation_wait">当前操作尚未完成，请稍候。</string>

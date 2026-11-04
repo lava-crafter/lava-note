@@ -10,6 +10,7 @@ import android.view.ViewConfiguration
 import android.view.View
 import android.view.ViewGroup
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -31,11 +32,405 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.Before
+import org.junit.After
+import com.lavacrafter.notes.data.AppPreferences
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 
 @LargeTest
 class MainActivityCanvasImagePasteE2eTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<MainActivity>()
+    private var originalDarkMode: Boolean? = null
+
+    @Before fun applyRequestedTheme() = runBlocking {
+        com.lavacrafter.notes.prepareUiPhase2Orientation()
+        composeRule.waitForIdle()
+        com.lavacrafter.notes.assertUiPhase2Orientation()
+        val arguments = InstrumentationRegistry.getArguments()
+        arguments.getString("cropFontScale")?.toFloat()?.let { expected ->
+            assertEquals("Test font scale", expected, InstrumentationRegistry.getInstrumentation().targetContext.resources.configuration.fontScale, 0.01f)
+        }
+        val theme = arguments.getString("cropTheme") ?: return@runBlocking
+        val preferences = AppPreferences(InstrumentationRegistry.getInstrumentation().targetContext)
+        originalDarkMode = preferences.isDarkMode.first()
+        preferences.setDarkMode(theme == "dark")
+        composeRule.waitForIdle()
+    }
+
+    @After fun restoreTheme() {
+        runBlocking {
+            originalDarkMode?.let { AppPreferences(InstrumentationRegistry.getInstrumentation().targetContext).setDarkMode(it) }
+        }
+    }
+
+    @After fun verifyRequestedOrientation() {
+        com.lavacrafter.notes.assertUiPhase2Orientation()
+    }
+
+    @Test
+    fun rotatedImageCropIsDraftUntilDoneSupportsUndoRedoExpansionAndBackCancellation() {
+        val fixture = DeviceTestFixture()
+        val testId = "CANVAS-IMAGE-CROP-E2E-01"
+        fixture.reset(TestRun.runId, testId)
+        val noteId = fixture.seedNote(TestRun.runId, testId, "Crop image automation note")
+        composeRule.waitUntil(15_000L) {
+            composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
+        composeRule.waitUntil(30_000L) {
+            composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
+        }
+        installTestImageInClipboard(fixture.context)
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_lasso)).performClick()
+        longPressAtCenter(composeRule.onAllNodesWithTag("canvas-surface")[0].fetchSemanticsNode().boundsInRoot.center)
+        composeRule.waitUntil(5_000L) { composeRule.onAllNodesWithText(text(R.string.canvas_paste)).fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
+        waitForImageCount(fixture, noteId, 1)
+        rotateSelectedImageWithStylus()
+        val original = fixture.imageObjects(noteId).single()
+        composeRule.onNodeWithTag("image-crop").performClick()
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_undo)).assertIsNotEnabled()
+        val left = selectionHandleScreenPoint(SelectionHandle.LEFT_CENTER)
+        val right = selectionHandleScreenPoint(SelectionHandle.RIGHT_CENTER)
+        injectInputPath(left, left + (right - left) * 0.25f, android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
+        captureCrop("preview")
+        assertEquals("preview must not persist", original, fixture.imageObjects(noteId).single())
+        composeRule.onNodeWithTag("image-crop-done").performClick()
+        composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single().crop.left > 0.1f }
+        val cropped = fixture.imageObjects(noteId).single()
+        captureCrop("committed")
+        assertEquals(original.rotationDegrees, cropped.rotationDegrees, 0.01f)
+        assertEquals(original.height, cropped.height, 0.01f)
+        assertEquals(original.width * 0.75f, cropped.width, original.width * 0.04f)
+        val selectedCenter = selectionHandleScreenPoint(SelectionHandle.MOVE)
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_undo)).performClick()
+        composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single() == original }
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_redo)).performClick()
+        composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single() == cropped }
+        injectInputPath(selectedCenter, selectedCenter, android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
+        composeRule.onNodeWithTag("image-crop").performClick()
+        val cropLeft = selectionHandleScreenPoint(SelectionHandle.LEFT_CENTER)
+        val cropRight = selectionHandleScreenPoint(SelectionHandle.RIGHT_CENTER)
+        injectInputPath(cropLeft, cropLeft - (cropRight - cropLeft), android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
+        composeRule.onNodeWithTag("image-crop-done").performClick()
+        composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single().crop.left == 0f }
+        val restored = fixture.imageObjects(noteId).single()
+        assertEquals(original.width, restored.width, 0.02f)
+        composeRule.onNodeWithTag("image-crop").performClick()
+        val top = selectionHandleScreenPoint(SelectionHandle.TOP_CENTER)
+        val bottom = selectionHandleScreenPoint(SelectionHandle.BOTTOM_CENTER)
+        SystemClock.sleep(500L)
+        injectInputPath(top, top + (bottom - top) * 0.2f, android.view.MotionEvent.TOOL_TYPE_FINGER, android.view.InputDevice.SOURCE_TOUCHSCREEN)
+        assertTrue("finger must move the crop edge", (selectionHandleScreenPoint(SelectionHandle.TOP_CENTER) - top).getDistance() > (bottom - top).getDistance() * 0.1f)
+        UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).pressBack()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("image-crop").assertIsDisplayed()
+        assertEquals(restored, fixture.imageObjects(noteId).single())
+        fixture.writeStateSnapshot(TestRun.runId, testId, "canvas-image-crop-e2e")
+    }
+
+    @Test
+    fun cropCornersMoveWindowAndTwoFingerNavigationKeepDraftAndCancellationSafe() {
+        val fixture = DeviceTestFixture()
+        val testId = "CANVAS-IMAGE-CROP-GESTURES-02"
+        fixture.reset(TestRun.runId, testId)
+        val noteId = fixture.seedNote(TestRun.runId, testId, "Crop gesture automation note")
+        composeRule.waitUntil(15_000L) { composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
+        composeRule.waitUntil(30_000L) {
+            composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
+        }
+        installTestImageInClipboard(fixture.context, width = 400, height = 240)
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_lasso)).performClick()
+        longPressAtCenter(composeRule.onAllNodesWithTag("canvas-surface")[0].fetchSemanticsNode().boundsInRoot.center)
+        composeRule.waitUntil(5_000L) { composeRule.onAllNodesWithText(text(R.string.canvas_paste)).fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
+        waitForImageCount(fixture, noteId, 1)
+        val original = fixture.imageObjects(noteId).single()
+        composeRule.onNodeWithTag("image-crop").performClick()
+        val fullX = selectionHandleScreenPoint(SelectionHandle.RIGHT_CENTER) - selectionHandleScreenPoint(SelectionHandle.LEFT_CENTER)
+        val fullY = selectionHandleScreenPoint(SelectionHandle.BOTTOM_CENTER) - selectionHandleScreenPoint(SelectionHandle.TOP_CENTER)
+        val topLeft = selectionHandleScreenPoint(SelectionHandle.TOP_LEFT)
+        injectInputPath(topLeft, topLeft + fullX * 0.2f + fullY * 0.15f, android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
+        val bottomRight = selectionHandleScreenPoint(SelectionHandle.BOTTOM_RIGHT)
+        injectInputPath(bottomRight, bottomRight - fullX * 0.2f - fullY * 0.15f, android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
+        val beforeMove = selectionHandleScreenPoint(SelectionHandle.TOP_LEFT)
+        val center = (beforeMove + selectionHandleScreenPoint(SelectionHandle.BOTTOM_RIGHT)) * 0.5f
+        injectInputPath(center, center + fullX * 0.05f + fullY * 0.05f, android.view.MotionEvent.TOOL_TYPE_FINGER, android.view.InputDevice.SOURCE_TOUCHSCREEN)
+        val afterMove = selectionHandleScreenPoint(SelectionHandle.TOP_LEFT)
+        assertTrue("frame interior must translate the crop window", afterMove.x > beforeMove.x + fullX.getDistance() * 0.025f)
+        val widthBeforeZoom = (selectionHandleScreenPoint(SelectionHandle.RIGHT_CENTER) - selectionHandleScreenPoint(SelectionHandle.LEFT_CENTER)).getDistance()
+        injectTwoFingerZoom((afterMove + selectionHandleScreenPoint(SelectionHandle.BOTTOM_RIGHT)) * 0.5f)
+        composeRule.onNodeWithTag("image-crop-done").assertIsDisplayed()
+        val widthAfterZoom = (selectionHandleScreenPoint(SelectionHandle.RIGHT_CENTER) - selectionHandleScreenPoint(SelectionHandle.LEFT_CENTER)).getDistance()
+        assertTrue("two fingers must zoom the viewport while retaining the crop draft", widthAfterZoom > widthBeforeZoom * 1.02f)
+        assertEquals(original, fixture.imageObjects(noteId).single())
+        captureCrop("gestures-preview")
+        composeRule.onNodeWithTag("image-crop-done").performClick()
+        composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single().crop.width < 0.8f }
+        val committed = fixture.imageObjects(noteId).single()
+        assertEquals(original.width * 0.6f, committed.width, 2f)
+        assertEquals(original.height * 0.7f, committed.height, 2f)
+        assertEquals(0.25f, committed.crop.left, 0.015f)
+        assertEquals(0.2f, committed.crop.top, 0.015f)
+        composeRule.onNodeWithTag("image-crop").performClick()
+        val top = selectionHandleScreenPoint(SelectionHandle.TOP_CENTER)
+        injectInputPath(top, top + fullY * 0.1f, android.view.MotionEvent.TOOL_TYPE_FINGER, android.view.InputDevice.SOURCE_TOUCHSCREEN)
+        composeRule.onNodeWithTag("image-crop-cancel").performClick()
+        assertEquals(committed, fixture.imageObjects(noteId).single())
+        composeRule.onNodeWithTag("image-crop").performClick()
+        composeRule.onNodeWithTag("canvas-action-pen").performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithTag("image-crop-done").fetchSemanticsNodes().isEmpty())
+        assertEquals(committed, fixture.imageObjects(noteId).single())
+        composeRule.activityRule.scenario.recreate()
+        composeRule.waitUntil(30_000L) {
+            composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
+        }
+        assertEquals(committed, fixture.imageObjects(noteId).single())
+        captureCrop("reopened")
+    }
+
+    @Test
+    fun cuttingOnlyCroppedImageCanPasteAfterAssetGarbageCollection() {
+        val fixture = DeviceTestFixture()
+        val testId = "CANVAS-IMAGE-CUT-GC"
+        fixture.reset(TestRun.runId, testId)
+        val noteId = fixture.seedNote(TestRun.runId, testId, "Cut image after GC")
+        composeRule.waitUntil(15_000L) { composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
+        composeRule.waitUntil(30_000L) {
+            composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
+        }
+        installTestImageInClipboard(fixture.context, width = 400, height = 240)
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_lasso)).performClick()
+        val center = composeRule.onAllNodesWithTag("canvas-surface")[0].fetchSemanticsNode().boundsInRoot.center
+        longPressAtCenter(center)
+        composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
+        waitForImageCount(fixture, noteId, 1)
+        composeRule.onNodeWithTag("image-crop").performClick()
+        val left = selectionHandleScreenPoint(SelectionHandle.LEFT_CENTER)
+        val right = selectionHandleScreenPoint(SelectionHandle.RIGHT_CENTER)
+        injectInputPath(left, left + (right - left) * 0.25f, android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
+        composeRule.onNodeWithTag("image-crop-done").performClick()
+        composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single().crop.left > 0.1f }
+        val before = fixture.imageObjects(noteId).single()
+        val originalAsset = File(fixture.fileStore.noteDir(noteId), before.sourcePath)
+        assertTrue(originalAsset.isFile)
+        val originalBytes = originalAsset.readBytes()
+        val originalsDirectory = File(fixture.context.noBackupFilesDir, "canvas_clipboard")
+        val previousCopies = originalsDirectory.listFiles().orEmpty().toSet()
+        composeRule.onNodeWithText(text(R.string.canvas_cut)).performClick()
+        composeRule.waitUntil(15_000L) {
+            fixture.imageObjects(noteId).isEmpty() && !originalAsset.exists()
+        }
+        val clipboardOriginal = originalsDirectory.listFiles().orEmpty().single { it !in previousCopies }
+        longPressAtCenter(center)
+        composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
+        waitForImageCount(fixture, noteId, 1)
+        val pasted = fixture.imageObjects(noteId).single()
+        val pastedAsset = File(fixture.fileStore.noteDir(noteId), pasted.sourcePath)
+        assertTrue("paste must import a live document asset after GC", pastedAsset.isFile)
+        org.junit.Assert.assertArrayEquals(originalBytes, pastedAsset.readBytes())
+        assertEquals(before.crop, pasted.crop)
+        assertEquals(before.width, pasted.width, 0.01f)
+        assertEquals(before.height, pasted.height, 0.01f)
+        assertEquals(before.rotationDegrees, pasted.rotationDegrees, 0.01f)
+        composeRule.onNodeWithText(text(R.string.canvas_delete)).performClick()
+        composeRule.waitUntil(15_000L) { !clipboardOriginal.exists() }
+    }
+
+    @Test
+    fun cropDraftSurvivesTwoFingerPanAcrossVisiblePageBoundary() {
+        val fixture = DeviceTestFixture()
+        val testId = "CROP-CROSS-PAGE-PAN"
+        fixture.reset(TestRun.runId, testId)
+        val noteId = fixture.seedMultiPageNote(TestRun.runId, testId, "Crop crossing page boundary", 2)
+        composeRule.waitUntil(15_000L) { composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
+        composeRule.waitUntil(30_000L) {
+            composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
+        }
+        installTestImageInClipboard(fixture.context, width = 320, height = 200)
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_lasso)).performClick()
+        val center = composeRule.onAllNodesWithTag("canvas-surface")[0].fetchSemanticsNode().boundsInRoot.center
+        longPressAtCenter(center)
+        composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
+        waitForImageCount(fixture, noteId, 1)
+        val before = fixture.imageObjects(noteId).single()
+        composeRule.onNodeWithTag("image-crop").performClick()
+        val left = selectionHandleScreenPoint(SelectionHandle.LEFT_CENTER)
+        val right = selectionHandleScreenPoint(SelectionHandle.RIGHT_CENTER)
+        injectInputPath(left, left + (right - left) * 0.25f, android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
+        SystemClock.sleep(600)
+        injectTwoFingerZoom(center, panY = -2200f, zoomFactor = 0f, steps = 24, onMoved = {
+            composeRule.onNodeWithText("2/2").assertIsDisplayed()
+        })
+        assertEquals("navigation must not save the crop draft", before, fixture.imageObjects(noteId).single())
+        injectTwoFingerZoom(center)
+        composeRule.onNodeWithTag("image-crop-done").assertIsDisplayed().performClick()
+        composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single().crop.left > 0.1f }
+        val after = fixture.imageObjects(noteId).single()
+        assertEquals(before.pageId, after.pageId)
+        assertEquals(before.pageIndex, after.pageIndex)
+        assertEquals(before.height, after.height, 0.01f)
+    }
+
+    @Test
+    fun slowMoveResizeAndClipboardWithStylus() = verifySlowMoveResizeAndClipboard(cropFirst = false, finger = false)
+
+    @Test
+    fun fingerDoesNotDeformSelectedImage() = verifySlowMoveResizeAndClipboard(cropFirst = false, finger = true)
+
+    @Test
+    fun croppedImageSlowMoveResizeAndClipboardWithStylus() = verifySlowMoveResizeAndClipboard(cropFirst = true, finger = false)
+
+    @Test
+    fun fingerDoesNotDeformCroppedImage() = verifySlowMoveResizeAndClipboard(cropFirst = true, finger = true)
+
+    @Test
+    fun rotatedImageSlowMoveResizeAndClipboard() = verifySlowMoveResizeAndClipboard(cropFirst = false, finger = false, rotated = true)
+
+    @Test
+    fun croppedRotatedImageSlowMoveResizeAndClipboard() = verifySlowMoveResizeAndClipboard(cropFirst = true, finger = false, rotated = true)
+
+    private fun verifySlowMoveResizeAndClipboard(cropFirst: Boolean, finger: Boolean, rotated: Boolean = false) {
+        val fixture = DeviceTestFixture()
+        val testId = "IMAGE-SLOW-TRANSFORM-$cropFirst-$finger-$rotated"
+        fixture.reset(TestRun.runId, testId)
+        val noteId = fixture.seedNote(TestRun.runId, testId, "Slow image transform")
+        composeRule.waitUntil(15_000L) { composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
+        composeRule.waitUntil(30_000L) {
+            composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
+        }
+        installTestImageInClipboard(fixture.context, width = 320, height = 200)
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_lasso)).performClick()
+        longPressAtCenter(composeRule.onAllNodesWithTag("canvas-surface")[0].fetchSemanticsNode().boundsInRoot.center)
+        composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
+        waitForImageCount(fixture, noteId, 1)
+        if (cropFirst) {
+            composeRule.onNodeWithTag("image-crop").performClick()
+            val left = selectionHandleScreenPoint(SelectionHandle.LEFT_CENTER)
+            val right = selectionHandleScreenPoint(SelectionHandle.RIGHT_CENTER)
+            injectInputPath(left, left + (right - left) * 0.25f,
+                android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
+            composeRule.onNodeWithTag("image-crop-done").performClick()
+            composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single().crop.left > 0.1f }
+        }
+        if (rotated) {
+            rotateSelectedImageWithStylus()
+            composeRule.waitUntil(15_000L) { kotlin.math.abs(fixture.imageObjects(noteId).single().rotationDegrees) > 100f }
+        }
+        val before = fixture.imageObjects(noteId).single()
+        val originalBytes = File(fixture.fileStore.noteDir(noteId), before.sourcePath).readBytes()
+        val displayScale = (selectionHandleScreenPoint(SelectionHandle.RIGHT_CENTER) -
+            selectionHandleScreenPoint(SelectionHandle.LEFT_CENTER)).getDistance() / before.width
+        val center = selectionHandleScreenPoint(SelectionHandle.MOVE)
+        val delta = androidx.compose.ui.geometry.Offset(72f, 54f)
+        injectSlowTransform(center, center + delta, finger)
+        if (finger) {
+            assertEquals("ordinary lasso fingers navigate and must not deform the image", before, fixture.imageObjects(noteId).single())
+            return
+        }
+        composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single() != before }
+        val moved = fixture.imageObjects(noteId).single()
+        assertEquals("move width", before.width, moved.width, 0.1f)
+        assertEquals("move height", before.height, moved.height, 0.1f)
+        assertEquals("move x", before.xOnPage + delta.x / displayScale, moved.xOnPage, 2f)
+        assertEquals("move y", before.yOnPage + delta.y / displayScale, moved.yOnPage, 2f)
+        val topLeft = selectionHandleScreenPoint(SelectionHandle.TOP_LEFT)
+        val bottomRight = selectionHandleScreenPoint(SelectionHandle.BOTTOM_RIGHT)
+        injectSlowTransform(bottomRight, bottomRight + (bottomRight - topLeft) * 0.2f, finger)
+        composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single() != moved }
+        val resized = fixture.imageObjects(noteId).single()
+        captureCrop("slow-transform-$cropFirst-$finger-$rotated")
+        assertEquals("corner resize width", moved.width * 1.2f, resized.width, 2f)
+        assertEquals("corner resize height", moved.height * 1.2f, resized.height, 2f)
+        assertEquals("resize aspect ratio", moved.width / moved.height, resized.width / resized.height, 0.01f)
+        val centerDelta = (bottomRight - topLeft) * 0.1f
+        assertEquals("opposite anchor x", moved.xOnPage + centerDelta.x / displayScale - moved.width * 0.1f, resized.xOnPage, 2f)
+        assertEquals("opposite anchor y", moved.yOnPage + centerDelta.y / displayScale - moved.height * 0.1f, resized.yOnPage, 2f)
+        assertEquals(before.rotationDegrees, resized.rotationDegrees, 0.01f)
+        assertEquals(before.crop, resized.crop)
+        val reselectCenter = selectionHandleScreenPoint(SelectionHandle.MOVE)
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_undo)).performClick()
+        composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single() == moved }
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_redo)).performClick()
+        composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single() == resized }
+        injectInputPath(reselectCenter, reselectCenter,
+            android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
+        verifyAllResizeHandles(fixture, noteId, resized)
+        composeRule.onNodeWithText(text(R.string.canvas_copy)).performClick()
+        waitForReadableClipboardImage(fixture.context)
+        composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
+        waitForImageCount(fixture, noteId, 2)
+        val pasted = fixture.imageObjects(noteId).single { it.id != resized.id }
+        assertEquals(resized.crop, pasted.crop)
+        assertEquals(resized.width, pasted.width, 0.1f)
+        assertEquals(resized.height, pasted.height, 0.1f)
+        assertEquals(resized.rotationDegrees, pasted.rotationDegrees, 0.01f)
+        org.junit.Assert.assertArrayEquals(originalBytes, File(fixture.fileStore.noteDir(noteId), pasted.sourcePath).readBytes())
+    }
+
+    private fun verifyAllResizeHandles(fixture: DeviceTestFixture, noteId: Long, before: com.lavacrafter.notes.data.ImageObjectData) {
+        val pairs = listOf(
+            SelectionHandle.TOP_LEFT to SelectionHandle.BOTTOM_RIGHT,
+            SelectionHandle.TOP_RIGHT to SelectionHandle.BOTTOM_LEFT,
+            SelectionHandle.BOTTOM_RIGHT to SelectionHandle.TOP_LEFT,
+            SelectionHandle.BOTTOM_LEFT to SelectionHandle.TOP_RIGHT,
+            SelectionHandle.TOP_CENTER to SelectionHandle.BOTTOM_CENTER,
+            SelectionHandle.BOTTOM_CENTER to SelectionHandle.TOP_CENTER,
+            SelectionHandle.LEFT_CENTER to SelectionHandle.RIGHT_CENTER,
+            SelectionHandle.RIGHT_CENTER to SelectionHandle.LEFT_CENTER,
+        )
+        val center = selectionHandleScreenPoint(SelectionHandle.MOVE)
+        for ((handle, opposite) in pairs) {
+            val start = selectionHandleScreenPoint(handle)
+            val anchor = selectionHandleScreenPoint(opposite)
+            val sx = if (handle == SelectionHandle.TOP_CENTER || handle == SelectionHandle.BOTTOM_CENTER) 1f else 0.85f
+            val sy = if (handle == SelectionHandle.LEFT_CENTER || handle == SelectionHandle.RIGHT_CENTER) 1f else 0.85f
+            injectSlowTransform(start, anchor + (start - anchor) * 0.85f, finger = false)
+            try { composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single() != before } }
+            catch (failure: androidx.compose.ui.test.ComposeTimeoutException) {
+                throw AssertionError("$handle did not resize: start=$start opposite=$anchor", failure)
+            }
+            val after = fixture.imageObjects(noteId).single()
+            assertEquals("$handle width", before.width * sx, after.width, 2f)
+            assertEquals("$handle height", before.height * sy, after.height, 2f)
+            assertEquals("$handle rotation", before.rotationDegrees, after.rotationDegrees, 0.01f)
+            assertEquals("$handle crop", before.crop, after.crop)
+            val actualAnchor = selectionHandleScreenPoint(opposite)
+            assertTrue("$handle must keep its opposite anchor: $anchor -> $actualAnchor", (actualAnchor - anchor).getDistance() < 4f)
+            composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_undo)).performClick()
+            composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single() == before }
+            injectInputPath(center, center, android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
+        }
+    }
+
+    private fun injectSlowTransform(start: androidx.compose.ui.geometry.Offset, end: androidx.compose.ui.geometry.Offset, finger: Boolean) {
+        if (finger) SystemClock.sleep(600)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val downTime = SystemClock.uptimeMillis()
+        for (step in 0..21) {
+            val fraction = minOf(step, 20) / 20f
+            injectFingerEvent(instrumentation, downTime, SystemClock.uptimeMillis(),
+                when (step) { 0 -> android.view.MotionEvent.ACTION_DOWN; 21 -> android.view.MotionEvent.ACTION_UP; else -> android.view.MotionEvent.ACTION_MOVE },
+                (start.x + (end.x - start.x) * fraction).toInt() to (start.y + (end.y - start.y) * fraction).toInt(),
+                toolType = if (finger) android.view.MotionEvent.TOOL_TYPE_FINGER else android.view.MotionEvent.TOOL_TYPE_STYLUS,
+                source = if (finger) android.view.InputDevice.SOURCE_TOUCHSCREEN else android.view.InputDevice.SOURCE_STYLUS)
+            composeRule.waitForIdle()
+            SystemClock.sleep(16)
+        }
+    }
 
     @Test
     fun lassoRequiresLongPressAndCopiedOrCutImageCanBePastedAgain() {
@@ -145,10 +540,10 @@ class MainActivityCanvasImagePasteE2eTest {
         fixture.writeStateSnapshot(TestRun.runId, testId, "canvas-image-paste-e2e")
     }
 
-    private fun installTestImageInClipboard(context: Context) {
+    private fun installTestImageInClipboard(context: Context, width: Int = 80, height: Int = 50) {
         val directory = File(context.cacheDir, "canvas_clipboard").apply { mkdirs() }
         val file = File(directory, "device-e2e-source.png")
-        val bitmap = Bitmap.createBitmap(80, 50, Bitmap.Config.ARGB_8888)
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         bitmap.eraseColor(Color.argb(210, 230, 70, 40))
         file.outputStream().use { output ->
             check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
@@ -336,6 +731,7 @@ class MainActivityCanvasImagePasteE2eTest {
     }
 
     private fun selectionHandleScreenPoint(handle: SelectionHandle): androidx.compose.ui.geometry.Offset {
+        composeRule.waitForIdle()
         var result: androidx.compose.ui.geometry.Offset? = null
         composeRule.runOnUiThread {
             val view = findSelectionOverlayView(composeRule.activity.window.decorView)
@@ -350,6 +746,15 @@ class MainActivityCanvasImagePasteE2eTest {
             )
         }
         return requireNotNull(result)
+    }
+
+    private fun captureCrop(label: String) {
+        composeRule.waitForIdle()
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+        val directory = File(instrumentation.targetContext.filesDir, "test-artifacts/crop").apply { mkdirs() }
+        File(directory, "${TestRun.runId}-$label.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
     }
 
     private fun injectInputPath(
@@ -380,6 +785,36 @@ class MainActivityCanvasImagePasteE2eTest {
                 toolType = toolType,
                 source = source,
             )
+        }
+        composeRule.waitForIdle()
+    }
+
+    private fun injectTwoFingerZoom(center: androidx.compose.ui.geometry.Offset, panY: Float = 32f, zoomFactor: Float = 0.6f, steps: Int = 8, onMoved: (() -> Unit)? = null) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val downTime = SystemClock.uptimeMillis()
+        fun event(action: Int, count: Int, step: Int, fraction: Float) {
+            val separation = 80f * (1f + fraction * zoomFactor)
+            val motion = android.view.MotionEvent.obtain(
+                downTime, downTime + step * 16L, action, count,
+                Array(count) { index -> android.view.MotionEvent.PointerProperties().apply { id = index; toolType = android.view.MotionEvent.TOOL_TYPE_FINGER } },
+                Array(count) { index -> android.view.MotionEvent.PointerCoords().apply {
+                    x = center.x + fraction * 48f + if (index == 0) -separation else separation
+                    y = center.y + fraction * panY
+                    pressure = 0.5f
+                    size = 0.1f
+                } },
+                0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0,
+            )
+            try { assertTrue(instrumentation.uiAutomation.injectInputEvent(motion, true)) } finally { motion.recycle() }
+        }
+        event(android.view.MotionEvent.ACTION_DOWN, 1, 0, 0f)
+        event(android.view.MotionEvent.ACTION_POINTER_DOWN or (1 shl android.view.MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, 1, 0f)
+        try {
+            for (step in 1..steps) event(android.view.MotionEvent.ACTION_MOVE, 2, step + 1, step.toFloat() / steps)
+            if (onMoved != null) { composeRule.waitForIdle(); onMoved() }
+        } finally {
+            event(android.view.MotionEvent.ACTION_POINTER_UP or (1 shl android.view.MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, steps + 2, 1f)
+            event(android.view.MotionEvent.ACTION_UP, 1, steps + 3, 1f)
         }
         composeRule.waitForIdle()
     }

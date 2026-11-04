@@ -21,17 +21,38 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import com.lavacrafter.notes.data.ImageObjectData
+import com.lavacrafter.notes.data.ImageImportAssetPolicy
+import java.io.File
 import androidx.compose.ui.geometry.Offset
 
 internal sealed interface PasteCandidate {
     val copiedAtMillis: Long
 
+    sealed interface Image : PasteCandidate {
+        val uri: Uri
+        val placement: ImageObjectData?
+        val assetPolicy: ImageImportAssetPolicy
+    }
+
     data class SystemImage(
-        val uri: Uri,
+        override val uri: Uri,
         override val copiedAtMillis: Long,
-    ) : PasteCandidate
+    ) : Image {
+        override val placement: ImageObjectData? get() = null
+        override val assetPolicy get() = ImageImportAssetPolicy.CLIPBOARD_LOSSLESS_WEBP
+    }
 
     data class AppElements(override val copiedAtMillis: Long) : PasteCandidate
+
+    data class AppImage(
+        val image: ImageObjectData,
+        override val copiedAtMillis: Long,
+    ) : Image {
+        override val uri get() = Uri.fromFile(File(image.sourcePath))
+        override val placement get() = image
+        override val assetPolicy get() = ImageImportAssetPolicy.PRESERVE_SOURCE
+    }
 }
 
 internal fun newestPasteCandidate(candidates: Iterable<PasteCandidate>): PasteCandidate? =

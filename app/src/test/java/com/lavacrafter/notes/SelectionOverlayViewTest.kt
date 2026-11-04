@@ -9,10 +9,29 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class SelectionOverlayViewTest {
+    @Test fun cropShadesOnlyDiscardedSourceAndHasNoRotationHandle() {
+        val view = SelectionOverlayView(RuntimeEnvironment.getApplication())
+        view.layout(0, 0, 400, 400)
+        view.setImageCrop(SelectionBounds(100f, 100f, 300f, 300f), com.lavacrafter.notes.data.ImageCropRect(0.25f, 0.25f, 0.75f, 0.75f))
+        val bitmap = android.graphics.Bitmap.createBitmap(400, 400, android.graphics.Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(android.graphics.Color.WHITE)
+        view.draw(android.graphics.Canvas(bitmap))
+        assertEquals(android.graphics.Color.WHITE, bitmap.getPixel(200, 200))
+        assertEquals(android.graphics.Color.WHITE, bitmap.getPixel(50, 200))
+        org.junit.Assert.assertTrue(android.graphics.Color.red(bitmap.getPixel(125, 200)) in 126..128)
+        assertNull(view.selectionHandleScreenPoint(SelectionHandle.ROTATE))
+        assertNotNull(view.selectionHandleScreenPoint(SelectionHandle.LEFT_CENTER))
+        view.clearSelection()
+        assertNull(view.selectionHandleScreenPoint(SelectionHandle.LEFT_CENTER))
+        bitmap.recycle()
+    }
+
     @Test
     fun proportionalOnlySelectionExposesCornersButNotEdgeHandles() {
         val view = SelectionOverlayView(RuntimeEnvironment.getApplication())

@@ -64,6 +64,7 @@ internal class HistoryRenderCoordinator(
     private var classifiedActiveResidentKeys = emptySet<HistoryRasterKey>()
     private val allocatorBlockedKeys = linkedSetOf<HistoryRasterKey>()
     private var lastBudgetRetryGeneration = Long.MIN_VALUE
+    private var ownReleaseGeneration = Long.MIN_VALUE
     private val baseCache = HistoryBitmapCache<HistoryBaseKey>(
         baseCacheBytes,
         recycleGuard,
@@ -793,8 +794,11 @@ internal class HistoryRenderCoordinator(
                         probeStage = "rejected"
                         probeReason = if (leaseReady) admission.admission.name.lowercase() else "budget"
                         admissionFailureCount += 1L
-                        result.bitmap?.let(recycleGuard::retire)
+                        result.bitmap?.let(recycleGuard::retireUnadmitted)
                         releaseTransientLeaseLocked(job.key)
+                        // Both calls above return this output's own charge now; that release is
+                        // not new capacity for retrying the output it just rejected.
+                        ownReleaseGeneration = memoryAllocator?.snapshot()?.generation ?: ownReleaseGeneration
                         if (currentRequest != null && leaseReady) failures[job.key] = demand.revision
                         if (!leaseReady) allocatorBlockedKeys += job.key
                         if (job.key is HistoryHighKey && job.key in demand.visibleHighKeys) {
@@ -1301,7 +1305,7 @@ internal class HistoryRenderCoordinator(
         scope.launch {
             synchronized(lock) {
                 if (closed) return@synchronized
-                if (generation <= lastBudgetRetryGeneration ||
+                if (generation <= lastBudgetRetryGeneration || generation <= ownReleaseGeneration ||
                     generation <= (degradedState?.allocatorGeneration ?: Long.MIN_VALUE)) return@synchronized
                 lastBudgetRetryGeneration = generation
                 allocatorBlockedKeys.clear()

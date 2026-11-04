@@ -888,6 +888,31 @@ class HistoryRenderCoordinatorTest {
     }
 
     @Test
+    fun rejectedOutputDuringDrawPassIsNotRetriedWhenThePassEnds() {
+        val allocator = RenderMemoryAllocator(capBytes = 256)
+        val calls = AtomicInteger()
+        val coordinator = HistoryRenderCoordinator(HistoryRasterizer { _, _ ->
+            val edge = if (calls.incrementAndGet() == 1) 4 else 8
+            HistoryRasterResult.Success(Bitmap.createBitmap(edge, edge, Bitmap.Config.ARGB_8888), emptySet())
+        }, 1_024, 1_024, memoryAllocator = allocator, memoryOwnerId = "oversized-output-draw-pass")
+        val old = highRequest(content, 0)
+        val current = highRequest(content.copy(contentRevision = 2), 0)
+        try {
+            coordinator.publishDemand(demand(1, listOf(old)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(old.key) })
+            coordinator.acquireDrawPass().use {
+                coordinator.publishDemand(demand(2, listOf(current)).copy(mutationKind = HistoryMutationKind.REMOVE,
+                    minimumRepairScale = 1f,
+                    mutationDirtyBoundsByPageId = mapOf(1L to listOf(HistoryRect(0f, 0f, 4f, 4f)))))
+                assertTrue(eventually { coordinator.snapshot().admissionFailureCount == 1L && !coordinator.hasPendingWork() })
+            }
+            Thread.sleep(100) // A release deferred to pass end would trigger a budget callback here.
+            assertEquals(2, calls.get())
+            assertNotNull(coordinator.getHigh(old.key as HistoryHighKey))
+        } finally { coordinator.close() }
+    }
+
+    @Test
     fun clearAndCloseReleaseResidentLeaseAndReverseIndexAccounting() {
         val allocator = RenderMemoryAllocator(capBytes = 1L * 1024L * 1024L)
         val coordinator = HistoryRenderCoordinator(

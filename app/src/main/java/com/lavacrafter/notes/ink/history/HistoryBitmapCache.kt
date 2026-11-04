@@ -79,12 +79,17 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
         }
         val retired = ArrayList<HistoryBitmapSnapshot<K>>()
         val result = synchronized(lock) {
+            // Reference first: a recycled/retiring output must fail before any index changes.
+            if (snapshot.bitmap?.let(recycleGuard::tryRetain) == false) {
+                return@synchronized HistoryCacheAdmission.TOO_LARGE
+            }
             val existing = entries[snapshot.key]
             var projected = residentBytes + physicalBytes.replacementDelta(existing?.bitmap, snapshot.bitmap)
             while (projected > residentLimit) {
                 val victim = selectVictimLocked(snapshot.key, protectedKeys, guardKeys)
                 if (victim == null) {
                     protectedEvictionAttempts += 1L
+                    snapshot.bitmap?.let(recycleGuard::dropAdmissionReference)
                     return@synchronized HistoryCacheAdmission.PROTECTED_NO_SPACE
                 }
                 removeLocked(victim.key)
@@ -98,6 +103,7 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
                 val victim = selectVictimLocked(snapshot.key, protectedKeys, guardKeys)
                 if (victim == null) {
                     protectedEvictionAttempts += 1L
+                    snapshot.bitmap?.let(recycleGuard::dropAdmissionReference)
                     return@synchronized HistoryCacheAdmission.PROTECTED_NO_SPACE
                 }
                 removeLocked(victim.key)
@@ -112,7 +118,6 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
             entries[snapshot.key] = snapshot
             entriesByPage.getOrPut(snapshot.key.pageIdentity) { LinkedHashMap() }[snapshot.key] = snapshot
             residentBytes += physicalBytes.add(snapshot.bitmap)
-            snapshot.bitmap?.let(recycleGuard::retain)
             HistoryCacheAdmission.ADMITTED
         }
         retired.forEach { removed ->

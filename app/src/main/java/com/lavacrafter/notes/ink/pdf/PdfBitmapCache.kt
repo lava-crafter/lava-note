@@ -66,12 +66,15 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
         if (incomingBytes > budgetBytes) return PdfCacheAdmission.TOO_LARGE
         val retired = ArrayList<PdfBitmapSnapshot<K>>()
         val result = synchronized(lock) {
+            // Reference first: a recycled/retiring output must fail before any index changes.
+            if (!recycleGuard.tryRetain(snapshot.bitmap)) return@synchronized PdfCacheAdmission.TOO_LARGE
             val existing = entries[snapshot.key]
             var projectedBytes = residentBytes + physicalBytes.replacementDelta(existing?.bitmap, snapshot.bitmap)
             while (projectedBytes > residentLimit || (existing == null && entries.size >= 4_096)) {
                 val victim = selectVictimLocked(snapshot.key, protectedKeys, guardKeys)
                 if (victim == null) {
                     protectedEvictionAttemptCount += 1L
+                    recycleGuard.dropAdmissionReference(snapshot.bitmap)
                     return@synchronized PdfCacheAdmission.PROTECTED_NO_SPACE
                 }
                 removeLocked(victim.key)
@@ -87,7 +90,6 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
             entries[snapshot.key] = snapshot
             byPage.getOrPut(snapshot.key.identity) { linkedMapOf() }[snapshot.key] = snapshot
             residentBytes += physicalBytes.add(snapshot.bitmap)
-            recycleGuard.retain(snapshot.bitmap)
             PdfCacheAdmission.ADMITTED
         }
         retired.forEach { removed ->

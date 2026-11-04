@@ -145,6 +145,8 @@ PREPARE_TEST_CLASSES = (
     "com.lavacrafter.notes.automation.WorkspaceRecoveryPrepareTest",
     "com.lavacrafter.notes.automation.TrashWorkspacePrepareTest",
     "com.lavacrafter.notes.tasks.TaskEditorProcessRecoveryTest",
+    "com.lavacrafter.notes.canvas.clipboard.ClipboardOriginalRestartPrepareTest",
+    "com.lavacrafter.notes.canvas.clipboard.ClipboardOriginalRestartAssertTest",
 )
 DEVICE_SETTING_SPECS = {
     "accelerometer_rotation": ("system", "accelerometer_rotation"),
@@ -3711,6 +3713,11 @@ def main() -> int:
             if args.guided_stylus else args.suite
         )
         cold_start_suites = {
+            "clipboard-restart": (
+                "com.lavacrafter.notes.canvas.clipboard.ClipboardOriginalRestartPrepareTest",
+                "com.lavacrafter.notes.canvas.clipboard.ClipboardOriginalRestartAssertTest",
+                "clipboardRestartAssert",
+            ),
             "recovery": (
                 "com.lavacrafter.notes.automation.WorkspaceRecoveryPrepareTest",
                 "com.lavacrafter.notes.automation.MainActivityWorkspaceRecoveryE2eTest",

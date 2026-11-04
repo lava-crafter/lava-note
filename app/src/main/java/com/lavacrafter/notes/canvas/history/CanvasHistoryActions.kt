@@ -30,8 +30,10 @@ internal class CanvasHistoryActions(
     private val setSelectionMenuVisible: (Boolean) -> Unit,
     private val rebuildSelectionFromCurrentStrokes: () -> Unit,
     private val clearFinishedStrokeHandoff: () -> Unit,
+    private val editingEnabled: () -> Boolean = { true },
 ) {
     fun performUndo() {
+        if (!editingEnabled()) return
         flushPendingShapeStrokes("undo")
         val result = historyController.performUndo() ?: return
         clearFinishedStrokeHandoff()
@@ -54,6 +56,7 @@ internal class CanvasHistoryActions(
     }
 
     fun performRedo() {
+        if (!editingEnabled()) return
         flushPendingShapeStrokes("redo")
         val result = historyController.performRedo() ?: return
         clearFinishedStrokeHandoff()

@@ -28,6 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.Closeable
 
 internal class CanvasImageImportController(
     private val noteId: Long,
@@ -49,6 +50,8 @@ internal class CanvasImageImportController(
         centerXOnPage: Float? = null,
         centerYOnPage: Float? = null,
         assetPolicy: ImageImportAssetPolicy = ImageImportAssetPolicy.PRESERVE_SOURCE,
+        placement: ImageObjectData? = null,
+        sourceLease: Closeable? = null,
         onStarted: () -> Unit,
         onImported: (ImageObjectData) -> Unit,
         onError: (String) -> Unit,
@@ -71,6 +74,7 @@ internal class CanvasImageImportController(
                         centerXOnPage = centerXOnPage,
                         centerYOnPage = centerYOnPage,
                         assetPolicy = assetPolicy,
+                        placement = placement,
                     )
                 } ?: throw IllegalStateException("Unable to import image. Supported formats: JPG, PNG, WEBP, BMP.")
 
@@ -92,6 +96,6 @@ internal class CanvasImageImportController(
             } finally {
                 onFinished()
             }
-        }
+        }.also { job -> job.invokeOnCompletion { sourceLease?.close() } }
     }
 }

@@ -13,6 +13,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CanvasSceneCoordinatorTest {
+    @Test fun cropPreviewRebuildsRuntimeSceneWithoutChangingDocumentOrLayerOrder() {
+        val coordinator = CanvasSceneCoordinator()
+        val committed = image(11L).copy(crop = com.lavacrafter.notes.data.ImageCropRect(left = 0.5f))
+        val source = input(imageObjects = listOf(committed, image(12L)))
+        val initial = coordinator.snapshot(source)
+        val full = committed.copy(xOnPage = -20f, width = 40f, crop = com.lavacrafter.notes.data.ImageCropRect())
+        val preview = coordinator.snapshot(source.copy(imagePreviewOverride = full))
+        assertTrue(preview.generation.value > initial.generation.value)
+        assertEquals(full, preview.imageObjects.first())
+        assertEquals(initial.contentNodes.map { it.contentId }, preview.contentNodes.map { it.contentId })
+        assertEquals(committed, source.imageObjects.first())
+        assertEquals(source.sceneContentRevision, preview.sceneContentRevision)
+        val cancelled = coordinator.snapshot(source)
+        assertTrue(cancelled.generation.value > preview.generation.value)
+        assertEquals(initial.imageObjects, cancelled.imageObjects)
+    }
+
     @Test
     fun gestureFreezesPublishedSceneAndSettlesAtomically() {
         val coordinator = CanvasSceneCoordinator()

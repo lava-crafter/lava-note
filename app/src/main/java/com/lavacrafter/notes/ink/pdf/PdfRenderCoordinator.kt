@@ -115,6 +115,7 @@ internal class PdfRenderCoordinator(
         val high: List<PdfBitmapSnapshot<PdfHighTileKey>>, val base: PdfBitmapSnapshot<PdfBaseKey>?,
     )
     internal data class PresentationDraw(val key: PdfRasterKey, val regions: List<QualityRect>)
+    private var ownReleaseGeneration = Long.MIN_VALUE
     private val baseCache = PdfBaseCache(baseCacheBytes, recycleGuard, ::onBaseCacheEntryRemoved)
     private val highCache = PdfHighTileCache(highCacheBytes, recycleGuard, ::onHighCacheEntryRemoved)
     private val memoryConsumer = memoryAllocator?.registerConsumer(
@@ -745,8 +746,12 @@ internal class PdfRenderCoordinator(
                         } else {
                             probeStage = "rejected"
                             probeReason = if (leaseReady) admission.name.lowercase() else "budget"
-                            recycleGuard.retire(result.bitmap)
+                            recycleGuard.retireUnadmitted(result.bitmap)
                             releaseTransientLeaseLocked(job.key)
+                            // Both calls above return this output's own charge now; that release is
+                            // not new capacity for retrying the output it just rejected.
+                            ownReleaseGeneration = memoryAllocator?.snapshot(includeShadowAccounting = false)?.generation
+                                ?: ownReleaseGeneration
                             admissionFailureCount += 1L
                             lastAdmissionFailureReason = if (leaseReady) admission.name else "GLOBAL_BUDGET_RESIZE"
                             if (!leaseReady) {
@@ -1168,7 +1173,7 @@ internal class PdfRenderCoordinator(
         scope.launch {
             synchronized(lock) {
                 if (closed) return@synchronized
-                if (generation <= lastBudgetRetryGeneration ||
+                if (generation <= lastBudgetRetryGeneration || generation <= ownReleaseGeneration ||
                     generation <= (degradedState?.allocatorGeneration ?: Long.MIN_VALUE)) return@synchronized
                 lastBudgetRetryGeneration = generation
                 allocatorBlockedKeys.clear()

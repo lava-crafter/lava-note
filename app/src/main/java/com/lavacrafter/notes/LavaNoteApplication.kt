@@ -17,6 +17,7 @@ limitations under the License.
 
 
 import android.app.Application
+import com.lavacrafter.notes.canvas.clipboard.ClipboardOriginal
 import com.lavacrafter.notes.ink.RenderMemoryCoordinator
 import com.lavacrafter.notes.workspace.WorkspaceSessionMemoryPressure
 
@@ -31,6 +32,7 @@ class LavaNoteApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        ClipboardOriginal.deleteOrphansOnApplicationStart(this)
     }
 
     override fun onTrimMemory(level: Int) {

@@ -480,6 +480,8 @@ internal class CanvasPersistentLayerHost(
     ) {
         lastDispatchedScene ?: return
         if (expectedOperationGeneration != motionOperationGeneration || admittedContactActive || navigationAnimationActive) return
+        // No pdfZoomingOutActive/viewportScaleUnsettled deferral: the terminal transform is the
+        // exact final scale, and a true stop publishes both layers' final demand within one frame.
         if (measurementStopArmed && reason != "history_prefetch_settled") {
             measurementIdentity(viewportTransform)?.let { identity ->
                 val source = when (motionSource) {
