@@ -34,6 +34,23 @@ internal enum class CanvasViewportMotionState {
     RealtimeInk,
 }
 
+/** Set by admitted input / animation ownership, never inferred from raw pointer DOWN. */
+internal enum class CanvasMotionSource { None, ManualPan, Fling, Scrollbar, ProgrammaticNavigation }
+internal enum class CanvasMotionPhase { Idle, Contact, Fling, Pinch, Rebound, Programmatic }
+internal enum class CanvasMotionQuality { High, NearHigh, LatestScrollbarViewport }
+
+/** Registered before candidate measurement; distances are document viewport screenfuls. */
+internal object CanvasMotionContract {
+    const val VERSION = "document-motion-v1"
+    const val WINDOW_MS = 80L
+    const val LOW_SPEED = 0.8f
+    const val FAST_SPEED = 3f
+    const val EXTREME_SCROLLBAR_SPEED = 12f
+    const val NEAR_DISTANCE = 0.45f
+    const val FAR_DISTANCE = 3f
+    const val NEAR_HIGH_TARGET = 0.95f
+}
+
 internal data class CanvasViewportMotionInput(
     val viewportRect: RectF?,
     val stableScale: Float,
@@ -44,6 +61,9 @@ internal data class CanvasViewportMotionInput(
     val realtimeInk: Boolean,
     val documentVelocityX: Float = 0f,
     val documentVelocityY: Float = 0f,
+    val source: CanvasMotionSource = CanvasMotionSource.None,
+    val phase: CanvasMotionPhase = CanvasMotionPhase.Idle,
+    val operationGeneration: Long = 0L,
 )
 
 internal data class CanvasViewportMotionSnapshot(
@@ -56,6 +76,17 @@ internal data class CanvasViewportMotionSnapshot(
     val documentVelocityX: Float,
     val documentVelocityY: Float,
     val anchorGeneration: Long,
+    // The stable scale belongs to historical handoff/coverage, not current raster demand.
+    val rasterTargetScale: Float = liveScale,
+    val quality: CanvasMotionQuality = CanvasMotionQuality.High,
+    val source: CanvasMotionSource = CanvasMotionSource.None,
+    val phase: CanvasMotionPhase = CanvasMotionPhase.Idle,
+    val speedScreenfulsPerSecond: Float = 0f,
+    val cumulativeScreenfulDistance: Float = 0f,
+    val directionX: Float = 0f,
+    val directionY: Float = 0f,
+    val directionReversals: Int = 0,
+    val operationGeneration: Long = 0L,
 )
 
 internal enum class CanvasRenderWorkClass {
@@ -101,6 +132,9 @@ internal sealed interface CanvasRenderEvent {
 internal data class CanvasRenderUiUpdate(
     val requestPlanCycle: Boolean = false,
     val invalidateResources: Set<CanvasRenderResourceKind> = emptySet(),
+    // Synchronous second phase: all resource demands are published first, then safe draw
+    // preparation finishes before any invalidation or return to the UI event loop.
+    val afterDemandPublication: List<() -> CanvasRenderUiUpdate> = emptyList(),
 )
 
 internal data class CanvasRenderContext(

@@ -1,0 +1,486 @@
+package com.lavacrafter.notes.performance
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Contract tests for the profile-only recorder.  These deliberately use a fake monotonic clock. */
+class JointCanvasPerformanceMetricsTest {
+    @Test fun stopKeepsItsAdmittedOperationGenerationAcrossDemandRefreshes() {
+        val id = identity(); val r = recorder(id)
+        val stop = r.beginStop(id, "touch_stop", "touch", operationGeneration = 7L)
+        r.updateIdentity(id.copy(inkDemandRevision = 2L))
+        assertEquals(7L, r.stop(stop)!!.operationGeneration)
+        assertEquals(7L, r.stop(stop)!!.asMap()["operationGeneration"])
+    }
+
+    @Test fun publicationStagesPreserveFirstTimestampAndCannotMutateEarlierSnapshots() {
+        val id = identity(); val r = recorder(id)
+        val stop = r.beginStop(id, "touch_stop", "touch", operationGeneration = 7L)
+        r.stopPublicationStage(id.ownerId, "history-start")
+        val first = r.stop(stop)!!
+        now = 120L
+        r.stopPublicationStage(id.ownerId, "history-start")
+        r.stopPublicationStage(id.ownerId, "history-owned")
+        assertEquals(mapOf("history-start" to 100L), first.publicationStages)
+        assertEquals(mapOf("history-start" to 100L, "history-owned" to 120L), r.stop(stop)!!.publicationStages)
+    }
+
+    @Test fun terminalViewportDoesNotRegressToAnAsynchronouslyLaggingView() {
+        val binding = CanvasMeasurementViewportBinding()
+        val final = QualityRect(10.0, 20.0, 30.0, 40.0)
+        binding.stopped(final, 10.0)
+        assertEquals(final to 10.0, binding.resolve(full, 6.75))
+        assertEquals(final to 10.0, binding.resolve(full, 6.75))
+        assertEquals(final to 10.0, binding.resolve(final, 10.0))
+        // Once caught up, a genuine change remains observable.
+        assertEquals(full to 6.75, binding.resolve(full, 6.75))
+        binding.stopped(final, 10.0)
+        binding.interactionStarted()
+        assertEquals(full to 6.75, binding.resolve(full, 6.75))
+    }
+
+    @Test fun lateCommitCannotBeatTimeoutByArrivingBeforeThePollingTick() {
+        for (pollFirst in listOf(false, true)) {
+            now = 100L
+            val id = identity(); val r = recorder(id)
+            val stop = r.beginStop(id, "gesture", "test")
+            r.demandPublished(id, "pdf", true); r.demandPublished(id, "ink", true)
+            r.recordPane(1, pane(id), 110)
+            now += 20_000_000_000L
+            if (pollFirst) r.expire()
+            r.frameCommitted(1, now)
+            assertEquals("timeout", r.stop(stop)!!.status)
+            assertNull(r.stop(stop)!!.frameCommittedAtNanos)
+            assertNotNull((r.snapshot()["frames"] as List<*>).first())
+        }
+    }
+
+    @Test fun firstSourceBindingRequiresCurrentPublicationEvidence() {
+        val initial = identity().copy(pdfRevision = 0)
+        val r = recorder(initial); val stop = r.beginStop(initial, "open", "test")
+        r.demandPublished(initial, "pdf", true); r.demandPublished(initial, "ink", true)
+        val bound = initial.copy(pdfRevision = 42)
+        r.updateIdentity(bound)
+        assertNull(r.stop(stop)!!.demandPublishedAtNanos)
+        r.recordPane(1, pane(bound)); r.frameCommitted(1, 150)
+        assertEquals("pending", r.stop(stop)!!.status)
+        r.demandPublished(bound, "pdf", true)
+        r.recordPane(2, pane(bound)); r.frameCommitted(2, 160)
+        assertEquals("completed", r.stop(stop)!!.status)
+    }
+
+    private var now = 100L
+    private val clock = { now }
+    private val full = QualityRect(0.0, 0.0, 10.0, 10.0)
+
+    private fun identity(owner: String = "pane", content: Long = 1, pdf: Long = 1, ink: Long = 1) =
+        CanvasMeasurementIdentity(owner, "p-$owner", 1, "main", content, 1, 1, 1, full, 1.0, pdf, ink)
+
+    private fun layer(name: String, complete: Boolean = true) = LayerQuality(
+        name, "applicable", "visible", requiredArea = 100.0,
+        highArea = if (complete) 100.0 else 0.0,
+    )
+
+    private fun pane(id: CanvasMeasurementIdentity, pdf: LayerQuality = layer("pdf"), ink: LayerQuality = layer("ink")) =
+        PaneQualityFrame(id, listOf(pdf, ink))
+
+    private fun recorder(vararg ids: CanvasMeasurementIdentity): CanvasMeasurementRecorder {
+        val r = CanvasMeasurementRecorder(clock)
+        ids.forEach(r::updateIdentity)
+        return r
+    }
+
+    private fun completeStop(r: CanvasMeasurementRecorder, vararg ids: CanvasMeasurementIdentity): CanvasStopMeasurement {
+        val stop = r.beginStop(ids.first(), "gesture", "test")
+        ids.forEach { r.demandPublished(it, "pdf", true); r.demandPublished(it, "ink", true) }
+        r.recordPane(7, pane(ids.first()))
+        r.frameCommitted(7, 200L)
+        return r.stop(stop)!!
+    }
+
+    @Test fun commonFrameRequiresEveryVisiblePaneAndBothLayers() {
+        val a = identity("a"); val b = identity("b")
+        val r = recorder(a, b)
+        val stop = r.beginStop(a, "gesture", "test")
+        listOf(a, b).forEach { r.demandPublished(it, "pdf", true); r.demandPublished(it, "ink", true) }
+        r.recordPane(1, pane(a)); r.recordPane(1, pane(b)); r.frameCommitted(1, 150)
+        assertEquals("completed", r.stop(stop)!!.status)
+    }
+
+    @Test fun partialGeometryAndIncompleteLayersCannotComplete() {
+        val pageTwo = QualityRect(20.0, 0.0, 30.0, 10.0)
+        val twoPage = measureLayerQuality("pdf", listOf(full, pageTwo), listOf(QualityDrawRegion(full, 1.0)), 1.0, "visible")
+        assertEquals(100.0, twoPage.highArea, 0.0)
+        assertFalse(twoPage.complete)
+        assertFalse(PaneQualityFrame(identity(), listOf(layer("pdf"), layer("ink", false))).complete)
+        assertFalse(PaneQualityFrame(identity(), listOf(layer("pdf"), layer("ink"), layer("other"))).complete)
+    }
+
+    @Test fun staleViewOldFrameAndDemandRevisionCannotComplete() {
+        val id = identity(); val r = recorder(id); val stop = r.beginStop(id, "gesture", "test")
+        r.demandPublished(id, "pdf", true); r.demandPublished(id, "ink", true)
+        r.recordPane(2, pane(id)); r.frameCommitted(2, 99) // before the stop
+        assertEquals("pending", r.stop(stop)!!.status)
+
+        val newer = identity(pdf = 2)
+        r.demandPublished(newer, "pdf", true); r.demandPublished(newer, "ink", true)
+        r.recordPane(3, pane(id)); r.frameCommitted(3, 300)
+        assertEquals("pending", r.stop(stop)!!.status)
+        r.recordPane(4, pane(newer)); r.frameCommitted(4, 400)
+        assertEquals("completed", r.stop(stop)!!.status)
+        val second = r.beginStop(newer, "gesture", "test")
+        r.updateIdentity(newer.copy(viewport = QualityRect(1.0, 0.0, 11.0, 10.0), viewportGeneration = 2))
+        assertEquals("superseded", r.stop(second)!!.status)
+    }
+
+    @Test fun firstHighBlockDoesNotProveWholeRequiredArea() {
+        val q = measureLayerQuality("pdf", listOf(full), listOf(
+            QualityDrawRegion(QualityRect(0.0, 0.0, 5.0, 10.0), 1.0)), 1.0, "visible")
+        assertEquals(50.0, q.highArea, 0.0)
+        assertFalse(q.complete)
+    }
+
+    @Test fun unknownRequiredIsNotApplicableAndCannotComplete() {
+        val q = measureLayerQuality("pdf", null, emptyList(), 1.0, "visible")
+        assertEquals("unknown", q.applicability)
+        assertFalse(q.complete)
+        val na = measureLayerQuality("pdf", emptyList(), emptyList(), 1.0, "visible")
+        assertEquals("not-applicable", na.applicability)
+        assertTrue(na.complete)
+    }
+
+    @Test fun cachedButNotDrawnPixelsRemainMissing() {
+        val q = measureLayerQuality("pdf", listOf(full), emptyList(), 1.0, "visible")
+        assertEquals(100.0, q.missingArea, 0.0)
+        assertFalse(q.complete)
+    }
+
+    @Test fun pdfPainterOrderLowOverlayBeatsOldHigh() {
+        val q = measureLayerQuality("pdf", listOf(full), listOf(
+            QualityDrawRegion(full, 1.0), QualityDrawRegion(full, .5)), 1.0, "visible")
+        assertEquals(0.0, q.highArea, 0.0)
+        assertEquals(100.0, q.lowArea, 0.0)
+    }
+
+    @Test fun transparentAppendedVectorDoesNotUpgradeOldInk() {
+        val q = measureLayerQuality("ink", listOf(full), listOf(
+            QualityDrawRegion(full, .5), QualityDrawRegion(full, 1.0, vector = true)), 1.0, "visible")
+        assertEquals(100.0, q.lowArea, 0.0)
+        assertEquals(0.0, q.vectorArea, 0.0)
+        assertFalse(q.complete)
+    }
+
+    @Test fun invalidContentRejectsOtherwiseHighDisplay() {
+        val q = measureLayerQuality("pdf", listOf(full), listOf(QualityDrawRegion(full, 1.0, contentValid = false)), 1.0, "visible")
+        assertFalse(q.contentValid)
+        assertFalse(q.complete)
+        assertEquals(100.0, q.invalidContentArea, 0.0)
+    }
+
+    @Test fun vectorHighDisplayIsCompleteButTileFlagRemainsDistinct() {
+        val q = measureLayerQuality("pdf", listOf(full), listOf(QualityDrawRegion(full, .1, vector = true)), 1.0, "visible")
+        assertTrue(q.complete)
+        assertEquals(100.0, q.vectorArea, 0.0)
+        assertFalse(q.allHighTilesComplete)
+        assertTrue(measureLayerQuality("pdf", listOf(full), listOf(QualityDrawRegion(full, .1, vector = true)), 1.0, "visible", allHighTilesComplete = true).allHighTilesComplete)
+    }
+
+    @Test fun completionUsesFrameCommitTimeNotPollingTime() {
+        val id = identity(); val r = recorder(id); val stop = r.beginStop(id, "gesture", "test")
+        r.demandPublished(id, "pdf", true); r.demandPublished(id, "ink", true)
+        r.recordPane(4, pane(id), 120); now = 900; r.frameCommitted(4, 500)
+        val result = r.stop(stop)!!
+        assertEquals(500L, result.frameCommittedAtNanos)
+        assertEquals(500L, result.terminalAtNanos)
+    }
+
+    @Test fun newInputAndContentAreSupersededNotZeroed() {
+        val id = identity(); val r = recorder(id); val first = r.beginStop(id, "gesture", "test")
+        r.interactionStarted(id.ownerId)
+        assertEquals("superseded", r.stop(first)!!.status)
+        val second = r.beginStop(id, "gesture", "test")
+        r.updateIdentity(identity(content = 2))
+        assertEquals("superseded", r.stop(second)!!.status)
+    }
+
+    @Test fun suspendedClosedAndTimeoutAreTerminalReasons() {
+        val id = identity(); val r = recorder(id)
+        val suspended = r.beginStop(id, "suspended", "test"); r.removeOwner(id.ownerId, "suspended")
+        assertEquals("suspended", r.stop(suspended)!!.status)
+        val closedId = identity("closed"); val closed = r.beginStop(closedId, "gesture", "test"); r.removeOwner("closed", "closed")
+        assertEquals("closed", r.stop(closed)!!.status)
+        val timedId = identity("timed"); val timed = r.beginStop(timedId, "gesture", "test")
+        now += 20_000_000_000L; r.expire()
+        assertEquals("timeout", r.stop(timed)!!.status)
+    }
+
+    @Test fun boundedRecorderOverflowIsExplicit() {
+        val r = CanvasMeasurementRecorder(clock, capacity = 1)
+        r.task("pdf", "a", 1, 1, "start"); r.task("pdf", "a", 1, 2, "done")
+        r.workload(mapOf("cacheState" to "first-open")); r.workload(mapOf("cacheState" to "warm"))
+        assertEquals(2L, r.snapshot()["overflowCount"])
+    }
+
+    @Test fun noCorrespondingContentIsNAButNoApplicableLayersNeverCompletes() {
+        val naPdf = measureLayerQuality("pdf", emptyList(), emptyList(), 1.0, "no-content")
+        assertEquals("not-applicable", naPdf.applicability)
+        val noLayers = PaneQualityFrame(identity(), listOf(
+            LayerQuality("pdf", "not-applicable", "no-content"),
+            LayerQuality("ink", "not-applicable", "no-content"),
+        ))
+        assertFalse(noLayers.complete)
+        val staleInk = measureLayerQuality("ink", emptyList(), listOf(QualityDrawRegion(full, 1.0, contentValid = false)), 1.0, "content-bounds")
+        assertEquals("unknown", staleInk.applicability)
+        assertFalse(PaneQualityFrame(identity(), listOf(layer("pdf"), staleInk)).complete)
+    }
+
+    @Test fun differentTraversalPanesAndIncompleteOtherPaneCannotComplete() {
+        val a = identity("a"); val b = identity("b"); val r = recorder(a, b)
+        val stop = r.beginStop(a, "gesture", "test")
+        r.demandPublished(a, "pdf", true); r.demandPublished(a, "ink", true)
+        r.recordPane(1, pane(a)); r.frameCommitted(1, 200)
+        r.recordPane(2, pane(b)); r.frameCommitted(2, 210)
+        assertEquals("pending", r.stop(stop)!!.status)
+        r.recordPane(3, pane(a)); r.recordPane(3, pane(b, ink = layer("ink", false))); r.frameCommitted(3, 220)
+        assertEquals("pending", r.stop(stop)!!.status)
+    }
+
+    @Test fun checkpointKeepsPendingTargetsAndExportsTerminalEvidence() {
+        val a = identity("a"); val r = recorder(a)
+        val stop = r.beginStop(a, "gesture", "test")
+        r.demandPublished(a, "pdf", true); r.demandPublished(a, "ink", true)
+        r.recordPane(1, pane(a, ink = layer("ink", false))); r.frameCommitted(1, 200)
+        val pending = r.exportSegment()["stops"] as List<*>
+        assertEquals(1, pending.size)
+        assertEquals("pending", r.stop(stop)!!.status)
+        r.recordPane(2, pane(a)); r.frameCommitted(2, 300)
+        val terminal = r.exportSegment()["stops"] as List<*>
+        assertEquals("completed", (terminal.single() as Map<*, *>)["status"])
+        assertTrue((r.snapshot()["stops"] as List<*>).isEmpty())
+    }
+
+    @Test fun sweepUnionDoesNotDoubleCountDenseDuplicatesOrOverlap() {
+        val repeated = List(10_000) { full }
+        assertEquals(listOf(full), disjointQualityRects(repeated))
+        val overlap = disjointQualityRects(listOf(full, QualityRect(5.0, 5.0, 15.0, 15.0)))!!
+        assertEquals(175.0, overlap.sumOf { it.area }, 0.0)
+        overlap.forEachIndexed { i, rect -> overlap.drop(i + 1).forEach { assertNull(rect.intersect(it)) } }
+        assertNull(disjointQualityRects(listOf(full, QualityRect(Double.NaN, 0.0, 1.0, 1.0))))
+    }
+
+    @Test fun latePaneOrRepeatedCommitCannotRewriteSubmittedFrame() {
+        val a = identity("a"); val b = identity("b"); val r = recorder(a, b)
+        val stop = r.beginStop(a, "gesture", "test")
+        r.demandPublished(a, "pdf", true); r.demandPublished(a, "ink", true)
+        r.recordPane(1, pane(a)); r.frameCommitted(1, 200)
+        r.recordPane(1, pane(b)); r.frameCommitted(1, 300)
+        assertEquals("pending", r.stop(stop)!!.status)
+        val frames = r.snapshot()["frames"] as List<*>
+        assertEquals(200L, (frames.single() as Map<*, *>)["committedAtNanos"])
+    }
+
+    @Test fun dirtyHostReplacesReusedSampleWithinSameTraversal() {
+        val id = identity(); val r = recorder(id)
+        val stop = r.beginStop(id, "gesture", "test")
+        r.recordPane(1, pane(id, ink = layer("ink", false)), 110)
+        now = 120
+        r.demandPublished(id, "pdf", true); r.demandPublished(id, "ink", true)
+        r.recordPane(1, pane(id), 130)
+        r.frameCommitted(1, 140)
+        assertEquals("completed", r.stop(stop)!!.status)
+        val frames = r.snapshot()["frames"] as List<*>
+        assertEquals(130L, (frames.single() as Map<*, *>)["drawnAtNanos"])
+        assertFalse(r.hasPendingStops())
+    }
+
+    @Test fun rebasedSecondPageDrawUsesCanonicalDenominator() {
+        val local = QualityRect(0.0, 0.0, 10.0, 10.0)
+        val second = QualityRect(20.0, 100.0, 30.0, 110.0)
+        assertEquals(second, pageDrawRectInDocument(local, local, second))
+        assertEquals(second, pageDrawRectInDocument(second, second, second))
+        val q = measureLayerQuality("pdf", listOf(full, second), listOf(
+            QualityDrawRegion(full, 1.0), QualityDrawRegion(pageDrawRectInDocument(local, local, second), 1.0)), 1.0, "visible")
+        assertEquals(200.0, q.highArea, 0.0)
+        assertTrue(q.complete)
+    }
+
+    @Test fun initialLoadRetargetPreservesOriginalColdClockAndInvalidTarget() {
+        val r = CanvasMeasurementRecorder(clock)
+        r.workload(mapOf("noteId" to 1L, "fixtureId" to "fixture", "cacheState" to "first-open",
+            "trajectoryId" to "first-open-v1", "startedAtNanos" to 100L))
+        val first = identity(); r.updateIdentity(first)
+        now = 110
+        val ready = first.copy(viewportGeneration = 2, viewport = QualityRect(0.0, 1.0, 10.0, 11.0))
+        r.updateIdentity(ready)
+        r.recordPane(1, pane(ready), 120); r.frameCommitted(1, 200)
+        val cold = (r.snapshot()["coldViews"] as List<*>).map { it as Map<*, *> }
+        assertEquals(listOf("superseded", "completed"), cold.map { it["status"] })
+        assertEquals(listOf(100L, 100L), cold.map { it["requestedAtNanos"] })
+        assertEquals(200L, cold.last()["firstNoMissingFrameAtNanos"])
+        assertEquals(200L, cold.last()["firstJointHighFrameAtNanos"])
+        assertFalse(r.hasPendingMeasurements())
+    }
+
+    @Test fun geometryBeforeLayoutIsNotAColdViewOrExpectedPane() {
+        val r = CanvasMeasurementRecorder(clock)
+        r.workload(mapOf("noteId" to 1L, "fixtureId" to "fixture", "cacheState" to "first-open", "startedAtNanos" to 100L))
+        r.updateIdentity(identity().copy(viewport = QualityRect(0.0, 0.0, 0.0, 0.0)))
+        assertTrue(r.ownerIdentities().isEmpty())
+        assertTrue((r.snapshot()["coldViews"] as List<*>).isEmpty())
+        r.updateIdentity(identity())
+        assertEquals(1, (r.snapshot()["coldViews"] as List<*>).size)
+    }
+
+    @Test fun completedOuterWorkloadIsRepublishedAfterNestedCheckpointWithoutOwningNewFrames() {
+        val r = CanvasMeasurementRecorder(clock)
+        val outer = linkedMapOf<String, Any?>("startedAtNanos" to 1L, "fixtureId" to "outer")
+        r.workload(outer)
+        r.workload(mapOf("startedAtNanos" to 2L, "fixtureId" to "inner"))
+        r.exportSegment()
+        outer["finishedAtNanos"] = 3L
+        r.workloadCompleted(outer); r.workloadCompleted(outer)
+        val workloads = r.snapshot()["workloads"] as List<*>
+        assertEquals(2, workloads.size)
+        assertEquals(3L, (workloads.last() as Map<*, *>)["finishedAtNanos"])
+        r.recordPane(1L, pane(identity()), 110L)
+        assertEquals(2L, ((r.snapshot()["frames"] as List<*>).single() as Map<*, *>)["workloadId"])
+    }
+
+    @Test fun allocationEvidenceCannotOverrideCanonicalTaskIdentity() {
+        val r = CanvasMeasurementRecorder(clock)
+        r.task("pdf", "owner", 2, 1, "output-allocated", evidence = mapOf("layer" to "ink", "newOutputBytes" to 100L))
+        val task = (r.snapshot()["tasks"] as List<*>).single() as Map<*, *>
+        assertEquals("pdf", task["layer"])
+        assertEquals(100L, task["newOutputBytes"])
+    }
+
+    @Test fun historyDenominatorExcludesOnlyProvenPageClippedContent() {
+        val bounds = listOf(QualityRect(-2.0, 2.0, 3.0, 4.0), QualityRect(9.0, 5.0, 12.0, 6.0))
+        val required = pageClippedQualityRects(bounds, full)!!
+        val quality = measureLayerQuality("ink", required, listOf(QualityDrawRegion(full, 1.0)), 1.0, "content-bounds")
+        assertEquals(7.0, quality.requiredArea, 0.0)
+        assertTrue(quality.complete)
+        assertFalse(measureLayerQuality("ink", required, listOf(QualityDrawRegion(
+            QualityRect(0.0, 0.0, 2.0, 10.0), 1.0)), 1.0, "content-bounds").complete)
+        assertNull(pageClippedQualityRects(listOf(QualityRect(Double.NaN, 0.0, 1.0, 1.0)), full))
+    }
+
+    @Test fun finalDemandUsesProducerEventTimeAndReportsMissingLayer() {
+        val id = identity(); val r = recorder(id); val stop = r.beginStop(id, "gesture", "test")
+        now = 500
+        r.demandPublished(id, "pdf", true, 110)
+        assertNull(r.stop(stop)!!.demandPublishedAtNanos)
+        assertTrue(r.stop(stop)!!.finalDemandPublications.any { it["layer"] == "ink" && it["status"] == "missing" })
+        r.demandPublished(id, "ink", true, 120)
+        assertEquals(120L, r.stop(stop)!!.demandPublishedAtNanos)
+        r.recordPane(1, pane(id), 130); r.frameCommitted(1, 140)
+        r.interactionStarted(id.ownerId)
+        assertEquals("completed", r.stop(stop)!!.status)
+        assertEquals(140L, r.stop(stop)!!.frameCommittedAtNanos)
+    }
+
+    @Test fun invalidRevisionIdentityCannotProveCompletion() {
+        val id = identity()
+        listOf(id.copy(contentRevision = -1), id.copy(pdfDemandRevision = -1), id.copy(inkDemandRevision = -1)).forEach {
+            assertFalse(it.valid)
+            assertFalse(pane(it).complete)
+        }
+        // Source/layout identities are signed hashes, not monotonically increasing counters.
+        assertTrue(id.copy(pdfRevision = -1, geometryRevision = -1).valid)
+    }
+
+    @Test fun invalidCurrentIdentityCannotReusePreviouslyCompleteFrame() {
+        val id = identity(); val r = recorder(id)
+        r.recordPane(1, pane(id)); r.frameCommitted(1, 110)
+        assertTrue(r.jointHighComplete())
+        val stop = r.beginStop(id, "gesture", "test")
+        r.updateIdentity(id.copy(viewport = QualityRect(0.0, 0.0, 0.0, 0.0)))
+        assertFalse(r.jointHighComplete())
+        assertEquals("superseded", r.stop(stop)!!.status)
+        assertEquals("invalid-current-identity", r.stop(stop)!!.failureReason)
+    }
+
+    @Test fun everyPaneMustPublishItsCurrentFinalDemands() {
+        val a = identity("a"); val b = identity("b"); val r = recorder(a, b)
+        val stop = r.beginStop(a, "gesture", "test")
+        r.demandPublished(a, "pdf", true); r.demandPublished(a, "ink", true)
+        r.recordPane(1, pane(a)); r.recordPane(1, pane(b)); r.frameCommitted(1, 150)
+        assertEquals("pending", r.stop(stop)!!.status)
+        assertNull(r.stop(stop)!!.demandPublishedAtNanos)
+        now = 160
+        r.demandPublished(b, "pdf", true); r.demandPublished(b, "ink", true)
+        r.recordPane(2, pane(a), 170); r.recordPane(2, pane(b), 170); r.frameCommitted(2, 180)
+        assertEquals("completed", r.stop(stop)!!.status)
+        assertEquals(160L, r.stop(stop)!!.demandPublishedAtNanos)
+    }
+
+    @Test fun staleLayerPublicationCannotAuthorizeANewerDemand() {
+        val id = identity(); val r = recorder(id); val stop = r.beginStop(id, "gesture", "test")
+        r.demandPublished(id, "pdf", true); r.demandPublished(id, "ink", true)
+        val newer = id.copy(inkDemandRevision = 2)
+        now = 120
+        r.demandPublished(newer, "pdf", true)
+        r.recordPane(1, pane(newer), 130); r.frameCommitted(1, 140)
+        assertEquals("pending", r.stop(stop)!!.status)
+        assertNull(r.stop(stop)!!.demandPublishedAtNanos)
+        now = 150
+        r.demandPublished(newer, "ink", true)
+        r.recordPane(2, pane(newer), 160); r.frameCommitted(2, 170)
+        assertEquals("completed", r.stop(stop)!!.status)
+        assertEquals(150L, r.stop(stop)!!.demandPublishedAtNanos)
+    }
+
+    @Test fun stationaryPaneMayReuseCurrentDemandsButStoppedPaneMustRepublish() {
+        val a = identity("a"); val b = identity("b"); val r = recorder(a, b)
+        listOf(a, b).forEach { r.demandPublished(it, "pdf", true); r.demandPublished(it, "ink", true) }
+        now = 120
+        val stop = r.beginStop(a, "gesture", "test")
+        r.updateIdentity(a)
+        r.recordPane(1, pane(a), 130); r.recordPane(1, pane(b), 130); r.frameCommitted(1, 140)
+        assertEquals("pending", r.stop(stop)!!.status)
+        assertNull(r.stop(stop)!!.demandPublishedAtNanos)
+        now = 150
+        r.demandPublished(a, "pdf", true); r.demandPublished(a, "ink", true)
+        r.recordPane(2, pane(a), 160); r.recordPane(2, pane(b), 160); r.frameCommitted(2, 170)
+        assertEquals("completed", r.stop(stop)!!.status)
+        assertEquals(150L, r.stop(stop)!!.demandPublishedAtNanos)
+    }
+
+    @Test fun firstDemandPublicationEvidenceSurvivesLaterRefreshesAndInvalidation() {
+        val id = identity(); val r = recorder(id); val stop = r.beginStop(id, "gesture", "test")
+        now = 130
+        r.demandPublished(id, "pdf", true, 110); r.demandPublished(id, "ink", true, 120)
+        val original = r.stop(stop)!!
+        assertEquals(120L, original.firstDemandPublishedAtNanos)
+        assertEquals(original.finalDemandPublications, original.firstFinalDemandPublications)
+
+        r.demandPublished(id, "pdf", true, 125)
+        assertEquals(125L, r.stop(stop)!!.demandPublishedAtNanos)
+        assertEquals(120L, r.stop(stop)!!.firstDemandPublishedAtNanos)
+        r.demandPublished(id.copy(inkDemandRevision = 2), "pdf", true, 126)
+        assertNull(r.stop(stop)!!.demandPublishedAtNanos)
+        assertEquals(120L, r.stop(stop)!!.firstDemandPublishedAtNanos)
+        assertEquals(original.finalDemandPublications, r.stop(stop)!!.firstFinalDemandPublications)
+        assertEquals(2, r.stop(stop)!!.asMap()["firstFinalDemandPublications"].let { it as List<*> }.size)
+    }
+
+    @Test fun missingAndPreStopPublicationsCannotLatchFirstDemandEvidence() {
+        val a = identity("a"); val b = identity("b"); val r = recorder(a, b)
+        listOf(a, b).forEach { r.demandPublished(it, "pdf", true, 90); r.demandPublished(it, "ink", true, 95) }
+        now = 100
+        val stop = r.beginStop(a, "gesture", "test")
+        assertNull(r.stop(stop)!!.firstDemandPublishedAtNanos)
+        assertTrue(r.stop(stop)!!.firstFinalDemandPublications.isEmpty())
+        now = 130
+        r.demandPublished(a, "pdf", true, 110)
+        assertNull(r.stop(stop)!!.firstDemandPublishedAtNanos)
+        r.demandPublished(a, "ink", true, 120)
+        assertEquals(120L, r.stop(stop)!!.firstDemandPublishedAtNanos)
+        assertEquals(120L, r.stop(stop)!!.firstFinalDemandPublications.filter { it["ownerId"] == "a" }
+            .mapNotNull { it["publishedAtNanos"] as? Long }.max())
+    }
+}

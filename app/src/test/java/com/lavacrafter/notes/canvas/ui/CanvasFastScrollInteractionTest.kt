@@ -9,6 +9,26 @@ import org.junit.Test
 
 class CanvasFastScrollInteractionTest {
     @Test
+    fun cancelRetainsAcceptedRouteAndCannotAdmitPendingContact() {
+        val owner = CanvasInputOwnership()
+        owner.route(CanvasPointerAction.Down, 4, isFastScrollGutterHit = true, fastScrollInteractive = true)
+        assertFalse(fastScrollContactRequiresPalmVeto(CanvasPointerAction.Cancel,
+            contactAccepted = true, palmIntentRejected = true, multiContact = true))
+        assertEquals(CanvasInputOwner.FastScroll, owner.route(CanvasPointerAction.Cancel, 4,
+            isPalmLikeTouch = fastScrollContactRequiresPalmVeto(CanvasPointerAction.Cancel, true, true, true)))
+        assertEquals(CanvasInputOwner.None, owner.activeOwner())
+        assertTrue(fastScrollContactRequiresPalmVeto(CanvasPointerAction.Move, true, false, true))
+        assertTrue(fastScrollContactRequiresPalmVeto(CanvasPointerAction.Move, false, true, false))
+
+        val pending = CanvasFastScrollInteraction(confirmationTimeMs = 48L)
+        val track = CanvasFastScrollTrack(100f, 0f, 148f, 300f, 60f, 0f)
+        pending.start(4, Offset(120f, 130f), track, .5f)
+        assertEquals(FastScrollAdmission.Pending, pending.admission())
+        assertTrue(pending.finish())
+        assertEquals(FastScrollAdmission.Idle, pending.admission())
+    }
+
+    @Test
     fun pendingContactCannotScrollAndAcceptanceDoesNotReplayMovement() {
         val interaction = CanvasFastScrollInteraction(touchSlopPx = 8f, confirmationTimeMs = 48L)
         val track = CanvasFastScrollTrack(left = 100f, top = 0f, right = 148f, bottom = 300f, thumbHeight = 60f, thumbVerticalHitSlop = 0f)

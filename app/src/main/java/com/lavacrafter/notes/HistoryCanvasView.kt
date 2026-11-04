@@ -1,4 +1,9 @@
 package com.lavacrafter.notes
+
+import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
+import com.lavacrafter.notes.performance.LayerQuality
+import com.lavacrafter.notes.performance.QualityRect
+import com.lavacrafter.notes.performance.toQualityRect
 /*
 Copyright 2026 The Lava Note Authors
 
@@ -207,6 +212,66 @@ class HistoryCanvasView : View {
     private var lastLoggedPdfRenderStateSignature: String? = null
     private var historyFrameId: Long = 0L
     private var latestHistoryTileDiagnostics: HistoryTileFrameDiagnostics? = null
+    private var measuredLayerQuality: LayerQuality? = null
+    private var measuredLayerStamp: List<Any?>? = null
+    private var measuredLayerFrameToken = 0L
+    internal var onMeasurementDemandPublished: ((String, Long, Long) -> Unit)? = null
+    private var lastMeasuredInkPublicationAtNanos: Long? = null
+    internal var onMeasurementDrawn: ((Long) -> Unit)? = null
+    internal val measurementDemandRevision: Long
+        get() = if (renderPageBackgrounds) pageBackgroundRenderer.measurementDemandRevision else historyRenderer.measurementDemandRevision()
+    internal val measurementPdfRevision: Long get() = pageBackgroundRenderer.measurementSourceRevision
+    internal fun setMeasurementOwner(ownerId: String) {
+        pageBackgroundRenderer.setMeasurementOwner(ownerId)
+        historyRenderer.setMeasurementOwner(ownerId)
+    }
+    private fun measurementViewStamp(): List<Any?> = listOf(noteId, activeBranchId,
+        drawingData?.contentRevision, hiddenStrokeIdentityGeneration, pageLayout?.renderSignature,
+        viewportTransform, viewportRect?.toQualityRect(), if (renderPageBackgrounds) measurementPdfRevision else 0L)
+    internal fun measuredDisplayQuality(frameToken: Long = Long.MAX_VALUE): LayerQuality? =
+        measuredLayerQuality?.takeIf { measuredLayerFrameToken <= frameToken && measuredLayerStamp == measurementViewStamp() }
+    internal fun measurementDisplayFailure(frameToken: Long): String? {
+        if (measuredLayerQuality == null) return "no-measured-display-list"
+        if (measuredLayerFrameToken > frameToken) return "future-traversal"
+        val current = measurementViewStamp()
+        val fields = listOf("note", "branch", "content", "hidden-strokes", "layout", "transform", "viewport", "pdf-source")
+        val changed = current.indices.firstOrNull { measuredLayerStamp?.getOrNull(it) != current[it] }
+        return changed?.let { "display-stamp-${fields[it]}-changed" }
+    }
+    internal fun measurementDisplayState(): Map<String, Any?> = mapOf(
+        "viewport" to measurementViewport().asList(), "liveScale" to measurementLiveScale,
+        "failureReason" to measurementDisplayFailure(Long.MAX_VALUE), "lastDrawFrameToken" to measuredLayerFrameToken,
+        "lastDrawQuality" to measuredLayerQuality?.asMap(),
+        "lastDrawViewport" to (measuredLayerStamp?.getOrNull(6) as? QualityRect)?.asList())
+    internal val measurementContentRevision: Long get() = drawingData?.contentRevision ?: 0L
+    internal fun measurementViewport(): com.lavacrafter.notes.performance.QualityRect {
+        val transform = viewportTransform
+        val left = transform.screenOriginDocumentX
+        val originY = transform.screenOriginDocumentY
+        val endY = originY + (if (transform.invertYAxis) -1 else 1) * height / transform.safeScale.toDouble()
+        return com.lavacrafter.notes.performance.QualityRect(left, minOf(originY, endY),
+            left + width / transform.safeScale.toDouble(), maxOf(originY, endY))
+    }
+    internal val measurementLiveScale: Double get() = viewportTransform.safeScale.toDouble()
+
+    /** Read-only terminal facts, independent of cache readiness or whether a HIGH frame exists. */
+    internal fun measurementMotionState(): Map<String, Any?> = mapOf(
+        "viewport" to measurementViewport().asList(), "liveScale" to measurementLiveScale,
+        "requestedScale" to requestedRenderScaleBucket.toDouble(), "appliedScale" to renderScaleBucket.toDouble(),
+        "stableScale" to sharedViewportMotion?.stableScale?.toDouble(),
+        "rasterTargetScale" to sharedViewportMotion?.rasterTargetScale?.toDouble(),
+        "state" to sharedViewportMotion?.state?.name, "source" to sharedViewportMotion?.source?.name,
+        "phase" to sharedViewportMotion?.phase?.name,
+        "operationGeneration" to sharedViewportMotion?.operationGeneration,
+    )
+    internal fun clearRasterCachesForMeasurement(): Map<String, Any?> {
+        check(com.lavacrafter.notes.BuildConfig.ENABLE_CANVAS_MEASUREMENT_DETAILS)
+        val pdf = pageBackgroundRenderer.clearRasterCachesForMeasurement()
+        historyRenderer.clearCache()
+        measuredLayerQuality = null
+        measuredLayerStamp = null
+        return pdf + mapOf("inkRasterBytes" to historyRenderer.residentBitmapBytes())
+    }
     private var pendingHistoryInvalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.Full
     private var hiddenStrokeIdentityGeneration: Long = 0L
     private var cachedHiddenStrokeIdentityGeneration: Long = Long.MIN_VALUE
@@ -280,6 +345,7 @@ class HistoryCanvasView : View {
         postInvalidateOnAnimation()
     }
     private val stableRenderScaleApplyRunnable = Runnable {
+        if (!pendingStableRenderScaleApply) return@Runnable
         pendingStableRenderScaleApply = false
         if (shouldHoldStableRenderScale()) {
             // The interaction-end path schedules the one required settle application. Polling
@@ -521,7 +587,8 @@ class HistoryCanvasView : View {
 
     private fun handleHistoryTileCached(event: HistoryTileCachedEvent) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            post { handleHistoryTileCached(event) }
+            val token = com.lavacrafter.notes.performance.RenderNotificationProbe.current()
+            post { com.lavacrafter.notes.performance.RenderNotificationProbe.trace(token) { handleHistoryTileCached(event) } }
             return
         }
         publishHistoryUiUpdate(HistorySnapshotUiUpdatePolicy.resolve(event, historySnapshotUiUpdateContext()))
@@ -558,6 +625,8 @@ class HistoryCanvasView : View {
             )
         }
         pageBackgroundRenderer.onPdfDemandPublished = {
+            onMeasurementDemandPublished?.invoke("pdf", pageBackgroundRenderer.measurementDemandRevision,
+                android.os.SystemClock.elapsedRealtimeNanos())
             publishPdfUiUpdate(
                 PdfSnapshotUiUpdate(
                     scheduleViewportPlan = false,
@@ -918,6 +987,12 @@ class HistoryCanvasView : View {
         smoothedViewportVelocityX = 0f
         smoothedViewportVelocityY = 0f
         setInteracting(false)
+        // A true lifecycle stop is authoritative, unlike the legacy quiet-window heuristic.
+        forceViewportCatchUpAfterInteraction = true
+        lastViewportTransformUpdateUptimeMs = SystemClock.uptimeMillis() - TRANSFORM_ACTIVE_WINDOW_MS - 1L
+        cancelSettleInvalidate()
+        cancelStableRenderScaleApply()
+        requestedViewportInteraction = HistoryViewportInteraction.Settled
         lastViewportSettledUptimeMs = SystemClock.uptimeMillis()
     }
 
@@ -927,6 +1002,9 @@ class HistoryCanvasView : View {
         try {
             setViewportTransform(transform)
             viewportRect = rect
+            requestedRenderScaleBucket = transform.safeScale
+            cancelStableRenderScaleApply()
+            applyRequestedRenderScaleBucket(requestInvalidate = false)
         } finally {
             applyingRenderInputs = false
         }
@@ -991,7 +1069,7 @@ class HistoryCanvasView : View {
             viewportTransform = viewportTransform,
             renderScaleBucket = renderStateScaleBucket,
             historyRenderScaleBucket = effectiveRenderScaleBucket,
-            viewportRect = viewportRect?.let { RectF(it) },
+            viewportRect = (sharedViewportMotion?.currentViewportRect ?: viewportRect)?.let { RectF(it) },
             isInteracting = effectiveInteracting,
             rawInteracting = isInteracting || historyFastScrollContactActive,
             viewportInteraction = viewportInteraction,
@@ -1001,6 +1079,7 @@ class HistoryCanvasView : View {
             prefetchInteractionHint = historyPrefetchInteractionHint,
             isFastScrolling = isFastScrolling,
             stableRenderScale = this.renderScaleBucket,
+            rasterTargetScale = sharedViewportMotion?.rasterTargetScale,
             minimumReachableViewportScale = minimumReachableViewportScale,
             historyCoverageAnchorGeneration = coverageAnchor?.generation ?: viewportGeneration,
             historyCoverageAnchorViewportRect = coverageAnchor?.viewportRect?.let(::RectF) ?: viewportRect?.let(::RectF),
@@ -1323,10 +1402,30 @@ class HistoryCanvasView : View {
             settledIdleDurationMs = settledIdleDurationMs(),
             prefetchEnvironment = resolveHistoryPrefetchEnvironment(),
         )
+        val measurementStarted = if (CanvasPerformanceMetrics.measurement != null) android.os.SystemClock.elapsedRealtimeNanos() else 0L
+        val collector = if (CanvasPerformanceMetrics.measurement != null) this.viewportRect?.let { rect ->
+            com.lavacrafter.notes.performance.LayerQualityCollector(
+                if (renderPageBackgrounds) "pdf" else "ink", rect.toQualityRect(), viewportTransform.safeScale.toDouble(),
+            )
+        } else null
+        if (renderPageBackgrounds) {
+            collector?.required(pageLayout?.visiblePageSpecs(this.viewportRect ?: RectF())?.filter {
+                it.content.type == com.lavacrafter.notes.data.PageContentType.PDF
+            }?.map { pageLayout!!.pageRect(it).toQualityRect() })
+        }
+        historyRenderState.qualityCollector = collector
+        if (renderPageBackgrounds && collector != null) pageBackgroundRenderer.populateMeasurementCapacity(collector, historyRenderState)
+        val measurementSetupNanos = if (collector != null) android.os.SystemClock.elapsedRealtimeNanos() - measurementStarted - collector.measurementNanos else 0L
         clearBeforeHistoryRender(canvas, historyRenderState)
         logHistoryFrame(
             "historyFrameStart: frame=$historyFrameId revision=$currentRevision interacting=$effectiveInteracting interaction=$viewportInteraction cacheOnly=$effectiveCacheOnlyComposition fastScroll=$isFastScrolling zoomOut=$pdfZoomingOutActive scaleUnsettled=$viewportScaleUnsettled renderScaleBucket=$renderScaleBucket historyRenderScaleBucket=$effectiveHistoryRenderScaleBucket viewportRect=$viewportRect"
         )
+        val editFrames = CanvasPerformanceMetrics.editFrames?.takeIf {
+            !renderPageBackgrounds && noteId != null && it.targetNoteId == noteId && it.targetStrokeId != null
+        }
+        val editDrawStarted = if (editFrames != null) System.nanoTime() else 0L
+        val editCapturesBefore = if (editFrames != null) CanvasPerformanceMetrics.historyCaptureCounts() else null
+        var editPrepareNanos = 0L
         if (historyRenderer.usesEventDrivenDemand() &&
             (onCoordinatedPdfViewportTrigger == null ||
                 historyRenderer.needsSynchronousContentPreparation(historyRenderState))
@@ -1335,8 +1434,36 @@ class HistoryCanvasView : View {
             // plan runs. Do not present a frame against an older scene: non-append changes have no
             // safe retained-scene fallback and would otherwise make the entire ink layer vanish.
             historyRenderer.prepare(historyRenderState)
+            if (editFrames != null) editPrepareNanos = System.nanoTime() - editDrawStarted
+            notifyMeasuredInkDemandPublished()
         }
+        val editRenderStarted = if (editFrames != null) System.nanoTime() else 0L
         historyRenderer.render(canvas, historyRenderState)
+        if (editFrames != null) {
+            val ended = System.nanoTime()
+            val capturesAfter = CanvasPerformanceMetrics.historyCaptureCounts()
+            val target = editFrames.targetStrokeId?.takeIf { editFrames.targetNoteId == noteId }
+            val targetPresent = target?.let { id -> currentDrawingData?.let { data ->
+                val lock = data.lock.readLock(); lock.lock()
+                try { if (data.contentRevision == currentRevision) data.strokes.containsHistoryStrokeId(id) else null }
+                finally { lock.unlock() }
+            } }
+            editFrames.draw(com.lavacrafter.notes.performance.HistoryEditFrameRecorder.Draw(
+                checkNotNull(noteId), activeBranchId, currentRevision,
+                com.lavacrafter.notes.performance.CanvasMeasurementTraversal.current(rootView),
+                editFrames.callbackFrameTimeNanos, editFrames.preferredTimelineId,
+                editDrawStarted, ended, editPrepareNanos, ended - editRenderStarted, canvas.isHardwareAccelerated,
+                target, targetPresent,
+                capturesAfter.first - checkNotNull(editCapturesBefore).first,
+                capturesAfter.second - editCapturesBefore.second, hiddenStrokeIds.size))
+        }
+        if (collector != null) {
+            measuredLayerQuality = collector.finish()
+            measuredLayerStamp = measurementViewStamp()
+            measuredLayerFrameToken = com.lavacrafter.notes.performance.CanvasMeasurementTraversal.current(rootView)
+            CanvasPerformanceMetrics.measurement?.cost(measurementSetupNanos + collector.measurementNanos, measuredLayerFrameToken, "draw-measurement")
+            onMeasurementDrawn?.invoke(measuredLayerFrameToken)
+        }
         val diagnostics = latestHistoryTileDiagnostics
         val movingCoverageIncomplete =
             viewportInteraction != HistoryViewportInteraction.Settled &&
@@ -1371,6 +1498,13 @@ class HistoryCanvasView : View {
         }
     }
 
+    private fun notifyMeasuredInkDemandPublished() {
+        val publishedAt = historyRenderer.measurementDemandPublishedAtNanos() ?: return
+        if (publishedAt == lastMeasuredInkPublicationAtNanos) return
+        lastMeasuredInkPublicationAtNanos = publishedAt
+        onMeasurementDemandPublished?.invoke("ink", historyRenderer.measurementDemandRevision(), publishedAt)
+    }
+
     private fun clearViewBounds(canvas: android.graphics.Canvas) {
         clearRect(canvas, 0f, 0f, width.toFloat(), height.toFloat())
     }
@@ -1382,22 +1516,14 @@ class HistoryCanvasView : View {
      */
     internal fun requestHistoryCoveragePlanFromCoordinator(
         context: CanvasRenderContext,
-        @Suppress("UNUSED_PARAMETER") event: CanvasRenderEvent,
+        event: CanvasRenderEvent,
         heldWithoutMove: Boolean = false,
     ): CanvasRenderUiUpdate {
         if (!context.renderingActive || !renderingActive) return CanvasRenderUiUpdate()
         val state = snapshotRenderState() ?: return CanvasRenderUiUpdate()
         if (historyRenderer.usesEventDrivenDemand()) {
             val previousPresentation = historyRenderer.cacheRevision()
-            // A previously published stopped-motion latch can still be present while the
-            // scrollbar is held: its shared viewport is then behind the History View's live
-            // viewport. Recover only History demand; leave the shared snapshot and PDF alone.
-            val historyMotion = if (state.rawInteracting && context.motion.state == CanvasViewportMotionState.Settled &&
-                state.viewportRect != null && state.viewportRect != context.motion.currentViewportRect
-            ) context.motion.copy(
-                state = CanvasViewportMotionState.FarOrFastMove,
-                currentViewportRect = RectF(state.viewportRect),
-            ) else context.motion
+            val historyMotion = context.motion
             val effectiveMotionState = when {
                 state.viewportScaleUnsettled || state.pdfZoomingOutActive ||
                     state.viewportInteraction == HistoryViewportInteraction.Zoom -> CanvasViewportMotionState.ZoomUnsettled
@@ -1424,23 +1550,38 @@ class HistoryCanvasView : View {
             } else if (!heldWithoutMove) {
                 cancelHistoryHold()
             }
-            historyRenderer.prepare(
-                state.copy(
-                    viewportRect = safeMotion.currentViewportRect?.let(::RectF) ?: state.viewportRect,
-                    viewportInteraction = quality.interaction,
-                    historySmallPan = quality.smallPan,
-                    isInteracting = safeMotion.state != CanvasViewportMotionState.Settled,
-                    isFastScrolling = quality.interaction == HistoryViewportInteraction.FastPanOrFling,
-                    stableRenderScale = context.motion.stableScale,
-                    historyRenderScaleBucket = context.motion.stableScale,
-                    deferCacheMisses = safeMotion.state == CanvasViewportMotionState.RealtimeInk,
-                ),
+            val finalState = state.copy(
+                viewportRect = safeMotion.currentViewportRect?.let(::RectF) ?: state.viewportRect,
+                // Demand uses the live physical scale even when the View retains an older
+                // presentation transform. Do not change the draw transform (which is already
+                // composed by the host), or weaken removal repair's full-density requirement.
+                viewportTransform = state.viewportTransform.copy(scale = context.motion.liveScale),
+                viewportInteraction = quality.interaction,
+                historySmallPan = quality.smallPan,
+                isInteracting = safeMotion.state != CanvasViewportMotionState.Settled,
+                isFastScrolling = quality.interaction == HistoryViewportInteraction.FastPanOrFling,
+                stableRenderScale = context.motion.stableScale,
+                rasterTargetScale = context.motion.rasterTargetScale,
+                historyRenderScaleBucket = context.motion.rasterTargetScale,
+                deferCacheMisses = safeMotion.state == CanvasViewportMotionState.RealtimeInk,
             )
-            return CanvasRenderUiUpdate(
+            val terminal = context.motion.state == CanvasViewportMotionState.Settled &&
+                ((event as? CanvasRenderEvent.Batch)?.events ?: listOf(event)).any { it is CanvasRenderEvent.InteractionEnded }
+            val complete = if (terminal) historyRenderer.prepareDemand(finalState) else {
+                historyRenderer.prepare(finalState)
+                null
+            }
+            notifyMeasuredInkDemandPublished()
+            fun presentationUpdate() = CanvasRenderUiUpdate(
                 invalidateResources = if (historyRenderer.cacheRevision() != previousPresentation) {
                     setOf(CanvasRenderResourceKind.InkHistory)
                 } else emptySet(),
             )
+            if (complete != null) return CanvasRenderUiUpdate(afterDemandPublication = listOf({
+                complete()
+                presentationUpdate()
+            }))
+            return presentationUpdate()
         }
         val prefetchEnvironment = resolveHistoryPrefetchEnvironment()
         val triggerPlan = HistoryCoverageTriggerPolicy.resolve(
@@ -1940,7 +2081,11 @@ class HistoryCanvasView : View {
 
     /** Receives the session-wide motion value; it deliberately does not resample viewport movement. */
     internal fun applyCanvasRenderContext(context: CanvasRenderContext) {
-        sharedViewportMotion = context.motion
+        applyCanvasRenderMotion(context.motion)
+    }
+
+    internal fun applyCanvasRenderMotion(motion: CanvasViewportMotionSnapshot) {
+        sharedViewportMotion = motion
     }
 
     /** Persistent-layer hosts enable this before scheduling PDF work through the public coordinator. */
@@ -1949,8 +2094,17 @@ class HistoryCanvasView : View {
     }
 
     /** Called only by the PDF participant after the public coordinator has coalesced a plan cycle. */
-    internal fun requestPdfViewportPlanFromCoordinator() {
-        schedulePdfViewportPlan(forceStandalone = true)
+    internal fun requestPdfViewportPlanFromCoordinator(immediate: Boolean = false) {
+        if (!immediate) {
+            schedulePdfViewportPlan(forceStandalone = true)
+            return
+        }
+        // A true stop has already been sampled by the host. The normal PDF coalescing post
+        // would let another traversal/content binding overtake that terminal sample, even
+        // though the public coordinator itself was flushed synchronously.
+        cancelPdfViewportPlan()
+        if (!renderingActive || !renderPageBackgrounds) return
+        snapshotRenderState()?.let(pageBackgroundRenderer::scheduleViewport)
     }
 
     private fun resolvePdfViewportMotion(

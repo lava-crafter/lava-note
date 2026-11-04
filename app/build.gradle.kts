@@ -109,6 +109,7 @@ extensions.configure<ApplicationExtension> {
             buildConfigField("boolean", "ENABLE_SHAPE_DEBUG_RECORDING", enableShapeDebugRecording.toString())
             buildConfigField("boolean", "ENABLE_PDF_DEBUG_DIAGNOSTICS", enablePdfDebugDiagnostics.toString())
             buildConfigField("boolean", "ENABLE_CANVAS_PERFORMANCE_METRICS", "false")
+            buildConfigField("boolean", "ENABLE_CANVAS_MEASUREMENT_DETAILS", "false")
         }
 
         release {
@@ -124,15 +125,24 @@ extensions.configure<ApplicationExtension> {
             buildConfigField("boolean", "ENABLE_PDF_DEBUG_DIAGNOSTICS", "false")
             // Small numeric counters only: no debug snapshots, strings, or test automation.
             buildConfigField("boolean", "ENABLE_CANVAS_PERFORMANCE_METRICS", "true")
+            buildConfigField("boolean", "ENABLE_CANVAS_MEASUREMENT_DETAILS", "false")
         }
 
         create("profile") {
             initWith(getByName("release"))
             applicationIdSuffix = ".profile"
             isDebuggable = false
+            buildConfigField("boolean", "ENABLE_CANVAS_MEASUREMENT_DETAILS", "true")
             // Profileable builds must be locally installable even when release signing is absent.
             signingConfig = signingConfigs.getByName("debug")
         }
+    }
+
+    sourceSets {
+        // Test the exact input-source helper with the existing unit-test variant. Automation
+        // remains exclusive to the Profile app; neither Debug nor Release app includes it.
+        getByName("profile").kotlin.srcDir("src/profileShared/java")
+        getByName("test").kotlin.srcDir("src/profileShared/java")
     }
 
 }

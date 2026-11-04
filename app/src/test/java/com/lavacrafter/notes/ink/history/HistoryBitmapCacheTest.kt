@@ -117,6 +117,110 @@ class HistoryBitmapCacheTest {
         cache.clear()
     }
 
+    @Test
+    fun aliasesAndRekeyIntoAliasedDestinationPreserveOnePhysicalCharge() {
+        val cache = HistoryBitmapCache<HistoryHighKey>(64, guard, true)
+        val source = snapshot(key(0), bitmap())
+        cache.put(source, emptySet())
+        cache.put(source.copy(key = key(1)), emptySet())
+        cache.put(source, emptySet())
+        assertEquals(64L, cache.residentBytes())
+        assertEquals(64L, cache.residentBytes(setOf(key(0), key(1))))
+        assertTrue(cache.rekey(key(0), key(1)) { it.copy(key = key(1)) })
+        assertEquals(64L, cache.residentBytes())
+        assertFalse(source.bitmap!!.isRecycled)
+        cache.clear()
+        assertTrue(source.bitmap.isRecycled)
+        assertEquals(0L, cache.residentBytes())
+    }
+
+    @Test
+    fun rekeyValidationOrExceptionDoesNotLoseSourceAndOccupiedDestinationRetiresSafely() {
+        val cache = HistoryBitmapCache<HistoryHighKey>(128, guard, true)
+        val source = snapshot(key(0), bitmap())
+        val destination = snapshot(key(1), bitmap())
+        cache.put(source, emptySet())
+        cache.put(destination, emptySet())
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            cache.rekey(key(0), key(1)) { it.copy(key = key(1), bitmap = destination.bitmap) }
+        }
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) {
+            cache.rekey(key(0), key(1)) { error("bad transform") }
+        }
+        assertEquals(128L, cache.residentBytes())
+        assertTrue(cache.get(key(0))?.bitmap === source.bitmap)
+        val pass = guard.acquireDrawPass()
+        cache.rekey(key(0), key(1)) { it.copy(key = key(1)) }
+        assertEquals(64L, cache.residentBytes())
+        assertEquals(64L, guard.retiredByteCount())
+        pass.close()
+        assertTrue(destination.bitmap!!.isRecycled)
+        assertFalse(source.bitmap!!.isRecycled)
+        cache.clear()
+    }
+
+    @Test
+    fun intersectingUsesExactPageAndCoreBoundsAndTracksRekeyEvictionAndClear() {
+        val cache = HistoryBitmapCache<HistoryHighKey>(128, guard, true, maxEntries = 2)
+        val page = key(0).pageIdentity
+        val first = snapshot(key(0), bitmap()).copy(coreDocumentRect = HistoryRect(0f, 0f, 10f, 10f))
+        val differentRegionSameTile = snapshot(
+            key(0).copy(pageIdentity = page.copy(documentRect = HistoryRect(100f, 0f, 1_000f, 1_000f)), scaleBucket = HistoryScaleBucketId(2_000)),
+            bitmap(),
+        ).copy(coreDocumentRect = HistoryRect(100f, 0f, 110f, 10f))
+        cache.put(first, emptySet())
+        cache.put(differentRegionSameTile, emptySet())
+
+        assertEquals(listOf(first), cache.intersecting(page, HistoryRect(2f, 2f, 3f, 3f)))
+        assertTrue(cache.intersecting(page, HistoryRect(20f, 2f, 30f, 3f)).isEmpty())
+        assertEquals(listOf(differentRegionSameTile), cache.intersecting(differentRegionSameTile.key.pageIdentity, HistoryRect(101f, 2f, 102f, 3f)))
+
+        val movedKey = first.key.copy(pageIdentity = first.key.pageIdentity.copy(content = content.copy(contentRevision = 2L)))
+        cache.rekey(first.key, movedKey) { it.copy(key = movedKey) }
+        assertTrue(cache.intersecting(page, HistoryRect(2f, 2f, 3f, 3f)).isEmpty())
+        assertEquals(listOf(first.copy(key = movedKey)), cache.intersecting(movedKey.pageIdentity, HistoryRect(2f, 2f, 3f, 3f)))
+        cache.put(snapshot(key(1), bitmap()), emptySet())
+        cache.put(snapshot(key(2), bitmap()), emptySet()) // evicts the rekeyed entry
+        assertTrue(cache.intersecting(movedKey.pageIdentity, HistoryRect(2f, 2f, 3f, 3f)).isEmpty())
+        cache.clear()
+        assertTrue(cache.intersecting(page, HistoryRect(0f, 0f, 10f, 10f)).isEmpty())
+    }
+
+    @Test
+    fun partialEvictionBeforeProtectedRejectionReleasesRemovedReference() {
+        val cache = HistoryBitmapCache<HistoryHighKey>(128, guard, true)
+        val first = snapshot(key(0), bitmap())
+        val protected = snapshot(key(1), bitmap())
+        val incoming = snapshot(key(2), Bitmap.createBitmap(6, 4, Bitmap.Config.ARGB_8888))
+        cache.put(first, emptySet())
+        cache.put(protected, emptySet())
+        assertEquals(HistoryCacheAdmission.PROTECTED_NO_SPACE, cache.put(incoming, setOf(protected.key)))
+        assertEquals(64L, cache.residentBytes())
+        assertTrue(first.bitmap!!.isRecycled)
+        assertFalse(incoming.bitmap!!.isRecycled)
+        guard.retire(incoming.bitmap)
+        cache.clear()
+    }
+
+    @Test
+    fun retiringOutputIsRejectedBeforeAnyIndexOrVictimChange() {
+        val cache = HistoryBitmapCache<HistoryHighKey>(64, guard, true)
+        val resident = snapshot(key(0), bitmap())
+        cache.put(resident, emptySet())
+        val incoming = snapshot(key(1), bitmap())
+        val pass = guard.acquireDrawPass()
+        guard.retire(incoming.bitmap!!)
+
+        assertEquals(HistoryCacheAdmission.TOO_LARGE, cache.put(incoming, emptySet()))
+
+        assertEquals(1, cache.entryCount())
+        assertEquals(64L, cache.residentBytes())
+        assertFalse(resident.bitmap!!.isRecycled)
+        pass.close()
+        assertTrue(incoming.bitmap.isRecycled)
+        cache.clear()
+    }
+
     private fun key(x: Int): HistoryHighKey = HistoryHighKey(
         pageIdentity = HistoryPageIdentity(content, 1L, 0, HistoryRect(0f, 0f, 1_000f, 1_000f)),
         scaleBucket = HistoryScaleBucketId(1_000),

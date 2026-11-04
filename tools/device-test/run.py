@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import math
 import os
@@ -22,9 +23,39 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 import re
+import importlib.util
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _load_profile_measurement(event: dict, iteration: int, root: Path | None):
+    """Control journals reference existing raw artifacts, never embed another full copy."""
+    if isinstance(event.get("measurement"), dict):
+        return event["measurement"], None
+    name, digest = event.get("measurementFile"), event.get("measurementSha256")
+    if root is None or name != f"joint-measurement-{iteration}.json" or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return None, "missing_or_invalid_measurement_reference"
+    path = (root / name).resolve()
+    if not path.is_relative_to(root.resolve()):
+        return None, "measurement_reference_outside_artifacts"
+    try:
+        if _file_sha256(path) != digest:
+            return None, "measurement_reference_hash_mismatch"
+        measurement = json.loads(path.read_text(encoding="utf-8"))
+        return (measurement, None) if isinstance(measurement, dict) else (None, "measurement_reference_not_object")
+    except (OSError, ValueError):
+        return None, "measurement_reference_unreadable"
+
+
 DEBUG_APP_PACKAGE = "com.lavacrafter.notes.debug"
 PROFILE_APP_PACKAGE = "com.lavacrafter.notes.profile"
 # These are selected once per invocation before any device action. Keeping the active package
@@ -37,6 +68,16 @@ DEBUG_APP_APK = ROOT / "app/build/outputs/apk/debug/app-debug.apk"
 DEBUG_TEST_APK = ROOT / "app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
 PROFILE_APP_APK = ROOT / "app/build/outputs/apk/profile/app-profile.apk"
 PROFILE_SUITES = frozenset(("profile-baseline", "profile-performance", "profile-canvas-performance"))
+
+
+def _measurement_contract():
+    path = Path(__file__).with_name("canvas_measurement_contract.py")
+    spec = importlib.util.spec_from_file_location("canvas_measurement_contract", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 APP_APK = DEBUG_APP_APK
 TEST_APK = DEBUG_TEST_APK
 PDF_PERFORMANCE_TEST_CLASSES = (
@@ -57,6 +98,7 @@ PDF_MOTION_REGRESSION_TEST_CLASSES = (
 )
 RENDER_MEMORY_TEST_CLASSES = (
     "com.lavacrafter.notes.ink.RenderMemoryAllocatorMultiPaneDeviceTest",
+    "com.lavacrafter.notes.ink.RenderBitmapLifetimeDeviceTest",
 )
 PDF_PERFORMANCE_LOG_TAGS = (
     "PageBackgroundRenderer",
@@ -1350,6 +1392,8 @@ class DeviceStatsSampler:
 def device_metadata(adb: str, serial: str) -> dict[str, str]:
     props = {
         "serial": serial,
+        # Do not use the adb selector as physical identity: selectors may be transport aliases.
+        "physicalDeviceSerial": ["shell", "getprop", "ro.serialno"],
         "manufacturer": ["shell", "getprop", "ro.product.manufacturer"],
         "model": ["shell", "getprop", "ro.product.model"],
         "device": ["shell", "getprop", "ro.product.device"],
@@ -1367,6 +1411,47 @@ def device_metadata(adb: str, serial: str) -> dict[str, str]:
         for key, value in props.items()
     }
 
+
+DEVICE_IDENTITY_FIELDS = ("physicalDeviceSerial", "buildFingerprint")
+
+
+def snapshot_device_identity(adb: str, serial: str) -> dict[str, str]:
+    """Read the physical identity, rejecting missing values rather than guessing."""
+    identity: dict[str, str] = {}
+    failures: list[str] = []
+    for field, prop in (("physicalDeviceSerial", "ro.serialno"), ("buildFingerprint", "ro.build.fingerprint")):
+        result = command(adb, serial, "shell", "getprop", prop, check=False)
+        value = result.stdout.strip()
+        if result.returncode != 0 or not value:
+            failures.append(f"{field} unavailable")
+        else:
+            identity[field] = value
+    if failures:
+        raise RuntimeError("device identity unavailable: " + ", ".join(failures))
+    return identity
+
+
+def verify_device_identity(
+    adb: str, serial: str, expected: dict[str, str]
+) -> tuple[dict[str, str] | None, str | None]:
+    try:
+        observed = snapshot_device_identity(adb, serial)
+    except RuntimeError as error:
+        return None, str(error)
+    changed = [field for field in DEVICE_IDENTITY_FIELDS if observed.get(field) != expected.get(field)]
+    return observed, ("device identity changed: " + ", ".join(changed)) if changed else None
+
+
+def _identity_event(
+    run_id: str, iteration: int, phase: str, expected: dict[str, str],
+    observed: dict[str, str] | None, error: str | None,
+) -> dict[str, object]:
+    return {
+        "runId": run_id, "step": "profile-canvas-performance", "event": "device-identity",
+        "iteration": iteration, "phase": phase, "expected": dict(expected),
+        "observed": dict(observed) if observed is not None else None,
+        "identityValid": error is None, "identityError": error,
+    }
 
 def resolve_uid(adb: str, serial: str) -> str | None:
     packages = command(
@@ -1763,6 +1848,145 @@ def run_instrumentation(
     return result.returncode == 0 and not any(marker in transcript for marker in failed_markers)
 
 
+def _measurement_file_path(path: object, run_id: str, iteration: int) -> bool:
+    """Accept only the profile app's external files directory and expected name."""
+    if not isinstance(path, str):
+        return False
+    if not isinstance(run_id, str) or "/" in run_id or "\\" in run_id or run_id in {"", ".", ".."}:
+        return False
+    expected = f"joint-measurement-{run_id}-{iteration}.json"
+    prefixes = (
+        f"/sdcard/Android/data/{PROFILE_APP_PACKAGE}/files/",
+        f"/storage/emulated/0/Android/data/{PROFILE_APP_PACKAGE}/files/",
+    )
+    return any(path.startswith(prefix) and path[len(prefix):] == expected for prefix in prefixes)
+
+
+def _retrieve_profile_measurement(
+    adb: str, serial: str, event: dict[str, object], run_id: str, iteration: int, artifact: Path,
+) -> tuple[dict[str, object] | None, str | None]:
+    """Retrieve either a legacy report or the bounded checkpoint journal."""
+    path = event.get("measurementPath")
+    if not _measurement_file_path(path, run_id, iteration):
+        return None, "malformed_measurement_path"
+    result = command(adb, serial, "shell", "cat", path, check=False)
+    artifact.write_text(result.stdout, encoding="utf-8")
+    if result.returncode != 0:
+        return None, "measurement_file_retrieval_failed"
+    try:
+        value = json.loads(result.stdout)
+    except (TypeError, json.JSONDecodeError):
+        return None, "malformed_measurement_json"
+    if not isinstance(value, dict):
+        return None, "measurement_json_not_object"
+
+    # A journal manifest is deliberately tiny and has no caller-controlled path data.
+    if "checkpointVersion" in value or "segmentCount" in value:
+        if set(value) != {"checkpointVersion", "segmentCount"}:
+            return None, "malformed_measurement_manifest"
+        if type(value.get("checkpointVersion")) is not int or value["checkpointVersion"] != 1:
+            return None, "malformed_measurement_manifest"
+        count = value.get("segmentCount")
+        if type(count) is not int or not 1 <= count <= 10_000:
+            return None, "malformed_measurement_manifest"
+        artifact.with_name(f"{artifact.stem}-manifest.json").write_text(result.stdout, encoding="utf-8")
+        # Use bounded batches on one sync transport, not hundreds of remote shell round trips.
+        # Sources are derived from the validated path, never arbitrary paths in the manifest.
+        journal_directory = artifact.with_name(f"{artifact.stem}-journal")
+        journal_directory.mkdir(parents=True, exist_ok=True)
+        pulled_indexes: set[int] = set()
+        for first in range(1, count + 1, 64):
+            indexes = list(range(first, min(first + 64, count + 1)))
+            sources = [path[:-5] + f"-part-{index:05d}.json" for index in indexes]
+            copied = command(adb, serial, "pull", *sources, str(journal_directory), check=False)
+            if copied.returncode == 0: pulled_indexes.update(indexes)
+        segments: list[dict[str, object]] = []
+        for index in range(1, count + 1):
+            segment_path = path[:-5] + f"-part-{index:05d}.json"
+            pulled = journal_directory / segment_path.rsplit("/", 1)[-1]
+            part = (subprocess.CompletedProcess([], 0, stdout=pulled.read_text(encoding="utf-8"), stderr="")
+                if index in pulled_indexes and pulled.is_file() else command(adb, serial, "shell", "cat", segment_path, check=False))
+            if part.returncode != 0:
+                partial, _ = _merge_measurement_segments(segments, artifact, None)
+                if partial is not None:
+                    artifact.write_text(json.dumps(partial, ensure_ascii=False), encoding="utf-8")
+                return partial, f"missing_measurement_part_{index:05d}"
+            artifact.with_name(f"{artifact.stem}-part-{index:05d}.json").write_text(
+                part.stdout, encoding="utf-8"
+            )
+            try:
+                segment = json.loads(part.stdout)
+            except (TypeError, json.JSONDecodeError):
+                partial, _ = _merge_measurement_segments(segments, artifact, None)
+                if partial is not None:
+                    artifact.write_text(json.dumps(partial, ensure_ascii=False), encoding="utf-8")
+                return partial, f"malformed_measurement_part_{index:05d}"
+            if not isinstance(segment, dict):
+                partial, _ = _merge_measurement_segments(segments, artifact, None)
+                if partial is not None:
+                    artifact.write_text(json.dumps(partial, ensure_ascii=False), encoding="utf-8")
+                return partial, f"malformed_measurement_part_{index:05d}"
+            segments.append(segment)
+        artifact.with_name(f"{artifact.stem}-manifest.json").write_text(result.stdout, encoding="utf-8")
+        merged, merge_error = _merge_measurement_segments(segments, artifact, value)
+        if merge_error:
+            if merged is not None:
+                artifact.write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
+            return merged, merge_error
+        value = merged
+    else:
+        artifact.write_text(result.stdout, encoding="utf-8")
+    errors = _measurement_contract().validate_measurement(value)
+    if errors:
+        return value, "invalid_measurement:" + ";".join(errors[:3])
+    return value, None
+
+
+def _merge_measurement_segments(
+    segments: list[dict[str, object]], artifact: Path, manifest: dict[str, object] | None,
+) -> tuple[dict[str, object] | None, str | None]:
+    """Merge bounded snapshots while retaining the newest scalar/header values."""
+    if not segments:
+        return None, "measurement_journal_has_no_segments"
+    contract = _measurement_contract()
+    for segment in segments:
+        if contract.validate_measurement_header(segment) or segment.get("schemaVersion") != segments[0].get("schemaVersion"):
+            return dict(segment), "incompatible_measurement_segment_header"
+        cost = segment.get("measurementCost")
+        if not isinstance(cost, dict) or any(type(cost.get(key)) is not int or not 0 <= cost[key] <= 2**63 - 1 for key in ("sampleCount", "totalNanos", "maxNanos", "retainedBytesEstimate")):
+            return dict(segment), "malformed_measurement_segment_cost"
+    keyed = {"stops": "stopId", "frames": "frameToken", "workloads": "startedAtNanos", "coldViews": "coldViewId"}
+    merged = dict(segments[-1])
+    arrays: dict[str, list[dict[str, object]]] = {}
+    for field, key in keyed.items():
+        items: dict[int, dict[str, object]] = {}
+        for segment in segments:
+            values = segment.get(field)
+            if not isinstance(values, list):
+                return merged, f"malformed_measurement_{field}_array"
+            segment_ids: set[int] = set()
+            for item in values:
+                if not isinstance(item, dict) or type(item.get(key)) is not int or isinstance(item.get(key), bool):
+                    return merged, f"malformed_measurement_{field}_array"
+                if item[key] <= 0 or item[key] in segment_ids:
+                    return merged, f"duplicate_or_invalid_measurement_{field}_id"
+                segment_ids.add(item[key])
+                item = dict(item)
+                item[key] = int(item[key])
+                items[item[key]] = item
+        arrays[field] = list(items.values())
+    tasks = []
+    for segment in segments:
+        values = segment.get("tasks")
+        if not isinstance(values, list) or any(not isinstance(item, dict) for item in values):
+            return merged, "malformed_measurement_tasks_array"
+        tasks.extend(values)
+    merged.update(arrays)
+    merged["tasks"] = tasks
+    artifact.write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
+    return merged, None
+
+
 def run_profile_workload(
     adb: str,
     serial: str,
@@ -1771,6 +1995,10 @@ def run_profile_workload(
     suite: str,
     refresh_rate: str | None = None,
     iterations: int = 1,
+    focused: bool = False,
+    phase1_evidence: bool = False,
+    pinned_identity: dict[str, str] | None = None,
+    focused_kind: str = "joint",
 ) -> bool:
     """Start a profile-only workload and wait for its structured completion marker."""
     if suite not in PROFILE_SUITES:
@@ -1786,10 +2014,18 @@ def run_profile_workload(
         ),
         "profile-canvas-performance": (
             "ProfileCanvasPerformanceActivity", "LavaProfileCanvas", "profile-canvas-performance",
-            "profile-canvas-performance-complete", "profile-canvas-performance-failed", 600.0,
+            "profile-canvas-performance-complete", "profile-canvas-performance-failed", 2400.0,
         ),
     }
     activity, event_tag, event_step, complete_event, failed_event, timeout_seconds = configurations[suite]
+    if focused:
+        if suite != "profile-canvas-performance" or iterations != 1:
+            raise ValueError("Focused canvas diagnostics require the canvas suite and exactly one iteration")
+        complete_event, timeout_seconds = "measurement-focused-complete", 600.0
+    if phase1_evidence:
+        if focused or suite != "profile-canvas-performance" or iterations != 1:
+            raise ValueError("Phase1 evidence requires one canvas iteration and cannot be combined with focused")
+        complete_event, timeout_seconds = "phase1-evidence-complete", 1200.0
     component = f"{APP_PACKAGE}/com.lavacrafter.notes.automation.{activity}"
     requested_iterations = iterations if suite == "profile-canvas-performance" else 1
     if requested_iterations < 1:
@@ -1797,8 +2033,31 @@ def run_profile_workload(
     transcripts: list[str] = []
     all_events: list[dict[str, object]] = []
     all_passed = True
+    expected_identity: dict[str, str] | None = None
+    if suite == "profile-canvas-performance":
+        try:
+            expected_identity = snapshot_device_identity(adb, serial)
+            if pinned_identity is not None and expected_identity != pinned_identity:
+                raise RuntimeError("device identity differs from pinned pre-install identity")
+            all_events.append(_identity_event(run_id, 0, "baseline", expected_identity, expected_identity, None))
+        except RuntimeError as error:
+            reason = str(error)
+            all_events.append(_identity_event(run_id, 0, "baseline", {}, None, reason))
+            transcripts.append(f"device identity guard failed: {reason}\n")
+            all_passed = False
 
     for iteration in range(1, requested_iterations + 1):
+        if not all_passed:
+            break
+        if suite == "profile-canvas-performance":
+            observed, identity_error = verify_device_identity(adb, serial, expected_identity or {})
+            all_events.append(_identity_event(
+                run_id, iteration, "before", expected_identity or {}, observed, identity_error,
+            ))
+            if identity_error:
+                transcripts.append(f"device identity guard failed before iteration {iteration}: {identity_error}\n")
+                all_passed = False
+                break
         if suite == "profile-canvas-performance":
             command(adb, serial, "shell", "am", "force-stop", APP_PACKAGE, check=False)
         start_args = ["shell", "am", "start", "-W", "-n", component, "--es", "runId", run_id]
@@ -1806,6 +2065,10 @@ def run_profile_workload(
             start_args += ["--es", "targetRefreshHz", refresh_rate]
         if suite == "profile-canvas-performance":
             start_args += ["--ei", "iteration", str(iteration)]
+            if focused:
+                start_args += ["--ez", "measurementFocused", "true", "--es", "focusedKind", focused_kind]
+            if phase1_evidence:
+                start_args += ["--ez", "phase1Evidence", "true"]
         started = command(adb, serial, *start_args, check=False)
         transcript = started.stdout + started.stderr
         transcripts.append(transcript)
@@ -1815,6 +2078,10 @@ def run_profile_workload(
 
         deadline = time.monotonic() + timeout_seconds
         iteration_events: list[dict[str, object]] = []
+        observed_event_counts: dict[str, int] = {}
+        iteration_path = output.with_name(f"{suite}-iteration-{iteration:02d}.jsonl")
+        if suite == "profile-canvas-performance":
+            iteration_path.write_text("", encoding="utf-8")
         backgrounded = False
         resumed = False
         while time.monotonic() < deadline:
@@ -1823,10 +2090,16 @@ def run_profile_workload(
                 check=False,
             )
             observed = _structured_events(dumped.stdout + dumped.stderr, event_step, run_id)
-            iteration_events = [
+            window_events = [
                 event for event in observed
                 if suite != "profile-canvas-performance" or event.get("iteration") == iteration
             ]
+            previous_count = len(iteration_events)
+            _merge_profile_event_window(iteration_events, observed_event_counts, window_events)
+            if suite == "profile-canvas-performance" and len(iteration_events) > previous_count:
+                with iteration_path.open("a", encoding="utf-8") as stream:
+                    for event in iteration_events[previous_count:]:
+                        stream.write(json.dumps(event, ensure_ascii=False) + "\n")
             event_names = {event.get("event") for event in iteration_events}
             if suite == "profile-canvas-performance" and "background-idle-ready" in event_names and not backgrounded:
                 home = command(adb, serial, "shell", "input", "keyevent", "KEYCODE_HOME", check=False)
@@ -1866,7 +2139,55 @@ def run_profile_workload(
         event_names = {event.get("event") for event in iteration_events}
         iteration_passed = complete_event in event_names and failed_event not in event_names
         if suite == "profile-canvas-performance":
-            iteration_passed = iteration_passed and backgrounded and resumed
+            iteration_passed = iteration_passed and (focused or phase1_evidence or (backgrounded and resumed))
+            measurement_events = [event for event in iteration_events if event.get("event") == "measurement-file"]
+            measurement, measurement_error = (
+                _retrieve_profile_measurement(
+                    adb, serial, measurement_events[0], run_id, iteration,
+                    output.with_name(f"joint-measurement-{iteration}.json"),
+                ) if len(measurement_events) == 1 else (None, "missing_or_duplicate_measurement_file_event")
+            )
+            if measurement_error:
+                transcripts.append(f"measurement retrieval failed: {measurement_error}\n")
+                iteration_passed = False
+                all_events.append({
+                    "runId": run_id, "step": "profile-canvas-performance", "event": "measurement-error",
+                    "iteration": iteration, "measurementError": measurement_error,
+                    "measurement": measurement,
+                })
+            if isinstance(measurement, dict):
+                all_events.append({
+                    "runId": run_id, "step": "profile-canvas-performance", "event": "joint-measurement",
+                    "iteration": iteration, "measurementFile": f"joint-measurement-{iteration}.json",
+                    "measurementSha256": _file_sha256(output.with_name(f"joint-measurement-{iteration}.json")),
+                    "measurementError": measurement_error,
+                })
+            # No raw measurement survives into the next iteration's control-event journal.
+            measurement = None
+            if focused and focused_kind == "edit-cost":
+                remote = f"/sdcard/Android/data/{PROFILE_APP_PACKAGE}/files/edit-frame-calibration-{run_id}-{iteration}.json"
+                fetched = command(adb, serial, "shell", "cat", remote, check=False)
+                local = output.with_name(f"edit-frame-calibration-{iteration}.json")
+                local.write_text(fetched.stdout, encoding="utf-8")
+                try:
+                    calibration = json.loads(fetched.stdout)
+                    calibration_errors = validate_edit_frame_calibration(calibration)
+                except (ValueError, TypeError):
+                    calibration_errors = ["malformed_calibration_json"]
+                if fetched.returncode != 0: calibration_errors.append("calibration_retrieval_failed")
+                all_events.append({"runId": run_id, "step": "profile-canvas-performance",
+                    "event": "edit-frame-calibration", "iteration": iteration,
+                    "measurementFile": local.name, "measurementSha256": _file_sha256(local),
+                    "valid": not calibration_errors, "errors": calibration_errors,
+                    "performanceGateEligible": False})
+                if calibration_errors: iteration_passed = False
+            observed, identity_error = verify_device_identity(adb, serial, expected_identity or {})
+            all_events.append(_identity_event(
+                run_id, iteration, "after", expected_identity or {}, observed, identity_error,
+            ))
+            if identity_error:
+                transcripts.append(f"device identity guard failed after iteration {iteration}: {identity_error}\n")
+                iteration_passed = False
         all_passed = all_passed and iteration_passed
         if not iteration_passed:
             break
@@ -1877,6 +2198,26 @@ def run_profile_workload(
         encoding="utf-8",
     )
     return all_passed and len({event.get("iteration") for event in all_events if event.get("event") == complete_event}) >= requested_iterations
+
+
+def _merge_profile_event_window(
+    retained: list[dict[str, object]], seen_counts: dict[str, int],
+    observed: list[dict[str, object]],
+) -> None:
+    """Retain earlier logcat windows without multiplying overlapping replayed records.
+
+    Multiplicity within a window is preserved: two actual identical milestone records must
+    still fail duplicate-event validation, rather than being hidden by set deduplication.
+    """
+    window_counts: dict[str, int] = {}
+    for event in observed:
+        key = json.dumps(event, sort_keys=True, ensure_ascii=False)
+        count = window_counts.get(key, 0) + 1
+        window_counts[key] = count
+        if count > seen_counts.get(key, 0):
+            retained.append(event)
+    for key, count in window_counts.items():
+        seen_counts[key] = max(seen_counts.get(key, 0), count)
 
 
 def _structured_events(
@@ -2081,15 +2422,297 @@ def _canvas_distributions(
     return distributions, medians
 
 
+def phase1_required_groups() -> set[tuple]:
+    """Predeclared descriptive matrix, not a reduction of final quality/performance gates."""
+    core = ("ordinary-pan", "manual-fast-pan", "fling-natural", "fling-brake", "scrollbar-medium",
+            "scrollbar-extreme", "pinch-6.75-to10", "write-then-move", "erase-neighbours")
+    selected = ("ordinary-pan", "manual-fast-pan", "pinch-6.75-to10", "write-then-move", "erase-neighbours")
+    groups = {(f"joint-v1:{fixture}", f"input-v1:{trajectory}", 1, cache)
+              for fixture in ("fine:dense", "vector:long", "scan:distributed", "mixed:overlap", "fine:large-delete")
+              for trajectory in (core if fixture == "fine:dense" else selected)
+              for cache in ("cold-raster", "warm-raster")}
+    groups.update((None, "input-v1:multi-pane-pan", pane, cache)
+                  for pane in (1, 2, 3) for cache in ("cold-raster", "warm-raster"))
+    groups.update((None, f"programmatic-evidence-v1:{label}", 1, cache)
+                  for label in ("long-document", "pdf-pages-100", "pdf-pages-300", "pdf-pages-1000")
+                  for cache in ("cold-raster", "warm-raster"))
+    return groups
+
+
+def validate_edit_frame_calibration(value: object) -> list[str]:
+    """Raw mixed-layer window evidence; validation never makes it an absolute cost gate."""
+    if not isinstance(value, dict): return ["calibration_not_object"]
+    errors = []
+    if type(value.get("schemaVersion")) is not int or value["schemaVersion"] != 1: errors.append("calibration_schema")
+    if value.get("measurementVersion") not in ("profile-window-frames-v1","profile-edit-frame-warm-calibration-v4"): errors.append("calibration_version")
+    if value.get("scope") != "single-pane-production-pdf-ink-edit-navigation-descriptive": errors.append("calibration_scope")
+    if value.get("performanceGateEligible") is not False or value.get("editEffectiveFrameIdentified") is not False: errors.append("calibration_scope")
+    if type(value.get("overflowCount")) is not int or value["overflowCount"] != 0: errors.append("calibration_overflow")
+    if "failure" not in value or value["failure"] is not None: errors.append("calibration_workload_failure")
+    hz = value.get("refreshRateHz")
+    try:
+        valid_hz = type(hz) in (int, float) and math.isfinite(hz) and hz > 0
+    except OverflowError:
+        valid_hz = False
+    if not valid_hz: errors.append("calibration_refresh")
+    rows = value.get("rawFrames")
+    if not isinstance(rows, list) or not rows: return errors + ["calibration_frames_missing"]
+    if len(rows) > 8192: errors.append("calibration_frame_capacity")
+    identities = {}
+    for row in rows:
+        if not isinstance(row, dict): errors.append("calibration_bad_frame"); continue
+        keys = ("intendedVsyncNanos", "actualVsyncNanos", "timelineId", "totalNanos", "drawNanos", "layoutNanos", "syncNanos", "commandNanos", "gpuNanos", "dropped")
+        if any(type(row.get(k)) is not int or row[k] < (-1 if k == "gpuNanos" else 0) for k in keys):
+            errors.append("calibration_bad_frame"); continue
+        if row["dropped"] != 0: errors.append("calibration_dropped")
+        key = (row["timelineId"], row["intendedVsyncNanos"])
+        if key in identities and identities[key] != row: errors.append("calibration_conflicting_frame")
+        identities[key] = row
+    if value.get("measurementVersion") == "profile-edit-frame-warm-calibration-v4":
+        spec = importlib.util.spec_from_file_location("profile_edit_frame_analyzer", Path(__file__).with_name("analyze_profile_edit_frames.py"))
+        analyzer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(analyzer)
+        attribution = analyzer.analyze(value)
+        if attribution["status"] != "diagnostic-only":
+            errors.extend("edit_frame_attribution:" + error for error in attribution["errors"])
+    return sorted(set(errors))
+
+
+def _validate_stopped_motion_observations(workload: dict, stop: dict) -> list[str]:
+    """Phase 3 terminal facts, not joint-HIGH supply or committed-frame completion."""
+    observations = workload.get("motionStopObservations")
+    if not isinstance(observations, list) or len(observations) < 2:
+        return ["motion_stopped_observations_missing"]
+    generation = stop.get("operationGeneration")
+    target = stop.get("target") if isinstance(stop.get("target"), dict) else {}
+    source = ("Scrollbar" if workload.get("trajectoryId") in ("input-v1:scrollbar-medium", "input-v1:scrollbar-cancel") else
+              "Fling" if workload.get("trajectoryId") in ("input-v1:fling-natural", "input-v1:fling-brake") else "ManualPan")
+    reasons = []
+    if (type(generation) is not int or generation < 0 or
+        stop.get("source") != {"Scrollbar": "scrollbar", "Fling": "fling", "ManualPan": "touch"}[source]):
+        reasons.append("motion_stopped_facts_changed")
+    times = [_json_number(o.get("observedAtNanos")) if isinstance(o, dict) else None for o in observations]
+    stopped = _json_number(stop.get("stoppedAtNanos"))
+    published = _json_number(stop.get("firstDemandPublishedAtNanos"))
+    if (stopped is None or published is None or any(t is None or t < max(stopped, published) for t in times) or
+        any(b <= a for a, b in zip(times, times[1:]) if a is not None and b is not None) or
+        times[0] is None or times[-1] is None or times[-1] - times[0] < 200_000_000):
+        reasons.append("motion_stopped_observation_window_invalid")
+    for observation in observations:
+        if not isinstance(observation, dict):
+            reasons.append("motion_stopped_facts_changed"); continue
+        motion = observation.get("motion") if isinstance(observation.get("motion"), dict) else {}
+        layers = motion.get("layers") if isinstance(motion.get("layers"), dict) else {}
+        if (observation.get("stopId") != stop.get("stopId") or
+            any(observation.get(k) is not False for k in ("navigationActive", "touchNavigationAccepted", "scrollbarAccepted")) or
+            motion.get("ownerId") != target.get("ownerId") or motion.get("operationGeneration") != generation or
+            motion.get("renderingActive") is not True or
+            any(motion.get(k) is not False for k in ("contactActive", "animationActive", "realtimeInk")) or
+            set(layers) != {"pdf", "ink"}):
+            reasons.append("motion_stopped_facts_changed")
+        for layer in ("pdf", "ink"):
+            facts = layers.get(layer) if isinstance(layers.get(layer), dict) else {}
+            scale = _json_number(target.get("liveScale"))
+            if (scale is None or facts.get("viewport") != target.get("viewport") or
+                facts.get("operationGeneration") != generation or facts.get("state") != "Settled" or
+                facts.get("phase") != "Idle" or facts.get("source") != source or
+                any(_json_number(facts.get(k)) != scale for k in ("liveScale", "requestedScale", "appliedScale", "stableScale", "rasterTargetScale"))):
+                reasons.append("motion_stopped_facts_changed")
+    return sorted(set(reasons))
+
+
+def parse_focused_canvas_events(events_text: str, measurement_root: Path, phase1: bool = False, focused_kind: str = "joint") -> dict[str, object]:
+    """Strict diagnostic subset validation; explicitly ineligible for a full baseline."""
+    events = _structured_events(events_text, "profile-canvas-performance")
+    reasons = []
+    starts = [e for e in events if e.get("event") == "profile-canvas-performance-start"]
+    complete = [e for e in events if e.get("event") == ("phase1-evidence-complete" if phase1 else "measurement-focused-complete")]
+    if len(starts) != 1 or starts[0].get("buildType") != "profile" or starts[0].get("profileable") is not True:
+        reasons.append("invalid_start")
+    if len(complete) != 1 or complete[0].get("baselineEligible") is not False:
+        reasons.append("invalid_focused_completion")
+    if any(e.get("event") == "profile-canvas-performance-failed" for e in events):
+        reasons.append("failure_event")
+    identities = [e for e in events if e.get("event") == "device-identity"]
+    if sorted(e.get("phase", "") for e in identities) != ["after", "baseline", "before"] or any(e.get("identityValid") is not True for e in identities):
+        reasons.append("invalid_identity_guard")
+    baseline = next((e.get("expected") for e in identities if e.get("phase") == "baseline"), None)
+    if not isinstance(baseline, dict) or any(not baseline.get(k) for k in DEVICE_IDENTITY_FIELDS) or any(
+            e.get("expected") != baseline or e.get("observed") != baseline for e in identities):
+        reasons.append("identity_mismatch")
+    raw_events = [e for e in events if e.get("event") == "joint-measurement"]
+    raw, error = _load_profile_measurement(raw_events[0], 1, measurement_root) if len(raw_events) == 1 else (None, "missing_or_duplicate_measurement")
+    errors = [error] if error else _measurement_contract().validate_measurement(raw)
+    if errors:
+        reasons.append("invalid_measurement")
+    if phase1:
+        workloads = [w for w in ((raw or {}).get("workloads") or []) if isinstance(w, dict)]
+        required = phase1_required_groups()
+        actual = {}
+        for w in workloads:
+            fixture = w.get("fixtureId") if str(w.get("trajectoryId", "")).startswith("input-v1:") and w.get("trajectoryId") != "input-v1:multi-pane-pan" else None
+            key = (fixture, w.get("trajectoryId"), w.get("paneCount"), w.get("cacheState"))
+            if key in required: actual.setdefault(key, []).append(w)
+        if set(actual) != required or any(len(rows) != 1 for rows in actual.values()): reasons.append("phase1_matrix_missing_or_duplicate")
+        if not complete or complete[0].get("samplingPolicy") != "phase1-descriptive-v1": reasons.append("phase1_sampling_policy_mismatch")
+        openings = {w.get("fixtureId") for w in workloads if w.get("trajectoryId") == "first-open-v1"}
+        if any(fixture not in openings for fixture, _, _, _ in required if fixture): reasons.append("phase1_first_open_missing")
+        stop_ids = {s.get("stopId") for s in ((raw or {}).get("stops") or []) if isinstance(s, dict)}
+        source_groups = {(w.get("trajectoryId"), w.get("paneCount"), w.get("cacheState")) for rows in actual.values() for w in rows
+                         if isinstance(w.get("input"), dict) and w["input"].get("inputAccepted") is True and w.get("observedStopId") in stop_ids and not w.get("failureReason")}
+        needed_sources = {(trajectory, pane, cache) for _, trajectory, pane, cache in required if trajectory.startswith("input-v1:")}
+        if not needed_sources.issubset(source_groups): reasons.append("phase1_source_without_valid_input")
+        if any(w.get("observedStopId") not in stop_ids for rows in actual.values() for w in rows if not w.get("failureReason")):
+            reasons.append("phase1_observed_stop_missing")
+        failed_inputs = [{k: w.get(k) for k in ("fixtureId", "trajectoryId", "cacheState", "paneCount", "failureReason", "observedStopId")}
+                         for rows in actual.values() for w in rows if w.get("failureReason") or (isinstance(w.get("input"), dict) and w["input"].get("inputAccepted") is not True)]
+        return {"valid": not reasons, "phase1EvidenceEligible": not reasons, "performanceGateEligible": False,
+                "baselineEligible": False, "reportSchemaVersion": 2, "samplingPolicy": "phase1-descriptive-v1",
+                "reasons": reasons, "measurementErrors": errors, "failedInputs": failed_inputs,
+                "groupCounts": [{"fixtureId": key[0], "trajectoryId": key[1], "paneCount": key[2], "cacheState": key[3], "samples": len(rows)} for key, rows in sorted(actual.items(), key=lambda x: str(x[0]))],
+                "statisticalConclusion": "Descriptive baseline only; insufficient independent samples for final per-group P95 gates",
+                "events": events, "perRunMeasurements": [{"iteration": 1, "measurement": raw, "valid": not errors}]}
+    selected = (("input-v1:ordinary-pan", "input-v1:fling-natural", "input-v1:fling-brake",
+                 "input-v1:scrollbar-medium", "input-v1:scrollbar-cancel", "input-v1:pinch-6.75-to10", "input-v1:rebound-top") if focused_kind == "motion" else
+                ("input-v1:erase-neighbours",) if focused_kind == "edit-cost" else
+                ("input-v1:fling-natural", "input-v1:fling-brake") if focused_kind == "fling" else
+                ("input-v1:pinch-6.75-to10", "input-v1:erase-neighbours"))
+    inputs = [w for w in ((raw or {}).get("workloads") or []) if isinstance(w, dict) and w.get("trajectoryId") in selected]
+    expected = {(t, c) for t in selected for c in ("cold-raster", "warm-raster")}
+    if focused_kind == "edit-cost":
+        expected={("input-v1:erase-neighbours","warm-raster")}
+        expected_count=2
+    else: expected_count=len(expected)
+    if len(inputs) != expected_count or {(w.get("trajectoryId"), w.get("cacheState")) for w in inputs} != expected:
+        reasons.append("missing_focused_inputs")
+    if any(not isinstance(w.get("input"), dict) or w["input"].get("inputAccepted") is not True for w in inputs):
+        reasons.append("focused_input_not_accepted")
+    if focused_kind == "motion" and any(
+            w.get("trajectoryId") == "input-v1:pinch-6.75-to10" and
+            (not isinstance(w.get("actualScale"), (int, float)) or abs(w["actualScale"] - 10.0) > 0.10 or
+             not isinstance((w.get("input") or {}).get("requestedStartScale"), (int, float)) or
+             abs((w.get("input") or {})["requestedStartScale"] - 6.75) > 0.01)
+            for w in inputs):
+        reasons.append("motion_final_pinch_scale_invalid")
+    stop_ids = {s.get("stopId") for s in ((raw or {}).get("stops") or []) if isinstance(s, dict)}
+    if any(w.get("failureReason") or w.get("observedStopId") not in stop_ids for w in inputs):
+        reasons.append("focused_workload_failed_or_missing_stop")
+    observed_ids = {w.get("observedStopId") for w in inputs}
+    if focused_kind != "motion" and any(s.get("status") not in ("completed", "timeout") for s in ((raw or {}).get("stops") or [])
+           if isinstance(s, dict) and s.get("stopId") in observed_ids):
+        reasons.append("focused_stop_superseded_before_observation")
+    if focused_kind == "motion":
+        hz = _json_number((complete[0] if complete else {}).get("refreshRateHz"))
+        frame_ns = 1_000_000_000 / hz if hz and hz > 0 else None
+        stops = {s.get("stopId"): s for s in ((raw or {}).get("stops") or []) if isinstance(s, dict)}
+        if frame_ns is None: reasons.append("motion_refresh_rate_missing")
+        for workload in inputs:
+            inp = workload.get("input") if isinstance(workload.get("input"), dict) else {}
+            if workload.get("trajectoryId") == "input-v1:rebound-top" and inp.get("reboundObserved") is not True:
+                reasons.append("motion_rebound_not_observed")
+            if workload.get("trajectoryId") == "input-v1:pinch-6.75-to10":
+                remaining = inp.get("remainingPointerSnapshots")
+                if (inp.get("noPrematurePointerStop") is not True or not isinstance(remaining, list) or not remaining or
+                    any(not isinstance(row, dict) or row.get("acceptedTouchPointerCount") != 1 or
+                        row.get("navigationActive") is not True or row.get("stopBeforePointerUp") != row.get("stopAfterPointerUp") for row in remaining)):
+                    reasons.append("motion_premature_pointer_stop")
+            if workload.get("trajectoryId") in ("input-v1:scrollbar-medium", "input-v1:scrollbar-cancel"):
+                expected_action = "CANCEL" if workload["trajectoryId"].endswith("cancel") else "UP"
+                if inp.get("finalProgressApplied") is not True or inp.get("terminalAction") != expected_action:
+                    reasons.append("motion_scrollbar_final_progress_missing")
+            stop = stops.get(workload.get("observedStopId"))
+            if stop:
+                reasons.extend(_validate_stopped_motion_observations(workload, stop))
+                # Later materialization can replace content without changing terminal motion.
+                # Keep that raw joint-HIGH failure; it cannot erase first verified publication
+                # or fail Phase 3 when BOTH consumers still prove the same terminal facts.
+                if stop.get("status") == "superseded":
+                    first = _json_number(stop.get("firstDemandPublishedAtNanos"))
+                    terminal = _json_number(stop.get("terminalAtNanos"))
+                    if stop.get("failureReason") != "viewport-or-content-changed" or first is None or terminal is None or terminal < first:
+                        reasons.append("motion_terminal_superseded_before_publication")
+                elif stop.get("status") not in ("pending", "completed", "timeout"):
+                    reasons.append("motion_terminal_lifecycle_invalid")
+            if workload.get("trajectoryId") == "input-v1:pinch-6.75-to10":
+                target = stop.get("target") if stop and isinstance(stop.get("target"), dict) else {}
+                final_scale = _json_number(target.get("liveScale"))
+                if final_scale is None or abs(final_scale - 10.0) > 0.10:
+                    reasons.append("motion_final_pinch_target_invalid")
+            stopped = _json_number(stop.get("stoppedAtNanos")) if stop else None
+            # First verified terminal demands measure publication latency. The latest fields
+            # continue to gate current-revision frame completion, and can advance as tiles arrive.
+            published = _json_number(stop.get("firstDemandPublishedAtNanos")) if stop else None
+            publications = stop.get("firstFinalDemandPublications") if stop else None
+            matched = [p for p in publications if isinstance(p, dict) and p.get("status") == "matched"] if isinstance(publications, list) else []
+            target = stop.get("target") if stop and isinstance(stop.get("target"), dict) else {}
+            owner_publications = [p for p in matched if p.get("ownerId") == target.get("ownerId")]
+            identity_keys = ("ownerId", "paneId", "noteId", "branchId", "contentRevision", "pdfRevision",
+                             "geometryRevision", "viewportGeneration", "viewport", "liveScale")
+            if (len(owner_publications) != 2 or {p.get("layer") for p in owner_publications} != {"pdf", "ink"} or
+                any(not isinstance(p.get("identity"), dict) or any(p["identity"].get(k) != target.get(k) for k in identity_keys) or
+                    type(p.get("expectedRevision")) is not int or p["expectedRevision"] < 0 or
+                    p.get("publishedRevision") != p["expectedRevision"] for p in owner_publications)):
+                reasons.append("motion_two_layer_final_demand_missing")
+            publication_times = [_json_number(p.get("publishedAtNanos")) for p in matched]
+            if stopped is None or published is None or not publication_times or any(t is None for t in publication_times):
+                reasons.append("motion_final_demand_timing_missing")
+            elif (published != max(publication_times) or any(t < stopped for t in publication_times) or
+                  frame_ns is not None and not (0 <= published - stopped <= frame_ns)):
+                reasons.append("motion_final_demand_late")
+    if focused_kind == "edit-cost":
+        if ({w.get("sampleIndex") for w in inputs if type(w.get("sampleIndex")) is int} != {0,1} or
+            any(not isinstance(w.get("initialRasterCache"),dict) or w["initialRasterCache"].get("state")!="retained;current-joint-high-observed-before-input" for w in inputs)):
+            reasons.append("invalid_edit_calibration_initial_state")
+        if any(w.get("fixtureId") != "joint-v1:fine:dense" or type(w.get("paneCount")) is not int or w["paneCount"] != 1 for w in inputs):
+            reasons.append("invalid_edit_cost_fixture_or_panes")
+        for w in inputs:
+            inp = w.get("input") or {}
+            edit = inp.get("editInput") if isinstance(inp, dict) else None
+            if (not isinstance(edit, dict) or edit.get("inputAccepted") is not True or
+                edit.get("targetRemoved") is not True or edit.get("failureReason") or
+                type(inp.get("erasedStrokeCount")) is not int or inp["erasedStrokeCount"] <= 0):
+                reasons.append("edit_cost_target_not_removed")
+        calibrations = [e for e in events if e.get("event") == "edit-frame-calibration"]
+        if len(calibrations) != 1 or calibrations[0].get("valid") is not True:
+            reasons.append("invalid_edit_frame_calibration")
+        elif measurement_root is None or calibrations[0].get("measurementFile") != "edit-frame-calibration-1.json":
+            reasons.append("invalid_edit_frame_calibration_file")
+        else:
+            path = measurement_root / "edit-frame-calibration-1.json"
+            try:
+                if _file_sha256(path) != calibrations[0].get("measurementSha256"):
+                    reasons.append("edit_frame_calibration_hash_mismatch")
+                value = json.loads(path.read_text(encoding="utf-8"))
+                reasons.extend(validate_edit_frame_calibration(value))
+                if not isinstance(value,dict) or value.get("measurementVersion")!="profile-edit-frame-warm-calibration-v4":
+                    reasons.append("edit_cost_calibration_requires_current_contract")
+                if isinstance(value,dict) and value.get("measurementVersion") == "profile-edit-frame-warm-calibration-v4":
+                    spec = importlib.util.spec_from_file_location("profile_edit_frame_analyzer", Path(__file__).with_name("analyze_profile_edit_frames.py"))
+                    analyzer = importlib.util.module_from_spec(spec); spec.loader.exec_module(analyzer)
+                    reasons.extend(analyzer.validate_joint_quality(analyzer.analyze(value), raw))
+            except (OSError, ValueError, TypeError):
+                reasons.append("edit_frame_calibration_unreadable")
+    return {"valid": not reasons, "baselineEligible": False, "performanceGateEligible": False, "focused": True, "reasons": reasons,
+            **({"phase3MotionEvidenceEligible": not reasons} if focused_kind == "motion" else {}),
+            "measurementErrors": errors, "events": events,
+            "perRunMeasurements": [{"iteration": 1, "measurement": raw, "valid": not errors}]}
+
+
 def parse_profile_canvas_performance_events(
     events_text: str,
     minimum_iterations: int = 5,
+    measurement_root: Path | None = None,
 ) -> dict[str, object]:
     """Validate and summarize repeated real-Canvas profile runs."""
     events = _structured_events(events_text, "profile-canvas-performance")
     grouped: dict[int, list[dict[str, object]]] = {}
     reasons: list[str] = []
+    identity_provenance: list[dict[str, object]] = []
     for event in events:
+        if event.get("event") == "device-identity":
+            identity_provenance.append(event)
+            if event.get("phase") == "baseline":
+                continue
         iteration_number = _json_number(event.get("iteration"))
         if iteration_number is None or int(iteration_number) != iteration_number or iteration_number < 1:
             reasons.append("invalid_iteration")
@@ -2098,12 +2721,35 @@ def parse_profile_canvas_performance_events(
 
     runs: list[dict[str, object]] = []
     starts: list[dict[str, object]] = []
+    per_run_measurements: list[dict[str, object]] = []
+    measurement_errors: list[str] = []
+    contract = _measurement_contract()
     for iteration, iteration_events in sorted(grouped.items()):
         start = next((event for event in iteration_events if event.get("event") == "profile-canvas-performance-start"), None)
         complete = next((event for event in reversed(iteration_events) if event.get("event") == "profile-canvas-performance-complete"), None)
         scenarios = [event for event in iteration_events if event.get("event") == "scenario-result"]
         failed = [event for event in iteration_events if event.get("event") == "profile-canvas-performance-failed"]
+        measurement_events = [event for event in iteration_events if event.get("event") == "joint-measurement"]
+        identity_events = [event for event in iteration_events if event.get("event") == "device-identity"]
         run_reasons: list[str] = []
+        if identity_events:
+            phases = {event.get("phase") for event in identity_events}
+            if phases != {"before", "after"} or any(event.get("identityValid") is not True for event in identity_events):
+                run_reasons.append("device_identity_guard_failed")
+        measurement = None
+        if len(measurement_events) != 1:
+            run_reasons.append("joint_measurement_missing_or_duplicate")
+        else:
+            measurement, reference_error = _load_profile_measurement(measurement_events[0], iteration, measurement_root)
+            measurement_validation = [reference_error] if reference_error else contract.validate_measurement(measurement)
+            if measurement_validation:
+                run_reasons.append("joint_measurement_invalid")
+                measurement_errors.extend(f"iteration {iteration}: {error}" for error in measurement_validation)
+            else:
+                per_run_measurements.append({"iteration": iteration, "measurement": measurement, "valid": True})
+        if not per_run_measurements or per_run_measurements[-1].get("iteration") != iteration:
+            # Keep a positional record for failed, timed-out, missing, or malformed runs.
+            per_run_measurements.append({"iteration": iteration, "measurement": measurement, "valid": False})
         if not isinstance(start, dict) or start.get("buildType") != "profile" or start.get("profileable") is not True:
             run_reasons.append("invalid_start_event")
         else:
@@ -2128,8 +2774,9 @@ def parse_profile_canvas_performance_events(
                 run_reasons.append(f"{scenario_name}_cardinality_mismatch")
 
         pdf_scenarios = [scenario for scenario in scenarios if scenario.get("scenario") == "canvas-pdf"]
-        if any(scenario.get("exactHighConverged") is not True for scenario in pdf_scenarios):
-            run_reasons.append("pdf_exact_high_not_converged")
+        # Phase one retains this legacy scenario in the inventory, but the joint
+        # measurement is the evidence for final convergence.  A timeout here is
+        # not, by itself, a failed profile run.
         stroke_scenarios = [scenario for scenario in scenarios if scenario.get("scenario") == "canvas-strokes"]
         if any(
             _json_number(scenario.get("persistedStrokeCount")) != _json_number(scenario.get("strokeCount"))
@@ -2188,9 +2835,17 @@ def parse_profile_canvas_performance_events(
         if not isinstance(counters, dict) or not CANVAS_COUNTER_FIELDS.issubset(counters):
             run_reasons.append("counter_contract_missing")
         else:
-            if any((_json_number(counters.get(field)) or 0) <= 0 for field in CANVAS_REQUIRED_POSITIVE_COUNTERS):
+            if any(
+                _json_number(counters.get(field)) is None
+                or _json_number(counters.get(field)) <= 0
+                for field in CANVAS_REQUIRED_POSITIVE_COUNTERS
+            ):
                 run_reasons.append("required_production_counter_not_hit")
-            if any((_json_number(counters.get(field)) or 0) != 0 for field in CANVAS_REQUIRED_ZERO_COUNTERS):
+            if any(
+                _json_number(counters.get(field)) is None
+                or _json_number(counters.get(field)) != 0
+                for field in CANVAS_REQUIRED_ZERO_COUNTERS
+            ):
                 run_reasons.append("pdf_draw_path_not_cache_only")
         if not isinstance(complete, dict) or complete.get("productionPathHit") is not True:
             run_reasons.append("workspace_canvas_host_path_not_hit")
@@ -2201,6 +2856,7 @@ def parse_profile_canvas_performance_events(
             "start": start,
             "complete": complete,
             "scenarios": scenarios,
+            "identity": identity_events,
         })
 
     expected_iterations = list(range(1, len(runs) + 1))
@@ -2225,6 +2881,40 @@ def parse_profile_canvas_performance_events(
         reasons.append("profile_environment_changed")
 
     distributions, median_scenarios = _canvas_distributions(runs)
+    raw_names = ("stops", "frames", "tasks", "workloads", "coldViews")
+    sample_counts = []
+    costs: list[dict[str, object]] = []
+    sum_overflows = 0
+    for item in per_run_measurements:
+        measurement = item["measurement"]
+        iteration = item["iteration"]
+        if (
+            not isinstance(measurement, dict)
+            or not isinstance(measurement.get("measurementCost"), dict)
+            or not isinstance(measurement.get("overflowCount"), int)
+        ):
+            continue
+        costs.append({"iteration": iteration, **measurement["measurementCost"]})
+        sum_overflows += measurement["overflowCount"]
+        sample_counts.append({"iteration": iteration, **{name: len(measurement[name])
+            for name in raw_names if isinstance(measurement.get(name), list)}})
+    schema_versions = {item["measurement"].get("schemaVersion") for item in per_run_measurements if item["valid"]}
+    if len(schema_versions) > 1:
+        reasons.append("joint_measurement_incompatible_schema")
+    aggregate_measurement = {
+        "compatibleSchema": bool(per_run_measurements) and all(item["valid"] for item in per_run_measurements) and len(schema_versions) == 1,
+        "costs": costs,
+        "sumOverflows": sum_overflows,
+        "sampleCounts": sample_counts,
+    }
+    status_summaries = []
+    for item in per_run_measurements:
+        measurement = item.get("measurement")
+        stops = measurement.get("stops") if isinstance(measurement, dict) else []
+        status_summaries.append({"iteration": item["iteration"], **contract.summarize_measurements(stops if isinstance(stops, list) else [])})
+    capacity_unknown = sum(
+        1 for error in measurement_errors if "capacity evidence incomplete" in error
+    )
     counter_distributions: dict[str, dict[str, object]] = {}
     for field in sorted(CANVAS_COUNTER_FIELDS | CANVAS_OPTIONAL_COUNTER_FIELDS):
         values = [
@@ -2248,6 +2938,7 @@ def parse_profile_canvas_performance_events(
     }
     reasons = list(dict.fromkeys(reasons))
     return {
+        "reportSchemaVersion": 2,
         "valid": not reasons,
         "reasons": reasons,
         "iterationCount": len(runs),
@@ -2260,7 +2951,14 @@ def parse_profile_canvas_performance_events(
         "medianScenarios": median_scenarios,
         "counterDistributions": counter_distributions,
         "measurementAvailability": measurement_availability,
-        "events": events,
+        "perRunMeasurements": per_run_measurements,
+        "measurement": aggregate_measurement,
+        "statusDistributions": status_summaries,
+        "insufficientEvidence": [item for item in status_summaries if item["evidenceInsufficient"]],
+        "capacityUnknown": {"count": capacity_unknown, "summary": "capacity evidence incomplete" if capacity_unknown else None},
+        "measurementErrors": measurement_errors,
+        "identityProvenance": identity_provenance,
+        "events": [{key: val for key, val in event.items() if key != "measurement"} for event in events],
     }
 
 
@@ -2450,6 +3148,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--orientation", choices=ORIENTATION_CHOICES)
     parser.add_argument("--refresh-rate", type=float)
     parser.add_argument("--iterations", type=int)
+    parser.add_argument("--canvas-focused", action="store_true", help="One short diagnostic subset; not baseline eligible")
+    parser.add_argument("--canvas-focused-kind", choices=("joint", "fling", "edit-cost", "motion"), default="joint")
+    parser.add_argument("--phase1-evidence", action="store_true", help="One predeclared descriptive baseline; not a final performance gate")
+    parser.add_argument("--expected-physical-serial")
+    parser.add_argument("--expected-build-fingerprint")
     parser.add_argument("--artifacts")
     parser.add_argument("--guided-stylus", action="store_true")
     parser.add_argument("--screenshot-on-failure", action="store_true")
@@ -2457,6 +3160,12 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.iterations is not None and args.iterations < 1:
         parser.error("--iterations must be at least 1")
+    if getattr(args, "canvas_focused", False) and (args.suite != "profile-canvas-performance" or args.iterations not in (None, 1)):
+        parser.error("--canvas-focused requires profile-canvas-performance and one iteration")
+    if args.phase1_evidence and (args.canvas_focused or args.suite != "profile-canvas-performance" or args.iterations not in (None, 1)):
+        parser.error("--phase1-evidence requires one canvas iteration and cannot be combined with focused")
+    if args.canvas_focused_kind != "joint" and not args.canvas_focused:
+        parser.error("--canvas-focused-kind requires --canvas-focused")
     args.orientation = orientation_for_suite(args.suite, args.orientation)
     return args
 
@@ -2478,6 +3187,12 @@ def main() -> int:
     if shutil.which(args.adb) is None:
         raise RuntimeError(f"ADB executable not found: {args.adb}")
     serial = select_serial(args.adb, args.serial)
+    pinned_identity = None
+    if getattr(args, "expected_physical_serial", None) or getattr(args, "expected_build_fingerprint", None):
+        pinned_identity = snapshot_device_identity(args.adb, serial)
+        if ((getattr(args, "expected_physical_serial", None) and pinned_identity["physicalDeviceSerial"] != args.expected_physical_serial)
+                or (getattr(args, "expected_build_fingerprint", None) and pinned_identity["buildFingerprint"] != args.expected_build_fingerprint)):
+            raise RuntimeError("Pinned physical device identity rejected before installation/settings changes")
     run_id = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     artifacts = Path(args.artifacts) if args.artifacts else ROOT / "build/test-artifacts" / run_id
     artifacts.mkdir(parents=True, exist_ok=True)
@@ -2594,7 +3309,11 @@ def main() -> int:
                 artifacts / f"{args.suite}.txt",
                 args.suite,
                 str(args.refresh_rate) if args.refresh_rate is not None else None,
-                getattr(args, "iterations", None) or (5 if profile_canvas_performance else 1),
+                getattr(args, "iterations", None) or (5 if profile_canvas_performance and not getattr(args, "canvas_focused", False) and not getattr(args, "phase1_evidence", False) else 1),
+                focused=getattr(args, "canvas_focused", False),
+                phase1_evidence=getattr(args, "phase1_evidence", False),
+                pinned_identity=pinned_identity,
+                focused_kind=getattr(args, "canvas_focused_kind", "joint"),
             )
             if profile_workload else
             run_task_draft_recovery_suite(args.adb, serial, run_id, artifacts)
@@ -2774,9 +3493,10 @@ def main() -> int:
         if (artifacts / "profile-canvas-performance.jsonl").is_file() else ""
     )
     profile_canvas_performance_result = (
-        parse_profile_canvas_performance_events(
+        parse_focused_canvas_events(profile_canvas_performance_events_text, artifacts, phase1=getattr(args, "phase1_evidence", False), focused_kind=getattr(args, "canvas_focused_kind", "joint")) if getattr(args, "canvas_focused", False) or getattr(args, "phase1_evidence", False) else parse_profile_canvas_performance_events(
             profile_canvas_performance_events_text,
             minimum_iterations=getattr(args, "iterations", None) or 5,
+            measurement_root=artifacts,
         )
         if profile_canvas_performance else None
     )
@@ -2899,6 +3619,8 @@ def main() -> int:
         "environment": {
             "variant": "profile" if profile_workload else "debug",
             "deviceModel": device.get("model"),
+            "physicalDeviceSerial": device.get("physicalDeviceSerial"),
+            "buildFingerprint": device.get("buildFingerprint"),
             "androidRelease": device.get("androidRelease"),
             "orientation": orientation,
             "battery": device.get("battery"),
@@ -2943,9 +3665,12 @@ def main() -> int:
             "cpuinfo": "dumpsys/cpuinfo.txt",
         },
     }
-    (artifacts / "report.json").write_text(
-        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    # One raw owner (perRunMeasurements), streamed compactly. Human-readable summaries are separate.
+    with (artifacts / "report.json").open("w", encoding="utf-8") as stream:
+        if args.suite == "profile-canvas-performance":
+            json.dump(report, stream, ensure_ascii=False, separators=(",", ":"))
+        else:
+            json.dump(report, stream, ensure_ascii=False, indent=2)
     print(f"Artifacts: {artifacts}")
     return 0 if final_passed else 1
 

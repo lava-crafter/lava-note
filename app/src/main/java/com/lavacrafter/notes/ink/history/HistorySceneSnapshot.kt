@@ -147,26 +147,6 @@ internal object HistorySceneSnapshotFactory {
             page.chunkedStrokes().chunks.toMutableList()
         }
 
-        data class PendingRemoval(
-            val pagePosition: Int,
-            val chunkIndex: Int,
-            val snapshot: HistoryStrokeSnapshot,
-        )
-
-        val pendingRemovals = ArrayList<PendingRemoval>()
-        mutation.removedStrokes.zip(journalRemoved).forEach { (stroke, token) ->
-            if (stroke.id in hiddenStrokeIds) return@forEach
-            val pagePosition = resolvePagePosition(stroke, pagePositionById, pagePositionByIndex) ?: return@forEach
-            val located = previous.pages[pagePosition].chunkedStrokes().findBySourceOrder(token.sourceOrder)
-                ?: return null
-            val chunkIndex = located.first
-            val snapshot = located.second.takeIf {
-                it.stroke.id == stroke.id && it.sourceInstanceId == System.identityHashCode(stroke)
-            }
-                ?: return null
-            pendingRemovals += PendingRemoval(pagePosition, chunkIndex, snapshot)
-        }
-
         data class PendingAddition(
             val pagePosition: Int,
             val snapshot: HistoryStrokeSnapshot,
@@ -181,12 +161,45 @@ internal object HistorySceneSnapshotFactory {
             pendingAdditions += PendingAddition(pagePosition, snapshot)
         }
 
+        data class PendingRemoval(val pagePosition: Int, val chunkIndex: Int, val snapshot: HistoryStrokeSnapshot)
+        val pendingRemovals = ArrayList<PendingRemoval>()
+        val additionsByOrder = pendingAdditions.associateBy { it.snapshot.sourceOrder }
+        val removedAdditionOrders = hashSetOf<Long>()
+        // The journal order proves that a transient added stroke existed before its removal.
+        val liveAddedOrders = hashSetOf<Long>()
+        mutationSnapshot.mutations.forEach { entry ->
+            when (entry) {
+                is PageIndexedStrokeMutation.Appended -> entry.strokes.forEach { liveAddedOrders += it.sourceOrder }
+                is PageIndexedStrokeMutation.Removed -> entry.strokes.forEach { token ->
+                    val added = additionsByOrder[token.sourceOrder]
+                    if (added != null) {
+                        if (!liveAddedOrders.remove(token.sourceOrder) || !removedAdditionOrders.add(token.sourceOrder) ||
+                            added.snapshot.stroke.id != token.id || added.snapshot.sourceInstanceId != token.sourceInstanceId
+                        ) return null
+                    }
+                }
+                is PageIndexedStrokeMutation.Full -> return null
+            }
+        }
+        mutation.removedStrokes.zip(journalRemoved).forEach { (stroke, token) ->
+            if (stroke.id in hiddenStrokeIds) return@forEach
+            val pagePosition = resolvePagePosition(stroke, pagePositionById, pagePositionByIndex) ?: return@forEach
+            val located = previous.pages[pagePosition].chunkedStrokes().findBySourceOrder(token.sourceOrder)
+            val transient = additionsByOrder[token.sourceOrder]
+            val snapshot = (located?.second ?: transient?.snapshot)?.takeIf {
+                it.stroke.id == stroke.id && it.sourceInstanceId == System.identityHashCode(stroke)
+            } ?: return null
+            pendingRemovals += PendingRemoval(pagePosition, located?.first ?: -1, snapshot)
+        }
+
         val removedMutations = ArrayList<HistorySceneStrokeMutation>(pendingRemovals.size)
         pendingRemovals.groupBy { it.pagePosition to it.chunkIndex }.forEach { (location, removals) ->
             val (pagePosition, chunkIndex) = location
-            val removedIds = removals.mapTo(hashSetOf()) { it.snapshot.stroke.id }
-            val replacement = pageChunks[pagePosition][chunkIndex].filterNot { it.stroke.id in removedIds }
-            pageChunks[pagePosition][chunkIndex] = replacement
+            if (chunkIndex >= 0) {
+                val removedOrders = removals.mapTo(hashSetOf()) { it.snapshot.sourceOrder }
+                val replacement = pageChunks[pagePosition][chunkIndex].filterNot { it.sourceOrder in removedOrders }
+                pageChunks[pagePosition][chunkIndex] = replacement
+            }
             removals.forEach { removal ->
                 removedMutations += HistorySceneStrokeMutation(
                     pageId = pageGeometry[pagePosition].pageId,
@@ -200,6 +213,9 @@ internal object HistorySceneSnapshotFactory {
         pendingAdditions.groupBy { it.pagePosition }.forEach { (pagePosition, additions) ->
             val chunks = pageChunks[pagePosition]
             additions.forEach { addition ->
+                addedMutations += HistorySceneStrokeMutation(
+                    pageGeometry[pagePosition].pageId, pageGeometry[pagePosition].documentRect, addition.snapshot)
+                if (addition.snapshot.sourceOrder in removedAdditionOrders) return@forEach
                 var chunkIndex = chunks.lastIndex
                 if (chunkIndex < 0 || chunks[chunkIndex].size >= HistoryChunkedStrokeList.CHUNK_SIZE) {
                     chunks.add(emptyList())
@@ -207,11 +223,6 @@ internal object HistorySceneSnapshotFactory {
                 }
                 val replacement = chunks[chunkIndex] + addition.snapshot
                 chunks[chunkIndex] = replacement
-                addedMutations += HistorySceneStrokeMutation(
-                    pageId = pageGeometry[pagePosition].pageId,
-                    pageDocumentRect = pageGeometry[pagePosition].documentRect,
-                    stroke = addition.snapshot,
-                )
             }
         }
 
@@ -223,7 +234,7 @@ internal object HistorySceneSnapshotFactory {
                     pageIndex = geometry.pageIndex,
                     documentRect = geometry.documentRect,
                 ),
-                strokes = HistoryChunkedStrokeList.fromChunks(pageChunks[pagePosition]),
+                strokes = HistoryChunkedStrokeList.fromChunks(pageChunks[pagePosition], previous.pages[pagePosition].chunkedStrokes()),
             )
         }
         return HistoryInkSceneSnapshot(

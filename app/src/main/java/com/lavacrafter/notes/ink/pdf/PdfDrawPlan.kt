@@ -15,8 +15,8 @@ internal data class PdfDrawTile(
  * Event-produced, immutable input for drawing one visible PDF page.
  *
  * Source validation and tile planning happen before this object is published. The canvas path may
- * only match this versioned plan, query the cache keys it contains, and draw their prepared
- * geometry.
+ * only match this versioned source/layout, query the bounded resident page/region index, and draw
+ * content-valid coverage. Target tiles describe raster demand/diagnostics, not presentation priority.
  */
 internal data class PdfDrawPlan(
     val noteId: Long,

@@ -4,6 +4,8 @@ import android.util.Size
 import androidx.compose.ui.geometry.Rect
 import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
+import com.lavacrafter.notes.canvas.render.CanvasMotionPhase
+import com.lavacrafter.notes.canvas.render.CanvasMotionSource
 import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.model.CanvasConfig
@@ -40,12 +42,16 @@ class CanvasViewportControllerFlingTest {
         )
         val framePositions = mutableListOf<PreciseViewportPosition>()
         var flingFinishedCount = 0
+        val motionStarts = mutableListOf<Pair<CanvasMotionSource, CanvasMotionPhase>>()
+        var cancelledCount = 0
         var frameTimeNanos = 0L
         lateinit var controller: CanvasViewportController
         controller = controller(
             state = state,
             scroller = scroller,
             onFlingFinished = { flingFinishedCount += 1 },
+            onViewportMotionStarted = { source, phase -> motionStarts += source to phase },
+            onViewportMotionCancelled = { cancelledCount += 1 },
             awaitFrameNanos = {
                 framePositions += state.preciseViewportPosition()
                 controller.applyStableGeometry()
@@ -73,6 +79,8 @@ class CanvasViewportControllerFlingTest {
         })
         assertTrue(framePositions.all { it.screenOriginDocumentY in -100.0..19_000.0 })
         assertEquals(1, flingFinishedCount)
+        assertEquals(listOf(CanvasMotionSource.Fling to CanvasMotionPhase.Fling), motionStarts)
+        assertEquals(0, cancelledCount)
         assertEquals(1, scroller.forceFinishedCount)
         assertFalse(controller.springBackIfNeeded())
         assertFalse(state.isTransforming)
@@ -85,10 +93,12 @@ class CanvasViewportControllerFlingTest {
         val observedDocumentY = mutableListOf<Double>()
         var frameTimeNanos = 0L
         var animationFinishedCount = 0
+        val motionStarts = mutableListOf<Pair<CanvasMotionSource, CanvasMotionPhase>>()
         val controller = controller(
             state = state,
             scroller = FakeViewportFlingScroller(emptyList()),
             onFlingFinished = { animationFinishedCount += 1 },
+            onViewportMotionStarted = { source, phase -> motionStarts += source to phase },
             awaitFrameNanos = {
                 observedDocumentY += state.preciseViewportPosition().screenOriginDocumentY
                 frameTimeNanos += 70_000_000L
@@ -115,6 +125,10 @@ class CanvasViewportControllerFlingTest {
             .filter { it > 0.0 }
         assertTrue(positiveFrameDeltas.first() > positiveFrameDeltas.last())
         assertEquals(1, animationFinishedCount)
+        assertEquals(
+            listOf(CanvasMotionSource.ProgrammaticNavigation to CanvasMotionPhase.Programmatic),
+            motionStarts,
+        )
         assertTrue(animationJob.isCompleted)
         assertFalse(state.isTransforming)
         assertNull(state.viewportFlingJob)
@@ -129,6 +143,35 @@ class CanvasViewportControllerFlingTest {
         assertEquals(1f, fastDeceleratingViewportProgress(1f), 0.001f)
         assertTrue(firstQuarter > 0.5f)
         assertTrue(firstQuarter > 1f - thirdQuarter)
+    }
+
+    @Test
+    fun cancellingActiveFlingPublishesOneTerminalAfterClearingMotionState() {
+        val state = preparedState()
+        var cancelledCount = 0
+        var stateWasClearedAtCancellation = false
+        val controller = controller(
+            state = state,
+            scroller = FakeViewportFlingScroller(listOf(0 to 0, 0 to -100)),
+            onFlingFinished = {},
+            onViewportMotionCancelled = {
+                cancelledCount += 1
+                stateWasClearedAtCancellation = !state.isTransforming && state.viewportFlingJob == null
+            },
+            awaitFrameNanos = { suspendCancellableCoroutine<Long> { } },
+        )
+        controller.applyStableGeometry()
+        controller.startFling(0f, -1_000f, VIEWPORT_WIDTH, VIEWPORT_HEIGHT, TOOLBAR_HEIGHT, 0f)
+
+        assertTrue(state.isTransforming)
+        assertTrue(state.viewportFlingJob != null)
+        controller.cancelFling()
+        controller.cancelFling()
+
+        assertEquals(1, cancelledCount)
+        assertTrue(stateWasClearedAtCancellation)
+        assertFalse(state.isTransforming)
+        assertNull(state.viewportFlingJob)
     }
 
     @Test
@@ -192,10 +235,59 @@ class CanvasViewportControllerFlingTest {
         }
     }
 
+    @Test
+    fun replacementSuppressesOldCompletionAndEqualTargetCancellationPublishesStop() {
+        val state = preparedState()
+        var natural = 0
+        var cancelled = 0
+        val starts = mutableListOf<CanvasMotionSource>()
+        val controller = controller(state, FakeViewportFlingScroller(listOf(0 to 0)),
+            onFlingFinished = { natural++ }, onViewportMotionCancelled = { cancelled++ },
+            onViewportMotionStarted = { source, _ -> starts += source },
+            awaitFrameNanos = { suspendCancellableCoroutine<Long> { } })
+        controller.applyStableGeometry()
+        state.updateViewport(PreciseViewportPosition(1f, 0.0, 1000.0))
+        controller.startFling(0f, -1000f, VIEWPORT_WIDTH, VIEWPORT_HEIGHT, TOOLBAR_HEIGHT, 0f)
+        val old = state.viewportFlingJob!!
+        controller.animateToViewportOffsets(0f, -2000f, 1f)
+        assertTrue(old.isCancelled)
+        assertEquals(0, natural)
+        assertEquals(0, cancelled)
+        assertEquals(listOf(CanvasMotionSource.Fling, CanvasMotionSource.ProgrammaticNavigation), starts)
+        val current = state.preciseViewportPosition()
+        controller.animateToViewportOffsets(PreciseViewport.offsetX(current), PreciseViewport.offsetY(current), current.scale)
+        assertEquals(1, cancelled)
+        assertEquals(0, natural)
+        assertFalse(state.isTransforming)
+    }
+
+    @Test
+    fun reboundPublishesOnlyAfterItsFinalPrecisePositionIsApplied() {
+        val state = preparedState()
+        var time = 0L
+        var completed = 0
+        val starts = mutableListOf<Pair<CanvasMotionSource, CanvasMotionPhase>>()
+        val controller = controller(state, FakeViewportFlingScroller(emptyList()), onFlingFinished = {},
+            onViewportMotionStarted = { source, phase -> starts += source to phase },
+            onSpringBackFinished = { completed++; assertFalse(state.isTransforming) },
+            awaitFrameNanos = { time += 60_000_000L; time })
+        controller.applyStableGeometry()
+        val strict = controller.normalizedViewportPosition(0.0, -1000.0, 1f, VIEWPORT_WIDTH, VIEWPORT_HEIGHT, TOOLBAR_HEIGHT, 0f)
+        state.updateViewport(controller.positionForDirectDrag(0.0, -1000.0, 1f, VIEWPORT_WIDTH, VIEWPORT_HEIGHT, TOOLBAR_HEIGHT, 0f, 72f))
+        assertTrue(controller.hasDirectTouchOverscroll())
+        assertTrue(controller.springBackIfNeeded())
+        assertEquals(1, completed)
+        assertEquals(strict, state.preciseViewportPosition())
+        assertEquals(listOf(CanvasMotionSource.ManualPan to CanvasMotionPhase.Rebound), starts)
+    }
+
     private fun controller(
         state: CanvasUiState,
         scroller: ViewportFlingScroller,
         onFlingFinished: () -> Unit,
+        onViewportMotionStarted: (CanvasMotionSource, CanvasMotionPhase) -> Unit = { _, _ -> },
+        onViewportMotionCancelled: () -> Unit = {},
+        onSpringBackFinished: () -> Unit = {},
         awaitFrameNanos: suspend () -> Long,
     ): CanvasViewportController {
         return CanvasViewportController(
@@ -215,6 +307,9 @@ class CanvasViewportControllerFlingTest {
             historyCanvasViewProvider = { null },
             historyRedrawScheduler = NoOpHistoryRedrawScheduler,
             onViewportFlingFinished = onFlingFinished,
+            onViewportMotionStarted = onViewportMotionStarted,
+            onViewportMotionCancelled = onViewportMotionCancelled,
+            onViewportSpringBackFinished = onSpringBackFinished,
             awaitFrameNanos = awaitFrameNanos,
         )
     }

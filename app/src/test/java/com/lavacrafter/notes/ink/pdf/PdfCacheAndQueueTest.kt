@@ -147,6 +147,68 @@ class PdfCacheAndQueueTest {
         assertEquals(-512f, edge.offsetY)
     }
 
+    @Test
+    fun aliasesAndSameBitmapReplacementCountOnceAndRecycleOnlyAfterLastCacheReference() {
+        val guard = PdfBitmapRecycleGuard()
+        val cache = PdfHighTileCache(64, guard)
+        val otherCache = PdfHighTileCache(64, guard)
+        val original = snapshot(highKey(0))
+        cache.put(original, emptySet())
+        cache.put(original.copy(key = highKey(1)), emptySet())
+        cache.put(original, emptySet())
+        otherCache.put(original, emptySet())
+        assertEquals(64L, cache.residentBytes())
+        assertEquals(64L, guard.residentByteCount())
+        cache.invalidate { it == highKey(0) }
+        assertFalse(original.bitmap.isRecycled)
+        assertEquals(64L, cache.residentBytes())
+        cache.clear()
+        assertFalse(original.bitmap.isRecycled)
+        otherCache.clear()
+        assertTrue(original.bitmap.isRecycled)
+        assertEquals(0L, cache.residentBytes())
+    }
+
+    @Test
+    fun partialEvictionBeforeProtectedRejectionStillRetiresEveryVictim() {
+        val guard = PdfBitmapRecycleGuard()
+        val cache = PdfHighTileCache(128, guard)
+        val first = snapshot(highKey(0))
+        val protected = snapshot(highKey(1))
+        val incoming = PdfBitmapSnapshot(highKey(2), Bitmap.createBitmap(6, 4, Bitmap.Config.ARGB_8888))
+        cache.put(first, emptySet())
+        cache.put(protected, emptySet())
+        val pass = guard.acquireDrawPass()
+        assertEquals(PdfCacheAdmission.PROTECTED_NO_SPACE, cache.put(incoming, setOf(protected.key)))
+        assertEquals(64L, cache.residentBytes())
+        assertEquals(64L, guard.retiredByteCount())
+        assertFalse(first.bitmap.isRecycled)
+        pass.close()
+        assertTrue(first.bitmap.isRecycled)
+        assertFalse(incoming.bitmap.isRecycled)
+        guard.retire(incoming.bitmap)
+        cache.clear()
+    }
+
+    @Test
+    fun retiringOutputIsRejectedBeforeAnyIndexOrVictimChange() {
+        val guard = PdfBitmapRecycleGuard()
+        val cache = PdfHighTileCache(64, guard)
+        val resident = snapshot(highKey(0))
+        cache.put(resident, emptySet())
+        val incoming = snapshot(highKey(1))
+        val pass = guard.acquireDrawPass()
+        guard.retire(incoming.bitmap)
+
+        assertEquals(PdfCacheAdmission.TOO_LARGE, cache.put(incoming, emptySet()))
+
+        assertEquals(64L, cache.residentBytes())
+        assertFalse(resident.bitmap.isRecycled)
+        pass.close()
+        assertTrue(incoming.bitmap.isRecycled)
+        cache.clear()
+    }
+
     private fun highKey(x: Int) = PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), x, 0)
 
     private fun request(key: PdfRasterKey, source: File) = PdfRasterRequest(

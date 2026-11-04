@@ -1,6 +1,5 @@
 package com.lavacrafter.notes.ink.history
 
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
 import androidx.ink.brush.ExperimentalInkCustomBrushApi
@@ -9,6 +8,7 @@ import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import com.lavacrafter.notes.performance.RenderAllocationProbe
 
 internal fun interface HistoryRasterizer {
     fun rasterize(request: HistoryRasterRequest, isCanceled: () -> Boolean): HistoryRasterResult
@@ -23,16 +23,15 @@ internal class AndroidHistoryRasterizer(
 
     override fun rasterize(request: HistoryRasterRequest, isCanceled: () -> Boolean): HistoryRasterResult {
         if (isCanceled()) return HistoryRasterResult.StaleOrCanceled
-        val renderable = request.page.strokeSequence().filter { snapshot ->
-            snapshot.documentBounds?.intersects(request.renderDocumentRect) != false
-        }.toList()
+        val renderable = request.page.chunkedStrokes().queryRegions(listOf(request.renderDocumentRect))
         if (renderable.isEmpty()) return HistoryRasterResult.Success(null, emptySet())
 
         val bitmap = try {
-            Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888)
+            com.lavacrafter.notes.ink.RenderBitmapAllocation.create(request.widthPx, request.heightPx)
         } catch (_: OutOfMemoryError) {
             return HistoryRasterResult.Failure
         }
+        RenderAllocationProbe.allocated("ink", bitmap)
         var transfersBitmapOwnership = false
         try {
             val canvas = Canvas(bitmap)
@@ -100,7 +99,13 @@ internal class AndroidHistoryRasterizer(
                 HistoryRasterResult.Success(bitmap, renderedIds)
             }
         } finally {
-            if (!transfersBitmapOwnership && !bitmap.isRecycled) bitmap.recycle()
+            if (!transfersBitmapOwnership) {
+                try {
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                } finally {
+                    if (bitmap.isRecycled) RenderAllocationProbe.released(bitmap)
+                }
+            }
         }
     }
 }

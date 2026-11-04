@@ -1,21 +1,224 @@
 package com.lavacrafter.notes.ink
 
+import android.graphics.RectF
+import android.graphics.Bitmap
+import android.util.Size
+import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.data.PageContentData
+import com.lavacrafter.notes.data.PageContentType
+import com.lavacrafter.notes.ink.pdf.PdfBackendRenderResult
 import com.lavacrafter.notes.ink.pdf.PdfBaseKey
 import com.lavacrafter.notes.ink.pdf.PdfPageIdentity
+import com.lavacrafter.notes.ink.pdf.PdfRasterizer
 import com.lavacrafter.notes.ink.pdf.PdfRasterRequest
+import com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator
 import com.lavacrafter.notes.ink.pdf.PdfScaleBucketId
 import com.lavacrafter.notes.ink.pdf.PdfScaleBucketPolicy
 import com.lavacrafter.notes.ink.pdf.PdfSourceRevision
 import com.lavacrafter.notes.ink.pdf.PdfStableScaleBucket
 import com.lavacrafter.notes.ink.pdf.PdfViewportMotionState
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class PageBackgroundRendererTest {
+    @Test
+    fun measurementReportsActualSelectedDensityNotDemandOrFullyExcludedResources() {
+        val full = com.lavacrafter.notes.performance.QualityRect(0.0, 0.0, 10.0, 10.0)
+        val collector = com.lavacrafter.notes.performance.LayerQualityCollector("pdf", full, 1.0)
+        collector.required(listOf(full))
+        collector.capacity = mapOf("plannedRasterScale" to 0.75)
+        collector.draw(full, 0.75, excluded = listOf(full))
+        collector.draw(com.lavacrafter.notes.performance.QualityRect(0.0, 0.0, 5.0, 10.0), 1.25)
+        collector.draw(full, 0.01, vector = true)
+        assertEquals(1.25, collector.finish().capacity["actualRasterScale"])
+        collector.draw(com.lavacrafter.notes.performance.QualityRect(5.0, 0.0, 10.0, 10.0), 1.0)
+        assertEquals(1.0, collector.finish().capacity["actualRasterScale"])
+        assertEquals(0.75, collector.finish().capacity["plannedRasterScale"])
+    }
+
+    @Test
+    fun multiscaleResidentCoverageMatchesIndependentMixedAlphaSceneAfterZoomOutAndBack() {
+        val context = RuntimeEnvironment.getApplication()
+        val root = File(context.cacheDir, "pdf-multiscale-pixels").apply { deleteRecursively(); mkdirs() }
+        val store = NoteContentFileStore(context, root)
+        val source = File(store.noteDir(7L), "pdf/source.pdf").apply {
+            parentFile?.mkdirs(); writeText("initial source")
+        }
+        var changed = false
+        val calls = mutableListOf<PdfRasterRequest>()
+        fun drawScene(canvas: android.graphics.Canvas) {
+            val paint = android.graphics.Paint()
+            paint.color = if (changed) android.graphics.Color.argb(128, 0, 255, 0)
+                else android.graphics.Color.argb(128, 255, 0, 0)
+            canvas.drawRect(0f, 0f, 384f, 100f, paint)
+            paint.color = android.graphics.Color.argb(96, 0, 0, 255)
+            canvas.drawRect(128f, 0f, 640f, 100f, paint)
+        }
+        val coordinator = PdfRenderCoordinator(rasterizer = object : PdfRasterizer {
+            override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult {
+                calls += request
+                val bitmap = Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888)
+                val canvas = android.graphics.Canvas(bitmap)
+                canvas.translate(request.offsetX, request.offsetY)
+                canvas.scale(request.renderScale, request.renderScale)
+                // Model a lossy low-density approximation. It is still the same source identity.
+                if (request.renderScale < 1.25f && !changed) bitmap.eraseColor(android.graphics.Color.argb(128, 80, 80, 80))
+                else drawScene(canvas)
+                return PdfBackendRenderResult.Success(bitmap)
+            }
+        }, baseCacheBytes = 16L * 1024 * 1024, highCacheBytes = 16L * 1024 * 1024,
+            scope = CoroutineScope(Dispatchers.Unconfined))
+        val renderer = PageBackgroundRenderer(context) { _, _ -> coordinator }
+        val content = PageContentData(pageIndex = 0, type = PageContentType.PDF,
+            sourcePath = "pdf/source.pdf", sourcePageWidth = 640f, sourcePageHeight = 100f).let {
+            it.copy(background = it.background.copy(pdfSourceMetricsVersion = 1))
+        }
+        val layout = com.lavacrafter.notes.model.PageLayout.build(listOf(content), 640f, 100f, 0f)
+        val first = InkHistoryRenderState(drawingData = null, hiddenStrokeIds = emptySet(),
+            canvasConfig = com.lavacrafter.notes.model.CanvasConfig(), canvasDimensions = Size(640, 100),
+            pageLayout = layout, pageGapPx = 0f,
+            viewportTransform = com.lavacrafter.notes.model.CanvasViewportTransform(1.25f, 0f, 0f),
+            renderScaleBucket = 1.25f, viewportRect = RectF(0f, 0f, 640f, 100f), stableRenderScale = 1.25f,
+            rasterTargetScale = 1.25f, contentRevision = 1L, noteId = 7L, activeBranchId = "main",
+            noteContentFileStore = store, pageBackgroundRenderer = renderer)
+        fun assertScene(state: InkHistoryRenderState) {
+            val scale = state.viewportTransform.safeScale
+            val frame = Bitmap.createBitmap((640 * scale).toInt(), (100 * scale).toInt(), Bitmap.Config.ARGB_8888)
+            val reference = Bitmap.createBitmap(frame.width, frame.height, Bitmap.Config.ARGB_8888)
+            val sceneReference = Bitmap.createBitmap(800, 125, Bitmap.Config.ARGB_8888)
+            val collector = com.lavacrafter.notes.performance.LayerQualityCollector("pdf",
+                com.lavacrafter.notes.performance.QualityRect(0.0, 0.0, 640.0, 100.0), scale.toDouble()).apply {
+                required(listOf(viewport)); allHighTilesComplete = true
+            }
+            try {
+                val canvas = android.graphics.Canvas(frame).apply { scale(scale, scale) }
+                renderer.renderPage(canvas, 0, layout.pageRect(layout.pageSpec(0)!!), state.viewportRect,
+                    state.copy().also { it.qualityCollector = collector })
+                val expected = android.graphics.Canvas(reference)
+                expected.drawColor(android.graphics.Color.WHITE)
+                expected.scale(scale, scale)
+                // Independent whole-scene reference at the retained best density. Reprojecting
+                // it uses the same sampling contract, but no tile grids/cache/draw helpers.
+                android.graphics.Canvas(sceneReference).apply { scale(1.25f, 1.25f); drawScene(this) }
+                expected.drawBitmap(sceneReference, null, RectF(0f, 0f, 640f, 100f),
+                    android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+                for (y in 2 until frame.height - 2) for (x in 2 until frame.width - 2) {
+                    assertEquals("scale=$scale pixel=($x,$y)", reference.getPixel(x, y), frame.getPixel(x, y))
+                }
+                val quality = collector.finish()
+                assertTrue("actual cross-bucket raster coverage must remain complete: $quality", quality.allHighTilesComplete)
+                assertEquals(quality.requiredArea, quality.highArea, 0.01)
+                assertEquals(0.0, quality.vectorArea, 0.0)
+            } finally { frame.recycle(); reference.recycle(); sceneReference.recycle() }
+        }
+        try {
+            for (scale in listOf(1.25f, 1f, 0.75f, 0.9f, 1.25f)) {
+                val state = first.copy(stableRenderScale = scale, rasterTargetScale = scale,
+                    viewportTransform = com.lavacrafter.notes.model.CanvasViewportTransform(scale, 0f, 0f))
+                renderer.scheduleViewport(state)
+                if (calls.none { (it.key as? com.lavacrafter.notes.ink.pdf.PdfHighTileKey)?.fixedTileEdgePx == 256 }) {
+                    val identity = PdfPageIdentity(7L, "pdf/source.pdf", 0)
+                    val page = com.lavacrafter.notes.ink.pdf.PdfPageTileRect(0f, 0f, 640f, 100f)
+                    val keys = com.lavacrafter.notes.ink.pdf.PdfTilePlanner.plan(page, page, identity,
+                        PdfSourceRevision.from(source), PdfScaleBucketId(1_250), fixedTileEdgePx = 256).visibleTileKeys
+                    coordinator.publishDemand(com.lavacrafter.notes.ink.pdf.PdfTileDemand(renderer.measurementDemandRevision,
+                        visibleHigh = keys.map { PdfRasterRequest.highTile(it, source, page) }))
+                }
+                assertScene(state)
+            }
+            assertEquals("zooming back must reuse original high grid", 2,
+                calls.count { (it.key as? com.lavacrafter.notes.ink.pdf.PdfHighTileKey)?.fixedTileEdgePx == 512 && it.renderScale == 1.25f })
+            assertEquals(4, calls.count { (it.key as? com.lavacrafter.notes.ink.pdf.PdfHighTileKey)?.fixedTileEdgePx == 256 })
+            changed = true
+            source.appendText(" changed content")
+            renderer.scheduleViewport(first)
+            assertScene(first) // Old sharper red pixels must not reappear for a new source revision.
+        } finally { renderer.close(); root.deleteRecursively() }
+    }
+
+    @Test
+    fun sharedRasterTargetSelectsActualPdfHighDemandDespiteStableOneX() {
+        val context = RuntimeEnvironment.getApplication()
+        val root = File(context.cacheDir, "pdf-shared-raster-target").apply { deleteRecursively(); mkdirs() }
+        val store = NoteContentFileStore(context, root)
+        val source = File(store.noteDir(7L), "pdf/source.pdf").apply {
+            parentFile?.mkdirs()
+            writeBytes(byteArrayOf(1, 2, 3))
+        }
+        val coordinator = PdfRenderCoordinator(
+            rasterizer = object : PdfRasterizer {
+                override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult {
+                    return PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
+                }
+            },
+            baseCacheBytes = 8L * 1024L * 1024L,
+            highCacheBytes = 8L * 1024L * 1024L,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+        val renderer = PageBackgroundRenderer(context) { _, _ -> coordinator }
+        val identity = PdfPageIdentity(7L, "pdf/source.pdf", 0)
+        val layout = com.lavacrafter.notes.model.PageLayout.build(
+            pageContents = listOf(PageContentData(
+                pageIndex = 0,
+                type = PageContentType.PDF,
+                sourcePath = "pdf/source.pdf",
+                sourcePageWidth = 612f,
+                sourcePageHeight = 792f,
+            )),
+            defaultPageWidthPx = 612f,
+            defaultPageHeightPx = 792f,
+            pageGapPx = 0f,
+        )
+        val state = InkHistoryRenderState(
+            drawingData = null,
+            hiddenStrokeIds = emptySet(),
+            canvasConfig = com.lavacrafter.notes.model.CanvasConfig(),
+            canvasDimensions = Size(100, 100),
+            pageLayout = layout,
+            pageGapPx = 0f,
+            viewportTransform = com.lavacrafter.notes.model.CanvasViewportTransform(10f, 0f, 0f),
+            renderScaleBucket = 1f,
+            viewportRect = RectF(0f, 0f, 10f, 10f),
+            stableRenderScale = 1f,
+            rasterTargetScale = 10f,
+            contentRevision = 1L,
+            noteId = 7L,
+            activeBranchId = "main",
+            noteContentFileStore = store,
+            pageBackgroundRenderer = renderer,
+        )
+        try {
+            renderer.scheduleViewport(state)
+            val highKeys = coordinator.visibleHighKeys(identity)
+            assertTrue("actual PDF visible HIGH demand must be present", highKeys.isNotEmpty())
+            assertTrue("every visible PDF HIGH key must use shared 10x target: $highKeys",
+                highKeys.all { it.scaleBucketId.rasterScale == 10f })
+            assertEquals(1, coordinator.snapshot().visibleHighRequiredCount)
+
+            renderer.scheduleViewport(state.copy(rasterTargetScale = 1f))
+            val returnedKeys = coordinator.visibleHighKeys(identity)
+            assertTrue("target returning to 1x must replace 10x demand: $returnedKeys",
+                returnedKeys.isNotEmpty() && returnedKeys.all { it.scaleBucketId.rasterScale == 1f })
+        } finally {
+            renderer.close()
+            root.deleteRecursively()
+        }
+    }
+
     @Test
     fun subTileViewportSamplesDoNotChangePdfRasterWork() {
         val source = File("/notes/7/pdf/document.pdf")
@@ -111,61 +314,6 @@ class PageBackgroundRendererTest {
         )
         assertEquals(origin, normalBucket)
         assertEquals(fallback, pdfPressureOverrideForNormalBucket(fallback, origin, normalBucket))
-    }
-
-    @Test
-    fun bucketChangePromotesPreviousTargetToPresentationFallback() {
-        val previousTarget = PdfScaleBucketId(3_810)
-        val newTarget = PdfScaleBucketId(4_760)
-
-        assertEquals(
-            previousTarget,
-            pdfPresentationFallbackForTargetTransition(previousTarget, newTarget, null),
-        )
-    }
-
-    @Test
-    fun sameBucketDoesNotCreateOrReplacePresentationFallback() {
-        val target = PdfScaleBucketId(4_760)
-        val existingFallback = PdfScaleBucketId(3_810)
-
-        assertEquals(
-            existingFallback,
-            pdfPresentationFallbackForTargetTransition(target, target, existingFallback),
-        )
-    }
-
-    @Test
-    fun secondBucketChangeReplacesOlderPresentationFallback() {
-        val previousTarget = PdfScaleBucketId(4_760)
-        val newTarget = PdfScaleBucketId(5_950)
-        val olderFallback = PdfScaleBucketId(3_810)
-
-        assertEquals(
-            previousTarget,
-            pdfPresentationFallbackForTargetTransition(previousTarget, newTarget, olderFallback),
-        )
-    }
-
-    @Test
-    fun presentationDrawOrderPlacesFallbackBeforeTarget() {
-        val fallback = PdfScaleBucketId(3_810)
-        val target = PdfScaleBucketId(4_760)
-
-        assertEquals(listOf(target), pdfPresentationDrawBuckets(target, null))
-        assertEquals(listOf(fallback, target), pdfPresentationDrawBuckets(target, fallback))
-        assertEquals(listOf(target), pdfPresentationDrawBuckets(target, target))
-    }
-
-    @Test
-    fun pressureReplanPromotesFailedTargetToPresentationFallback() {
-        val failedTarget = PdfScaleBucketId(4_760)
-        val pressureTarget = PdfScaleBucketId(3_810)
-
-        assertEquals(
-            failedTarget,
-            pdfPresentationFallbackForTargetTransition(failedTarget, pressureTarget, null),
-        )
     }
 
     private fun lowerBucket(bucket: PdfScaleBucketId): PdfScaleBucketId {

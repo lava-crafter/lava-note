@@ -338,8 +338,8 @@ internal class ImageBitmapCache(
     }
 
     private fun recycleResident(snapshot: ImageBitmapSnapshot) {
-        onResidentEntryReleased(snapshot)
         recycle(snapshot)
+        onResidentEntryReleased(snapshot)
     }
 
     private fun recycle(snapshot: ImageBitmapSnapshot) {

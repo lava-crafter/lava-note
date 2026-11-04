@@ -63,6 +63,8 @@ internal class CanvasViewportController(
     private val onViewportFlingFinished: () -> Unit,
     private val bottomEdgePullReleaseListener: BottomEdgePullReleaseListener = BottomEdgePullReleaseListener {},
     private val onViewportSpringBackFinished: () -> Unit = {},
+    private val onViewportMotionStarted: (com.lavacrafter.notes.canvas.render.CanvasMotionSource, com.lavacrafter.notes.canvas.render.CanvasMotionPhase) -> Unit = { _, _ -> },
+    private val onViewportMotionCancelled: () -> Unit = {},
     private val awaitFrameNanos: suspend () -> Long = { withFrameNanos { it } },
 ) {
     private data class PageLayoutCacheKey(
@@ -217,6 +219,8 @@ internal class CanvasViewportController(
     fun currentPreciseViewportPosition(): PreciseViewportPosition {
         return state.preciseViewportPosition()
     }
+    internal fun isNavigationAnimationActive(): Boolean =
+        state.viewportFlingJob?.isActive == true || springBackJob?.isActive == true
 
     /** Starts a checkpoint for uncommitted input admission, never for a whole touch stream. */
     fun beginSpeculativeViewportTransaction() {
@@ -234,9 +238,11 @@ internal class CanvasViewportController(
     fun rollbackSpeculativeViewportTransaction(): Boolean {
         val checkpoint = speculativeViewportCheckpoint ?: return false
         speculativeViewportCheckpoint = null
-        cancelFling()
+        val hadMotion = isNavigationAnimationActive()
+        cancelFling(publishTermination = false)
         verticalOverscroll = null
         state.updateViewport(checkpoint)
+        if (hadMotion) onViewportMotionCancelled()
         return true
     }
 
@@ -454,9 +460,11 @@ internal class CanvasViewportController(
             verticalOverscroll = null
             return false
         }
-        flingLifecycle.invalidate()
-        springBackJob?.cancel()
+        val springOverscroll = verticalOverscroll
+        cancelFling(preserveViewportPosition = true, publishTermination = false)
+        verticalOverscroll = springOverscroll
         val springToken = flingLifecycle.start()
+        onViewportMotionStarted(com.lavacrafter.notes.canvas.render.CanvasMotionSource.ManualPan, com.lavacrafter.notes.canvas.render.CanvasMotionPhase.Rebound)
         val job = scope.launch(start = CoroutineStart.LAZY) {
             springBackOwnsTransforming = true
             state.isTransforming = true
@@ -519,16 +527,20 @@ internal class CanvasViewportController(
         if (!targetOffsetX.isFinite() || !targetOffsetY.isFinite() || !targetScale.isFinite() || targetScale <= 0f) {
             return null
         }
-        cancelFling(preserveViewportPosition = true)
         val startPosition = currentPreciseViewportPosition()
         val targetPosition = PreciseViewport.fromOffsets(
             scale = targetScale,
             offsetX = targetOffsetX,
             offsetY = targetOffsetY,
         )
-        if (startPosition == targetPosition) return null
+        if (startPosition == targetPosition) {
+            cancelFling(preserveViewportPosition = true)
+            return null
+        }
+        cancelFling(preserveViewportPosition = true, publishTermination = false)
 
         val animationToken = flingLifecycle.start()
+        onViewportMotionStarted(com.lavacrafter.notes.canvas.render.CanvasMotionSource.ProgrammaticNavigation, com.lavacrafter.notes.canvas.render.CanvasMotionPhase.Programmatic)
         val job = scope.launch(start = CoroutineStart.LAZY) {
             flingOwnsTransforming = true
             state.isTransforming = true
@@ -588,7 +600,8 @@ internal class CanvasViewportController(
         lastCanvasTopGap = canvasTopGapPx
     }
 
-    fun cancelFling(preserveViewportPosition: Boolean = false) {
+    fun cancelFling(preserveViewportPosition: Boolean = false, publishTermination: Boolean = true) {
+        val hadMotion = state.viewportFlingJob != null || springBackJob != null
         val hadDirectTouchOverscroll = verticalOverscroll != null
         flingLifecycle.invalidate()
         viewportScroller.forceFinished(true)
@@ -617,6 +630,9 @@ internal class CanvasViewportController(
                 if (currentPosition != targetPosition) state.updateViewport(targetPosition)
             }
         }
+        // Token invalidation suppresses finally/completion. Publish the actual stopped position
+        // explicitly; replacements suppress this intermediate stop and publish their own owner.
+        if (hadMotion && publishTermination) onViewportMotionCancelled()
     }
 
     fun startFling(
@@ -662,8 +678,9 @@ internal class CanvasViewportController(
             velocityY = velocityY,
         )
 
-        cancelFling()
+        cancelFling(publishTermination = false)
         val flingToken = flingLifecycle.start()
+        onViewportMotionStarted(com.lavacrafter.notes.canvas.render.CanvasMotionSource.Fling, com.lavacrafter.notes.canvas.render.CanvasMotionPhase.Fling)
         viewportScroller.fling(
             0,
             0,
@@ -674,6 +691,7 @@ internal class CanvasViewportController(
             trajectory.deltaYRange.first,
             trajectory.deltaYRange.last,
         )
+        if (com.lavacrafter.notes.BuildConfig.ENABLE_CANVAS_MEASUREMENT_DETAILS) profileFlingStartCount++
         val flingJob = scope.launch(start = CoroutineStart.LAZY) {
             if (!flingLifecycle.isCurrent(flingToken)) {
                 return@launch
@@ -698,6 +716,9 @@ internal class CanvasViewportController(
         state.viewportFlingJob = flingJob
         flingJob.start()
     }
+
+    internal var profileFlingStartCount: Long = 0
+        private set
 
     fun handleViewportSizeChanged(
         canvasDimensions: Size?,

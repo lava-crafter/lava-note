@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.automation
 
 import android.graphics.RectF
+import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
@@ -16,6 +17,64 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ProfileCanvasAutomationSessionTest {
+    @Test fun editFailureCannotBeHiddenBySuccessfulNavigation() {
+        val navigation = mapOf<String, Any?>("inputAccepted" to true, "startedAtNanos" to 200L,
+            "finishedAtNanos" to 300L, "inputDispatchCount" to 4)
+        val edit = mapOf<String, Any?>("inputAccepted" to false, "failureReason" to "not-handled",
+            "startedAtNanos" to 100L, "inputDispatchCount" to 6)
+        val combined = profileEditThenNavigation(edit, navigation, "write")
+        assertEquals(false, combined["inputAccepted"])
+        assertEquals("not-handled", combined["failureReason"])
+        assertEquals(10, combined["inputDispatchCount"])
+        assertEquals(100L, combined["startedAtNanos"])
+        assertEquals(0.0002, combined["durationMs"])
+        assertEquals(false, profileEditThenNavigation(edit + ("inputAccepted" to true), navigation,
+            "erase", "target-not-removed")["inputAccepted"])
+    }
+    @Test fun eraseSweepMovesInsideTheVisiblePageInsteadOfRepeatingStationaryEvents() {
+        for (x in listOf(0f, 44f, 100f)) {
+            val start = Offset(x, 10f)
+            val end = profileEraseSweepEnd(start, 0f, 100f)
+            assertTrue(end.x in 0f..100f)
+            assertTrue(end.x != start.x)
+            assertEquals(start.y, end.y, 0f)
+        }
+    }
+
+    @Test fun pinchStartMustBeTheObservedPreparedScale() {
+        assertTrue(profileScaleMatches(6.75f, 6.75))
+        for (actual in listOf(null, Double.NaN, Double.POSITIVE_INFINITY, 1.86995, 10.0))
+            assertTrue(!profileScaleMatches(actual, 6.75))
+    }
+
+    @Test
+    fun eraserAdmissionRequiresProductionToolPointerAndResolvedPageNotJustDeletion() {
+        val state = mapOf("selectedToolType" to "ERASER", "eraserActive" to true,
+            "activeInputPointerId" to 0, "activeInputPageIndex" to 0, "inputOwner" to "None")
+        assertTrue(profileStylusAdmissionObserved(true, 0, state))
+        for ((field, invalid) in listOf("selectedToolType" to "PEN", "eraserActive" to false,
+            "activeInputPointerId" to 1, "activeInputPageIndex" to null, "activeInputPageIndex" to -1)) {
+            assertTrue(!profileStylusAdmissionObserved(true, 0, state + (field to invalid)))
+        }
+        assertTrue(!profileStylusAdmissionObserved(true, 0, mapOf("targetRemoved" to true, "inputOwner" to "Ink")))
+        assertTrue(!profileStylusAdmissionObserved(false, 0, state))
+        assertTrue(profileStylusAdmissionObserved(false, 0, state + ("inputOwner" to "Ink")))
+    }
+
+    @Test
+    fun eraseTargetFollowsRealDocumentPointAndRejectsPageGaps() {
+        val surface = RectF(140f, 80f, 740f, 580f)
+        val viewport = CanvasViewportTransform(2f, 0f, 0f,
+            screenOriginDocumentX = 100.0, screenOriginDocumentY = 200.0)
+        val page = RectF(0f, 0f, 800f, 1000f)
+        val writable = RectF(172f, 112f, 708f, 548f)
+        val point = profileEditPointInWindow(androidx.compose.ui.geometry.Offset(150f, 250f), page, viewport, surface, writable)!!
+        assertEquals(240f, point.x, 0f)
+        assertEquals(180f, point.y, 0f)
+        assertNull(profileEditPointInWindow(androidx.compose.ui.geometry.Offset(150f, 1050f), page, viewport, surface, writable))
+        assertNull(profileEditPointInWindow(androidx.compose.ui.geometry.Offset(100f, 200f), page, viewport, surface, writable))
+    }
+
     private val layout = PageLayout(
         pageSpecs = listOf(
             PageSpec(0, 1L, 0f, 1_000f, 800f, 1_000f, PageContentData(pageIndex = 0)),

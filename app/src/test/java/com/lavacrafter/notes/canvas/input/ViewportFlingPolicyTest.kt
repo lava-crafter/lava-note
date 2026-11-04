@@ -4,6 +4,17 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ViewportFlingPolicyTest {
+    @Test fun releaseEvidenceKeepsTheProductionDecisionWithoutChangingItsPolicy() {
+        val req = request(releaseUptimeMs = 201L)
+        val decision = ViewportFlingPolicy.evaluate(req)
+        val evidence = ViewportFlingPolicy.evidence(req, decision)
+        assertEquals(false, evidence["accepted"])
+        assertEquals("ReleaseIdleTooLong", evidence["rejectionReason"])
+        assertEquals(101L, evidence["releaseIdleMs"])
+        assertEquals(300f, evidence["rawVelocityX"])
+        val invalid = request(rawVelocityX = Float.NaN)
+        assertEquals(null, ViewportFlingPolicy.evidence(invalid, ViewportFlingPolicy.evaluate(invalid))["rawVelocityX"])
+    }
     @Test
     fun inactiveAndMultiTouchGesturesAreRejected() {
         assertRejected(request(gestureActivated = false), ViewportFlingRejectionReason.GestureNotActivated)

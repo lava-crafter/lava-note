@@ -137,6 +137,59 @@ class CanvasViewportMotionTrackerTest {
         assertTrue(repeated.stableViewportRect == RectF(100f, 0f, 200f, 100f))
     }
 
+    @Test
+    fun liveRasterTargetDoesNotFreezeAtHistoricalHandoffScale() {
+        val tracker = CanvasViewportMotionTracker()
+        val anchor = tracker.resolve(input())
+        val zoom = tracker.resolve(input(moving = true, zoom = true, liveScale = 10f))
+        assertEquals(anchor.anchorGeneration, zoom.anchorGeneration)
+        assertEquals(1f, zoom.stableScale, 0f)
+        assertEquals(9.5f, zoom.rasterTargetScale, 0f)
+        val stop = tracker.resolve(input(liveScale = 10f).copy(stableScale = 10f))
+        assertEquals(10f, stop.rasterTargetScale, 0f)
+        assertEquals(CanvasMotionQuality.High, stop.quality)
+    }
+
+    @Test
+    fun cumulativeTravelAndReversalUseRegisteredWindowNotPerFrameDistance() {
+        var now = 0L
+        val tracker = CanvasViewportMotionTracker { now }
+        val base = input(moving = true).copy(source = CanvasMotionSource.ManualPan, phase = CanvasMotionPhase.Contact, operationGeneration = 1L)
+        tracker.resolve(base)
+        var motion = tracker.resolve(base)
+        repeat(10) { index ->
+            now += 20L
+            motion = tracker.resolve(base.copy(viewportRect = RectF(0f, (index + 1) * 10f, 100f, 100f + (index + 1) * 10f)))
+        }
+        assertEquals(1f, motion.cumulativeScreenfulDistance, .001f)
+        assertEquals(5f, motion.speedScreenfulsPerSecond, .001f)
+        assertEquals(CanvasMotionQuality.NearHigh, motion.quality)
+        now += 20L
+        motion = tracker.resolve(base.copy(viewportRect = RectF(0f, 90f, 100f, 190f)))
+        assertEquals(1, motion.directionReversals)
+        assertEquals(-1f, motion.directionY, 0f)
+    }
+
+    @Test
+    fun onlyAdmittedExtremeScrollbarHasLatestViewportExceptionAndNearWins() {
+        var now = 0L
+        val tracker = CanvasViewportMotionTracker { now }
+        val base = input(moving = true).copy(operationGeneration = 1L, source = CanvasMotionSource.ManualPan)
+        tracker.resolve(base)
+        now = 16L
+        val near = tracker.resolve(base.copy(viewportRect = RectF(0f, 20f, 100f, 120f), documentVelocityY = 5000f))
+        assertEquals(CanvasMotionQuality.High, near.quality)
+        now = 32L
+        val manual = tracker.resolve(base.copy(viewportRect = RectF(0f, 400f, 100f, 500f), documentVelocityY = 5000f))
+        assertEquals(CanvasMotionQuality.NearHigh, manual.quality)
+        now = 48L
+        val scrollbar = tracker.resolve(base.copy(source = CanvasMotionSource.Scrollbar, viewportRect = RectF(0f, 500f, 100f, 600f), documentVelocityY = 5000f))
+        assertEquals(CanvasMotionQuality.LatestScrollbarViewport, scrollbar.quality)
+        now = 64L
+        val newOperation = tracker.resolve(base.copy(operationGeneration = 2L, viewportRect = RectF(0f, 500f, 100f, 600f)))
+        assertEquals(0f, newOperation.cumulativeScreenfulDistance, 0f)
+    }
+
     private fun input(
         rect: RectF = RectF(0f, 0f, 100f, 100f),
         moving: Boolean = false,

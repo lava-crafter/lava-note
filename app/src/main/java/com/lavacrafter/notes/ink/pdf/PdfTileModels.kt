@@ -60,6 +60,8 @@ internal data class PdfRasterRequest(
     val renderScale: Float,
     val offsetX: Float = 0f,
     val offsetY: Float = 0f,
+    /** Geometry is part of content validity, even when the source/key is unchanged. */
+    val pageRect: PdfPageTileRect? = null,
 ) {
     init {
         require(widthPx > 0 && heightPx > 0) { "Raster dimensions must be positive" }
@@ -69,7 +71,7 @@ internal data class PdfRasterRequest(
     }
 
     val estimatedBytes: Long
-        get() = widthPx.toLong() * heightPx.toLong() * 4L
+        get() = com.lavacrafter.notes.ink.RenderBitmapAllocation.upperBoundBytes(widthPx, heightPx)
 
     companion object {
         fun base(
@@ -90,6 +92,7 @@ internal data class PdfRasterRequest(
                 widthPx = size.widthPx,
                 heightPx = size.heightPx,
                 renderScale = size.scale,
+                pageRect = PdfPageTileRect(0f, 0f, pageWidthPoints, pageHeightPoints),
             )
         }
 
@@ -116,6 +119,7 @@ internal data class PdfRasterRequest(
                 renderScale = key.scaleBucketId.rasterScale,
                 offsetX = -leftPx.toFloat(),
                 offsetY = -topPx.toFloat(),
+                pageRect = pageRect,
             )
         }
     }
@@ -178,6 +182,7 @@ internal data class PdfBitmapSnapshot<K : PdfRasterKey>(
         is PdfBaseKey -> PDF_BASE_RASTER_SCALE
     },
     val createdAtUptimeMs: Long = SystemClock.elapsedRealtime(),
+    val pageRect: PdfPageTileRect? = null,
 ) {
     init {
         require(renderScale.isFinite() && renderScale > 0f) { "renderScale must be finite and positive" }

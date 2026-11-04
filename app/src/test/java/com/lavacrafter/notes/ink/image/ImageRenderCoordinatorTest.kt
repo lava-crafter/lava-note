@@ -435,7 +435,9 @@ class ImageRenderCoordinatorTest {
         } finally {
             coordinator.close()
         }
-        assertEquals(0L, allocator.snapshot().grantedBytes)
+        // close stops admission, but an already dispatched decode still owns its reservation.
+        assertTrue(eventually { allocator.snapshot().grantedBytes == 0L })
+        assertTrue(decoder.decodedBitmaps.all { it.isRecycled })
     }
 
     private fun coordinator(

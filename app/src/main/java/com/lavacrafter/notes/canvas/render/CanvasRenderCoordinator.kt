@@ -10,6 +10,7 @@ internal class CanvasRenderCoordinator(
     private val postToUi: (Runnable) -> Unit,
     postToFrame: (Runnable) -> Unit,
     postFrameInvalidate: (Set<CanvasRenderResourceKind>) -> Unit,
+    private val onMotionResolved: (CanvasViewportMotionSnapshot) -> Unit = {},
 ) {
     private val motionTracker = CanvasViewportMotionTracker()
     private val participants = linkedMapOf<CanvasRenderResourceKind, CanvasRenderParticipant>()
@@ -18,6 +19,7 @@ internal class CanvasRenderCoordinator(
     private var latestScene: CanvasSceneSnapshot? = null
     private var latestMotion: CanvasViewportMotionSnapshot? = null
     private var planPosted = false
+    private var planCallbackGeneration = 0L
     private var detached = false
     private var planEpoch = 0L
     private var runtimeState = CanvasRuntimeState.VisibleFocused
@@ -32,7 +34,7 @@ internal class CanvasRenderCoordinator(
         participants.remove(kind)?.onDetached()
     }
 
-    fun dispatch(event: CanvasRenderEvent, motionInput: CanvasViewportMotionInput? = null) {
+    fun dispatch(event: CanvasRenderEvent, motionInput: CanvasViewportMotionInput? = null, immediate: Boolean = false) {
         if (detached) return
         when (event) {
             is CanvasRenderEvent.ScenePublished -> latestScene = event.snapshot
@@ -46,13 +48,20 @@ internal class CanvasRenderCoordinator(
             else -> Unit
         }
         if (!runtimeState.renderingActive) return
-        motionInput?.let { latestMotion = motionTracker.resolve(it) }
+        motionInput?.let {
+            latestMotion = motionTracker.resolve(it).also(onMotionResolved)
+        }
         if (event is CanvasRenderEvent.ResourceReady && !isCurrentIdentity(event.identity)) {
             logDiagnostic("stale-ready:${event.identity.resourceKind}:${event.identity.sceneGeneration}:${event.identity.anchorGeneration}")
             return
         }
         pendingEvents += event
-        schedulePlanCycle()
+        if (immediate) {
+            // Terminal facts cannot wait behind a queued moving plan. Flush the same control
+            // plane with the final sample, and invalidate its already-posted callback.
+            planCallbackGeneration++
+            runPlanCycle()
+        } else schedulePlanCycle()
     }
 
     fun trimMemory(level: Int) {
@@ -92,7 +101,10 @@ internal class CanvasRenderCoordinator(
     private fun schedulePlanCycle() {
         if (planPosted) return
         planPosted = true
-        postToUi(Runnable(::runPlanCycle))
+        val generation = ++planCallbackGeneration
+        postToUi(Runnable {
+            if (generation == planCallbackGeneration) runPlanCycle()
+        })
     }
 
     private fun runPlanCycle() {
@@ -111,20 +123,30 @@ internal class CanvasRenderCoordinator(
             planEpoch = ++planEpoch,
         )
         var update = CanvasRenderUiUpdate()
+        val completions = mutableListOf<() -> CanvasRenderUiUpdate>()
         participants.values.toList().forEach { participant ->
             val participantEvents = events.filter { event ->
                 event !is CanvasRenderEvent.ResourceReady || event.identity.resourceKind == participant.resourceKind
             }
             if (participantEvents.isEmpty()) return@forEach
             val participantUpdate = participant.onRenderEvent(context, CanvasRenderEvent.Batch(participantEvents))
+            completions += participantUpdate.afterDemandPublication
             update = CanvasRenderUiUpdate(
                 requestPlanCycle = update.requestPlanCycle || participantUpdate.requestPlanCycle,
                 invalidateResources = update.invalidateResources + participantUpdate.invalidateResources,
             )
         }
+        completions.forEach { complete ->
+            val completionUpdate = complete()
+            update = CanvasRenderUiUpdate(
+                requestPlanCycle = update.requestPlanCycle || completionUpdate.requestPlanCycle,
+                invalidateResources = update.invalidateResources + completionUpdate.invalidateResources,
+            )
+        }
         invalidationBatcher.request(update.invalidateResources)
         if (BuildConfig.DEBUG) {
             val cycleSummary = "anchor=${context.stableAnchorGeneration} motion=${context.motion.state} " +
+                "source=${context.motion.source} phase=${context.motion.phase} target=${context.motion.rasterTargetScale} " +
                 "events=${events.map { it::class.simpleName }} participants=${participants.keys} " +
                 "invalidate=${update.invalidateResources}"
             logDiagnostic(

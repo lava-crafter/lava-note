@@ -61,6 +61,27 @@ class RenderMemoryAllocatorTest {
     }
 
     @Test
+    fun resizeRechecksCurrentLeaseBytesAfterReentrantReclaim() {
+        val allocator = RenderMemoryAllocator(100)
+        val grower = allocator.registerConsumer("grower")
+        val growing = (grower.reserve(request("grower", 40)) as RenderMemoryAllocator.Reservation.Granted).lease
+        lateinit var blocker: RenderMemoryAllocator.ConsumerHandle
+        lateinit var blocking: RenderMemoryAllocator.Lease
+        blocker = allocator.registerConsumer("blocker", RenderMemoryAllocator.ConsumerCallbacks(onReclaim = {
+            assertTrue(grower.resize(growing, 20))
+            blocker.release(blocking)
+        }))
+        blocking = (blocker.reserve(request("blocker", 60,
+            RenderMemoryAllocator.Priority.SPECULATIVE, RenderMemoryAllocator.Residency.RESIDENT)) as
+            RenderMemoryAllocator.Reservation.Granted).lease
+        assertTrue(grower.resize(growing, 100))
+        assertEquals(100L, growing.snapshot()!!.bytes)
+        assertEquals(100L, allocator.snapshot().grantedBytes)
+        grower.release(growing)
+        assertEquals(0L, allocator.snapshot().grantedBytes)
+    }
+
+    @Test
     fun reservationOnClosedHandleIsCountedAsDenied() {
         val allocator = RenderMemoryAllocator(capBytes = 100L)
         val consumer = allocator.registerConsumer("closed")
@@ -73,7 +94,7 @@ class RenderMemoryAllocatorTest {
     }
 
     @Test
-    fun unregisterReleasesTransientResidentAndWorkingSetState() {
+    fun unregisterStopsAdmissionButKeepsOutstandingPhysicalCharges() {
         val allocator = RenderMemoryAllocator(capBytes = 100L)
         val consumer = allocator.registerConsumer("history")
         val transient = (consumer.reserve(request("history", 30L)) as RenderMemoryAllocator.Reservation.Granted).lease
@@ -84,12 +105,20 @@ class RenderMemoryAllocatorTest {
         consumer.unregisterConsumer()
 
         val snapshot = allocator.snapshot()
-        assertEquals(0L, snapshot.grantedBytes)
-        assertEquals(0, snapshot.leaseCount)
+        assertEquals(70L, snapshot.grantedBytes)
+        assertEquals(2, snapshot.leaseCount)
         assertEquals(0, snapshot.consumerCount)
         assertEquals(0L, snapshot.totalVisibleExactWorkingSetBytes)
-        // A stale lease is harmless after lifecycle teardown.
+        assertTrue(consumer.reserve(request("history", 1L)) is RenderMemoryAllocator.Reservation.Denied)
+        val other = allocator.registerConsumer("other")
+        assertTrue(other.reserve(request("other", 40L)) is RenderMemoryAllocator.Reservation.Denied)
+        // Physical owners can release after unregister. Duplicate releases remain harmless.
         consumer.release(transient)
+        consumer.release(transient)
+        assertEquals(40L, allocator.snapshot().grantedBytes)
+        consumer.release(resident)
+        assertEquals(0L, allocator.snapshot().grantedBytes)
+        assertEquals(0, allocator.snapshot().leaseCount)
     }
 
     @Test

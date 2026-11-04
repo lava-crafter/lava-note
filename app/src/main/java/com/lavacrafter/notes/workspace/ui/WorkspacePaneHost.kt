@@ -256,6 +256,7 @@ internal fun WorkspacePaneHost(
                             contentRepository,
                         ),
                         documentDemandOwnerId = "${state.workspaceId.value}:${tabId.value}:${viewState.activeBranchId}",
+                        measurementPaneId = paneId.value,
                         retainedWorkspaceDocumentState = retainedDocument,
                         branchDocumentSessionProvider = { branchId ->
                             retainedDocument.documentSession(noteId, branchId, contentRepository)

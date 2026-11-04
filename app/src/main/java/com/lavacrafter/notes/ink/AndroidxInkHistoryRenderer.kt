@@ -64,6 +64,8 @@ data class InkHistoryRenderState(
     /** History-only ONE_RING during a reliably slow, short pan; never applies to PDF. */
     val historySmallPan: Boolean = false,
     val stableRenderScale: Float = viewportTransform.safeScale,
+    /** Physical raster demand from the shared live sample; null retains standalone policy. */
+    val rasterTargetScale: Float? = null,
     /** Callers without a route-level limit cannot zoom out beyond their current viewport scale. */
     val minimumReachableViewportScale: Float = viewportTransform.safeScale,
     val viewportGeneration: Long = 0L,
@@ -107,6 +109,7 @@ data class InkHistoryRenderState(
     val prefetchInteractionHint: HistoryPrefetchInteractionHint = HistoryPrefetchInteractionHint.Idle,
     val prefetchEnvironment: HistoryPrefetchEnvironment = HistoryPrefetchEnvironment(),
 ) {
+    internal var qualityCollector: com.lavacrafter.notes.performance.LayerQualityCollector? = null
     val pageContentsByPageIndex: Map<Int, PageContentData> by lazy(LazyThreadSafetyMode.NONE) {
         pageContents.associateBy(PageContentData::pageIndex)
     }
@@ -258,6 +261,9 @@ enum class ScrollDirection {
 }
 
 interface InkHistoryRenderer {
+    fun measurementDemandRevision(): Long = 0L
+    fun measurementDemandPublishedAtNanos(): Long? = null
+    fun setMeasurementOwner(ownerId: String) = Unit
     fun usesEventDrivenDemand(): Boolean {
         return false
     }
@@ -267,6 +273,16 @@ interface InkHistoryRenderer {
 
     /** Publishes immutable scene/viewport demand before the draw-only composition pass. */
     fun prepare(state: InkHistoryRenderState) {
+    }
+
+    /**
+     * Publishes terminal demand; the returned draw-preparation tail MUST run synchronously
+     * before the caller returns to the UI loop. It is not a posted/retained render callback.
+     * Standalone renderers can keep their existing atomic preparation.
+     */
+    fun prepareDemand(state: InkHistoryRenderState): (() -> Unit)? {
+        prepare(state)
+        return null
     }
 
     fun render(

@@ -57,6 +57,9 @@ internal class LowLatencyTouchDispatcher(
 ) {
     private val mappedDocumentPoint = FloatArray(2)
     private val realtimeActivityThrottler = RealtimeInputActivityThrottler()
+    private var navigationInteractionActive: Boolean
+        get() = touchNavigationController.interactionCallbackActive
+        set(value) { touchNavigationController.interactionCallbackActive = value }
 
     fun onStylusPresenceChanged() {
         if (!stylusPresent() || !touchNavigationController.hasTouchNavigationStream()) return
@@ -66,7 +69,7 @@ internal class LowLatencyTouchDispatcher(
         touchNavigationController.cancelTouchNavigation(suppressUntilAllPointersUp = true)
         if (hadPendingAdmission) rollbackSpeculativeViewportTransaction()
         onTouchNavigationRejected()
-        if (wasDragging) onTouchNavigationInteractionEnd()
+        if (wasDragging || navigationInteractionActive) endNavigationInteraction()
         onViewportSettled()
     }
 
@@ -191,7 +194,7 @@ internal class LowLatencyTouchDispatcher(
                         beginSpeculativeViewportTransaction()
                     }
                     if (!wasDragging && touchNavigationController.isDragging()) {
-                        onTouchNavigationInteractionStart()
+                        beginNavigationInteraction()
                     } else if (hadStream && !wasSuppressed &&
                         touchNavigationController.navigationState() == TouchNavigationState.Suppressed
                     ) {
@@ -208,7 +211,7 @@ internal class LowLatencyTouchDispatcher(
                     val wasSuppressed = touchNavigationController.navigationState() == TouchNavigationState.Suppressed
                     val result = onApplyTouchNavigationGesture(event)
                     if (result.startedDragging) {
-                        onTouchNavigationInteractionStart()
+                        beginNavigationInteraction()
                     }
                     if (result.acceptedPendingInput) commitSpeculativeViewportTransaction()
                     if (result.rejectedPendingInput) {
@@ -267,16 +270,12 @@ internal class LowLatencyTouchDispatcher(
                     } else if (!touchNavigationController.hasTouchNavigationStream()) {
                         if (!wasDragging && flingVelocity != null) {
                             // A completed fast swipe may be accepted on UP while still pending.
-                            onTouchNavigationInteractionStart()
+                            beginNavigationInteraction()
                         }
                         if (deferPendingCommitUntilInteractionStart) commitSpeculativeViewportTransaction()
-                        if (wasDragging || flingVelocity != null) {
+                        if (wasDragging || navigationInteractionActive || flingVelocity != null) {
                             completeTouchNavigationInteraction(flingVelocity)
                         }
-                    } else if (wasDragging && !touchNavigationController.isDragging() &&
-                        !touchNavigationController.hasPendingContactAdmission()
-                    ) {
-                        completeTouchNavigationInteraction(flingVelocity)
                     }
                     return true
                 }
@@ -287,7 +286,7 @@ internal class LowLatencyTouchDispatcher(
                     touchNavigationController.cancelTouchNavigation()
                     if (hadPendingAdmission) rollbackSpeculativeViewportTransaction()
                     onTouchNavigationRejected()
-                    if (wasDragging) onTouchNavigationInteractionEnd()
+                    if (wasDragging || navigationInteractionActive) endNavigationInteraction()
                     onViewportSettled()
                     return true
                 }
@@ -652,7 +651,7 @@ internal class LowLatencyTouchDispatcher(
     }
 
     private fun completeTouchNavigationInteraction(flingVelocity: Velocity?) {
-        onTouchNavigationInteractionEnd()
+        endNavigationInteraction()
         if (flingVelocity != null && canStartViewportFling()) {
             startViewportFling(flingVelocity.x, flingVelocity.y)
         } else settleTouchNavigation()
@@ -664,12 +663,24 @@ internal class LowLatencyTouchDispatcher(
     ) {
         if (rollbackPendingInput) rollbackSpeculativeViewportTransaction()
         onTouchNavigationRejected()
-        if (wasDragging) onTouchNavigationInteractionEnd()
+        if (wasDragging || navigationInteractionActive) endNavigationInteraction()
         onViewportSettled()
     }
 
     private fun beginSpeculativeViewportTransaction() {
         beginSpeculativeViewportTransactionCallback()
+    }
+
+    private fun beginNavigationInteraction() {
+        if (navigationInteractionActive) return
+        navigationInteractionActive = true
+        onTouchNavigationInteractionStart()
+    }
+
+    private fun endNavigationInteraction() {
+        if (!navigationInteractionActive) return
+        navigationInteractionActive = false
+        onTouchNavigationInteractionEnd()
     }
 
     private fun commitSpeculativeViewportTransaction() {

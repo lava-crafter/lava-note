@@ -13,7 +13,7 @@ internal enum class HistoryHighGuardPolicy {
 
 /** Pure page-anchored planner. BASE and HIGH are the only runtime quality resources. */
 internal object HistoryTilePlanner {
-    private const val HIGH_RENDER_PADDING_PX = 32
+    internal const val HIGH_RENDER_PADDING_PX = 32
     private const val MAX_BASE_DIMENSION_PX = 2_048
 
     fun plan(

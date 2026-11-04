@@ -11,6 +11,9 @@ sealed class HistoryInvalidationScope {
     object PageMaterialization : HistoryInvalidationScope()
 
     data class StrokeMutation(
+        // Preserve every declared operation, including transient write-then-erase pairs. The
+        // frozen-scene factory validates these against the ordered, bounded mutation journal;
+        // netting IDs here would lose the region proof needed by mixed edit repair.
         val addedStrokes: List<Stroke> = emptyList(),
         val removedStrokes: List<Stroke> = emptyList(),
         /** True when history may retain old tiles and bridge the append with its vector tail. */

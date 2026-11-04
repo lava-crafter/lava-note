@@ -10,6 +10,13 @@ import android.util.Size
 import android.view.View
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageContentType
+import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.ink.PageBackgroundRenderer
+import com.lavacrafter.notes.ink.pdf.PdfBackendRenderResult
+import com.lavacrafter.notes.ink.pdf.PdfPageIdentity
+import com.lavacrafter.notes.ink.pdf.PdfRasterRequest
+import com.lavacrafter.notes.ink.pdf.PdfRasterizer
+import com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.ink.HistoryRenderRequestClass
 import com.lavacrafter.notes.ink.HistoryTileCachedEvent
@@ -51,10 +58,76 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.concurrent.TimeUnit
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class HistoryCanvasViewTest {
+    @Test
+    fun immediatePdfViewportPlanPublishesActualHighDemandWithoutUiDrainAndCancelsQueuedPlan() {
+        val context = RuntimeEnvironment.getApplication()
+        val root = File(context.cacheDir, "history-immediate-pdf-plan").apply { deleteRecursively(); mkdirs() }
+        val store = NoteContentFileStore(context, root)
+        File(store.noteDir(7L), "pdf/source.pdf").apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(1, 2, 3)) }
+        val coordinator = PdfRenderCoordinator(
+            rasterizer = object : PdfRasterizer {
+                override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean) =
+                    PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
+            }, baseCacheBytes = 8L * 1024L * 1024L, highCacheBytes = 8L * 1024L * 1024L,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+        val backgrounds = PageBackgroundRenderer(context) { _, _ -> coordinator }
+        val view = HistoryCanvasView(context, historyRenderer = FakeHistoryRenderer(), pageBackgroundRenderer = backgrounds)
+        view.initData(DrawingData())
+        view.requireCanvasRenderMotion()
+        view.onCoordinatedPdfViewportTrigger = {}
+        val layout = PageLayout.build(
+            pageContents = listOf(PageContentData(0, PageContentType.PDF, "pdf/source.pdf", sourcePageWidth = 612f, sourcePageHeight = 792f)),
+            defaultPageWidthPx = 612f, defaultPageHeightPx = 792f, pageGapPx = 0f,
+        )
+        view.noteId = 7L
+        view.pageLayout = layout
+        view.noteContentFileStore = store
+        view.canvasDimensions = Size(100, 100)
+        view.setViewportTransform(CanvasViewportTransform(10f, 0f, 0f))
+        view.viewportRect = RectF(0f, 0f, 10f, 10f)
+        view.layout(0, 0, 100, 100)
+        view.applyStoppedViewport(CanvasViewportTransform(10f, 0f, 0f), RectF(0f, 0f, 10f, 10f))
+        view.markViewportMotionStopped()
+        val contextState = coordinatorRenderContext()
+        view.applyCanvasRenderContext(contextState.copy(motion = contextState.motion.copy(
+            state = CanvasViewportMotionState.Settled, liveScale = 10f, stableScale = 10f,
+            rasterTargetScale = 10f, currentViewportRect = RectF(0f, 0f, 10f, 10f),
+        )))
+        var published = 0
+        view.onMeasurementDemandPublished = { source, _, _ -> if (source == "pdf") published++ }
+        try {
+            view.requestPdfViewportPlanFromCoordinator()
+            assertTrue(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
+            assertEquals(0, published)
+            view.requestPdfViewportPlanFromCoordinator(immediate = true)
+            assertFalse(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
+
+            val identity = PdfPageIdentity(7L, "pdf/source.pdf", 0)
+            val keys = coordinator.visibleHighKeys(identity)
+            assertTrue("actual visible PDF HIGH demand must publish synchronously: $keys", keys.isNotEmpty())
+            assertTrue("visible HIGH demand must use 10x raster target: $keys", keys.all { it.scaleBucketId.rasterScale == 10f })
+            assertEquals("measurement PDF demand callback must happen synchronously", 1, published)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("canceled queued plan must not replay", keys, coordinator.visibleHighKeys(identity))
+            assertEquals("canceled queued plan must not publish again", 1, published)
+            view.markRealtimeInputActive()
+            view.requestPdfViewportPlanFromCoordinator(immediate = true)
+            assertTrue(view.isRealtimeInputActiveForCanvasRender())
+            assertTrue("immediate publication must preserve realtime cache-miss protection", coordinator.visibleHighKeys(identity).isEmpty())
+        } finally {
+            backgrounds.close()
+            root.deleteRecursively()
+        }
+    }
+
     @Test
     fun inactiveRuntimeDoesNotRenderUntilReactivated() {
         var renderCount = 0
@@ -881,7 +954,7 @@ class HistoryCanvasViewTest {
     }
 
     @Test
-    fun eventDrivenHistoryDemandUsesSharedSettledScaleWithoutWaitingForViewDelay() {
+    fun eventDrivenHistoryDemandUsesIndependentSharedTargetWithoutWaitingForViewDelay() {
         val historyRenderer = RecordingDemandHistoryRenderer()
         val view = testHistoryCanvasView(historyRenderer = historyRenderer)
         val drawingData = DrawingData().apply {
@@ -891,7 +964,7 @@ class HistoryCanvasViewTest {
         view.layout(0, 0, 100, 100)
         val baseContext = coordinatorRenderContext()
         val context = baseContext.copy(
-            motion = baseContext.motion.copy(stableScale = 2f, liveScale = 2f),
+            motion = baseContext.motion.copy(stableScale = 1f, liveScale = 2f, rasterTargetScale = 2f),
         )
 
         view.applyCanvasRenderContext(context)
@@ -901,7 +974,8 @@ class HistoryCanvasViewTest {
         )
 
         val demandState = historyRenderer.preparedStates.single()
-        assertEquals(2f, demandState.stableRenderScale, 0f)
+        assertEquals(1f, demandState.stableRenderScale, 0f)
+        assertEquals(2f, demandState.viewportTransform.safeScale, 0f)
         assertEquals(2f, demandState.historyRenderScaleBucket ?: 0f, 0f)
         assertEquals(HistoryViewportInteraction.Settled, demandState.viewportInteraction)
         assertTrue(historyRenderer.prefetchStates.isEmpty())
@@ -986,7 +1060,7 @@ class HistoryCanvasViewTest {
     }
 
     @Test
-    fun heldFastScrollRecoversHistoryWhenSharedStopStillPointsAtPreviousViewport() {
+    fun historyDoesNotInventASeparateViewportWhenSharedSampleIsBehindLocalInputs() {
         val renderer = RecordingDemandHistoryRenderer()
         val view = testHistoryCanvasView(renderer)
         val base = coordinatorRenderContext()
@@ -1014,14 +1088,14 @@ class HistoryCanvasViewTest {
                 staleStopped, CanvasRenderEvent.ViewportChanged(staleStopped.sceneSnapshot),
             )
             assertEquals(CanvasViewportMotionState.Settled, staleStopped.motion.state)
-            assertEquals(HistoryViewportInteraction.FastPanOrFling, renderer.preparedStates.single().viewportInteraction)
-            assertEquals(liveViewport, renderer.preparedStates.single().viewportRect)
+            assertEquals(HistoryViewportInteraction.Settled, renderer.preparedStates.single().viewportInteraction)
+            assertEquals(staleStopped.motion.currentViewportRect, renderer.preparedStates.single().viewportRect)
             view.setInteracting(false) // Generic Surface has no transform; the thumb is still DOWN.
             assertTrue(view.snapshotRenderState()!!.rawInteracting)
             shadowOf(Looper.getMainLooper()).idleFor(180, TimeUnit.MILLISECONDS)
-            assertEquals(2, renderer.preparedStates.size)
-            assertEquals(HistoryViewportInteraction.Pan, renderer.preparedStates.last().viewportInteraction)
-            assertEquals(liveViewport, renderer.preparedStates.last().viewportRect)
+            assertEquals(1, renderer.preparedStates.size)
+            assertEquals(HistoryViewportInteraction.Settled, renderer.preparedStates.last().viewportInteraction)
+            assertEquals(staleStopped.motion.currentViewportRect, renderer.preparedStates.last().viewportRect)
             assertFalse(renderer.preparedStates.last().historySmallPan)
             assertEquals(pdfBefore, view.snapshotRenderState()!!.pdfMotion)
 
@@ -1361,6 +1435,37 @@ class HistoryCanvasViewTest {
         val contentChanged = checkNotNull(view.snapshotRenderState()?.preparedHistoryContentIdentity)
         assertNotSame(hiddenChanged, contentChanged)
         assertTrue(contentChanged.contentRevision > hiddenChanged.contentRevision)
+    }
+
+    @Test
+    fun trueStopAppliesRequestedScaleImmediatelyAndInvalidatesOldScaleTimer() {
+        val view = testHistoryCanvasView()
+        view.applyRenderInputs(renderInputs(DrawingData()))
+        view.setInteracting(true)
+        view.setRenderScaleBucket(6.75f)
+        assertEquals(1f, view.snapshotRenderState()!!.stableRenderScale, 0f)
+        view.markViewportMotionStopped()
+        val final = CanvasViewportTransform(10f, 0f, -1000f)
+        view.applyStoppedViewport(final, RectF(0f, 100f, 10f, 110f))
+        view.markViewportMotionStopped()
+        assertEquals(10f, getPrivateFloat(view, "requestedRenderScaleBucket"), 0f)
+        assertEquals(10f, getPrivateFloat(view, "renderScaleBucket"), 0f)
+        assertFalse(view.snapshotRenderState()!!.viewportScaleUnsettled)
+        val generation = view.currentViewportGeneration()
+        runPrivateRunnable(view, "stableRenderScaleApplyRunnable")
+        assertEquals(10f, view.snapshotRenderState()!!.stableRenderScale, 0f)
+        assertEquals(generation, view.currentViewportGeneration())
+    }
+
+    @Test
+    fun trueNavigationStopDoesNotRemoveNewRealtimeInkProtection() {
+        val view = testHistoryCanvasView()
+        view.applyRenderInputs(renderInputs(DrawingData()))
+        view.markRealtimeInputActive()
+        view.markViewportMotionStopped()
+        view.applyStoppedViewport(CanvasViewportTransform(10f, 0f, 0f), RectF(0f, 0f, 10f, 10f))
+        assertTrue(view.isRealtimeInputActiveForCanvasRender())
+        assertTrue(view.snapshotRenderState()!!.deferCacheMisses)
     }
 
     private fun renderInputs(drawingData: DrawingData): HistoryCanvasRenderInputs {
