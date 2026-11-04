@@ -78,9 +78,14 @@ class PdfStationaryConvergenceDeviceTest {
         awaitComplete(noteId, initial)
 
         // Workload B: one small pan followed by an entirely input-free convergence window.
+        // Palm-safe navigation needs sustained MOVE evidence across real frames: a whole
+        // gesture injected in one performTouchInput block is admitted as no navigation.
         surface.performTouchInput {
             down(center)
-            moveBy(Offset(0f, -96f), delayMillis = 180L)
+            moveBy(Offset(0f, -24f), delayMillis = 40L)
+        }
+        repeat(3) { surface.performTouchInput { moveBy(Offset(0f, -24f), delayMillis = 40L) } }
+        surface.performTouchInput {
             advanceEventTime(120L)
             up()
         }
