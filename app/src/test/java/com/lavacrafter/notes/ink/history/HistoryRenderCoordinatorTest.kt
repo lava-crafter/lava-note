@@ -792,6 +792,55 @@ class HistoryRenderCoordinatorTest {
     }
 
     @Test
+    fun visibleBaseThatOwnerWillNotDropIsNotAdvertisedAsReclaimableToOtherPanes() {
+        val allocator = RenderMemoryAllocator(capBytes = 4_096L)
+        fun exactHigh(owner: String, bytes: Long) = RenderMemoryAllocator.Request(
+            ownerId = owner,
+            paneId = owner,
+            documentId = "other",
+            resourceKind = RenderMemoryAllocator.ResourceKind.HIGH,
+            priority = RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH,
+            bucket = "1000",
+            demandRevision = 1L,
+            bytes = bytes,
+            residency = RenderMemoryAllocator.Residency.RESIDENT,
+            tag = owner,
+        )
+        val coordinator = HistoryRenderCoordinator(
+            rasterizer = FakeRasterizer(),
+            baseCacheBytes = 1_024L,
+            highCacheBytes = 1_024L,
+            memoryAllocator = allocator,
+            memoryOwnerId = "history-under-test",
+        )
+        val base = baseRequest(content(1L))
+        val blocker = allocator.registerConsumer("blocker")
+        val waiter = allocator.registerConsumer("waiter")
+        val unrelated = allocator.registerConsumer("unrelated")
+        try {
+            coordinator.publishDemand(baseDemand(1L, base, HistoryMutationKind.NONE))
+            assertTrue(eventually { coordinator.getBase(base.key as HistoryBaseKey) != null })
+            val historyBytes = allocator.snapshot().grantedBytes
+            assertTrue(historyBytes > 16L)
+            assertTrue(blocker.reserve(exactHigh("blocker", allocator.capBytes - historyBytes - 8L))
+                is RenderMemoryAllocator.Reservation.Granted)
+
+            // Only the visible BASE could make room, and its owner refuses to drop visible keys.
+            assertTrue(waiter.reserve(exactHigh("waiter", 16L)) is RenderMemoryAllocator.Reservation.Denied)
+
+            // That refused claim must not make the waiter the admission head for everyone else.
+            val small = unrelated.reserve(exactHigh("unrelated", 8L))
+            assertTrue("unrelated admission stalled: $small", small is RenderMemoryAllocator.Reservation.Granted)
+            assertNotNull(coordinator.getBase(base.key as HistoryBaseKey))
+        } finally {
+            coordinator.close()
+            blocker.close()
+            waiter.close()
+            unrelated.close()
+        }
+    }
+
+    @Test
     fun removalReportsImpossibleLocalRepairPeakWithoutDroppingHighOrRetrying() {
         val rasterizer = FakeRasterizer()
         val coordinator = HistoryRenderCoordinator(rasterizer, baseCacheBytes = 64,

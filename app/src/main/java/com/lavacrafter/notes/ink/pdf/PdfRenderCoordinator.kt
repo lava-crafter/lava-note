@@ -732,7 +732,7 @@ internal class PdfRenderCoordinator(
                                         resourceKindFor(job.key),
                                         RenderMemoryAllocator.Residency.RESIDENT,
                                         currentDemand.revision,
-                                    ).copy(bytes = bytes),
+                                    ).copy(bytes = bytes, reclaimable = isReclaimableLocked(job.key)),
                                 )
                                 residentLeases[job.key] = lease
                             }
@@ -1128,14 +1128,15 @@ internal class PdfRenderCoordinator(
                 else -> RenderMemoryAllocator.Priority.OLD_BUCKET
             }
             val bytes = lease.snapshot()?.bytes ?: return@forEach
+            val reclaimable = isReclaimableLocked(key)
             if (request == null) {
-                consumer.retag(lease, memoryRequestForKey(key, priority, bytes).copy(reclaimable = key !in displayProtectedKeys))
+                consumer.retag(lease, memoryRequestForKey(key, priority, bytes).copy(reclaimable = reclaimable))
             } else {
                 consumer.retag(
                     lease,
                     memoryRequest(request, priority, resourceKindFor(key),
                         RenderMemoryAllocator.Residency.RESIDENT, currentDemand.revision).copy(bytes = bytes,
-                            reclaimable = key !in displayProtectedKeys),
+                            reclaimable = reclaimable),
                 )
             }
         }
@@ -1161,12 +1162,17 @@ internal class PdfRenderCoordinator(
         tag = key.toString(),
     )
 
+    // Must match what onAllocatorReclaim will actually drop. An advertised-but-refused lease
+    // keeps another owner's waiter eligible forever and stalls every same-priority admission.
+    private fun isReclaimableLocked(key: PdfRasterKey): Boolean =
+        key !in displayProtectedKeys && key !in currentDemand.visibleKeys
+
     private fun onAllocatorReclaim(request: RenderMemoryAllocator.ReclaimRequest) {
         scope.launch {
             synchronized(lock) {
                 if (closed) return@synchronized
                 val keys = residentLeases.filterValues { it.id in request.leaseIds }.keys
-                    .filterTo(hashSetOf()) { it !in displayProtectedKeys && it !in currentDemand.visibleKeys }
+                    .filterTo(hashSetOf(), ::isReclaimableLocked)
                 if (keys.isEmpty()) return@synchronized
                 baseCache.invalidate { it in keys }
                 highCache.invalidate { it in keys }

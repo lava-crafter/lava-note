@@ -1279,18 +1279,20 @@ internal class HistoryRenderCoordinator(
                 tag = key.toString(),
             )
         }
-        consumer.retag(lease, request.copy(reclaimable = request.reclaimable &&
-            key !in displayProtectedKeys))
+        consumer.retag(lease, request.copy(reclaimable = request.reclaimable && isReclaimableLocked(key)))
     }
+
+    // Must match what onAllocatorReclaim will actually drop. An advertised-but-refused lease
+    // keeps another owner's waiter eligible forever and stalls every same-priority admission.
+    private fun isReclaimableLocked(key: HistoryRasterKey): Boolean =
+        key !in displayProtectedKeys && key !in currentDemand?.visibleKeys.orEmpty()
 
     private fun onAllocatorReclaim(request: RenderMemoryAllocator.ReclaimRequest) {
         scope.launch {
             synchronized(lock) {
                 if (closed) return@synchronized
                 val keys = request.leaseIds.mapNotNullTo(linkedSetOf()) { residentKeysByLeaseId[it] }
-                    .filterTo(linkedSetOf()) { key ->
-                        key !in displayProtectedKeys && key !in currentDemand?.visibleKeys.orEmpty()
-                    }
+                    .filterTo(linkedSetOf(), ::isReclaimableLocked)
                 if (keys.isEmpty()) return@synchronized
                 baseCache.invalidate { it in keys }
                 highCache.invalidate { it in keys }

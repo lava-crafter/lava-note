@@ -711,10 +711,10 @@ internal class BaseHighInkHistoryRenderer(
                             if (density + HistoryTileQualityContract.DENSITY_EPSILON <
                                 HistoryTileQualityContract.MIN_VISIBLE_EFFECTIVE_DENSITY
                             ) belowVisibleDensityFloorCount += 1
-                     }
-                     coordinator.acknowledgePresentationRegions(token, successfulPresentationDraws.orEmpty())
-                     successfulPresentationDraws = null
-                 }
+                        }
+                    }
+                    coordinator.acknowledgePresentationRegions(token, successfulPresentationDraws.orEmpty())
+                    successfulPresentationDraws = null
                     if (measuredDenseRects != null) {
                         val region = page.identity.documentRect.intersection(viewport)
                         measuredHighCoverageComplete = measuredHighCoverageComplete && region != null &&
