@@ -1,4 +1,6 @@
 <resources>
+    <string name="math_pages">Pages</string>
+    <string name="math_page_number">Paper %1$d</string>
     <string name="math_save_failed">Math page could not be saved. Please try again.</string>
     <string name="math_load_failed">Load failed</string>
     <string name="math_back">Back</string>

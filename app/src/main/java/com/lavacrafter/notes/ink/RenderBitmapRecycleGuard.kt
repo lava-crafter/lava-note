@@ -10,6 +10,8 @@ internal open class RenderBitmapRecycleGuard {
     private class Lifetime {
         var references = 0
         var retiring = false
+        /** Ever held by a cache, hence possibly referenced by an active draw pass. */
+        var published = false
         var lease: RenderMemoryAllocator.Lease? = null
         var onRetired: (() -> Unit)? = null
         val callbacks = ArrayList<() -> Unit>()
@@ -29,6 +31,25 @@ internal open class RenderBitmapRecycleGuard {
         val lifetime = lifetimes.getOrPut(bitmap) { Lifetime() }
         check(!lifetime.retiring) { "Cannot resurrect a retiring bitmap" }
         lifetime.references++
+        lifetime.published = true
+    }
+
+    /** Cache admission reference taken before index mutation; false for recycled or retiring output. */
+    fun tryRetain(bitmap: Bitmap): Boolean = synchronized(lock) {
+        if (bitmap.isRecycled) return@synchronized false
+        val lifetime = lifetimes.getOrPut(bitmap) { Lifetime() }
+        if (lifetime.retiring) return@synchronized false
+        lifetime.references++
+        lifetime.published = true
+        true
+    }
+
+    /** Undo a [tryRetain] whose admission failed; the producer still owns rejected-output retirement. */
+    fun dropAdmissionReference(bitmap: Bitmap) = synchronized(lock) {
+        val lifetime = checkNotNull(lifetimes[bitmap]) { "Unknown cache bitmap" }
+        check(lifetime.references > 0) { "Bitmap cache reference released twice" }
+        // Never indexed if this was the only reference: no draw pass can have selected it.
+        if (--lifetime.references == 0) lifetime.published = false
     }
 
     fun release(bitmap: Bitmap) {
@@ -70,16 +91,26 @@ internal open class RenderBitmapRecycleGuard {
         return existing
     }
 
-    fun retire(bitmap: Bitmap) {
-        val recycleNow = synchronized(lock) {
+    fun retire(bitmap: Bitmap) = retireInternal(bitmap, unadmittedOutput = false)
+
+    /**
+     * Output its producer just rejected for admission. Unless a cache alias ever held it, no draw
+     * pass can be reading it, so its charge is returned now rather than at a later draw-pass end,
+     * where the release would look like new admission capacity for retrying that same output.
+     */
+    fun retireUnadmitted(bitmap: Bitmap) = retireInternal(bitmap, unadmittedOutput = true)
+
+    private fun retireInternal(bitmap: Bitmap, unadmittedOutput: Boolean) {
+        val (recycleNow, drawable) = synchronized(lock) {
             val lifetime = lifetimes.getOrPut(bitmap) { Lifetime() }
             if (lifetime.references > 0 || lifetime.retiring) return
             lifetime.retiring = true
             lifetime.onRetired?.invoke()
             RenderAllocationProbe.retired(bitmap)
-            activeDrawPasses == 0 || bitmap.isRecycled
+            val drawable = !unadmittedOutput || lifetime.published
+            (activeDrawPasses == 0 || bitmap.isRecycled || !drawable) to drawable
         }
-        if (recycleNow) recycle(bitmap)
+        if (recycleNow) recycle(bitmap, ignoreDrawPasses = !drawable)
     }
 
     fun retiredByteCount(): Long = synchronized(lock) {
@@ -103,14 +134,14 @@ internal open class RenderBitmapRecycleGuard {
             if (activeDrawPasses == 0) lifetimes.entries.filter { it.value.retiring }.map { it.key }
             else emptyList()
         }
-        retired.forEach(::recycle)
+        retired.forEach { recycle(it) }
     }
 
-    private fun recycle(bitmap: Bitmap) {
+    private fun recycle(bitmap: Bitmap, ignoreDrawPasses: Boolean = false) {
         val callbacks = synchronized(lock) {
             val lifetime = lifetimes[bitmap] ?: return
             // A pass may have started between selecting retired work and entering recycle.
-            if (activeDrawPasses > 0 && !bitmap.isRecycled) return
+            if (!ignoreDrawPasses && activeDrawPasses > 0 && !bitmap.isRecycled) return
             if (!bitmap.isRecycled) bitmap.recycle()
             // A failed recycle must keep its charge. Never release in an unconditional finally.
             check(bitmap.isRecycled)

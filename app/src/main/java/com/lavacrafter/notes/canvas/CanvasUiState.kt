@@ -78,7 +78,6 @@ internal class CanvasToolState(private val state: CanvasUiState) {
     var regularShapeEnabled by state::regularShapeEnabled
     var selectedPenPresetId by state::selectedPenPresetId
     var selectedHighlighterPresetId by state::selectedHighlighterPresetId
-    var brushSettingsLoaded by state::brushSettingsLoaded
 }
 
 @Stable
@@ -236,7 +235,6 @@ internal class CanvasUiState(
     var selectedHighlighterPresetId by mutableStateOf(BrushPresetId.DefaultHighlighter1)
     var selectedShapeMode by mutableStateOf(ShapeToolMode.AUTO)
     var regularShapeEnabled by mutableStateOf(false)
-    var brushSettingsLoaded by mutableStateOf(false)
 
     var cursorPosition by mutableStateOf<Offset?>(null)
     var isEraserActive by mutableStateOf(false)

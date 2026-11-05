@@ -1,0 +1,44 @@
+<resources>
+    <string name="task_editor_title">Task editor</string>
+    <string name="task_editor_save">Save</string>
+    <string name="task_editor_close">Close</string>
+    <string name="task_editor_source">Source</string>
+    <string name="task_editor_preview">Preview</string>
+    <string name="task_editor_leave_title">Unsaved changes</string>
+    <string name="task_editor_leave_save">Save</string>
+    <string name="task_editor_leave_discard">Discard</string>
+    <string name="task_editor_leave_stay">Stay</string>
+    <string name="task_editor_date">Date (YYYY-MM-DD)</string>
+    <string name="task_editor_time">Time (HH:MM); leave empty for date only</string>
+    <string name="task_editor_description">Description</string><string name="task_editor_materials">Materials</string><string name="task_editor_due">Due date</string>
+    <string name="task_editor_conflicts">Conflicts: %1$s. Reloading replaces this draft.</string><string name="task_editor_reload">Reload latest</string>
+    <string name="task_editor_reload_title">Discard this draft?</string><string name="task_editor_reload_message">Reloading replaces the current edits with the latest saved task.</string>
+    <string name="task_editor_invalid_date">Enter a valid date and time (HH:MM).</string><string name="task_editor_apply_date">Apply due date</string><string name="task_editor_clear">Clear</string>
+    <string name="task_editor_existing_disabled">existing, disabled</string><string name="task_editor_disabled">disabled</string>
+    <string name="task_editor_cancel">Cancel</string><string name="task_editor_note_title">Note title</string><string name="task_editor_library_root">Library root</string><string name="task_editor_create">Create</string>
+    <string name="task_editor_leave_message">Save changes before leaving?</string>
+    <string name="task_editor_format">Format:</string><string name="task_editor_plain">Plain text</string><string name="task_editor_markdown">Markdown</string>
+    <string name="task_editor_title_label">Title</string><string name="task_editor_description_text">Description text</string><string name="task_editor_materials_text">Materials text</string>
+    <string name="task_editor_choose_target">Choose target</string><string name="task_editor_create_note">Create linked note</string><string name="task_editor_open">Open</string><string name="task_editor_unavailable">Unavailable</string><string name="task_editor_remove">Remove</string><string name="task_editor_reconnect">Reconnect</string><string name="task_editor_add_target">Add target</string>
+    <string name="task_editor_description_link">Description note</string>
+    <string name="task_editor_apply_or_clear_date">Apply or clear the due date before leaving.</string>
+    <string name="task_editor_dismiss">Dismiss</string><string name="task_editor_active">Active</string><string name="task_editor_in_trash">In Trash</string><string name="task_editor_missing">Missing</string><string name="task_editor_unsupported">Unsupported</string>
+    <string name="task_editor_saving">Saving…</string>
+    <string name="task_editor_saved">Saved</string>
+    <string name="task_editor_save_pending">Waiting to save</string>
+    <string name="task_editor_save_invalid">Fix title or date · draft kept</string>
+    <string name="task_editor_save_failed">Not saved · draft kept</string>
+    <string name="task_editor_draft_retained">Changes kept as a draft; not saved to the task yet.</string>
+    <string name="task_editor_edit">Edit</string>
+    <string name="task_editor_done">Done editing</string>
+    <string name="task_editor_calendar">Calendar</string>
+    <string name="task_editor_clock">Clock</string>
+    <string name="task_editor_complete">Complete task</string>
+    <string name="task_editor_reopen">Reopen task</string>
+    <string name="task_editor_boards">Board memberships</string>
+    <string name="task_editor_source_column">Choose source column</string>
+    <string name="task_editor_move_source">Move from board</string>
+    <string name="task_editor_remove_board">Remove from board</string>
+    <string name="task_editor_add_board">Add to board</string>
+    <string name="task_editor_transfer_board">Move to board</string>
+</resources>

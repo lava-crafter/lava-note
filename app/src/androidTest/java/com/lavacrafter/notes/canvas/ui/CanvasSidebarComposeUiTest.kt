@@ -34,6 +34,7 @@ class CanvasSidebarComposeUiTest {
                         notesContent = { androidx.compose.material3.Text("notes-content") },
                         pagesContent = { androidx.compose.material3.Text("pages-content") },
                         branchesContent = { androidx.compose.material3.Text("branches-content") },
+                        tasksContent = { androidx.compose.material3.Text("tasks-content") },
                     )
                 }
             }
@@ -42,6 +43,8 @@ class CanvasSidebarComposeUiTest {
         composeRule.onNodeWithText(composeRule.activity.getString(R.string.canvas_sidebar_notes)).assertIsSelected()
         composeRule.onNodeWithText(composeRule.activity.getString(R.string.canvas_sidebar_pages)).performClick().assertIsSelected()
         composeRule.onNodeWithText("pages-content").assertExists()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.canvas_sidebar_tasks)).performClick().assertIsSelected()
+        composeRule.onNodeWithText("tasks-content").assertExists()
     }
 
     @Test
@@ -55,6 +58,7 @@ class CanvasSidebarComposeUiTest {
                         notesContent = {},
                         pagesContent = {},
                         branchesContent = {},
+                        tasksContent = {},
                     )
                 }
             }
@@ -68,6 +72,9 @@ class CanvasSidebarComposeUiTest {
         ).assertHasClickAction()
         composeRule.onNodeWithContentDescription(
             composeRule.activity.getString(R.string.canvas_sidebar_branches),
+        ).assertHasClickAction()
+        composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(R.string.canvas_sidebar_tasks),
         ).assertHasClickAction()
     }
 }

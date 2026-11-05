@@ -34,6 +34,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 
 open class MainActivity : AppCompatActivity() {
+    private val taskShortcutRequests = Channel<Unit>(Channel.UNLIMITED)
+    private val taskShortcutRequestFlow = taskShortcutRequests.receiveAsFlow()
     private val externalPdfOpenRequests = Channel<ExternalPdfOpenRequest>(Channel.UNLIMITED)
     private val externalPdfOpenRequestFlow = externalPdfOpenRequests.receiveAsFlow()
 
@@ -66,8 +68,10 @@ open class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Log.d("LavaNote", "MainActivity: onCreate")
-        val appContainer = AppContainer(applicationContext)
+        val appContainer = (application as LavaNoteApplication).appContainer
         onAppContainerCreated(appContainer)
+        (application as LavaNoteApplication).startRetentionCleanupOnce()
+        if (savedInstanceState == null && intent.action == com.lavacrafter.notes.tasks.shortcuts.OPEN_RECENT_TASK_BOARD) taskShortcutRequests.trySend(Unit)
         val initialExternalPdfOpenRequest = intent.externalPdfOpenRequestOrNull()
         initialExternalPdfOpenRequest?.let(externalPdfOpenRequests::trySend)
 
@@ -77,6 +81,7 @@ open class MainActivity : AppCompatActivity() {
                     appContainer = appContainer,
                     windowClass = calculateLavaWindowClass(this),
                     externalPdfOpenRequests = externalPdfOpenRequestFlow,
+                    taskShortcutRequests = taskShortcutRequestFlow,
                     initialExternalPdfOpenInProgress = initialExternalPdfOpenRequest != null,
                 )
             }
@@ -89,6 +94,7 @@ open class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         enqueueExternalPdfOpenRequest(intent)
+        if (intent.action == com.lavacrafter.notes.tasks.shortcuts.OPEN_RECENT_TASK_BOARD) taskShortcutRequests.trySend(Unit)
     }
 
     /** Profile may observe startup without replacing the normal HOME navigation/UI. */

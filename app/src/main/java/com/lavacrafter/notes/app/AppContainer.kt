@@ -14,17 +14,46 @@ import com.lavacrafter.notes.library.DocumentLibraryPdfImportGateway
 import com.lavacrafter.notes.library.ExternalPdfOpenCoordinator
 import com.lavacrafter.notes.library.LibraryPdfImportCoordinator
 import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.canvas.tools.CanvasBrushController
+import com.lavacrafter.notes.canvas.tools.CanvasBrushState
 import com.lavacrafter.notes.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+private const val LAST_SWEEP_KEY = "last_sweep_at"
 
 /** Application-scoped dependencies assembled without a DI framework. */
 class AppContainer(context: Context) {
     private val applicationContext = context.applicationContext
     private val database = AppDatabase.getDatabase(applicationContext)
     val noteDao = database.noteDao()
+    val targetResolvers = com.lavacrafter.notes.data.tasks.libraryTargetResolvers(noteDao)
+    val taskDraftStore = com.lavacrafter.notes.tasks.editor.FileTaskDraftStore(
+        java.io.File(applicationContext.noBackupFilesDir, "tasks/drafts"),
+    )
+    val targetChoiceSources = com.lavacrafter.notes.references.libraryTargetChoices(noteDao)
+    val targetPresentations = com.lavacrafter.notes.references.TargetPresentations(listOf(
+        presentation(com.lavacrafter.notes.references.ObjectKinds.NOTE, com.lavacrafter.notes.R.string.reference_kind_note),
+        presentation(com.lavacrafter.notes.references.ObjectKinds.FOLDER, com.lavacrafter.notes.R.string.reference_kind_folder),
+    ))
+    private fun presentation(kind: String, label: Int) = object : com.lavacrafter.notes.references.TargetPresentationAdapter {
+        override val kind = kind
+        override fun present(target: com.lavacrafter.notes.references.ResolvedTarget) = com.lavacrafter.notes.references.PresentedTarget(
+            target.title ?: target.identity.id, applicationContext.getString(label), target.availability,
+        )
+    }
+    val taskRepository = com.lavacrafter.notes.tasks.domain.TaskRepository(
+        com.lavacrafter.notes.data.tasks.RoomTaskStore(database),
+        targets = targetResolvers,
+    )
+    val targetLifecycle = com.lavacrafter.notes.references.TargetLifecycles(
+        listOf(com.lavacrafter.notes.data.tasks.TaskTargetLifecycle(database)),
+    )
     private val workspaceRepository = WorkspaceRepository(database.workspaceDao())
+    val taskViewPreferences = com.lavacrafter.notes.tasks.DataStoreTaskViewPreferences(applicationContext)
     private val contentFileStore = NoteContentFileStore(applicationContext)
     val appPreferences = AppPreferences(applicationContext)
+    internal val canvasBrushController = CanvasBrushController(CanvasBrushState(), appPreferences)
     private val backupService = NoteLibraryBackupService(
         context = applicationContext,
         database = database,
@@ -34,10 +63,13 @@ class AppContainer(context: Context) {
         noteDao = noteDao,
         contentFileStore = contentFileStore,
         appPreferences = appPreferences,
+        database = database,
+        targetLifecycle = targetLifecycle,
     )
 
     val strokeManager = StrokeManager()
     val noteContentRepository = NoteContentRepository(applicationContext, strokeManager)
+    val mathPageStateStore = com.lavacrafter.notes.data.MathPageStateStore(noteContentRepository, workspaceRepository)
     val libraryPdfImportCoordinator = LibraryPdfImportCoordinator(
         store = libraryRepository,
         gateway = DocumentLibraryPdfImportGateway(
@@ -72,7 +104,32 @@ class AppContainer(context: Context) {
         appPreferences = appPreferences,
         backupService = backupService,
         workspaceRepository = workspaceRepository,
+        mathPageStateStore = mathPageStateStore,
+        taskRepository = taskRepository,
+        taskViewPreferences = taskViewPreferences,
+        taskTimeSignals = com.lavacrafter.notes.tasks.taskTimeSignals(applicationContext, taskRepository.time),
+        taskDraftStore = taskDraftStore,
+        targetResolvers = targetResolvers,
+        targetChoiceSources = targetChoiceSources,
+        targetPresentations = targetPresentations,
     )
+
+    private val backgroundScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO +
+        kotlinx.coroutines.CoroutineExceptionHandler { _, error -> Log.e("LavaNote", "Background app task stopped", error) })
+    fun startTaskShortcuts() {
+        backgroundScope.launch { com.lavacrafter.notes.tasks.shortcuts.observeTaskShortcuts(applicationContext, this@AppContainer) }
+    }
+
+    /** Started once per process by [com.lavacrafter.notes.LavaNoteApplication] when the app UI opens; deliberately not part of construction. */
+    fun startRetentionCleanup() {
+        val prefs = applicationContext.getSharedPreferences("retention_cleanup", Context.MODE_PRIVATE)
+        backgroundScope.launch {
+            RetentionCleanup(libraryRepository, taskRepository, taskDraftStore,
+                lastSweepAt = { if (prefs.contains(LAST_SWEEP_KEY)) prefs.getLong(LAST_SWEEP_KEY, 0L) else null },
+                saveSweepAt = { prefs.edit().putLong(LAST_SWEEP_KEY, it).apply() },
+            ).run()
+        }
+    }
 
     suspend fun publishPreview(noteId: Long, result: NotePreviewGenerationResult) {
         try {

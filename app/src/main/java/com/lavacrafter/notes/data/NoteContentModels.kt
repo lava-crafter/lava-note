@@ -19,6 +19,7 @@ limitations under the License.
 import androidx.ink.strokes.StrokeInput
 import android.graphics.RectF
 import com.lavacrafter.notes.model.PenMode
+import com.lavacrafter.notes.model.PressureResponse
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import kotlinx.serialization.Serializable
 
@@ -45,6 +46,7 @@ data class StrokeData(
     val pageIndex: Int,
     val pageId: Long = 0L,
     val coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
+    val pressureResponse: PressureResponse = PressureResponse(),
 )
 
 @Serializable
@@ -322,7 +324,24 @@ data class ImageObjectData(
     val intrinsicWidth: Int = 0,
     val intrinsicHeight: Int = 0,
     val rotationDegrees: Float = 0f,
-)
+    val crop: ImageCropRect = ImageCropRect(),
+) {
+    val fullSourceWidth: Float get() = width / crop.width
+    val fullSourceHeight: Float get() = height / crop.height
+}
+
+@Serializable
+data class ImageCropRect(
+    val left: Float = 0f,
+    val top: Float = 0f,
+    val right: Float = 1f,
+    val bottom: Float = 1f,
+) {
+    val width: Float get() = right - left
+    val height: Float get() = bottom - top
+    fun isValid(): Boolean = left.isFinite() && top.isFinite() && right.isFinite() && bottom.isFinite() &&
+        left >= 0f && top >= 0f && right <= 1f && bottom <= 1f && width > 0f && height > 0f
+}
 
 data class PageOperationResult(
     val pageContents: List<PageContentData>,

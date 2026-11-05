@@ -138,6 +138,7 @@ internal class PdfRenderCoordinator(
         val high: List<PdfBitmapSnapshot<PdfHighTileKey>>, val base: PdfBitmapSnapshot<PdfBaseKey>?,
     )
     internal data class PresentationDraw(val key: PdfRasterKey, val regions: List<QualityRect>)
+    private var ownReleaseGeneration = Long.MIN_VALUE
     private val baseCache = PdfBaseCache(baseCacheBytes, recycleGuard, ::onBaseCacheEntryRemoved)
     private val highCache = PdfHighTileCache(highCacheBytes, recycleGuard, ::onHighCacheEntryRemoved)
     private val memoryConsumer = memoryAllocator?.registerConsumer(
@@ -700,16 +701,23 @@ internal class PdfRenderCoordinator(
         probe.event(job.key, job.demandRevision, "raster-start", bytes = job.request.estimatedBytes)
         val recordTiming = BuildConfig.DEBUG && Log.isLoggable(TAG, Log.DEBUG)
         val startedNanos = if (recordTiming) SystemClock.elapsedRealtimeNanos() else 0L
-        val result = com.lavacrafter.notes.performance.NativeRasterProbe.trace(probe, job.key, job.demandRevision) { try { rasterizer.rasterize(job.request) {
-            synchronized(lock) {
-                closed || generation != renderGeneration || renderingKey != job.key || job.key !in currentDemand.requiredKeys ||
-                latestRevisionByPath[job.key.sourceRevision.canonicalPath] != job.key.sourceRevision
-            }
-        } } catch (_: OutOfMemoryError) {
-            PdfBackendRenderResult.OutOfMemory
-        } catch (error: Exception) {
-            PdfBackendRenderResult.RenderError(error)
-        } }
+        val result = try {
+            com.lavacrafter.notes.performance.NativeRasterProbe.trace(probe, job.key, job.demandRevision) { try { rasterizer.rasterize(job.request) {
+                synchronized(lock) {
+                    closed || generation != renderGeneration || renderingKey != job.key || job.key !in currentDemand.requiredKeys ||
+                    latestRevisionByPath[job.key.sourceRevision.canonicalPath] != job.key.sourceRevision
+                }
+            } } catch (_: OutOfMemoryError) {
+                PdfBackendRenderResult.OutOfMemory
+            } catch (error: Exception) {
+                PdfBackendRenderResult.RenderError(error)
+            } }
+        } catch (error: Throwable) {
+            // Any other Error still propagates, but only after the worker slot and transient lease
+            // are returned: unregisterConsumer() never reclaims a live lease.
+            complete(job, PdfBackendRenderResult.RenderError(error), generation)
+            throw error
+        }
         probe.event(
             job.key,
             job.demandRevision,
@@ -812,7 +820,7 @@ internal class PdfRenderCoordinator(
                                         resourceKindFor(job.key),
                                         RenderMemoryAllocator.Residency.RESIDENT,
                                         currentDemand.revision,
-                                    ).copy(bytes = bytes),
+                                    ).copy(bytes = bytes, reclaimable = isReclaimableLocked(job.key)),
                                 )
                                 residentLeases[job.key] = lease
                             }
@@ -833,8 +841,12 @@ internal class PdfRenderCoordinator(
                         } else {
                             probeStage = "rejected"
                             probeReason = if (leaseReady) admission.name.lowercase() else "budget"
-                            recycleGuard.retire(result.bitmap)
+                            recycleGuard.retireUnadmitted(result.bitmap)
                             releaseTransientLeaseLocked(job.key)
+                            // Both calls above return this output's own charge now; that release is
+                            // not new capacity for retrying the output it just rejected.
+                            ownReleaseGeneration = memoryAllocator?.snapshot(includeShadowAccounting = false)?.generation
+                                ?: ownReleaseGeneration
                             admissionFailureCount += 1L
                             lastAdmissionFailureReason = if (leaseReady) admission.name else "GLOBAL_BUDGET_RESIZE"
                             if (!leaseReady) {
@@ -1221,14 +1233,15 @@ internal class PdfRenderCoordinator(
                 else -> RenderMemoryAllocator.Priority.OLD_BUCKET
             }
             val bytes = lease.snapshot()?.bytes ?: return@forEach
+            val reclaimable = isReclaimableLocked(key)
             if (request == null) {
-                consumer.retag(lease, memoryRequestForKey(key, priority, bytes).copy(reclaimable = key !in displayProtectedKeys))
+                consumer.retag(lease, memoryRequestForKey(key, priority, bytes).copy(reclaimable = reclaimable))
             } else {
                 consumer.retag(
                     lease,
                     memoryRequest(request, priority, resourceKindFor(key),
                         RenderMemoryAllocator.Residency.RESIDENT, currentDemand.revision).copy(bytes = bytes,
-                            reclaimable = key !in displayProtectedKeys),
+                            reclaimable = reclaimable),
                 )
             }
         }
@@ -1254,6 +1267,11 @@ internal class PdfRenderCoordinator(
         tag = key.toString(),
     )
 
+    // Must match what onAllocatorReclaim will actually drop. An advertised-but-refused lease
+    // keeps another owner's waiter eligible forever and stalls every same-priority admission.
+    private fun isReclaimableLocked(key: PdfRasterKey): Boolean =
+        key !in displayProtectedKeys && key !in currentDemand.visibleKeys
+
     private fun onAllocatorReclaim(request: RenderMemoryAllocator.ReclaimRequest) {
         scope.launch {
             residency.cause(com.lavacrafter.notes.performance.RenderResidencyProbe.reclaimCause(
@@ -1261,7 +1279,7 @@ internal class PdfRenderCoordinator(
             synchronized(lock) {
                 if (closed) return@synchronized
                 val keys = residentLeases.filterValues { it.id in request.leaseIds }.keys
-                    .filterTo(hashSetOf()) { it !in displayProtectedKeys && it !in currentDemand.visibleKeys }
+                    .filterTo(hashSetOf(), ::isReclaimableLocked)
                 residency.reclaimRequested(request.incomingOwnerId, request.incomingTag, request.incomingPriority.name,
                     request.targetBytes, request.leaseIds.size, keys.size)
                 if (keys.isEmpty()) return@synchronized
@@ -1277,7 +1295,7 @@ internal class PdfRenderCoordinator(
         scope.launch {
             synchronized(lock) {
                 if (closed) return@synchronized
-                if (generation <= lastBudgetRetryGeneration ||
+                if (generation <= lastBudgetRetryGeneration || generation <= ownReleaseGeneration ||
                     generation <= (degradedState?.allocatorGeneration ?: Long.MIN_VALUE)) return@synchronized
                 lastBudgetRetryGeneration = generation
                 allocatorBlockedKeys.clear()

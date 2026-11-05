@@ -202,6 +202,25 @@ class HistoryBitmapCacheTest {
         cache.clear()
     }
 
+    @Test
+    fun retiringOutputIsRejectedBeforeAnyIndexOrVictimChange() {
+        val cache = HistoryBitmapCache<HistoryHighKey>(64, guard, true)
+        val resident = snapshot(key(0), bitmap())
+        cache.put(resident, emptySet())
+        val incoming = snapshot(key(1), bitmap())
+        val pass = guard.acquireDrawPass()
+        guard.retire(incoming.bitmap!!)
+
+        assertEquals(HistoryCacheAdmission.TOO_LARGE, cache.put(incoming, emptySet()))
+
+        assertEquals(1, cache.entryCount())
+        assertEquals(64L, cache.residentBytes())
+        assertFalse(resident.bitmap!!.isRecycled)
+        pass.close()
+        assertTrue(incoming.bitmap.isRecycled)
+        cache.clear()
+    }
+
     private fun key(x: Int): HistoryHighKey = HistoryHighKey(
         pageIdentity = HistoryPageIdentity(content, 1L, 0, HistoryRect(0f, 0f, 1_000f, 1_000f)),
         scaleBucket = HistoryScaleBucketId(1_000),

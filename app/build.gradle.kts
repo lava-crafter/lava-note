@@ -66,6 +66,7 @@ extensions.configure<ApplicationExtension> {
     }
 
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -153,6 +154,7 @@ kotlin {
 }
 
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     val composeBom = platform("androidx.compose:compose-bom:2026.08.00")
     val material3Version = "1.5.0-alpha26"
 
@@ -189,6 +191,11 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
     implementation("androidx.datastore:datastore-preferences:1.2.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-protobuf:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
+    implementation("org.commonmark:commonmark:0.24.0")
+    implementation("org.commonmark:commonmark-ext-gfm-tables:0.24.0")
+    implementation("org.commonmark:commonmark-ext-gfm-strikethrough:0.24.0")
+    implementation("org.commonmark:commonmark-ext-task-list-items:0.24.0")
     implementation("net.objecthunter:exp4j:0.4.8")
     implementation("io.legere:pdfiumandroid:2.0.3")
 
@@ -307,12 +314,14 @@ tasks.register<Exec>("profileCanvasPerformance") {
     commandLine(arguments)
 }
 
+val verificationPython = if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3"
+
 tasks.register<Exec>("verifyReleaseIsolation") {
     group = "verification"
     description = "Verifies that debug automation code and semantic markers are absent from release."
     dependsOn("assembleRelease", "verifyProfileIsolation")
     commandLine(
-        "python3",
+        verificationPython,
         rootProject.file("tools/device-test/verify_release_isolation.py").absolutePath,
         layout.buildDirectory.file("outputs/apk/release/app-release.apk").get().asFile.absolutePath,
         "--release",
@@ -324,7 +333,7 @@ tasks.register<Exec>("verifyProfileIsolation") {
     description = "Verifies that the profileable release-like APK excludes debug automation code."
     dependsOn("assembleProfile")
     commandLine(
-        "python3",
+        verificationPython,
         rootProject.file("tools/device-test/verify_release_isolation.py").absolutePath,
         layout.buildDirectory.file("outputs/apk/profile/app-profile.apk").get().asFile.absolutePath,
     )

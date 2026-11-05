@@ -20,40 +20,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class MathWorkspacePageSessionTest {
-    @Test
-    fun persistLatestSerializesStartedWriteAndReplacesQueuedSnapshot() = runBlocking {
-        val session = MathWorkspacePageSession()
-        val firstStarted = CompletableDeferred<Unit>()
-        val releaseFirst = CompletableDeferred<Unit>()
-        val writes = mutableListOf<List<Long>>()
-        val saver: suspend (List<MathWidget>) -> Unit = { snapshot ->
-            synchronized(writes) { writes += snapshot.map(MathWidget::id) }
-            if (snapshot.single().id == 1L) {
-                firstStarted.complete(Unit)
-                releaseFirst.await()
-            }
-        }
-
-        val first = async(Dispatchers.Default) { session.persistLatest(listOf(MathWidget(id = 1L)), saver) }
-        firstStarted.await()
-        val second = async(start = CoroutineStart.UNDISPATCHED) {
-            session.persistLatest(listOf(MathWidget(id = 2L)), saver)
-        }
-        val third = async(start = CoroutineStart.UNDISPATCHED) {
-            session.persistLatest(listOf(MathWidget(id = 3L)), saver)
-        }
-        releaseFirst.complete(Unit)
-
-        first.await()
-        second.await()
-        third.await()
-        assertEquals(listOf(listOf(1L), listOf(3L)), writes)
-    }
-
+class MathWorkspaceEditorSessionTest {
     @Test
     fun previewRequestsPublishOnlyLatestQueuedGeneration() = runBlocking {
-        val session = MathWorkspacePageSession()
+        val session = MathWorkspaceEditorSession()
         val firstStarted = CompletableDeferred<Unit>()
         val releaseFirst = CompletableDeferred<Unit>()
         val calls = mutableListOf<Int>()
@@ -89,7 +59,7 @@ class MathWorkspacePageSessionTest {
 
     @Test
     fun retirementCancelsActiveAndQueuedPreviewsWithoutReleasingGenerator() = runBlocking {
-        val session = MathWorkspacePageSession()
+        val session = MathWorkspaceEditorSession()
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         var queuedCalls = 0
@@ -110,27 +80,8 @@ class MathWorkspacePageSessionTest {
     }
 
     @Test
-    fun retirementLeavesStartedAndQueuedContentWritesDurable() = runBlocking {
-        val session = MathWorkspacePageSession()
-        val entered = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        val writes = mutableListOf<Long>()
-        val first = async { session.persistLatest(listOf(MathWidget(id = 1))) {
-            entered.complete(Unit); release.await(); writes += it.single().id
-        } }
-        entered.await()
-        val second = async(start = CoroutineStart.UNDISPATCHED) {
-            session.persistLatest(listOf(MathWidget(id = 2))) { writes += it.single().id }
-        }
-        session.retirePreview()
-        release.complete(Unit)
-        withTimeout(2_000) { first.await(); second.await() }
-        assertEquals(listOf(1L, 2L), writes)
-    }
-
-    @Test
-    fun retiredPreviewRejectsFutureRequestsButAcceptsDurableContent() = runBlocking {
-        val session = MathWorkspacePageSession()
+    fun retiredPreviewRejectsFutureRequests() = runBlocking {
+        val session = MathWorkspaceEditorSession()
         session.retirePreview(); session.retirePreview()
         var previewCalls = 0
         val result = runCatching { session.refreshPreviewLatest {
@@ -138,14 +89,11 @@ class MathWorkspacePageSessionTest {
         } }
         assertTrue(result.exceptionOrNull() is CancellationException)
         assertEquals(0, previewCalls)
-        var saved = false
-        session.persistLatest(emptyList()) { saved = true }
-        assertTrue(saved)
     }
 
     @Test
     fun cancelledGeneratorDoesNotStrandWaitersAndLiveOwnerCanRetry() = runBlocking {
-        val session = MathWorkspacePageSession()
+        val session = MathWorkspaceEditorSession()
         val result = runCatching { session.refreshPreviewLatest { throw CancellationException("generator cancelled") } }
         assertTrue(result.exceptionOrNull() is CancellationException)
         assertEquals(NotePreviewGenerationResult.Empty, withTimeout(2_000) {
@@ -155,7 +103,7 @@ class MathWorkspacePageSessionTest {
 
     @Test
     fun retiringPreviewStopsCooperativeSynchronousPageWorkAtNextBatchBoundary() = runBlocking {
-        val session = MathWorkspacePageSession()
+        val session = MathWorkspaceEditorSession()
         val entered = CountDownLatch(1)
         val resume = CountDownLatch(1)
         val rows = AtomicInteger()

@@ -146,6 +146,9 @@ PREPARE_TEST_CLASSES = (
     "com.lavacrafter.notes.automation.DeviceFixtureGuidedStylusPrepareTest",
     "com.lavacrafter.notes.automation.WorkspaceRecoveryPrepareTest",
     "com.lavacrafter.notes.automation.TrashWorkspacePrepareTest",
+    "com.lavacrafter.notes.tasks.TaskEditorProcessRecoveryTest",
+    "com.lavacrafter.notes.canvas.clipboard.ClipboardOriginalRestartPrepareTest",
+    "com.lavacrafter.notes.canvas.clipboard.ClipboardOriginalRestartAssertTest",
 )
 DEVICE_SETTING_SPECS = {
     "accelerometer_rotation": ("system", "accelerometer_rotation"),
@@ -1886,6 +1889,28 @@ def restore_device_settings(
     return all(statuses.values()) if statuses else True
 
 
+def snapshot_task_timezone(adb: str, serial: str) -> dict[str, str]:
+    zone = command(adb, serial, "shell", "getprop", "persist.sys.timezone", check=False)
+    automatic = command(adb, serial, "shell", "settings", "get", "global", "auto_time_zone", check=False)
+    if zone.returncode != 0 or automatic.returncode != 0 or not zone.stdout.strip():
+        raise RuntimeError("Cannot snapshot timezone before the task acceptance suite")
+    return {"timezone": zone.stdout.strip(), "autoTimeZone": automatic.stdout.strip()}
+
+
+def restore_task_timezone(adb: str, serial: str, original: dict[str, str]) -> dict[str, bool]:
+    # A second, host-side fence also handles test-process death before Kotlin's finally.
+    zone = command(adb, serial, "shell", "cmd", "alarm", "set-timezone", original["timezone"], check=False)
+    auto_args = ("delete", "global", "auto_time_zone") if original["autoTimeZone"] == "null" else (
+        "put", "global", "auto_time_zone", original["autoTimeZone"],
+    )
+    automatic = command(adb, serial, "shell", "settings", *auto_args, check=False)
+    actual = snapshot_task_timezone(adb, serial)
+    return {
+        "timezoneRestored": zone.returncode == 0 and actual["timezone"] == original["timezone"],
+        "autoTimeZoneRestored": automatic.returncode == 0 and actual["autoTimeZone"] == original["autoTimeZone"],
+    }
+
+
 def capture_log_tag_values(adb: str, serial: str) -> dict[str, str]:
     return {
         tag: command(adb, serial, "shell", "getprop", f"log.tag.{tag}", check=False).stdout.strip()
@@ -1950,6 +1975,15 @@ def instrumentation_args(run_id: str, suite: str, extra_args: dict[str, str] | N
         args += ["-e", "class", ",".join(PDF_MOTION_REGRESSION_TEST_CLASSES)]
     elif suite == "render-memory":
         args += ["-e", "class", ",".join(RENDER_MEMORY_TEST_CLASSES)]
+    elif suite == "tasks-phase8":
+        args += ["-e", "class", ",".join((
+            "com.lavacrafter.notes.tasks.TaskPhase8DeviceTest",
+            "com.lavacrafter.notes.tasks.TaskScaleBoardDeviceTest",
+        )), "-e", "phase8DeviceSettings", "true"]
+    elif suite == "tasks-navigation-phase8":
+        args += ["-e", "class", "com.lavacrafter.notes.tasks.TaskNavigationDeviceTest",
+                 "-e", "taskWindow", "compact", "-e", "taskFontScale", "1.8",
+                 "-e", "taskTheme", "dark", "-e", "taskVisualRun", run_id]
     elif suite == "landscape":
         args += ["-e", "class", ",".join(LANDSCAPE_TEST_CLASSES)]
     elif suite in suite_packages:
@@ -3395,13 +3429,57 @@ def run_cold_start_suite(
         return False
     command(adb, serial, "shell", "am", "force-stop", APP_PACKAGE, check=False)
     return run_instrumentation(
-        adb,
-        serial,
-        run_id,
-        assert_class,
-        artifacts / "instrumentation.txt",
+        adb, serial, run_id, assert_class, artifacts / "instrumentation.txt",
         {assert_argument: "true"},
     )
+
+
+def run_task_draft_recovery_suite(adb: str, serial: str, run_id: str, artifacts: Path) -> bool:
+    test_class = "com.lavacrafter.notes.tasks.TaskEditorProcessRecoveryTest"
+    prepare_name = "prepareDraftBeforeHostTerminatesProcess"
+    assert_name = "assertDraftAfterHostRestartsProcess"
+    cleanup_name = "cleanupFailedDraftRecovery"
+    unique_id = re.sub(r"[^a-zA-Z0-9-]", "-", run_id)[:80] or "draft-recovery"
+
+    def invoke(method: str, step: str, output: str) -> tuple[bool, str]:
+        transcript_path = artifacts / output
+        result = run_instrumentation(
+            adb, serial, run_id, f"{test_class}#{method}", transcript_path,
+            {"draftRecoveryStep": step, "draftRunId": unique_id},
+        )
+        transcript = transcript_path.read_text(encoding="utf-8") if transcript_path.exists() else ""
+        return result and "OK (1 test)" in transcript, transcript
+
+    report: dict[str, object] = {
+        "token": unique_id, "preparePID": None, "assertPID": None,
+        "distinctProcess": False, "prepareSuccess": False, "assertSuccess": False,
+        "forceStopSuccess": False, "cleanupSuccess": False, "clearBetweenSteps": False,
+    }
+    outcome = False
+    try:
+        prepare_success, prepare_log = invoke(prepare_name, "prepare", "draft-recovery-prepare.txt")
+        prepare_pid = re.search(r"PHASE3_DRAFT_PREPARED pid=(\d+)", prepare_log)
+        report["prepareSuccess"] = prepare_success and prepare_pid is not None
+        report["preparePID"] = prepare_pid.group(1) if prepare_pid else None
+        if report["prepareSuccess"]:
+            force_stop = command(adb, serial, "shell", "am", "force-stop", APP_PACKAGE, check=False)
+            report["forceStopSuccess"] = force_stop.returncode == 0
+            if report["forceStopSuccess"]:
+                assert_success, assert_log = invoke(assert_name, "assert", "instrumentation.txt")
+                assert_pid = re.search(r"PHASE3_DRAFT_RECOVERED pid=(\d+)", assert_log)
+                report["assertSuccess"] = assert_success and assert_pid is not None
+                report["assertPID"] = assert_pid.group(1) if assert_pid else None
+                report["distinctProcess"] = bool(
+                    prepare_pid and assert_pid and prepare_pid.group(1) != assert_pid.group(1)
+                )
+    finally:
+        cleanup_success, _ = invoke(cleanup_name, "cleanup", "draft-recovery-cleanup.txt")
+        report["cleanupSuccess"] = cleanup_success
+        (artifacts / "draft-recovery.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    outcome = all(report[key] for key in (
+        "prepareSuccess", "forceStopSuccess", "assertSuccess", "distinctProcess", "cleanupSuccess",
+    ))
+    return bool(outcome)
 
 
 def collect_run_as_artifacts(adb: str, serial: str, artifacts: Path) -> None:
@@ -3677,6 +3755,7 @@ def main() -> int:
     applied_device_settings: dict[str, str] = {}
     restored_device_settings = {name: False for name in DEVICE_SETTING_NAMES}
     settings_snapshot_complete = False
+    task_timezone: dict[str, str] | None = None
     uid: str | None = None
     log_file = None
     log_process = None
@@ -3693,6 +3772,9 @@ def main() -> int:
         # remains inside this outer try/finally pair.
         device_settings = snapshot_device_settings(args.adb, serial)
         settings_snapshot_complete = True
+        if args.suite == "tasks-phase8":
+            task_timezone = snapshot_task_timezone(args.adb, serial)
+            (artifacts / "task-timezone-settings.json").write_text(json.dumps({"original": task_timezone, "restored": False}, indent=2))
         write_device_settings_artifact(
             artifacts / "device-settings.json",
             orientation,
@@ -3711,12 +3793,13 @@ def main() -> int:
         prepare_device(
             args.adb,
             serial,
-            keep_screen_awake=args.suite in {"pdf-performance", *PROFILE_SUITES},
+            keep_screen_awake=args.suite in {"pdf-performance", "tasks-phase8", "task-draft-recovery", *PROFILE_SUITES},
             orientation=orientation,
             settings=device_settings,
             applied_settings=applied_device_settings,
         )
-        command(args.adb, serial, "shell", "pm", "clear", APP_PACKAGE, check=False)
+        if args.suite != "task-draft-recovery":
+            command(args.adb, serial, "shell", "pm", "clear", APP_PACKAGE, check=False)
         command(args.adb, serial, "logcat", "-c", check=False)
         uid = resolve_uid(args.adb, serial)
 
@@ -3752,6 +3835,11 @@ def main() -> int:
             if args.guided_stylus else args.suite
         )
         cold_start_suites = {
+            "clipboard-restart": (
+                "com.lavacrafter.notes.canvas.clipboard.ClipboardOriginalRestartPrepareTest",
+                "com.lavacrafter.notes.canvas.clipboard.ClipboardOriginalRestartAssertTest",
+                "clipboardRestartAssert",
+            ),
             "recovery": (
                 "com.lavacrafter.notes.automation.WorkspaceRecoveryPrepareTest",
                 "com.lavacrafter.notes.automation.MainActivityWorkspaceRecoveryE2eTest",
@@ -3789,7 +3877,9 @@ def main() -> int:
                 screen_vector_arm=getattr(args, "screen_vector_arm", None),
             )
             if profile_workload else
-            run_cold_start_suite(args.adb, serial, run_id, artifacts, *cold_start_suites[args.suite])
+            run_task_draft_recovery_suite(args.adb, serial, run_id, artifacts)
+            if args.suite == "task-draft-recovery" and not args.guided_stylus
+            else run_cold_start_suite(args.adb, serial, run_id, artifacts, *cold_start_suites[args.suite])
             if args.suite in cold_start_suites and not args.guided_stylus
             else run_instrumentation(args.adb, serial, run_id, requested_suite, artifacts / "instrumentation.txt")
         )
@@ -3846,6 +3936,16 @@ def main() -> int:
             collect_run_as_artifacts(args.adb, serial, artifacts)
         except Exception as error:
             note_error("application artifact collection", error)
+
+        if args.suite == "tasks-navigation-phase8":
+            try:
+                copied = command(args.adb, serial, "pull",
+                                 f"/sdcard/Android/data/{APP_PACKAGE}/files/phase4-visual",
+                                 str(artifacts / "navigation-visual"), check=False)
+                if copied.returncode != 0:
+                    raise RuntimeError("Task navigation screenshots could not be collected")
+            except Exception as error:
+                note_error("task navigation screenshot collection", error)
 
         if not passed and args.screenshot_on_failure:
             try:
@@ -3915,6 +4015,20 @@ def main() -> int:
             except Exception as error:
                 device_settings_restored = False
                 note_error("device settings restoration", error)
+
+        if task_timezone is not None:
+            timezone_status: dict[str, bool] = {"timezoneRestored": False, "autoTimeZoneRestored": False}
+            try:
+                timezone_status = restore_task_timezone(args.adb, serial, task_timezone)
+                if not all(timezone_status.values()):
+                    note_error("task timezone restoration", RuntimeError("timezone settings not restored"))
+            except Exception as error:
+                note_error("task timezone restoration", error)
+            device_settings_restored = device_settings_restored and all(timezone_status.values())
+            (artifacts / "task-timezone-settings.json").write_text(json.dumps({
+                "original": task_timezone, "restored": timezone_status,
+                "allRestored": all(timezone_status.values()),
+            }, indent=2))
 
         try:
             write_device_settings_artifact(

@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="canvas_crop_picture">Crop picture</string>
+    <string name="canvas_crop_done">✓ Done</string>
+    <string name="canvas_crop_cancel">✕ Cancel</string>
     <string name="canvas_note_loading_wait">The note is still loading. Please wait.</string>
     <string name="canvas_pdf_import_wait">PDF import is in progress. Please wait.</string>
     <string name="canvas_operation_wait">The current operation has not finished. Please wait.</string>
@@ -181,4 +184,13 @@
     <string name="canvas_pdf_color">Color</string>
     <string name="canvas_pdf_grayscale">Grayscale</string>
     <string name="canvas_pdf_page_preview_description">Page %1$d preview</string>
+    <string name="canvas_new_pen">New pen</string>
+    <string name="canvas_ballpoint_pen">Ballpoint Pen</string>
+    <string name="canvas_custom_pen">%1$s %2$d</string>
+    <string name="canvas_delete_pen">Delete pen</string>
+    <string name="canvas_keep_one_pen">Keep at least one pen.</string>
+    <string name="canvas_reorder_pens_hint">Touch and hold a pen, then drag to reorder.</string>
+    <string name="canvas_new_pen_type">Choose pen type</string>
+    <string name="canvas_pen_name">Pen name</string>
+    <string name="canvas_pen_name_length">1–10 characters; changes save automatically.</string>
 </resources>

@@ -1,0 +1,21 @@
+<resources>
+    <string name="task_management_title">任务管理</string><string name="task_management_boards">看板</string><string name="task_management_groups">标签组</string><string name="task_management_roles">状态角色</string>
+    <string name="task_management_rename">重命名</string><string name="task_management_delete">删除</string><string name="task_management_dates">日期</string><string name="task_management_apply">应用</string>
+    <string name="task_management_columns">可见列（编辑名称或隐藏）</string><string name="task_management_save_column">保存名称</string><string name="task_management_hide_column">隐藏</string><string name="task_management_default_column">新任务默认列键（留空表示无）</string>
+    <string name="task_management_new_board">新看板名称</string><string name="task_management_create">创建</string><string name="task_management_name">名称</string><string name="task_management_multiple">允许多选</string><string name="task_management_new_group">创建标签组</string>
+    <string name="task_management_new_tag">新标签名称</string><string name="task_management_color_optional">可选颜色</string><string name="task_management_save">保存</string><string name="task_management_disable">停用</string><string name="task_management_enable">启用</string>
+    <string name="task_management_completed">已完成标签</string><string name="task_management_default_status">默认状态标签</string>
+    <string name="task_management_single">单选（创建后类型固定）</string>
+    <string name="task_management_protected_role">禁用或删除前，请先在状态职责中选择替代标签。</string>
+    <string name="task_management_fixed_roles">全局看板和状态组身份固定；由指定的标签表示完成。</string>
+    <string name="task_management_keep">保留</string>
+    <string name="task_management_delete_message">移除此配置？不会删除任务。已被看板使用的标签组须先切换分类。</string>
+    <string name="task_management_none">无默认新建列</string>
+    <string name="task_management_fallback">未分类（始终保留）</string>
+    <string name="task_management_up">上移</string>
+    <string name="task_management_down">下移</string>
+    <string name="task_management_show_column">显示列：%1$s</string>
+    <string name="task_management_default_label">默认新建列</string>
+    <string name="task_management_undated">无截止日期</string>
+    <string name="task_management_date_input">默认日期（YYYY-MM-DD）</string>
+</resources>

@@ -17,6 +17,7 @@ limitations under the License.
 */
 
 import android.net.Uri
+import com.lavacrafter.notes.data.BrushKind
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -48,8 +49,10 @@ internal data class CanvasToolbarActions(
     val onShapesModeEnabled: () -> Unit,
     val onSelectedPenPresetIdChange: (com.lavacrafter.notes.canvas.tools.BrushPresetId) -> Unit,
     val onSelectedHighlighterPresetIdChange: (com.lavacrafter.notes.canvas.tools.BrushPresetId) -> Unit,
-    val onAddPenPreset: () -> Unit,
+    val onAddPenPreset: (BrushKind?) -> Unit,
+    val onPenPresetEdited: (com.lavacrafter.notes.canvas.tools.BrushPresetId) -> Unit = {},
     val onDeletePenPreset: (com.lavacrafter.notes.canvas.tools.BrushPresetId) -> Unit,
+    val onMovePenPreset: (com.lavacrafter.notes.canvas.tools.BrushPresetId, Int) -> Unit = { _, _ -> },
     val onEraserSizeChange: (Float) -> Unit,
     val onUndo: () -> Unit,
     val onRedo: () -> Unit,
@@ -400,8 +403,10 @@ internal fun rememberCanvasToolbarActions(
             onShapesModeEnabled = { latestRouteBindings.value.shapesModeEnabled = true },
             onSelectedPenPresetIdChange = { latestRouteBindings.value.selectedPenPresetId = it },
             onSelectedHighlighterPresetIdChange = { latestRouteBindings.value.selectedHighlighterPresetId = it },
-            onAddPenPreset = { latestRouteBindings.value.addPenPreset() },
+            onAddPenPreset = { latestRouteBindings.value.addPenPreset(it) },
+            onPenPresetEdited = { latestRouteBindings.value.markPenEdited(it) },
             onDeletePenPreset = { latestRouteBindings.value.deletePenPreset(it) },
+            onMovePenPreset = { id, targetIndex -> latestRouteBindings.value.movePenPreset(id, targetIndex) },
             onEraserSizeChange = { latestRouteBindings.value.eraserSize = it },
             onUndo = { runIfUnblocked { latestUndo.value() } },
             onRedo = { runIfUnblocked { latestRedo.value() } },

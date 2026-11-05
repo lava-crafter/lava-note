@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.lavacrafter.notes.SettingsUiState
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.app.LavaNoteTheme
@@ -24,7 +25,7 @@ class FountainPenPaletteComposeUiTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
-    fun penPanelProvidesThreeFixedPresetTypesAndColorNavigation() {
+    fun penPanelProvidesDefaultPresetTypesAndColorNavigation() {
         var openedPresetId: String? = null
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
@@ -36,8 +37,8 @@ class FountainPenPaletteComposeUiTest {
         }
 
         composeRule.onNodeWithText(text(R.string.canvas_brush_pen_1)).performClick()
-        composeRule.onNodeWithText(text(R.string.canvas_brush_pen_2)).assertIsDisplayed()
-        composeRule.onNodeWithText(text(R.string.canvas_brush_pencil)).assertIsDisplayed()
+        composeRule.onNodeWithText(text(R.string.canvas_brush_pen_2)).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(text(R.string.canvas_brush_pencil)).performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("#000000").performClick()
         assertTrue(openedPresetId != null)
     }
@@ -98,6 +99,10 @@ private fun FountainPenPalette(brushState: CanvasBrushState, onOpenColor: (com.l
         penPresets = brushState.penPresets,
         highlighterPresets = brushState.highlighterPresets,
         onOpenColor = onOpenColor,
+        onAddPenPreset = { brushState.addPenPreset(it) },
+        onPenPresetEdited = brushState::markPenEdited,
+        onDeletePenPreset = { brushState.deletePenPreset(it) },
+        onMovePenPreset = { id, index -> brushState.movePenPreset(id, index) },
         onClose = {},
     )
 }

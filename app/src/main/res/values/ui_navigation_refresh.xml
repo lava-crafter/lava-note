@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_select_notes">Select notes</string>
+    <string name="home_notes_selected">%1$d selected</string>
+    <string name="home_notes_select_all">Select current results</string>
+    <string name="home_notes_clear_selection">Clear selection</string>
+    <plurals name="home_notes_moved">
+        <item quantity="one">Moved %1$d note</item>
+        <item quantity="other">Moved %1$d notes</item>
+    </plurals>
+    <plurals name="home_notes_trashed">
+        <item quantity="one">Moved %1$d note to Trash</item>
+        <item quantity="other">Moved %1$d notes to Trash</item>
+    </plurals>
+    <plurals name="home_notes_trash_confirm">
+        <item quantity="one">Move %1$d selected note to Trash? You can restore it later.</item>
+        <item quantity="other">Move %1$d selected notes to Trash? You can restore them later.</item>
+    </plurals>
+    <string name="home_notes_batch_destination_unavailable">The destination folder is no longer available. Choose another folder.</string>
+    <string name="home_notes_batch_note_unavailable">Some selected notes are no longer available. Nothing was changed.</string>
+    <string name="home_notes_busy">Applying changes…</string>
+    <string name="task_detail_title">Task details</string>
+    <string name="task_detail_working">Applying changes…</string>
+    <string name="task_editor_save_conflict">Conflicting changes — reload to review</string>
+    <string name="task_detail_due">Due: %1$s</string>
+    <string name="task_detail_no_description">No description</string>
+    <string name="task_detail_move_column">Move to column</string>
+    <string name="task_detail_manage_boards">Manage boards</string>
+    <string name="task_feedback_completed">Task completed</string>
+    <string name="task_feedback_reopened">Task reopened</string>
+    <string name="task_feedback_copied">Task copied</string>
+    <string name="task_feedback_deleted">Task moved to Trash</string>
+    <string name="task_feedback_restored">Task restored</string>
+    <string name="task_feedback_permanently_deleted">Task permanently deleted</string>
+    <string name="task_feedback_moved">Task moved to column</string>
+    <string name="task_feedback_boards">Board membership updated</string>
+    <string name="task_feedback_board_created">Board created</string>
+</resources>

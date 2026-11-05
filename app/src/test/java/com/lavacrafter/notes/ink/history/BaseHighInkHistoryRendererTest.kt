@@ -162,6 +162,47 @@ class BaseHighInkHistoryRendererTest {
     }
 
     @Test
+    fun oneFrameAcknowledgesEveryDrawnHighTileSoRemovalTransitionFinishes() {
+        val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val deleted = testStroke(1, RectF(0f, 0f, 600f, 100f))
+        val data = DrawingData().apply {
+            strokes.addAll(listOf(deleted, testStroke(2, RectF(20f, 20f, 40f, 40f)),
+                testStroke(3, RectF(550f, 20f, 570f, 40f))))
+        }
+        val renderer = BaseHighInkHistoryRenderer(4_000_000, 4_000_000, rasterizer = HistoryRasterizer { request, canceled ->
+            if (canceled()) HistoryRasterResult.StaleOrCanceled else HistoryRasterResult.Success(
+                Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888),
+                request.page.strokesById.keys)
+        })
+        val coordinator = renderer.javaClass.getDeclaredField("coordinator").run {
+            isAccessible = true
+            get(renderer) as HistoryRenderCoordinator
+        }
+        var current = state(data, background).copy(canvasDimensions = Size(600, 100),
+            viewportRect = RectF(0f, 0f, 600f, 100f))
+        val bitmap = Bitmap.createBitmap(600, 100, Bitmap.Config.ARGB_8888)
+        try {
+            renderer.prepare(current)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            data.strokes.remove(deleted)
+            current = current.copy(contentRevision = data.contentRevision, sceneGeneration = 2,
+                historyInvalidationScope = HistoryInvalidationScope.strokesRemoved(listOf(deleted)))
+            renderer.prepare(current)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            renderer.prepare(current)
+            assertTrue("fixture must present several HIGH tiles in one page draw",
+                coordinator.committedHighKeys().size >= 2)
+            assertEquals(HistoryMutationKind.REMOVE, coordinator.highPresentation().mutationKind)
+            // A single draw of all current tiles is the replacement proof. Acknowledging only the
+            // first tile of the page leaves the transition (and its fallbacks) pinned forever.
+            renderer.render(Canvas(bitmap), current) {}
+            assertEquals(HistoryMutationKind.NONE, coordinator.highPresentation().mutationKind)
+        } finally {
+            renderer.close(); bitmap.recycle(); background.close()
+        }
+    }
+
+    @Test
     fun regionalReuseAcrossBucketsComposesOnlyTheAppendedInkAgainstCurrentSceneReference() {
         val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
         val oldStroke = testStroke(42, RectF(0f, 0f, 640f, 100f))

@@ -53,6 +53,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import com.lavacrafter.notes.data.BrushKind
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -234,6 +235,11 @@ internal fun BoxScope.CanvasToolbarLayer(
     activeStylusStroke: Boolean = false,
     horizontalDockLeadingInset: Dp = 0.dp,
     horizontalDockTrailingInset: Dp = 0.dp,
+    onAddPenPreset: (BrushKind?) -> Unit = {},
+    onPenPresetEdited: (BrushPresetId) -> Unit = {},
+    onDeletePenPreset: (BrushPresetId) -> Unit = {},
+    onMovePenPreset: (BrushPresetId, Int) -> Unit = { _, _ -> },
+    historyEditingEnabled: Boolean = true,
 ) {
     var colorEditTarget by remember { mutableStateOf<ColorEditTarget?>(null) }
     LaunchedEffect(activeMenuTool) {
@@ -269,6 +275,10 @@ internal fun BoxScope.CanvasToolbarLayer(
                 penPresets = penPresets,
                 highlighterPresets = highlighterPresets,
                 onOpenColor = { colorEditTarget = ColorEditTarget.Brush(it) },
+                onAddPenPreset = onAddPenPreset,
+                onPenPresetEdited = onPenPresetEdited,
+                onDeletePenPreset = onDeletePenPreset,
+                onMovePenPreset = onMovePenPreset,
                 onClose = { onActiveMenuToolChange(null) },
             )
         } else {
@@ -286,6 +296,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                     when (target) {
                         is ColorEditTarget.Brush -> {
                             (penPresets + highlighterPresets).firstOrNull { it.id == target.presetId }?.color = color
+                            onPenPresetEdited(target.presetId)
                             val family = if (penPresets.any { it.id == target.presetId }) {
                                 QuickColorFamily.PEN
                             } else {
@@ -300,6 +311,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                                 QuickColorFamily.HIGHLIGHTER -> highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }
                             }
                             preset?.color = color
+                            if (target.family == QuickColorFamily.PEN && preset != null) onPenPresetEdited(preset.id)
                         }
                     }
                 },
@@ -431,7 +443,10 @@ internal fun BoxScope.CanvasToolbarLayer(
             } else {
                 val color = ComposeColor(quickColorValues[colorIndex])
                 when (quickColorFamily) {
-                    QuickColorFamily.PEN -> penPresets.firstOrNull { it.id == selectedPenPresetId }?.color = color
+                    QuickColorFamily.PEN -> {
+                        penPresets.firstOrNull { it.id == selectedPenPresetId }?.color = color
+                        onPenPresetEdited(selectedPenPresetId)
+                    }
                     QuickColorFamily.HIGHLIGHTER -> highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }?.color = color
                 }
                 onQuickColorSelect(quickColorFamily, colorIndex)
@@ -638,6 +653,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_undo),
                     onClick = { performToolbarAction(ToolbarAction.UNDO) },
                     modifier = Modifier.automationTag(AutomationTags.canvasActionUndo),
+                    enabled = historyEditingEnabled,
                     buttonSize = metrics.actionSlotSize,
                     iconSize = metrics.glyphSize(),
                 )
@@ -649,6 +665,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_redo),
                     onClick = { performToolbarAction(ToolbarAction.REDO) },
                     modifier = Modifier.automationTag(AutomationTags.canvasActionRedo),
+                    enabled = historyEditingEnabled,
                     buttonSize = metrics.actionSlotSize,
                     iconSize = metrics.glyphSize(),
                 )

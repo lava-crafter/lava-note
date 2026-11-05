@@ -27,6 +27,7 @@ import android.view.MotionEvent
 import android.view.View
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.model.CanvasViewportTransform
+import com.lavacrafter.notes.data.ImageCropRect
 
 class SelectionOverlayView @JvmOverloads constructor(
     context: Context,
@@ -73,6 +74,11 @@ class SelectionOverlayView @JvmOverloads constructor(
     private var previewVisible: Boolean = false
     private var displayScale: Float = 1f
     private var edgeResizeEnabled: Boolean = true
+    private var cropFullBounds: SelectionBounds? = null
+    private var cropRect = ImageCropRect()
+    private var cropRotation = 0f
+    private var cropPageBounds: android.graphics.RectF? = null
+    private val cropShadePaint = Paint().apply { color = android.graphics.Color.argb(128, 0, 0, 0) }
     private val transformMatrix = Matrix()
     private var previewRenderer: ((Canvas) -> Unit)? = null
     private var viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f)
@@ -136,6 +142,7 @@ class SelectionOverlayView @JvmOverloads constructor(
     }
 
     fun clearSelection() {
+        cropFullBounds = null
         selectionBounds = null
         selectionTransform = SelectionTransform()
         previewBaseTransform = null
@@ -147,6 +154,12 @@ class SelectionOverlayView @JvmOverloads constructor(
     }
 
     internal fun selectionHandleScreenPoint(handle: SelectionHandle): Offset? {
+        cropFullBounds?.let { full ->
+            val point = cropHandlePoints(full)[handle] ?: return null
+            val coordinates = floatArrayOf(point.x, point.y)
+            Matrix().apply { setRotate(cropRotation, full.centerX, full.centerY) }.mapPoints(coordinates)
+            return viewportTransform.documentToScreen(Offset(coordinates[0], coordinates[1]))
+        }
         if (!edgeResizeEnabled && handle.isEdgeResizeHandle()) return null
         val bounds = selectionBounds ?: return null
         val positions = selectionHandlePositions(
@@ -192,6 +205,12 @@ class SelectionOverlayView @JvmOverloads constructor(
         canvas.save()
         canvas.concat(transformMatrix)
 
+        cropFullBounds?.let { full ->
+            drawCrop(canvas, full, strokeScale)
+            canvas.restore()
+            return
+        }
+
         if (previewVisible) {
             canvas.save()
             selectionBounds?.let { bounds ->
@@ -217,6 +236,54 @@ class SelectionOverlayView @JvmOverloads constructor(
             drawSelectionChrome(canvas, bounds, matrix, strokeScale)
         }
 
+        canvas.restore()
+    }
+
+    fun setImageCrop(fullBounds: SelectionBounds?, crop: ImageCropRect = ImageCropRect(), rotation: Float = 0f, pageBounds: android.graphics.RectF? = null) {
+        cropFullBounds = fullBounds
+        cropRect = crop
+        cropRotation = rotation
+        cropPageBounds = pageBounds
+        if (fullBounds != null) displayScale = viewportTransform.safeScale
+        invalidate()
+    }
+
+    private fun cropHandlePoints(full: SelectionBounds): Map<SelectionHandle, Offset> {
+        val left = full.left + cropRect.left * full.width
+        val right = full.left + cropRect.right * full.width
+        val top = full.top + cropRect.top * full.height
+        val bottom = full.top + cropRect.bottom * full.height
+        return mapOf(
+            SelectionHandle.TOP_LEFT to Offset(left, top),
+            SelectionHandle.TOP_CENTER to Offset((left + right) * 0.5f, top),
+            SelectionHandle.TOP_RIGHT to Offset(right, top),
+            SelectionHandle.RIGHT_CENTER to Offset(right, (top + bottom) * 0.5f),
+            SelectionHandle.BOTTOM_RIGHT to Offset(right, bottom),
+            SelectionHandle.BOTTOM_CENTER to Offset((left + right) * 0.5f, bottom),
+            SelectionHandle.BOTTOM_LEFT to Offset(left, bottom),
+            SelectionHandle.LEFT_CENTER to Offset(left, (top + bottom) * 0.5f),
+        )
+    }
+
+    private fun drawCrop(canvas: Canvas, full: SelectionBounds, strokeScale: Float) {
+        canvas.save()
+        cropPageBounds?.let { canvas.clipRect(it) }
+        canvas.rotate(cropRotation, full.centerX, full.centerY)
+        val left = full.left + cropRect.left * full.width
+        val top = full.top + cropRect.top * full.height
+        val right = full.left + cropRect.right * full.width
+        val bottom = full.top + cropRect.bottom * full.height
+        val shade = Path().apply {
+            fillType = Path.FillType.EVEN_ODD
+            addRect(full.left, full.top, full.right, full.bottom, Path.Direction.CW)
+            addRect(left, top, right, bottom, Path.Direction.CW)
+        }
+        canvas.drawPath(shade, cropShadePaint)
+        canvas.restore()
+        canvas.save()
+        canvas.rotate(cropRotation, full.centerX, full.centerY)
+        canvas.drawRect(left, top, right, bottom, selectionPaint)
+        cropHandlePoints(full).values.forEach { drawHandle(canvas, it, 7f * strokeScale) }
         canvas.restore()
     }
 

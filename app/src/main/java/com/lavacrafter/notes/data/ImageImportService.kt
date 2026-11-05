@@ -41,6 +41,7 @@ internal class ImageImportService(
         centerXOnPage: Float? = null,
         centerYOnPage: Float? = null,
         assetPolicy: ImageImportAssetPolicy = ImageImportAssetPolicy.PRESERVE_SOURCE,
+        placement: ImageObjectData? = null,
     ): ImageImportResult? = withContext(Dispatchers.IO) {
         if (pageWidthPx <= 0f || pageHeightPx <= 0f) return@withContext null
         val sourceExtension = sharedContentStore.resolveSupportedImageExtension(sourceUri)
@@ -87,12 +88,19 @@ internal class ImageImportService(
                 height = targetSize.second,
                 intrinsicWidth = dimensions.first,
                 intrinsicHeight = dimensions.second,
-            )
+            ).let { imported ->
+                if (placement == null) imported else imported.copy(
+                    width = placement.width,
+                    height = placement.height,
+                    rotationDegrees = placement.rotationDegrees,
+                    crop = placement.crop,
+                )
+            }
             val centeredImageObject = imageObject.copy(
-                xOnPage = ((centerXOnPage ?: pageWidthPx * 0.5f) - targetSize.first * 0.5f)
-                    .coerceIn(0f, (pageWidthPx - targetSize.first).coerceAtLeast(0f)),
-                yOnPage = ((centerYOnPage ?: pageHeightPx * 0.5f) - targetSize.second * 0.5f)
-                    .coerceIn(0f, (pageHeightPx - targetSize.second).coerceAtLeast(0f)),
+                xOnPage = ((centerXOnPage ?: pageWidthPx * 0.5f) - imageObject.width * 0.5f)
+                    .coerceIn(0f, (pageWidthPx - imageObject.width).coerceAtLeast(0f)),
+                yOnPage = ((centerYOnPage ?: pageHeightPx * 0.5f) - imageObject.height * 0.5f)
+                    .coerceIn(0f, (pageHeightPx - imageObject.height).coerceAtLeast(0f)),
             )
             try {
                 imageBranchStore.writeImageObjects(

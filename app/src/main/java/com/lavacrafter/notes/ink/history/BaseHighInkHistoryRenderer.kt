@@ -284,6 +284,8 @@ internal class BaseHighInkHistoryRenderer(
 
         val motionState = HistoryMotionPolicy.stateFor(state.viewportInteraction, state.deferCacheMisses)
         val motionPlan = HistoryMotionPolicy.planFor(motionState, state.historySmallPan, state.highRequiredWhileMoving)
+        // An explicit shared raster target (canvas path) is never frozen by the old stable bucket;
+        // hold-stable only applies to standalone use without one (canvas-joint-phase3.md).
         val requestedHighBucket = stableScaleBucket.select(
             requiredScale = if (mutationKind.isRemovalRepair) maxOf(state.rasterTargetScale ?: state.stableRenderScale, state.viewportTransform.safeScale)
                 else state.rasterTargetScale ?: state.stableRenderScale,

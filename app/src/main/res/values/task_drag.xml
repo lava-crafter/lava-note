@@ -1,0 +1,15 @@
+<resources>
+    <string name="task_drag_invalid">No valid drop position</string>
+    <string name="task_drag_ready">Release to move</string>
+    <string name="task_drag_move">Move / reorder</string>
+    <string name="task_drag_end">End of this partition</string>
+    <string name="task_drag_before">Before: %1$s</string>
+    <string name="task_selection_start">Select tasks</string>
+    <string name="task_selection_end">End selection</string>
+    <string name="task_selection_all">Select all visible</string>
+    <string name="task_selection_clear">Clear selection</string>
+    <string name="task_selection_count">%1$d selected / %2$d visible (includes dimmed tasks)</string>
+    <string name="task_selection_actions">Actions</string>
+    <string name="task_member_actions">Tags / boards / due date</string>
+    <string name="task_selection_toggle">Select task: %1$s</string>
+</resources>

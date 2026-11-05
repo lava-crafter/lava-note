@@ -25,6 +25,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsUiState
+import com.lavacrafter.notes.captureUiPhase1Screenshot
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.workspace.ROOT_PANE_ID
 import com.lavacrafter.notes.workspace.WorkspaceDocument
@@ -42,6 +43,10 @@ import org.junit.Rule
 import org.junit.Test
 
 class WorkspaceTabBarComposeUiTest {
+    @org.junit.Before fun prepareOrientation() {
+        com.lavacrafter.notes.prepareUiPhase2Orientation()
+        com.lavacrafter.notes.assertUiPhase2Orientation()
+    }
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
@@ -232,6 +237,10 @@ class WorkspaceTabBarComposeUiTest {
         }
 
         composeRule.onAllNodesWithTag(AutomationTags.workspaceTab(firstTabId.value)).assertCountEquals(0)
+        val reveal = composeRule.onNodeWithTag(AutomationTags.workspaceActionExpandTabs).getUnclippedBoundsInRoot()
+        assertEquals(48f, (reveal.right - reveal.left).value, 0.5f)
+        assertEquals(48f, (reveal.bottom - reveal.top).value, 0.5f)
+        captureUiPhase1Screenshot("collapsed-tab-button")
         composeRule.onNodeWithTag(AutomationTags.workspaceActionExpandTabs).assertIsDisplayed().performClick()
         composeRule.runOnIdle {
             assertEquals(false, collapsed)

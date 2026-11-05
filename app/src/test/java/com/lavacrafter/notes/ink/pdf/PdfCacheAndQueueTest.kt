@@ -204,6 +204,25 @@ class PdfCacheAndQueueTest {
         cache.clear()
     }
 
+    @Test
+    fun retiringOutputIsRejectedBeforeAnyIndexOrVictimChange() {
+        val guard = PdfBitmapRecycleGuard()
+        val cache = PdfHighTileCache(64, guard)
+        val resident = snapshot(highKey(0))
+        cache.put(resident, emptySet())
+        val incoming = snapshot(highKey(1))
+        val pass = guard.acquireDrawPass()
+        guard.retire(incoming.bitmap)
+
+        assertEquals(PdfCacheAdmission.TOO_LARGE, cache.put(incoming, emptySet()))
+
+        assertEquals(64L, cache.residentBytes())
+        assertFalse(resident.bitmap.isRecycled)
+        pass.close()
+        assertTrue(incoming.bitmap.isRecycled)
+        cache.clear()
+    }
+
     private fun highKey(x: Int) = PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), x, 0)
 
     private fun request(key: PdfRasterKey, source: File) = PdfRasterRequest(

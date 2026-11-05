@@ -86,6 +86,7 @@ internal class HistoryRenderCoordinator(
     private var classifiedActiveResidentKeys = emptySet<HistoryRasterKey>()
     private val allocatorBlockedKeys = linkedSetOf<HistoryRasterKey>()
     private var lastBudgetRetryGeneration = Long.MIN_VALUE
+    private var ownReleaseGeneration = Long.MIN_VALUE
     private val baseCache = HistoryBitmapCache<HistoryBaseKey>(
         baseCacheBytes,
         recycleGuard,
@@ -674,6 +675,9 @@ internal class HistoryRenderCoordinator(
 
     private fun enqueueMissingLocked() {
         val demand = currentDemand ?: return
+        // REPAIR_PEAK_* suspends every HistoryHighKey, not just mutationDirtyTargetKeys: a peak over the
+        // limit means not even one new tile fits, so any new HIGH raster could evict the fallback HIGH
+        // that is still being held. Intentional conservative rejection (canvas-joint-phase4.md decision A).
         demand.requiredRequests.forEach { request ->
             if (request.key is HistoryHighKey &&
                 (demand.budgetBlockedVisibleHighCount > 0 ||
@@ -740,17 +744,24 @@ internal class HistoryRenderCoordinator(
     private fun render(job: HistoryRasterQueueJob, generation: Long) {
         probe.event(job.key, job.demandRevision, "raster-start", bytes = job.request.estimatedBytes)
         if (job.key is HistoryHighKey) CanvasPerformanceMetrics.recordHistoryHighRasterStart()
-        val result = com.lavacrafter.notes.performance.NativeRasterProbe.trace(probe, job.key, job.demandRevision) { try {
-            rasterizer.rasterize(job.request) {
-                synchronized(lock) {
-                    shouldCancelRasterLocked(job, generation)
+        val result = try {
+            com.lavacrafter.notes.performance.NativeRasterProbe.trace(probe, job.key, job.demandRevision) { try {
+                rasterizer.rasterize(job.request) {
+                    synchronized(lock) {
+                        shouldCancelRasterLocked(job, generation)
+                    }
                 }
-            }
-        } catch (_: OutOfMemoryError) {
-            HistoryRasterResult.Failure
-        } catch (_: Exception) {
-            HistoryRasterResult.Failure
-        } }
+            } catch (_: OutOfMemoryError) {
+                HistoryRasterResult.Failure
+            } catch (_: Exception) {
+                HistoryRasterResult.Failure
+            } }
+        } catch (error: Throwable) {
+            // Any other Error still propagates, but only after the worker slot and transient lease
+            // are returned: unregisterConsumer() never reclaims a live lease.
+            complete(job, HistoryRasterResult.Failure, generation)
+            throw error
+        }
         probe.event(
             job.key,
             job.demandRevision,
@@ -860,8 +871,11 @@ internal class HistoryRenderCoordinator(
                         probeStage = "rejected"
                         probeReason = if (leaseReady) admission.admission.name.lowercase() else "budget"
                         admissionFailureCount += 1L
-                        result.bitmap?.let(recycleGuard::retire)
+                        result.bitmap?.let(recycleGuard::retireUnadmitted)
                         releaseTransientLeaseLocked(job.key)
+                        // Both calls above return this output's own charge now; that release is
+                        // not new capacity for retrying the output it just rejected.
+                        ownReleaseGeneration = memoryAllocator?.snapshot()?.generation ?: ownReleaseGeneration
                         if (currentRequest != null && leaseReady) failures[job.key] = demand.revision
                         if (!leaseReady) allocatorBlockedKeys += job.key
                         if (job.key is HistoryHighKey && job.key in demand.visibleHighKeys) {
@@ -1343,9 +1357,13 @@ internal class HistoryRenderCoordinator(
                 tag = key.toString(),
             )
         }
-        consumer.retag(lease, request.copy(reclaimable = request.reclaimable &&
-            key !in displayProtectedKeys))
+        consumer.retag(lease, request.copy(reclaimable = request.reclaimable && isReclaimableLocked(key)))
     }
+
+    // Must match what onAllocatorReclaim will actually drop. An advertised-but-refused lease
+    // keeps another owner's waiter eligible forever and stalls every same-priority admission.
+    private fun isReclaimableLocked(key: HistoryRasterKey): Boolean =
+        key !in displayProtectedKeys && key !in currentDemand?.visibleKeys.orEmpty()
 
     private fun onAllocatorReclaim(request: RenderMemoryAllocator.ReclaimRequest) {
         scope.launch {
@@ -1354,9 +1372,7 @@ internal class HistoryRenderCoordinator(
             synchronized(lock) {
                 if (closed) return@synchronized
                 val keys = request.leaseIds.mapNotNullTo(linkedSetOf()) { residentKeysByLeaseId[it] }
-                    .filterTo(linkedSetOf()) { key ->
-                        key !in displayProtectedKeys && key !in currentDemand?.visibleKeys.orEmpty()
-                    }
+                    .filterTo(linkedSetOf(), ::isReclaimableLocked)
                 residency.reclaimRequested(request.incomingOwnerId, request.incomingTag, request.incomingPriority.name,
                     request.targetBytes, request.leaseIds.size, keys.size)
                 if (keys.isEmpty()) return@synchronized
@@ -1383,7 +1399,7 @@ internal class HistoryRenderCoordinator(
         scope.launch {
             synchronized(lock) {
                 if (closed) return@synchronized
-                if (generation <= lastBudgetRetryGeneration ||
+                if (generation <= lastBudgetRetryGeneration || generation <= ownReleaseGeneration ||
                     generation <= (degradedState?.allocatorGeneration ?: Long.MIN_VALUE)) return@synchronized
                 lastBudgetRetryGeneration = generation
                 allocatorBlockedKeys.clear()

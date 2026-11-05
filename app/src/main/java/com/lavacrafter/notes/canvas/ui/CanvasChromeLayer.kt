@@ -72,6 +72,7 @@ internal data class CanvasToolbarUiState(
     val activeStylusStroke: Boolean = false,
     val onMoreBoundsChanged: (Rect?) -> Unit = {},
     val onSidebarToggleBoundsChanged: (Rect?) -> Unit = {},
+    val historyEditingEnabled: Boolean = true,
 ) {
     companion object {
         fun from(
@@ -212,6 +213,10 @@ internal fun BoxScope.CanvasToolbarChrome(
         selectedHighlighterPresetId = toolbarUiState.selectedHighlighterPresetId,
         onSelectedHighlighterPresetIdChange = controller.toolbarActions.onSelectedHighlighterPresetIdChange,
         penPresets = toolbarUiState.penPresets,
+        onAddPenPreset = controller.toolbarActions.onAddPenPreset,
+        onPenPresetEdited = controller.toolbarActions.onPenPresetEdited,
+        onDeletePenPreset = controller.toolbarActions.onDeletePenPreset,
+        onMovePenPreset = controller.toolbarActions.onMovePenPreset,
         highlighterPresets = toolbarUiState.highlighterPresets,
         quickColorSettings = toolbarUiState.quickColorSettings,
         onQuickColorSelect = toolbarUiState.onQuickColorSelect,
@@ -229,6 +234,7 @@ internal fun BoxScope.CanvasToolbarChrome(
         onFlushPendingShapeStrokesForModeChange = controller.mathActions.onFlushPendingShapeStrokesForModeChange,
         onUndo = controller.toolbarActions.onUndo,
         onRedo = controller.toolbarActions.onRedo,
+        historyEditingEnabled = toolbarUiState.historyEditingEnabled,
         onAddPage = controller.toolbarActions.onAddPage,
         twoFingerScrollOnlyEnabled = toolbarUiState.twoFingerScrollOnlyEnabled,
         onTwoFingerScrollOnlyChange = toolbarUiState.onTwoFingerScrollOnlyChange,

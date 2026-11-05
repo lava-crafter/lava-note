@@ -411,6 +411,8 @@ class PageBackgroundRenderer internal constructor(
             speculativeWorkAllowed = speculativeWorkAllowed,
             highRequiredWhileMoving = state.pdfMotion.highRequiredWhileMoving,
         )
+        // An explicit shared raster target (canvas path) is never frozen by the old stable bucket;
+        // hold-stable only applies to standalone use without one (canvas-joint-phase3.md).
         val normalBucket = pdfStableScaleBucket.selectForScheduling(
             requiredPhysicalScale = requiredScale,
             holdStableBucket = state.rasterTargetScale == null && motionPlan.holdStableScaleBucket,

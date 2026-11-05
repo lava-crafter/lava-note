@@ -14,12 +14,16 @@ import com.lavacrafter.notes.library.FolderRootScope
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
 import com.lavacrafter.notes.library.LibraryBackNavigation
 import com.lavacrafter.notes.library.LibraryRepository
+import com.lavacrafter.notes.library.LibraryCleanupFailure
+import com.lavacrafter.notes.library.NoteBatchException
+import com.lavacrafter.notes.library.NoteBatchFailure
 import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import com.lavacrafter.notes.library.libraryBackNavigation
 import com.lavacrafter.notes.library.toFolderRootScopeOrNull
 import com.lavacrafter.notes.library.toLibrarySelectionId
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -30,7 +34,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.receiveAsFlow
 
 class LibraryViewModel(
     private val repository: LibraryRepository,
@@ -47,6 +54,12 @@ class LibraryViewModel(
     private var hasExplicitSelection = false
     private val _sessionLanding = MutableStateFlow<HomeLanding?>(null)
     private val _folderRootScope = MutableStateFlow(FolderRootScope.HOME_FOLDER)
+    private val _trashFolderId = MutableStateFlow<Long?>(null)
+    val trashFolderId: StateFlow<Long?> = _trashFolderId.asStateFlow()
+    private val _trashFolders = MutableStateFlow<List<FolderEntity>>(emptyList())
+    val trashFolders: StateFlow<List<FolderEntity>> = _trashFolders.asStateFlow()
+    private val _operationErrors = Channel<Throwable>(Channel.BUFFERED)
+    val operationErrors = _operationErrors.receiveAsFlow()
 
     internal val homeBackNavigation: StateFlow<LibraryBackNavigation> = combine(
         _selectedFolderId,
@@ -63,16 +76,27 @@ class LibraryViewModel(
         LibraryBackNavigation.Pending,
     )
 
+    private val _noteSelection = MutableStateFlow(NoteSelectionState())
+    val noteSelection: StateFlow<NoteSelectionState> = _noteSelection.asStateFlow()
+    private val _noteBatchEvents = Channel<NoteBatchEvent>(Channel.BUFFERED)
+    val noteBatchEvents = _noteBatchEvents.receiveAsFlow()
+    private var noteSelectionScope: Pair<Long?, String>? = null
+    /** Bumped whenever the selection is discarded so a batch finishing later cannot write into the new scope. */
+    private var noteSelectionGeneration = 0
+
     private val _duplicatingFolderIds = MutableStateFlow<Set<Long>>(emptySet())
     val duplicatingFolderIds: StateFlow<Set<Long>> = _duplicatingFolderIds.asStateFlow()
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    val notes: StateFlow<List<NoteEntity>> = _selectedFolderId
-        .flatMapLatest { selection -> repository.notesForSelection(selection).onEach {
-            com.lavacrafter.notes.performance.StartupStateObservation.observer?.let { observer ->
-                observer.notesLoaded(selection.toString(), com.lavacrafter.notes.performance.StartupStateObservation.revision(it))
+    val notes: StateFlow<List<NoteEntity>> = combine(_selectedFolderId, _trashFolderId) { selected, trash -> selected to trash }
+        .flatMapLatest { (selected, trash) ->
+            if (selected == TRASH_FOLDER_ID) repository.notesForTrashFolder(trash)
+            else repository.notesForSelection(selected).onEach {
+                com.lavacrafter.notes.performance.StartupStateObservation.observer?.let { observer ->
+                    observer.notesLoaded(selected.toString(), com.lavacrafter.notes.performance.StartupStateObservation.revision(it))
+                }
             }
-        } }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -84,16 +108,37 @@ class LibraryViewModel(
 
     init {
         viewModelScope.launch {
-            val landing = appPreferences.homeLanding.first()
-            if (!hasExplicitSelection) {
-                _selectedFolderId.value = selectionAfterInitialLanding(
-                    currentSelection = _selectedFolderId.value,
-                    hasExplicitSelection = false,
-                    landing = landing,
-                )
-                landing.toFolderRootScopeOrNull()?.let { _folderRootScope.value = it }
+            repository.trashFolders.catch { failure -> _operationErrors.send(failure) }.collect { next ->
+                val previous = _trashFolders.value.associateBy { it.id }
+                val currentIds = next.mapTo(hashSetOf()) { it.id }
+                if (_selectedFolderId.value in currentIds) _selectedFolderId.value = _folderRootScope.value.selectionId
+                var selected = _trashFolderId.value
+                if (selected != null && selected !in currentIds && selected in previous) {
+                    val visited = hashSetOf<Long>()
+                    while (selected != null && selected !in currentIds && visited.add(selected)) {
+                        selected = previous[selected]?.parentId
+                    }
+                    _trashFolderId.value = selected?.takeIf { it in currentIds }
+                }
+                _trashFolders.value = next
             }
-            _sessionLanding.value = landing
+        }
+        viewModelScope.launch {
+            try {
+                val landing = appPreferences.homeLanding.first()
+                if (!hasExplicitSelection) {
+                    _selectedFolderId.value = selectionAfterInitialLanding(
+                        currentSelection = _selectedFolderId.value,
+                        hasExplicitSelection = false,
+                        landing = landing,
+                    )
+                    landing.toFolderRootScopeOrNull()?.let { _folderRootScope.value = it }
+                }
+                _sessionLanding.value = landing
+            } catch (failure: Throwable) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                _operationErrors.send(failure)
+            }
         }
     }
 
@@ -103,7 +148,25 @@ class LibraryViewModel(
             HOME_FOLDER_ID -> _folderRootScope.value = FolderRootScope.HOME_FOLDER
             null -> _folderRootScope.value = FolderRootScope.ALL_NOTES
         }
-        _selectedFolderId.value = folderId
+        _selectedFolderId.value = if (trashFolders.value.any { it.id == folderId }) _folderRootScope.value.selectionId else folderId
+        _trashFolderId.value = null
+    }
+
+    /** A navigation entry may recompose after visiting Workspace; don't reset its current child folder. */
+    fun selectInitialFolder(folderId: Long) {
+        if (!hasExplicitSelection) selectFolder(folderId)
+    }
+
+    fun selectTrashFolder(folderId: Long?) {
+        hasExplicitSelection = true
+        _selectedFolderId.value = TRASH_FOLDER_ID
+        _trashFolderId.value = folderId
+    }
+
+    fun navigateBackInTrash() {
+        val current = _trashFolderId.value ?: return
+        val parent = trashFolders.value.firstOrNull { it.id == current }?.parentId
+        _trashFolderId.value = parent?.takeIf { id -> trashFolders.value.any { it.id == id } }
     }
 
     fun navigateBackInLibrary() {
@@ -115,7 +178,7 @@ class LibraryViewModel(
 
     fun setContentMode(mode: LibraryContentMode) {
         val location = _selectedFolderId.value.toLibraryLocationKey()
-        viewModelScope.launch { appPreferences.setLibraryContentMode(location, mode) }
+        launchOperation { appPreferences.setLibraryContentMode(location, mode) }
     }
 
     fun addFolder(
@@ -124,21 +187,21 @@ class LibraryViewModel(
         iconName: String = DEFAULT_FOLDER_ICON_NAME,
         iconColor: String = DEFAULT_FOLDER_ICON_COLOR,
     ) {
-        viewModelScope.launch { repository.addFolder(name, parentId, iconName, iconColor) }
+        launchOperation { repository.addFolder(name, parentId, iconName, iconColor) }
     }
 
     fun renameFolder(folderId: Long, name: String) {
-        viewModelScope.launch { repository.renameFolder(folderId, name) }
+        launchOperation { repository.renameFolder(folderId, name) }
     }
 
     fun updateFolderAppearance(folderId: Long, iconName: String, iconColor: String) {
-        viewModelScope.launch {
+        launchOperation {
             repository.updateFolderAppearance(folderId, iconName, iconColor)
         }
     }
 
     fun moveFolder(folderId: Long, targetParentId: Long?) {
-        viewModelScope.launch { repository.moveFolder(folderId, targetParentId) }
+        launchOperation { repository.moveFolder(folderId, targetParentId) }
     }
 
     fun duplicateFolder(folderId: Long) {
@@ -147,6 +210,9 @@ class LibraryViewModel(
         viewModelScope.launch {
             try {
                 repository.duplicateFolder(folderId)
+            } catch (failure: Throwable) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                _operationErrors.send(failure)
             } finally {
                 _duplicatingFolderIds.value = _duplicatingFolderIds.value - folderId
             }
@@ -154,7 +220,7 @@ class LibraryViewModel(
     }
 
     fun deleteFolder(folder: FolderEntity) {
-        viewModelScope.launch {
+        launchOperation {
             val deletedFolderIds = repository.deleteFolderSubtree(folder.id)
             _selectedFolderId.value = selectedFolderAfterDeletion(
                 selectedFolderId = _selectedFolderId.value,
@@ -165,32 +231,155 @@ class LibraryViewModel(
     }
 
     fun createNote(title: String, folderId: Long?): Flow<Long> = flow {
-        emit(repository.createNote(title, folderId))
+        try {
+            emit(repository.createNote(title, folderId))
+        } catch (failure: Throwable) {
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            _operationErrors.send(failure)
+        }
     }
 
     fun deleteNote(note: NoteEntity) {
-        viewModelScope.launch { repository.deleteNote(note) }
+        launchOperation { repository.deleteNote(note) }
     }
 
     fun restoreNote(note: NoteEntity) {
-        viewModelScope.launch { repository.restoreNote(note) }
+        launchOperation { repository.restoreNote(note) }
+    }
+
+    fun restoreNote(note: NoteEntity, targetFolderId: Long?) = launchOperation { repository.restoreNote(note, targetFolderId) }
+    fun restoreTrashFolder(folderId: Long) = launchOperation {
+        val parentId = trashFolders.value.firstOrNull { it.id == folderId }?.parentId
+        repository.restoreFolderSubtree(folderId)
+        reconcileTrashSelection(folderId, parentId)
+    }
+    fun restoreTrashFolder(folderId: Long, targetParentId: Long?) = launchOperation {
+        val parentId = trashFolders.value.firstOrNull { it.id == folderId }?.parentId
+        repository.restoreFolderSubtree(folderId, targetParentId)
+        reconcileTrashSelection(folderId, parentId)
+    }
+    fun permanentlyDeleteTrashFolder(folderId: Long) = launchOperation {
+        val parentId = trashFolders.value.firstOrNull { it.id == folderId }?.parentId
+        repository.permanentlyDeleteFolderSubtree(folderId)
+        reconcileTrashSelection(folderId, parentId)
+    }
+
+    private fun launchOperation(block: suspend () -> Unit) {
+        viewModelScope.launch {
+            try { block() } catch (failure: Throwable) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                _operationErrors.send(failure)
+            }
+        }
+    }
+
+    fun retryCleanup(noteIds: List<Long>) = launchOperation { repository.cleanupCommittedNotes(noteIds) }
+
+    private fun reconcileTrashSelection(affectedFolderId: Long, parentId: Long?) {
+        val current = _trashFolderId.value ?: return
+        if (current != affectedFolderId && trashFolders.value.any { it.id == current }) return
+        _trashFolderId.value = parentId?.takeIf { id -> trashFolders.value.any { it.id == id } }
     }
 
     fun renameNote(note: NoteEntity, title: String) {
-        viewModelScope.launch { repository.renameNote(note, title) }
+        launchOperation { repository.renameNote(note, title) }
     }
 
     fun duplicateNote(note: NoteEntity) {
-        viewModelScope.launch { repository.duplicateNote(note) }
+        launchOperation { repository.duplicateNote(note) }
     }
 
     fun moveNote(note: NoteEntity, targetFolderId: Long?) {
-        viewModelScope.launch { repository.moveNote(note, targetFolderId) }
+        launchOperation { repository.moveNote(note, targetFolderId) }
+    }
+
+    fun startNoteSelection(noteIds: Set<Long> = emptySet()) {
+        _noteSelection.update { if (it.busy) it else it.copy(active = true, noteIds = noteIds, error = null) }
+    }
+
+    fun toggleNoteSelected(noteId: Long) {
+        _noteSelection.update {
+            if (!it.active || it.busy) it
+            else it.copy(noteIds = if (noteId in it.noteIds) it.noteIds - noteId else it.noteIds + noteId)
+        }
+    }
+
+    fun setSelectedNotes(noteIds: Set<Long>) {
+        _noteSelection.update { if (!it.active || it.busy) it else it.copy(noteIds = noteIds) }
+    }
+
+    /** Drops ids that left the visible results; skipped while a batch is committing so the count stays stable. */
+    fun retainSelectableNotes(selectableIds: Set<Long>) {
+        _noteSelection.update { state ->
+            if (state.busy || state.noteIds.all { it in selectableIds }) state
+            else state.copy(noteIds = state.noteIds.filterTo(hashSetOf()) { it in selectableIds })
+        }
+    }
+
+    fun exitNoteSelection() {
+        _noteSelection.update { if (it.busy) it else NoteSelectionState() }
+    }
+
+    fun openNoteBatch(action: NoteBatchAction?) {
+        _noteSelection.update {
+            if (it.busy || (action != null && (!it.active || it.noteIds.isEmpty()))) it
+            else it.copy(pendingAction = action, error = null)
+        }
+    }
+
+    /** Selection belongs to one folder and query; the same scope after recreation keeps it. */
+    fun syncNoteSelectionScope(folderId: Long?, query: String) {
+        val next = folderId to query
+        val previous = noteSelectionScope
+        noteSelectionScope = next
+        if (previous == null || previous == next) return
+        noteSelectionGeneration++
+        _noteSelection.update { NoteSelectionState(busy = it.busy) }
+    }
+
+    /** Runs in the caller's scope: leaving Home cancels the transaction, which rolls back. */
+    suspend fun moveSelectedNotes(targetFolderId: Long?) = runNoteBatch(NoteBatchAction.MOVE) { repository.moveNotes(it, targetFolderId) }
+
+    suspend fun trashSelectedNotes() = runNoteBatch(NoteBatchAction.TRASH) { repository.trashNotes(it) }
+
+    private suspend fun runNoteBatch(action: NoteBatchAction, block: suspend (Set<Long>) -> Int) {
+        val state = _noteSelection.value
+        if (state.busy || !state.active || state.noteIds.isEmpty()) return
+        val generation = noteSelectionGeneration
+        _noteSelection.value = state.copy(busy = true, error = null)
+        var outcome: NoteSelectionState? = null
+        try {
+            val count = block(state.noteIds)
+            if (generation == noteSelectionGeneration) outcome = NoteSelectionState()
+            _noteBatchEvents.send(NoteBatchEvent.Completed(action, count))
+        } catch (failure: Throwable) {
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            val reason = (failure as? NoteBatchException)?.failure ?: NoteBatchFailure.GENERIC
+            if (generation == noteSelectionGeneration) outcome = _noteSelection.value.copy(error = reason)
+            else _noteBatchEvents.send(NoteBatchEvent.Failed(reason))
+        } finally {
+            _noteSelection.update { (outcome ?: it).copy(busy = false) }
+        }
     }
 
     fun copyNoteToFolder(note: NoteEntity, targetFolderId: Long?) {
-        viewModelScope.launch { repository.copyNoteToFolder(note, targetFolderId) }
+        launchOperation { repository.copyNoteToFolder(note, targetFolderId) }
     }
+}
+
+enum class NoteBatchAction { MOVE, TRASH }
+
+data class NoteSelectionState(
+    val active: Boolean = false,
+    val noteIds: Set<Long> = emptySet(),
+    val pendingAction: NoteBatchAction? = null,
+    val busy: Boolean = false,
+    val error: NoteBatchFailure? = null,
+)
+
+sealed interface NoteBatchEvent {
+    data class Completed(val action: NoteBatchAction, val count: Int) : NoteBatchEvent
+    data class Failed(val failure: NoteBatchFailure) : NoteBatchEvent
 }
 
 private fun Long?.toLibraryLocationKey(): LibraryLocationKey = when (this) {

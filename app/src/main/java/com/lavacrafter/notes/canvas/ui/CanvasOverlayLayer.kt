@@ -40,8 +40,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -51,8 +52,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ViewSidebar
 import androidx.compose.material.icons.filled.Description
@@ -93,6 +92,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.NotePdfPagePainter
@@ -270,11 +271,16 @@ internal fun BoxScope.CanvasOverlayLayer(
     onCreateNoteBranchFromCurrent: (String) -> Unit,
     onCreateEmptyNoteBranch: (String) -> Unit,
     notesContent: (@Composable () -> Unit)? = null,
+    tasksContent: (@Composable () -> Unit)? = null,
     showSidebarToggle: Boolean = true,
     readingModeActive: Boolean = false,
     workspaceSidebarState: CanvasSidebarHostState? = null,
     onWorkspaceSidebarContent: (CanvasSidebarContent?) -> Unit = {},
     onSidebarToggleBoundsChanged: (androidx.compose.ui.geometry.Rect?) -> Unit = {},
+    imageCropActive: Boolean = false,
+    onCropImage: (() -> Unit)? = null,
+    onCompleteImageCrop: () -> Unit = {},
+    onCancelImageCrop: () -> Unit = {},
 ) {
     val pageLayout = state.pageLayout
     val pageCount = state.pageCount
@@ -299,6 +305,11 @@ internal fun BoxScope.CanvasOverlayLayer(
     val activeNoteBranchId = state.activeNoteBranchId
     val branchActionInFlight = state.branchActionInFlight
     val noteContentFileStore = state.noteContentFileStore
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    Box(Modifier.fillMaxSize().onSizeChanged { viewportSize = it })
+    val currentPageId = pageLayout?.let {
+        currentVisiblePage(it, viewportTransform, viewportScale, viewportSize.width.toFloat(), viewportSize.height.toFloat())?.pageId
+    }
     var localSidebarMode by remember {
         mutableStateOf(if (notesContent != null) CanvasSidebarMode.Notes else CanvasSidebarMode.Pages)
     }
@@ -306,6 +317,7 @@ internal fun BoxScope.CanvasOverlayLayer(
     val sidebarContent: CanvasSidebarContent = {
         CanvasSidebarLayer(
             state = state,
+            currentPageId = currentPageId,
             sidebarVisible = workspaceSidebarState?.visible ?: state.sidebarVisible,
             keepSidebarComposed = workspaceSidebarState?.keepComposed ?: state.keepSidebarComposed,
             sidebarMode = workspaceSidebarState?.mode ?: localSidebarMode,
@@ -313,6 +325,7 @@ internal fun BoxScope.CanvasOverlayLayer(
                 if (workspaceSidebarState != null) workspaceSidebarState.mode = mode else localSidebarMode = mode
             },
             notesContent = notesContent,
+            tasksContent = tasksContent,
             onPageSelected = onPageSelected,
             onInsertPageAfter = onInsertPageAfter,
             onDuplicatePage = onDuplicatePage,
@@ -411,7 +424,7 @@ internal fun BoxScope.CanvasOverlayLayer(
         }
     }
 
-    if (!readingModeActive && selectionMenuVisible && selectionMenuAnchor != null) {
+    if (!readingModeActive && (selectionMenuVisible || imageCropActive) && selectionMenuAnchor != null) {
         ConstrainedSelectionActionMenu(
             anchor = selectionMenuAnchor,
             onCutSelection = onCutSelection,
@@ -420,10 +433,14 @@ internal fun BoxScope.CanvasOverlayLayer(
             pasteEnabled = selectionPasteEnabled,
             onDeleteSelection = onDeleteSelection,
             onOpenSelectedMathEmbedSource = onOpenSelectedMathEmbedSource,
+            onCropImage = onCropImage,
+            imageCropActive = imageCropActive,
+            onCompleteImageCrop = onCompleteImageCrop,
+            onCancelImageCrop = onCancelImageCrop,
         )
     }
 
-    if (!readingModeActive && pasteMenuState != null) {
+    if (!readingModeActive && !imageCropActive && pasteMenuState != null) {
         CanvasPasteContextMenu(
             state = pasteMenuState,
             onPaste = onPasteFromContextMenu,
@@ -559,6 +576,10 @@ internal fun BoxScope.ConstrainedSelectionActionMenu(
     pasteEnabled: Boolean,
     onDeleteSelection: () -> Unit,
     onOpenSelectedMathEmbedSource: (() -> Unit)? = null,
+    onCropImage: (() -> Unit)? = null,
+    imageCropActive: Boolean = false,
+    onCompleteImageCrop: () -> Unit = {},
+    onCancelImageCrop: () -> Unit = {},
 ) {
     val density = LocalDensity.current
     var menuSize by remember { mutableStateOf(IntSize.Zero) }
@@ -567,6 +588,7 @@ internal fun BoxScope.ConstrainedSelectionActionMenu(
         val viewportHeightPx = with(density) { maxHeight.toPx() }
         val marginPx = with(density) { 8.dp.toPx() }
         val gapPx = with(density) { 12.dp.toPx() }
+        val menuMaxWidth = (maxWidth - 16.dp).coerceAtLeast(0.dp)
         val menuOffset = selectionMenuOffset(
             anchor = anchor,
             overlayWidth = menuSize.width.toFloat(),
@@ -592,14 +614,30 @@ internal fun BoxScope.ConstrainedSelectionActionMenu(
                 tonalElevation = 3.dp,
                 shadowElevation = 6.dp,
             ) {
-                Row(modifier = Modifier.padding(horizontal = 4.dp)) {
-                    TextButton(onClick = onCutSelection) { Text(stringResource(R.string.canvas_cut)) }
-                    TextButton(onClick = onCopySelection) { Text(stringResource(R.string.canvas_copy)) }
-                    TextButton(enabled = pasteEnabled, onClick = onPasteSelection) { Text(stringResource(R.string.canvas_paste)) }
-                    onOpenSelectedMathEmbedSource?.let { onOpenSource ->
-                        TextButton(onClick = onOpenSource) { Text(stringResource(R.string.canvas_open_source_workspace)) }
+                FlowRow(modifier = Modifier.widthIn(max = menuMaxWidth).padding(horizontal = 4.dp)) {
+                    if (imageCropActive) {
+                        TextButton(onClick = onCompleteImageCrop, modifier = Modifier.testTag("image-crop-done")) {
+                            Text(stringResource(R.string.canvas_crop_done))
+                        }
+                        TextButton(onClick = onCancelImageCrop, modifier = Modifier.testTag("image-crop-cancel")) {
+                            Text(stringResource(R.string.canvas_crop_cancel))
+                        }
+                    } else {
+                        TextButton(onClick = onCutSelection) { Text(stringResource(R.string.canvas_cut)) }
+                        TextButton(onClick = onCopySelection) { Text(stringResource(R.string.canvas_copy)) }
+                        TextButton(enabled = pasteEnabled, onClick = onPasteSelection) { Text(stringResource(R.string.canvas_paste)) }
+                        onOpenSelectedMathEmbedSource?.let { onOpenSource ->
+                            TextButton(onClick = onOpenSource) { Text(stringResource(R.string.canvas_open_source_workspace)) }
+                        }
+                        Row {
+                            onCropImage?.let { onCrop ->
+                                TextButton(onClick = onCrop, modifier = Modifier.testTag("image-crop")) {
+                                    Text(stringResource(R.string.canvas_crop_picture))
+                                }
+                            }
+                            TextButton(onClick = onDeleteSelection) { Text(stringResource(R.string.canvas_delete)) }
+                        }
                     }
-                    TextButton(onClick = onDeleteSelection) { Text(stringResource(R.string.canvas_delete)) }
                 }
             }
         }
@@ -609,11 +647,13 @@ internal fun BoxScope.ConstrainedSelectionActionMenu(
 @Composable
 internal fun BoxScope.CanvasSidebarLayer(
     state: CanvasOverlayUiState,
+    currentPageId: Long?,
     sidebarVisible: Boolean,
     keepSidebarComposed: Boolean,
     sidebarMode: CanvasSidebarMode,
     onSidebarModeChange: (CanvasSidebarMode) -> Unit,
     notesContent: (@Composable () -> Unit)?,
+    tasksContent: (@Composable () -> Unit)?,
     onPageSelected: (Int) -> Unit,
     onInsertPageAfter: (pageId: Long, pageIndex: Int) -> Unit,
     onDuplicatePage: (pageId: Long, pageIndex: Int) -> Unit,
@@ -662,10 +702,12 @@ internal fun BoxScope.CanvasSidebarLayer(
                     mode = sidebarMode,
                     onModeChange = onSidebarModeChange,
                     notesContent = notesContent ?: {},
+                    tasksContent = tasksContent ?: {},
                     pagesContent = {
                         if (sidebarVisible && sidebarMode == CanvasSidebarMode.Pages) {
                             PageThumbnailList(
                                 pageLayout = state.pageLayout,
+                                currentPageId = currentPageId,
                                 drawingData = state.drawingData,
                                 canvasConfig = state.canvasConfig,
                                 noteId = state.noteId,
@@ -768,6 +810,18 @@ private fun currentPageLabel(
     viewportWidthPx: Float,
     viewportHeightPx: Float,
 ): String? {
+    val currentPage = currentVisiblePage(pageLayout, viewportTransform, viewportScale, viewportWidthPx, viewportHeightPx) ?: return null
+    return "${currentPage.index + 1}/${pageCount.coerceAtLeast(1)}"
+}
+
+internal fun currentVisiblePage(
+    pageLayout: PageLayout,
+    viewportTransform: CanvasViewportTransform,
+    viewportScale: Float,
+    viewportWidthPx: Float,
+    viewportHeightPx: Float,
+): PageSpec? {
+    if (viewportWidthPx <= 0 || viewportHeightPx <= 0) return null
     val safeScale = viewportScale.coerceAtLeast(0.001f)
     val visibleDocumentRect = RectF(
         viewportTransform.screenOriginDocumentX.toFloat(),
@@ -779,19 +833,19 @@ private fun currentPageLabel(
     if (visiblePages.isEmpty()) {
         return null
     }
-    val currentPage = visiblePages.maxByOrNull { spec ->
+    return visiblePages.maxByOrNull { spec ->
         val pageLeft = pageLayout.pageLeft(spec)
         val pageRight = pageLeft + spec.widthPx
         val overlapWidth = (pageRight.coerceAtMost(visibleDocumentRect.right) - pageLeft.coerceAtLeast(visibleDocumentRect.left)).coerceAtLeast(0f)
         val overlapHeight = (spec.bottomPx.coerceAtMost(visibleDocumentRect.bottom) - spec.topPx.coerceAtLeast(visibleDocumentRect.top)).coerceAtLeast(0f)
         overlapWidth * overlapHeight
-    } ?: return null
-    return "${currentPage.index + 1}/${pageCount.coerceAtLeast(1)}"
+    }
 }
 
 @Composable
-private fun PageThumbnailList(
+internal fun PageThumbnailList(
     pageLayout: PageLayout?,
+    currentPageId: Long?,
     drawingData: DrawingData,
     canvasConfig: CanvasConfig,
     noteId: Long,
@@ -854,73 +908,74 @@ private fun PageThumbnailList(
         onDismiss = { editDefaults = false },
     )
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = PaddingValues(vertical = 8.dp)
-    ) {
-        item {
-            LavaCard(
-                modifier = Modifier.fillMaxWidth(),
-                onClick = { editDefaults = true },
-                enabled = !pageActionInFlight,
-                contentDescription = stringResource(R.string.canvas_new_page_defaults),
-            ) {
-                Text(
-                    text = stringResource(R.string.canvas_new_page_defaults),
-                    style = MaterialTheme.typography.labelLarge,
+    val specsById = pageLayout.pageSpecs.associateBy { it.pageId }
+    androidx.compose.runtime.key(noteId, activeNoteBranchId) {
+        PageThumbnailColumn(
+            pageIds = pageLayout.pageSpecs.map { it.pageId }, currentPageId = currentPageId,
+            header = {
+                LavaCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { editDefaults = true },
+                    enabled = !pageActionInFlight,
+                    contentDescription = stringResource(R.string.canvas_new_page_defaults),
+                ) {
+                    Text(
+                        text = stringResource(R.string.canvas_new_page_defaults),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            },
+        ) { pageId ->
+                val spec = specsById.getValue(pageId)
+                PageThumbnailItem(
+                    spec = spec,
+                    pageLayout = pageLayout,
+                    drawingData = drawingData,
+                    canvasConfig = canvasConfig,
+                    noteId = noteId,
+                    pageContents = pageContents,
+                    imageObjects = imageObjects,
+                    mathWidgets = mathWidgets,
+                    mathRenderConfig = mathRenderConfig,
+                    activeNoteBranchId = activeNoteBranchId,
+                    noteContentFileStore = noteContentFileStore,
+                    onPageSelected = onPageSelected,
+                    pageContent = pageContentById[spec.pageId],
+                    pageActionInFlight = pageActionInFlight,
+                    isDragged = draggedPageId == spec.pageId,
+                    isCurrent = currentPageId == spec.pageId,
+                    isDropTarget = dropTargetPageId == spec.pageId && draggedPageId != spec.pageId,
+                    onBoundsChanged = { thumbnailBounds[spec.pageId] = it },
+                    onDragStart = { startY ->
+                        draggedPageId = spec.pageId
+                        dropTargetPageId = spec.pageId
+                        thumbnailBounds[spec.pageId]?.let { bounds ->
+                            dropTargetPageId = nearestPageIdForY(thumbnailBounds, bounds.top + startY)
+                        }
+                    },
+                    onDrag = { startY, dragY ->
+                        thumbnailBounds[spec.pageId]?.let { bounds ->
+                            dropTargetPageId = nearestPageIdForY(thumbnailBounds, bounds.top + startY + dragY)
+                        }
+                    },
+                    onDragEnd = {
+                        val sourceId = draggedPageId
+                        val targetId = dropTargetPageId
+                        val targetSpec = pageLayout.pageSpecById(targetId ?: -1L)
+                        if (sourceId != null && targetId != null && sourceId != targetId && targetSpec != null) {
+                            onMovePageAfter(sourceId, spec.index, targetId, targetSpec.index)
+                        }
+                        draggedPageId = null
+                        dropTargetPageId = null
+                    },
+                    onDragCancel = {
+                        draggedPageId = null
+                        dropTargetPageId = null
+                    },
+                    onInsertAfter = { onInsertPageAfter(spec.pageId, spec.index) },
+                    onDuplicate = { onDuplicatePage(spec.pageId, spec.index) },
+                    onDelete = { deleteTargetId = spec.pageId },
                 )
-            }
-        }
-        items(pageLayout.pageSpecs, key = { it.pageId }) { spec ->
-            PageThumbnailItem(
-                spec = spec,
-                pageLayout = pageLayout,
-                drawingData = drawingData,
-                canvasConfig = canvasConfig,
-                noteId = noteId,
-                pageContents = pageContents,
-                imageObjects = imageObjects,
-                mathWidgets = mathWidgets,
-                mathRenderConfig = mathRenderConfig,
-                activeNoteBranchId = activeNoteBranchId,
-                noteContentFileStore = noteContentFileStore,
-                onPageSelected = onPageSelected,
-                pageContent = pageContentById[spec.pageId],
-                pageActionInFlight = pageActionInFlight,
-                isDragged = draggedPageId == spec.pageId,
-                isDropTarget = dropTargetPageId == spec.pageId && draggedPageId != spec.pageId,
-                onBoundsChanged = { thumbnailBounds[spec.pageId] = it },
-                onDragStart = { startY ->
-                    draggedPageId = spec.pageId
-                    dropTargetPageId = spec.pageId
-                    thumbnailBounds[spec.pageId]?.let { bounds ->
-                        dropTargetPageId = nearestPageIdForY(thumbnailBounds, bounds.top + startY)
-                    }
-                },
-                onDrag = { startY, dragY ->
-                    thumbnailBounds[spec.pageId]?.let { bounds ->
-                        dropTargetPageId = nearestPageIdForY(thumbnailBounds, bounds.top + startY + dragY)
-                    }
-                },
-                onDragEnd = {
-                    val sourceId = draggedPageId
-                    val targetId = dropTargetPageId
-                    val targetSpec = pageLayout.pageSpecById(targetId ?: -1L)
-                    if (sourceId != null && targetId != null && sourceId != targetId && targetSpec != null) {
-                        onMovePageAfter(sourceId, spec.index, targetId, targetSpec.index)
-                    }
-                    draggedPageId = null
-                    dropTargetPageId = null
-                },
-                onDragCancel = {
-                    draggedPageId = null
-                    dropTargetPageId = null
-                },
-                onInsertAfter = { onInsertPageAfter(spec.pageId, spec.index) },
-                onDuplicate = { onDuplicatePage(spec.pageId, spec.index) },
-                onDelete = { deleteTargetId = spec.pageId },
-            )
         }
     }
 }
@@ -942,6 +997,7 @@ private fun PageThumbnailItem(
     pageContent: PageContentData?,
     pageActionInFlight: Boolean,
     isDragged: Boolean,
+    isCurrent: Boolean,
     isDropTarget: Boolean,
     onBoundsChanged: (androidx.compose.ui.geometry.Rect) -> Unit,
     onDragStart: (Float) -> Unit,
@@ -1011,6 +1067,8 @@ private fun PageThumbnailItem(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .testTag("page-thumbnail:${spec.pageId}")
+            .semantics { selected = isCurrent }
             .onGloballyPositioned { onBoundsChanged(it.boundsInParent()) }
             .pointerInput(spec.pageId, pageActionInFlight) {
                 var startY = 0f
@@ -1041,8 +1099,8 @@ private fun PageThumbnailItem(
                 .height(120.dp * (spec.heightPx / spec.widthPx))
                 .background(ComposeColor(0xFFF0F0F0), MaterialTheme.shapes.extraSmall)
                 .border(
-                    if (isDropTarget) 3.dp else 1.dp,
-                    if (isDropTarget) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                    if (isDropTarget || isCurrent) 3.dp else 1.dp,
+                    if (isDropTarget || isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
                     MaterialTheme.shapes.extraSmall,
                 ),
             contentAlignment = Alignment.Center

@@ -143,6 +143,71 @@ class CanvasBrushStateTest {
         assertEquals(184, Color.alpha(brush.color))
     }
 
+    @Test
+    fun newPenCopiesLastEditedPenRatherThanCurrentSelectionIncludingColorAndPressure() {
+        val state = CanvasBrushState()
+        val source = state.penPresets[2]
+        source.color = androidx.compose.ui.graphics.Color.Red
+        source.size = 3f
+        source.pressureSettings = com.lavacrafter.notes.data.AdvancedPressureSettings(0.2f, 0.8f, 2f, 10f)
+        state.markPenEdited(source.id)
+        state.selectedPenPresetId = state.penPresets[0].id
+        val added = state.addPenPreset()
+        assertEquals(source.snapshot().copy(id = added.id.value, name = null), added.snapshot())
+        added.color = androidx.compose.ui.graphics.Color.Blue
+        added.pressureSettings = com.lavacrafter.notes.data.AdvancedPressureSettings()
+        assertEquals(androidx.compose.ui.graphics.Color.Red, source.color)
+        assertEquals(10f, source.pressureSettings.maxWidth, 0f)
+    }
+
+    @Test
+    fun newPenFallsBackToDefaultsWhenNoLastEditedPenOrWhenItWasDeleted() {
+        val state = CanvasBrushState()
+        state.selectedPenPresetId = BrushPresetId.DefaultPencil
+        val default = state.penPresets.first().snapshot()
+        val first = state.addPenPreset()
+        assertEquals(default.copy(id = first.id.value, name = null), first.snapshot())
+        state.markPenEdited(BrushPresetId.DefaultPencil)
+        state.deletePenPreset(BrushPresetId.DefaultPencil)
+        val restored = CanvasBrushState().apply { restore(state.snapshot()) }
+        assertEquals(state.penPresets.map { it.id }, restored.penPresets.map { it.id })
+        val next = restored.addPenPreset()
+        assertEquals(default.copy(id = next.id.value, name = null), next.snapshot())
+    }
+
+    @Test
+    fun reorderingPreservesPenIdentitySettingsSelectionAndLastEditedSource() {
+        val state = CanvasBrushState()
+        val original = state.penPresets.map { it.snapshot() }
+        val source = state.penPresets[0]
+        source.pressureSettings = com.lavacrafter.notes.data.AdvancedPressureSettings(0.2f, 0.8f, 2f, 10f)
+        state.markPenEdited(source.id)
+        state.selectedPenPresetId = BrushPresetId.DefaultPencil
+        state.movePenPreset(source.id, 2)
+        state.movePenPreset(BrushPresetId.DefaultPencil, 0)
+        val restored = CanvasBrushState().apply { restore(state.snapshot()) }
+        assertEquals(listOf(BrushPresetId.DefaultPencil, BrushPresetId.DefaultPen2, BrushPresetId.DefaultPen1), restored.penPresets.map { it.id })
+        assertEquals(BrushPresetId.DefaultPencil, restored.selectedPenPresetId)
+        assertEquals(original[2], restored.penPresets[0].snapshot())
+        assertEquals(original[1], restored.penPresets[1].snapshot())
+        assertEquals(source.snapshot(), restored.penPresets[2].snapshot())
+        val clone = restored.addPenPreset()
+        assertEquals(source.snapshot().copy(id = clone.id.value, name = null), clone.snapshot())
+    }
+
+    @Test
+    fun deletingPensPreservesSelectionOrChoosesNeighborAndKeepsTheLastPen() {
+        val state = CanvasBrushState()
+        assertEquals(true, state.deletePenPreset(BrushPresetId.DefaultPen2))
+        assertEquals(BrushPresetId.DefaultPen1, state.selectedPenPresetId)
+        assertEquals(true, state.deletePenPreset(BrushPresetId.DefaultPen1))
+        assertEquals(BrushPresetId.DefaultPencil, state.selectedPenPresetId)
+        assertEquals(false, state.deletePenPreset(BrushPresetId.DefaultPencil))
+        val restored = CanvasBrushState().apply { restore(state.snapshot()) }
+        assertEquals(listOf(BrushPresetId.DefaultPencil), restored.penPresets.map { it.id })
+        assertEquals(BrushPresetId.DefaultPencil, restored.selectedPenPresetId)
+    }
+
     private fun preset(
         id: BrushPresetId,
         kind: BrushKind,

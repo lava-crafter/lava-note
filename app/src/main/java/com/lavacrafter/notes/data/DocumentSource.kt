@@ -267,6 +267,7 @@ interface AssetImportService {
         centerXOnPage: Float? = null,
         centerYOnPage: Float? = null,
         assetPolicy: ImageImportAssetPolicy = ImageImportAssetPolicy.PRESERVE_SOURCE,
+        placement: ImageObjectData? = null,
     ): ImageImportResult? = null
 
     suspend fun saveImageObjects(noteId: Long, branchId: String, imageObjects: List<ImageObjectData>) = Unit
