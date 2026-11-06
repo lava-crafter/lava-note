@@ -1,11 +1,13 @@
 package com.lavacrafter.notes.ink
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import com.lavacrafter.notes.ink.image.ImageRenderCoordinator
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 object RenderMemoryCoordinator {
@@ -14,6 +16,10 @@ object RenderMemoryCoordinator {
     private val pdfRenderers = Collections.newSetFromMap(WeakHashMap<PageBackgroundRenderer, Boolean>())
     private val imageRenderCoordinators = Collections.newSetFromMap(WeakHashMap<ImageRenderCoordinator, Boolean>())
     private val processAllocator = AtomicReference<RenderMemoryAllocator?>()
+    private val demandClearingTrims = AtomicLong()
+
+    /** Moves when a trim drops the published demands, so the next plan cannot be coalesced with an earlier one. */
+    internal fun demandClearingTrimCount(): Long = demandClearingTrims.get()
 
     data class Budget(
         val totalBytes: Int,
@@ -121,6 +127,7 @@ object RenderMemoryCoordinator {
         val pdfDone = SystemClock.elapsedRealtimeNanos()
         images.forEach { coordinator -> coordinator.trimMemory(level) }
         val imageDone = SystemClock.elapsedRealtimeNanos()
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) demandClearingTrims.incrementAndGet()
         Log.i(
             TAG,
             "trimMemory level=$level historyRenderers=${renderers.size} pdfRenderers=${pdfs.size} " +

@@ -5,6 +5,7 @@ import android.os.Looper
 import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.canvas.scene.CanvasSceneLayerKind
 import com.lavacrafter.notes.canvas.scene.CanvasSceneSnapshot
+import com.lavacrafter.notes.ink.RenderMemoryCoordinator
 
 /** Per-canvas-session event control plane; resource-specific request models never enter this type. */
 internal class CanvasRenderCoordinator(
@@ -14,6 +15,7 @@ internal class CanvasRenderCoordinator(
     private val onMotionResolved: (CanvasViewportMotionSnapshot) -> Unit = {},
     // Measurement only: a resource completion dropped because its identity no longer matches the scene and anchor.
     private val onStaleReady: (CanvasRenderIdentity) -> Unit = {},
+    private val demandClearingTrims: () -> Long = RenderMemoryCoordinator::demandClearingTrimCount,
 ) {
     private val motionTracker = CanvasViewportMotionTracker()
     private val participants = linkedMapOf<CanvasRenderResourceKind, CanvasRenderParticipant>()
@@ -31,6 +33,7 @@ internal class CanvasRenderCoordinator(
     // stopped motion; planning it again only republishes the same demands as new revisions (Phase 7 §17.14).
     private var plannedScene: CanvasSceneSnapshot? = null
     private var plannedMotion: CanvasViewportMotionSnapshot? = null
+    private var plannedDemandClearingTrims = 0L
 
     fun register(participant: CanvasRenderParticipant) {
         check(!detached) { "Cannot register a participant after coordinator detach" }
@@ -77,7 +80,8 @@ internal class CanvasRenderCoordinator(
             latestMotion = motionTracker.resolve(it).also(onMotionResolved)
         }
         if (coalesceUnchanged && !immediate && event is CanvasRenderEvent.ViewportChanged && pendingEvents.isEmpty() &&
-            event.snapshot == plannedScene && latestMotion == plannedMotion
+            event.snapshot == plannedScene && latestMotion == plannedMotion &&
+            demandClearingTrims() == plannedDemandClearingTrims
         ) return
         if (event is CanvasRenderEvent.ResourceReady && !isCurrentIdentity(event.identity)) {
             logDiagnostic("stale-ready:${event.identity.resourceKind}:${event.identity.sceneGeneration}:${event.identity.anchorGeneration}")
@@ -150,6 +154,7 @@ internal class CanvasRenderCoordinator(
         if (events.isEmpty()) return
         plannedScene = scene
         plannedMotion = motion
+        plannedDemandClearingTrims = demandClearingTrims()
         val context = CanvasRenderContext(
             sceneSnapshot = scene,
             motion = motion,

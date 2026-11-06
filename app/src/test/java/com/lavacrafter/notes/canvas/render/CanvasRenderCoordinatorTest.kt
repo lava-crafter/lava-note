@@ -517,6 +517,30 @@ class CanvasRenderCoordinatorTest {
     }
 
     @Test
+    fun aTrimThatClearedDemandsForcesTheNextPlanOfAnUnchangedViewport() {
+        val fixture = fixture(withPdf = true)
+        var demandClearingTrims = 0L
+        val coordinator = CanvasRenderCoordinator(fixture.ui::addLast, fixture.frames::addLast, fixture.invalidations::add,
+            demandClearingTrims = { demandClearingTrims })
+        val participant = RecordingParticipant(CanvasRenderResourceKind.Image)
+        coordinator.register(participant)
+        coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+        coordinator.dispatch(CanvasRenderEvent.ViewportChanged(fixture.scene), fixture.motionInput, coalesceUnchanged = true)
+        fixture.runUi()
+        assertEquals(1, participant.cycles)
+
+        demandClearingTrims += 1L
+        coordinator.dispatch(CanvasRenderEvent.ViewportChanged(fixture.scene), fixture.motionInput, coalesceUnchanged = true)
+        fixture.runUi()
+        assertEquals(2, participant.cycles)
+
+        coordinator.dispatch(CanvasRenderEvent.ViewportChanged(fixture.scene), fixture.motionInput, coalesceUnchanged = true)
+        fixture.runUi()
+        assertEquals("The replanned demands stand until the next trim", 2, participant.cycles)
+    }
+
+    @Test
     fun runtimePolicySuspendsOnlyWhenNotVisible() {
         assertEquals(CanvasRuntimeState.VisibleFocused, CanvasRuntimeState.resolve(visible = true, focused = true))
         assertEquals(CanvasRuntimeState.VisibleUnfocused, CanvasRuntimeState.resolve(visible = true, focused = false))

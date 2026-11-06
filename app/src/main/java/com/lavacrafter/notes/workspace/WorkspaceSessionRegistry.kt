@@ -97,8 +97,8 @@ internal class WorkspaceSessionRegistry(
     fun estimatedRetainedBytes(): Long = documentStates.values.sumOf(WorkspaceRetainedDocumentState::estimatedHeavyweightBytes)
 
     fun handleMemoryPressure(level: Int, scope: CoroutineScope) {
-        // ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW is deprecated as a symbol on API 35,
-        // but Android continues to deliver its stable numeric level (10).
+        // ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW (10). Apps are not notified of the RUNNING
+        // levels since API 34, so there this only runs on UI_HIDDEN (20) and BACKGROUND (40).
         if (level >= 10) {
             scope.launch { evictInactive(force = true) }
         }

@@ -857,15 +857,22 @@ class NoteContentRepository(
         refreshPreview(noteId, activeBranchIdForOperation(noteId))
 
     override fun deleteNoteFiles(noteId: Long) {
-        mutexFor(noteId).markWritten()
         retainedPageModels.forget(noteId)
-        fileStore.deleteNoteFiles(noteId)
+        // Marked after the write, as withLock does: a manifest read during it must not keep this generation.
+        try {
+            fileStore.deleteNoteFiles(noteId)
+        } finally {
+            mutexFor(noteId).markWritten()
+        }
         strokeIdsReservedForNotes.remove(noteId)
     }
 
     override fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) {
-        mutexFor(targetNoteId).markWritten()
-        fileStore.copyNoteFiles(sourceNoteId, targetNoteId)
+        try {
+            fileStore.copyNoteFiles(sourceNoteId, targetNoteId)
+        } finally {
+            mutexFor(targetNoteId).markWritten()
+        }
         strokeIdsReservedForNotes.remove(targetNoteId)
     }
 

@@ -299,6 +299,53 @@ class ImageRenderCoordinatorTest {
     }
 
     @Test
+    fun repeatedForegroundTrimsWithoutANewDemandKeepTheVisibleImage() {
+        val coordinator = coordinator(FakeDecoder())
+        val visible = request("images/visible.png", 16)
+        val nearby = request("images/nearby.png", 16, priority = ImageRasterPriority.NEARBY_PREFETCH)
+        try {
+            coordinator.publishDemand(ImageDemand(1L, listOf(visible, nearby)))
+            assertTrue(eventually { coordinator.snapshot().cacheEntryCount == 2 })
+
+            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            assertNotNull(cachedSnapshot(coordinator, visible))
+            assertNotNull(cachedSnapshot(coordinator, nearby))
+
+            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+            assertNotNull(cachedSnapshot(coordinator, visible))
+            assertNull(cachedSnapshot(coordinator, nearby))
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun foregroundTrimLetsAVisibleDecodeFinishAndDoesNotDecodeReleasedPrefetchBack() {
+        val decoder = FakeDecoder(blockSecond = true)
+        val coordinator = coordinator(decoder, cacheBytes = 100_000L)
+        val nearby = request("images/nearby.png", 128, priority = ImageRasterPriority.NEARBY_PREFETCH)
+        val visible = request("images/visible.png", 16)
+        try {
+            coordinator.publishDemand(ImageDemand(1L, listOf(nearby)))
+            assertTrue(eventually { cachedSnapshot(coordinator, nearby) != null })
+            coordinator.publishDemand(ImageDemand(2L, listOf(visible, nearby)))
+            assertTrue(decoder.secondStarted.await(2, TimeUnit.SECONDS))
+
+            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            assertNull("The prefetch does not fit half the budget", cachedSnapshot(coordinator, nearby))
+            decoder.releaseSecond.countDown()
+
+            assertTrue(eventually { cachedSnapshot(coordinator, visible) != null })
+            Thread.sleep(100L)
+            assertEquals(2, decoder.calls.get())
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun runningLowReleasesEveryImageOfAPaneWithoutDemand() {
         val coordinator = coordinator(FakeDecoder())
         val visible = request("images/visible.png", 16)
