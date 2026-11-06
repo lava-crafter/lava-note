@@ -172,6 +172,13 @@ internal class ProfileMemoryAcceptanceProbe(
             Debug.getMemoryInfo(info)
             requireNotNull(info.getMemoryStat("summary.graphics")?.toLongOrNull())
         } else null
+        // Record-only (Phase 7 §17.65): Android's PSS categories at checkpoints, read after the
+        // acceptance interval closed so they cannot move it.
+        val pssCategories = if (kind == "checkpoint") {
+            val info = Debug.MemoryInfo()
+            Debug.getMemoryInfo(info)
+            info.memoryStats.toMap()
+        } else null
         val ended = SystemClock.elapsedRealtimeNanos()
         // Opt-in observation after the original raw collection interval; never
         // requests GC or claims a GC event implies finalizer/native completion.
@@ -228,6 +235,7 @@ internal class ProfileMemoryAcceptanceProbe(
                 (com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer as? ProfileNativeConstructionCounter)?.snapshot()
                 else null,
         ) + (graphics?.let { mapOf("graphicsKb" to it) }.orEmpty()) +
+            (pssCategories?.let { mapOf("pssCategories" to it) }.orEmpty()) +
             (pssComponentRead?.let { mapOf("pssComponents" to it) }.orEmpty()) +
             ProfileCanvasAutomationBridge.persistenceOutcomeSnapshot() + extra + (references?.let { mapOf("lifecycleReferences" to it) }.orEmpty()) +
             (diagnosticMemory?.let { mapOf("lifecycleDiagnosticMemory" to it) }.orEmpty()) +
