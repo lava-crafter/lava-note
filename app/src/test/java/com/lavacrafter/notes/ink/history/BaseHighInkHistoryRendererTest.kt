@@ -265,7 +265,7 @@ class BaseHighInkHistoryRendererTest {
     }
 
     @Test
-    fun mixedAlphaPixelsKeepBestResidentCoverageAcrossSeveralGridsAndRejectStaleContent() {
+    fun mixedAlphaPixelsUseClosestResidentCoverageAtOrAboveTargetAndRejectStaleContent() {
         val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
         val data = DrawingData().apply { strokes.add(testStroke(42, RectF(0f, 0f, 640f, 100f))) }
         var changed = false
@@ -292,6 +292,20 @@ class BaseHighInkHistoryRendererTest {
             })
         val first = state(data, background).copy(canvasDimensions = Size(640, 100),
             viewportRect = RectF(0f, 0f, 640f, 100f), stableRenderScale = 1.25f, rasterTargetScale = 1.25f)
+        // P7-D3: below 1.25x the target bucket meets the contract and owns the pixels; this
+        // rasterizer paints those tiles flat gray, so any finer 1.25x pixel would show.
+        fun assertTargetBucketDrawn(current: InkHistoryRenderState) {
+            val scale = current.viewportTransform.safeScale
+            val frame = Bitmap.createBitmap((640 * scale).toInt(), (100 * scale).toInt(), Bitmap.Config.ARGB_8888)
+            try {
+                renderer.render(Canvas(frame), current) { throw AssertionError("warm raster should cover the scene") }
+                for (y in 2 until frame.height - 2) for (x in 2 until frame.width - 2) {
+                    val pixel = frame.getPixel(x, y)
+                    assertTrue("scale=$scale pixel=($x,$y) ${Integer.toHexString(pixel)}", Color.alpha(pixel) in 127..129 &&
+                        listOf(Color.red(pixel), Color.green(pixel), Color.blue(pixel)).all { it in 79..81 })
+                }
+            } finally { frame.recycle() }
+        }
         fun assertCurrentScene(current: InkHistoryRenderState) {
             val scale = current.viewportTransform.safeScale
             val frame = Bitmap.createBitmap((640 * scale).toInt(), (100 * scale).toInt(), Bitmap.Config.ARGB_8888)
@@ -318,9 +332,9 @@ class BaseHighInkHistoryRendererTest {
                     viewportTransform = CanvasViewportTransform(scale, 0f, 0f))
                 renderer.prepare(current)
                 assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
-                assertCurrentScene(current)
+                if (scale >= 1.25f) assertCurrentScene(current) else assertTargetBucketDrawn(current)
             }
-            assertEquals("returning to the high bucket reuses its original grid", 2,
+            assertEquals("released finer tiles stay resident; returning to them reuses the original grid", 2,
                 requests.count { it.key is HistoryHighKey && it.renderScale == 1.25f })
             changed = true
             data.strokes.clear()

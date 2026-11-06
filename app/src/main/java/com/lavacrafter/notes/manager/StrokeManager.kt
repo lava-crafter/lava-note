@@ -136,8 +136,15 @@ class StrokeManager {
         translationY: Float = 0f
     ): Stroke? = buildStrokeFromData(strokeData, strokeId, translationX, translationY, null)
 
-    /** Reuse native construction scratch only for one synchronous persisted-page load. */
-    internal fun <T> rebuildStrokeBatch(block: ((StrokeData) -> Stroke?) -> T): T {
+    /**
+     * Reuse native construction scratch only for one synchronous persisted-page load. [reusable]
+     * holds strokes an earlier load of the same page built from storage; a row whose stored data
+     * would rebuild identically returns that stroke instead of new native geometry.
+     */
+    internal fun <T> rebuildStrokeBatch(
+        reusable: Map<Int, Stroke> = emptyMap(),
+        block: ((StrokeData) -> Stroke?) -> T,
+    ): T {
         val ownerThread = Thread.currentThread()
         var scratch: RebuildScratch? = null
         var active = true
@@ -145,8 +152,10 @@ class StrokeManager {
             return block { data ->
                 check(active) { "Stroke rebuild batch has ended" }
                 check(Thread.currentThread() === ownerThread) { "Stroke rebuild scratch is thread-confined" }
-                if (data.points.isNotEmpty() && scratch == null) scratch = RebuildScratch()
-                buildStrokeFromData(data, data.id, 0f, 0f, scratch)
+                reusable[data.id]?.takeIf { rebuildsIdentically(data, it) } ?: run {
+                    if (data.points.isNotEmpty() && scratch == null) scratch = RebuildScratch()
+                    buildStrokeFromData(data, data.id, 0f, 0f, scratch)
+                }
             }
         } finally {
             active = false
@@ -154,6 +163,50 @@ class StrokeManager {
             scratch = null
         }
     }
+
+    private fun brushFromData(strokeData: StrokeData): Brush {
+        val toolType = when (strokeData.toolType) {
+            0 -> ToolType.PEN
+            1 -> ToolType.HIGHLIGHTER
+            2 -> ToolType.ERASER
+            3 -> ToolType.LASSO
+            else -> ToolType.PEN
+        }
+        val penMode = when (toolType) {
+            ToolType.PEN -> PenMode.fromStorageValue(strokeData.penMode)
+            ToolType.HIGHLIGHTER, ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> PenMode.FIXED
+        }
+        return Brush(
+            type = toolType,
+            color = strokeData.color,
+            size = strokeData.width,
+            penMode = penMode,
+            epsilon = strokeData.epsilon,
+            pressureResponse = strokeData.pressureResponse,
+        )
+    }
+
+    private fun pointsFromData(strokeData: StrokeData, translationX: Float, translationY: Float): List<StrokePoint> =
+        strokeData.points.map { point ->
+            StrokePoint(
+                x = point.x + translationX,
+                y = point.y + translationY,
+                pressure = point.p,
+                elapsedTimeMillis = point.t,
+                tiltRadians = point.tiltRadians,
+                orientationRadians = point.orientationRadians
+            )
+        }
+
+    /** True when [candidate] is exactly what rebuilding [strokeData] (untranslated) would return. */
+    internal fun rebuildsIdentically(strokeData: StrokeData, candidate: Stroke): Boolean =
+        candidate.id == strokeData.id &&
+            candidate.pageId == strokeData.pageId &&
+            candidate.pageIndex == strokeData.pageIndex &&
+            candidate.coordinateSpace == strokeData.coordinateSpace &&
+            candidate.strokeUnitLengthCm.equals(strokeData.strokeUnitLengthCm) &&
+            candidate.brush == brushFromData(strokeData) &&
+            candidate.points == sanitizedStrokePoints(pointsFromData(strokeData, 0f, 0f)).points
 
     private class RebuildScratch {
         val progress = InProgressStroke()
@@ -179,35 +232,8 @@ class StrokeManager {
                 "buildStrokeFromData input strokeId=$strokeId points=${strokeData.points.size} pageIndex=${strokeData.pageIndex} width=${strokeData.width} toolType=${strokeData.toolType} translationX=$translationX translationY=$translationY"
             )
         }
-        val toolType = when (strokeData.toolType) {
-            0 -> ToolType.PEN
-            1 -> ToolType.HIGHLIGHTER
-            2 -> ToolType.ERASER
-            3 -> ToolType.LASSO
-            else -> ToolType.PEN
-        }
-        val penMode = when (toolType) {
-            ToolType.PEN -> PenMode.fromStorageValue(strokeData.penMode)
-            ToolType.HIGHLIGHTER, ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> PenMode.FIXED
-        }
-        val points = strokeData.points.map { point ->
-            StrokePoint(
-                x = point.x + translationX,
-                y = point.y + translationY,
-                pressure = point.p,
-                elapsedTimeMillis = point.t,
-                tiltRadians = point.tiltRadians,
-                orientationRadians = point.orientationRadians
-            )
-        }
-        val brush = Brush(
-            type = toolType,
-            color = strokeData.color,
-            size = strokeData.width,
-            penMode = penMode,
-            epsilon = strokeData.epsilon,
-            pressureResponse = strokeData.pressureResponse,
-        )
+        val brush = brushFromData(strokeData)
+        val points = pointsFromData(strokeData, translationX, translationY)
         val rebuiltStroke = buildStrokeFromPoints(
             strokeId = strokeId,
             brush = brush,
@@ -471,37 +497,8 @@ class StrokeManager {
             ToolType.SHAPES -> androidx.ink.brush.InputToolType.STYLUS
         }
 
-        var lastX = Float.NaN
-        var lastY = Float.NaN
-        var lastTime = -1L
-        var adjustedElapsedTimeCount = 0
-        val sanitizedPoints = ArrayList<StrokePoint>(points.size)
-
-        points.forEach { point ->
-            val sanitizedElapsedTime = when {
-                lastTime < 0L -> point.elapsedTimeMillis.coerceAtLeast(0L)
-                else -> point.elapsedTimeMillis.coerceAtLeast(lastTime)
-            }
-            if (sanitizedElapsedTime != point.elapsedTimeMillis) {
-                adjustedElapsedTimeCount += 1
-            }
-            val sanitizedPoint = if (sanitizedElapsedTime == point.elapsedTimeMillis) {
-                point
-            } else {
-                point.copy(elapsedTimeMillis = sanitizedElapsedTime)
-            }
-
-            if (sanitizedPoint.x == lastX && sanitizedPoint.y == lastY && sanitizedPoint.elapsedTimeMillis == lastTime) {
-                return@forEach
-            }
-
-            sanitizedPoints.add(sanitizedPoint)
-            inputBatch.add(createStrokeInput(sanitizedPoint, toolType, strokeUnitLengthCm))
-            
-            lastX = sanitizedPoint.x
-            lastY = sanitizedPoint.y
-            lastTime = sanitizedPoint.elapsedTimeMillis
-        }
+        val (sanitizedPoints, adjustedElapsedTimeCount) = sanitizedStrokePoints(points)
+        sanitizedPoints.forEach { inputBatch.add(createStrokeInput(it, toolType, strokeUnitLengthCm)) }
 
         if (sanitizedPoints.isEmpty()) {
             Log.w(TAG, "buildStrokeFromPoints dropped all points strokeId=$strokeId pageIndex=$pageIndex")
@@ -543,6 +540,42 @@ class StrokeManager {
             strokeUnitLengthCm = strokeUnitLengthCm,
             coordinateSpace = coordinateSpace,
         )
+    }
+
+    private data class SanitizedStrokePoints(val points: List<StrokePoint>, val adjustedElapsedTimeCount: Int)
+
+    /** Elapsed times made non-decreasing and repeated (x, y, time) samples dropped, in order. */
+    private fun sanitizedStrokePoints(points: List<StrokePoint>): SanitizedStrokePoints {
+        var lastX = Float.NaN
+        var lastY = Float.NaN
+        var lastTime = -1L
+        var adjustedElapsedTimeCount = 0
+        val sanitizedPoints = ArrayList<StrokePoint>(points.size)
+
+        points.forEach { point ->
+            val sanitizedElapsedTime = when {
+                lastTime < 0L -> point.elapsedTimeMillis.coerceAtLeast(0L)
+                else -> point.elapsedTimeMillis.coerceAtLeast(lastTime)
+            }
+            if (sanitizedElapsedTime != point.elapsedTimeMillis) {
+                adjustedElapsedTimeCount += 1
+            }
+            val sanitizedPoint = if (sanitizedElapsedTime == point.elapsedTimeMillis) {
+                point
+            } else {
+                point.copy(elapsedTimeMillis = sanitizedElapsedTime)
+            }
+
+            if (sanitizedPoint.x == lastX && sanitizedPoint.y == lastY && sanitizedPoint.elapsedTimeMillis == lastTime) {
+                return@forEach
+            }
+
+            sanitizedPoints.add(sanitizedPoint)
+            lastX = sanitizedPoint.x
+            lastY = sanitizedPoint.y
+            lastTime = sanitizedPoint.elapsedTimeMillis
+        }
+        return SanitizedStrokePoints(sanitizedPoints, adjustedElapsedTimeCount)
     }
 
     /** 结束笔画。 */

@@ -838,6 +838,12 @@ class DeviceEnvironmentTest(unittest.TestCase):
         self.assertEqual("landscape", run.orientation_for_suite("SomeTest", "landscape"))
         self.assertEqual("portrait", run.parse_display_orientation("mRotation=ROTATION_0"))
         self.assertEqual("landscape", run.parse_display_orientation("mRotation=ROTATION_1"))
+        # Phase 6 §82: ROTATION_270 (user_rotation=3) was read as ROTATION_2/portrait.
+        for text, expected in (("mRotation=ROTATION_270", "landscape"), ("mRotation=ROTATION_3", "landscape"),
+                               ("mRotation=ROTATION_90", "landscape"), ("mRotation=ROTATION_180", "portrait"),
+                               ("mCurrentOrientation=ROTATION_270", "landscape"), ("rotation=270", "landscape"),
+                               ("current_rotation: 180", "portrait"), ("mDisplayRotation=3", "landscape")):
+            self.assertEqual(expected, run.parse_display_orientation(text), text)
         with patch.object(run, "read_display_orientation", side_effect=["portrait", "landscape"]), \
                 patch.object(run.time, "sleep"):
             run.wait_for_orientation("adb", "serial", "landscape")
@@ -1759,6 +1765,24 @@ class ProfileMeasurementJournalTest(unittest.TestCase):
         self.assertEqual("committed", merged["frames"][0]["state"])
         self.assertEqual([1, 2], [task["taskId"] for task in merged["tasks"]])
         self.assertEqual(20, merged["measurementCost"]["totalNanos"])
+        self.assertNotIn("pageDemands", merged)
+
+        first["pageDemands"], first["pageDemandOverflowCount"] = [{"outcome": "cancelled"}], 1
+        second["pageDemands"], second["pageDemandOverflowCount"] = [{"outcome": "applied"}], 0
+        with tempfile.TemporaryDirectory() as directory:
+            merged, error = run._merge_measurement_segments([first, second], Path(directory) / "report.json", None)
+        self.assertIsNone(error)
+        self.assertEqual(["cancelled", "applied"], [item["outcome"] for item in merged["pageDemands"]])
+        self.assertEqual(1, merged["pageDemandOverflowCount"])
+        self.assertNotIn("residencyEvents", merged)
+
+        first["residencyEvents"], first["residencyOverflowCount"] = [{"event": "admitted"}], 2
+        second["residencyEvents"], second["residencyOverflowCount"] = [{"event": "removed"}], 1
+        with tempfile.TemporaryDirectory() as directory:
+            merged, error = run._merge_measurement_segments([first, second], Path(directory) / "report.json", None)
+        self.assertIsNone(error)
+        self.assertEqual(["admitted", "removed"], [item["event"] for item in merged["residencyEvents"]])
+        self.assertEqual(3, merged["residencyOverflowCount"])
 
     def test_duplicate_ids_and_earlier_incompatible_header_cannot_be_hidden(self):
         first = ProfileCanvasPerformanceParserTest.measurement()

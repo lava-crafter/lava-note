@@ -233,6 +233,48 @@ class CanvasPersistenceControllerTest {
     }
 
     @Test
+    fun journalPastHardBoundCompactsWithoutIdleButNeverDuringAStroke() {
+        val dispatcher = FakePersistenceCallbackDispatcher()
+        val repository = RecordingDocumentSource()
+        val controller = controller(contentRepository = repository, callbackDispatcher = dispatcher)
+
+        controller.setPendingOperationCount(9_998)
+        controller.persistStrokeAdded("main", testStroke(1))
+        dispatcher.advanceBy(0L)
+        runBlocking { controller.flush().join() }
+        assertEquals("below the bound the idle rule still applies", 0, repository.compactCalls.size)
+
+        controller.onRealtimeInputStarted()
+        controller.persistStrokeAdded("main", testStroke(2))
+        dispatcher.advanceBy(0L)
+        runBlocking { controller.flush().join() }
+        assertEquals(0, repository.compactCalls.size)
+
+        controller.onRealtimeInputEnded()
+        dispatcher.advanceBy(0L)
+        runBlocking { controller.flush().join() }
+        assertEquals(listOf("append:1", "append:1", "compact:0"), repository.events)
+        assertEquals(0, controller.pendingOperationCount.get())
+    }
+
+    @Test
+    fun inheritedJournalPastHardBoundCompactsEvenIfEverySessionClosesWithinIdleDelay() {
+        val dispatcher = FakePersistenceCallbackDispatcher()
+        val repository = RecordingDocumentSource()
+        val starved = controller(contentRepository = repository, callbackDispatcher = dispatcher)
+        starved.setPendingOperationCount(9_999)
+        dispatcher.advanceBy(999L)
+        runBlocking { starved.retire().join() }
+        assertEquals(0, repository.compactCalls.size)
+
+        val next = controller(contentRepository = repository, callbackDispatcher = dispatcher)
+        next.setPendingOperationCount(10_000)
+        dispatcher.advanceBy(0L)
+        runBlocking { next.flush().join() }
+        assertEquals(1, repository.compactCalls.size)
+    }
+
+    @Test
     fun compactNowFlushesBufferedMutationsBeforeSnapshotCompaction() {
         val dispatcher = FakePersistenceCallbackDispatcher()
         val repository = RecordingDocumentSource()

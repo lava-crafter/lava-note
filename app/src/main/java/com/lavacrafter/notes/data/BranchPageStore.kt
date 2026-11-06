@@ -33,7 +33,15 @@ internal data class PageStoreManifestSnapshot(
     val pendingOperationCount: Int = 0,
     val nextTransactionSequence: Long = 1L,
     val lastAppliedTransactionSequence: Long = 0L,
-)
+    /** Zero for manifests written before this field; then [revision] is the content revision. */
+    val contentRevision: Long = 0L,
+) {
+    val effectiveContentRevision: Long get() = if (contentRevision > 0L) contentRevision else revision
+
+    /** Every write that can change page content, page order or page metadata. */
+    fun withContentChange(): PageStoreManifestSnapshot =
+        copy(revision = revision + 1L, contentRevision = revision + 1L)
+}
 
 @Serializable
 private data class PageStrokeSnapshot(
@@ -164,6 +172,7 @@ internal class BranchPageStore(
         val manifest = PageStoreManifestSnapshot(
             branchId = branchId,
             revision = (previous?.revision ?: 0L) + 1L,
+            contentRevision = (previous?.revision ?: 0L) + 1L,
             storageGeneration = generation,
             clearEpoch = clearEpoch,
             pages = orderedPages,
@@ -200,13 +209,33 @@ internal class BranchPageStore(
         branchId: String,
         manifest: PageStoreManifestSnapshot,
         pageId: Long,
+        checkActive: () -> Unit = {},
+        reusable: List<Stroke> = emptyList(),
     ): DocumentPageSnapshot {
         val page = manifest.pages.firstOrNull { it.pageId == pageId }
             ?: throw IOException("Unknown pageId=$pageId noteId=$noteId branchId=$branchId")
         val directory = pageGenerationDir(noteId, branchId, pageId, manifest.storageGeneration)
-        val strokes = strokeManager.rebuildStrokeBatch { rebuild ->
-            readPageStrokeData(noteId, branchId, manifest, pageId).mapNotNull { data ->
-                rebuild(data.copy(pageId = pageId, pageIndex = page.pageIndex))
+        val diagnostic = com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer
+        val diagnosticTicket = diagnostic?.pageStarted(noteId, branchId, pageId)
+        val strokes = mutableListOf<Stroke>()
+        var rebuildFailed = false
+        var rebuildCancelled = false
+        try {
+            checkActive()
+            strokeManager.rebuildStrokeBatch(reusable.associateBy(Stroke::id)) { rebuild ->
+                rebuildCancellablePageRows(readPageStrokeData(noteId, branchId, manifest, pageId), strokes, checkActive) { data ->
+                    rebuild(data.copy(pageId = pageId, pageIndex = page.pageIndex))
+                }
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            rebuildCancelled = true
+            throw cancelled
+        } catch (failure: Throwable) {
+            rebuildFailed = true
+            throw failure
+        } finally {
+            if (diagnostic != null && diagnosticTicket != null) {
+                diagnostic.pageFinished(diagnosticTicket, strokes.size, rebuildFailed, rebuildCancelled)
             }
         }
         val widgets = readPageMathWidgets(noteId, branchId, manifest, pageId)
@@ -358,7 +387,7 @@ internal class BranchPageStore(
                 imageObjects.filter { it.pageId == pageId },
             )
         }
-        writeManifest(noteId, branchId, manifest.copy(revision = manifest.revision + 1L))
+        writeManifest(noteId, branchId, manifest.withContentChange())
     }
 
     fun replaceMathPage(noteId: Long, branchId: String, pageIndex: Int, widgets: List<MathWidget>) {
@@ -368,24 +397,32 @@ internal class BranchPageStore(
             pageGenerationDir(noteId, branchId, page.pageId, manifest.storageGeneration),
             widgets.map { it.copy(notePageId = page.pageId, pageIndex = notePageIndexToStoredMathPageIndex(pageIndex)) },
         )
-        writeManifest(noteId, branchId, manifest.copy(revision = manifest.revision + 1L))
+        writeManifest(noteId, branchId, manifest.withContentChange())
     }
 
-    /** Compacts one shard at a time; no aggregate stroke list is materialized. */
+    /**
+     * Compacts one shard at a time; no aggregate stroke list is materialized. A shard without
+     * operation records is left as is: a stale-epoch snapshot already reads as empty, and each
+     * rewrite is an fsynced AtomicFile, so rewriting every page made the cost scale with page count.
+     */
     fun compact(noteId: Long, branchId: String) {
         val manifest = readManifest(noteId, branchId)
-        manifest.pages.forEach { page ->
-            val directory = pageGenerationDir(noteId, branchId, page.pageId, manifest.storageGeneration)
+        val directories = manifest.pages.map { page ->
+            pageGenerationDir(noteId, branchId, page.pageId, manifest.storageGeneration)
+        } + globalGenerationDir(noteId, branchId, manifest.storageGeneration)
+        directories.filter { File(it, "strokes.ops").length() > 0L }.forEach { directory ->
             val merged = readMergedStrokeData(noteId, branchId, directory, manifest)
             writeStrokeSnapshot(directory, manifest.clearEpoch, merged)
         }
-        val globalDirectory = globalGenerationDir(noteId, branchId, manifest.storageGeneration)
-        val global = readMergedStrokeData(noteId, branchId, globalDirectory, manifest)
-        writeStrokeSnapshot(globalDirectory, manifest.clearEpoch, global)
         writeManifest(
             noteId,
             branchId,
-            manifest.copy(revision = manifest.revision + 1L, pendingOperationCount = 0),
+            // Same content in fewer files: retained page models stay valid.
+            manifest.copy(
+                revision = manifest.revision + 1L,
+                contentRevision = manifest.effectiveContentRevision,
+                pendingOperationCount = 0,
+            ),
         )
         fileStore.branchPageTransactionsDir(noteId, branchId).deleteRecursively()
     }
@@ -480,8 +517,7 @@ internal class BranchPageStore(
         transaction.indexUpdates.forEach { update ->
             if (update.pageId == null) index.remove(update.strokeId) else index[update.strokeId] = update.pageId
         }
-        return manifest.copy(
-            revision = manifest.revision + 1L,
+        return manifest.withContentChange().copy(
             clearEpoch = transaction.resultingClearEpoch,
             strokePageIndex = index,
             pendingOperationCount = manifest.pendingOperationCount + transaction.pendingOperationDelta,
@@ -493,6 +529,12 @@ internal class BranchPageStore(
     private fun committedTransactionsAfter(noteId: Long, branchId: String, sequence: Long): List<PageStoreTransaction> =
         fileStore.branchPageTransactionsDir(noteId, branchId).listFiles().orEmpty()
             .filter { it.isFile && it.name.endsWith(".bin") }
+            // The atomic manifest already published these transactions. Their payloads
+            // can contain thousands of ADDs; decoding every old payload on each manifest
+            // read makes long edit sessions progressively more allocation-heavy. Keep
+            // the files: shard replay still checks its commit proofs afresh per read.
+            // Unknown names retain the old validation path rather than being ignored.
+            .filter { file -> file.name.removeSuffix(".bin").toLongOrNull()?.let { it > sequence } ?: true }
             .mapNotNull { readTransaction(it) }
             .filter { it.committed && it.sequence > sequence }
             .sortedBy(PageStoreTransaction::sequence)

@@ -184,4 +184,72 @@ class RenderMemoryMixedPresentationTest {
         assertTrue(allocated.all { it.isRecycled })
         assertEquals(0L, allocator.snapshot().grantedBytes)
     }
+
+    @Test
+    fun blockedPdfWorkerAndAnotherPanesGuardsCannotStarveVisibleInk() {
+        val source = File.createTempFile("fair-presentation", ".pdf")
+        val revision = PdfSourceRevision.from(source)
+        val pdfPage = PdfPageTileRect(0f, 0f, 512f, 64f)
+        val pdfRequest = PdfRasterRequest.highTile(
+            PdfHighTileKey(PdfPageIdentity(1, source.absolutePath, 0), revision, PdfScaleBucketId(1_000), 0, 0, 512),
+            source, pdfPage)
+        val content = HistoryContentIdentity(2, "main", 2, 1, emptyList(), 2)
+        val inkPage = HistoryPageIdentity(content, 2, 0, HistoryRect(0f, 0f, 1_024f, 64f))
+        fun inkRequest(x: Int, priority: HistoryRasterPriority): HistoryRasterRequest {
+            val core = HistoryRect(x * 64f, 0f, (x + 1) * 64f, 64f)
+            return HistoryRasterRequest(HistoryHighKey(inkPage, HistoryScaleBucketId(1_000), x, 0),
+                HistoryPageSnapshot(inkPage, emptyList()), core, core, 64, 64, HistoryPixelRect(0, 0, 64, 64), 1f,
+                priority, HistoryCompletionStamp(1, 1, 1, 2, "main", null))
+        }
+        val guards = (0..1).map { inkRequest(it, HistoryRasterPriority.GUARD_HIGH) }
+        val visible = inkRequest(5, HistoryRasterPriority.VISIBLE_HIGH)
+        val cap = pdfRequest.estimatedBytes + guards.sumOf { it.estimatedBytes }
+        val allocator = RenderMemoryAllocator(cap)
+        val pdfDispatcher = QueuedRasterTestDispatcher()
+        val guardDispatcher = QueuedRasterTestDispatcher()
+        val visibleDispatcher = QueuedRasterTestDispatcher()
+        var pdfCalls = 0
+        var guardCalls = 0
+        fun ink(dispatcher: QueuedRasterTestDispatcher, owner: String, onRaster: () -> Unit) = HistoryRenderCoordinator(
+            HistoryRasterizer { request, _ ->
+                onRaster()
+                HistoryRasterResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888), emptySet())
+            }, cap, cap, scope = CoroutineScope(SupervisorJob() + dispatcher), memoryAllocator = allocator, memoryOwnerId = owner)
+        val pdf = PdfRenderCoordinator(object : PdfRasterizer {
+            override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult {
+                pdfCalls += 1
+                return PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
+            }
+        }, cap, cap, scope = CoroutineScope(SupervisorJob() + pdfDispatcher), memoryAllocator = allocator, memoryOwnerId = "fair-pdf")
+        val guardPane = ink(guardDispatcher, "fair-guard-pane") { guardCalls += 1 }
+        val visiblePane = ink(visibleDispatcher, "fair-visible-pane") {}
+        try {
+            // Pane A's PDF raster holds its in-flight reservation and never runs (a blocked native worker).
+            pdf.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(pdfRequest)))
+            assertEquals(1, pdfDispatcher.pendingCount)
+            // Pane B fills the rest of the cap with speculative guard tiles.
+            guardPane.publishDemand(HistoryTileDemand(1L, 1L, content, HistoryScaleBucketId(1_000), guardHigh = guards))
+            guardDispatcher.runAll()
+            assertEquals(cap, allocator.snapshot().grantedBytes)
+
+            // Pane C's visible tile must be admitted by reclaiming B's guards, without any ping-pong.
+            visiblePane.publishDemand(HistoryTileDemand(1L, 1L, content, HistoryScaleBucketId(1_000), visibleHigh = listOf(visible)))
+            var steps = 0
+            while (guardDispatcher.runNext() or visibleDispatcher.runNext()) {
+                steps += 1
+                assertTrue("reclaim and retry must settle, not loop", steps < 50)
+            }
+
+            assertNotNull(visiblePane.getHigh(visible.key as HistoryHighKey))
+            assertEquals(setOf(visible.key), visiblePane.committedHighKeys())
+            assertEquals("reclaimed guards are not re-rastered against the visible winner", 2, guardCalls)
+            assertEquals(0, pdfCalls)
+            assertTrue(allocator.snapshot().grantedBytes <= cap)
+        } finally {
+            pdf.close(); guardPane.close(); visiblePane.close()
+            pdfDispatcher.runAll(); guardDispatcher.runAll(); visibleDispatcher.runAll()
+            source.delete()
+        }
+        assertEquals(0L, allocator.snapshot().grantedBytes)
+    }
 }

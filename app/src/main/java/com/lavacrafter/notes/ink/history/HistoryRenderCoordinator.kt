@@ -27,6 +27,8 @@ internal class HistoryRenderCoordinator(
     private val memoryOwnerId: String = "history-test-${OWNER_SEQUENCE.incrementAndGet()}",
 ) : AutoCloseable {
     private val probe = RenderTaskProbe("ink", memoryOwnerId)
+    private val residency = com.lavacrafter.notes.performance.RenderResidencyProbe("ink", { probe.ownerId })
+    private var renderingStartedAtNanos: Long? = null
 
     fun setMeasurementOwner(ownerId: String) { probe.ownerId = ownerId }
     fun measurementMemory(): Map<String, Any?> = synchronized(lock) {
@@ -36,7 +38,31 @@ internal class HistoryRenderCoordinator(
             "inFlightScope" to "active-output-upper-bound;physical-allocation-reported-separately",
             "retiredGuardBytes" to recycleGuard.retiredByteCount(),
             "allocatorAccountingScope" to "connected-controlled-pixel-storage;excludes-pdfium-internals-ink-meshes-gpu-other-native",
-            "scratchBytes" to 0L, "scratchScope" to "output-padding-included;native-ink-meshes-excluded")
+            "scratchBytes" to 0L, "scratchScope" to "output-padding-included;native-ink-meshes-excluded",
+            "workerTile" to renderingKey?.let { com.lavacrafter.notes.performance.rasterKeyLabel(it) },
+            "workerStartedAtNanos" to renderingStartedAtNanos, "memoryOwnerId" to memoryOwnerId,
+            "liveness" to mapOf("allocatorBlockedKeyCount" to allocatorBlockedKeys.size,
+                "lastBudgetRetryGeneration" to lastBudgetRetryGeneration, "ownReleaseGeneration" to ownReleaseGeneration,
+                "degradedReason" to degradedState?.reason?.name, "queuedCount" to queue.size(),
+                "renderingKey" to renderingKey?.let { com.lavacrafter.notes.performance.rasterKeyLabel(it) }))
+    }
+
+    /** Measurement only (Phase 7 §17.51): where each key stands now, and its last admission/removal. */
+    fun measurementKeyStates(keys: Collection<HistoryRasterKey>): List<Map<String, Any?>> = synchronized(lock) {
+        val demand = currentDemand
+        keys.take(com.lavacrafter.notes.performance.RenderResidencyProbe.MAX_DESCRIBED_KEYS).map { key ->
+            val state = when {
+                when (key) { is HistoryHighKey -> highCache.peek(key); is HistoryBaseKey -> baseCache.peek(key) } -> "cached"
+                renderingKey == key -> "rendering"
+                queue.contains(key) -> "queued"
+                key in allocatorBlockedKeys -> "blocked-global-budget"
+                key in locallyBlockedKeys -> "blocked-local-budget"
+                key in failures -> "failed"
+                demand?.requestsByKey?.containsKey(key) == true -> "requested-not-queued"
+                else -> "not-requested"
+            }
+            residency.describe(key) + mapOf("state" to state)
+        }
     }
     private companion object {
         val OWNER_SEQUENCE = AtomicLong(0L)
@@ -105,6 +131,8 @@ internal class HistoryRenderCoordinator(
     )
     private var presentationGeneration = 0L
     private var displayProtectedKeys = emptySet<HistoryRasterKey>()
+    /** On screen when demand was last cleared (the view went inactive); hidden trims keep these. */
+    private var shownBeforeClearKeys = emptySet<HistoryRasterKey>()
     private var displayedCurrentHighKeys = emptySet<HistoryHighKey>()
     private val locallyBlockedKeys = linkedSetOf<HistoryRasterKey>()
 
@@ -134,6 +162,7 @@ internal class HistoryRenderCoordinator(
         reusablePages: Map<HistoryPageIdentity, HistoryPageIdentity> = emptyMap(),
     ): HistoryTileDemand {
         val demand = fitDemandToBudget(requestedDemand)
+        residency.cause("demand")
         synchronized(lock) {
             if (closed || demand.revision < minimumDemandRevision) return demand
             val previousIdentity = currentDemand?.contentIdentity
@@ -154,6 +183,7 @@ internal class HistoryRenderCoordinator(
             displayedCurrentHighKeys = displayedCurrentHighKeys.filterTo(linkedSetOf(), highCache::contains)
             if (previousIdentity != demand.contentIdentity) displayedCurrentHighKeys = emptySet()
             if (previousDemand != demand) {
+                shownBeforeClearKeys = emptySet()
                 locallyBlockedKeys.clear()
                 memoryConsumer?.cancelWaitingReservation()
             }
@@ -333,6 +363,7 @@ internal class HistoryRenderCoordinator(
 
     fun acknowledgePresentationRegions(token: PresentationToken?, draws: List<PresentationDraw>) {
         if (token == null) return
+        residency.cause("presentation")
         synchronized(lock) {
             val demand = currentDemand ?: return
             if (closed || token.revision != demand.revision || token.generation != presentationGeneration ||
@@ -355,6 +386,7 @@ internal class HistoryRenderCoordinator(
             displayedCurrentHighKeys = displayedCurrentHighKeys + currentHigh
             val dirty = if (mutationTransitionKind.isRemovalRepair)
                 demand.mutationDirtyBoundsByPageId[token.page.pageId].orEmpty() else emptyList()
+            val target = coverageTargetScaleLocked(demand)
             fun replaced(key: HistoryRasterKey): Boolean {
                 if (key in successful || !key.pageIdentity.sameStablePage(token.page)) return false
                 val snapshot = when (key) {
@@ -364,7 +396,8 @@ internal class HistoryRenderCoordinator(
                 val visible = snapshot.coreDocumentRect.intersection(token.viewport) ?: return true
                 val safe = remainingHistoryRects(listOf(visible), if (key.pageIdentity != token.page) dirty else emptyList())
                 if (!safe.exact) return false
-                val sourceScale = snapshot.renderScale
+                // A source finer than the target is replaced by draws that meet the target (P7-D3).
+                val sourceScale = minOf(snapshot.renderScale, target ?: snapshot.renderScale)
                 val replacements = validDraws.filter { it.key.pageIdentity == token.page }.flatMap { draw ->
                     val replacementSnapshot = when (val replacement = draw.key) {
                         is HistoryHighKey -> highCache.get(replacement)
@@ -378,11 +411,17 @@ internal class HistoryRenderCoordinator(
             }
             val retired = (displayProtectedKeys + fallbackHighKeys + continuityBaseKeys)
                 .filterTo(linkedSetOf(), ::replaced)
+            // Finer retired sources lose protection but stay resident as reclaimable cache, so a
+            // return to their scale can still reuse them.
+            val finer = if (target == null) emptySet() else retired.filterTo(linkedSetOf()) { key ->
+                key is HistoryHighKey && (highCache.get(key)?.renderScale ?: 0f) >
+                    target + com.lavacrafter.notes.ink.HistoryTileQualityContract.DENSITY_EPSILON
+            }
             displayProtectedKeys = (displayProtectedKeys - retired) + successful
             fallbackHighKeys = fallbackHighKeys - retired.filterIsInstance<HistoryHighKey>().toSet()
             continuityBaseKeys = continuityBaseKeys - retired.filterIsInstance<HistoryBaseKey>().toSet()
             if (retired.isNotEmpty()) {
-                highCache.invalidate { it in retired && it !in demand.requestsByKey }
+                highCache.invalidate { it in retired && it !in finer && it !in demand.requestsByKey }
                 baseCache.invalidate { it in retired && it !in demand.requestsByKey }
             }
             val canFinish = mutationTransitionKind.isBoundedTransition && fallbackHighKeys.isEmpty() &&
@@ -433,9 +472,11 @@ internal class HistoryRenderCoordinator(
 
     /** Stops detached/empty viewport work without discarding content-reusable snapshots. */
     fun clearDemand() {
+        residency.cause("clear-demand")
         synchronized(lock) {
             if (closed) return
             invalidateDemandRevisionLocked()
+            shownBeforeClearKeys = shownBeforeClearKeys + protectedHighKeysLocked() + protectedBaseKeysLocked()
             currentDemand = null
             displayProtectedKeys = emptySet()
             displayedCurrentHighKeys = emptySet()
@@ -491,18 +532,31 @@ internal class HistoryRenderCoordinator(
 
     @Suppress("DEPRECATION")
     fun trimMemory(level: Int) {
+        residency.cause("memory-pressure:$level")
         synchronized(lock) {
             if (closed) return
             when (level) {
+                // Hidden or in the background: keep only what is on screen (or was, when the view
+                // went inactive first) so returning shows it at once. MODERATE and COMPLETE release all.
+                ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
+                ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
+                -> {
+                    val keptHigh = protectedHighKeysLocked() + shownBeforeClearKeys.filterIsInstance<HistoryHighKey>()
+                    val keptBase = protectedBaseKeysLocked() + shownBeforeClearKeys.filterIsInstance<HistoryBaseKey>()
+                    clearDemand()
+                    shownBeforeClearKeys = keptHigh + keptBase
+                    highCache.trimToBytes(0L, protectedKeys = keptHigh)
+                    baseCache.trimToBytes(0L, protectedKeys = keptBase)
+                }
+
                 ComponentCallbacks2.TRIM_MEMORY_COMPLETE,
                 ComponentCallbacks2.TRIM_MEMORY_MODERATE,
-                ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
-                ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
                 -> {
                     queue.clear()
                     failures.clear()
                     invalidateDemandRevisionLocked()
                     currentDemand = null
+                    shownBeforeClearKeys = emptySet()
                     displayProtectedKeys = emptySet()
                     displayedCurrentHighKeys = emptySet()
                     locallyBlockedKeys.clear()
@@ -522,10 +576,22 @@ internal class HistoryRenderCoordinator(
                     memoryConsumer?.clearWorkingSet()
                 }
 
+                // Still in the foreground (Phase 6 §110.5): LOW releases other buckets and, for a pane
+                // without demand (hidden or inactive), everything; CRITICAL also releases guard tiles
+                // and adjacent-page bases, so only what is or may be presented stays.
                 ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
                 ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
                 -> {
                     val demand = currentDemand
+                    val prefetch = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+                    val keptHigh = protectedHighKeysLocked() + committedHighKeys + fallbackHighKeys +
+                        if (prefetch) demand?.guardHighKeys.orEmpty() else emptySet()
+                    val keptBase = protectedBaseKeysLocked() + continuityBaseKeys +
+                        if (prefetch) demand?.nearPageBase.orEmpty().map { it.key }.filterIsInstance<HistoryBaseKey>() else emptyList()
+                    highCache.trimToBytes(0L, protectedKeys = keptHigh)
+                    baseCache.trimToBytes(0L, protectedKeys = keptBase)
+                    shownBeforeClearKeys = shownBeforeClearKeys.filterTo(linkedSetOf()) { it in keptHigh || it in keptBase }
+                    queue.removeIf { job -> job.key !in keptHigh && job.key !in keptBase }
                     highCache.trimToBytes(
                         highCache.budgetBytes / 2L,
                          protectedKeys = protectedHighKeysLocked(),
@@ -541,6 +607,7 @@ internal class HistoryRenderCoordinator(
     }
 
     fun clear() {
+        residency.cause("clear")
         synchronized(lock) {
             if (closed) return
             queue.clear()
@@ -548,6 +615,7 @@ internal class HistoryRenderCoordinator(
             invalidateDemandRevisionLocked()
             currentDemand = null
             displayProtectedKeys = emptySet()
+            shownBeforeClearKeys = emptySet()
             displayedCurrentHighKeys = emptySet()
             locallyBlockedKeys.clear()
             committedHighKeys = emptySet()
@@ -569,6 +637,7 @@ internal class HistoryRenderCoordinator(
     }
 
     override fun close() {
+        residency.cause("close")
         synchronized(lock) {
             if (closed) return
             closed = true
@@ -668,6 +737,7 @@ internal class HistoryRenderCoordinator(
             }
             val generation = renderGeneration
             renderingKey = job.key
+            if (residency.active) renderingStartedAtNanos = android.os.SystemClock.elapsedRealtimeNanos()
             renderingGeneration = generation
             if (lease != null) transientLeases[job.key] = lease
             workerJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.ATOMIC) { render(job, generation) }
@@ -715,6 +785,7 @@ internal class HistoryRenderCoordinator(
         var probeStage: String? = null
         var probeReason: String? = null
         var probeBytes: Long? = null
+        residency.cause("worker-complete")
         synchronized(lock) {
             (result as? HistoryRasterResult.Success)?.bitmap?.let { bitmap ->
                 val consumer = memoryConsumer
@@ -905,6 +976,14 @@ internal class HistoryRenderCoordinator(
     @Suppress("UNCHECKED_CAST")
     private fun admitLocked(snapshot: HistoryBitmapSnapshot<HistoryRasterKey>): AdmissionResult {
         val demand = currentDemand ?: return AdmissionResult(HistoryCacheAdmission.PROTECTED_NO_SPACE)
+        residency.cause("admit")
+        return admitByKindLocked(snapshot, demand).also {
+            if (it.admission == HistoryCacheAdmission.ADMITTED) residency.admitted(snapshot.key)
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun admitByKindLocked(snapshot: HistoryBitmapSnapshot<HistoryRasterKey>, demand: HistoryTileDemand): AdmissionResult {
         return when (snapshot.key) {
             is HistoryBaseKey -> {
                 val typedSnapshot = snapshot as HistoryBitmapSnapshot<HistoryBaseKey>
@@ -1192,11 +1271,14 @@ internal class HistoryRenderCoordinator(
         transientLeases.remove(key)?.let { if (!bitmapOwned) memoryConsumer?.release(it) }
     }
 
-    private fun onBaseCacheEntryRemoved(snapshot: HistoryBitmapSnapshot<HistoryBaseKey>) =
+    private fun onBaseCacheEntryRemoved(snapshot: HistoryBitmapSnapshot<HistoryBaseKey>) {
+        residency.removed(snapshot.key, snapshot.allocationBytes)
         releaseResidentLease(snapshot.key)
+    }
 
     private fun onHighCacheEntryRemoved(snapshot: HistoryBitmapSnapshot<HistoryHighKey>) {
         if (BuildConfig.DEBUG) HistoryRenderDebugDiagnostics.recordHighRemoval(snapshot.key)
+        residency.removed(snapshot.key, snapshot.allocationBytes)
         releaseResidentLease(snapshot.key)
     }
 
@@ -1289,10 +1371,14 @@ internal class HistoryRenderCoordinator(
 
     private fun onAllocatorReclaim(request: RenderMemoryAllocator.ReclaimRequest) {
         scope.launch {
+            residency.cause(com.lavacrafter.notes.performance.RenderResidencyProbe.reclaimCause(
+                request.incomingOwnerId, request.incomingPriority.name))
             synchronized(lock) {
                 if (closed) return@synchronized
                 val keys = request.leaseIds.mapNotNullTo(linkedSetOf()) { residentKeysByLeaseId[it] }
                     .filterTo(linkedSetOf(), ::isReclaimableLocked)
+                residency.reclaimRequested(request.incomingOwnerId, request.incomingTag, request.incomingPriority.name,
+                    request.targetBytes, request.leaseIds.size, keys.size)
                 if (keys.isEmpty()) return@synchronized
                 baseCache.invalidate { it in keys }
                 highCache.invalidate { it in keys }
@@ -1354,6 +1440,10 @@ internal class HistoryRenderCoordinator(
         }
     }
 
+    /** The renderer's draw order uses the same target, so protection follows what is drawn. */
+    private fun coverageTargetScaleLocked(demand: HistoryTileDemand): Float? = demand.targetHighBucket.rasterScale
+        .takeIf { mutationTransitionKind == HistoryMutationKind.NONE && demand.mutationKind == HistoryMutationKind.NONE }
+
     private fun protectedHighKeysLocked(): Set<HistoryHighKey> =
         currentDemand?.visibleHighKeys.orEmpty() + displayProtectedKeys.filterIsInstance<HistoryHighKey>()
 
@@ -1377,7 +1467,7 @@ internal class HistoryRenderCoordinator(
                 demand.mutationDirtyBoundsByPageId[page.pageId].orEmpty() else emptyList()
             val candidates = (highCache.intersecting(page, bounds) + fallbackHighKeys.filter {
                 it.pageIdentity.sameStablePage(page) }.mapNotNull(highCache::get)).distinctBy { it.key }
-                .sortedWith(compareByDescending<HistoryBitmapSnapshot<HistoryHighKey>> { it.renderScale }
+                .sortedWith(historyCoverageOrder(coverageTargetScaleLocked(demand))
                     .thenByDescending { it.key.pageIdentity == page })
             val claimed = mutableListOf<HistoryRect>()
             candidates.forEach { snapshot ->

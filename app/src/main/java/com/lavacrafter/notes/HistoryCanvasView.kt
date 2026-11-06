@@ -68,6 +68,7 @@ import com.lavacrafter.notes.ink.pdf.PdfViewportMotionSnapshot
 import com.lavacrafter.notes.ink.history.HistoryContentIdentity
 import com.lavacrafter.notes.ink.history.HistoryMovingQualityPolicy
 import com.lavacrafter.notes.ink.history.HistorySceneSnapshotFactory
+import com.lavacrafter.notes.canvas.render.CanvasMotionQuality
 import com.lavacrafter.notes.canvas.render.CanvasRenderContext
 import com.lavacrafter.notes.canvas.render.CanvasRenderEvent
 import com.lavacrafter.notes.canvas.render.CanvasRenderResourceKind
@@ -244,6 +245,13 @@ class HistoryCanvasView : View {
         val changed = current.indices.firstOrNull { measuredLayerStamp?.getOrNull(it) != current[it] }
         return changed?.let { "display-stamp-${fields[it]}-changed" }
     }
+    /** Profile measurement: tells a redraw this traversal skipped from content drawn for another view. */
+    internal fun measurementStampDetail(frameToken: Long): Map<String, Any?> = mapOf(
+        "drewThisTraversal" to (measuredLayerFrameToken == frameToken),
+        "lastDrawFrameToken" to measuredLayerFrameToken,
+        "stampViewport" to (measuredLayerStamp?.getOrNull(6) as? com.lavacrafter.notes.performance.QualityRect)?.asList(),
+        "previousDrawComplete" to measuredLayerQuality?.complete,
+    )
     internal fun measurementDisplayState(): Map<String, Any?> = mapOf(
         "viewport" to measurementViewport().asList(), "liveScale" to measurementLiveScale,
         "failureReason" to measurementDisplayFailure(Long.MAX_VALUE), "lastDrawFrameToken" to measuredLayerFrameToken,
@@ -276,7 +284,16 @@ class HistoryCanvasView : View {
         historyRenderer.clearCache()
         measuredLayerQuality = null
         measuredLayerStamp = null
-        return pdf + mapOf("inkRasterBytes" to historyRenderer.residentBitmapBytes())
+        // A production cold start is a return to the foreground (ON_START -> setRenderingActive(true)),
+        // which replans PDF demand and redraws at once. Do the same, so the refill does not wait for
+        // the first MOVE (Phase 7 §17.57).
+        val replanned = renderingActive
+        if (replanned) {
+            schedulePdfViewportPlan()
+            rebuildHistory(HistoryInvalidationScope.Full)
+        }
+        return pdf + mapOf("inkRasterBytes" to historyRenderer.residentBitmapBytes(),
+            "coldReactivation" to if (replanned) "foreground-return-replan" else "inactive-no-replan")
     }
     private var pendingHistoryInvalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.Full
     private var hiddenStrokeIdentityGeneration: Long = 0L
@@ -455,6 +472,8 @@ class HistoryCanvasView : View {
     internal var onPdfSnapshotUiUpdate: ((PdfSnapshotUiUpdate) -> Unit)? = null
     /** Host bridge for coalescing history cache completions through CanvasRenderCoordinator. */
     internal var onHistorySnapshotUiUpdate: ((HistorySnapshotUiUpdate) -> Unit)? = null
+    // Measurement only: a presentation-changing completion the UI update policy ignored, with the mismatching field.
+    internal var onMeasurementHistoryUiRejected: ((String) -> Unit)? = null
 
     var hiddenStrokeIds: Set<Int> = emptySet()
         set(value) {
@@ -605,7 +624,11 @@ class HistoryCanvasView : View {
         }
         // Check before reading scene/anchor state or looking up the host bridge.
         if (historyCallbacksClosed) return
-        publishHistoryUiUpdate(HistorySnapshotUiUpdatePolicy.resolve(event, historySnapshotUiUpdateContext()))
+        val context = historySnapshotUiUpdateContext()
+        onMeasurementHistoryUiRejected?.let { report ->
+            if (event.affectsCurrentPresentation) HistorySnapshotUiUpdatePolicy.mismatch(event, context)?.let(report)
+        }
+        publishHistoryUiUpdate(HistorySnapshotUiUpdatePolicy.resolve(event, context))
     }
 
     private fun cancelPdfSnapshotBatch() {
@@ -1114,6 +1137,7 @@ class HistoryCanvasView : View {
             viewportScaleUnsettled = viewportScaleUnsettled,
             pdfViewportId = pdfViewportId,
             pdfMotion = pdfMotion,
+            highRequiredWhileMoving = pdfMotion.highRequiredWhileMoving,
             deferCacheMisses = isRealtimeInputActive(),
             onCacheMissDeferred = ::scheduleDeferredHistoryCatchUp,
             onRenderedStrokeIds = onRenderedStrokeIds,
@@ -1403,6 +1427,7 @@ class HistoryCanvasView : View {
             viewportScaleUnsettled = viewportScaleUnsettled,
             pdfViewportId = pdfViewportId,
             pdfMotion = pdfMotion,
+            highRequiredWhileMoving = pdfMotion.highRequiredWhileMoving,
             deferCacheMisses = isRealtimeInputActive(),
             onCacheMissDeferred = ::scheduleDeferredHistoryCatchUp,
             onHistoryGapRecoveryProgress = ::scheduleHistoryGapRecoveryProgress,
@@ -1578,6 +1603,7 @@ class HistoryCanvasView : View {
                 rasterTargetScale = context.motion.rasterTargetScale,
                 historyRenderScaleBucket = context.motion.rasterTargetScale,
                 deferCacheMisses = safeMotion.state == CanvasViewportMotionState.RealtimeInk,
+                highRequiredWhileMoving = context.motion.quality != CanvasMotionQuality.LatestScrollbarViewport,
             )
             val terminal = context.motion.state == CanvasViewportMotionState.Settled &&
                 ((event as? CanvasRenderEvent.Batch)?.events ?: listOf(event)).any { it is CanvasRenderEvent.InteractionEnded }
@@ -2103,6 +2129,15 @@ class HistoryCanvasView : View {
             width() > 0f && height() > 0f
     }
 
+    /** PDF pages the applied viewport shows, in layout order; empty when this view draws no backgrounds. */
+    internal fun visiblePdfPageIndices(): List<Int> {
+        if (!renderPageBackgrounds) return emptyList()
+        val rect = viewportRect ?: return emptyList()
+        return pageLayout?.visiblePageSpecs(rect).orEmpty()
+            .filter { it.content.type == com.lavacrafter.notes.data.PageContentType.PDF }
+            .map { it.index }
+    }
+
     /** Receives the session-wide motion value; it deliberately does not resample viewport movement. */
     internal fun applyCanvasRenderContext(context: CanvasRenderContext) {
         applyCanvasRenderMotion(context.motion)
@@ -2166,6 +2201,7 @@ class HistoryCanvasView : View {
             },
             screenfulDistance = shared.screenfulDistance,
             pagesPerSecond = kotlin.math.abs(shared.documentVelocityY) / localPageHeight,
+            highRequiredWhileMoving = shared.quality != CanvasMotionQuality.LatestScrollbarViewport,
         )
     }
 

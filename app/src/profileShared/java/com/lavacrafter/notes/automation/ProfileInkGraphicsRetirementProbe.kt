@@ -100,7 +100,7 @@ internal class ProfileInkGraphicsRetirementProbe(
             return readWithNoWait(lock) { renderer.javaClass.getMethod("isClosed").invoke(renderer) as Boolean }
         }
 
-        // Ink 1.1.0-alpha06 API33+ only. Unsupported layouts fail closed, no fallback mutation.
+        // Ink 1.1.0-alpha06 through alpha10 API33+ only. Unsupported layouts fail closed, no fallback mutation.
         internal fun rendererPair(view: Any): List<Any> {
             require(view.javaClass.name == "androidx.ink.authoring.InProgressStrokesView")
             val shapes = field(view, "inProgressShapesView")

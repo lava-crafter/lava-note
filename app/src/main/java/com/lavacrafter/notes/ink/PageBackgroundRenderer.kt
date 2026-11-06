@@ -403,11 +403,13 @@ class PageBackgroundRenderer internal constructor(
         )
         pdfPlannedTileEdgePx = highTileEdgePx
         val requiredScale = PdfRenderScalePolicy.targetScale(state.rasterTargetScale ?: state.stableRenderScale)
+        val speculativeWorkAllowed = state.prefetchEnvironment.runtimeActive &&
+            !state.prefetchEnvironment.powerSaveMode &&
+            state.prefetchEnvironment.thermalLevel == HistoryPrefetchThermalLevel.Normal
         val motionPlan = PdfMotionPolicy.planFor(
             state.pdfMotion.state,
-            speculativeWorkAllowed = state.prefetchEnvironment.runtimeActive &&
-                !state.prefetchEnvironment.powerSaveMode &&
-                state.prefetchEnvironment.thermalLevel == HistoryPrefetchThermalLevel.Normal,
+            speculativeWorkAllowed = speculativeWorkAllowed,
+            highRequiredWhileMoving = state.pdfMotion.highRequiredWhileMoving,
         )
         // An explicit shared raster target (canvas path) is never frozen by the old stable bucket;
         // hold-stable only applies to standalone use without one (canvas-joint-phase3.md).
@@ -427,6 +429,10 @@ class PageBackgroundRenderer internal constructor(
             pdfPressureReason = null
         }
         val selectedBucket = retainedPressureBucket ?: normalBucket
+        // Only the motion states P7-D opened to visible HIGH reuse finer resident tiles (§17.33);
+        // settled and near motion still request the exact bucket.
+        val reuseResidentHigh = state.pdfMotion.highRequiredWhileMoving && state.pdfMotion.state in setOf(
+            PdfViewportMotionState.FAR_OR_FAST_MOVE, PdfViewportMotionState.ZOOM_UNSETTLED)
         val guardDirection = pdfGuardDirection(state.scrollDirection)
         val visiblePageIndices = visiblePageSpecs.map { spec -> spec.index }
 
@@ -464,6 +470,17 @@ class PageBackgroundRenderer internal constructor(
                 PdfRasterRequest.highTile(key, data.sourceFile, pageLocal)
             }
             visibleHigh += when {
+                motionPlan.enqueueNewVisibleHigh && reuseResidentHigh -> PdfMotionPolicy.reuseResidentHighWhileMoving(
+                    planned = planned.visibleTileKeys,
+                    pageRect = pageLocal,
+                    visiblePageRect = visibleLocal,
+                    selectedBucket = selectedBucket,
+                    requiredScale = requiredScale,
+                    isResident = { coordinator.getHigh(it) != null },
+                    residentIntersecting = { tile ->
+                        coordinator.highCoverage(identity, sourceRevision, pageLocal, tile).map { it.key }
+                    },
+                ).map { key -> PdfRasterRequest.highTile(key, data.sourceFile, pageLocal) }
                 motionPlan.enqueueNewVisibleHigh -> plannedVisibleHigh
                 motionPlan.retainPendingVisibleHigh -> PdfMotionPolicy.pendingVisibleHigh(
                     planned = plannedVisibleHigh,
@@ -496,6 +513,35 @@ class PageBackgroundRenderer internal constructor(
                 visiblePageRect = visibleLocal,
                 visibleHighWorkingSetBytes = plannedVisibleHigh.sumOf(PdfRasterRequest::estimatedBytes),
             ))
+        }
+
+        // The band the motion enters next, including pages not yet visible (P7-G, §17.36): planned at the
+        // selected bucket as guard HIGH, after every visible request. No BASE and no draw plan for it.
+        PdfMotionPolicy.lookaheadBand(viewport, state.pdfMotion.state, state.pdfMotion.highRequiredWhileMoving,
+            speculativeWorkAllowed, guardDirection)?.let { band ->
+            val demandedHigh = (visibleHigh + guardHigh).mapTo(HashSet()) { it.key }
+            layout.visiblePageSpecs(band).forEach { spec ->
+                val data = resolvePageRequestData(state, spec.index) ?: return@forEach
+                val bandDocument = RectF(data.pageRectDocument)
+                if (!bandDocument.intersect(band)) return@forEach
+                val pageLocal = PdfPageTileRect(0f, 0f, data.pageRectLocal.width(), data.pageRectLocal.height())
+                val bandLocal = PdfPageTileRect(
+                    left = bandDocument.left - data.pageRectDocument.left,
+                    top = bandDocument.top - data.pageRectDocument.top,
+                    right = bandDocument.right - data.pageRectDocument.left,
+                    bottom = bandDocument.bottom - data.pageRectDocument.top,
+                )
+                PdfTilePlanner.plan(
+                    pageRect = pageLocal,
+                    visiblePageRect = bandLocal,
+                    identity = PdfPageIdentity(noteId, data.sourcePath, data.sourcePageIndex),
+                    sourceRevision = data.sourceRevision,
+                    scaleBucketId = selectedBucket,
+                    fixedTileEdgePx = highTileEdgePx,
+                ).visibleTileKeys.forEach { key ->
+                    if (demandedHigh.add(key)) guardHigh += PdfRasterRequest.highTile(key, data.sourceFile, pageLocal)
+                }
+            }
         }
 
         if (motionPlan.prefetchAdjacentBase) {
@@ -713,18 +759,23 @@ class PageBackgroundRenderer internal constructor(
         var baseDrawCount = 0
         var highDrawCount = 0
         var measuredHighPageComplete = false
+        var drawOutcome = "drawn"
+        var planMatchesViewport: Boolean? = null
         try {
             drawPaperBackground(canvas, pageRect)
             pageContent?.background?.let { background -> drawPageTemplate(canvas, pageRect, background) }
             if (pageContent?.type != PageContentType.PDF) return
             CanvasPerformanceMetrics.recordPdfDraw()
             if (!pageContent.background.hasVerifiedPdfSourceMetrics(pageRect.width(), pageRect.height())) {
+                drawOutcome = "unverified-source-metrics"
                 drawUnreadablePdfPlaceholder(canvas, pageRect)
                 return
             }
+            drawOutcome = "missing-source-or-backend"
             val noteId = state.noteId ?: return
             val sourcePath = pageContent.sourcePath?.takeIf(String::isNotBlank) ?: return
             if (!BuildConfig.ENABLE_PDF_BACKEND || coordinator == null) return
+            drawOutcome = "not-visible"
             val visibleRect = visibleRectForPage(pageRect, viewportRect) ?: return
             val visibleLocal = PdfPageTileRect(
                 left = visibleRect.left - pageRect.left,
@@ -732,11 +783,13 @@ class PageBackgroundRenderer internal constructor(
                 right = visibleRect.right - pageRect.left,
                 bottom = visibleRect.bottom - pageRect.top,
             )
+            drawOutcome = "missing-page-spec"
             val pageSpec = state.pageLayout?.pageSpec(pageIndex) ?: return
             val canonicalPageRect = state.pageLayout.pageRect(pageSpec)
             val canonicalVisibleDocument = RectF(canonicalPageRect)
             val canonicalViewport = state.viewportRect
             if (canonicalViewport == null || !canonicalVisibleDocument.intersect(canonicalViewport)) {
+                drawOutcome = "canonical-not-visible"
                 recordPdfPlanPending(noteId, pageIndex, null)
                 return
             }
@@ -761,6 +814,7 @@ class PageBackgroundRenderer internal constructor(
             val publishedPlans = publishedPdfDrawPlans
             val plan = publishedPlans.plans[pageIndex]
             if (plan == null) {
+                drawOutcome = "no-plan"
                 recordPdfPlanPending(noteId, pageIndex, null)
                 return
             }
@@ -777,6 +831,7 @@ class PageBackgroundRenderer internal constructor(
                 pageRectLocal = canonicalPageLocal,
             )
             if (!sourceAndLayoutMatch) {
+                drawOutcome = "plan-source-or-layout-mismatch"
                 recordPdfPlanPending(noteId, pageIndex, plan)
                 return
             }
@@ -801,6 +856,7 @@ class PageBackgroundRenderer internal constructor(
             // Finish this immutable frame selection under its draw pass. Rechecking publication
             // after clipping BASE could otherwise leave holes when a new plan wins mid-frame.
             if (!canPresentHigh) {
+                drawOutcome = if (base == null) "high-not-presentable-no-base" else "high-not-presentable"
                 recordPdfPlanPending(noteId, pageIndex, plan)
                 return
             }
@@ -810,6 +866,8 @@ class PageBackgroundRenderer internal constructor(
                 state.viewportGeneration,
                 canonicalVisibleLocal,
             )
+            planMatchesViewport = exactPlan
+            drawOutcome = "drawn"
             if (pdfDiagnosticsEnabled && exactPlan) {
                 val targetKeys = plan.targetTiles.map { it.key }
                 logPdfDemandDrawMismatchIfNeeded(
@@ -836,6 +894,7 @@ class PageBackgroundRenderer internal constructor(
             }
             coordinator.acknowledgePresentationRegions(token, successfulDraws)
             if (publishedPdfDrawPlans !== publishedPlans) {
+                drawOutcome = "plan-replaced-mid-frame"
                 recordPdfPlanPending(noteId, pageIndex, plan)
                 return
             }
@@ -866,17 +925,29 @@ class PageBackgroundRenderer internal constructor(
                     drawnTiles = highDrawCount,
                 )
             }
-            if (state.qualityCollector != null) {
+            state.qualityCollector?.let { collector ->
                 measuredHighPageComplete = rasterRegionsCover(RectF(visibleLocal.left, visibleLocal.top,
                     visibleLocal.right, visibleLocal.bottom).toQualityRect(), successfulDraws.filter { draw ->
                     coverage.firstOrNull { it.key == draw.key }?.renderScale?.let {
                         it + 1e-6 >= state.viewportTransform.safeScale
                     } == true
                 }.flatMap { it.regions })
+                // Attribution for a page short of HIGH (Phase 7 §17.51): planned targets not drawn
+                // at target density, and where each one stands.
+                if (!measuredHighPageComplete) {
+                    val drawnAtTarget = successfulDraws.mapNotNullTo(hashSetOf()) { draw ->
+                        draw.key.takeIf { coverage.firstOrNull { it.key == draw.key }?.renderScale?.let { scale ->
+                            scale + 1e-6 >= state.viewportTransform.safeScale } == true }
+                    }
+                    val missing = plan.targetVisibleTileKeys.filter { it !in drawnAtTarget }
+                    collector.missingTargets(coordinator.measurementKeyStates(missing).map { it + ("pageIndex" to pageIndex) },
+                        missing.size)
+                }
             }
         } finally {
             if (pageContent?.type == PageContentType.PDF) state.qualityCollector?.let {
                 it.allHighTilesComplete = it.allHighTilesComplete && measuredHighPageComplete
+                it.pageOutcome(pageIndex, drawOutcome, baseDrawCount > 0, highDrawCount, planMatchesViewport)
             }
             drawPass?.close()
             if (recordDrawTiming && pageContent?.type == PageContentType.PDF) {

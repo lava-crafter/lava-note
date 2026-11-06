@@ -211,20 +211,29 @@ internal class ImageRenderCoordinator(
             -> {
                 synchronized(lock) {
                     if (closed) return
+                    // Phase 6 §110.5: LOW keeps the images of the current demand (visible and nearby);
+                    // CRITICAL only the visible ones. A pane without demand releases all of them.
+                    // As in the History and PDF layers the visible demand survives: the pane is still
+                    // on screen, and nothing republishes it until the viewport or content changes.
+                    if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+                        currentRequests = currentRequests.filterValues { it.priority == ImageRasterPriority.VISIBLE }
+                    }
                     val protectedSources = visibleSourceKeysLocked()
-                    invalidateDemandLocked()
-                    currentRequests = emptyMap()
-                    failures.clear()
-                    rejectedPrefetchKeys.clear()
-                    queue.clear()
-                    allocatorBlockedKeys.clear()
-                    generation += 1L
-                    memoryConsumer?.clearWorkingSet()
+                    cache.evictSourcesExcept(currentRequests.keys.mapTo(hashSetOf()) { it.sourceKey })
                     cache.trimToBytes(
                         targetBytes = cache.budgetBytes / 2L,
                         protectedSourceKeys = protectedSources,
                         evictProtectedWhenRequired = false,
                     )
+                    // A prefetch released here must not decode back when the next decode completes.
+                    currentRequests = currentRequests.filter { (key, request) ->
+                        request.priority == ImageRasterPriority.VISIBLE ||
+                            cache.hasAdequateRaster(key.sourceKey, key.bucket, request.estimatedMaximumBytes)
+                    }
+                    rejectedPrefetchKeys.clear()
+                    queue.removeIf { it.key !in currentRequests }
+                    allocatorBlockedKeys.removeIf { it !in currentRequests }
+                    retagResidentLeasesLocked()
                 }
             }
         }

@@ -22,6 +22,7 @@ import android.util.Log
 import android.view.MotionEvent
 import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
+import com.lavacrafter.notes.app.AppContainer
 import com.lavacrafter.notes.app.ExternalPdfOpenRequest
 import com.lavacrafter.notes.app.LavaNoteApp
 import com.lavacrafter.notes.app.externalPdfOpenRequestOrNull
@@ -32,7 +33,7 @@ import com.lavacrafter.notes.ui.adaptive.calculateLavaWindowClass
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 
-class MainActivity : AppCompatActivity() {
+open class MainActivity : AppCompatActivity() {
     private val taskShortcutRequests = Channel<Unit>(Channel.UNLIMITED)
     private val taskShortcutRequestFlow = taskShortcutRequests.receiveAsFlow()
     private val externalPdfOpenRequests = Channel<ExternalPdfOpenRequest>(Channel.UNLIMITED)
@@ -68,6 +69,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         Log.d("LavaNote", "MainActivity: onCreate")
         val appContainer = (application as LavaNoteApplication).appContainer
+        onAppContainerCreated(appContainer)
         (application as LavaNoteApplication).startRetentionCleanupOnce()
         if (savedInstanceState == null && intent.action == com.lavacrafter.notes.tasks.shortcuts.OPEN_RECENT_TASK_BOARD) taskShortcutRequests.trySend(Unit)
         val initialExternalPdfOpenRequest = intent.externalPdfOpenRequestOrNull()
@@ -94,6 +96,9 @@ class MainActivity : AppCompatActivity() {
         enqueueExternalPdfOpenRequest(intent)
         if (intent.action == com.lavacrafter.notes.tasks.shortcuts.OPEN_RECENT_TASK_BOARD) taskShortcutRequests.trySend(Unit)
     }
+
+    /** Profile may observe startup without replacing the normal HOME navigation/UI. */
+    protected open fun onAppContainerCreated(appContainer: AppContainer) = Unit
 
     private fun enqueueExternalPdfOpenRequest(intent: Intent) {
         intent.externalPdfOpenRequestOrNull()?.let(externalPdfOpenRequests::trySend)

@@ -217,6 +217,40 @@ class CanvasRenderCoordinatorTest {
     }
 
     @Test
+    fun aBurstOfWorkerCompletionsFromBothLayersBatchesIntoOnePlanCycleAndOneInvalidate() {
+        val fixture = fixture(withPdf = true)
+        val pdf = RecordingParticipant(CanvasRenderResourceKind.Pdf, setOf(CanvasRenderResourceKind.Pdf))
+        val ink = RecordingParticipant(CanvasRenderResourceKind.InkHistory, setOf(CanvasRenderResourceKind.InkHistory))
+        fixture.coordinator.register(pdf)
+        fixture.coordinator.register(ink)
+        fixture.coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+        fixture.runFrames()
+        fixture.invalidations.clear()
+
+        val worker = Thread {
+            repeat(20) {
+                fixture.coordinator.dispatch(CanvasRenderEvent.ResourceReady(fixture.pdfIdentity(), CanvasRenderWorkClass.VisibleExact))
+                fixture.coordinator.dispatch(CanvasRenderEvent.ResourceReady(fixture.historyIdentity(), CanvasRenderWorkClass.VisibleExact))
+            }
+        }
+        worker.start()
+        worker.join(5_000)
+        fixture.runUi()
+        fixture.runFrames()
+
+        assertEquals(2, pdf.cycles)
+        assertEquals(2, ink.cycles)
+        assertEquals(20, pdf.events.last().size)
+        assertEquals(20, ink.events.last().size)
+        assertEquals(listOf(setOf(CanvasRenderResourceKind.Pdf, CanvasRenderResourceKind.InkHistory)), fixture.invalidations)
+        fixture.runUi()
+        fixture.runFrames()
+        assertEquals("nothing further is scheduled once the burst is applied", 2, pdf.cycles)
+        assertEquals(1, fixture.invalidations.size)
+    }
+
+    @Test
     fun validPdfResourceReadyReachesPdfParticipantAndInvalidatesPdf() {
         val fixture = fixture(withPdf = true)
         val participant = RecordingParticipant(
@@ -342,6 +376,22 @@ class CanvasRenderCoordinatorTest {
     }
 
     @Test
+    fun staleResourceReadyIsReportedToTheMeasurementHook() {
+        val fixture = fixture()
+        val reported = mutableListOf<CanvasRenderIdentity>()
+        val coordinator = CanvasRenderCoordinator(fixture.ui::addLast, fixture.frames::addLast, fixture.invalidations::add,
+            onStaleReady = reported::add)
+        coordinator.register(RecordingParticipant(CanvasRenderResourceKind.InkHistory))
+        coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+        val stale = fixture.historyIdentity(sceneGeneration = fixture.scene.generation.value + 1)
+
+        coordinator.dispatch(CanvasRenderEvent.ResourceReady(stale, CanvasRenderWorkClass.VisibleExact))
+
+        assertEquals(listOf(stale), reported)
+    }
+
+    @Test
     fun detachDropsPendingPlanAndInvalidate() {
         val fixture = fixture()
         val participant = RecordingParticipant(CanvasRenderResourceKind.InkHistory, setOf(CanvasRenderResourceKind.InkHistory))
@@ -414,6 +464,80 @@ class CanvasRenderCoordinatorTest {
         assertTrue(participant.renderingActive.single())
         assertEquals(resumedViewport, participant.lastMotion?.currentViewportRect)
         assertEquals(listOf(false, true), participant.activityChanges)
+    }
+
+    @Test
+    fun viewportDispatchRepeatingTheLastPlanIsCoalescedOnlyWhenTheCallerSaysItsInputsAreUnchanged() {
+        val fixture = fixture(withPdf = true)
+        val participant = RecordingParticipant(CanvasRenderResourceKind.InkHistory)
+        fixture.coordinator.register(participant)
+        fixture.coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+        assertEquals(1, participant.cycles)
+
+        // An unrelated recomposition (the scrollbar fading out after a stop) re-runs the host update.
+        fixture.coordinator.dispatch(CanvasRenderEvent.ViewportChanged(fixture.scene), fixture.motionInput, coalesceUnchanged = true)
+        fixture.runUi()
+        assertEquals(1, participant.cycles)
+
+        fixture.coordinator.dispatch(CanvasRenderEvent.ViewportChanged(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+        assertEquals("View inputs changed: the same scene and motion must still be planned", 2, participant.cycles)
+
+        val moved = fixture.motionInput.copy(viewportRect = RectF(0f, 10f, 100f, 110f))
+        fixture.coordinator.dispatch(CanvasRenderEvent.ViewportChanged(fixture.scene), moved, coalesceUnchanged = true)
+        fixture.runUi()
+        assertEquals(3, participant.cycles)
+        assertEquals(RectF(0f, 10f, 100f, 110f), participant.lastMotion?.currentViewportRect)
+    }
+
+    @Test
+    fun coalescingStillResolvesMotionAndARuntimeChangeForcesTheNextPlan() {
+        val fixture = fixture(withPdf = true)
+        val resolved = mutableListOf<CanvasViewportMotionSnapshot>()
+        val coordinator = CanvasRenderCoordinator(fixture.ui::addLast, fixture.frames::addLast, fixture.invalidations::add,
+            onMotionResolved = { resolved += it })
+        val participant = RecordingParticipant(CanvasRenderResourceKind.Pdf)
+        coordinator.register(participant)
+        coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+        coordinator.dispatch(CanvasRenderEvent.ViewportChanged(fixture.scene), fixture.motionInput, coalesceUnchanged = true)
+        fixture.runUi()
+        assertEquals(1, participant.cycles)
+        assertEquals("Views clear their shared motion on every input pass; it must be reinstalled", 2, resolved.size)
+
+        coordinator.setRuntimeState(CanvasRuntimeState.VisibleUnfocused)
+        coordinator.dispatch(CanvasRenderEvent.ViewportChanged(fixture.scene), fixture.motionInput, coalesceUnchanged = true)
+        fixture.runUi()
+        assertEquals(2, participant.cycles)
+
+        coordinator.dispatch(CanvasRenderEvent.ViewportChanged(fixture.scene), fixture.motionInput, coalesceUnchanged = true,
+            immediate = true)
+        assertEquals("A terminal flush is never coalesced", 3, participant.cycles)
+    }
+
+    @Test
+    fun aTrimThatClearedDemandsForcesTheNextPlanOfAnUnchangedViewport() {
+        val fixture = fixture(withPdf = true)
+        var demandClearingTrims = 0L
+        val coordinator = CanvasRenderCoordinator(fixture.ui::addLast, fixture.frames::addLast, fixture.invalidations::add,
+            demandClearingTrims = { demandClearingTrims })
+        val participant = RecordingParticipant(CanvasRenderResourceKind.Image)
+        coordinator.register(participant)
+        coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+        coordinator.dispatch(CanvasRenderEvent.ViewportChanged(fixture.scene), fixture.motionInput, coalesceUnchanged = true)
+        fixture.runUi()
+        assertEquals(1, participant.cycles)
+
+        demandClearingTrims += 1L
+        coordinator.dispatch(CanvasRenderEvent.ViewportChanged(fixture.scene), fixture.motionInput, coalesceUnchanged = true)
+        fixture.runUi()
+        assertEquals(2, participant.cycles)
+
+        coordinator.dispatch(CanvasRenderEvent.ViewportChanged(fixture.scene), fixture.motionInput, coalesceUnchanged = true)
+        fixture.runUi()
+        assertEquals("The replanned demands stand until the next trim", 2, participant.cycles)
     }
 
     @Test

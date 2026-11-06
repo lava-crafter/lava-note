@@ -17,6 +17,8 @@ import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.PageLayout
 import java.io.IOException
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 internal data class NotePreviewContent(
     val strokes: List<Stroke>,
@@ -43,6 +45,8 @@ internal class NotePreviewGenerator(
     },
 ) {
     suspend fun generate(noteId: Long, content: NotePreviewContent): NotePreviewGenerationResult {
+        val generationContext = currentCoroutineContext()
+        generationContext.ensureActive()
         val pageLayout = PageLayout.build(
             pageContents = content.pageContents,
             defaultPageWidthPx = DEFAULT_PAGE_WIDTH_PX,
@@ -88,6 +92,7 @@ internal class NotePreviewGenerator(
                         canvas.restore()
                     }
                 } catch (error: Throwable) {
+                    if (error is java.util.concurrent.CancellationException) throw error
                     return NotePreviewGenerationResult.Failed(error)
                 } finally {
                     handlesByPath.values.forEach { handle -> runCatching { handle.close() } }
@@ -100,6 +105,7 @@ internal class NotePreviewGenerator(
 
                 val previewFile = fileStore.previewFile(noteId)
                 try {
+                    generationContext.ensureActive()
                     writeAtomically(previewFile, bitmap)
                     Log.d(
                         TAG,
@@ -107,6 +113,7 @@ internal class NotePreviewGenerator(
                     )
                     NotePreviewGenerationResult.Generated(previewFile.absolutePath)
                 } catch (error: Throwable) {
+                    if (error is java.util.concurrent.CancellationException) throw error
                     NotePreviewGenerationResult.Failed(error)
                 }
             }

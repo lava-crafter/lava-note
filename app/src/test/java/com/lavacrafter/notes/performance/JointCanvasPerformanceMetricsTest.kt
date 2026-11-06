@@ -143,6 +143,93 @@ class JointCanvasPerformanceMetricsTest {
         assertNull(r.jointContentFrameAfter(120, expected))
     }
 
+    @Test fun contentFramesSinceListsEveryAcceptedCommittedFrameOldestFirst() {
+        val a = identity("a")
+        val r = recorder(a)
+        val expected = listOf(mapOf<String, Any?>("ownerId" to a.ownerId, "noteId" to a.noteId,
+            "branchId" to a.branchId, "contentRevision" to a.contentRevision))
+        r.recordPane(1, pane(a), 100); r.frameCommitted(1, 110)
+        r.recordPane(2, pane(a, pdf = layer("pdf").copy(highArea = 0.0, lowArea = 100.0)), 130); r.frameCommitted(2, 140)
+        r.recordPane(3, pane(a), 150); r.frameCommitted(3, 160)
+        r.recordPane(4, pane(a), 170)
+        assertEquals(listOf(2L, 3L), r.jointContentFramesSince(120, expected).map { it["frameToken"] })
+        assertEquals(r.jointContentFrameAfter(120, expected), r.jointContentFramesSince(120, expected).last())
+    }
+
+    @Test fun committedFramesSinceMarksWhichFramesWouldBeAccepted() {
+        val a = identity("a")
+        val r = recorder(a)
+        val expected = listOf(mapOf<String, Any?>("ownerId" to a.ownerId, "noteId" to a.noteId,
+            "branchId" to a.branchId, "contentRevision" to a.contentRevision))
+        r.recordPane(1, pane(a), 100); r.frameCommitted(1, 110)
+        r.recordPane(2, pane(a, ink = layer("ink").copy(contentValid = false, unknownReason = "visible-content-not-materialized")), 130)
+        r.frameCommitted(2, 140)
+        r.recordPane(3, pane(a), 150); r.frameCommitted(3, 160)
+        r.recordPane(4, pane(a), 170)
+        val frames = r.committedFramesSince(120, expected)
+        assertEquals(listOf(2L, 3L), frames.map { it["frameToken"] })
+        assertEquals(listOf(false, true), frames.map { it["accepted"] })
+        assertEquals(listOf(a.ownerId), frames.last()["currentIdentityOwners"])
+        assertEquals(mapOf(a.ownerId to "content-not-covered"), frames.first()["rejections"])
+        assertEquals(emptyMap<String, String>(), frames.last()["rejections"])
+    }
+
+    @Test fun rejectionsNameTheFailedRuleAndTheIdentityFieldsThatMoved() {
+        val a = identity("a")
+        val r = recorder(a)
+        val expected = listOf(mapOf<String, Any?>("ownerId" to a.ownerId, "noteId" to a.noteId,
+            "branchId" to a.branchId, "contentRevision" to a.contentRevision))
+        r.recordPane(1, pane(a), 130); r.frameCommitted(1, 140)
+        assertEquals(emptyMap<String, String>(), r.latestContentFrameRejections(120, expected)["rejections"])
+        val moved = a.copy(geometryRevision = 9, viewportGeneration = 2)
+        r.updateIdentity(moved)
+        val frame = r.committedFramesSince(120, expected).single()
+        assertEquals(mapOf(a.ownerId to "identity-not-current"), frame["rejections"])
+        assertEquals(mapOf(a.ownerId to mapOf("geometryRevision" to listOf(1L, 9L), "viewportGeneration" to listOf(1L, 2L))),
+            frame["identityDiffs"])
+        assertEquals(mapOf(a.ownerId to "identity-not-current"), r.latestContentFrameRejections(120, expected)["rejections"])
+        r.recordPane(2, pane(moved), 150); r.frameCommitted(2, 160)
+        val stale = listOf(expected.single() + ("contentRevision" to 5L))
+        assertEquals(mapOf(a.ownerId to "content-revision-mismatch:1!=5"), r.latestContentFrameRejections(120, stale)["rejections"])
+        assertEquals(mapOf("*" to "drawn-before"), r.latestContentFrameRejections(170, expected)["rejections"])
+        assertEquals(mapOf("other" to "pane-missing"),
+            r.latestContentFrameRejections(120, listOf(expected.single() + ("ownerId" to "other")))["rejections"])
+    }
+
+    @Test fun traceRecordsOnlyWhileArmed() {
+        val a = identity("a")
+        val r = recorder(a)
+        r.updateIdentity(a.copy(viewportGeneration = 2), "draw")
+        r.layoutRevisionBumped(1, 3, "apply-materialization", null)
+        assertFalse(r.traceArmed)
+        r.armTrace(true)
+        assertEquals(emptyList<Any?>(), r.traceSince(0)["identityChanges"])
+        now = 200
+        r.updateIdentity(a.copy(viewportGeneration = 2), "draw")
+        r.updateIdentity(a.copy(viewportGeneration = 3), "dispatch")
+        r.layoutRevisionBumped(1, 4, "apply-materialization", mapOf("removedPageIds" to listOf(7L)))
+        val trace = r.traceSince(150)
+        val changes = trace["identityChanges"] as List<*>
+        assertEquals(1, changes.size)
+        assertEquals(mapOf("atNanos" to 200L, "ownerId" to a.ownerId, "paneId" to a.paneId, "source" to "dispatch",
+            "valid" to true, "changed" to mapOf("viewportGeneration" to listOf(2L, 3L))), changes.single())
+        assertEquals(listOf("apply-materialization"), (trace["layoutRevisions"] as List<*>).map { (it as Map<*, *>)["source"] })
+        r.renderDispatchTraced(a.ownerId, "ViewportChanged", 3)
+        assertEquals(listOf(mapOf("atNanos" to 200L, "ownerId" to a.ownerId, "event" to "ViewportChanged", "sceneGeneration" to 3L)),
+            r.traceSince(150)["renderDispatches"])
+        r.armTrace(false)
+        r.updateIdentity(a.copy(viewportGeneration = 4), "draw")
+        assertEquals(1, (r.traceSince(0)["identityChanges"] as List<*>).size)
+    }
+
+    @Test fun repeatedRenderDispatchesAreCountedByKind() {
+        val r = recorder(identity())
+        assertEquals(emptyMap<String, Long>(), r.snapshot()["renderDispatchCounts"])
+        r.renderDispatchCounted("repeat-coalescible"); r.renderDispatchCounted("repeat-coalescible")
+        r.renderDispatchCounted("repeat-with-view-input-change")
+        assertEquals(mapOf("repeat-coalescible" to 2L, "repeat-with-view-input-change" to 1L), r.snapshot()["renderDispatchCounts"])
+    }
+
     @Test fun lifecycleFrameRejectsMissingInvalidUnknownAndNonfiniteContent() {
         val id = identity(); val expected = listOf(mapOf<String, Any?>("ownerId" to id.ownerId,
             "noteId" to id.noteId, "branchId" to id.branchId, "contentRevision" to id.contentRevision))
@@ -167,7 +254,7 @@ class JointCanvasPerformanceMetricsTest {
         assertFalse(PaneQualityFrame(identity(), listOf(layer("pdf"), layer("ink"), layer("other"))).complete)
     }
 
-    @Test fun staleViewOldFrameAndDemandRevisionCannotComplete() {
+    @Test fun staleViewOldFrameCannotCompleteButAnOlderDemandRevisionOfTheSameViewCan() {
         val id = identity(); val r = recorder(id); val stop = r.beginStop(id, "gesture", "test")
         r.demandPublished(id, "pdf", true); r.demandPublished(id, "ink", true)
         r.recordPane(2, pane(id)); r.frameCommitted(2, 99) // before the stop
@@ -175,13 +262,69 @@ class JointCanvasPerformanceMetricsTest {
 
         val newer = identity(pdf = 2)
         r.demandPublished(newer, "pdf", true); r.demandPublished(newer, "ink", true)
+        // Same view and content, complete: what is shown already meets the newer demand (§17.13).
         r.recordPane(3, pane(id)); r.frameCommitted(3, 300)
-        assertEquals("pending", r.stop(stop)!!.status)
-        r.recordPane(4, pane(newer)); r.frameCommitted(4, 400)
         assertEquals("completed", r.stop(stop)!!.status)
+        assertEquals("displayed-at-final-demand", r.stop(stop)!!.completion)
+        assertEquals(300L, r.stop(stop)!!.terminalAtNanos)
+        now = 500L // demands published before a stop do not end it
         val second = r.beginStop(newer, "gesture", "test")
+        assertEquals("pending", r.stop(second)!!.status)
         r.updateIdentity(newer.copy(viewport = QualityRect(1.0, 0.0, 11.0, 10.0), viewportGeneration = 2))
         assertEquals("superseded", r.stop(second)!!.status)
+        assertEquals(listOf("viewport"), r.stop(second)!!.supersededBy)
+    }
+
+    @Test fun finalDemandThatChangesNoPixelsEndsAtItsPublication() {
+        val id = identity(); val r = recorder(id); val stop = r.beginStop(id, "gesture", "test")
+        r.demandPublished(id, "pdf", true)
+        r.recordPane(1, pane(id), 110); r.frameCommitted(1, 120)
+        assertEquals("pending", r.stop(stop)!!.status) // ink final demand not yet published
+        now = 150L
+        val bumped = id.copy(inkDemandRevision = 2)
+        r.demandPublished(bumped, "ink", true)
+        val result = r.stop(stop)!!
+        assertEquals("completed", result.status)
+        assertEquals("displayed-at-final-demand", result.completion)
+        assertEquals(150L, result.terminalAtNanos)
+        assertEquals(1L, result.frameToken)
+        assertEquals(120L, result.frameCommittedAtNanos)
+    }
+
+    @Test fun aTraversalStillAwaitingItsCommitDoesNotHoldTheDisplayedTerminal() {
+        val id = identity(); val r = recorder(id); val stop = r.beginStop(id, "gesture", "test")
+        r.recordPane(1, pane(id), 110); r.frameCommitted(1, 120)
+        r.recordPane(2, pane(id), 130) // changes nothing; its commit arrives with the next real render
+        now = 150L
+        r.demandPublished(id, "pdf", true); r.demandPublished(id, "ink", true)
+        assertEquals(150L, r.stop(stop)!!.terminalAtNanos)
+        assertEquals("displayed-at-final-demand", r.stop(stop)!!.completion)
+    }
+
+    @Test fun displayedTerminalNeedsEveryShownFrameComplete() {
+        val id = identity(); val r = recorder(id); val stop = r.beginStop(id, "gesture", "test")
+        r.recordPane(1, pane(id), 110); r.frameCommitted(1, 120)
+        r.recordPane(2, pane(id, ink = layer("ink", false)), 130) // drawn, commit pending, incomplete
+        now = 150L
+        r.demandPublished(id, "pdf", true); r.demandPublished(id, "ink", true)
+        assertEquals("pending", r.stop(stop)!!.status)
+        r.frameCommitted(2, 160)
+        assertEquals("pending", r.stop(stop)!!.status)
+        r.recordPane(3, pane(id), 170); r.frameCommitted(3, 180)
+        assertEquals("frame-after-final-demand", r.stop(stop)!!.completion)
+        assertEquals(180L, r.stop(stop)!!.terminalAtNanos)
+    }
+
+    @Test fun displayedTerminalNeedsEveryExpectedPane() {
+        val a = identity("a"); val b = identity("b"); val r = recorder(a, b)
+        val stop = r.beginStop(a, "gesture", "test")
+        r.recordPane(1, pane(a), 110); r.frameCommitted(1, 120)
+        now = 150L
+        listOf(a, b).forEach { r.demandPublished(it, "pdf", true); r.demandPublished(it, "ink", true) }
+        assertEquals("pending", r.stop(stop)!!.status) // b has never been shown
+        r.recordPane(2, pane(b), 160); r.frameCommitted(2, 170)
+        assertEquals("displayed-at-final-demand", r.stop(stop)!!.completion)
+        assertEquals(170L, r.stop(stop)!!.terminalAtNanos)
     }
 
     @Test fun firstHighBlockDoesNotProveWholeRequiredArea() {
@@ -204,6 +347,14 @@ class JointCanvasPerformanceMetricsTest {
         val q = measureLayerQuality("pdf", listOf(full), emptyList(), 1.0, "visible")
         assertEquals(100.0, q.missingArea, 0.0)
         assertFalse(q.complete)
+    }
+
+    @Test fun nearHighStartsStrictlyAboveNinetyPercent() {
+        val atLimit = measureLayerQuality("pdf", listOf(full), listOf(QualityDrawRegion(full, .9)), 1.0, "visible")
+        assertEquals(0.0, atLimit.nearHighArea, 0.0)
+        assertEquals(100.0, atLimit.lowArea, 0.0)
+        val target = measureLayerQuality("pdf", listOf(full), listOf(QualityDrawRegion(full, .95)), 1.0, "visible")
+        assertEquals(100.0, target.nearHighArea, 0.0)
     }
 
     @Test fun pdfPainterOrderLowOverlayBeatsOldHigh() {
@@ -252,6 +403,16 @@ class JointCanvasPerformanceMetricsTest {
         val second = r.beginStop(id, "gesture", "test")
         r.updateIdentity(identity(content = 2))
         assertEquals("superseded", r.stop(second)!!.status)
+        assertEquals(listOf("content"), r.stop(second)!!.supersededBy)
+        assertEquals(listOf("content"), r.stop(second)!!.asMap()["supersededBy"])
+    }
+
+    @Test fun unknownDetailIsExportedOnlyWhenPresent() {
+        val plain = LayerQuality("ink", "unknown", "unknown", contentValid = false, unknownReason = "no-measured-display-list")
+        assertFalse("unknownDetail" in plain.asMap())
+        val stale = plain.copy(unknownReason = "display-stamp-transform-changed",
+            unknownDetail = mapOf("drewThisTraversal" to false))
+        assertEquals(mapOf("drewThisTraversal" to false), stale.asMap()["unknownDetail"])
     }
 
     @Test fun suspendedClosedAndTimeoutAreTerminalReasons() {

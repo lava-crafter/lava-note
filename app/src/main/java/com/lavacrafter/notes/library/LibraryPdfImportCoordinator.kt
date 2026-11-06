@@ -88,6 +88,7 @@ class LibraryPdfImportCoordinator(
         onNoteFinished: suspend (Long) -> Unit = {},
     ): LibraryPdfImportSummary =
         withContext(ioDispatcher) {
+            com.lavacrafter.notes.performance.StartupStateObservation.observer?.event("pdf-import")
             val importedNoteIds = mutableListOf<Long>()
             val failures = mutableListOf<LibraryPdfImportFailure>()
             uris.forEach { uri ->

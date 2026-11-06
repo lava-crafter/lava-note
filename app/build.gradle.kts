@@ -172,7 +172,7 @@ dependencies {
     implementation("com.google.android.material:material:1.14.0")
     implementation("androidx.input:input-motionprediction:1.0.0")
 
-    val inkVersion = "1.1.0-alpha06"
+    val inkVersion = "1.1.0-alpha10"
     implementation("androidx.ink:ink-brush:$inkVersion")
     implementation("androidx.ink:ink-geometry:$inkVersion")
     implementation("androidx.ink:ink-authoring:$inkVersion")
@@ -324,6 +324,7 @@ tasks.register<Exec>("verifyReleaseIsolation") {
         verificationPython,
         rootProject.file("tools/device-test/verify_release_isolation.py").absolutePath,
         layout.buildDirectory.file("outputs/apk/release/app-release.apk").get().asFile.absolutePath,
+        "--release",
     )
 }
 

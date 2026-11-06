@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.ink
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -43,6 +44,16 @@ class HistorySnapshotUiUpdatePolicyTest {
         val update = HistorySnapshotUiUpdatePolicy.resolve(event(HistoryRenderRequestClass.VisibleExact).copy(anchorGeneration = 2L), context())
 
         assertFalse(update.hasWork)
+    }
+
+    @Test
+    fun mismatchNamesTheFirstFieldThatMakesResolveIgnoreTheCompletion() {
+        val visible = event(HistoryRenderRequestClass.VisibleExact)
+
+        assertEquals(null, HistorySnapshotUiUpdatePolicy.mismatch(visible, context()))
+        assertEquals("anchor-generation", HistorySnapshotUiUpdatePolicy.mismatch(visible.copy(anchorGeneration = 2L), context()))
+        assertEquals("rendering-inactive",
+            HistorySnapshotUiUpdatePolicy.mismatch(visible.copy(anchorGeneration = 2L), context().copy(renderingActive = false)))
     }
 
     @Test

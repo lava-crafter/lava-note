@@ -10,20 +10,123 @@ import json
 import math
 import statistics
 from pathlib import Path
+import capacity_gate_evidence
+from analyze_vmhwm_semantics import audit_series
+from closed_memory_policy import POLICY, REVISION as STABILITY_REVISION, PURGEABLE_ACCOUNTING, audit_closed_stability
 
 STAGES = ("open", "cold", "warm", "scale675", "scale10", "edit", "hidden", "restored", "trim", "closed")
 MIB = 1024 * 1024
+CAPACITY_CONTRACT = "phase6-capacity-v1"
+PHASE6_REQUIRED = ("measurementValidity", "phase41cLifecycle", "capacityV1")
+PHASE6_RECORD_ONLY = ("phase41dSystemBudget", "fullHighQuality")
+# VmHWM may fall only as android15-6.6 task_mem() allows (Phase 6 §49; user decision 2026-10-25, §108);
+# was "any decrease is evidence-insufficient".
+RSS_HIGH_WATER_METHOD = "vmhwm-kernel-semantics-v1"
+RSS_HIGH_WATER_REASON = "evidenceInsufficient: RSS high-water violates the kernel VmHWM semantics"
+# Product release gates (decision draft section 3.1), anchored on 8GB and executed on the S11.
+CAPACITY_LIMITS_MIB = {"pss": {1: 896, 2: 960, 3: 1024}, "rssHighWater": {1: 1024, 2: 1088, 3: 1152}}
+# Gates whose evidence the current trajectory cannot produce (section 3.2-3.4, plan Phase 6 section 77).
+CAPACITY_UNMEASURED_GATES = {
+    "gpu": "B_gpu baseline and Perfetto gpu_mem_total are not collected; limit is B_gpu + 15F",
+    "background": "hidden stage switches to Math inside the foreground app and trim calls RenderMemoryCoordinator "
+                  "directly; no system UI_HIDDEN/BACKGROUND callback is recorded",
+}
+# The RUNNING_* ladder needs its own process (Phase 6 §109): one registered pressure process per group below,
+# judged at matrix level; a batch never carries pressure evidence.
+PRESSURE_GROUPS = ((1, 5000), (2, 5000), (3, 5000))
+
+
+def _capacity_gates(data, records, pane, closed=(), evidence=None, explanations=None):
+    """phase6-capacity-v1 product gates as an additional assessment, never replacing the 4.1D budget.
+
+    PSS and RSS high water are judged on the observed max of every sample (periodic, checkpoint and
+    stable closed). GPU, background and pressure have no input in the current raw format, so they
+    stay evidence-insufficient and no field of the raw can turn them into a pass. A bound side file
+    (capacity_gate_evidence, phase6-capacity-evidence-v1) can judge GPU, background and the B1 target line
+    (with the owner explanations); pressure cannot yet.
+    """
+    failures, gates = [], {}
+    limits_ok = type(pane) is int and pane in (1, 2, 3)
+    for gate, field, label in (("pss", "pssKb", "PSS observed max"), ("rssHighWater", "rssHighWaterKb", "RSS high-water")):
+        readings = [(r[field], r) for r in records if isinstance(r, dict) and _integer(r.get(field), True)]
+        if not limits_ok or not readings:
+            gates[gate] = {"status": "evidence-insufficient", "limitMiB": None, "observedMaxMiB": None}
+            failures.append(f"evidenceInsufficient: capacity {label} missing or pane count invalid")
+            continue
+        limit_kb = CAPACITY_LIMITS_MIB[gate][pane] * 1024
+        peak_kb, peak = max(readings, key=lambda item: item[0])
+        over = sum(kb > limit_kb for kb, _ in readings)
+        failed = peak_kb > limit_kb
+        gates[gate] = {"status": "fail" if failed else "pass", "limitMiB": limit_kb / 1024,
+                       "observedMaxMiB": peak_kb / 1024, "marginMiB": (limit_kb - peak_kb) / 1024,
+                       "readingsOverLimit": over, "readingCount": len(readings),
+                       "observedAt": {"kind": peak.get("kind"), "cycle": peak.get("cycle"), "stage": peak.get("stage")}}
+        if failed:
+            failures.append(f"hardlimitfail: capacity {label} {peak_kb / 1024:.1f}MiB exceeds {limit_kb // 1024}MiB")
+    hwm_audit, hwm_problem = _rss_high_water_audit(records)
+    if hwm_audit is not None:
+        gates["rssHighWater"]["semantics"] = hwm_audit
+    if hwm_problem is not None:
+        gates["rssHighWater"]["status"] = "evidence-insufficient"
+        failures.append(f"evidenceInsufficient: capacity {hwm_problem}")
+    judged = {}
+    if evidence is not None:
+        times = [r["atNanos"] for r in records if isinstance(r, dict) and _integer(r.get("atNanos"), True)]
+        by_cycle = {}
+        for r in closed:
+            if isinstance(r, dict) and type(r.get("cycle")) is int and _integer(r.get("pssKb"), True):
+                by_cycle.setdefault(r["cycle"], []).append(r["pssKb"])
+        closed_kb = [v[0] for c, v in sorted(by_cycle.items()) if c in range(30) and len(v) == 1]
+        judged, evidence_failures = capacity_gate_evidence.evaluate(data, times, closed_kb, evidence,
+                                                                    records, explanations)
+        failures.extend(evidence_failures)
+    gates["pressure"] = {"status": "matrix-level", "reason": "judged on the matrix's registered pressure processes"}
+    for gate, why in CAPACITY_UNMEASURED_GATES.items():
+        if gate in judged:
+            gates[gate] = judged[gate]
+            continue
+        gates[gate] = {"status": "evidence-insufficient", "reason": why}
+        failures.append(f"evidenceInsufficient: capacity {gate} gate has no evidence in this raw format")
+    if "b1EngineeringTarget" in judged:
+        gates["b1EngineeringTarget"] = judged["b1EngineeringTarget"]
+    else:
+        gates["b1EngineeringTarget"] = {"status": "evidence-insufficient", "blocking": True,
+                                        "reason": "needs the same-build B1 baseline and an owner explanation per exceeding stage"}
+        failures.append("evidenceInsufficient: capacity b1 engineering target has no baseline evidence")
+    return failures, gates
+
 
 
 def _integer(v, positive=False):
     return type(v) is int and (v > 0 if positive else v >= 0)
 
 
+def _rss_high_water_audit(records):
+    """(audit or None, problem or None): the §49 falsifiable VmHWM invariants over the stored record order.
+
+    A fall is allowed only from a sample whose VmHWM equals its own VmRSS and never below a value that once
+    exceeded its VmRSS; VmHWM below VmRSS, or a high-water reading without the same-snapshot VmRSS, is not trusted.
+    """
+    rows = [r for r in records if isinstance(r, dict) and _integer(r.get("rssHighWaterKb"), True)]
+    if any(not _integer(r.get("rssKb"), True) for r in rows):
+        return None, "RSS high-water without the same-record VmRSS"
+    audit = audit_series([(r["rssKb"], r["rssHighWaterKb"]) for r in rows])
+    summary = {"method": RSS_HIGH_WATER_METHOD, "decreases": len(audit["decreases"]),
+               "maxDecreaseKb": max((d["dropKb"] for d in audit["decreases"]), default=0)}
+    if audit["predictionRefuted"]:
+        return summary, RSS_HIGH_WATER_REASON.removeprefix("evidenceInsufficient: ")
+    return summary, None
+
+
+def _number(v):
+    return type(v) in (int, float) and math.isfinite(v)
+
+
 def _med(xs):
     return statistics.median(xs) if xs else None
 
 
-def _analyze(data):
+def _analyze(data, include_all_reasons=False, capacity_evidence=None, owner_explanations=None):
     reasons, missing = [], []
     scoped = {name: [] for name in ("shared", "quality", "systemBudget")}
     def need(ok, message, absent=False, scope="shared"):
@@ -32,6 +135,17 @@ def _analyze(data):
             scoped[scope].append(message)
     if not isinstance(data, dict):
         return {"passed": False, "evidenceInsufficient": True, "reasons": ["schema: batch must be object"], "metrics": {}}
+    calibration_mode = data.get("memoryCalibrationMode", "none")
+    calibration_diagnostics = data.get("memoryCalibrationDiagnostics", False)
+    need(data.get("memoryDiagnosticWindow", "none") == "none" and
+         type(data.get("memoryDiagnosticWindow", "none")) is str,
+         "evidenceInsufficient: shortened native-owner window is not acceptance evidence", True)
+    need(type(calibration_mode) is str and calibration_mode == "none",
+         "evidenceInsufficient: memory calibration is not acceptance evidence", True)
+    need(type(calibration_diagnostics) is bool and calibration_diagnostics is False,
+         "evidenceInsufficient: memory calibration diagnostics are not acceptance evidence", True)
+    need(data.get("calibrationTotals") in (None, {}),
+         "evidenceInsufficient: calibration totals are not acceptance evidence", True)
     contract = data.get("contract")
     outcome_scope = data.get("persistenceOutcomeScope")
     if "persistenceOutcomeScope" in data:
@@ -41,7 +155,24 @@ def _analyze(data):
              for r in (data.get("records", []) if isinstance(data.get("records", []), list) else [])):
         need(False, "evidenceInsufficient: persistence outcome events lack scope", True)
     is_v2 = contract == "phase41c-memory-v2"
-    revised = data.get("acceptanceRevision") == "phase41c-lifecycle-v3"
+    policy = data.get("closedMeasurementPolicy", "immediate")
+    stable = policy == POLICY
+    need(type(policy) is str and policy in ("immediate", POLICY), "schema: closed measurement policy")
+    revised = data.get("acceptanceRevision") in ("phase41c-lifecycle-v3", STABILITY_REVISION)
+    need((data.get("acceptanceRevision") == STABILITY_REVISION) is stable,
+         "evidenceInsufficient: closed policy/revision mismatch", True)
+    need(data.get("hwuiPurgeableAccounting", PURGEABLE_ACCOUNTING) == PURGEABLE_ACCOUNTING,
+         "schema: HWUI purgeable must remain included without deduction")
+    need(type(data.get("purgeableDeductedBytes", 0)) is int and data.get("purgeableDeductedBytes", 0) == 0,
+         "schema: HWUI purgeable deduction must be zero")
+    stable_closed = []
+    if stable:
+        stability_errors, stable_closed = audit_closed_stability(data)
+        for error in stability_errors:
+            need(False, error, True)
+    else:
+        need(data.get("closedStabilityContract") in (None, "") and not data.get("closedStabilityFinal"),
+             "evidenceInsufficient: stable closed evidence lacks selected method", True)
     if revised:
         need(data.get("persistenceCompletionScope") == "production-jobs-within-original-close-window-v1",
              "evidenceInsufficient: revised lifecycle persistence completion scope is not registered", True)
@@ -59,22 +190,38 @@ def _analyze(data):
         need(data.get("lifecycleReferenceDiagnostics", False) is (mode != "none"),
              "schema: diagnostic mode/marker mismatch")
         need(data.get("lifecycleWeakReferenceDiagnostics") is (mode == "full") and
-             data.get("artGcProgressDiagnostics") is (mode == "full"), "schema: diagnostic probe flags")
+             data.get("artGcProgressDiagnostics") is (mode == "full" or calibration_mode in ("standard", "checkpoints-only")),
+             "schema: diagnostic probe flags")
         need(mode == "none", "evidenceInsufficient: memory diagnostic mode is not acceptance evidence", True)
     else:
         mode = "none"
     for flag in ("lifecycleReferenceDiagnostics", "lifecycleWeakReferenceDiagnostics", "artGcProgressDiagnostics",
                  "sdkBufferReferenceDiagnostics", "sdkNativePointerObserverDiagnostics", "naturalClosedFrameDiagnostics",
-                 "inkGraphicsRetirementDiagnostics"):
+                  "inkGraphicsRetirementDiagnostics", "renderNodeTerminalHelperInitialized",
+                    "nativeModelIsolationDiagnostics", "meshFormatCopyDiagnostics", "sdkFormatVariantDiagnostics",
+                    "nativeConstructionDiagnostics", "closedSettleDiagnostics", "pssComponentDiagnostics",
+                    "screenVectorForcePathRendering"):
         value = data.get(flag, False)
         need(type(value) is bool, f"schema: {flag}")
         need(value is False, f"evidenceInsufficient: {flag} diagnostic is not acceptance evidence", True)
+    need(data.get("sdkFormatVariant") in (None, ""),
+         "evidenceInsufficient: SDK format variant is not acceptance evidence", True)
+    need(data.get("nativeConstructionDiagnosticContract") in (None, "") and
+         not data.get("nativeConstructionDiagnosticFinal"),
+         "evidenceInsufficient: native construction diagnostic is not acceptance evidence", True)
+    need(data.get("closedSettleDiagnosticContract") in (None, "") and not data.get("closedSettleDiagnosticFinal"),
+         "evidenceInsufficient: closed settle hold is not acceptance evidence", True)
+    need(data.get("pssComponentDiagnosticContract") in (None, "") and not data.get("pssComponentDiagnosticFinal"),
+         "evidenceInsufficient: PSS component diagnostic is not acceptance evidence", True)
     need(not data.get("inkGraphicsRetirementDiagnosticFinal"),
          "evidenceInsufficient: Graphics retirement diagnostic is not acceptance evidence", True)
     for i, record in enumerate(data.get("records", []) if isinstance(data.get("records", []), list) else []):
         if isinstance(record, dict):
+            if "calibrationCost" in record and record["calibrationCost"] not in (None, "", {}, []):
+                need(False, f"evidenceInsufficient: record[{i}].calibrationCost is not acceptance evidence", True)
             for field in ("diagnostic", "lifecycleReferences", "lifecycleDiagnosticMemory", "artGcProgressDiagnostic",
-                          "sdkBufferReferences", "sdkNativePointers", "naturalClosedFrameDiagnostic", "naturalClosedFrameDiagnosticFinal"):
+                          "sdkBufferReferences", "sdkNativePointers", "naturalClosedFrameDiagnostic", "naturalClosedFrameDiagnosticFinal",
+                          "nativeConstructionDiagnostic", "pssComponents"):
                 diagnostic = record.get(field)
                 need(diagnostic is None or diagnostic == "" or diagnostic == {} or diagnostic == [],
                      f"evidenceInsufficient: record[{i}].{field} diagnostic is not acceptance evidence", True)
@@ -115,7 +262,7 @@ def _analyze(data):
         prefix = f"record[{i}]"
         if not isinstance(r, dict): reasons.append(f"schema: {prefix} object"); continue
         kind, cyc, stage, t = r.get("kind"), r.get("cycle"), r.get("stage"), r.get("atNanos")
-        need(kind in ("sample", "checkpoint"), f"schema: {prefix}.kind")
+        need(kind in (("sample", "checkpoint", "closed-stability-sample") if stable else ("sample", "checkpoint")), f"schema: {prefix}.kind")
         need(_integer(t, True), f"schema: {prefix}.atNanos")
         need(type(cyc) is int and cyc in (-2, -1, *range(30)), f"schema: {prefix}.cycle")
         need(type(stage) is str and stage in STAGES, f"schema: {prefix}.stage")
@@ -235,8 +382,8 @@ def _analyze(data):
                  _integer(r.get("atNanos"),True) and _integer(r.get("pssKb"),True)]
     need(all(b-a <= 2_000_000_000 for a,b in zip(pss_times,pss_times[1:])),
          "evidenceInsufficient: PSS sample gap exceeds 2s", True)
-    hwm=[r["rssHighWaterKb"] for r in records if isinstance(r,dict) and _integer(r.get("rssHighWaterKb"),True)]
-    need(all(a<=b for a,b in zip(hwm,hwm[1:])),"evidenceInsufficient: RSS high-water decreased",True,scope="systemBudget")
+    _, hwm_problem = _rss_high_water_audit(records)
+    need(hwm_problem is None,f"evidenceInsufficient: {hwm_problem}",True,scope="systemBudget")
     if _integer(cap,True):
         for r in records:
             if not isinstance(r,dict): continue
@@ -272,7 +419,8 @@ def _analyze(data):
             if not isinstance(r, dict): continue
             value = r.get(metric)
             if _integer(value, True): need(value <= (cap//1024 if metric.endswith("Kb") else cap) + allowance, f"hardlimitfail: {metric} bound",scope="systemBudget")
-    closed = [r for c,s,k,r in valid if s == "closed" and k == "checkpoint"]
+    immediate_closed = [r for c,s,k,r in valid if s == "closed" and k == "checkpoint"]
+    closed = stable_closed if stable else immediate_closed
     first = [r for r in closed if r.get("cycle") in range(5) and _integer(r.get("nativeHeapAllocatedBytes"), True) and _integer(r.get("pssKb"), True)]
     last = [r for r in closed if r.get("cycle") in range(25,30) and _integer(r.get("nativeHeapAllocatedBytes"), True) and _integer(r.get("pssKb"), True)]
     need(len(first) == 5 and len(last) == 5,
@@ -298,7 +446,9 @@ def _analyze(data):
         if measurement_only:
             failures = [r for r in failures if r.startswith(("schema:", "evidenceInsufficient:"))]
         return {"passed": not failures, "evidenceInsufficient": any(r.startswith(("schema:", "evidenceInsufficient:")) for r in failures),
-                "reasons": failures[:15]}
+                "reasons": failures if include_all_reasons else failures[:15]}
+    capacity_failures, capacity_gates = _capacity_gates(data, metric_records, pane, closed, capacity_evidence,
+                                                        owner_explanations)
     registration = [] if revised and is_v2 else ["evidenceInsufficient: revised lifecycle contract not registered in this batch"]
     return {"passed": not reasons, "evidenceInsufficient": insufficient, "missingCount":len(missing),
             "assessments": {"measurementValidity": result_for(scoped["systemBudget"], measurement_only=True),
@@ -306,30 +456,96 @@ def _analyze(data):
                 "phase41dSystemBudget": dict(result_for(scoped["systemBudget"]),
                     workloadScope="lifecycle-window" if revised else "joint-high-window",
                     stageAcceptanceAsserted=False),
-                "fullHighQuality": result_for(scoped["quality"])},
+                "fullHighQuality": result_for(scoped["quality"]),
+                "capacityV1": dict(result_for(capacity_failures), contract=CAPACITY_CONTRACT, gates=capacity_gates,
+                    scope="observed-max-of-sampled-readings;rss-does-not-cover-gpu;metrics-overlap-not-added")},
             "acceptanceRevision": data.get("acceptanceRevision", "legacy-joint"),
-            "reasons": reasons[:15], "metrics": {"nativeGrowthBytes": nd, "pssGrowthKb": pd,
+            **({"closedMeasurementPolicy": policy, "hwuiPurgeableAccounting": PURGEABLE_ACCOUNTING, "purgeableDeductedBytes": 0}
+               if "closedMeasurementPolicy" in data or "hwuiPurgeableAccounting" in data else {}),
+             "reasons": reasons if include_all_reasons else reasons[:15], "metrics": {"nativeGrowthBytes": nd, "pssGrowthKb": pd,
             "observedMax":maxima,"pssScope": "sampled-upper-observation", "rssScope": "rss-kernel-high-water", "allocationScope": "controlled-lifetime"}}
 
 
-def analyze(data):
+def analyze(data, capacity_evidence=None, owner_explanations=None):
     try:
-        return _analyze(data)
+        return _analyze(data, capacity_evidence=capacity_evidence, owner_explanations=owner_explanations)
     except Exception as exc:
         return {"passed":False,"evidenceInsufficient":True,"missingCount":0,
                 "reasons":[f"schema: malformed input ({type(exc).__name__})"],"metrics":{}}
 
 
-def _analyze_matrix(batches):
+def _pressure(pressure, batch_processes, real_pressure_complete=False):
+    """(gates, failures) of the registered pressure processes: [(raw, side file)], one per PRESSURE_GROUPS entry."""
+    if not isinstance(pressure, list):
+        return [], ["evidenceInsufficient: capacity pressure processes missing"]
+    gates, failures, seen = [], [], []
+    used_processes = set(batch_processes)
+    for raw, evidence in pressure:
+        if not isinstance(raw, dict):
+            failures.append("schema: pressure raw must be an object")
+            continue
+        group = (raw.get("paneCount"), raw.get("density"))
+        process = (raw.get("processId"), raw.get("processStartTicks"))
+        if process in used_processes:
+            failures.append("schema: a pressure process must not be a matrix batch or another pressure process")
+        used_processes.add(process)
+        seen.append(group)
+        gate, gate_failures = capacity_gate_evidence.pressure_gate(raw, evidence, real_pressure_complete=real_pressure_complete)
+        gates.append(dict(gate, group=list(group)))
+        failures.extend(gate_failures)
+    if sorted(seen) != sorted(PRESSURE_GROUPS):
+        failures.append(f"evidenceInsufficient: capacity pressure needs one process per group {list(PRESSURE_GROUPS)}")
+    return gates, list(dict.fromkeys(failures))
+
+
+def _real_pressure(experiments, capacity_evidence, used_processes):
+    from real_pressure import analyze_real_pressure
+    if not isinstance(experiments, list):
+        return [], ["evidenceInsufficient: capacity real-pressure experiments missing"]
+    identities = {(e.get("gpu", {}).get("deviceFingerprint"), e.get("gpu", {}).get("buildIdentity"))
+                  for e in capacity_evidence or [] if isinstance(e, dict) and isinstance(e.get("gpu"), dict)}
+    problems, gates, groups = [], [], []
+    if len(identities) != 1 or any(not v for pair in identities for v in pair):
+        problems.append("evidenceInsufficient: real pressure needs one matrix device/build identity")
+    used = set(used_processes)
+    for raw, phase, host in experiments:
+        group = (raw.get("paneCount"), raw.get("density"))
+        groups.append(group)
+        process = (raw.get("processId"), raw.get("processStartTicks"))
+        if process in used:
+            problems.append("schema: real pressure needs its own fresh measured process")
+        used.add(process)
+        if (host.get("deviceFingerprint"), host.get("buildIdentity")) not in identities:
+            problems.append("evidenceInsufficient: real pressure device/build differs from matrix")
+        gate = analyze_real_pressure(raw, phase, host)
+        gates.append(dict(gate, group=list(group)))
+        validity = analyze(raw).get("assessments", {})
+        if not all(validity.get(s, {}).get("passed") for s in ("measurementValidity", "phase41cLifecycle")):
+            problems.append("evidenceInsufficient: real-pressure original trajectory invalid")
+        if gate["status"] != "pass":
+            prefix = "hardlimitfail" if gate["status"] == "fail" else "evidenceInsufficient"
+            problems.append(f"{prefix}: real pressure {group}: {gate['status']}")
+    if sorted(groups) != [(2, 5000), (3, 5000)]:
+        problems.append("evidenceInsufficient: real pressure needs exactly one 2/3-pane experiment")
+    return gates, problems
+
+
+def _analyze_matrix(batches, capacity_evidence=None, owner_explanations=None, pressure=None, real_pressure=None):
+    """``capacity_evidence``, when given, is one side file (or None) per batch in the same order (Phase 6 §102);
+    ``owner_explanations`` is the one B1 owner explanation file of the matrix; ``pressure`` is [(raw, side file)]
+    of the registered pressure processes (§109)."""
     reasons=[]
     if not isinstance(batches, list): batches=[]; reasons.append("schema: matrix must be list")
+    if capacity_evidence is not None and (not isinstance(capacity_evidence, list) or len(capacity_evidence) != len(batches)):
+        reasons.append("schema: matrix capacity evidence must be one entry per batch"); capacity_evidence=None
     keys, runs, processes, fixtures = set(), set(), set(), {}
-    contracts, geometries = set(), {}
+    contracts, geometries, policies = set(), {}, set()
     results=[]
-    for b in batches:
+    for n, b in enumerate(batches):
         if not isinstance(b, dict): reasons.append("schema: batch object"); continue
-        result=analyze(b); results.append(result)
+        result=analyze(b, capacity_evidence[n] if capacity_evidence is not None else None, owner_explanations); results.append(result)
         contracts.add(b.get("contract"))
+        policies.add(b.get("closedMeasurementPolicy", "immediate"))
         key=(b.get("paneCount"),b.get("density"))
         try: keys.add(key)
         except TypeError: reasons.append("schema: malformed pane/density key"); continue
@@ -349,12 +565,13 @@ def _analyze_matrix(batches):
     expected={(p,d) for p in (1,2,3) for d in (1000,5000)}
     if keys != expected: reasons.append("evidenceInsufficient: matrix groups must be six pane/density pairs")
     if len(contracts) > 1: reasons.append("schema: matrix contracts must not be mixed")
+    if len(policies) > 1: reasons.append("schema: matrix closed measurement policies must not be mixed")
     for key in expected:
         if sum(isinstance(b,dict) and (b.get("paneCount"),b.get("density"))==key for b in batches) != 3:
             reasons.append(f"evidenceInsufficient: group {key} requires three batches")
     matrix_reasons = list(reasons)
     assessments = {}
-    for scope in ("measurementValidity", "phase41cLifecycle", "phase41dSystemBudget", "fullHighQuality"):
+    for scope in ("measurementValidity", "phase41cLifecycle", "phase41dSystemBudget", "fullHighQuality", "capacityV1"):
         failures = list(matrix_reasons)
         for result in results:
             assessment = result.get("assessments", {}).get(scope)
@@ -366,28 +583,70 @@ def _analyze_matrix(batches):
         assessments[scope] = {"passed": not failures, "evidenceInsufficient": any(r.startswith(("schema:", "evidenceInsufficient:")) for r in failures), "reasons": failures[:15]}
     assessments["phase41cLifecycle"]["mechanismEvidenceRequired"] = True
     assessments["phase41dSystemBudget"]["stageAcceptanceAsserted"] = False
+    assessments["capacityV1"]["contract"] = CAPACITY_CONTRACT
+    pressure_processes = {(r.get("processId"), r.get("processStartTicks")) for r, _ in pressure or [] if isinstance(r, dict)}
+    real_gates, real_failures = _real_pressure(real_pressure, capacity_evidence, processes | pressure_processes)
+    pressure_gates, pressure_failures = _pressure(pressure, processes, real_pressure_complete=not real_failures)
+    pressure_failures += real_failures
+    if pressure_failures:
+        capacity = assessments["capacityV1"]
+        capacity["reasons"] = list(dict.fromkeys(capacity["reasons"] + pressure_failures))[:15]
+        capacity.update(passed=False, evidenceInsufficient=capacity["evidenceInsufficient"] or any(
+            r.startswith(("schema:", "evidenceInsufficient:")) for r in pressure_failures))
     reasons.extend(r for result in results for r in result["reasons"])
     reasons=list(dict.fromkeys(reasons))
     return {"passed":not reasons,"evidenceInsufficient":any("evidenceInsufficient" in r or r.startswith("schema") for r in reasons),"reasons":reasons[:15],"assessments":assessments,
-            "metrics":{"batchCount":len(batches),"batches":results}}
+            "phase6CapacityAcceptance":_phase6_acceptance(assessments),
+            "metrics":{"batchCount":len(batches),"batches":results,"background":_background_summary(results),
+                        "pressure":pressure_gates, "realPressure":real_gates}}
 
 
-def analyze_matrix(batches):
+def _phase6_acceptance(assessments):
+    """The Phase 6 capacity matrix verdict (user decision 2026-10-25, Phase 6 §108). The legacy joint ``passed``
+    is unchanged. The 4.1D bounds were replaced by phase6-capacity-v1 (product gates + B1 target line inside
+    capacityV1), and the lifecycle v3 checkpoint records the first current-content frame without waiting for
+    HIGH, so both stay reported but do not decide this verdict."""
+    failures = list(dict.fromkeys(r for scope in PHASE6_REQUIRED for r in assessments[scope]["reasons"]
+                                  if not assessments[scope]["passed"]))
+    blocked = [scope for scope in PHASE6_REQUIRED if not assessments[scope]["passed"]]
+    return {"passed": not blocked, "required": list(PHASE6_REQUIRED), "recordOnly": list(PHASE6_RECORD_ONLY),
+            "failedScopes": blocked, "evidenceInsufficient": any(assessments[s]["evidenceInsufficient"] for s in blocked),
+            "reasons": failures[:15]}
+
+
+def _background_summary(results):
+    """Record-only spread of the per-event background results across the matrix; the gate stays per event."""
+    by_level = {}
+    for result in results:
+        gate = result.get("assessments", {}).get("capacityV1", {}).get("gates", {}).get("background", {})
+        for event in gate.get("events", []) if isinstance(gate, dict) else []:
+            if isinstance(event, dict) and _number(event.get("restoreMs")):
+                by_level.setdefault(event.get("level"), []).append(event["restoreMs"])
+    summary = {"scope": "record-only;nearest-rank-p95;gate-is-per-event"}
+    for level, values in sorted(by_level.items(), key=lambda item: str(item[0])):
+        ordered = sorted(values)
+        summary[str(level)] = {"count": len(ordered), "maxRestoreMs": ordered[-1],
+                               "p95RestoreMs": ordered[max(0, -(-95 * len(ordered) // 100) - 1)]}
+    return summary
+
+
+def analyze_matrix(batches, capacity_evidence=None, owner_explanations=None, pressure=None, real_pressure=None):
     try:
-        return _analyze_matrix(batches)
+        return _analyze_matrix(batches, capacity_evidence, owner_explanations, pressure, real_pressure)
     except Exception as exc:
         return {"passed": False, "evidenceInsufficient": True,
                 "reasons": [f"schema: malformed matrix ({type(exc).__name__})"], "metrics": {}}
 
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument("--input", required=True); p.add_argument("--output",required=True); p.add_argument("--matrix",action="store_true")
+    p=argparse.ArgumentParser(); p.add_argument("--input", required=True); p.add_argument("--output",required=True); p.add_argument("--matrix",action="store_true"); p.add_argument("--capacity-evidence")
     a=p.parse_args()
     try:
         if a.matrix:
             paths=[x for x in sorted(Path(a.input).glob("phase41c-memory-*.json")) if "analysis" not in x.stem]
             value=analyze_matrix([json.loads(x.read_text()) for x in paths])
-        else: value=analyze(json.loads(Path(a.input).read_text()))
+        else: value=analyze(json.loads(Path(a.input).read_text()),
+                            json.loads(Path(a.capacity_evidence).read_text()) if a.capacity_evidence else None)
     except (OSError, ValueError, TypeError):
         value={"passed":False,"evidenceInsufficient":True,"reasons":["schema: missing or malformed input file"],"metrics":{}}
     Path(a.output).write_text(json.dumps(value,indent=2,allow_nan=False)+"\n")

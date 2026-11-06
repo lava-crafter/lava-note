@@ -93,14 +93,18 @@ internal class WorkspaceRetainedDocumentState {
         historyCoordinator.clearBranch(branchId)
     }
 
-    fun unloadHeavyweightState() {
+    /** [retainPageModels]: the note left the workspace and may reopen; memory eviction must not. */
+    fun unloadHeavyweightState(retainPageModels: Boolean = false) {
         branchDocumentStates.values.forEach(CanvasDocumentState::clearHeavyweightState)
         branchDocumentStates.clear()
         branchLoadCoordinators.clear()
         branchHistories.keys.toList().forEach(historyCoordinator::clearBranch)
         branchHistories.clear()
+        mathWorkspaceSessions.values.forEach(MathWorkspaceEditorSession::retirePreview)
         mathWorkspaceSessions.clear()
-        branchDocumentSessions.values.forEach(DocumentSession::close)
+        branchDocumentSessions.values.forEach { session ->
+            if (retainPageModels) session.closeRetainingPageModels() else session.close()
+        }
         branchDocumentSessions.clear()
     }
 

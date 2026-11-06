@@ -30,6 +30,9 @@ import androidx.compose.material3.rememberSearchBarWithGapState
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.draw.drawWithContent
+import com.lavacrafter.notes.performance.StartupStateObservation
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -179,6 +182,21 @@ fun HomeRoute(
         }
     }
 
+    val startupObserver = StartupStateObservation.observer
+    if (startupObserver != null) {
+        val manager by workspaceViewModel.managerState.collectAsState()
+        SideEffect {
+            startupObserver.libraryState(selectedFolderId.toString(), homeBackNavigation != LibraryBackNavigation.Pending,
+                manager.globalTabCount, importingNoteIds.size, StartupStateObservation.revision(notes), StartupStateObservation.revision(folders))
+        }
+    }
+    val startupDrawModifier = if (startupObserver?.observeLibraryFrames == true) Modifier.drawWithContent {
+        // A view invalidation only replays the recorded draw; this read lets the observer ask for a real one.
+        startupObserver.libraryRedrawTick?.value
+        drawContent()
+        startupObserver.libraryDrawn()
+    } else Modifier
+
     BackHandler(enabled = homeBackNavigation.handlesBackInLibrary()) {
         viewModel.navigateBackInLibrary()
     }
@@ -279,7 +297,7 @@ fun HomeRoute(
         onTasksClick = onNavigateToTasks,
     ) { onToggleSidebar ->
         Scaffold(
-            modifier = Modifier.automationTag(AutomationTags.homeRoot),
+            modifier = Modifier.then(startupDrawModifier).automationTag(AutomationTags.homeRoot),
             topBar = {
                 Column {
                 LibraryTopBar(

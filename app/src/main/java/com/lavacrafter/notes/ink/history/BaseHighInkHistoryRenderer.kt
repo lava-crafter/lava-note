@@ -12,6 +12,7 @@ import android.graphics.Region
 import android.os.Build
 import com.lavacrafter.notes.BuildConfig
 import androidx.ink.brush.ExperimentalInkCustomBrushApi
+import androidx.ink.nativeloader.InkInternalOnlyApi
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.ink.HistoryRenderRequestClass
@@ -45,6 +46,13 @@ internal class BaseHighInkHistoryRenderer(
     memoryAllocator: RenderMemoryAllocator? = null,
     memoryOwnerId: String = "history-test-${OWNER_SEQUENCE.incrementAndGet()}",
     private val costProbe: HistoryEditCostProbe? = null,
+    /**
+     * P7-D4 (Phase 7 record §17.43–§17.47), off in production. The mechanism is correct and
+     * tested (HistoryTilePlannerTest, HistoryPinchResidencyTest), but the device A/B found no
+     * benefit: warm pinch ink gaps are tiles evicted under the shared process budget, and the
+     * intermediate tiles it replaces were usually still resident. Disabled as useless, not broken.
+     */
+    private val reuseResidentHighWhileZooming: Boolean = false,
 ) : InkHistoryRenderer {
     private data class MutationAnalysis(
         val dirtyBoundsByPageId: Map<Long, List<HistoryRect>>,
@@ -74,8 +82,22 @@ internal class BaseHighInkHistoryRenderer(
     private val stableScaleBucket = HistoryStableScaleBucket()
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private var vectorRendererCache: CanvasStrokeRenderer? = null
+    private var constructionDiagnostic: com.lavacrafter.notes.performance.NativeConstructionDiagnosticSink? = null
+    private var constructionTicket: Long? = null
     private val vectorRenderer: CanvasStrokeRenderer
-        get() = vectorRendererCache ?: CanvasStrokeRenderer.create().also { vectorRendererCache = it }
+        get() = vectorRendererCache ?: run {
+            val forcePath = com.lavacrafter.notes.performance.ScreenVectorRenderingDiagnostics.forcePathRendering
+            createScreenVectorRenderer(forcePath).also {
+                vectorRendererCache = it
+                constructionDiagnostic = com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer
+                constructionTicket = constructionDiagnostic?.rendererCreated(
+                    if (forcePath) "screen-vector-path" else "screen-vector-default")
+            }
+        }
+    // Default stays the SDK's mesh-capable strategy; Path is only the explicit Profile A/B arm.
+    @OptIn(InkInternalOnlyApi::class)
+    private fun createScreenVectorRenderer(forcePath: Boolean): CanvasStrokeRenderer =
+        if (forcePath) CanvasStrokeRenderer.create(forcePathRendering = true) else CanvasStrokeRenderer.create()
     private var closed = false
     private val coordinator = HistoryRenderCoordinator(
         rasterizer = rasterizer,
@@ -261,7 +283,7 @@ internal class BaseHighInkHistoryRenderer(
         if (mutationKind.isBoundedTransition && currentScene != null) provenMutationIdentities += currentScene.identity
 
         val motionState = HistoryMotionPolicy.stateFor(state.viewportInteraction, state.deferCacheMisses)
-        val motionPlan = HistoryMotionPolicy.planFor(motionState, state.historySmallPan)
+        val motionPlan = HistoryMotionPolicy.planFor(motionState, state.historySmallPan, state.highRequiredWhileMoving)
         // An explicit shared raster target (canvas path) is never frozen by the old stable bucket;
         // hold-stable only applies to standalone use without one (canvas-joint-phase3.md).
         val requestedHighBucket = stableScaleBucket.select(
@@ -278,6 +300,8 @@ internal class BaseHighInkHistoryRenderer(
             reuseContextSignature = state.historyCoverageReuseContextSignature,
         )
         val revision = demandRevision.incrementAndGet()
+        val lookaheadBand = HistoryMotionPolicy.lookaheadBand(viewport, motionState, state.historySmallPan,
+            state.highRequiredWhileMoving, state.prefetchEnvironment.allowsSpeculativeWork, state.scrollDirection)
         // Lower buckets must not end a clear removal repair by replacing it with blurry pixels.
         val candidateBuckets = if (mutationKind.isRemovalRepair) listOf(requestedHighBucket)
             else feasibleBucketCandidates(requestedHighBucket)
@@ -298,6 +322,7 @@ internal class BaseHighInkHistoryRenderer(
                 mutationKind = mutationKind,
                 mutationDirtyBoundsByPageId = mutationAnalysis?.dirtyBoundsByPageId.orEmpty(),
                 appendStrokeIds = mutationAnalysis?.appendStrokeIds.orEmpty(),
+                lookaheadBand = lookaheadBand,
             )
         }.firstOrNull { candidate ->
             val visibleBytes = candidate.visibleHigh.sumOf(HistoryRasterRequest::estimatedBytes)
@@ -319,7 +344,15 @@ internal class BaseHighInkHistoryRenderer(
             mutationDirtyBoundsByPageId = mutationAnalysis?.dirtyBoundsByPageId.orEmpty(),
             appendStrokeIds = mutationAnalysis?.appendStrokeIds.orEmpty(),
         )
-        demand = coordinator.publishDemand(planned.copy(
+        val reusable = if (reuseResidentHighWhileZooming &&
+            motionState == HistoryMotionState.ZOOM_UNSETTLED && state.highRequiredWhileMoving &&
+            coordinator.mutationTransitionKind() == HistoryMutationKind.NONE) {
+            HistoryTilePlanner.reuseResidentHigh(planned, viewport, state.viewportTransform.safeScale,
+                coordinator.highCacheBudgetBytes(),
+                isResident = { coordinator.getHigh(it) != null },
+                residentIntersecting = { page, region -> coordinator.highCoverage(page, region).map { it.key } })
+        } else planned
+        demand = coordinator.publishDemand(reusable.copy(
             minimumRepairScale = if (mutationKind.isRemovalRepair) state.viewportTransform.safeScale else 0f,
         ), reusablePages)
         coordinator.measurementPublicationStage("history-demand-returned")
@@ -416,7 +449,9 @@ internal class BaseHighInkHistoryRenderer(
                 base.renderScale + HistoryTileQualityContract.DENSITY_EPSILON >= (demand?.minimumRepairScale ?: 0f)) {
                 confirmationPlan(base, page, viewport, currentRects, dirty)
             }
-            highDraws(current, fallback, dirty, page.identity).forEach { draw ->
+            highDraws(current, fallback, dirty, page.identity, targetScale = demand?.takeIf {
+                presentation.mutationKind == HistoryMutationKind.NONE && it.mutationKind == HistoryMutationKind.NONE
+            }?.targetHighBucket?.rasterScale).forEach { draw ->
                 confirmationPlan(draw.snapshot, page, viewport, draw.excluded, null)
             }
         }
@@ -582,7 +617,9 @@ internal class BaseHighInkHistoryRenderer(
                          else -> emptyList()
                      }
                      val selectedDraws = highDraws(highSnapshots, fallbackSnapshots, sourceExclusions,
-                         page.identity, viewport)
+                         page.identity, viewport, targetScale = currentDemand.targetHighBucket.rasterScale.takeIf {
+                             presentation.mutationKind == HistoryMutationKind.NONE &&
+                                 currentDemand.mutationKind == HistoryMutationKind.NONE })
                      val currentHighCoreRects = selectedDraws.filter { it.snapshot.key.pageIdentity == page.identity }
                          .map { it.snapshot.coreDocumentRect }
                     val highCoreRects = currentHighCoreRects + fallbackSnapshots.map { it.coreDocumentRect }
@@ -713,6 +750,8 @@ internal class BaseHighInkHistoryRenderer(
                             ) belowVisibleDensityFloorCount += 1
                         }
                     }
+                    // Every draw of this page proves replacement together (P7-D3); acknowledging
+                    // inside the loop cleared the record after the first tile.
                     coordinator.acknowledgePresentationRegions(token, successfulPresentationDraws.orEmpty())
                     successfulPresentationDraws = null
                     if (measuredDenseRects != null) {
@@ -765,16 +804,29 @@ internal class BaseHighInkHistoryRenderer(
         // Frame coverage is a presentation question. FAST_MOVE may have no raster requests while
         // every visible HIGH tile is already in the cache.
         val visibleHighKeys = if (viewportAheadOfPlan) actualVisibleKeys.orEmpty() else currentDemand.visiblePresentationHighKeys
+        val uncommittedTargetKeys = if (activeQualityCollector != null) ArrayList<HistoryHighKey>() else null
         val committedCurrentCount = visibleHighKeys.count { key ->
-            if (viewportAheadOfPlan) key in drawnAheadOfPlanKeys.orEmpty() ||
+            (if (viewportAheadOfPlan) key in drawnAheadOfPlanKeys.orEmpty() ||
                 (key in committedKeys && coordinator.getHigh(key)?.let { it.bitmap == null } == true)
-            else key in committedKeys && coordinator.getHigh(key) != null
+            else key in committedKeys && coordinator.getHigh(key) != null)
+                .also { committed -> if (!committed) uncommittedTargetKeys?.add(key) }
         }
         val coordinatorSnapshot = coordinator.snapshot()
         val exactMissCount = if (viewportAheadOfPlan && actualVisibleKeys == null) 1 else
             (visibleHighKeys.size - committedCurrentCount).coerceAtLeast(0)
         activeQualityCollector?.let { collector ->
             collector.allHighTilesComplete = measuredHighCoverageComplete
+            // Attribution for a frame short of HIGH (Phase 7 §17.51); a superset of its holes, since
+            // finer or fallback tiles may still cover an uncommitted target.
+            if (!measuredHighCoverageComplete) {
+                val keys = uncommittedTargetKeys.orEmpty()
+                val aheadUnknown = viewportAheadOfPlan && actualVisibleKeys == null
+                collector.missingTargets(
+                    coordinator.measurementKeyStates(keys) +
+                        if (aheadUnknown) listOf(mapOf("state" to "viewport-ahead-of-plan-keys-unknown")) else emptyList(),
+                    keys.size + if (aheadUnknown) 1 else 0,
+                )
+            }
         }
         val visibleInkTileCount = if (!viewportAheadOfPlan && currentDemand.visibleHigh.isNotEmpty()) {
             preparedInkTileCount
@@ -908,6 +960,9 @@ internal class BaseHighInkHistoryRenderer(
         measuredBoundsIdentity = null
         measuredBoundsByPage = emptyMap()
         vectorRendererCache = null
+        constructionTicket?.let { constructionDiagnostic?.rendererClosed(it) }
+        constructionTicket = null
+        constructionDiagnostic = null
         readyCallback = null
         coordinator.close()
         RenderMemoryCoordinator.unregisterHistoryRenderer(this)
@@ -957,7 +1012,10 @@ internal class BaseHighInkHistoryRenderer(
         val viewport = activeDrawViewport ?: return
         val clip = android.graphics.Rect()
         if (!canvas.getClipBounds(clip)) return
-        val clipRect = HistoryRect(clip.left.toFloat(), clip.top.toFloat(), clip.right.toFloat(), clip.bottom.toFloat())
+        // getClipBounds rounds to whole local (document) units, which shaves fractional tile edges
+        // and left every proof short of exact (P7-D3). The clips that matter are passed in; the
+        // integer bound, outset by one unit, only guards against an unexpected outer clip.
+        val clipRect = HistoryRect(clip.left - 1f, clip.top - 1f, clip.right + 1f, clip.bottom + 1f)
         val visible = snapshot.coreDocumentRect.intersection(viewport)?.intersection(clipRect) ?: return
         val regions = remainingHistoryRects(included?.mapNotNull { it.intersection(visible) } ?: listOf(visible), excluded)
         // Fragment overflow cannot create a false proof of replacement. Keep the source protected.
@@ -967,14 +1025,18 @@ internal class BaseHighInkHistoryRenderer(
 
     private data class HighDraw(val snapshot: HistoryBitmapSnapshot<HistoryHighKey>, val excluded: List<HistoryRect>)
 
-    /** Highest content-valid density owns each pixel, not the requested/current bucket. */
+    /**
+     * Highest content-valid density owns each pixel, not the requested/current bucket, unless a
+     * target is given: then the closest tile at or above it does ([historyCoverageOrder]).
+     */
     private fun highDraws(current: List<HistoryBitmapSnapshot<HistoryHighKey>>,
                           fallback: List<HistoryBitmapSnapshot<HistoryHighKey>>,
                            dirty: List<HistoryRect>, page: HistoryPageIdentity,
-                           viewport: HistoryRect = preparedViewport ?: page.documentRect): List<HighDraw> {
+                           viewport: HistoryRect = preparedViewport ?: page.documentRect,
+                           targetScale: Float? = null): List<HighDraw> {
         val claimed = mutableListOf<HistoryRect>()
         return (current + fallback).distinctBy { it.key }.filter { it.isDrawable }
-            .sortedWith(compareByDescending<HistoryBitmapSnapshot<HistoryHighKey>> { it.renderScale }
+            .sortedWith(historyCoverageOrder(targetScale)
                 .thenByDescending { it.key.pageIdentity == page })
              .mapNotNull { snapshot ->
                  val invalid = if (snapshot.key.pageIdentity == page) emptyList() else dirty

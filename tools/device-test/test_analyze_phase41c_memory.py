@@ -53,6 +53,13 @@ def lifecycle_batch():
 
 
 class AnalyzerTest(unittest.TestCase):
+    def test_short_native_window_cannot_be_disguised_as_full_acceptance(self):
+        for value in ("single-cycle", "", True, None):
+            d = lifecycle_batch(); d["memoryDiagnosticWindow"] = value
+            result = m.analyze(d)
+            self.assertFalse(result["assessments"]["phase41cLifecycle"]["passed"])
+            self.assertIn("evidenceInsufficient: shortened native-owner window is not acceptance evidence", result["reasons"])
+
     def test_debuggable_profile_clone_never_becomes_acceptance(self):
         for fixture in (batch, lifecycle_batch):
             for value in (True, 1, "false", None):
@@ -71,7 +78,8 @@ class AnalyzerTest(unittest.TestCase):
             if mode is not None:
                 base.update(lifecycleDiagnosticMode=mode, lifecycleWeakReferenceDiagnostics=False, artGcProgressDiagnostics=False)
             for flag in ("sdkBufferReferenceDiagnostics", "sdkNativePointerObserverDiagnostics", "naturalClosedFrameDiagnostics",
-                         "lifecycleWeakReferenceDiagnostics", "artGcProgressDiagnostics"):
+                         "lifecycleWeakReferenceDiagnostics", "artGcProgressDiagnostics", "renderNodeTerminalHelperInitialized",
+                         "nativeModelIsolationDiagnostics", "meshFormatCopyDiagnostics", "sdkFormatVariantDiagnostics"):
                 for value in (True, 1, "false"):
                     with self.subTest(mode=mode, flag=flag, value=value):
                         bad = copy.deepcopy(base); bad[flag] = value
@@ -123,6 +131,20 @@ class AnalyzerTest(unittest.TestCase):
             self.assertTrue(result["evidenceInsufficient"])
             self.assertIn("evidenceInsufficient: memory diagnostic mode is not acceptance evidence", result["reasons"])
 
+    def test_calibration_flags_and_unstripped_costs_fail_closed(self):
+        for key, value in (("memoryCalibrationMode", True), ("memoryCalibrationMode", "standard"),
+                           ("memoryCalibrationDiagnostics", "true"), ("memoryCalibrationDiagnostics", [])):
+            d = lifecycle_batch(); d[key] = value
+            self.assertFalse(m.analyze(d)["passed"], (key, value))
+        for header, row in (({"calibrationTotals": {"reads": 1}}, None),
+                            ({}, {"calibrationCost": {"bytes": 1}})):
+            d = lifecycle_batch(); d.update(header)
+            if row is not None: d["records"][0].update(row)
+            self.assertFalse(m.analyze(d)["passed"])
+        for totals in ([1], [], "unknown", "", True, 1):
+            d = lifecycle_batch(); d["calibrationTotals"] = totals
+            self.assertFalse(m.analyze(d)["passed"])
+
     def test_none_mode_preserves_growth_gate_and_rejects_inconsistent_probe_flags(self):
         d = lifecycle_batch()
         d.update(lifecycleDiagnosticMode="none", lifecycleReferenceDiagnostics=False,
@@ -136,6 +158,15 @@ class AnalyzerTest(unittest.TestCase):
     def test_graphics_retirement_evidence_never_becomes_acceptance_when_mode_markers_removed(self):
         for values in ({"inkGraphicsRetirementDiagnostics": True},
                        {"inkGraphicsRetirementDiagnosticFinal": {"totalCloseObservedCount": 192}}):
+            data = lifecycle_batch()
+            data.update(values)
+            result = m.analyze(data)["assessments"]["phase41cLifecycle"]
+            self.assertFalse(result["passed"])
+            self.assertTrue(result["evidenceInsufficient"])
+
+    def test_closed_settle_hold_never_becomes_acceptance_when_mode_markers_removed(self):
+        for values in ({"closedSettleDiagnostics": True}, {"closedSettleDiagnosticContract": "phase6-closed-settle-v1"},
+                       {"closedSettleDiagnosticFinal": {"captures": []}}):
             data = lifecycle_batch()
             data.update(values)
             result = m.analyze(data)["assessments"]["phase41cLifecycle"]
@@ -490,6 +521,182 @@ class AnalyzerTest(unittest.TestCase):
         self.assertFalse(m.analyze(d)["passed"])
         d=batch(); d["records"][1]["stage"]="warm"
         self.assertFalse(m.analyze(d)["passed"])
+
+
+class PssComponentDiagnosticIsNotAcceptanceTest(unittest.TestCase):
+    def test_flag_contract_final_and_record_fields_each_reject_every_assessment_that_needs_evidence(self):
+        for mutate in (lambda d: d.update(pssComponentDiagnostics=True),
+                       lambda d: d.update(pssComponentDiagnostics=1),
+                       lambda d: d.update(pssComponentDiagnosticContract="phase6-pss-components-v1"),
+                       lambda d: d.update(pssComponentDiagnosticFinal={"captures": 1}),
+                       lambda d: d["records"][0].update(pssComponents={"summaryKb": {}})):
+            d = lifecycle_batch()
+            mutate(d)
+            result = m.analyze(d)
+            self.assertFalse(result["assessments"]["phase41cLifecycle"]["passed"])
+            self.assertFalse(result["assessments"]["capacityV1"]["passed"])
+            self.assertTrue(result["evidenceInsufficient"])
+        d = lifecycle_batch()
+        d.update(pssComponentDiagnostics=False, pssComponentDiagnosticContract=None)
+        self.assertTrue(m.analyze(d)["assessments"]["phase41cLifecycle"]["passed"])
+
+
+class CapacityV1Test(unittest.TestCase):
+    """phase6-capacity-v1 is an added assessment; the 4.1D budget and top-level result stay as they were."""
+
+    def capacity(self, d):
+        return m.analyze(d)["assessments"]["capacityV1"]
+
+    def set_peak(self, d, field, kb):
+        row = d["records"][len(d["records"]) // 2]
+        row[field] = kb
+        if field == "rssHighWaterKb":  # keep the kernel high-water counter monotonic
+            for later in d["records"][len(d["records"]) // 2:]:
+                later[field] = max(later[field], kb)
+
+    def test_synthetic_batch_passes_measured_gates_but_unmeasured_gates_keep_it_open(self):
+        result = self.capacity(lifecycle_batch())
+        self.assertEqual("phase6-capacity-v1", result["contract"])
+        self.assertEqual("pass", result["gates"]["pss"]["status"])
+        self.assertEqual("pass", result["gates"]["rssHighWater"]["status"])
+        for gate in ("gpu", "background"):
+            self.assertEqual("evidence-insufficient", result["gates"][gate]["status"])
+        self.assertEqual("matrix-level", result["gates"]["pressure"]["status"])  # own processes (§109)
+        self.assertEqual("evidence-insufficient", result["gates"]["b1EngineeringTarget"]["status"])
+        self.assertTrue(result["gates"]["b1EngineeringTarget"]["blocking"])
+        self.assertFalse(result["passed"])
+        self.assertTrue(result["evidenceInsufficient"])
+
+    def test_added_assessment_does_not_change_existing_results(self):
+        # PSS 800MiB is above the old provisional bound (cap + 128MiB) yet inside the 1-pane capacity limit.
+        d = lifecycle_batch()
+        self.set_peak(d, "pssKb", 800 * 1024)
+        result = m.analyze(d)
+        self.assertEqual(["hardlimitfail: pssKb bound"], result["assessments"]["phase41dSystemBudget"]["reasons"])
+        self.assertFalse(result["assessments"]["phase41dSystemBudget"]["passed"])
+        self.assertEqual("pass", result["assessments"]["capacityV1"]["gates"]["pss"]["status"])
+        clean = m.analyze(lifecycle_batch())
+        self.assertTrue(clean["passed"], clean["reasons"])
+        self.assertTrue(clean["assessments"]["phase41dSystemBudget"]["passed"])
+        self.assertFalse(clean["assessments"]["capacityV1"]["passed"])
+        self.assertNotIn("capacity", " ".join(clean["reasons"]))
+
+    def test_pss_and_rss_limits_per_pane_are_inclusive(self):
+        limits = {"pssKb": {1: 896, 2: 960, 3: 1024}, "rssHighWaterKb": {1: 1024, 2: 1088, 3: 1152}}
+        gate_name = {"pssKb": "pss", "rssHighWaterKb": "rssHighWater"}
+        for field, per_pane in limits.items():
+            for pane, mib in per_pane.items():
+                for delta_kb, status in ((0, "pass"), (1, "fail")):
+                    with self.subTest(field=field, pane=pane, deltaKb=delta_kb):
+                        d = lifecycle_batch()
+                        d["paneCount"] = pane
+                        self.set_peak(d, field, mib * 1024 + delta_kb)
+                        gate = self.capacity(d)["gates"][gate_name[field]]
+                        self.assertEqual(status, gate["status"])
+                        self.assertEqual(mib, gate["limitMiB"])
+
+    def test_any_sample_kind_counts_and_every_reading_over_limit_is_reported(self):
+        d = lifecycle_batch()
+        d["paneCount"] = 3
+        for index in (10, 11, 500):
+            d["records"][index]["pssKb"] = 1030 * 1024 + index
+        d["records"][11]["kind"] = "checkpoint"
+        gate = self.capacity(d)["gates"]["pss"]
+        self.assertEqual("fail", gate["status"])
+        self.assertEqual(3, gate["readingsOverLimit"])
+        self.assertEqual({"kind": "sample", "cycle": d["records"][500]["cycle"], "stage": d["records"][500]["stage"]},
+                         gate["observedAt"])
+
+    def test_missing_readings_or_bad_pane_are_evidence_insufficient_not_a_pass(self):
+        d = lifecycle_batch()
+        for row in d["records"]:
+            row["pssKb"] = None
+        gate = self.capacity(d)["gates"]["pss"]
+        self.assertEqual("evidence-insufficient", gate["status"])
+        self.assertIsNone(gate["observedMaxMiB"])
+        for pane in (0, 4, "3", None, True):
+            with self.subTest(pane=pane):
+                d = lifecycle_batch()
+                d["paneCount"] = pane
+                result = self.capacity(d)
+                self.assertEqual("evidence-insufficient", result["gates"]["pss"]["status"])
+                self.assertEqual("evidence-insufficient", result["gates"]["rssHighWater"]["status"])
+                self.assertFalse(result["passed"])
+
+    def test_phase6_matrix_verdict_ignores_only_the_superseded_and_record_only_scopes(self):
+        def scopes(failing):
+            return {name: {"passed": name not in failing, "evidenceInsufficient": False,
+                           "reasons": [f"{name} failed"] if name in failing else []}
+                    for name in ("measurementValidity", "phase41cLifecycle", "phase41dSystemBudget", "fullHighQuality", "capacityV1")}
+        verdict = m._phase6_acceptance(scopes({"phase41dSystemBudget", "fullHighQuality"}))
+        self.assertTrue(verdict["passed"])
+        self.assertEqual(["phase41dSystemBudget", "fullHighQuality"], verdict["recordOnly"])
+        for required in ("measurementValidity", "phase41cLifecycle", "capacityV1"):
+            with self.subTest(required=required):
+                verdict = m._phase6_acceptance(scopes({required, "fullHighQuality"}))
+                self.assertFalse(verdict["passed"])
+                self.assertEqual([required], verdict["failedScopes"])
+                self.assertEqual([f"{required} failed"], verdict["reasons"])
+        legacy = m.analyze_matrix([lifecycle_batch()])
+        self.assertFalse(legacy["phase6CapacityAcceptance"]["passed"])
+
+    def test_rss_high_water_falling_from_above_its_rss_is_not_trusted(self):
+        d = lifecycle_batch()
+        d["records"][100]["rssHighWaterKb"] = 5000
+        gate = self.capacity(d)["gates"]["rssHighWater"]
+        self.assertEqual("evidence-insufficient", gate["status"])
+        self.assertFalse(m.analyze(d)["assessments"]["measurementValidity"]["passed"])
+
+    def test_rss_high_water_fall_allowed_by_kernel_semantics_is_recorded_not_rejected(self):
+        # §49: VmHWM = max(stored, VmRSS) of one snapshot, so it may fall back from a sample where it equalled VmRSS.
+        d = lifecycle_batch()
+        d["records"][100].update(rssKb=1200, rssHighWaterKb=1200)
+        result = m.analyze(d)
+        gate = result["assessments"]["capacityV1"]["gates"]["rssHighWater"]
+        self.assertEqual("pass", gate["status"])
+        self.assertEqual({"method": "vmhwm-kernel-semantics-v1", "decreases": 1, "maxDecreaseKb": 200}, gate["semantics"])
+        self.assertTrue(result["assessments"]["measurementValidity"]["passed"], result["reasons"])
+
+    def test_rss_high_water_below_a_stored_floor_or_without_rss_is_not_trusted(self):
+        d = lifecycle_batch()
+        d["records"][100].update(rssKb=900, rssHighWaterKb=1100)  # stored value above VmRSS: a floor from here on
+        d["records"][101].update(rssKb=1050, rssHighWaterKb=1050)
+        self.assertEqual("evidence-insufficient", self.capacity(d)["gates"]["rssHighWater"]["status"])
+        d = lifecycle_batch()
+        del d["records"][100]["rssKb"]
+        self.assertEqual("evidence-insufficient", self.capacity(d)["gates"]["rssHighWater"]["status"])
+
+    def test_unmeasured_gates_cannot_be_turned_into_a_pass_by_raw_fields(self):
+        d = lifecycle_batch()
+        d.update(gpuMemTotalBytes=0, gpuBaselineBytes=0, backgroundTrimObserved=True, backgroundPssKb=1,
+                 pressureResult="pass", systemTrimLevel="RUNNING_CRITICAL")
+        result = self.capacity(d)
+        for gate in ("gpu", "background"):
+            self.assertEqual("evidence-insufficient", result["gates"][gate]["status"])
+        self.assertEqual("matrix-level", result["gates"]["pressure"]["status"])
+        self.assertFalse(result["passed"])
+
+    def test_shared_evidence_failures_apply_to_the_capacity_result(self):
+        d = lifecycle_batch()
+        d["hwuiPurgeableAccounting"] = "deducted"
+        d["purgeableDeductedBytes"] = 1
+        reasons = self.capacity(d)["reasons"]
+        self.assertIn("schema: HWUI purgeable deduction must be zero", reasons)
+        d = lifecycle_batch()
+        d["profileAppDebuggable"] = True
+        self.assertIn("evidenceInsufficient: debuggable Profile clone is not acceptance evidence",
+                      self.capacity(d)["reasons"])
+
+    def test_matrix_carries_the_assessment_and_a_single_batch_cannot_pass_it(self):
+        result = m.analyze_matrix([lifecycle_batch()])
+        capacity = result["assessments"]["capacityV1"]
+        self.assertEqual("phase6-capacity-v1", capacity["contract"])
+        self.assertFalse(capacity["passed"])
+        self.assertTrue(capacity["evidenceInsufficient"])
+
+    def test_malformed_input_still_never_raises(self):
+        for value in (None, [], {"records": None}, {"records": [None, 1, {}]}):
+            self.assertFalse(m.analyze(value)["passed"])
 
 
 if __name__=="__main__": unittest.main()

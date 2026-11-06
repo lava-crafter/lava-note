@@ -35,6 +35,8 @@ import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.workspace.MathNavigationSnapshot
 import com.lavacrafter.notes.workspace.MathPageViewportSnapshot
 import com.lavacrafter.notes.workspace.MathPaneDraftState
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -99,6 +101,8 @@ internal fun MathPageScreen(
         saveMutex.withLock {
             pageStateStore.selectPage(noteId, page.workspacePageId)
             navigation = navigation.copy(lastPageId = page.workspacePageId)
+            // The screen may have been left while the page store write was suspended.
+            currentCoroutineContext().ensureActive()
             selectedPageId = page.workspacePageId
             embedTarget = if (keepEmbedEditing) embedTarget else embedTarget?.forMathPage(page.workspaceId, page.workspacePageId)
             onPageSelected(page, embedTarget)

@@ -10,6 +10,12 @@ import com.lavacrafter.notes.math.MathEditorRequest
 import com.lavacrafter.notes.math.MathMeasurementDisplayMode
 import com.lavacrafter.notes.math.MathPointSettingsDraft
 import com.lavacrafter.notes.math.MathPoint
+import com.lavacrafter.notes.data.NotePreviewGenerationResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
@@ -18,6 +24,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WorkspaceRetainedCanvasStateTest {
+    @Test
+    fun `unload retires preview owner and reopening uses a new live session`() = runBlocking {
+        val document = WorkspaceRetainedDocumentState()
+        val old = document.mathWorkspaceSession(1, 2)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val generation = async { runCatching { old.refreshPreviewLatest {
+            entered.complete(Unit); release.await(); NotePreviewGenerationResult.Empty
+        } } }
+        entered.await()
+        document.unloadHeavyweightState()
+        try {
+            assertTrue(withTimeout(2_000) { generation.await() }.exceptionOrNull() is CancellationException)
+            val reopened = document.mathWorkspaceSession(1, 2)
+            assertNotSame(old, reopened)
+            assertEquals(NotePreviewGenerationResult.Empty,
+                reopened.refreshPreviewLatest { NotePreviewGenerationResult.Empty })
+        } finally { release.complete(Unit) }
+    }
+
     @Test
     fun `hiding math float keeps draft input and preview state`() {
         val state = MathPaneDraftState()

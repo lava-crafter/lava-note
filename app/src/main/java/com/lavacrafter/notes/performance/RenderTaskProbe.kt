@@ -28,7 +28,8 @@ internal class RenderTaskProbe(private val layer: String, initialOwner: String,
         if (attempts.size >= 4096) { recorder.noteOverflow(); return }
         val attempt = Attempt(sequence.incrementAndGet(), revision, ownerId, bytes, workClass)
         attempts[key] = attempt
-        recorder.task(layer, ownerId, revision, attempt.id, "queued", bytes = bytes, workClass = workClass)
+        recorder.task(layer, ownerId, revision, attempt.id, "queued", bytes = bytes, workClass = workClass,
+            evidence = mapOf("tile" to rasterKeyLabel(key)))
     }
     @Synchronized fun event(key: Any, revision: Long, stage: String, failureReason: String? = null, bytes: Long? = null,
                             evidence: Map<String, Any?> = emptyMap()) {

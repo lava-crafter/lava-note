@@ -344,7 +344,7 @@ internal class CanvasPersistenceController(
                 markInputActivityLocked()
                 AutoCompactResolution.Reschedule(AUTO_COMPACT_IDLE_DELAY_MS)
             } else {
-                val remainingDelayMs = remainingAutoCompactDelayLocked(clock())
+                val remainingDelayMs = autoCompactDelayLocked(clock())
                 if (remainingDelayMs > 0L) {
                     autoCompactScheduled = true
                     AutoCompactResolution.Reschedule(remainingDelayMs)
@@ -375,10 +375,19 @@ internal class CanvasPersistenceController(
                 autoCompactScheduled = false
             } else {
                 autoCompactScheduled = true
-                callbackDispatcher.postDelayed(autoCompactRunnable, remainingAutoCompactDelayLocked(clock()))
+                callbackDispatcher.postDelayed(autoCompactRunnable, autoCompactDelayLocked(clock()))
             }
         }
     }
+
+    /**
+     * Idle compaction alone can starve: a session closed within the idle delay of its last input
+     * never compacts, and disposal is not a trigger, so the journal (and every later open's and the
+     * eventual compaction's replay) grew without bound. Past the hard bound, compact at the first
+     * moment no stroke is in progress.
+     */
+    private fun autoCompactDelayLocked(nowUptimeMs: Long): Long =
+        if (pendingOperationCount.get() >= HARD_COMPACT_THRESHOLD) 0L else remainingAutoCompactDelayLocked(nowUptimeMs)
 
     private fun remainingAutoCompactDelayLocked(nowUptimeMs: Long): Long {
         val lastActivity = lastInputActivityUptimeMs
@@ -446,6 +455,10 @@ internal class CanvasPersistenceController(
         const val APPEND_BATCH_DELAY_MS = 48L
         const val AUTO_COMPACT_IDLE_DELAY_MS = 1_000L
         const val AUTO_COMPACT_THRESHOLD = 200
+        // Safety net only; idle compaction stays primary. A bound crossed by an edit burst tends to
+        // compact near the session's end, so it sits far above normal per-session volume while
+        // keeping one replay well below the 64K-operation journal that took 2.3s (Phase 6 §121).
+        const val HARD_COMPACT_THRESHOLD = 10_000
         const val NO_PENDING_ACTIVITY_UPTIME_MS = -1L
     }
 }

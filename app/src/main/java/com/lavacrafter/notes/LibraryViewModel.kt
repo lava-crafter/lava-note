@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.channels.Channel
@@ -43,6 +44,9 @@ class LibraryViewModel(
     private val appPreferences: AppPreferences,
 ) : ViewModel() {
     val folders: StateFlow<List<FolderEntity>> = repository.folders
+        .onEach { folders -> com.lavacrafter.notes.performance.StartupStateObservation.observer?.let {
+            it.foldersLoaded(com.lavacrafter.notes.performance.StartupStateObservation.revision(folders))
+        } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _selectedFolderId = MutableStateFlow<Long?>(HOME_FOLDER_ID)
@@ -87,7 +91,11 @@ class LibraryViewModel(
     val notes: StateFlow<List<NoteEntity>> = combine(_selectedFolderId, _trashFolderId) { selected, trash -> selected to trash }
         .flatMapLatest { (selected, trash) ->
             if (selected == TRASH_FOLDER_ID) repository.notesForTrashFolder(trash)
-            else repository.notesForSelection(selected)
+            else repository.notesForSelection(selected).onEach {
+                com.lavacrafter.notes.performance.StartupStateObservation.observer?.let { observer ->
+                    observer.notesLoaded(selected.toString(), com.lavacrafter.notes.performance.StartupStateObservation.revision(it))
+                }
+            }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 

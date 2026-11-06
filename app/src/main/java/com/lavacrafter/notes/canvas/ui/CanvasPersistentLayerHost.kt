@@ -107,7 +107,7 @@ internal class CanvasPersistentLayerHost(
             return
         }
         if (runtimeState.renderingActive) measuredHosts += this
-        measurementIdentity()?.let { CanvasPerformanceMetrics.measurement?.updateIdentity(it) }
+        measurementIdentity()?.let { CanvasPerformanceMetrics.measurement?.updateIdentity(it, "configure") }
     }
 
     internal fun measurementNavigationStarted() {
@@ -156,7 +156,8 @@ internal class CanvasPersistentLayerHost(
         val pdfFailure = backgroundView.measurementDisplayFailure(frameToken)
             ?: "layer-viewport-mismatch".takeIf { backgroundView.measurementViewport() != identity.viewport }
         val pdf = backgroundView.measuredDisplayQuality(frameToken)?.takeIf { pdfFailure == null }
-            ?: LayerQuality("pdf", "unknown", "unknown", contentValid = false, unknownReason = pdfFailure)
+            ?: LayerQuality("pdf", "unknown", "unknown", contentValid = false, unknownReason = pdfFailure,
+                unknownDetail = backgroundView.measurementStampDetail(frameToken).takeIf { pdfFailure?.startsWith("display-stamp-") == true })
         val scene = lastDispatchedScene
         val visibleIds = scene?.pageLayout?.visiblePageSpecs(RectF(identity.viewport.left.toFloat(), identity.viewport.top.toFloat(),
             identity.viewport.right.toFloat(), identity.viewport.bottom.toFloat()))?.map { it.pageId }
@@ -165,8 +166,9 @@ internal class CanvasPersistentLayerHost(
             ?: "layer-viewport-mismatch".takeIf { historyView.measurementViewport() != identity.viewport }
             ?: "layer-scale-mismatch".takeIf { historyView.measurementLiveScale != identity.liveScale }
         val ink = historyView.measuredDisplayQuality(frameToken)?.takeIf { inkFailure == null }
-            ?: LayerQuality("ink", "unknown", "unknown", contentValid = false, unknownReason = inkFailure)
-        CanvasPerformanceMetrics.measurement?.updateIdentity(identity)
+            ?: LayerQuality("ink", "unknown", "unknown", contentValid = false, unknownReason = inkFailure,
+                unknownDetail = historyView.measurementStampDetail(frameToken).takeIf { inkFailure?.startsWith("display-stamp-") == true })
+        CanvasPerformanceMetrics.measurement?.updateIdentity(identity, "draw")
         return PaneQualityFrame(identity, listOf(pdf, ink))
     }
 
@@ -179,7 +181,10 @@ internal class CanvasPersistentLayerHost(
         val recorder = CanvasPerformanceMetrics.measurement ?: return
         if (token == 0L) return
         val started = SystemClock.elapsedRealtimeNanos()
-        measurePane(token)?.let { recorder.recordPane(token, it, started) }
+        // This frame's vsync on the recorder clock (Phase 7 §17.13 first-input split): drawingTime is the
+        // Choreographer frame time in uptime milliseconds while the tree draws, so it is up to 1ms early.
+        val vsyncAt = started - (System.nanoTime() - drawingTime * 1_000_000L) // uptime is CLOCK_MONOTONIC too
+        measurePane(token)?.let { recorder.recordPane(token, it, started, vsyncAt) }
         recorder.cost(SystemClock.elapsedRealtimeNanos() - started, token, "traversal-measurement")
     }
 
@@ -231,6 +236,7 @@ internal class CanvasPersistentLayerHost(
 
     private var lastDispatchedScene: CanvasSceneSnapshot? = null
     private var lastDispatchedInteracting: Boolean? = null
+    private var lastVisiblePdfPages: List<Int> = emptyList()
     private var lastMotionInput: CanvasViewportMotionInput? = null
     private var lastStoppedMotionSignature: StoppedMotionSignature? = null
     private var lastStoppedViewport: CanvasLiveViewport? = null
@@ -318,6 +324,9 @@ internal class CanvasPersistentLayerHost(
             backgroundView.applyCanvasRenderMotion(motion)
             historyView.applyCanvasRenderMotion(motion)
         },
+        onStaleReady = { identity ->
+            if (identity.resourceKind == CanvasRenderResourceKind.InkHistory) measuredInkUiDrop("ui-stale-ready", null)
+        },
     )
 
     init {
@@ -337,6 +346,7 @@ internal class CanvasPersistentLayerHost(
         historyView.onHistorySnapshotUiUpdate = ::enqueueHistorySnapshotUiUpdate
         backgroundView.onMeasurementDemandPublished = ::measuredDemandPublished
         historyView.onMeasurementDemandPublished = ::measuredDemandPublished
+        historyView.onMeasurementHistoryUiRejected = { reason -> measuredInkUiDrop("ui-rejected", reason) }
         // Android may refresh a dirty child's RenderNode without re-recording this FrameLayout's
         // dispatchDraw. The last child draw replaces the pre-traversal reused-node sample too.
         backgroundView.onMeasurementDrawn = ::recordDrawnPane
@@ -354,6 +364,7 @@ internal class CanvasPersistentLayerHost(
         isTransforming: Boolean,
         zoomUnsettled: Boolean,
         runtimeState: CanvasRuntimeState,
+        renderInputsChanged: Boolean = true,
     ) {
         this.runtimeState = runtimeState
         if (!runtimeState.renderingActive) {
@@ -365,6 +376,7 @@ internal class CanvasPersistentLayerHost(
         renderCoordinator.setRuntimeState(runtimeState)
         if (!runtimeState.renderingActive) {
             lastDispatchedInteracting = isTransforming
+            lastVisiblePdfPages = emptyList()
             return
         }
         val event = if (lastDispatchedScene?.generation == snapshot.generation) {
@@ -372,7 +384,10 @@ internal class CanvasPersistentLayerHost(
         } else {
             CanvasRenderEvent.ScenePublished(snapshot)
         }
+        val previousScene = lastDispatchedScene
         lastDispatchedScene = snapshot
+        CanvasPerformanceMetrics.measurement?.takeIf { it.traceArmed }
+            ?.renderDispatchTraced(measurementOwnerId, event::class.java.simpleName, snapshot.generation.value)
         val historyState = historyView.snapshotRenderState()
         val liveMotionInput = CanvasViewportMotionInput(
             viewportRect = liveViewport.documentRect,
@@ -419,16 +434,37 @@ internal class CanvasPersistentLayerHost(
         ) {
             lastStoppedMotionSignature = null
         }
+        if (CanvasPerformanceMetrics.measurement != null && previousScene == snapshot && lastMotionInput == motionInput) {
+            CanvasPerformanceMetrics.measurement?.renderDispatchCounted(
+                if (renderInputsChanged) "repeat-with-view-input-change" else "repeat-coalescible")
+        }
         lastMotionInput = motionInput
         // New-input evidence comes from the actual admission/ink/fast-scroll callbacks. A
         // delayed Compose isTransforming flag is not a new gesture and must not invalidate a
         // stop that was already published by the production terminal callback.
-        measurementIdentity()?.let { CanvasPerformanceMetrics.measurement?.updateIdentity(it) }
-        renderCoordinator.dispatch(event = event, motionInput = motionInput)
+        measurementIdentity()?.let { CanvasPerformanceMetrics.measurement?.updateIdentity(it, "dispatch") }
+        renderCoordinator.dispatch(event = event, motionInput = motionInput, coalesceUnchanged = !renderInputsChanged)
         if (lastDispatchedInteracting == true && !isTransforming) {
             renderCoordinator.dispatch(CanvasRenderEvent.InteractionEnded, motionInput)
         }
         lastDispatchedInteracting = isTransforming
+        // Scrollbar drags can republish the scene as landing pages materialize; they still navigate.
+        publishPdfPlanForEnteredPages(navigating = motionInput.isMoving || motionInput.isFastScrolling)
+    }
+
+    /**
+     * A PDF page draws nothing until it has a published draw plan, and the coalesced plan cycle
+     * runs only after this frame draws (Phase 7 §8.1). When navigation moves a page into an
+     * already populated viewport, publish the PDF plan now; the motion sample was already applied
+     * by [renderCoordinator]. Opening, restoring and programmatic jumps keep the coalesced path:
+     * planning every page entry synchronously raised 3-pane PSS by 70-100 MiB (Phase 7 §13.2).
+     */
+    private fun publishPdfPlanForEnteredPages(navigating: Boolean) {
+        val visible = backgroundView.visiblePdfPageIndices()
+        if (visible == lastVisiblePdfPages) return
+        val entered = lastVisiblePdfPages.isNotEmpty() && visible.any { it !in lastVisiblePdfPages }
+        lastVisiblePdfPages = visible
+        if (navigating && entered) backgroundView.requestPdfViewportPlanFromCoordinator(immediate = true)
     }
 
     /** Releases the terminal-motion protection for a genuinely new fast-scroll thumb contact. */
@@ -461,6 +497,7 @@ internal class CanvasPersistentLayerHost(
         renderCoordinator.detach()
         RenderMemoryCoordinator.unregisterImageRenderCoordinator(imageRenderCoordinator)
         lastDispatchedInteracting = null
+        lastVisiblePdfPages = emptyList()
         lastMotionInput = null
         lastStoppedMotionSignature = null
         lastStoppedViewport = null
@@ -658,6 +695,7 @@ internal class CanvasPersistentLayerHost(
             pendingHistoryNotifications.clear()
             pendingHistoryUpdate.also { pendingHistoryUpdate = HistorySnapshotUiUpdatePolicy.NONE }
         }
+        if (!update.invalidateCanvas && !contentInvalidated) measuredInkUiDrop("ui-drained-no-invalidate", null)
         return CanvasRenderUiUpdate(
             invalidateResources = if (update.invalidateCanvas || contentInvalidated) {
                 setOf(CanvasRenderResourceKind.InkHistory)
@@ -735,9 +773,14 @@ internal class CanvasPersistentLayerHost(
         }
     }
 
+    private fun measuredInkUiDrop(stage: String, reason: String?) {
+        val owner = measurementOwnerId ?: return
+        CanvasPerformanceMetrics.measurement?.task("ink", owner, historyView.measurementDemandRevision, 0L, stage, failureReason = reason)
+    }
+
     private fun enqueueHistorySnapshotUiUpdate(update: HistorySnapshotUiUpdate) {
         if (!update.hasWork) return
-        val identity = currentHistoryIdentity() ?: return
+        val identity = currentHistoryIdentity() ?: return measuredInkUiDrop("ui-no-identity", null)
         synchronized(historyUpdateLock) {
             pendingHistoryUpdate = HistorySnapshotUiUpdate(
                 refreshCoverageReadiness = pendingHistoryUpdate.refreshCoverageReadiness || update.refreshCoverageReadiness,
@@ -813,9 +856,11 @@ internal class CanvasPersistentLayerHost(
             if (CanvasRenderResourceKind.Pdf in resources) CanvasPerformanceMetrics.measurement?.task("pdf", owner, backgroundView.measurementDemandRevision, 0L, "ui-applied")
             if (CanvasRenderResourceKind.InkHistory in resources) CanvasPerformanceMetrics.measurement?.task("ink", owner, historyView.measurementDemandRevision, 0L, "ui-applied")
         }
-        if (CanvasRenderResourceKind.Pdf in resources) backgroundView.postInvalidateOnAnimation()
-        if (CanvasRenderResourceKind.InkHistory in resources) historyView.postInvalidateOnAnimation()
-        if (CanvasRenderResourceKind.Image in resources) contentView.postInvalidateOnAnimation()
+        // The batcher already delivers on the frame callback; invalidate for this frame's traversal
+        // rather than posting another vsync (Phase 7 §17.10).
+        if (CanvasRenderResourceKind.Pdf in resources) backgroundView.invalidate()
+        if (CanvasRenderResourceKind.InkHistory in resources) historyView.invalidate()
+        if (CanvasRenderResourceKind.Image in resources) contentView.invalidate()
     }
 
     private fun addFullSize(view: View) {

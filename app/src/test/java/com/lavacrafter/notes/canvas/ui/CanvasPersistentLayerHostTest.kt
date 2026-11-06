@@ -228,6 +228,62 @@ class CanvasPersistentLayerHostTest {
         assertEquals(CanvasMotionPhase.Contact, motion!!.phase)
     }
 
+    @Test
+    fun enteringPdfPagePublishesPdfPlanBeforeTheFrameDrawsButSamePagesStayCoalesced() {
+        val host = preparedHost()
+        val pdf = com.lavacrafter.notes.data.PageContentData(pageIndex = 0,
+            type = com.lavacrafter.notes.data.PageContentType.PDF, sourcePath = "pdf/source.pdf",
+            sourcePageWidth = 100f, sourcePageHeight = 100f)
+        val pages = listOf(pdf, pdf.copy(pageIndex = 1))
+        val layout = com.lavacrafter.notes.model.PageLayout.build(pages, 100f, 100f, 0f)
+        var publications = 0
+        host.backgroundView.onMeasurementDemandPublished = { layer, _, _ -> if (layer == "pdf") publications++ }
+        fun moveTo(top: Float, transforming: Boolean = true) {
+            val transform = CanvasViewportTransform(1f, 0f, -top)
+            val rect = RectF(0f, top, 100f, top + 100f)
+            host.backgroundView.applyRenderInputs(HistoryCanvasRenderInputs(
+                drawingData = DrawingData(), activeBranchId = "main", allowInteractiveTileMissRenders = false,
+                canvasConfig = CanvasConfig(), canvasDimensions = null, viewportTransform = transform,
+                renderScaleBucket = 1f, minimumReachableViewportScale = 1f, renderPageBackgrounds = true,
+                viewportRect = rect, pageLayout = layout, pageGapPx = 0f, noteId = 1L,
+                pageContents = pages, noteContentFileStore = null,
+            ))
+            host.dispatchRenderState(testScene(transform, rect), CanvasLiveViewport(transform, rect),
+                transforming, false, CanvasRuntimeState.VisibleFocused)
+        }
+        // Opening a document populates an empty viewport: that stays on the coalesced path.
+        val beforeOpen = publications
+        moveTo(0f, transforming = false)
+        assertEquals("Opening must not plan its transient viewport synchronously", beforeOpen, publications)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf(0), host.backgroundView.visiblePdfPageIndices())
+
+        // A programmatic jump (no admitted navigation) also stays coalesced.
+        val beforeJump = publications
+        moveTo(50f, transforming = false)
+        assertEquals("A programmatic jump must not plan synchronously", beforeJump, publications)
+        shadowOf(Looper.getMainLooper()).idle()
+        moveTo(0f, transforming = false)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        host.dispatchNavigationStarted(CanvasMotionSource.ManualPan, CanvasMotionPhase.Contact, contact = true)
+
+        val beforeEntry = publications
+        moveTo(50f)
+        assertEquals(listOf(0, 1), host.backgroundView.visiblePdfPageIndices())
+        assertEquals("Page 1 must have a PDF plan before this frame draws", beforeEntry + 1, publications)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val samePages = publications
+        moveTo(60f)
+        assertEquals("No page entered: PDF planning stays on the coalesced path", samePages, publications)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val leaving = publications
+        moveTo(100f)
+        assertEquals("A page leaving the viewport needs no synchronous plan", leaving, publications)
+    }
+
     private fun recording(kind: CanvasRenderResourceKind, consume: (CanvasViewportMotionSnapshot) -> Unit) = object : CanvasRenderParticipant {
         override val resourceKind = kind
         override fun onRenderEvent(context: CanvasRenderContext, event: CanvasRenderEvent): CanvasRenderUiUpdate {

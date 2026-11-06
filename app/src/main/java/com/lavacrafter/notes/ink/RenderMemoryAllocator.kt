@@ -80,6 +80,9 @@ internal class RenderMemoryAllocator(
         val leaseIds: Set<Long>,
         val targetBytes: Long,
         val incomingPriority: Priority,
+        /** Whose reservation caused this reclaim; measurement attribution only. */
+        val incomingOwnerId: String? = null,
+        val incomingTag: String? = null,
     )
 
     data class ConsumerCallbacks(
@@ -120,6 +123,16 @@ internal class RenderMemoryAllocator(
         val shadowReportedResidentBytes: Long,
         val shadowResidentDeltaBytes: Long,
         val peakGrantedBytes: Long = 0L,
+    )
+
+    /** One consumer's granted bytes by the leases' current priority and residency (read-only accounting). */
+    data class OwnerUsage(
+        val ownerId: String,
+        val visibleExactWorkingSetBytes: Long,
+        val workingSetSize: Int,
+        val bytesByPriority: Map<Priority, Long>,
+        val bytesByResidency: Map<Residency, Long>,
+        val leaseCount: Int,
     )
 
     class Lease internal constructor(
@@ -272,6 +285,57 @@ internal class RenderMemoryAllocator(
             shadowReportedResidentBytes = reported,
             shadowResidentDeltaBytes = reported - base.first.residentBytes,
         )
+    }
+
+    /**
+     * Read-only liveness evidence: who waits, who the admission head is, and how much of the granted
+     * memory the allocator could ask owners to reclaim. A frozen [generation] with a non-empty waiter
+     * list and a head that never retries is a lost wakeup; an empty eligible set with waiters is a
+     * genuine capacity deadlock.
+     */
+    fun stallDiagnostic(): Map<String, Any?> = synchronized(lock) {
+        fun owner(consumerId: Long) = consumers[consumerId]?.ownerId ?: "unregistered:$consumerId"
+        val head = firstEligibleWaiterLocked()
+        val reclaimable = leases.values.filter { it.request.reclaimable }
+        mapOf(
+            "generation" to generation,
+            "waiters" to waitingConsumers.map { (id, request) ->
+                mapOf("owner" to owner(id), "priority" to request.priority.name, "bytes" to request.bytes,
+                    "notifiedGeneration" to request.notifiedGeneration)
+            },
+            "headOwner" to head?.key?.let(::owner),
+            "headPriority" to head?.value?.priority?.name,
+            "headBytes" to head?.value?.bytes,
+            "pendingReclaimLeaseCount" to pendingReclaimLeaseIds.size,
+            "reclaimableBytes" to reclaimable.sumBytes { true },
+            "reclaimableBytesByPriority" to reclaimable.groupBy { it.request.priority.name }
+                .mapValues { (_, records) -> records.sumBytes { true } },
+            "nonReclaimableResidentBytes" to leases.values.sumBytes {
+                it.request.residency == Residency.RESIDENT && !it.request.reclaimable
+            },
+            "transientBytes" to leases.values.sumBytes { it.request.residency == Residency.TRANSIENT },
+            "ordinaryEffectiveCapBytes" to effectiveCapFor(Priority.SPECULATIVE),
+            "deniedCount" to deniedCount,
+        )
+    }
+
+    /**
+     * Per-consumer usage for the pressure-ladder evidence (Phase 6 §109): which priority classes hold the
+     * granted bytes, and whether the owner still publishes a working set (an inactive or hidden pane does not).
+     */
+    fun ownerUsage(): List<OwnerUsage> = synchronized(lock) {
+        val byConsumer = leases.values.groupBy { it.consumerId }
+        consumers.values.map { consumer ->
+            val owned = byConsumer[consumer.id].orEmpty()
+            OwnerUsage(
+                ownerId = consumer.ownerId,
+                visibleExactWorkingSetBytes = visibleExactBytes(consumer.workingSet),
+                workingSetSize = consumer.workingSet.size,
+                bytesByPriority = owned.groupBy { it.request.priority }.mapValues { (_, records) -> records.sumBytes { true } },
+                bytesByResidency = owned.groupBy { it.request.residency }.mapValues { (_, records) -> records.sumBytes { true } },
+                leaseCount = owned.size,
+            )
+        }
     }
 
     private fun reserveInternal(consumerId: Long, request: Request): Reservation {
@@ -479,6 +543,8 @@ internal class RenderMemoryAllocator(
                 leaseIds = records.mapTo(linkedSetOf()) { it.lease.id },
                 targetBytes = records.sumOf { it.request.bytes },
                 incomingPriority = incoming.priority,
+                incomingOwnerId = incoming.ownerId,
+                incomingTag = incoming.tag,
             )
         }
         return CallbackBatch(reclaim = reclaim)

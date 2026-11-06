@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -325,6 +326,86 @@ class HistoryRenderCoordinatorTest {
     }
 
     @Test
+    fun blockedWorkerTakesNewlyVisibleWorkBeforeOlderGuards() {
+        val rasterizer = FakeRasterizer(blockCall = 1)
+        val coordinator = coordinator(rasterizer)
+        val visible = highRequest(content, 0)
+        val guards = listOf(1, 2).map { highRequest(content, it).copy(priority = HistoryRasterPriority.GUARD_HIGH) }
+        val newlyVisible = highRequest(content, 3)
+        try {
+            coordinator.publishDemand(demand(1L, listOf(visible)).copy(guardHigh = guards))
+            assertTrue(rasterizer.blockedCallStarted.await(2, TimeUnit.SECONDS))
+            coordinator.publishDemand(demand(2L, listOf(visible, newlyVisible)).copy(guardHigh = guards))
+            rasterizer.releaseBlockedCall.countDown()
+
+            assertTrue(eventually { !coordinator.hasPendingWork() })
+            assertEquals(listOf(visible.key, newlyVisible.key) + guards.map { it.key }, rasterizer.keys.toList())
+        } finally {
+            rasterizer.releaseBlockedCall.countDown()
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun queuedWorkNoLongerDemandedNeverReachesTheRasterizer() {
+        val rasterizer = FakeRasterizer(blockCall = 1)
+        val coordinator = coordinator(rasterizer)
+        val running = highRequest(content, 0)
+        val final = highRequest(content, 9)
+        try {
+            coordinator.publishDemand(demand(1L, (0..3).map { highRequest(content, it) }))
+            assertTrue(rasterizer.blockedCallStarted.await(2, TimeUnit.SECONDS))
+            (2L..40L).forEach { revision ->
+                coordinator.publishDemand(demand(revision, listOf(running, highRequest(content, 4 + (revision % 4).toInt()))))
+            }
+            coordinator.publishDemand(demand(41L, listOf(running, final)))
+            rasterizer.releaseBlockedCall.countDown()
+
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(running.key, final.key) })
+            assertEquals(listOf(running.key, final.key), rasterizer.keys.toList())
+        } finally {
+            rasterizer.releaseBlockedCall.countDown()
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun oneWorkerLaunchAtATimeAndNothingIsScheduledOnceDemandIsSatisfiedOrFailed() {
+        val dispatcher = com.lavacrafter.notes.ink.QueuedRasterTestDispatcher()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + dispatcher)
+        val calls = AtomicInteger(0)
+        val failing = highRequest(content, 1)
+        val coordinator = HistoryRenderCoordinator(
+            rasterizer = HistoryRasterizer { request, _ ->
+                calls.incrementAndGet()
+                if (request.key == failing.key) HistoryRasterResult.Failure
+                else HistoryRasterResult.Success(Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888), emptySet())
+            },
+            baseCacheBytes = 1_024L * 1_024L,
+            highCacheBytes = 1_024L * 1_024L,
+            scope = scope,
+        )
+        val first = highRequest(content, 0)
+        try {
+            coordinator.publishDemand(demand(1L, listOf(first, failing)))
+            repeat(20) { coordinator.publishDemand(demand(1L, listOf(first, failing))) }
+            assertEquals("a blocked worker must not be launched again", 1, dispatcher.pendingCount)
+
+            dispatcher.runAll()
+
+            assertEquals(2, calls.get())
+            assertNotNull(coordinator.getHigh(first.key as HistoryHighKey))
+            assertFalse(coordinator.hasPendingWork())
+            assertEquals("a failure is not retried within its demand revision", 0, dispatcher.pendingCount)
+            coordinator.publishDemand(demand(1L, listOf(first, failing)))
+            assertEquals(0, dispatcher.pendingCount)
+        } finally {
+            coordinator.close()
+            dispatcher.runAll()
+        }
+    }
+
+    @Test
     fun committedHighSurvivesPressureUntilSuccessfulReplacementPresentation() {
         val rasterizer = FakeRasterizer()
         val coordinator = HistoryRenderCoordinator(
@@ -387,6 +468,124 @@ class HistoryRenderCoordinatorTest {
     }
 
     @Test
+    fun uiHiddenKeepsOnlyCurrentVisibleTilesSoReturningNeedsNoRaster() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = coordinator(rasterizer)
+        val offscreen = highRequest(content, 1)
+        val visible = highRequest(content, 0)
+        try {
+            coordinator.publishDemand(demand(1L, listOf(offscreen)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(offscreen.key) })
+            coordinator.publishDemand(demand(2L, listOf(visible)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(visible.key) })
+
+            coordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+
+            assertNotNull(coordinator.getHigh(visible.key as HistoryHighKey))
+            assertNull(coordinator.getHigh(offscreen.key as HistoryHighKey))
+            coordinator.publishDemand(demand(3L, listOf(visible)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(visible.key) })
+            assertEquals("returning reuses the kept tile", 2, rasterizer.callCount.get())
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun viewInactiveBeforeHiddenAndBackgroundTrimsStillKeepsVisibleTile() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = coordinator(rasterizer)
+        val offscreen = highRequest(content, 1)
+        val visible = highRequest(content, 0)
+        try {
+            coordinator.publishDemand(demand(1L, listOf(offscreen)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(offscreen.key) })
+            coordinator.publishDemand(demand(2L, listOf(visible)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(visible.key) })
+
+            coordinator.clearDemand()
+            coordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+            coordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+
+            assertNotNull(coordinator.getHigh(visible.key as HistoryHighKey))
+            assertNull(coordinator.getHigh(offscreen.key as HistoryHighKey))
+            coordinator.publishDemand(demand(3L, listOf(visible)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(visible.key) })
+            assertEquals("returning reuses the kept tile", 2, rasterizer.callCount.get())
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun runningLowReleasesOtherTilesAndCriticalAlsoReleasesGuards() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = coordinator(rasterizer)
+        val offscreen = highRequest(content, 1)
+        val visible = highRequest(content, 0)
+        val guard = highRequest(content, 2).copy(priority = HistoryRasterPriority.GUARD_HIGH)
+        try {
+            coordinator.publishDemand(demand(1L, listOf(offscreen)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(offscreen.key) })
+            coordinator.publishDemand(demand(2L, listOf(visible)).copy(guardHigh = listOf(guard)))
+            assertTrue(eventually {
+                coordinator.committedHighKeys() == setOf(visible.key) && coordinator.getHigh(guard.key as HistoryHighKey) != null
+            })
+            acknowledge(coordinator, visible.key.pageIdentity, visible.coreDocumentRect, setOf(visible.key))
+            assertTrue(eventually { coordinator.highPresentation().fallbackKeys.isEmpty() })
+
+            coordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            assertNull(coordinator.getHigh(offscreen.key as HistoryHighKey))
+            assertNotNull(coordinator.getHigh(visible.key as HistoryHighKey))
+            assertNotNull("LOW keeps the guard", coordinator.getHigh(guard.key as HistoryHighKey))
+
+            coordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+            assertNull(coordinator.getHigh(guard.key as HistoryHighKey))
+            assertNotNull(coordinator.getHigh(visible.key as HistoryHighKey))
+            Thread.sleep(50L)
+            assertEquals("pressure trims do not raster again", 3, rasterizer.callCount.get())
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun runningLowReleasesEverythingOfAPaneWithoutDemand() {
+        val coordinator = coordinator(FakeRasterizer())
+        val visible = highRequest(content, 0)
+        try {
+            coordinator.publishDemand(demand(1L, listOf(visible)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(visible.key) })
+
+            coordinator.clearDemand()
+            coordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+
+            assertNull(coordinator.getHigh(visible.key as HistoryHighKey))
+            assertEquals(0L, coordinator.residentBitmapBytes())
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    @Test
+    fun moderateTrimReleasesVisibleTiles() {
+        val coordinator = coordinator(FakeRasterizer())
+        val visible = highRequest(content, 0)
+        try {
+            coordinator.publishDemand(demand(1L, listOf(visible)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(visible.key) })
+
+            coordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE)
+
+            assertNull(coordinator.getHigh(visible.key as HistoryHighKey))
+            assertEquals(0L, coordinator.residentBitmapBytes())
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun returningToResidentHigherScaleReusesItInsteadOfLowerDensityRaster() {
         val rasterizer = FakeRasterizer()
         val coordinator = coordinator(rasterizer)
@@ -404,6 +603,32 @@ class HistoryRenderCoordinatorTest {
             assertTrue(eventually { coordinator.committedHighKeys() == setOf(high.key) })
             assertEquals("both buckets were rastered once; returning to high reuses its resident bitmap", 2, rasterizer.callCount.get())
             assertNotNull(coordinator.getHigh(high.key as HistoryHighKey))
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun zoomOutDrawAtTargetReleasesFinerFallbackProtectionButKeepsItResident() {
+        val rasterizer = FakeRasterizer()
+        val coordinator = coordinator(rasterizer)
+        val fine = highRequest(content, 0, HistoryScaleBucketId(1_250))
+            .copy(renderScale = 1.25f, widthPx = 5, heightPx = 5, coreBitmapRect = HistoryPixelRect(0, 0, 5, 5))
+        val target = highRequest(content, 0, HistoryScaleBucketId(1_000))
+        try {
+            coordinator.publishDemand(demand(1L, listOf(fine)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(fine.key) })
+            acknowledge(coordinator, fine.key.pageIdentity, fine.coreDocumentRect, setOf(fine.key))
+            coordinator.publishDemand(demand(2L, listOf(target)))
+            assertTrue(eventually { coordinator.committedHighKeys() == setOf(target.key) })
+            assertTrue(fine.key in coordinator.highPresentation().fallbackKeys)
+            val protectedBefore = coordinator.displayProtectedBytes()
+
+            acknowledge(coordinator, target.key.pageIdentity, target.coreDocumentRect, setOf(target.key))
+
+            assertFalse("a draw meeting the target replaces finer coverage", fine.key in coordinator.highPresentation().fallbackKeys)
+            assertTrue(coordinator.displayProtectedBytes() < protectedBefore)
+            assertNotNull("released, not freed: a return can reuse it", coordinator.getHigh(fine.key as HistoryHighKey))
         } finally {
             coordinator.close()
         }
@@ -1243,12 +1468,14 @@ class HistoryRenderCoordinatorTest {
         private val honorCancellation: Boolean = true,
     ) : HistoryRasterizer {
         val callCount = AtomicInteger(0)
+        val keys: MutableList<HistoryRasterKey> = Collections.synchronizedList(mutableListOf())
         val bitmaps: MutableList<Bitmap> = Collections.synchronizedList(mutableListOf())
         val blockedCallStarted = CountDownLatch(1)
         val releaseBlockedCall = CountDownLatch(if (blockCall == null) 0 else 1)
 
         override fun rasterize(request: HistoryRasterRequest, isCanceled: () -> Boolean): HistoryRasterResult {
             val call = callCount.incrementAndGet()
+            keys += request.key
             if (call == blockCall) {
                 blockedCallStarted.countDown()
                 releaseBlockedCall.await(2, TimeUnit.SECONDS)

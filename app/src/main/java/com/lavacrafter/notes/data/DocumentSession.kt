@@ -1,10 +1,16 @@
 package com.lavacrafter.notes.data
 
+import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.performance.PageDemandProbe
 import java.io.Closeable
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -16,6 +22,8 @@ data class NoteManifest(
     val pages: List<PageContentData>,
     val noteBranches: List<NoteBranchMeta>,
     val pendingOperationCount: Int,
+    /** Last revision that changed page content; storage-only rewrites such as compaction keep it. */
+    val contentRevision: Long = revision,
 )
 
 sealed interface DocumentPageState {
@@ -73,10 +81,15 @@ interface DocumentSession : Closeable {
     suspend fun refreshMathWidgets(pageIds: Set<Long>): List<DocumentPageSnapshot>
     suspend fun evictUnpinned(): Set<Long>
     fun pageStates(): Map<Long, DocumentPageState>
+    /** True when demanding [pageIds] now would read no storage: each is ready or warm for an unwritten note. */
+    fun servesFromMemory(pageIds: Set<Long>): Boolean = false
     fun estimatedMaterializedBytes(): Long
+    /** Close after the note left the workspace; page models may be kept for a reopen. */
+    fun closeRetainingPageModels() = close()
 }
 
-internal class DocumentSessionClosedException : IllegalStateException("DocumentSession is closed")
+internal class DocumentSessionClosedException(val cancelledInFlight: Boolean = false) :
+    CancellationException("DocumentSession is closed")
 
 /**
  * One instance is retained per note/branch and shared by every pane. It merges owner demands,
@@ -89,38 +102,62 @@ internal class PageBackedDocumentSession(
     private val pageLoader: suspend (NoteManifest, Long) -> DocumentPageSnapshot,
     private val maxMaterializedBytes: Long = defaultDocumentMaterializedBytes(),
     private val mathWidgetLoader: (suspend (NoteManifest, Long) -> List<MathWidget>)? = null,
+    private val onClosed: (PageBackedDocumentSession) -> Unit = {},
+    private val onRetainPageModels: (List<DocumentPageSnapshot>) -> Unit = {},
+    /** Page models a closed session of this note retained, offered to a first load. */
+    private val retainedPageStrokes: (Long) -> List<Stroke>? = { null },
+    /** Reload after a content change, reusing strokes the page's previous snapshot held. */
+    private val pageReloader: (suspend (NoteManifest, Long, List<Stroke>) -> DocumentPageSnapshot)? = null,
+    /** Moves on every possible write to this note; without it each demand re-reads the manifest. */
+    private val writeGeneration: (() -> Long)? = null,
 ) : DocumentSession {
     private val mutex = Mutex()
     // close() is synchronous and may race a suspending loader holding mutex.
     // Only publication is locked here; never hold this monitor across I/O.
     private val retirementLock = Any()
+    private val activeOperations = linkedSetOf<Job>()
     private val demands = ConcurrentHashMap<String, DocumentPageDemand>()
     private val states = ConcurrentHashMap<Long, DocumentPageState>()
+    // Strokes of pages invalidated by a content change, offered to their next reload only.
+    private val retiredPageStrokes = ConcurrentHashMap<Long, List<Stroke>>()
+    // Models of pages that left every demand, eldest first, so returning to a page skips storage.
+    // Never published to panes. Guarded by retirementLock.
+    private val warmPages = LinkedHashMap<Long, WarmPage>()
     @Volatile private var currentManifest: NoteManifest? = null
+    // Write generation read just before currentManifest was loaded.
+    @Volatile private var manifestGeneration: Long? = null
     private var demandRevision = 0L
     private var accessSequence = 0L
     @Volatile private var closed = false
 
-    override suspend fun manifest(refresh: Boolean): NoteManifest = mutex.withLock {
+    init { com.lavacrafter.notes.performance.StartupStateObservation.observer?.event("session-open") }
+
+    override suspend fun manifest(refresh: Boolean): NoteManifest = whileOpen { mutex.withLock {
         checkOpen()
         loadManifestLocked(refresh)
-    }
+    } }
 
-    override suspend fun updateDemand(demand: DocumentPageDemand): DocumentMaterialization = mutex.withLock {
+    override suspend fun updateDemand(demand: DocumentPageDemand): DocumentMaterialization = whileOpen { mutex.withLock {
+        val probe = currentCoroutineContext()[PageDemandProbe]
+        probe?.stage("session-locked")
         checkOpen()
         publishIfOpen { demands[demand.ownerId] = demand }
         demandRevision += 1L
-        materializeLocked(loadManifestLocked(refresh = true))
-    }
+        // Only a write changes the manifest, so navigation keeps the one already read.
+        val unwritten = manifestGeneration != null && writeGeneration?.invoke() == manifestGeneration
+        val manifest = loadManifestLocked(refresh = !unwritten)
+        probe?.stage(if (unwritten) "manifest-cached" else "manifest-loaded")
+        materializeLocked(manifest)
+    } }
 
-    override suspend fun removeDemand(ownerId: String): DocumentMaterialization = mutex.withLock {
+    override suspend fun removeDemand(ownerId: String): DocumentMaterialization = whileOpen { mutex.withLock {
         checkOpen()
         publishIfOpen { demands.remove(ownerId) }
         demandRevision += 1L
         materializeLocked(loadManifestLocked(refresh = false))
-    }
+    } }
 
-    override suspend fun loadPagesForAggregate(pageIds: Set<Long>): List<DocumentPageSnapshot> = mutex.withLock {
+    override suspend fun loadPagesForAggregate(pageIds: Set<Long>): List<DocumentPageSnapshot> = whileOpen { mutex.withLock {
         checkOpen()
         val manifest = loadManifestLocked(refresh = false)
         val validIds = manifest.pages.asSequence().map(PageContentData::pageId).filter(pageIds::contains).toList()
@@ -128,9 +165,9 @@ internal class PageBackedDocumentSession(
             val ready = states[pageId] as? DocumentPageState.Ready
             (ready?.snapshot ?: pageLoader(manifest, pageId)).also { checkOpen() }
         }
-    }
+    } }
 
-    override suspend fun refreshMathWidgets(pageIds: Set<Long>): List<DocumentPageSnapshot> = mutex.withLock {
+    override suspend fun refreshMathWidgets(pageIds: Set<Long>): List<DocumentPageSnapshot> = whileOpen { mutex.withLock {
         checkOpen()
         val manifest = loadManifestLocked(refresh = false)
         val validIds = manifest.pages.map(PageContentData::pageId).filter(pageIds::contains)
@@ -150,6 +187,8 @@ internal class PageBackedDocumentSession(
             }
         }
         publishIfOpen {
+            // Math-workspace edits skip the manifest, so a warm page's math may be stale.
+            warmPages.clear()
             reloadedPages.map { reloaded ->
                 val ready = states[reloaded.pageId] as? DocumentPageState.Ready
                 if (ready == null) {
@@ -162,30 +201,94 @@ internal class PageBackedDocumentSession(
                 }
             }
         }
-    }
+    } }
 
-    override suspend fun evictUnpinned(): Set<Long> = mutex.withLock {
+    override suspend fun evictUnpinned(): Set<Long> = whileOpen { mutex.withLock {
         checkOpen()
         val protected = protectedPageIds(loadManifestLocked(refresh = false))
         val evicted = states.entries
             .filter { (pageId, state) -> state is DocumentPageState.Ready && pageId !in protected }
             .mapTo(linkedSetOf()) { it.key }
-        publishIfOpen { evicted.forEach { states[it] = DocumentPageState.Unloaded } }
+        publishIfOpen {
+            evicted.forEach { states[it] = DocumentPageState.Unloaded }
+            warmPages.clear()
+        }
         evicted
-    }
+    } }
 
     override fun pageStates(): Map<Long, DocumentPageState> = states.toMap()
 
+    override fun servesFromMemory(pageIds: Set<Long>): Boolean = synchronized(retirementLock) {
+        val manifest = currentManifest ?: return false
+        // Without an unmoved generation the next demand re-reads the manifest, which may retire them.
+        val generation = writeGeneration ?: return false
+        if (closed || manifestGeneration == null || generation() != manifestGeneration) return false
+        pageIds.all { pageId ->
+            states[pageId] is DocumentPageState.Ready ||
+                warmPages[pageId]?.contentRevision == manifest.contentRevision
+        }
+    }
+
+    /**
+     * Strokes of a ready page built for exactly [contentRevision], or null. Lets derived work such
+     * as previews reuse the shared page models instead of rebuilding them from storage.
+     */
+    fun readyStrokesIfCurrent(branchId: String, pageId: Long, contentRevision: Long): List<Stroke>? =
+        synchronized(retirementLock) {
+            if (closed || branchId != this.branchId) return null
+            if (currentManifest?.contentRevision != contentRevision) return null
+            (states[pageId] as? DocumentPageState.Ready)?.snapshot?.strokes
+        }
+
     override fun estimatedMaterializedBytes(): Long =
+        readyBytes() + synchronized(retirementLock) { warmPages.values.sumOf(WarmPage::estimatedBytes) }
+
+    private fun readyBytes(): Long =
         states.values.sumOf { (it as? DocumentPageState.Ready)?.estimatedBytes ?: 0L }
 
+    override fun closeRetainingPageModels() {
+        val ready = synchronized(retirementLock) {
+            if (closed) emptyList()
+            else states.values.mapNotNull { (it as? DocumentPageState.Ready)?.snapshot }
+        }
+        close()
+        if (ready.isNotEmpty()) onRetainPageModels(ready)
+    }
+
     override fun close() {
-        synchronized(retirementLock) {
+        val cancel = synchronized(retirementLock) {
             closed = true
             states.clear()
+            retiredPageStrokes.clear()
+            warmPages.clear()
             demands.clear()
             currentManifest = null
+            manifestGeneration = null
+            activeOperations.toList()
         }
+        // Cancel only session-owned children, never the consumer's scope or under our lock.
+        cancel.forEach { it.cancel(DocumentSessionClosedException(cancelledInFlight = true)) }
+        onClosed(this)
+    }
+
+    private suspend fun <T> whileOpen(block: suspend () -> T): T {
+        val result = coroutineScope {
+            val operation = currentCoroutineContext().job
+            synchronized(retirementLock) {
+                checkOpen(cancelledInFlight = false)
+                activeOperations += operation
+            }
+            try {
+                Result.success(block())
+            } catch (failure: Throwable) {
+                if (failure is CancellationException) throw failure
+                // Keep original loader failure identity; coroutine recovery may otherwise copy it.
+                Result.failure(failure)
+            } finally {
+                synchronized(retirementLock) { activeOperations -= operation }
+            }
+        }
+        return result.getOrThrow()
     }
 
     private inline fun <T> publishIfOpen(block: () -> T): T = synchronized(retirementLock) {
@@ -196,14 +299,19 @@ internal class PageBackedDocumentSession(
     private suspend fun loadManifestLocked(refresh: Boolean): NoteManifest {
         if (!refresh) currentManifest?.let { return it }
         val previous = currentManifest
+        // Read first: a write landing during the load moves it on, so the next demand re-reads.
+        val generation = writeGeneration?.invoke()
         val loaded = manifestLoader()
         require(loaded.noteId == noteId && loaded.branchId == branchId)
         publishIfOpen {
             currentManifest = loaded
+            manifestGeneration = generation
             val validIds = loaded.pages.mapTo(hashSetOf(), PageContentData::pageId)
             states.keys.retainAll(validIds)
-            if (previous != null && previous.revision != loaded.revision) {
-                states.replaceAll { _, state ->
+            warmPages.keys.retainAll(validIds)
+            if (previous != null && previous.contentRevision != loaded.contentRevision) {
+                states.replaceAll { pageId, state ->
+                    if (state is DocumentPageState.Ready) retiredPageStrokes[pageId] = state.snapshot.strokes
                     if (state is DocumentPageState.Ready || state is DocumentPageState.Failed) {
                         DocumentPageState.Unloaded
                     } else {
@@ -219,6 +327,7 @@ internal class PageBackedDocumentSession(
     private suspend fun materializeLocked(manifest: NoteManifest): DocumentMaterialization {
         val protected = protectedPageIds(manifest)
         val revision = demandRevision
+        val probe = currentCoroutineContext()[PageDemandProbe]
         protected.forEach { pageId ->
             val alreadyReady = publishIfOpen {
                 (states[pageId] as? DocumentPageState.Ready)?.also { ready ->
@@ -226,23 +335,50 @@ internal class PageBackedDocumentSession(
                 } != null
             }
             if (alreadyReady) return@forEach
+            val loadStartedAt = probe?.now()
+            val warm = publishIfOpen {
+                warmPages.remove(pageId)?.also { warm ->
+                    // Ready pages are trusted for one content revision; a warm page is no different.
+                    if (warm.contentRevision == manifest.contentRevision) {
+                        states[pageId] = DocumentPageState.Ready(warm.snapshot, warm.estimatedBytes, ++accessSequence)
+                    }
+                }
+            }
+            if (warm != null && warm.contentRevision == manifest.contentRevision) {
+                if (loadStartedAt != null) probe.pageLoaded(pageId, loadStartedAt, "warm", warm.estimatedBytes)
+                return@forEach
+            }
             publishIfOpen { states[pageId] = DocumentPageState.Loading(revision) }
+            val reusable = retiredPageStrokes.remove(pageId) ?: warm?.snapshot?.strokes ?: retainedPageStrokes(pageId)
             try {
-                val snapshot = pageLoader(manifest, pageId)
+                val reloader = pageReloader
+                val snapshot = if (reusable != null && reloader != null) {
+                    reloader(manifest, pageId, reusable)
+                } else {
+                    pageLoader(manifest, pageId)
+                }
+                val estimatedBytes = estimatePageBytes(snapshot)
+                if (loadStartedAt != null) {
+                    probe.pageLoaded(pageId, loadStartedAt, if (reusable != null) "reused-strokes" else "storage", estimatedBytes)
+                }
                 if (snapshot.pageId != pageId) {
                     throw IOException("Page loader returned ${snapshot.pageId} for requested page $pageId")
                 }
                 publishIfOpen {
                     states[pageId] = DocumentPageState.Ready(
                         snapshot = snapshot,
-                        estimatedBytes = estimatePageBytes(snapshot),
+                        estimatedBytes = estimatedBytes,
                         lastAccessSequence = ++accessSequence,
                     )
                 }
             } catch (failure: Throwable) {
                 if (failure is CancellationException) {
                     synchronized(retirementLock) {
-                        if (!closed) states[pageId] = DocumentPageState.Unloaded
+                        if (!closed) {
+                            states[pageId] = DocumentPageState.Unloaded
+                            // A superseded reload (e.g. the next edit) still deserves the pool.
+                            if (reusable != null) retiredPageStrokes.putIfAbsent(pageId, reusable)
+                        }
                     }
                     throw failure
                 }
@@ -251,26 +387,34 @@ internal class PageBackedDocumentSession(
             }
         }
 
+        // Retired strokes of pages nobody demands now would only delay their release.
+        retiredPageStrokes.clear()
         val evicted = linkedSetOf<Long>()
-        states.entries
-            .filter { (pageId, state) -> state is DocumentPageState.Ready && pageId !in protected }
-            .sortedBy { (_, state) -> (state as DocumentPageState.Ready).lastAccessSequence }
-            .forEach { (pageId, _) ->
-                publishIfOpen { states[pageId] = DocumentPageState.Unloaded }
-                evicted += pageId
-            }
-
-        // The cap is soft for protected demand. It only removes old, unprotected materialization;
-        // visible/pinned pages are never silently degraded.
-        if (estimatedMaterializedBytes() > maxMaterializedBytes) {
+        val (warmBytes, readyBytes) = publishIfOpen {
             states.entries
                 .filter { (pageId, state) -> state is DocumentPageState.Ready && pageId !in protected }
                 .sortedBy { (_, state) -> (state as DocumentPageState.Ready).lastAccessSequence }
-                .forEach { (pageId, _) ->
-                    publishIfOpen { states[pageId] = DocumentPageState.Unloaded }
+                .forEach { (pageId, state) ->
+                    state as DocumentPageState.Ready
+                    states[pageId] = DocumentPageState.Unloaded
+                    warmPages[pageId] = WarmPage(state.snapshot, state.estimatedBytes, manifest.contentRevision)
                     evicted += pageId
                 }
+            // A hidden workspace keeps only what its panes show.
+            if (demands.values.all { it.motion == DocumentViewportMotion.Background }) warmPages.clear()
+
+            // The cap is soft for protected demand: visible/pinned pages are never silently
+            // degraded. Warm pages only use what is left, least recently shown first out.
+            val readyBytes = readyBytes()
+            var warmBytes = warmPages.values.sumOf(WarmPage::estimatedBytes)
+            val eldest = warmPages.values.iterator()
+            while (warmBytes > maxMaterializedBytes - readyBytes && eldest.hasNext()) {
+                warmBytes -= eldest.next().estimatedBytes
+                eldest.remove()
+            }
+            warmBytes to readyBytes
         }
+        probe?.retained(publishIfOpen { warmPages.keys.toList() }, warmBytes, readyBytes)
         return publishIfOpen { snapshot(manifest, evicted) }
     }
 
@@ -278,34 +422,47 @@ internal class PageBackedDocumentSession(
         val ordered = manifest.pages.sortedBy(PageContentData::pageIndex)
         val indexById = ordered.mapIndexed { index, page -> page.pageId to index }.toMap()
         val result = linkedSetOf<Long>()
+        fun neighbours(pageIds: Set<Long>, distance: Int): List<Long> = pageIds.flatMap { pageId ->
+            val index = indexById.getValue(pageId)
+            (1..distance.coerceAtLeast(0)).flatMap { step ->
+                listOfNotNull(ordered.getOrNull(index - step)?.pageId, ordered.getOrNull(index + step)?.pageId)
+            }
+        }
         demands.values.forEach { demand ->
             val visible = demand.visiblePageIds.filterTo(linkedSetOf(), indexById::containsKey)
             when (demand.motion) {
                 DocumentViewportMotion.Settled, DocumentViewportMotion.SlowPan -> {
                     result += visible
-                    visible.forEach { pageId ->
-                        val index = indexById.getValue(pageId)
-                        for (distance in 1..demand.adjacentPageCount.coerceAtLeast(0)) {
-                            ordered.getOrNull(index - distance)?.pageId?.let(result::add)
-                            ordered.getOrNull(index + distance)?.pageId?.let(result::add)
-                        }
-                    }
+                    result += neighbours(visible, demand.adjacentPageCount)
                 }
                 DocumentViewportMotion.FastFling -> {
-                    result += demand.predictedLandingPageIds.ifEmpty { visible }
+                    val landing = demand.predictedLandingPageIds.ifEmpty { visible }
+                    result += landing
+                    // A brief fast pass (a pan's first sample) must not unpublish neighbours a pane
+                    // already has. A neighbour still warm costs no read, so it is shown again before
+                    // it scrolls in rather than one frame after; the pass still loads none from storage.
+                    neighbours(landing.filterTo(linkedSetOf(), indexById::containsKey), demand.adjacentPageCount)
+                        .filterTo(result) { states[it] is DocumentPageState.Ready || isWarmCurrent(it, manifest) }
                 }
                 DocumentViewportMotion.Pinch -> {
                     result += visible
                     states.filterValues { it is DocumentPageState.Ready }.keys.forEach(result::add)
                 }
                 DocumentViewportMotion.PowerSaver -> result += visible
-                DocumentViewportMotion.Background -> Unit
+                // A hidden pane keeps the page models it already shows, so returning needs no
+                // reload, and it loads nothing new.
+                DocumentViewportMotion.Background ->
+                    visible.filterTo(result) { states[it] is DocumentPageState.Ready }
             }
             demand.pins.values.forEach { pinned ->
                 pinned.filterTo(result, indexById::containsKey)
             }
         }
         return result
+    }
+
+    private fun isWarmCurrent(pageId: Long, manifest: NoteManifest): Boolean = synchronized(retirementLock) {
+        warmPages[pageId]?.contentRevision == manifest.contentRevision
     }
 
     private fun snapshot(manifest: NoteManifest, evicted: Set<Long>): DocumentMaterialization {
@@ -320,17 +477,20 @@ internal class PageBackedDocumentSession(
         )
     }
 
-    private fun checkOpen() {
-        if (closed) throw DocumentSessionClosedException()
+    private fun checkOpen(cancelledInFlight: Boolean = true) {
+        if (closed) throw DocumentSessionClosedException(cancelledInFlight)
     }
+
+    /** Valid as a page only for [contentRevision]; after a content change its strokes are a reuse offer. */
+    private class WarmPage(val snapshot: DocumentPageSnapshot, val estimatedBytes: Long, val contentRevision: Long)
 }
 
-private fun estimatePageBytes(page: DocumentPageSnapshot): Long {
+internal fun estimatePageBytes(page: DocumentPageSnapshot): Long {
     val strokeBytes = page.strokes.sumOf { stroke ->
         160L + stroke.points.size.toLong() * 32L
     }
     return 512L + strokeBytes + page.mathWidgets.size * 1_024L + page.imageObjects.size * 512L
 }
 
-private fun defaultDocumentMaterializedBytes(): Long =
+internal fun defaultDocumentMaterializedBytes(): Long =
     (Runtime.getRuntime().maxMemory() / 10L).coerceIn(16L * 1024L * 1024L, 128L * 1024L * 1024L)

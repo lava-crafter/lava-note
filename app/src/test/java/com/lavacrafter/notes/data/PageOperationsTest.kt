@@ -22,6 +22,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -274,6 +275,74 @@ class PageOperationsTest {
             ).map { it.id })
         } finally {
             session.close()
+        }
+    }
+
+    @Test
+    fun sessionKeepsItsManifestUntilTheRepositoryWritesTheNote() = runBlocking {
+        val branchId = DEFAULT_NOTE_BRANCH_ID
+        val first = repository.loadPageContents(noteId).single()
+        repository.loadPage(noteId, branchId, 0) // Migrate to page storage.
+        val session = repository.openDocumentSession(noteId, branchId)
+        try {
+            val demand = DocumentPageDemand("pane", setOf(first.pageId), motion = DocumentViewportMotion.PowerSaver)
+            val opened = session.updateDemand(demand)
+            // Nothing wrote the note, so the next demand keeps the manifest it already read.
+            assertSame(opened.manifest, session.updateDemand(demand).manifest)
+            // Panes re-select the active branch on every interaction; that writes nothing.
+            repository.setActiveNoteBranch(noteId, branchId)
+            assertSame(opened.manifest, session.updateDemand(demand).manifest)
+            assertTrue(session.servesFromMemory(setOf(first.pageId)))
+
+            val added = repository.addStandardPage(noteId).pageContents.last()
+            // Fast motion must wait for the read again: the write may retire what is in memory.
+            assertFalse(session.servesFromMemory(setOf(first.pageId)))
+            val afterAdd = session.updateDemand(demand.copy(visiblePageIds = setOf(added.pageId)))
+            assertEquals(listOf(first.pageId, added.pageId), afterAdd.manifest.pages.map { it.pageId })
+            assertEquals(listOf(added.pageId), afterAdd.readyPages.map { it.pageId })
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun previewAndCompactionReuseCurrentSessionPagesInsteadOfRebuilding() = runBlocking {
+        val branchId = DEFAULT_NOTE_BRANCH_ID
+        val first = repository.loadPageContents(noteId).single()
+        repository.loadPage(noteId, branchId, 0) // Migrate to page storage.
+        val rebuilds = mutableListOf<Long>()
+        com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer =
+            object : com.lavacrafter.notes.performance.NativeConstructionDiagnosticSink {
+                override fun pageStarted(noteId: Long, branchId: String, pageId: Long): Long {
+                    rebuilds += pageId
+                    return rebuilds.size.toLong()
+                }
+                override fun pageFinished(ticket: Long, rebuiltStrokes: Int, failed: Boolean, cancelled: Boolean) = Unit
+                override fun rendererCreated(kind: String): Long = 0L
+                override fun rendererClosed(ticket: Long) = Unit
+            }
+        val session = repository.openDocumentSession(noteId, branchId)
+        try {
+            val demand = DocumentPageDemand("pane", setOf(first.pageId), motion = DocumentViewportMotion.PowerSaver)
+            session.updateDemand(demand)
+            assertEquals(listOf(first.pageId), rebuilds)
+
+            repository.refreshPreview(noteId, branchId)
+            repository.appendClear(noteId, branchId)
+            repository.refreshPreview(noteId, branchId) // Content changed: the session page is stale.
+            assertEquals(listOf(first.pageId, first.pageId), rebuilds)
+
+            session.updateDemand(demand)
+            repository.compact(noteId, branchId, emptyList())
+            session.updateDemand(demand) // Compaction alone keeps the session page.
+            assertEquals(3, rebuilds.size)
+
+            session.close()
+            repository.refreshPreview(noteId, branchId)
+            assertEquals(4, rebuilds.size)
+        } finally {
+            session.close()
+            com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer = null
         }
     }
 

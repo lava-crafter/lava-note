@@ -27,6 +27,8 @@ import xml.etree.ElementTree as ET
 import re
 import importlib.util
 
+from release_guard import require_not_release
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -1321,6 +1323,7 @@ def validate_pdf_benchmark(
 
 
 def command(adb: str, serial: str, *args: str, check: bool = True, text: bool = True, timeout: float | None = None):
+    require_not_release([adb, "-s", serial, *args])
     return subprocess.run(
         [adb, "-s", serial, *args],
         cwd=ROOT,
@@ -1752,15 +1755,17 @@ def _rotation_to_orientation(value: str) -> str | None:
 def parse_display_orientation(text: str) -> str | None:
     """Extract the current orientation from dumpsys display/window output."""
     patterns = (
-        re.compile(r"\b(?:mRotation|mDisplayRotation)\s*=\s*(ROTATION_(?:0|1|2|3|90|180|270)|[0-3])", re.IGNORECASE),
+        # Longest alternatives first and a digit guard: ROTATION_270 must never parse as ROTATION_2.
+        re.compile(r"\b(?:mRotation|mDisplayRotation)\s*=\s*(ROTATION_(?:90|180|270|[0-3])(?![0-9])|[0-3](?![0-9]))",
+                   re.IGNORECASE),
         re.compile(
             r"\bmCurrentOrientation\s*=\s*"
-            r"(ROTATION_(?:0|1|2|3|90|180|270)|portrait|landscape|[0-3])",
+            r"(ROTATION_(?:90|180|270|[0-3])(?![0-9])|portrait|landscape|[0-3](?![0-9]))",
             re.IGNORECASE,
         ),
         re.compile(
             r"\b(?:current_)?(?:orientation|rotation)\s*[:=]\s*"
-            r"(ROTATION_(?:0|1|2|3|90|180|270)|portrait|landscape|[0-3]|90|180|270)",
+            r"(ROTATION_(?:90|180|270|[0-3])(?![0-9])|portrait|landscape|(?:90|180|270|[0-3])(?![0-9]))",
             re.IGNORECASE,
         ),
     )
@@ -2224,8 +2229,47 @@ def _merge_measurement_segments(
         tasks.extend(values)
     merged.update(arrays)
     merged["tasks"] = tasks
+    # Record-only Phase 7 §14 timelines; segments before them have none, and each export clears them.
+    if any("pageDemands" in segment for segment in segments):
+        merged["pageDemands"] = [item for segment in segments for item in segment.get("pageDemands") or []]
+        merged["pageDemandOverflowCount"] = sum(segment.get("pageDemandOverflowCount") or 0 for segment in segments)
+    # Record-only Phase 7 §17.51 per-key residency; cleared by each export like pageDemands.
+    if any("residencyEvents" in segment for segment in segments):
+        merged["residencyEvents"] = [item for segment in segments for item in segment.get("residencyEvents") or []]
+        merged["residencyOverflowCount"] = sum(segment.get("residencyOverflowCount") or 0 for segment in segments)
     artifact.write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
     return merged, None
+
+
+CLOSED_SETTLE_DUMP_TIMEOUT_SECONDS = 6.0
+
+
+def dump_closed_settle(adb: str, serial: str, event: dict[str, object], out_dir: Path,
+                       package: str) -> dict[str, object]:
+    """Host-side read-only dumps for one held closed cycle; never GC, trim or am commands.
+
+    meminfo uses --local (system_server reads; ActivityThread.dumpMemInfo would run
+    Runtime.gc()). gfxinfo is posted to the app main thread, so reads after it are post-dump.
+    """
+    cycle, pid = event.get("cycle"), event.get("processId")
+    if type(cycle) is not int or type(pid) is not int or pid <= 0:
+        return {"cycle": cycle, "processId": pid, "error": "malformed dump-ready event"}
+    out_dir.mkdir(parents=True, exist_ok=True)
+    result: dict[str, object] = {"cycle": cycle, "processId": pid, "readyAtNanos": event.get("readyAtNanos"),
+                                 "holdEndsAtNanos": event.get("holdEndsAtNanos"), "dumps": []}
+    for name, args in (("meminfo", ("dumpsys", "meminfo", "--local", str(pid))), ("gfxinfo", ("dumpsys", "gfxinfo", package))):
+        path = out_dir / f"cycle-{cycle:02d}-{name}.txt"
+        started = time.monotonic()
+        try:
+            done = command(adb, serial, "shell", *args, check=False, timeout=CLOSED_SETTLE_DUMP_TIMEOUT_SECONDS)
+            path.write_text(done.stdout, encoding="utf-8")
+            entry = {"kind": name, "file": path.name, "returncode": done.returncode,
+                     "stderr": done.stderr[-500:], "sha256": _file_sha256(path)}
+        except subprocess.TimeoutExpired:
+            entry = {"kind": name, "file": None, "returncode": None, "error": "timeout"}
+        entry["hostSeconds"] = round(time.monotonic() - started, 3)
+        result["dumps"].append(entry)
+    return result
 
 
 def run_profile_workload(
@@ -2247,6 +2291,10 @@ def run_profile_workload(
     memory_diagnostic_mode: str = "full",
     memory_sdk_native_pointer_observer: bool = False,
     memory_ink_graphics_retirement: bool = False,
+    memory_calibration: str = "none",
+    memory_closed_settle: bool = False,
+    screen_vector_arm: str | None = None,
+    memory_closed_policy: str = "immediate",
 ) -> bool:
     """Start a profile-only workload and wait for its structured completion marker."""
     if suite not in PROFILE_SUITES:
@@ -2266,7 +2314,16 @@ def run_profile_workload(
         ),
     }
     activity, event_tag, event_step, complete_event, failed_event, timeout_seconds = configurations[suite]
+    if memory_calibration not in ("none", "standard", "checkpoints-only"):
+        raise ValueError("Invalid memory calibration mode")
     memory_mode = focused and focused_kind == "memory"
+    if memory_closed_policy not in ("immediate", "stable-v1") or (memory_closed_policy != "immediate" and not (
+            memory_mode and memory_acceptance == "phase41c-lifecycle" and not lifecycle_reference_diagnostics and
+            memory_calibration == "none" and not memory_closed_settle and not memory_sdk_native_pointer_observer and
+            not memory_ink_graphics_retirement and screen_vector_arm is None)):
+        raise ValueError("Stable closed policy requires non-diagnostic full lifecycle memory without interventions")
+    if memory_calibration != "none" and not (memory_mode and lifecycle_reference_diagnostics and memory_diagnostic_mode == "memory-only"):
+        raise ValueError("Memory calibration requires focused memory with memory-only lifecycle diagnostics")
     if lifecycle_reference_diagnostics and not memory_mode:
         raise ValueError("Lifecycle reference diagnostics require the focused memory workload")
     if memory_diagnostic_mode not in ("full", "memory-only") or (memory_diagnostic_mode == "memory-only" and not lifecycle_reference_diagnostics):
@@ -2275,6 +2332,13 @@ def run_profile_workload(
         raise ValueError("SDK native pointer observer requires focused memory full diagnostics")
     if memory_ink_graphics_retirement and not (memory_mode and lifecycle_reference_diagnostics):
         raise ValueError("Ink Graphics retirement requires explicit focused memory diagnostics")
+    if memory_closed_settle and not (memory_mode and lifecycle_reference_diagnostics and
+            memory_diagnostic_mode == "memory-only" and memory_calibration == "none" and
+            not memory_sdk_native_pointer_observer and not memory_ink_graphics_retirement):
+        raise ValueError("Closed settle hold requires focused memory-only diagnostics without other interventions")
+    if screen_vector_arm is not None and (screen_vector_arm not in ("default", "path") or not focused or
+            focused_kind not in ("memory", "edit-cost", "motion")):
+        raise ValueError("Screen vector A/B arm requires a focused memory, edit-cost or motion workload")
     if memory_acceptance not in ("joint", "phase41c-lifecycle") or (memory_acceptance != "joint" and not memory_mode):
         raise ValueError("Revised memory acceptance requires the focused memory workload")
     fixture_prep_mode = focused and focused_kind == "memory-fixture-prep"
@@ -2357,16 +2421,24 @@ def run_profile_workload(
             start_args += ["--ei", "iteration", str(iteration)]
             if focused:
                 start_args += ["--ez", "measurementFocused", "true", "--es", "focusedKind", focused_kind]
+                if screen_vector_arm is not None:
+                    start_args += ["--ez", "screenVectorForcePath", "true" if screen_vector_arm == "path" else "false"]
                 if memory_mode:
                     start_args += ["--ei", "memoryPanes", str(memory_panes), "--ei", "memoryDensity", str(memory_density),
                                    "--es", "memoryAcceptance", memory_acceptance]
+                    if memory_closed_policy != "immediate":
+                        start_args += ["--es", "closedMeasurementPolicy", memory_closed_policy]
                     if lifecycle_reference_diagnostics:
                         start_args += ["--ez", "lifecycleReferenceDiagnostics", "true",
                                         "--es", "lifecycleDiagnosticMode", memory_diagnostic_mode]
+                    if memory_calibration != "none":
+                        start_args += ["--es", "memoryCalibrationMode", memory_calibration]
                     if memory_sdk_native_pointer_observer:
                         start_args += ["--ez", "sdkNativePointerObserverDiagnostics", "true"]
                     if memory_ink_graphics_retirement:
                         start_args += ["--ez", "inkGraphicsRetirementDiagnostics", "true"]
+                    if memory_closed_settle:
+                        start_args += ["--ez", "closedSettleDiagnostics", "true"]
             if phase1_evidence:
                 start_args += ["--ez", "phase1Evidence", "true"]
         started = command(adb, serial, *start_args, check=False)
@@ -2384,6 +2456,7 @@ def run_profile_workload(
             iteration_path.write_text("", encoding="utf-8")
         backgrounded = False
         resumed = False
+        settle_dumped: set[object] = set()
         while time.monotonic() < deadline:
             dumped = command(
                 adb, serial, "shell", "logcat", "-d", "-v", "raw", "-s", f"{event_tag}:I",
@@ -2401,6 +2474,15 @@ def run_profile_workload(
                     for event in iteration_events[previous_count:]:
                         stream.write(json.dumps(event, ensure_ascii=False) + "\n")
             event_names = {event.get("event") for event in iteration_events}
+            if memory_closed_settle:
+                for ready in [event for event in iteration_events if event.get("event") == "memory-closed-settle-dump-ready"]:
+                    if ready.get("cycle") in settle_dumped:
+                        continue
+                    settle_dumped.add(ready.get("cycle"))
+                    all_events.append({"runId": run_id, "step": "profile-canvas-performance",
+                        "event": "memory-closed-settle-host-dump", "iteration": iteration,
+                        **dump_closed_settle(adb, serial, ready, output.with_name(f"closed-settle-{iteration:02d}"),
+                                             APP_PACKAGE)})
             if suite == "profile-canvas-performance" and "background-idle-ready" in event_names and not backgrounded:
                 home = command(adb, serial, "shell", "input", "keyevent", "KEYCODE_HOME", check=False)
                 transcripts.append(home.stdout + home.stderr)
@@ -2429,6 +2511,11 @@ def run_profile_workload(
                     break
             time.sleep(0.25)
 
+        if screen_vector_arm is not None and not any(
+                event.get("event") == "screen-vector-policy" and
+                event.get("forcePathRendering") is (screen_vector_arm == "path") for event in iteration_events):
+            transcripts.append("screen vector A/B arm was not echoed by the app\n")
+            all_passed = False
         all_events.extend(iteration_events)
         if suite == "profile-canvas-performance":
             iteration_path = output.with_name(f"{suite}-iteration-{iteration:02d}.jsonl")
@@ -2463,8 +2550,15 @@ def run_profile_workload(
                             memory_data.get("lifecycleDiagnosticMode") != \
                             (memory_diagnostic_mode if lifecycle_reference_diagnostics else "none") or \
                             memory_data.get("sdkNativePointerObserverDiagnostics", False) is not memory_sdk_native_pointer_observer or \
-                            memory_data.get("inkGraphicsRetirementDiagnostics", False) is not memory_ink_graphics_retirement:
+                            memory_data.get("inkGraphicsRetirementDiagnostics", False) is not memory_ink_graphics_retirement or \
+                            memory_data.get("closedSettleDiagnostics", False) is not memory_closed_settle or \
+                            memory_data.get("screenVectorForcePathRendering", False) is not (screen_vector_arm == "path") or \
+                            memory_data.get("closedMeasurementPolicy", "immediate") != memory_closed_policy:
                         memory_result = {"passed": False, "evidenceInsufficient": True, "reasons": ["retrieved identity mismatch"]}
+                    elif memory_calibration != "none" and (memory_data.get("memoryCalibrationMode") != memory_calibration or memory_data.get("memoryCalibrationDiagnostics") is not True):
+                        memory_result = {"passed": False, "evidenceInsufficient": True, "reasons": ["retrieved calibration identity mismatch"]}
+                    elif memory_calibration == "none" and (memory_data.get("memoryCalibrationMode", "none") != "none" or memory_data.get("memoryCalibrationDiagnostics", False) is not False):
+                        memory_result = {"passed": False, "evidenceInsufficient": True, "reasons": ["unexpected calibration identity"]}
                     elif fetched.returncode == 0:
                         peak_identity = memory_peak_identity(memory_data)
                 except (ValueError, TypeError, KeyError):
@@ -2478,8 +2572,13 @@ def run_profile_workload(
                     "valid": selected_passed, "acceptanceScope": memory_acceptance,
                     "lifecycleReferenceDiagnostics": lifecycle_reference_diagnostics,
                     "lifecycleDiagnosticMode": memory_diagnostic_mode if lifecycle_reference_diagnostics else "none",
+                    "memoryCalibrationMode": memory_calibration,
+                    "acceptanceEligible": memory_calibration == "none" and not lifecycle_reference_diagnostics and
+                        selected.get("evidenceInsufficient") is False,
                     "sdkNativePointerObserverDiagnostics": memory_sdk_native_pointer_observer,
                     "inkGraphicsRetirementDiagnostics": memory_ink_graphics_retirement,
+                    "closedSettleDiagnostics": memory_closed_settle,
+                    "closedMeasurementPolicy": memory_closed_policy,
                     "measuredProcess": peak_identity,
                     "retrievalError": retrieval_error,
                     "retrievalTransport": "gzip-read-only-bounded",
@@ -3560,10 +3659,18 @@ def parse_args() -> argparse.Namespace:
                          help="Bounded weak-reference diagnostic; never accepted as lifecycle evidence")
     parser.add_argument("--memory-diagnostic-mode", choices=("full", "memory-only"), default="full",
                         help="Diagnostic-only: full existing probes or one category read per closed checkpoint")
+    parser.add_argument("--memory-calibration", choices=("none", "standard", "checkpoints-only"), default="none")
     parser.add_argument("--memory-sdk-native-pointer-observer", action="store_true",
                         help="Explicit full diagnostic only: bounded SDK native allocation/cleanup observer")
     parser.add_argument("--memory-ink-graphics-retirement", action="store_true",
                         help="Diagnostic only: bounded weak Ink V33 renderer retirement status, no cleanup calls")
+    parser.add_argument("--memory-closed-settle", action="store_true",
+                        help="Diagnostic only: hold formal closed cycles 0-4/25-29 for 20s, read categories, "
+                             "host dumpsys meminfo/gfxinfo at 12s; no GC/trim/release")
+    parser.add_argument("--memory-closed-policy", choices=("immediate", "stable-v1"), default="immediate",
+                        help="Future-only closed growth endpoints: preserve immediate checkpoint, require native/PSS/Graphics stability within 5s")
+    parser.add_argument("--screen-vector-arm", choices=("default", "path"),
+                        help="Diagnostic A/B only: screen history vector fallback default Mesh-capable or forced Path")
     parser.add_argument("--expected-physical-serial")
     parser.add_argument("--expected-build-fingerprint")
     parser.add_argument("--artifacts")
@@ -3588,10 +3695,25 @@ def parse_args() -> argparse.Namespace:
         parser.error("--memory-lifecycle-reference-probe requires the focused memory workload")
     if args.memory_diagnostic_mode == "memory-only" and not args.memory_lifecycle_reference_probe:
         parser.error("--memory-diagnostic-mode memory-only requires --memory-lifecycle-reference-probe")
+    if args.memory_calibration != "none" and not (args.suite == "profile-canvas-performance" and args.canvas_focused and args.canvas_focused_kind == "memory" and args.memory_lifecycle_reference_probe and args.memory_diagnostic_mode == "memory-only"):
+        parser.error("--memory-calibration requires focused memory and memory-only lifecycle diagnostics")
     if args.memory_sdk_native_pointer_observer and not (args.memory_lifecycle_reference_probe and args.memory_diagnostic_mode == "full"):
         parser.error("--memory-sdk-native-pointer-observer requires --memory-lifecycle-reference-probe and full mode")
     if args.memory_ink_graphics_retirement and not args.memory_lifecycle_reference_probe:
         parser.error("--memory-ink-graphics-retirement requires --memory-lifecycle-reference-probe")
+    if args.memory_closed_settle and not (args.memory_lifecycle_reference_probe and
+            args.memory_diagnostic_mode == "memory-only" and args.memory_calibration == "none" and
+            not args.memory_ink_graphics_retirement and not args.memory_sdk_native_pointer_observer):
+        parser.error("--memory-closed-settle requires memory-only lifecycle diagnostics without other interventions")
+    if args.screen_vector_arm is not None and not (args.suite == "profile-canvas-performance" and
+            args.canvas_focused and args.canvas_focused_kind in ("memory", "edit-cost", "motion")):
+        parser.error("--screen-vector-arm requires a focused memory, edit-cost or motion workload")
+    if args.memory_closed_policy != "immediate" and not (args.suite == "profile-canvas-performance" and
+            args.canvas_focused and args.canvas_focused_kind == "memory" and args.memory_acceptance == "phase41c-lifecycle" and
+            not args.memory_lifecycle_reference_probe and args.memory_calibration == "none" and
+            not args.memory_closed_settle and not args.memory_sdk_native_pointer_observer and
+            not args.memory_ink_graphics_retirement and args.screen_vector_arm is None):
+        parser.error("--memory-closed-policy stable-v1 requires non-diagnostic full lifecycle memory without interventions")
     args.orientation = orientation_for_suite(args.suite, args.orientation)
     return args
 
@@ -3749,6 +3871,10 @@ def main() -> int:
                 memory_diagnostic_mode=getattr(args, "memory_diagnostic_mode", "full"),
                 memory_sdk_native_pointer_observer=getattr(args, "memory_sdk_native_pointer_observer", False),
                 memory_ink_graphics_retirement=getattr(args, "memory_ink_graphics_retirement", False),
+                memory_calibration=getattr(args, "memory_calibration", "none"),
+                memory_closed_settle=getattr(args, "memory_closed_settle", False),
+                memory_closed_policy=getattr(args, "memory_closed_policy", "immediate"),
+                screen_vector_arm=getattr(args, "screen_vector_arm", None),
             )
             if profile_workload else
             run_task_draft_recovery_suite(args.adb, serial, run_id, artifacts)

@@ -1,7 +1,9 @@
 package com.lavacrafter.notes.ink.pdf
 
 import android.graphics.RectF
+import com.lavacrafter.notes.ink.rasterRegionsCover
 import com.lavacrafter.notes.model.PageLayout
+import com.lavacrafter.notes.performance.QualityRect
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -21,6 +23,12 @@ data class PdfViewportMotionSnapshot(
     val pageDistance: Int,
     val screenfulDistance: Float,
     val pagesPerSecond: Float,
+    /**
+     * The shared tracker's quality class still requires visible HIGH (High or NearHigh) while far, fast or
+     * zooming; only the far-fast scrollbar viewport is exempt (Phase 7 P7-D, §17.15). The standalone tracker
+     * leaves it false.
+     */
+    val highRequiredWhileMoving: Boolean = false,
 ) {
     companion object {
         val Settled = PdfViewportMotionSnapshot(
@@ -48,7 +56,11 @@ internal data class PdfMotionPlan(
  * Cached HIGH is a draw-path concern and is therefore never required by this demand plan.
  */
 internal object PdfMotionPolicy {
-    fun planFor(state: PdfViewportMotionState, speculativeWorkAllowed: Boolean = true): PdfMotionPlan {
+    fun planFor(
+        state: PdfViewportMotionState,
+        speculativeWorkAllowed: Boolean = true,
+        highRequiredWhileMoving: Boolean = false,
+    ): PdfMotionPlan {
         val plan = when (state) {
         PdfViewportMotionState.SETTLED -> PdfMotionPlan(
             enqueueNewVisibleHigh = true,
@@ -72,14 +84,14 @@ internal object PdfMotionPolicy {
             prefetchAdjacentBase = false,
         )
         PdfViewportMotionState.FAR_OR_FAST_MOVE -> PdfMotionPlan(
-            enqueueNewVisibleHigh = false,
+            enqueueNewVisibleHigh = highRequiredWhileMoving,
             retainPendingVisibleHigh = false,
             guardPolicy = PdfTileGuardPolicy.NONE,
             holdStableScaleBucket = false,
             prefetchAdjacentBase = false,
         )
         PdfViewportMotionState.ZOOM_UNSETTLED -> PdfMotionPlan(
-            enqueueNewVisibleHigh = false,
+            enqueueNewVisibleHigh = highRequiredWhileMoving,
             retainPendingVisibleHigh = false,
             guardPolicy = PdfTileGuardPolicy.NONE,
             holdStableScaleBucket = true,
@@ -113,6 +125,86 @@ internal object PdfMotionPolicy {
             -> false
         }
     }
+
+    /**
+     * While moving with HIGH required, the band of this height (a fraction of the viewport) just ahead
+     * of the motion is planned as guard HIGH, across page boundaries (P7-G, Phase 7 §17.36). It is a
+     * fixed, bounded guard, not a velocity prediction.
+     */
+    const val LOOKAHEAD_VIEWPORT_FRACTION: Float = 0.25f
+
+    /**
+     * The document band just past the viewport edge the motion is heading to, or null when no band is
+     * owed: the moving states P7-D opened to visible HIGH (P7-G, §17.36), and a small move, which always
+     * plans visible HIGH but whose one-ring guard stops at the visible pages, so the next page's first
+     * row used to be requested only once it was already on screen (P7-H, §17.53).
+     */
+    fun lookaheadBand(
+        viewport: RectF,
+        state: PdfViewportMotionState,
+        highRequiredWhileMoving: Boolean,
+        speculativeWorkAllowed: Boolean,
+        direction: PdfTileGuardDirection,
+    ): RectF? {
+        if (!speculativeWorkAllowed) return null
+        val owed = when (state) {
+            PdfViewportMotionState.SMALL_MOVE -> true
+            PdfViewportMotionState.MEDIUM_MOVE, PdfViewportMotionState.FAR_OR_FAST_MOVE -> highRequiredWhileMoving
+            else -> false
+        }
+        if (!owed) return null
+        val depth = viewport.height() * LOOKAHEAD_VIEWPORT_FRACTION
+        if (!(depth > 0f)) return null
+        return when (direction) {
+            PdfTileGuardDirection.NONE -> null
+            PdfTileGuardDirection.TOP -> RectF(viewport.left, viewport.top - depth, viewport.right, viewport.top)
+            PdfTileGuardDirection.BOTTOM -> RectF(viewport.left, viewport.bottom, viewport.right, viewport.bottom + depth)
+        }
+    }
+
+    /**
+     * Resident HIGH may be finer than the bucket being planned by at most this linear factor and still
+     * serve a moving viewport. It covers a 6.75x to 10x pinch (1.48) without reaching for tiles whose
+     * count per planned tile grows without bound.
+     */
+    const val MAX_REUSE_LINEAR_OVERSAMPLING: Float = 2f
+
+    /**
+     * While moving with HIGH required (P7-D), a planned tile that resident HIGH of the same source,
+     * at least as fine as [selectedBucket], already covers is served by those tiles instead of a new
+     * raster at an intermediate bucket. The covering keys replace it in demand, so admission, trim and
+     * reclaim keep them; requesting the intermediate bucket over budget used to reclaim exactly these
+     * (Phase 7 §17.28, P7-D2 §17.33). Only the tile's part inside [visiblePageRect] must be covered;
+     * the rest is not demanded. A planned tile that is itself resident, or not fully covered, stays as
+     * planned. Order follows [planned]; no key appears twice.
+     */
+    fun reuseResidentHighWhileMoving(
+        planned: List<PdfHighTileKey>,
+        pageRect: PdfPageTileRect,
+        visiblePageRect: PdfPageTileRect,
+        selectedBucket: PdfScaleBucketId,
+        requiredScale: Float,
+        isResident: (PdfHighTileKey) -> Boolean,
+        residentIntersecting: (PdfPageTileRect) -> List<PdfHighTileKey>,
+    ): List<PdfHighTileKey> {
+        val maxScale = requiredScale * MAX_REUSE_LINEAR_OVERSAMPLING
+        val keys = LinkedHashSet<PdfHighTileKey>()
+        planned.forEach { key ->
+            val tile = PdfTilePlanner.tileRect(pageRect, key)?.intersection(visiblePageRect)
+            if (tile == null || isResident(key)) { keys += key; return@forEach }
+            val finer = residentIntersecting(tile).filter { candidate ->
+                candidate.identity == key.identity && candidate.sourceRevision == key.sourceRevision &&
+                    candidate.scaleBucketId >= selectedBucket && candidate.scaleBucketId.rasterScale <= maxScale
+            }
+            val covered = rasterRegionsCover(tile.qualityRect(),
+                finer.mapNotNull { PdfTilePlanner.tileRect(pageRect, it)?.qualityRect() })
+            if (covered) keys += finer else keys += key
+        }
+        return keys.toList()
+    }
+
+    private fun PdfPageTileRect.qualityRect() =
+        QualityRect(left.toDouble(), top.toDouble(), right.toDouble(), bottom.toDouble())
 }
 
 /**

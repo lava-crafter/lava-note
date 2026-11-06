@@ -59,6 +59,9 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
 
     fun contains(key: K): Boolean = get(key) != null
 
+    /** Measurement only: residency without touching LRU order or hit/miss counts. */
+    fun peek(key: K): Boolean = synchronized(lock) { entries.containsKey(key) }
+
     /** Returns cached rasters for this exact page whose core document bounds overlap [region]. */
     fun intersecting(pageIdentity: HistoryPageIdentity, region: HistoryRect): List<HistoryBitmapSnapshot<K>> =
         synchronized(lock) {

@@ -375,6 +375,29 @@ class RenderMemoryAllocatorTest {
     }
 
     @Test
+    fun reclaimNamesTheReservationThatCausedItForAttribution() {
+        val allocator = RenderMemoryAllocator(capBytes = 100L)
+        lateinit var holder: RenderMemoryAllocator.ConsumerHandle
+        lateinit var lease: RenderMemoryAllocator.Lease
+        val received = mutableListOf<RenderMemoryAllocator.ReclaimRequest>()
+        holder = allocator.registerConsumer("history-1", RenderMemoryAllocator.ConsumerCallbacks(onReclaim = { reclaim ->
+            received += reclaim
+            holder.release(lease)
+        }))
+        lease = (holder.reserve(request("history-1", 80L, RenderMemoryAllocator.Priority.OLD_BUCKET,
+            RenderMemoryAllocator.Residency.RESIDENT)) as RenderMemoryAllocator.Reservation.Granted).lease
+        val pdf = allocator.registerConsumer("pdf-2")
+
+        val granted = pdf.reserve(request("pdf-2", 70L, tag = "visible-tile")) as RenderMemoryAllocator.Reservation.Granted
+
+        val reclaim = received.single()
+        assertEquals("pdf-2", reclaim.incomingOwnerId)
+        assertEquals("visible-tile", reclaim.incomingTag)
+        assertEquals(RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH, reclaim.incomingPriority)
+        pdf.release(granted.lease); holder.close(); pdf.close()
+    }
+
+    @Test
     fun visibleExactSynchronouslyReclaimsSpeculativeAndCallbackCanReenter() {
         val allocator = RenderMemoryAllocator(capBytes = 100L)
         lateinit var speculative: RenderMemoryAllocator.ConsumerHandle
@@ -596,6 +619,33 @@ class RenderMemoryAllocatorTest {
         resource = RenderMemoryAllocator.ResourceKind.WORKING_SET,
         residency = RenderMemoryAllocator.Residency.RESIDENT,
     )
+
+    @Test
+    fun ownerUsageGroupsGrantedBytesByCurrentPriorityAndWorkingSet() {
+        val allocator = RenderMemoryAllocator(100, transitionHeadroomBytes = 0)
+        val visible = allocator.registerConsumer("visible")
+        val hidden = allocator.registerConsumer("hidden")
+        visible.publishWorkingSet(listOf(workingSet("visible", 30)))
+        val exact = (visible.reserve(request("visible", 30, residency = RenderMemoryAllocator.Residency.RESIDENT)) as
+            RenderMemoryAllocator.Reservation.Granted).lease
+        val guard = (visible.reserve(request("visible", 10, RenderMemoryAllocator.Priority.GUARD,
+            RenderMemoryAllocator.Residency.RESIDENT)) as RenderMemoryAllocator.Reservation.Granted).lease
+        val old = (hidden.reserve(request("hidden", 20, RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH,
+            RenderMemoryAllocator.Residency.RESIDENT)) as RenderMemoryAllocator.Reservation.Granted).lease
+        // A retag (e.g. after the demand moved on) is what the usage reports, not the original request.
+        assertTrue(hidden.retag(old, requireNotNull(old.snapshot()).copy(priority = RenderMemoryAllocator.Priority.OLD_BUCKET)))
+        val usage = allocator.ownerUsage().associateBy { it.ownerId }
+        assertEquals(mapOf(RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH to 30L, RenderMemoryAllocator.Priority.GUARD to 10L),
+            usage.getValue("visible").bytesByPriority)
+        assertEquals(30L, usage.getValue("visible").visibleExactWorkingSetBytes)
+        assertEquals(1, usage.getValue("visible").workingSetSize)
+        assertEquals(mapOf(RenderMemoryAllocator.Priority.OLD_BUCKET to 20L), usage.getValue("hidden").bytesByPriority)
+        assertEquals(0, usage.getValue("hidden").workingSetSize)
+        assertEquals(mapOf(RenderMemoryAllocator.Residency.RESIDENT to 20L), usage.getValue("hidden").bytesByResidency)
+        visible.release(exact); visible.release(guard); hidden.release(old)
+        visible.close(); hidden.close()
+        assertEquals(emptyList<RenderMemoryAllocator.OwnerUsage>(), allocator.ownerUsage())
+    }
 
     private fun request(
         owner: String,

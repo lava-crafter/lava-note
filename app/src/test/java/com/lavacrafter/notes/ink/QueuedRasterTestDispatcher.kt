@@ -13,4 +13,5 @@ internal class QueuedRasterTestDispatcher : CoroutineDispatcher() {
         return true
     }
     fun runAll() { while (tasks.isNotEmpty()) tasks.removeFirst().run() }
+    val pendingCount: Int get() = tasks.size
 }

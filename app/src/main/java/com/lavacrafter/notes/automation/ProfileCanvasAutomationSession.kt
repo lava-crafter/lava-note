@@ -86,12 +86,17 @@ internal fun profileStylusAdmissionObserved(erase: Boolean, pointerId: Int, stat
         state["activeInputPointerId"] == pointerId && (state["activeInputPageIndex"] as? Int)?.let { it >= 0 } == true
     else state["inputOwner"] == "Ink"
 
-/** Read-only input preparation, never called from rendering and never inserts or deletes ink. */
+/**
+ * Read-only input preparation, never called from rendering and never inserts or deletes ink.
+ * A point under [obstructions] (window-space chrome drawn over the canvas) would be swallowed by
+ * that chrome, so neither the start nor the sweep's end may lie within [PROFILE_CHROME_MARGIN_PX].
+ */
 internal fun visibleProfileEraseTarget(
     drawing: com.lavacrafter.notes.data.DrawingData,
     layout: PageLayout,
     viewport: CanvasViewportTransform,
     surface: RectF,
+    obstructions: List<RectF> = emptyList(),
 ): ProfileEditTarget? {
     val writable = visibleWritablePageBoundsInRoot(layout, viewport, surface) ?: return null
     val first = viewport.screenToDocument(Offset.Zero)
@@ -106,15 +111,23 @@ internal fun visibleProfileEraseTarget(
                 for (point in stroke.points) {
                     val document = if (stroke.coordinateSpace == com.lavacrafter.notes.model.StrokeCoordinateSpace.PageLocal)
                         Offset(point.x + pageRect.left, point.y + pageRect.top) else Offset(point.x, point.y)
-                    profileEditPointInWindow(document, pageRect, viewport, surface, writable)?.let {
-                        return ProfileEditTarget(stroke.id, page.pageId, it)
-                    }
+                    profileEditPointInWindow(document, pageRect, viewport, surface, writable)
+                        ?.takeIf { profileSweepClearOf(it, profileEraseSweepEnd(it, writable.left, writable.right), obstructions) }
+                        ?.let { return ProfileEditTarget(stroke.id, page.pageId, it) }
                 }
             }
         }
     } finally { lock.unlock() }
     return null
 }
+
+internal const val PROFILE_CHROME_MARGIN_PX = 16f
+
+internal fun profileSweepClearOf(start: Offset, end: Offset, obstructions: List<RectF>): Boolean =
+    obstructions.none { chrome ->
+        val guarded = RectF(chrome).apply { inset(-PROFILE_CHROME_MARGIN_PX, -PROFILE_CHROME_MARGIN_PX) }
+        guarded.contains(start.x, start.y) || guarded.contains(end.x, end.y)
+    }
 
 internal fun profileEditPointInWindow(document: Offset, page: RectF, viewport: CanvasViewportTransform,
                                       surface: RectF, writable: RectF): Offset? {

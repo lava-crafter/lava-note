@@ -219,6 +219,173 @@ class PageBackgroundRendererTest {
         }
     }
 
+    /** P7-D2 (Phase 7 §17.33): a pinch through an intermediate bucket keeps demanding resident finer HIGH. */
+    @Test
+    fun zoomingWithHighRequiredDemandsResidentFinerTilesInsteadOfAnIntermediateBucket() {
+        val context = RuntimeEnvironment.getApplication()
+        val root = File(context.cacheDir, "pdf-zoom-reuse").apply { deleteRecursively(); mkdirs() }
+        val store = NoteContentFileStore(context, root)
+        File(store.noteDir(7L), "pdf/source.pdf").apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(1, 2, 3)) }
+        val rastered = java.util.Collections.synchronizedList(mutableListOf<PdfRasterRequest>())
+        val coordinator = PdfRenderCoordinator(
+            rasterizer = object : PdfRasterizer {
+                override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult {
+                    rastered += request
+                    return PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
+                }
+            },
+            baseCacheBytes = 8L * 1024L * 1024L,
+            highCacheBytes = 32L * 1024L * 1024L,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+        val renderer = PageBackgroundRenderer(context) { _, _ -> coordinator }
+        val identity = PdfPageIdentity(7L, "pdf/source.pdf", 0)
+        val layout = com.lavacrafter.notes.model.PageLayout.build(
+            pageContents = listOf(PageContentData(pageIndex = 0, type = PageContentType.PDF,
+                sourcePath = "pdf/source.pdf", sourcePageWidth = 612f, sourcePageHeight = 792f)),
+            defaultPageWidthPx = 612f, defaultPageHeightPx = 792f, pageGapPx = 0f,
+        )
+        val settledAt10 = InkHistoryRenderState(
+            drawingData = null, hiddenStrokeIds = emptySet(),
+            canvasConfig = com.lavacrafter.notes.model.CanvasConfig(), canvasDimensions = Size(100, 100),
+            pageLayout = layout, pageGapPx = 0f,
+            viewportTransform = com.lavacrafter.notes.model.CanvasViewportTransform(10f, 0f, 0f),
+            renderScaleBucket = 10f, viewportRect = RectF(0f, 0f, 10f, 10f), stableRenderScale = 10f,
+            rasterTargetScale = 10f, contentRevision = 1L, noteId = 7L, activeBranchId = "main",
+            noteContentFileStore = store, pageBackgroundRenderer = renderer,
+        )
+        val zoomingAt8 = settledAt10.copy(
+            viewportTransform = com.lavacrafter.notes.model.CanvasViewportTransform(8.2f, 0f, 0f),
+            viewportRect = RectF(0f, 0f, 12.2f, 12.2f), rasterTargetScale = 8.2f, viewportGeneration = 1L,
+            pdfMotion = com.lavacrafter.notes.ink.pdf.PdfViewportMotionSnapshot.Settled.copy(
+                state = PdfViewportMotionState.ZOOM_UNSETTLED, highRequiredWhileMoving = true),
+        )
+        fun waitCached(keys: Set<com.lavacrafter.notes.ink.pdf.PdfHighTileKey>): Boolean {
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (System.currentTimeMillis() < deadline) {
+                if (keys.all { coordinator.getHigh(it) != null }) return true
+                Thread.sleep(10L)
+            }
+            return false
+        }
+        try {
+            renderer.scheduleViewport(settledAt10)
+            val fine = coordinator.visibleHighKeys(identity)
+            assertTrue(fine.isNotEmpty() && fine.all { it.scaleBucketId.rasterScale == 10f })
+            assertTrue(waitCached(fine))
+            val rasteredBefore = rastered.size
+
+            renderer.scheduleViewport(zoomingAt8)
+            val reused = coordinator.visibleHighKeys(identity)
+            assertEquals("moving demand keeps the resident 10x tiles that cover the view", fine, reused)
+            Thread.sleep(50L)
+            assertEquals("no intermediate HIGH is rastered", 0,
+                rastered.drop(rasteredBefore).count { it.key is com.lavacrafter.notes.ink.pdf.PdfHighTileKey })
+
+            // Settled at the same scale still asks for the exact bucket.
+            renderer.scheduleViewport(zoomingAt8.copy(viewportGeneration = 2L,
+                pdfMotion = com.lavacrafter.notes.ink.pdf.PdfViewportMotionSnapshot.Settled))
+            val settled = coordinator.visibleHighKeys(identity)
+            assertTrue("settled demand uses the exact bucket: $settled",
+                settled.isNotEmpty() && settled.all { it.scaleBucketId == PdfScaleBucketPolicy.select(8.2f) })
+        } finally {
+            renderer.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun pdfLookaheadBandOnlyForMovingStatesThatOweHighAndOnlyAheadOfTheMotion() {
+        val viewport = RectF(0f, 400f, 1_000f, 800f)
+        fun band(state: PdfViewportMotionState, required: Boolean = true, speculative: Boolean = true,
+                 direction: com.lavacrafter.notes.ink.pdf.PdfTileGuardDirection = com.lavacrafter.notes.ink.pdf.PdfTileGuardDirection.BOTTOM) =
+            com.lavacrafter.notes.ink.pdf.PdfMotionPolicy.lookaheadBand(viewport, state, required, speculative, direction)?.let {
+                listOf(it.left, it.top, it.right, it.bottom)
+            }
+
+        assertEquals(listOf(0f, 800f, 1_000f, 900f), band(PdfViewportMotionState.FAR_OR_FAST_MOVE))
+        assertEquals(listOf(0f, 300f, 1_000f, 400f), band(PdfViewportMotionState.MEDIUM_MOVE, direction = com.lavacrafter.notes.ink.pdf.PdfTileGuardDirection.TOP))
+        // P7-H (§17.53): a small move always plans visible HIGH, so it owes the band whatever the quality class.
+        assertEquals(listOf(0f, 800f, 1_000f, 900f), band(PdfViewportMotionState.SMALL_MOVE))
+        assertEquals(listOf(0f, 800f, 1_000f, 900f), band(PdfViewportMotionState.SMALL_MOVE, required = false))
+        listOf(
+            band(PdfViewportMotionState.SETTLED),
+            band(PdfViewportMotionState.ZOOM_UNSETTLED), band(PdfViewportMotionState.REALTIME_INK),
+            band(PdfViewportMotionState.FAR_OR_FAST_MOVE, required = false),
+            band(PdfViewportMotionState.FAR_OR_FAST_MOVE, speculative = false),
+            band(PdfViewportMotionState.SMALL_MOVE, speculative = false),
+            band(PdfViewportMotionState.SMALL_MOVE, direction = com.lavacrafter.notes.ink.pdf.PdfTileGuardDirection.NONE),
+            band(PdfViewportMotionState.FAR_OR_FAST_MOVE, direction = com.lavacrafter.notes.ink.pdf.PdfTileGuardDirection.NONE),
+        ).forEach { assertEquals(null, it) }
+    }
+
+    /** P7-G (Phase 7 §17.36): a fling toward the next page plans its entering band before it is visible. */
+    @Test
+    fun movingTowardTheNextPagePlansItsEnteringBandAsGuardHigh() = assertEnteringBandIsGuardHigh(
+        com.lavacrafter.notes.ink.pdf.PdfViewportMotionSnapshot.Settled.copy(
+            state = PdfViewportMotionState.FAR_OR_FAST_MOVE, highRequiredWhileMoving = true))
+
+    /** P7-H (Phase 7 §17.53): a slow pan reaches the next page with its first row already requested. */
+    @Test
+    fun aSmallMoveTowardTheNextPagePlansItsEnteringBandAsGuardHigh() = assertEnteringBandIsGuardHigh(
+        com.lavacrafter.notes.ink.pdf.PdfViewportMotionSnapshot.Settled.copy(state = PdfViewportMotionState.SMALL_MOVE))
+
+    private fun assertEnteringBandIsGuardHigh(motion: com.lavacrafter.notes.ink.pdf.PdfViewportMotionSnapshot) {
+        val context = RuntimeEnvironment.getApplication()
+        val root = File(context.cacheDir, "pdf-lookahead").apply { deleteRecursively(); mkdirs() }
+        val store = NoteContentFileStore(context, root)
+        File(store.noteDir(7L), "pdf/source.pdf").apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(1, 2, 3)) }
+        val rastered = java.util.Collections.synchronizedList(mutableListOf<PdfRasterRequest>())
+        val coordinator = PdfRenderCoordinator(
+            rasterizer = object : PdfRasterizer {
+                override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult {
+                    rastered += request
+                    return PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
+                }
+            },
+            baseCacheBytes = 8L * 1024L * 1024L,
+            highCacheBytes = 32L * 1024L * 1024L,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+        val renderer = PageBackgroundRenderer(context) { _, _ -> coordinator }
+        val pages = (0..1).map { index ->
+            PageContentData(pageIndex = index, type = PageContentType.PDF, sourcePath = "pdf/source.pdf",
+                sourcePageIndex = index, sourcePageWidth = 612f, sourcePageHeight = 792f)
+        }
+        val layout = com.lavacrafter.notes.model.PageLayout.build(pageContents = pages,
+            defaultPageWidthPx = 612f, defaultPageHeightPx = 792f, pageGapPx = 0f)
+        val moving = InkHistoryRenderState(
+            drawingData = null, hiddenStrokeIds = emptySet(),
+            canvasConfig = com.lavacrafter.notes.model.CanvasConfig(), canvasDimensions = Size(612, 400),
+            pageLayout = layout, pageGapPx = 0f,
+            viewportTransform = com.lavacrafter.notes.model.CanvasViewportTransform(1f, 0f, -380f),
+            renderScaleBucket = 1f, viewportRect = RectF(0f, 380f, 612f, 780f), stableRenderScale = 1f,
+            rasterTargetScale = 1f, contentRevision = 1L, noteId = 7L, activeBranchId = "main",
+            noteContentFileStore = store, pageBackgroundRenderer = renderer,
+            scrollDirection = ScrollDirection.Down,
+            pdfMotion = motion,
+        )
+        val nextPage = PdfPageIdentity(7L, "pdf/source.pdf", 1)
+        fun nextPageHigh() = rastered.count { (it.key as? com.lavacrafter.notes.ink.pdf.PdfHighTileKey)?.identity == nextPage }
+        fun settle(): Boolean {
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (System.currentTimeMillis() < deadline) {
+                if (nextPageHigh() > 0) return true
+                Thread.sleep(10L)
+            }
+            return false
+        }
+        try {
+            renderer.scheduleViewport(moving)
+            assertTrue("page 1 is not visible", coordinator.visibleHighKeys(nextPage).isEmpty())
+            assertTrue("its entering band is rastered as guard HIGH", settle())
+            assertTrue("no BASE for the band", rastered.none { it.key == PdfBaseKey(nextPage, it.key.sourceRevision) })
+        } finally {
+            renderer.close()
+            root.deleteRecursively()
+        }
+    }
+
     @Test
     fun subTileViewportSamplesDoNotChangePdfRasterWork() {
         val source = File("/notes/7/pdf/document.pdf")
@@ -314,6 +481,54 @@ class PageBackgroundRendererTest {
         )
         assertEquals(origin, normalBucket)
         assertEquals(fallback, pdfPressureOverrideForNormalBucket(fallback, origin, normalBucket))
+    }
+
+    @Test
+    fun measurementRecordsWhyAVisiblePdfPageDrewNothingBeforeItsPlanIsPublished() {
+        val context = RuntimeEnvironment.getApplication()
+        val root = File(context.cacheDir, "pdf-page-outcome").apply { deleteRecursively(); mkdirs() }
+        val store = NoteContentFileStore(context, root)
+        File(store.noteDir(7L), "pdf/source.pdf").apply { parentFile?.mkdirs(); writeText("source") }
+        val coordinator = PdfRenderCoordinator(rasterizer = object : PdfRasterizer {
+            override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult =
+                PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
+        }, baseCacheBytes = 16L * 1024 * 1024, highCacheBytes = 16L * 1024 * 1024,
+            scope = CoroutineScope(Dispatchers.Unconfined))
+        val renderer = PageBackgroundRenderer(context) { _, _ -> coordinator }
+        val content = PageContentData(pageIndex = 0, type = PageContentType.PDF,
+            sourcePath = "pdf/source.pdf", sourcePageWidth = 640f, sourcePageHeight = 100f).let {
+            it.copy(background = it.background.copy(pdfSourceMetricsVersion = 1))
+        }
+        val layout = com.lavacrafter.notes.model.PageLayout.build(listOf(content), 640f, 100f, 0f)
+        val state = InkHistoryRenderState(drawingData = null, hiddenStrokeIds = emptySet(),
+            canvasConfig = com.lavacrafter.notes.model.CanvasConfig(), canvasDimensions = Size(640, 100),
+            pageLayout = layout, pageGapPx = 0f,
+            viewportTransform = com.lavacrafter.notes.model.CanvasViewportTransform(1f, 0f, 0f),
+            renderScaleBucket = 1f, viewportRect = RectF(0f, 0f, 640f, 100f), stableRenderScale = 1f,
+            rasterTargetScale = 1f, contentRevision = 1L, noteId = 7L, activeBranchId = "main",
+            noteContentFileStore = store, pageBackgroundRenderer = renderer)
+        fun outcomes(): List<Map<*, *>> {
+            val collector = com.lavacrafter.notes.performance.LayerQualityCollector("pdf",
+                com.lavacrafter.notes.performance.QualityRect(0.0, 0.0, 640.0, 100.0), 1.0).apply { required(listOf(viewport)) }
+            val frame = Bitmap.createBitmap(640, 100, Bitmap.Config.ARGB_8888)
+            try {
+                renderer.renderPage(android.graphics.Canvas(frame), 0, layout.pageRect(layout.pageSpec(0)!!),
+                    state.viewportRect, state.copy().also { it.qualityCollector = collector })
+            } finally { frame.recycle() }
+            @Suppress("UNCHECKED_CAST")
+            return collector.finish().capacity["pageOutcomes"] as List<Map<*, *>>
+        }
+        try {
+            val before = outcomes().single()
+            assertEquals("no-plan", before["outcome"])
+            assertEquals(false, before["baseDrawn"])
+            assertNull(before["planMatchesViewport"])
+
+            renderer.scheduleViewport(state)
+            val after = outcomes().single()
+            assertEquals("drawn", after["outcome"])
+            assertEquals(true, after["planMatchesViewport"])
+        } finally { renderer.close(); root.deleteRecursively() }
     }
 
     private fun lowerBucket(bucket: PdfScaleBucketId): PdfScaleBucketId {

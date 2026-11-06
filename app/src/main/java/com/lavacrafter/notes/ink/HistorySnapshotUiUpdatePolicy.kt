@@ -81,12 +81,16 @@ internal object HistorySnapshotUiUpdatePolicy {
     fun coverageCoreActivated(context: HistorySnapshotUiUpdateContext): HistorySnapshotUiUpdate =
         if (context.renderingActive) HistorySnapshotUiUpdate(true, true, true) else NONE
 
-    private fun HistorySnapshotUiUpdateContext.matches(event: HistoryTileCachedEvent): Boolean =
-        renderingActive &&
-            anchorGeneration == event.anchorGeneration &&
-            sceneGeneration == event.sceneGeneration &&
-            contentRevision == event.contentRevision &&
-            noteId == event.noteId &&
-            branchId == event.branchId &&
-            reuseContextSignature == event.reuseContextSignature
+    private fun HistorySnapshotUiUpdateContext.matches(event: HistoryTileCachedEvent): Boolean = mismatch(event, this) == null
+
+    /** The first identity field that makes [resolve] ignore [event], or null when it matches (measurement only). */
+    fun mismatch(event: HistoryTileCachedEvent, context: HistorySnapshotUiUpdateContext): String? = when {
+        !context.renderingActive -> "rendering-inactive"
+        context.anchorGeneration != event.anchorGeneration -> "anchor-generation"
+        context.sceneGeneration != event.sceneGeneration -> "scene-generation"
+        context.contentRevision != event.contentRevision -> "content-revision"
+        context.noteId != event.noteId || context.branchId != event.branchId -> "note-or-branch"
+        context.reuseContextSignature != event.reuseContextSignature -> "reuse-context"
+        else -> null
+    }
 }

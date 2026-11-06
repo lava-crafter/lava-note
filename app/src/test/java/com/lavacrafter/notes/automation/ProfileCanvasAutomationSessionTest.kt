@@ -41,6 +41,20 @@ class ProfileCanvasAutomationSessionTest {
         }
     }
 
+    @Test fun eraseSweepMustStayClearOfChromeDrawnOverTheCanvas() {
+        // Window geometry from a 2026-11-02 device run: the floating toolbar swallowed (725, 157).
+        val toolbar = RectF(715f, 91f, 1846f, 178f)
+        val chrome = listOf(toolbar)
+        assertTrue(!profileSweepClearOf(Offset(725f, 157f), Offset(749f, 157f), chrome))
+        // The start alone is clear, but the sweep would end on the toolbar.
+        assertTrue(!profileSweepClearOf(Offset(690f, 157f), Offset(714f, 157f), chrome))
+        // Within the margin still counts as the chrome's touch target.
+        assertTrue(!profileSweepClearOf(Offset(725f, 190f), Offset(749f, 190f), chrome))
+        assertTrue(profileSweepClearOf(Offset(668f, 157f), Offset(692f, 157f), chrome))
+        assertTrue(profileSweepClearOf(Offset(725f, 200f), Offset(749f, 200f), chrome))
+        assertTrue(profileSweepClearOf(Offset(725f, 157f), Offset(749f, 157f), emptyList()))
+    }
+
     @Test fun pinchStartMustBeTheObservedPreparedScale() {
         assertTrue(profileScaleMatches(6.75f, 6.75))
         for (actual in listOf(null, Double.NaN, Double.POSITIVE_INFINITY, 1.86995, 10.0))

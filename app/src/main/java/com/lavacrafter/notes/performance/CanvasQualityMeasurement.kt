@@ -171,6 +171,9 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
     private var invalidOutput = false
     private var actualRasterScale: Double? = null
     private val selectedResources = java.util.IdentityHashMap<android.graphics.Bitmap, Long>()
+    private val pageOutcomes = ArrayList<Map<String, Any?>>()
+    private val missingTargets = ArrayList<Map<String, Any?>>()
+    private var missingTargetCount = 0
     var allHighTilesComplete = false
     var capacity: Map<String, Any?> = emptyMap()
     var denominator = if (layer == "pdf") "visible-page" else "content-bounds"
@@ -200,6 +203,17 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
         if (parts.isNotEmpty() && resource != null && !resource.isRecycled) selectedResources[resource] = resource.allocationByteCount.toLong()
         } finally { addMeasurementCost(android.os.SystemClock.elapsedRealtimeNanos() - started) }
     }
+    /** Why one page drew what it drew; observation only, bounded so a frame cannot grow unboundedly. */
+    fun pageOutcome(pageIndex: Int, outcome: String, baseDrawn: Boolean, highTilesDrawn: Int, planMatchesViewport: Boolean?) {
+        if (pageOutcomes.size >= MAX_PAGE_OUTCOMES) return
+        pageOutcomes += mapOf("pageIndex" to pageIndex, "outcome" to outcome, "baseDrawn" to baseDrawn,
+            "highTilesDrawn" to highTilesDrawn, "planMatchesViewport" to planMatchesViewport)
+    }
+    /** Target tiles this frame did not draw at target density, and where each one stands (Phase 7 §17.51). */
+    fun missingTargets(described: List<Map<String, Any?>>, total: Int) {
+        missingTargetCount += total
+        described.take((MAX_MISSING_TARGETS - missingTargets.size).coerceAtLeast(0)).let(missingTargets::addAll)
+    }
     fun finish(): LayerQuality {
         val started = android.os.SystemClock.elapsedRealtimeNanos()
         val result = measureLayerQuality(layer, if (overflow) null else required, draws, liveScale,
@@ -209,9 +223,16 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
             contentValid = result.contentValid && !invalidOutput,
             unknownReason = if (overflow) "selected-region-fragment-budget" else result.unknownReason,
              capacity = capacity + mapOf("actualDisplayedBytes" to selectedResources.values.sum(),
-                 "actualRasterScale" to actualRasterScale))
+                 "actualRasterScale" to actualRasterScale) +
+                 (if (pageOutcomes.isEmpty()) emptyMap() else mapOf("pageOutcomes" to pageOutcomes.toList())) +
+                 (if (missingTargetCount == 0) emptyMap() else mapOf("missingTargetCount" to missingTargetCount,
+                     "missingTargets" to missingTargets.toList())))
         addMeasurementCost(android.os.SystemClock.elapsedRealtimeNanos() - started)
         return finished
+    }
+    private companion object {
+        const val MAX_PAGE_OUTCOMES = 16
+        const val MAX_MISSING_TARGETS = RenderResidencyProbe.MAX_DESCRIBED_KEYS
     }
 }
 
@@ -230,6 +251,8 @@ internal data class LayerQuality(
     val contentValid: Boolean = true,
     val capacity: Map<String, Any?> = emptyMap(),
     val unknownReason: String? = null,
+    /** Profile evidence for an unknown layer, e.g. whether a stale stamp was a skipped redraw. */
+    val unknownDetail: Map<String, Any?>? = null,
 ) {
     /** Current content covers the view; resolution/stop latency are separate gates. */
     val contentCovered get() = (applicability == "not-applicable" && contentValid) ||
@@ -249,7 +272,7 @@ internal data class LayerQuality(
         "invalidContentArea" to invalidContentArea, "allHighTilesComplete" to allHighTilesComplete,
         "contentValid" to contentValid, "capacity" to capacity,
         "unknownReason" to unknownReason,
-    )
+    ).apply { if (unknownDetail != null) put("unknownDetail", unknownDetail) }
 }
 
 /**
@@ -282,7 +305,8 @@ internal fun measureLayerQuality(
         val q = draw.rasterScale / liveScale
         val quality = when {
             draw.vector || q + 1e-6 >= 1.0 -> DisplayQuality.High
-            q + 1e-6 >= 0.9 -> DisplayQuality.NearHigh
+            // Fast motion requires q strictly above 0.9; the tolerance may not round 0.9 up to it.
+            q - 1e-6 > 0.9 -> DisplayQuality.NearHigh
             else -> DisplayQuality.Low
         }
         val next = ArrayList<Cell>()
@@ -333,6 +357,16 @@ internal data class CanvasMeasurementIdentity(
     fun sameViewAndContent(other: CanvasMeasurementIdentity) = copy(
         pdfDemandRevision = other.pdfDemandRevision, inkDemandRevision = other.inkDemandRevision,
     ) == other
+    /** What made [other] a different view or content (Phase 7 F3: why a stop was superseded). */
+    fun changedViewOrContent(other: CanvasMeasurementIdentity): List<String> = buildList {
+        if (noteId != other.noteId || branchId != other.branchId) add("note-or-branch")
+        if (contentRevision != other.contentRevision) add("content")
+        if (pdfRevision != other.pdfRevision) add("pdf-source")
+        if (geometryRevision != other.geometryRevision) add("geometry")
+        if (viewport != other.viewport) add("viewport")
+        if (liveScale != other.liveScale) add("scale")
+        if (isEmpty() && viewportGeneration != other.viewportGeneration) add("generation")
+    }
     fun asMap(): Map<String, Any?> = linkedMapOf(
         "ownerId" to ownerId, "paneId" to paneId, "noteId" to noteId, "branchId" to branchId,
         "contentRevision" to contentRevision, "pdfRevision" to pdfRevision,
@@ -355,12 +389,14 @@ internal data class CanvasQualityFrame(
     val committedAtNanos: Long? = null,
     val measurementOverheadNanos: Long = 0L,
     val workloadId: Long? = null,
+    /** The traversal's Choreographer vsync on this recorder's clock; null when unknown. */
+    val vsyncAtNanos: Long? = null,
 ) {
     fun asMap() = mapOf(
         "frameToken" to frameToken, "drawnAtNanos" to drawnAtNanos,
         "committedAtNanos" to committedAtNanos, "panes" to panes.map { it.asMap() },
         "measurementOverheadNanos" to measurementOverheadNanos,
-        "workloadId" to workloadId,
+        "workloadId" to workloadId, "vsyncAtNanos" to vsyncAtNanos,
     )
 }
 
@@ -389,6 +425,9 @@ internal data class CanvasStopMeasurement(
     var firstFinalDemandPublications: List<Map<String, Any?>> = emptyList(),
     val operationGeneration: Long? = null,
     val publicationStages: MutableMap<String, Long> = linkedMapOf(),
+    var supersededBy: List<String>? = null,
+    /** How a completed stop ended: `frame-after-final-demand`, or `displayed-at-final-demand` (Phase 7 §17.13). */
+    var completion: String? = null,
 ) {
     fun asMap(): Map<String, Any?> = linkedMapOf(
         "stopId" to stopId, "ownerId" to target.ownerId, "paneId" to target.paneId,
@@ -396,7 +435,8 @@ internal data class CanvasStopMeasurement(
         "cacheState" to cacheState, "stoppedAtNanos" to stoppedAtNanos, "status" to status,
         "terminalAtNanos" to terminalAtNanos, "demandPublishedAtNanos" to demandPublishedAtNanos,
         "frameCommittedAtNanos" to frameCommittedAtNanos, "frameToken" to frameToken,
-        "failureReason" to failureReason, "target" to target.asMap(), "progress" to progress,
+        "failureReason" to failureReason, "supersededBy" to supersededBy, "completion" to completion,
+        "target" to target.asMap(), "progress" to progress,
         "firstContentFrameAtNanos" to firstContentFrameAtNanos,
         "firstNoMissingFrameAtNanos" to firstNoMissingFrameAtNanos, "missingUntilNanos" to missingUntilNanos,
         "expectedOwners" to expectedOwners.toList(),
@@ -414,6 +454,13 @@ internal data class CanvasStopMeasurement(
 }
 
 /** Profile-only bounded evidence. Tests instantiate this directly even though debug recorders are off. */
+/** Entries kept per armed trace list; a restore window is about 15-20 frames x 3 panes. */
+private const val MAX_TRACE_ENTRIES = 1024
+/** Page-demand passes kept between checkpoints; each scrollbar page change starts one (Phase 7 §14). */
+private const val MAX_PAGE_DEMANDS = 1024
+/** Cache admissions/removals and reclaim requests kept between checkpoints (Phase 7 §17.51). */
+private const val MAX_RESIDENCY_EVENTS = 16384
+
 internal class CanvasMeasurementRecorder(
     private val clock: () -> Long,
     private val capacity: Int = 16384,
@@ -439,14 +486,70 @@ internal class CanvasMeasurementRecorder(
     var cacheState: String = "first-open"
         private set
     private val finalDemands = linkedMapOf<String, MutableMap<String, Pair<CanvasMeasurementIdentity, Long>>>()
+    // Record-only identity/layout evidence for one bounded window (Phase 6 §90). Off unless armed,
+    // so trajectory raws and their measurement cost are unchanged.
+    var traceArmed = false
+        private set
+    private val identityTrace = ArrayDeque<Map<String, Any?>>()
+    private val layoutTrace = ArrayDeque<Map<String, Any?>>()
+    private val dispatchTrace = ArrayDeque<Map<String, Any?>>()
+    private var traceOverflowCount = 0L
+    private val pageDemands = ArrayDeque<Map<String, Any?>>()
+    private var pageDemandOverflowCount = 0L
+    private val residencyEvents = ArrayDeque<Map<String, Any?>>()
+    private var residencyOverflowCount = 0L
+    // What each pane shows: its newest committed pane, plus frames drawn since then whose commit is
+    // still pending. A traversal that changes nothing commits only with the next real render (§17.12).
+    private val displayedPanes = linkedMapOf<String, DisplayedPane>()
+    private val awaitingCommit = linkedSetOf<Long>()
 
-    @Synchronized fun updateIdentity(identity: CanvasMeasurementIdentity) {
+    private class DisplayedPane(val frameToken: Long, val drawnAtNanos: Long, val committedAtNanos: Long, val pane: PaneQualityFrame)
+
+    private val renderDispatchCounts = sortedMapOf<String, Long>()
+    /** A render-state dispatch repeating the previous scene and motion input, by kind (Phase 7 §17.14). */
+    @Synchronized fun renderDispatchCounted(kind: String) {
+        renderDispatchCounts[kind] = (renderDispatchCounts[kind] ?: 0L) + 1L
+    }
+
+    @Synchronized fun armTrace(armed: Boolean) {
+        traceArmed = armed
+        if (!armed) return
+        identityTrace.clear(); layoutTrace.clear(); dispatchTrace.clear(); traceOverflowCount = 0L
+    }
+    @Synchronized fun traceSince(atNanos: Long): Map<String, Any?> = mapOf(
+        "identityChanges" to identityTrace.filter { (it["atNanos"] as Long) >= atNanos },
+        "layoutRevisions" to layoutTrace.filter { (it["atNanos"] as Long) >= atNanos },
+        "renderDispatches" to dispatchTrace.filter { (it["atNanos"] as Long) >= atNanos },
+        "maxRecorded" to MAX_TRACE_ENTRIES, "overflowCount" to traceOverflowCount,
+    )
+    @Synchronized fun layoutRevisionBumped(stateId: Int, layoutRevision: Int, source: String, detail: Map<String, Any?>?) {
+        if (traceArmed) appendTrace(layoutTrace, mapOf("atNanos" to clock(), "stateId" to stateId,
+            "layoutRevision" to layoutRevision, "source" to source, "detail" to detail))
+    }
+    /** One render-state dispatch to a pane's coordinator; [event] is the event class name. */
+    @Synchronized fun renderDispatchTraced(ownerId: String?, event: String, sceneGeneration: Long) {
+        if (traceArmed) appendTrace(dispatchTrace, mapOf("atNanos" to clock(), "ownerId" to ownerId,
+            "event" to event, "sceneGeneration" to sceneGeneration))
+    }
+    private fun traceIdentity(old: CanvasMeasurementIdentity?, identity: CanvasMeasurementIdentity, source: String) {
+        if (!traceArmed || old == identity) return
+        appendTrace(identityTrace, mapOf("atNanos" to clock(), "ownerId" to identity.ownerId, "paneId" to identity.paneId,
+            "source" to source, "valid" to identity.valid, "changed" to old?.let { identityDiff(it, identity) }))
+    }
+    private fun appendTrace(trace: ArrayDeque<Map<String, Any?>>, entry: Map<String, Any?>) {
+        if (trace.size >= MAX_TRACE_ENTRIES) { trace.removeFirst(); traceOverflowCount++ }
+        trace.addLast(entry)
+    }
+
+    /** [source] names the caller; it is recorded only while [armTrace] is on. */
+    @Synchronized fun updateIdentity(identity: CanvasMeasurementIdentity, source: String = "recorder") {
         // Before layout there is no physical viewport to target. Its first-open request clock
         // remains in the workload and will be used when the first valid geometry arrives.
         if (!identity.valid) {
             // Ignore pre-layout registrations, but never keep a formerly valid pane's old
             // identity as proof after its current geometry/content becomes unknown.
             if (identity.ownerId in identities) {
+                traceIdentity(identities[identity.ownerId], identity, source)
                 identities[identity.ownerId] = identity
                 finalDemands.remove(identity.ownerId)
                 stops.values.filter { it.status == "pending" && identity.ownerId in it.expectedOwners }.forEach {
@@ -457,6 +560,7 @@ internal class CanvasMeasurementRecorder(
             return
         }
         val old = identities.put(identity.ownerId, identity)
+        traceIdentity(old, identity, source)
         val sourceBinding = old != null && old.pdfRevision == 0L && identity.pdfRevision != 0L &&
             old.copy(pdfRevision = identity.pdfRevision, viewportGeneration = identity.viewportGeneration).sameViewAndContent(identity)
         if (sourceBinding) {
@@ -478,7 +582,8 @@ internal class CanvasMeasurementRecorder(
         if (old == null) beginColdView(identity)
         if (old != null && !sourceBinding && !old.sameViewAndContent(identity)) {
             finalDemands.remove(identity.ownerId)
-            terminateOwner(identity.ownerId, "superseded", "viewport-or-content-changed")
+            val changed = old.changedViewOrContent(identity)
+            terminateOwner(identity.ownerId, "superseded", "viewport-or-content-changed", changed)
             terminateColdView(identity.ownerId, "superseded", "viewport-or-content-changed", clock())
             // Initial layout/source/materialization can change before a note has its first useful
             // frame. Preserve those invalid targets, then observe the ready target from the SAME
@@ -486,7 +591,7 @@ internal class CanvasMeasurementRecorder(
             if (currentWorkload["trajectoryId"] == "first-open-v1" ||
                 currentWorkload["cacheState"] == "first-open") beginColdView(identity)
             stops.values.filter { it.status == "pending" && identity.ownerId in it.expectedOwners }.forEach {
-                terminate(it, "superseded", "another-pane-viewport-or-content-changed", clock())
+                terminate(it, "superseded", "another-pane-viewport-or-content-changed", clock(), changed)
             }
         }
         activeColdView(identity.ownerId)?.takeIf { it["status"] == "pending" }?.set("target", identity.asMap())
@@ -507,13 +612,14 @@ internal class CanvasMeasurementRecorder(
         }
         identities.remove(ownerId)
         finalDemands.remove(ownerId)
+        displayedPanes.remove(ownerId)
         terminateColdView(ownerId, status, status, clock())
         activeColdViews.remove(ownerId)
     }
 
     @Synchronized fun beginStop(identity: CanvasMeasurementIdentity, reason: String, source: String,
                                 operationGeneration: Long? = null): Long {
-        updateIdentity(identity)
+        updateIdentity(identity, "stop")
         terminateOwner(identity.ownerId, "superseded", "new-stop")
         val id = ++nextStopId
         val stop = CanvasStopMeasurement(id, identity, reason, source, cacheState, clock(), identities.keys.toSet(),
@@ -540,7 +646,7 @@ internal class CanvasMeasurementRecorder(
 
     @Synchronized fun demandPublished(identity: CanvasMeasurementIdentity, layer: String, final: Boolean,
                                      publishedAtNanos: Long = clock()) {
-        updateIdentity(identity)
+        updateIdentity(identity, "demand-published")
         if (!identity.valid || layer !in setOf("pdf", "ink")) return
         require(publishedAtNanos >= 0 && publishedAtNanos <= clock()) { "Invalid demand event time" }
         val demands = finalDemands.getOrPut(identity.ownerId) { linkedMapOf() }
@@ -589,14 +695,45 @@ internal class CanvasMeasurementRecorder(
             stop.firstDemandPublishedAtNanos = stop.demandPublishedAtNanos
             stop.firstFinalDemandPublications = stop.finalDemandPublications
         }
+        completeIfDisplayed(stop)
     }
 
-    @Synchronized fun recordPane(frameToken: Long, pane: PaneQualityFrame, drawnAtNanos: Long = clock()) {
+    /**
+     * Phase 7 §17.13 terminal B. A final demand that changes no pixels draws no frame after it, so the
+     * stop also ends when, at its final demand publication, every expected pane already shows its target
+     * view and content complete: the newest committed pane and every frame drawn since. The terminal is
+     * the later of that publication and the commit of what is shown.
+     */
+    private fun completeIfDisplayed(stop: CanvasStopMeasurement) {
+        val published = stop.demandPublishedAtNanos ?: return
+        if (stop.status != "pending" || stop.expectedOwners != identities.keys.toSet()) return
+        val shown = stop.expectedOwners.map { owner ->
+            val target = stop.expectedTargets[owner] ?: return
+            val current = identities[owner] ?: return
+            val displayed = displayedPanes[owner] ?: return
+            val later = awaitingCommit.mapNotNull(frames::get).filter { it.drawnAtNanos > displayed.drawnAtNanos }
+                .mapNotNull { frame -> frame.panes.firstOrNull { it.identity.ownerId == owner } }
+            if ((later + displayed.pane).any { !it.complete || !it.identity.sameViewAndContent(target) ||
+                    !it.identity.sameViewAndContent(current) }) return
+            displayed
+        }
+        val last = shown.maxBy { it.committedAtNanos }
+        stop.status = "completed"
+        stop.completion = "displayed-at-final-demand"
+        stop.terminalAtNanos = maxOf(published, last.committedAtNanos)
+        stop.frameCommittedAtNanos = last.committedAtNanos
+        stop.frameToken = last.frameToken
+    }
+
+    @Synchronized fun recordPane(frameToken: Long, pane: PaneQualityFrame, drawnAtNanos: Long = clock(),
+                                 vsyncAtNanos: Long? = null) {
         val old = frames[frameToken]
         if (old?.committedAtNanos != null) return
         val panes = old?.panes.orEmpty().filterNot { it.identity.ownerId == pane.identity.ownerId } + pane
+        if (old == null) awaitingCommit += frameToken
         boundedPut(frames, frameToken, CanvasQualityFrame(frameToken, maxOf(old?.drawnAtNanos ?: drawnAtNanos, drawnAtNanos), panes,
-            workloadId = old?.workloadId ?: currentWorkload["startedAtNanos"] as? Long))
+            workloadId = old?.workloadId ?: currentWorkload["startedAtNanos"] as? Long,
+            vsyncAtNanos = vsyncAtNanos ?: old?.vsyncAtNanos))
     }
 
     @Synchronized fun frameCommitted(frameToken: Long, atNanos: Long = clock()) {
@@ -608,6 +745,14 @@ internal class CanvasMeasurementRecorder(
         expire(atNanos)
         val committed = frame.copy(committedAtNanos = atNanos, measurementOverheadNanos = frameCosts[frameToken] ?: 0L)
         frames[frameToken] = committed
+        awaitingCommit.remove(frameToken)
+        awaitingCommit.retainAll(frames.keys)
+        committed.panes.forEach { pane ->
+            val shown = displayedPanes[pane.identity.ownerId]
+            if (shown == null || frame.drawnAtNanos >= shown.drawnAtNanos) {
+                displayedPanes[pane.identity.ownerId] = DisplayedPane(frameToken, frame.drawnAtNanos, atNanos, pane)
+            }
+        }
         committed.panes.forEach { pane ->
             val cold = activeColdView(pane.identity.ownerId) ?: return@forEach
             if (cold["status"] != "pending" || identities[pane.identity.ownerId] != pane.identity) return@forEach
@@ -641,10 +786,12 @@ internal class CanvasMeasurementRecorder(
             }
             if (!allPanes) continue
             stop.status = "completed"
+            stop.completion = "frame-after-final-demand"
             stop.terminalAtNanos = atNanos
             stop.frameCommittedAtNanos = atNanos
             stop.frameToken = frameToken
         }
+        stops.values.filter { it.status == "pending" }.forEach(::completeIfDisplayed)
         expire(atNanos)
     }
 
@@ -663,6 +810,18 @@ internal class CanvasMeasurementRecorder(
         boundedAdd(tasks, evidence + mapOf("layer" to layer, "ownerId" to ownerId, "demandRevision" to demandRevision,
             "taskId" to taskId, "stage" to stage, "timestampNanos" to timestampNanos,
             "failureReason" to failureReason, "bytes" to bytes, "workClass" to workClass))
+    }
+
+    /** One finished [PageDemandProbe] pass. Its own overflow count keeps the contract's [overflowCount] at zero. */
+    @Synchronized fun pageDemand(value: Map<String, Any?>) {
+        if (pageDemands.size >= MAX_PAGE_DEMANDS) { pageDemands.removeFirst(); pageDemandOverflowCount++ }
+        pageDemands.addLast(value)
+    }
+
+    /** One [RenderResidencyProbe] event. Its own overflow count keeps the contract's [overflowCount] at zero. */
+    @Synchronized fun residency(value: Map<String, Any?>) {
+        if (residencyEvents.size >= MAX_RESIDENCY_EVENTS) { residencyEvents.removeFirst(); residencyOverflowCount++ }
+        residencyEvents.addLast(value)
     }
 
     @Synchronized fun workload(value: Map<String, Any?>) {
@@ -708,17 +867,65 @@ internal class CanvasMeasurementRecorder(
     /** Lifecycle evidence is fresh, identity-exact and fully covered, but not a HIGH verdict. */
     @Synchronized fun jointContentFrameAfter(atNanos: Long, expected: List<Map<String, Any?>>): Map<String, Any?>? {
         val frame = frames.values.lastOrNull { it.committedAtNanos != null } ?: return null
-        if (expected.isEmpty() || expected.map { it["ownerId"] }.toSet().size != expected.size ||
-            frame.drawnAtNanos < atNanos || (frame.committedAtNanos ?: 0L) < frame.drawnAtNanos) return null
-        if (expected.any { item -> frame.panes.none { pane ->
+        return frame.takeIf { contentFrameMatches(it, atNanos, expected) }?.asMap()
+    }
+    /** Why [jointContentFrameAfter] would reject the latest committed frame now (record-only; empty = accepted). */
+    @Synchronized fun latestContentFrameRejections(atNanos: Long, expected: List<Map<String, Any?>>): Map<String, Any?> {
+        val frame = frames.values.lastOrNull { it.committedAtNanos != null }
+        return mapOf("atNanos" to clock(), "frameToken" to frame?.frameToken,
+            "rejections" to (frame?.let { contentFrameRejections(it, atNanos, expected) } ?: mapOf("*" to "no-committed-frame")))
+    }
+    /** Every retained committed frame since [atNanos] that [jointContentFrameAfter] would accept, oldest first. */
+    @Synchronized fun jointContentFramesSince(atNanos: Long, expected: List<Map<String, Any?>>): List<Map<String, Any?>> =
+        frames.values.filter { it.committedAtNanos != null && contentFrameMatches(it, atNanos, expected) }.map { it.asMap() }
+    /**
+     * Every retained committed frame drawn since [atNanos], oldest first, accepted or not: `accepted` is what
+     * [jointContentFramesSince] would decide, and each pane says whether its identity is still the current one.
+     */
+    @Synchronized fun committedFramesSince(atNanos: Long, expected: List<Map<String, Any?>>): List<Map<String, Any?>> =
+        frames.values.filter { it.committedAtNanos != null && it.drawnAtNanos >= atNanos }.map { frame ->
+            val rejections = contentFrameRejections(frame, atNanos, expected)
+            frame.asMap() + mapOf("accepted" to rejections.isEmpty(), "rejections" to rejections,
+                "currentIdentityOwners" to frame.panes.filter { it.identity == identities[it.identity.ownerId] }
+                    .map { it.identity.ownerId },
+                "identityDiffs" to frame.panes.mapNotNull { pane ->
+                    identities[pane.identity.ownerId]?.takeIf { it != pane.identity }
+                        ?.let { pane.identity.ownerId to identityDiff(pane.identity, it) }
+                }.toMap())
+        }
+    private fun contentFrameMatches(frame: CanvasQualityFrame, atNanos: Long, expected: List<Map<String, Any?>>): Boolean =
+        contentFrameRejections(frame, atNanos, expected).isEmpty()
+    /** Expected owner -> the first rule its pane fails; "*" when the frame itself is ineligible. Empty = accepted. */
+    private fun contentFrameRejections(frame: CanvasQualityFrame, atNanos: Long, expected: List<Map<String, Any?>>): Map<String, String> {
+        if (expected.isEmpty() || expected.map { it["ownerId"] }.toSet().size != expected.size) return mapOf("*" to "expected-invalid")
+        if (frame.drawnAtNanos < atNanos) return mapOf("*" to "drawn-before")
+        if ((frame.committedAtNanos ?: 0L) < frame.drawnAtNanos) return mapOf("*" to "not-committed")
+        return expected.mapNotNull { item ->
+            val owner = item["ownerId"].toString()
+            val panes = frame.panes.filter { it.identity.ownerId == item["ownerId"] }
+            val reasons = panes.map { pane ->
                 val identity = pane.identity
-                identity.valid && identity == identities[identity.ownerId] &&
-                    identity.ownerId == item["ownerId"] && identity.noteId == item["noteId"] &&
-                    identity.branchId == item["branchId"] && identity.contentRevision == item["contentRevision"] &&
-                    pane.layers.size == 2 && pane.layers.map { it.layer }.toSet() == setOf("pdf", "ink") &&
-                    pane.layers.all { it.contentCovered }
-            } }) return null
-        return frame.asMap()
+                when {
+                    !identity.valid -> "identity-invalid"
+                    identity != identities[identity.ownerId] -> "identity-not-current"
+                    identity.noteId != item["noteId"] || identity.branchId != item["branchId"] -> "note-or-branch-mismatch"
+                    identity.contentRevision != item["contentRevision"] ->
+                        "content-revision-mismatch:${identity.contentRevision}!=${item["contentRevision"]}"
+                    pane.layers.size != 2 || pane.layers.map { it.layer }.toSet() != setOf("pdf", "ink") -> "layers-incomplete"
+                    !pane.layers.all { it.contentCovered } -> "content-not-covered"
+                    else -> null
+                }
+            }
+            when {
+                panes.isEmpty() -> owner to "pane-missing"
+                reasons.any { it == null } -> null
+                else -> owner to reasons.first()!!
+            }
+        }.toMap()
+    }
+    private fun identityDiff(from: CanvasMeasurementIdentity, to: CanvasMeasurementIdentity): Map<String, Any?> {
+        val a = from.asMap(); val b = to.asMap()
+        return b.filter { (key, value) -> a[key] != value }.mapValues { (key, value) -> listOf(a[key], value) }
     }
     @Synchronized fun jointHighComplete(): Boolean = frames.values.lastOrNull { it.committedAtNanos != null }?.let { frame ->
         identities.isNotEmpty() && identities.all { (owner, identity) -> frame.panes.any { it.identity.ownerId == owner && it.identity == identity && it.complete } }
@@ -728,7 +935,7 @@ internal class CanvasMeasurementRecorder(
         expire()
         return linkedMapOf(
             "schemaVersion" to 2, "fixtureVersion" to "joint-v1", "trajectoryVersion" to "input-v1",
-            "thresholdVersion" to "baseline-v1", "clock" to "elapsedRealtimeNanos",
+            "thresholdVersion" to "baseline-v1", "nearHighBoundary" to "exclusive-0.9", "clock" to "elapsedRealtimeNanos",
             "completionSignal" to "frameCommit", "minimumStopSamples" to 20,
             "thresholds" to mapOf("ordinaryHighFraction" to .995, "nearHighFraction" to .995,
                 "stopP95Nanos" to 100_000_000L, "stopMaxNanos" to 200_000_000L,
@@ -737,6 +944,9 @@ internal class CanvasMeasurementRecorder(
             "stops" to stops.values.map { it.asMap() }, "frames" to frames.values.map { it.asMap() },
             "tasks" to tasks.toList(), "workloads" to workloads.toList(), "overflowCount" to overflowCount,
             "coldViews" to coldViews.values.map { it.toMap() },
+            "pageDemands" to pageDemands.toList(), "pageDemandOverflowCount" to pageDemandOverflowCount,
+            "residencyEvents" to residencyEvents.toList(), "residencyOverflowCount" to residencyOverflowCount,
+            "renderDispatchCounts" to renderDispatchCounts.toMap(),
             "measurementCost" to mapOf("sampleCount" to sampleCount, "totalNanos" to totalCostNanos,
                 "maxNanos" to maxCostNanos, "retainedBytesEstimate" to
                     (frames.values.sumOf { 128L + it.panes.sumOf { pane -> 256L + pane.layers.size * 256L } } +
@@ -759,15 +969,17 @@ internal class CanvasMeasurementRecorder(
         frames.keys.retainAll(pendingTokens + listOfNotNull(lastCommitted) + awaitingCommit)
         frameCosts.keys.retainAll(frames.keys)
         tasks.clear()
+        pageDemands.clear()
+        residencyEvents.clear()
         workloads.clear()
         // The current mutable workload may still receive its observed content sample.
         if (currentWorkload.isNotEmpty()) workloads.addLast(currentWorkload)
         return result
     }
 
-    private fun terminateOwner(ownerId: String, status: String, reason: String) {
+    private fun terminateOwner(ownerId: String, status: String, reason: String, supersededBy: List<String>? = null) {
         stops.values.filter { it.status == "pending" && it.target.ownerId == ownerId }.forEach {
-            terminate(it, status, reason, clock())
+            terminate(it, status, reason, clock(), supersededBy)
         }
     }
     private fun activeColdView(ownerId: String) = activeColdViews[ownerId]?.let(coldViews::get)
@@ -793,10 +1005,12 @@ internal class CanvasMeasurementRecorder(
             "frameToken" to null, "terminalAtNanos" to null, "failureReason" to null, "status" to "pending"))
         activeColdViews[identity.ownerId] = id
     }
-    private fun terminate(stop: CanvasStopMeasurement, status: String, reason: String, time: Long) {
+    private fun terminate(stop: CanvasStopMeasurement, status: String, reason: String, time: Long,
+        supersededBy: List<String>? = null) {
         stop.status = status
         stop.terminalAtNanos = time
         stop.failureReason = reason
+        stop.supersededBy = supersededBy
     }
     private fun <T> boundedAdd(queue: ArrayDeque<T>, value: T) {
         if (queue.size >= capacity) { overflowCount++; queue.removeFirst() }

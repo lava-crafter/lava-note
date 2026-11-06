@@ -18,6 +18,7 @@ internal object ProfileCanvasAutomationBridge {
     fun persistenceWorkFailed() = persistenceOutcomes.failed()
     fun persistenceOutcomeSnapshot(): Map<String, Long> = persistenceOutcomes.snapshot()
     fun observePersistenceJob(job: kotlinx.coroutines.Job) {
+        com.lavacrafter.notes.performance.StartupStateObservation.observer?.event("persistence-job")
         persistenceJobs.incrementAndGet()
         persistenceOutcomes.observe(job) {
             persistenceJobs.decrementAndGet()
@@ -81,6 +82,7 @@ internal object ProfileCanvasAutomationBridge {
     fun branchLoadSnapshot(noteId: Long) = branchLoads.snapshot(noteId)
 
     fun attach(session: ProfileCanvasAutomationSession) {
+        com.lavacrafter.notes.performance.StartupStateObservation.observer?.event("canvas-attach")
         observeLifecycleReference("canvas-session", session)
         sessions[session.sessionId] = session
     }
@@ -91,6 +93,8 @@ internal object ProfileCanvasAutomationBridge {
 
     fun sessionsForNote(noteId: Long): List<ProfileCanvasAutomationSession> =
         sessions.values.filter { it.noteId == noteId }.sortedBy(ProfileCanvasAutomationSession::sessionId)
+
+    fun activeSessionCount(): Int = sessions.size
 
     fun clear() {
         sdkNativePointerObserver?.close()

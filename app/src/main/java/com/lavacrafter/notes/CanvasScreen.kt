@@ -180,9 +180,12 @@ import androidx.lifecycle.lifecycleScope
 import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
+import com.lavacrafter.notes.performance.PageDemandProbe
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -950,7 +953,11 @@ internal fun CanvasScreen(
         )
     }
 
-    val statusBarHeight = with(density) { WindowInsets.systemBars.asPaddingValues().calculateTopPadding().toPx() }
+    // Read the animated insets only when they are applied: a workspace pane discards them, and the
+    // read alone recomposes the canvas every frame while immersive bars hide (Phase 6 §93).
+    val statusBarHeight = if (!applySystemBarsInsets) 0f else {
+        with(density) { WindowInsets.systemBars.asPaddingValues().calculateTopPadding().toPx() }
+    }
     LaunchedEffect(statusBarHeight, applySystemBarsInsets) {
         statusBarHeightPx = if (applySystemBarsInsets) statusBarHeight else 0f
     }
@@ -1511,6 +1518,8 @@ internal fun CanvasScreen(
 
         val profileInputSnapshotProvider = remember(noteId) { java.util.concurrent.atomic.AtomicReference<((Boolean) -> Map<String, Any?>)?>(null) }
         val profileLastInputObservation = remember(noteId) { java.util.concurrent.atomic.AtomicReference<Map<String, Any?>>(emptyMap()) }
+        // Chrome drawn over the canvas swallows touches there; edit targets must avoid it.
+        val profileChromeBoundsInWindow = remember(noteId) { java.util.concurrent.atomic.AtomicReference<() -> List<RectF>>({ emptyList() }) }
         fun profileSurfaceBoundsInWindow(): RectF? {
             val view = persistentLayerHostRef.value?.takeIf { it.isAttachedToWindow && it.width > 0 && it.height > 0 } ?: return null
             val location = IntArray(2)
@@ -1562,7 +1571,8 @@ internal fun CanvasScreen(
                         if (layout == null || bounds == null) null else com.lavacrafter.notes.automation.visibleProfileEraseTarget(
                             drawingData, layout, CanvasViewportTransform(position.scale, 0f, 0f,
                                 screenOriginDocumentX = position.screenOriginDocumentX,
-                                screenOriginDocumentY = position.screenOriginDocumentY), bounds)
+                                screenOriginDocumentY = position.screenOriginDocumentY), bounds,
+                            obstructions = profileChromeBoundsInWindow.get().invoke())
                     },
                     hasStroke = { id ->
                         val lock = drawingData.lock.readLock()
@@ -1719,6 +1729,14 @@ internal fun CanvasScreen(
             topAnchorY = fastScrollTopAnchorPx,
         )
         if (ProfileCanvasAutomationBridge.enabled) {
+            val chromeInCanvas = listOfNotNull(toolbarBoundsPx, sidebarToggleBounds, canvasMoreBounds)
+            profileChromeBoundsInWindow.set {
+                val surface = profileSurfaceBoundsInWindow()
+                if (surface == null) emptyList() else chromeInCanvas.map { bounds ->
+                    RectF(surface.left + bounds.left, surface.top + bounds.top, surface.left + bounds.right, surface.top + bounds.bottom)
+                } + RectF(surface.left + fastScrollTrack.left, surface.top + fastScrollTrack.top,
+                    surface.left + fastScrollTrack.right, surface.top + fastScrollTrack.bottom)
+            }
             profileInputSnapshotProvider.set { includeContent ->
                 val position = viewportController.currentPreciseViewportPosition()
                 val surface = profileSurfaceBoundsInWindow()
@@ -1757,6 +1775,7 @@ internal fun CanvasScreen(
                     "lastViewportFlingEvidence" to touchNavigationController.profileLastFlingEvidence,
                     "flingStartCount" to viewportController.profileFlingStartCount,
                     "directTouchOverscroll" to viewportController.hasDirectTouchOverscroll(),
+                    "chromeBoundsInWindow" to profileChromeBoundsInWindow.get().invoke().map { listOf(it.left, it.top, it.right, it.bottom) },
                     "scrollbarThumb" to surface?.let { RectF(it.left + thumb.left, it.top + thumb.top, it.left + thumb.right, it.top + thumb.bottom) },
                     "scrollbarTrack" to surface?.let { RectF(it.left + fastScrollTrack.left, it.top + fastScrollTrack.top,
                         it.left + fastScrollTrack.right, it.top + fastScrollTrack.bottom) },
@@ -1950,59 +1969,87 @@ internal fun CanvasScreen(
         ) {
             val pageSession = retainedDocumentSession ?: return@LaunchedEffect
             if (noteLoading) return@LaunchedEffect
-            if (documentMotion == DocumentViewportMotion.FastFling) {
-                // Changing landing pages cancels this delay, so a fling does not materialize every
-                // page that merely passes through the viewport.
-                delay(120L)
-            }
-            while (true) {
-                // A stroke can be committed during either suspension. If so, flush and read
-                // again before replacing the live scene; panning need not be required to repair it.
-                val revisionAtStart = documentState.sceneContentRevision
-                persistenceController.flush().join()
-                val pins = buildMap<DocumentPagePinReason, Set<Long>> {
-                    if (canvasUiState.inProgressStrokeId != null) put(DocumentPagePinReason.Editing, visibleDemandPageIds)
-                    if (selectedPageIds.isNotEmpty()) put(DocumentPagePinReason.Selection, selectedPageIds)
-                    if (historyPinnedPageIds.isNotEmpty()) put(DocumentPagePinReason.UndoRedo, historyPinnedPageIds)
-                    if (persistenceController.pendingOperationCount.get() > 0) {
-                        put(DocumentPagePinReason.DirtyJournal, materializedPageIds)
+            val demandProbe = PageDemandProbe.start(mapOf(
+                "ownerId" to documentDemandOwnerId, "noteId" to noteId, "motion" to documentMotion.name,
+                "visiblePageCount" to visibleDemandPageIds.size,
+                "visibleNotMaterializedCount" to visibleDemandPageIds.count { it !in materializedPageIds },
+            ))
+            try {
+                if (documentMotion == DocumentViewportMotion.FastFling) {
+                    // Changing landing pages cancels this delay, so a fling does not read every page
+                    // that merely passes through the viewport. Pages already in memory cost no read
+                    // and must not stay blank meanwhile; a page evicted after this check only loads
+                    // without the delay, as a settled demand would.
+                    if (pageSession.servesFromMemory(visibleDemandPageIds + selectedPageIds + historyPinnedPageIds)) {
+                        demandProbe?.stage("fling-delay-skipped")
+                    } else {
+                        delay(120L)
+                        demandProbe?.stage("fling-delay-ended")
                     }
-                    if (pdfExport.inFlight) put(DocumentPagePinReason.Export, materializedPageIds)
                 }
-                val materialization = try {
-                    pageSession.updateDemand(
-                        DocumentPageDemand(
-                            ownerId = documentDemandOwnerId,
-                            visiblePageIds = visibleDemandPageIds,
-                            predictedLandingPageIds = visibleDemandPageIds,
-                            motion = documentMotion,
-                            pins = pins,
-                            adjacentPageCount = 1,
-                        ),
+                while (true) {
+                    // A stroke can be committed during either suspension. If so, flush and read
+                    // again before replacing the live scene; panning need not be required to repair it.
+                    val revisionAtStart = documentState.sceneContentRevision
+                    persistenceController.flush().join()
+                    demandProbe?.stage("flushed")
+                    val pins = buildMap<DocumentPagePinReason, Set<Long>> {
+                        if (canvasUiState.inProgressStrokeId != null) put(DocumentPagePinReason.Editing, visibleDemandPageIds)
+                        if (selectedPageIds.isNotEmpty()) put(DocumentPagePinReason.Selection, selectedPageIds)
+                        if (historyPinnedPageIds.isNotEmpty()) put(DocumentPagePinReason.UndoRedo, historyPinnedPageIds)
+                        if (persistenceController.pendingOperationCount.get() > 0) {
+                            put(DocumentPagePinReason.DirtyJournal, materializedPageIds)
+                        }
+                        if (pdfExport.inFlight) put(DocumentPagePinReason.Export, materializedPageIds)
+                    }
+                    val demand = DocumentPageDemand(
+                        ownerId = documentDemandOwnerId,
+                        visiblePageIds = visibleDemandPageIds,
+                        predictedLandingPageIds = visibleDemandPageIds,
+                        motion = documentMotion,
+                        pins = pins,
+                        adjacentPageCount = 1,
                     )
-                } catch (_: DocumentSessionClosedException) {
-                    // Session eviction can win the frame against disposal of this LaunchedEffect.
-                    return@LaunchedEffect
+                    val materialization = try {
+                        if (demandProbe == null) pageSession.updateDemand(demand)
+                        else withContext(demandProbe) { pageSession.updateDemand(demand) }
+                    } catch (_: DocumentSessionClosedException) {
+                        // Session eviction can win the frame against disposal of this LaunchedEffect.
+                        demandProbe?.finish("session-closed")
+                        return@LaunchedEffect
+                    }
+                    demandProbe?.stage("demand-returned")
+                    val changed = documentState.applyMaterializationIfCurrent(materialization, revisionAtStart)
+                    if (changed == null) {
+                        demandProbe?.stage("stale-retry")
+                        continue
+                    }
+                    if (BuildConfig.DEBUG) {
+                        DocumentPageDemandDebugDiagnostics.publish(
+                            noteId, visibleDemandPageIds,
+                            materialization.readyPages.mapTo(linkedSetOf()) { it.pageId }, documentMotion,
+                        )
+                    }
+                    if (changed) {
+                        // The scene can publish on the next frame, before a coalesced redraw callback.
+                        // Record the narrow scope now; any pending Full still wins the merge.
+                        session.historyRedrawScheduler.recordInvalidation(HistoryInvalidationScope.PageMaterialization)
+                        sceneCoordinator.invalidateContent()
+                        session.historyRedrawScheduler.requestRedraw(
+                            reason = "document-page-demand",
+                            invalidationScope = HistoryInvalidationScope.PageMaterialization,
+                        )
+                    }
+                    demandProbe?.finish(if (changed) "applied" else "unchanged",
+                        mapOf("readyPageCount" to materialization.readyPages.size))
+                    break
                 }
-                val changed = documentState.applyMaterializationIfCurrent(materialization, revisionAtStart)
-                    ?: continue
-                if (BuildConfig.DEBUG) {
-                    DocumentPageDemandDebugDiagnostics.publish(
-                        noteId, visibleDemandPageIds,
-                        materialization.readyPages.mapTo(linkedSetOf()) { it.pageId }, documentMotion,
-                    )
-                }
-                if (changed) {
-                    // The scene can publish on the next frame, before a coalesced redraw callback.
-                    // Record the narrow scope now; any pending Full still wins the merge.
-                    session.historyRedrawScheduler.recordInvalidation(HistoryInvalidationScope.PageMaterialization)
-                    sceneCoordinator.invalidateContent()
-                    session.historyRedrawScheduler.requestRedraw(
-                        reason = "document-page-demand",
-                        invalidationScope = HistoryInvalidationScope.PageMaterialization,
-                    )
-                }
-                break
+            } catch (cancelled: CancellationException) {
+                // A newer key (landing page, motion, materialized set) restarts this effect.
+                demandProbe?.finish("cancelled")
+                throw cancelled
+            } finally {
+                demandProbe?.finish("failed")
             }
         }
         DisposableEffect(retainedDocumentSession, documentDemandOwnerId) {
