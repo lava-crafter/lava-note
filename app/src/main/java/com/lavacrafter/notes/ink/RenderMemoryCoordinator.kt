@@ -55,6 +55,8 @@ object RenderMemoryCoordinator {
 
     internal fun allocatorOwnerUsage(context: Context): List<RenderMemoryAllocator.OwnerUsage> = allocator(context).ownerUsage()
 
+    internal fun allocatorStallDiagnostic(context: Context): Map<String, Any?> = allocator(context).stallDiagnostic()
+
     internal fun registerConsumer(
         context: Context,
         ownerId: String,

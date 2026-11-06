@@ -288,6 +288,38 @@ internal class RenderMemoryAllocator(
     }
 
     /**
+     * Read-only liveness evidence: who waits, who the admission head is, and how much of the granted
+     * memory the allocator could ask owners to reclaim. A frozen [generation] with a non-empty waiter
+     * list and a head that never retries is a lost wakeup; an empty eligible set with waiters is a
+     * genuine capacity deadlock.
+     */
+    fun stallDiagnostic(): Map<String, Any?> = synchronized(lock) {
+        fun owner(consumerId: Long) = consumers[consumerId]?.ownerId ?: "unregistered:$consumerId"
+        val head = firstEligibleWaiterLocked()
+        val reclaimable = leases.values.filter { it.request.reclaimable }
+        mapOf(
+            "generation" to generation,
+            "waiters" to waitingConsumers.map { (id, request) ->
+                mapOf("owner" to owner(id), "priority" to request.priority.name, "bytes" to request.bytes,
+                    "notifiedGeneration" to request.notifiedGeneration)
+            },
+            "headOwner" to head?.key?.let(::owner),
+            "headPriority" to head?.value?.priority?.name,
+            "headBytes" to head?.value?.bytes,
+            "pendingReclaimLeaseCount" to pendingReclaimLeaseIds.size,
+            "reclaimableBytes" to reclaimable.sumBytes { true },
+            "reclaimableBytesByPriority" to reclaimable.groupBy { it.request.priority.name }
+                .mapValues { (_, records) -> records.sumBytes { true } },
+            "nonReclaimableResidentBytes" to leases.values.sumBytes {
+                it.request.residency == Residency.RESIDENT && !it.request.reclaimable
+            },
+            "transientBytes" to leases.values.sumBytes { it.request.residency == Residency.TRANSIENT },
+            "ordinaryEffectiveCapBytes" to effectiveCapFor(Priority.SPECULATIVE),
+            "deniedCount" to deniedCount,
+        )
+    }
+
+    /**
      * Per-consumer usage for the pressure-ladder evidence (Phase 6 §109): which priority classes hold the
      * granted bytes, and whether the owner still publishes a working set (an inactive or hidden pane does not).
      */

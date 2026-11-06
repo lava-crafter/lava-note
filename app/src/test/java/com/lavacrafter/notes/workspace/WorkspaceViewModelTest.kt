@@ -89,6 +89,23 @@ class WorkspaceViewModelTest {
     }
 
     @Test
+    fun lateMathPageSelectionDoesNotPullAPaneBackFromCanvas() = runBlocking {
+        assertEquals(OpenNoteResult.Opened, viewModel.openNote(1L))
+        val target = MathEmbedReturnTarget(noteId = 1L, viewportCenterDocumentX = 250f, viewportCenterDocumentY = 300f)
+        fun currentView() = viewModel.state.value.tabs.values.single().persistedViewState
+
+        viewModel.openMath(ROOT_PANE_ID, 1L, target)
+        viewModel.showCanvas(ROOT_PANE_ID, 1L)
+        // The Math screen finishes loading its pages after the pane already left it.
+        viewModel.selectMathPage(ROOT_PANE_ID, 1L, 1L, 2L, target)
+        assertEquals(PaneDestination.Canvas, currentView().destination)
+
+        viewModel.openMath(ROOT_PANE_ID, 1L, target)
+        viewModel.selectMathPage(ROOT_PANE_ID, 1L, 1L, 2L, target)
+        assertEquals(PaneDestination.MathPage(1L, 2L, target), currentView().destination)
+    }
+
+    @Test
     fun closingTabRebasesViewportFlushOntoTabOpenedWhileSessionWriteIsSuspended() = runBlocking {
         assertEquals(OpenNoteResult.Opened, viewModel.openNote(1L))
         val firstTab = viewModel.state.value.tabs.values.single()

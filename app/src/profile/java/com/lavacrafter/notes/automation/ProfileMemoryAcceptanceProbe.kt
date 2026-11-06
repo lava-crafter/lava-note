@@ -217,6 +217,7 @@ internal class ProfileMemoryAcceptanceProbe(
             "allocator" to mapOf("capBytes" to allocator.capBytes, "grantedBytes" to allocator.grantedBytes,
                 "peakGrantedBytes" to allocator.peakGrantedBytes, "retiredBytes" to allocator.retiredBytes,
                 "leaseCount" to allocator.leaseCount, "generation" to allocator.generation),
+            "allocatorStall" to RenderMemoryCoordinator.allocatorStallDiagnostic(context),
             "allocationLifetime" to lifetime,
             "accountingCoherent" to accounting.coherent,
             "accountingSnapshotAttempts" to accounting.attempts,

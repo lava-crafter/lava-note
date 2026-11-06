@@ -710,7 +710,10 @@ class WorkspaceViewModel(
     }
     fun selectMathPage(paneId: PaneId, noteId: Long, workspaceId: Long, pageId: Long, target: MathEmbedReturnTarget?) {
         controller.updateViewState(paneId, noteId) {
-            it.copy(destination = PaneDestination.MathPage(workspaceId, pageId, target))
+            // The Math screen reports its page only after an asynchronous load. By then the pane may have
+            // already returned to the canvas; a late report must not pull it back.
+            if (it.destination !is PaneDestination.MathPage) it
+            else it.copy(destination = PaneDestination.MathPage(workspaceId, pageId, target))
         }
         publish()
     }

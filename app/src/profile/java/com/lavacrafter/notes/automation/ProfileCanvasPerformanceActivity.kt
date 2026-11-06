@@ -2134,9 +2134,27 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             extra: Map<String, Any?> = emptyMap()) {
             val frameValid = sessions.isEmpty() || awaitCurrentFrame(sessions)
             val identities = if (sessions.isEmpty()) emptyList() else frameIdentities
+            // Record-only (Phase 7 §17.62): a timed-out wait otherwise leaves no trace of why the latest
+            // committed frame was rejected or what each pane's coordinators were doing at that moment.
+            val timeoutEvidence = if (frameValid) emptyMap() else runCatching {
+                val current = identity(sessions)
+                withContext(Dispatchers.Main) {
+                    val measurement = CanvasPerformanceMetrics.measurement
+                    mapOf("frameTimeoutEvidence" to mapOf(
+                        "latestFrame" to measurement?.latestContentFrameRejections(requestedAtNanos, current),
+                        "committedFramesTail" to measurement?.committedFramesSince(requestedAtNanos, current)?.takeLast(2),
+                        "allocatorStall" to RenderMemoryCoordinator.allocatorStallDiagnostic(this@ProfileCanvasPerformanceActivity),
+                        "workspaceState" to workspaceViewModel.state.value.toString().take(8_000),
+                        "registeredSessions" to ProfileCanvasAutomationBridge.sessionsForNote(noteId).map { session ->
+                            mapOf("sessionId" to session.sessionId, "runtimeActive" to session.isRuntimeActiveOnMain(),
+                                "contentRevision" to session.contentRevision(), "readiness" to session.readinessSnapshot())
+                        },
+                    ))
+                }
+            }.getOrElse { mapOf("frameTimeoutEvidence" to mapOf("captureFailed" to it.javaClass.name)) }
             probe.checkpoint(valid && frameValid, identities, mapOf("inputState" to identities.map { it["inputState"] },
                 "requestedAtNanos" to requestedAtNanos, "commonFrame" to frameEvidence,
-                "measurementTraversalRequests" to traversalRequests) + extra)
+                "measurementTraversalRequests" to traversalRequests) + timeoutEvidence + extra)
             check(valid && frameValid) { "memory stage did not complete its real production action/current frame" }
         }
         suspend fun settle(sessions: List<ProfileCanvasAutomationSession>): Boolean {

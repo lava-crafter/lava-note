@@ -40,7 +40,11 @@ internal class HistoryRenderCoordinator(
             "allocatorAccountingScope" to "connected-controlled-pixel-storage;excludes-pdfium-internals-ink-meshes-gpu-other-native",
             "scratchBytes" to 0L, "scratchScope" to "output-padding-included;native-ink-meshes-excluded",
             "workerTile" to renderingKey?.let { com.lavacrafter.notes.performance.rasterKeyLabel(it) },
-            "workerStartedAtNanos" to renderingStartedAtNanos, "memoryOwnerId" to memoryOwnerId)
+            "workerStartedAtNanos" to renderingStartedAtNanos, "memoryOwnerId" to memoryOwnerId,
+            "liveness" to mapOf("allocatorBlockedKeyCount" to allocatorBlockedKeys.size,
+                "lastBudgetRetryGeneration" to lastBudgetRetryGeneration, "ownReleaseGeneration" to ownReleaseGeneration,
+                "degradedReason" to degradedState?.reason?.name, "queuedCount" to queue.size(),
+                "renderingKey" to renderingKey?.let { com.lavacrafter.notes.performance.rasterKeyLabel(it) }))
     }
 
     /** Measurement only (Phase 7 §17.51): where each key stands now, and its last admission/removal. */
