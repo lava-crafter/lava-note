@@ -368,7 +368,7 @@ internal class BaseHighInkHistoryRenderer(
             updateVectorPlans(captured, viewport, selected, mutationKind, mutationAnalysis)
             coordinator.measurementPublicationStage("history-vectors-built")
             preparedInkTileCount = demand?.visibleHigh?.count { request ->
-                request.page.chunkedStrokes().queryRegions(listOf(request.renderDocumentRect)).isNotEmpty()
+                request.page.chunkedStrokes().intersectsAny(request.renderDocumentRect)
             } ?: 0
             preparedViewport = viewport
             preparedStableScale = state.stableRenderScale
@@ -385,11 +385,13 @@ internal class BaseHighInkHistoryRenderer(
         val previous = preparedVectors
         val displayedKeys = coordinator.displayedHighKeys()
         preparedVectors = buildMap {
-            val sourcePages = if (mutationKind == HistoryMutationKind.APPEND) mutationSourceScene?.pages.orEmpty()
-                else emptyList()
-            (captured.pages + sourcePages).forEach { page ->
-                // Initialize the immutable ID lookup here too, never on the draw path.
-                page.strokesById
+            // Draws only ever look up plans for pages visible in this viewport (Phase 8B handoff
+            // from #137/#138): planning every page made each edit and each transition-time viewport
+            // change scale with document length instead of the screen.
+            val sourcePages = if (mutationKind == HistoryMutationKind.APPEND) {
+                mutationSourceScene?.let { HistoryTilePlanner.visiblePages(it, viewport) }.orEmpty()
+            } else emptyList()
+            (HistoryTilePlanner.visiblePages(captured, viewport) + sourcePages).forEach { page ->
                 val dirty = if (mutationKind.isRemovalRepair) mutationAnalysis?.dirtyBoundsByPageId?.get(page.identity.pageId)
                     .orEmpty() else emptyList()
                 val appendIds = if (page.identity.content == captured.identity) mutationAnalysis?.appendStrokeIds.orEmpty()
