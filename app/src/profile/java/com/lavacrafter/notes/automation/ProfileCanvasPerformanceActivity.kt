@@ -79,6 +79,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.json.JSONObject
@@ -426,7 +427,12 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                         appPreferences = appContainer.appPreferences,
                         brushController = appContainer.canvasBrushController,
                         noteDao = appContainer.noteDao,
-                        onPreviewPathUpdated = { _, _ -> },
+                        onPreviewPathUpdated = { id, result ->
+                            // Only this scenario needs the thumbnail published, as the app does.
+                            if (intent.getStringExtra("focusedKind") == "preview-regen-close") {
+                                lifecycleScope.launch { appContainer.publishPreview(id, result) }
+                            }
+                        },
                         onWorkspaceEmpty = {},
                         libraryViewModel = libraryViewModel,
                         pendingPlacementNoteIds = emptySet(),
@@ -443,6 +449,10 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             return
         }
 
+        if (intent.getStringExtra("focusedKind") == "preview-regen-close") {
+            runPreviewRegenClose(fixtures.jointNotes.first())
+            return
+        }
         if (overheadProbe) {
             val fixture = fixtures.jointNotes.last()
             val session = switchToSingleNote(fixture.noteId, requireLoadedStrokes = true)
@@ -1399,6 +1409,227 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         expected: Int,
         timeoutMs: Long,
     ): Boolean = awaitCondition(timeoutMs) { session.strokeCountOnMain() >= expected }
+
+    /**
+     * Phase 8 record section 6.2: closes a note while its stale preview regenerates and reads the closed gate.
+     * Close timing: as generation starts, 20 ms later, or as soon as a session registers (usually while the note
+     * is still loading), the last also without a stale marker as a control. Then the reopen checks. Evidence only.
+     */
+    private suspend fun runPreviewRegenClose(fixture: JointFixture) {
+        val noteId = fixture.noteId
+        val marker = NoteContentFileStore(applicationContext).previewStaleMarkerFile(noteId)
+        val previewFile = NoteContentFileStore(applicationContext).previewFile(noteId)
+        val lock = Any()
+        var started: CompletableDeferred<Long> = CompletableDeferred()
+        var ended: CompletableDeferred<Pair<Long, String>> = CompletableDeferred()
+        var generationsStarted = 0
+        val pageStarts = ArrayList<Long>()
+        val pageStartedAt = HashMap<Long, Pair<Long, Long>>()
+        val pageBuilds = ArrayList<Map<String, Long?>>()
+        var lastPageFinished = 0L
+        val activePages = HashSet<Long>()
+        val activeRenderers = HashSet<Long>()
+        var nextTicket = 1L
+        com.lavacrafter.notes.performance.PreviewGenerationDiagnostics.observer = { id, stage ->
+            if (id == noteId) synchronized(lock) {
+                val now = SystemClock.elapsedRealtimeNanos()
+                if (stage == "started") { generationsStarted++; started.complete(now) } else ended.complete(now to stage)
+            }
+        }
+        com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer =
+            object : com.lavacrafter.notes.performance.NativeConstructionDiagnosticSink {
+                override fun pageStarted(noteId: Long, branchId: String, pageId: Long): Long = synchronized(lock) {
+                    pageStarts += SystemClock.elapsedRealtimeNanos()
+                    nextTicket++.also { ticket ->
+                        activePages += ticket
+                        pageStartedAt[ticket] = pageId to SystemClock.elapsedRealtimeNanos()
+                    }
+                }
+                override fun pageFinished(ticket: Long, rebuiltStrokes: Int, failed: Boolean, cancelled: Boolean) {
+                    synchronized(lock) {
+                        activePages -= ticket
+                        lastPageFinished = SystemClock.elapsedRealtimeNanos()
+                        val (pageId, startedAt) = pageStartedAt.remove(ticket) ?: (null to null)
+                        pageBuilds += mapOf("pageId" to pageId, "startedAt" to startedAt, "finishedAt" to lastPageFinished,
+                            "strokes" to rebuiltStrokes.toLong(), "failed" to (if (failed) 1L else 0L),
+                            "cancelled" to (if (cancelled) 1L else 0L))
+                    }
+                }
+                override fun rendererCreated(kind: String): Long = synchronized(lock) { nextTicket++.also { activeRenderers += it } }
+                override fun rendererClosed(ticket: Long) { synchronized(lock) { activeRenderers -= ticket } }
+            }
+        fun armGeneration() = synchronized(lock) {
+            started = CompletableDeferred()
+            ended = CompletableDeferred()
+            generationsStarted = 0
+        }
+        var inFlightAtClose = false
+        /** Returns when the close actually ran on the main thread, which may be long after it was asked for. */
+        suspend fun close(): Long {
+            val invokedAt = withContext(Dispatchers.Main) {
+                val at = SystemClock.elapsedRealtimeNanos()
+                inFlightAtClose = synchronized(lock) { started.isCompleted && !ended.isCompleted }
+                val state = workspaceViewModel.state.value
+                state.tabs.values.mapNotNull { tab ->
+                    state.panes.values.firstOrNull { tab.tabId in it.tabIds }?.let { pane ->
+                        WorkspaceTabRef(state.workspaceId, pane.paneId, tab.tabId, tab.noteId)
+                    }
+                }.forEach(workspaceViewModel::close)
+                at
+            }
+            check(awaitCondition(15_000) {
+                ProfileCanvasAutomationBridge.sessionsForNote(noteId).isEmpty() &&
+                    RenderMemoryCoordinator.allocatorSnapshot(this).grantedBytes == 0L &&
+                    ProfileCanvasAutomationBridge.pendingPersistenceJobs() == 0 &&
+                    RenderAllocationProbe.snapshot()["actualAllocatedBytes"] == 0L
+            }) { "close did not physically release controlled resources" }
+            check(ProfileCanvasAutomationBridge.persistenceOutcomeSnapshot().values.all { it == 0L }) {
+                "observed production persistence failure/cancellation"
+            }
+            return invokedAt
+        }
+        suspend fun open(panes: Int) {
+            withContext(Dispatchers.Main) {
+                check(workspaceViewModel.openStandaloneNote(noteId) != OpenNoteResult.MaxDocuments)
+                for (pane in 2..panes) {
+                    val target = workspaceViewModel.state.value.focusedPaneId
+                    check(SplitDirection.entries.firstNotNullOfOrNull { direction ->
+                        workspaceViewModel.splitPaneWithNote(target, direction, noteId)
+                    } != null) { "could not create pane $pane" }
+                }
+            }
+        }
+        suspend fun previewState() = withContext(Dispatchers.IO) {
+            val note = requireNotNull(AppDatabase.getDatabase(applicationContext).noteDao().getNoteById(noteId))
+            mapOf("previewPath" to note.previewPath, "previewRevision" to note.previewRevision,
+                "markerExists" to marker.exists(), "previewBytes" to previewFile.length(),
+                "previewModifiedMs" to previewFile.lastModified())
+        }
+        suspend fun awaitPublished(afterRevision: Long): Boolean = awaitCondition(10_000) {
+            (previewState()["previewRevision"] as Long) > afterRevision
+        }
+        suspend fun awaitLoadedStrokes(): Int {
+            val sessions = awaitReadySessions(noteId, 1, minimumStrokeCount = 1)
+            return sessions.first().strokeCountOnMain()
+        }
+        val evidence = linkedMapOf<String, Any?>("contract" to "preview-regen-close-v2", "noteId" to noteId,
+            "fixture" to fixtureCatalog[noteId])
+        try {
+            withContext(Dispatchers.Main) {
+                val state = workspaceViewModel.state.value
+                state.tabs.values.mapNotNull { tab ->
+                    state.panes.values.firstOrNull { tab.tabId in it.tabIds }?.let { pane ->
+                        WorkspaceTabRef(state.workspaceId, pane.paneId, tab.tabId, tab.noteId)
+                    }
+                }.forEach(workspaceViewModel::close)
+            }
+            check(awaitCondition(30_000) { RenderMemoryCoordinator.allocatorSnapshot(this).grantedBytes == 0L }) {
+                "initial note did not close"
+            }
+
+            // A missing preview goes through the same backfill path.
+            armGeneration()
+            val beforeMissing = previewState()
+            open(1)
+            val missingStarted = withTimeoutOrNull(60_000L) { started.await() } != null
+            val missingEnded = withTimeoutOrNull(60_000L) { ended.await() }
+            val missingDurationNanos = if (missingStarted && missingEnded != null) missingEnded.first - started.await() else null
+            val missingPublished = awaitPublished(beforeMissing["previewRevision"] as Long)
+            close()
+            evidence["missingPreview"] = mapOf("before" to beforeMissing, "started" to missingStarted,
+                "outcome" to missingEnded?.second, "durationNanos" to missingDurationNanos,
+                "published" to missingPublished, "after" to previewState())
+
+            val plan = if (intent.getBooleanExtra("previewRegenDiagnostic", false)) buildList {
+                repeat(60) { add("at-start" to 3) }
+                listOf(500, 1000, 1500, 2000).forEach { delayMs -> repeat(10) { add("timed-no-marker-$delayMs" to 3) } }
+            }.shuffled(java.util.Random(9)) else buildList {
+                repeat(70) { add("at-start" to 1) }
+                repeat(20) { add("at-start" to 3) }
+                repeat(10) { add("start-plus-20ms" to 1) }
+                repeat(10) { add("at-session" to 1) }
+                repeat(10) { add("at-session" to 3) }
+                repeat(5) { add("at-session-no-marker" to 1) }
+                repeat(5) { add("at-session-no-marker" to 3) }
+            }.shuffled(java.util.Random(8))
+            val cycles = ArrayList<Map<String, Any?>>()
+            for ((cycle, step) in plan.withIndex()) {
+                val (mode, panes) = step
+                armGeneration()
+                val pagesBefore = synchronized(lock) { pageBuilds.clear(); pageStarts.size }
+                val stale = !mode.contains("no-marker")
+                withContext(Dispatchers.IO) { if (stale) { marker.parentFile?.mkdirs(); marker.createNewFile() } else marker.delete() }
+                open(panes)
+                when (mode) {
+                    "at-start", "start-plus-20ms" -> {
+                        check(withTimeoutOrNull(60_000L) { started.await() } != null) { "generation did not start, cycle $cycle" }
+                        if (mode == "start-plus-20ms") delay(20L)
+                    }
+                    else -> {
+                        check(awaitCondition(30_000) {
+                            ProfileCanvasAutomationBridge.sessionsForNote(noteId).isNotEmpty()
+                        }) { "no session registered" }
+                        if (mode.startsWith("timed-")) delay(mode.substringAfterLast('-').toLong())
+                    }
+                }
+                val invokedAt = close()
+                val closedAt = SystemClock.elapsedRealtimeNanos()
+                val resourcesReleased = awaitCondition(5_000) {
+                    synchronized(lock) { activePages.isEmpty() && activeRenderers.isEmpty() }
+                }
+                val generationEnd = if (synchronized(lock) { started.isCompleted }) withTimeoutOrNull(15_000L) { ended.await() } else null
+                delay(300L)
+                val snapshot = synchronized(lock) {
+                    mapOf("pageBuildsStartedAfterClose" to pageStarts.drop(pagesBefore).count { it > invokedAt },
+                        "activePages" to activePages.size, "activeRenderers" to activeRenderers.size,
+                        "generationsStarted" to generationsStarted,
+                        "lastPageFinishedAfterCloseNanos" to (lastPageFinished - invokedAt).coerceAtLeast(0L),
+                        "pageBuildsAfterClose" to pageBuilds.filter { (it["startedAt"] ?: 0L) > invokedAt }.map { build ->
+                            build + mapOf("startedAfterCloseNanos" to (build["startedAt"] ?: 0L) - invokedAt)
+                        })
+                }
+                cycles += snapshot + mapOf("cycle" to cycle, "panes" to panes, "mode" to mode,
+                    "inFlightAtClose" to inFlightAtClose, "outcome" to generationEnd?.second,
+                    "closeWaitNanos" to closedAt - invokedAt,
+                    "generationEndAfterCloseNanos" to generationEnd?.let { it.first - invokedAt },
+                    "resourcesReleased" to resourcesReleased,
+                    "markerAfter" to withContext(Dispatchers.IO) { marker.exists() })
+            }
+            evidence["cycles"] = cycles
+
+            // Reopen and let it finish: the marker clears, the preview is republished, the content is whole.
+            withContext(Dispatchers.IO) { marker.parentFile?.mkdirs(); marker.createNewFile() }
+            armGeneration()
+            val beforeRepair = previewState()
+            open(1)
+            val repairEnded = withTimeoutOrNull(60_000L) { started.await(); ended.await() }
+            val repairPublished = awaitPublished(beforeRepair["previewRevision"] as Long)
+            val strokes = awaitLoadedStrokes()
+            close()
+            evidence["repair"] = mapOf("before" to beforeRepair, "outcome" to repairEnded?.second,
+                "published" to repairPublished, "loadedStrokes" to strokes, "after" to previewState())
+
+            // A current preview: nothing more to generate.
+            armGeneration()
+            open(1)
+            awaitLoadedStrokes()
+            delay(3_000L)
+            val extra = synchronized(lock) { generationsStarted }
+            close()
+            evidence["currentPreview"] = mapOf("generationsStarted" to extra, "after" to previewState())
+            evidence["persistenceOutcomes"] = ProfileCanvasAutomationBridge.persistenceOutcomeSnapshot()
+        } finally {
+            com.lavacrafter.notes.performance.PreviewGenerationDiagnostics.observer = null
+            com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer = null
+        }
+        val file = File(requireNotNull(getExternalFilesDir(null)), "preview-regen-close-$runId.json")
+        withContext(Dispatchers.IO) {
+            val temporary = File(file.parentFile, file.name + ".tmp")
+            temporary.writeText(JSONObject(evidence.toMap()).toString())
+            check(temporary.renameTo(file)) { "Cannot publish preview regeneration evidence" }
+        }
+        event("measurement-focused-complete", mapOf("measurementPath" to file.absolutePath, "kind" to "preview-regen-close"))
+    }
 
     private suspend fun awaitCondition(timeoutMs: Long, condition: suspend () -> Boolean): Boolean {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs

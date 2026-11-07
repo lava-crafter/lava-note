@@ -20,6 +20,7 @@ internal data class CanvasLoadResult(
     val savedCanvasPageHeight: Float?,
     val pendingOperationCount: Int,
     val previewMissing: Boolean,
+    val previewStale: Boolean = false,
     val contentLoaded: Boolean,
 )
 
@@ -110,6 +111,7 @@ internal class CanvasLoadController(
             savedCanvasPageHeight = savedCanvasPageHeight,
             pendingOperationCount = loadResult.pendingOperationCount,
             previewMissing = noteEntity?.previewPath == null,
+            previewStale = contentLoaded && contentRepository.isPreviewStale(noteId),
             contentLoaded = contentLoaded,
         )
     }

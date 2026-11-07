@@ -25,9 +25,11 @@ internal class HistoryRenderCoordinator(
     private val onResourceReady: (HistoryResourceReady) -> Unit = {},
     private val memoryAllocator: RenderMemoryAllocator? = null,
     private val memoryOwnerId: String = "history-test-${OWNER_SEQUENCE.incrementAndGet()}",
+    residencyRecorder: () -> com.lavacrafter.notes.performance.CanvasMeasurementRecorder? =
+        { com.lavacrafter.notes.performance.CanvasPerformanceMetrics.measurement },
 ) : AutoCloseable {
     private val probe = RenderTaskProbe("ink", memoryOwnerId)
-    private val residency = com.lavacrafter.notes.performance.RenderResidencyProbe("ink", { probe.ownerId })
+    private val residency = com.lavacrafter.notes.performance.RenderResidencyProbe("ink", { probe.ownerId }, residencyRecorder)
     private var renderingStartedAtNanos: Long? = null
 
     fun setMeasurementOwner(ownerId: String) { probe.ownerId = ownerId }
@@ -475,26 +477,30 @@ internal class HistoryRenderCoordinator(
         residency.cause("clear-demand")
         synchronized(lock) {
             if (closed) return
-            invalidateDemandRevisionLocked()
-            shownBeforeClearKeys = shownBeforeClearKeys + protectedHighKeysLocked() + protectedBaseKeysLocked()
-            currentDemand = null
-            displayProtectedKeys = emptySet()
-            displayedCurrentHighKeys = emptySet()
-            locallyBlockedKeys.clear()
-            queue.clear()
-            failures.clear()
-            committedHighKeys = emptySet()
-            fallbackHighKeys = emptySet()
-            mutationDirtyTargetKeys = emptySet()
-            mutationTransitionKind = HistoryMutationKind.NONE
-            continuityBaseKeys = emptySet()
-            allocatorBlockedKeys.clear()
-            degradedState = null
-            renderGeneration += 1L
-            retagResidentLeasesLocked()
-            refreshPresentationIndexLocked()
-            memoryConsumer?.clearWorkingSet()
+            clearDemandLocked()
         }
+    }
+
+    private fun clearDemandLocked() {
+        invalidateDemandRevisionLocked()
+        shownBeforeClearKeys = shownBeforeClearKeys + protectedHighKeysLocked() + protectedBaseKeysLocked()
+        currentDemand = null
+        displayProtectedKeys = emptySet()
+        displayedCurrentHighKeys = emptySet()
+        locallyBlockedKeys.clear()
+        queue.clear()
+        failures.clear()
+        committedHighKeys = emptySet()
+        fallbackHighKeys = emptySet()
+        mutationDirtyTargetKeys = emptySet()
+        mutationTransitionKind = HistoryMutationKind.NONE
+        continuityBaseKeys = emptySet()
+        allocatorBlockedKeys.clear()
+        degradedState = null
+        renderGeneration += 1L
+        retagResidentLeasesLocked()
+        refreshPresentationIndexLocked()
+        memoryConsumer?.clearWorkingSet()
     }
 
     fun snapshot(): HistoryCoordinatorSnapshot {
@@ -543,7 +549,7 @@ internal class HistoryRenderCoordinator(
                 -> {
                     val keptHigh = protectedHighKeysLocked() + shownBeforeClearKeys.filterIsInstance<HistoryHighKey>()
                     val keptBase = protectedBaseKeysLocked() + shownBeforeClearKeys.filterIsInstance<HistoryBaseKey>()
-                    clearDemand()
+                    clearDemandLocked()
                     shownBeforeClearKeys = keptHigh + keptBase
                     highCache.trimToBytes(0L, protectedKeys = keptHigh)
                     baseCache.trimToBytes(0L, protectedKeys = keptBase)

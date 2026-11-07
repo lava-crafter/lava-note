@@ -972,12 +972,8 @@ internal fun CanvasScreen(
         defaultCanvasPageHeight = defaultCanvasConfig.dimensions?.height?.toFloat(),
         clearFinishedStrokeHandoff = ::clearFinishedStrokeHandoff,
         refreshMissingPreview = { loadResult ->
-            if (
-                loadResult.contentLoaded &&
-                loadResult.previewMissing &&
-                missingPreviewBackfillSession.shouldRefresh(activeBranchId, loadResult)
-            ) {
-                persistenceController.refreshPreviewForBranch(activeBranchId, "missing-preview-backfill")
+            if (missingPreviewBackfillSession.shouldRefresh(activeBranchId, loadResult)) {
+                persistenceController.refreshDerivedPreview(activeBranchId, "preview-backfill")
             }
         },
         onLoadingChanged = { noteLoading = it },

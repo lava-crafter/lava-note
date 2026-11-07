@@ -2,6 +2,7 @@ package com.lavacrafter.notes.ink.history
 
 import android.graphics.Bitmap
 import com.lavacrafter.notes.ink.RenderMemoryAllocator
+import com.lavacrafter.notes.performance.CanvasMeasurementRecorder
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -514,6 +515,37 @@ class HistoryRenderCoordinatorTest {
             assertEquals("returning reuses the kept tile", 2, rasterizer.callCount.get())
         } finally {
             coordinator.close()
+        }
+    }
+
+    @Test
+    fun hiddenAndBackgroundTrimsAttributeEvictionsToMemoryPressure() {
+        listOf(
+            android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
+            android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
+        ).forEach { level ->
+            val recorder = CanvasMeasurementRecorder(clock = { 0L })
+            val coordinator = HistoryRenderCoordinator(
+                FakeRasterizer(), 1_024L * 1_024L, 1_024L * 1_024L, residencyRecorder = { recorder },
+            )
+            val offscreen = highRequest(content, 1)
+            val visible = highRequest(content, 0)
+            try {
+                coordinator.publishDemand(demand(1L, listOf(offscreen)))
+                assertTrue(eventually { coordinator.committedHighKeys() == setOf(offscreen.key) })
+                coordinator.publishDemand(demand(2L, listOf(visible)))
+                assertTrue(eventually { coordinator.committedHighKeys() == setOf(visible.key) })
+
+                coordinator.trimMemory(level)
+
+                assertNull(coordinator.getHigh(offscreen.key as HistoryHighKey))
+                @Suppress("UNCHECKED_CAST")
+                val removed = (recorder.snapshot()["residencyEvents"] as List<Map<String, Any?>>)
+                    .filter { it["event"] == "removed" }
+                assertEquals(listOf("memory-pressure:$level"), removed.map { it["cause"] })
+            } finally {
+                coordinator.close()
+            }
         }
     }
 

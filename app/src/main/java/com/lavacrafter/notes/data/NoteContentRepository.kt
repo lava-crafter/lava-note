@@ -413,7 +413,11 @@ class NoteContentRepository(
         widgets: List<MathWidget>,
     ) = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            mathWorkspaceService.saveMathWorkspaceContent(noteId, workspaceId, workspacePageId, widgets)
+            // The preview follows separately and can be retired with the note; say so before the write.
+            // Viewport-only saves keep the widgets and get no preview refresh, so they must not mark it.
+            mathWorkspaceService.saveMathWorkspaceContent(noteId, workspaceId, workspacePageId, widgets) { widgetsChanged ->
+                if (widgetsChanged) markPreviewStaleLocked(noteId)
+            }
         }
     }
 
@@ -704,20 +708,55 @@ class NoteContentRepository(
         branchId: String,
         operation: String,
         previewContent: NotePreviewContent,
-    ): NotePreviewGenerationResult = try {
-        previewGenerator.generate(noteId, previewContent).also { result ->
-            when (result) {
-                is NotePreviewGenerationResult.Generated,
-                NotePreviewGenerationResult.Empty -> Unit
-                is NotePreviewGenerationResult.Failed -> {
-                    android.util.Log.w(TAG, "generatePreview for $operation failed noteId=$noteId branchId=$branchId", result.cause)
+    ): NotePreviewGenerationResult {
+        val diagnostic = com.lavacrafter.notes.performance.PreviewGenerationDiagnostics.observer
+        diagnostic?.invoke(noteId, "started")
+        var outcome = "cancelled"
+        return try {
+            previewGenerator.generate(noteId, previewContent).also { result ->
+                when (result) {
+                    is NotePreviewGenerationResult.Generated,
+                    NotePreviewGenerationResult.Empty -> {
+                        clearPreviewStaleLocked(noteId)
+                        outcome = "completed"
+                    }
+                    is NotePreviewGenerationResult.Failed -> {
+                        outcome = "failed"
+                        android.util.Log.w(TAG, "generatePreview for $operation failed noteId=$noteId branchId=$branchId", result.cause)
+                    }
                 }
             }
+        } catch (error: Throwable) {
+            if (error is java.util.concurrent.CancellationException) throw error
+            outcome = "failed"
+            android.util.Log.w(TAG, "generatePreview for $operation failed noteId=$noteId branchId=$branchId", error)
+            NotePreviewGenerationResult.Failed(error)
+        } finally {
+            diagnostic?.invoke(noteId, outcome)
         }
-    } catch (error: Throwable) {
-        if (error is java.util.concurrent.CancellationException) throw error
-        android.util.Log.w(TAG, "generatePreview for $operation failed noteId=$noteId branchId=$branchId", error)
-        NotePreviewGenerationResult.Failed(error)
+    }
+
+    override suspend fun isPreviewStale(noteId: Long): Boolean = withContext(Dispatchers.IO) {
+        fileStore.previewStaleMarkerFile(noteId).exists()
+    }
+
+    /** A preview is derived data: failing to record that it is stale must not fail the content write. */
+    private fun markPreviewStaleLocked(noteId: Long) {
+        val marker = fileStore.previewStaleMarkerFile(noteId)
+        if (marker.exists()) return
+        try {
+            writeDurableMarker(marker)
+        } catch (error: IOException) {
+            android.util.Log.w(TAG, "Cannot mark preview stale noteId=$noteId", error)
+        }
+    }
+
+    private fun clearPreviewStaleLocked(noteId: Long) {
+        try {
+            clearDurableMarker(fileStore.previewStaleMarkerFile(noteId))
+        } catch (error: IOException) {
+            android.util.Log.w(TAG, "Cannot clear stale preview marker noteId=$noteId", error)
+        }
     }
 
     override suspend fun appendAdd(noteId: Long, stroke: Stroke) {
@@ -817,7 +856,14 @@ class NoteContentRepository(
         }
     }
 
-    override suspend fun refreshPreview(noteId: Long, branchId: String): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
+    override suspend fun refreshPreview(noteId: Long, branchId: String): NotePreviewGenerationResult =
+        refreshPreview(noteId, branchId) {}
+
+    override suspend fun refreshPreview(
+        noteId: Long,
+        branchId: String,
+        onCommitted: (NotePreviewGenerationResult) -> Unit,
+    ): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
         val previewContext = currentCoroutineContext()
         mutexFor(noteId).withLock {
             previewContext.ensureActive()
@@ -850,6 +896,10 @@ class NoteContentRepository(
                     mathWidgets = branchMathEmbedStore.readWidgets(noteId, branchId),
                 ),
             )
+        }.also { result ->
+            // No suspension since the write: withContext may still discard the result on return if the
+            // caller was cancelled, so hand it over here.
+            if (result !is NotePreviewGenerationResult.Failed) onCommitted(result)
         }
     }
 
