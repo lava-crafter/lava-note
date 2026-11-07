@@ -83,8 +83,9 @@ internal class MathWorkspaceService(
         workspaceId: Long,
         workspacePageId: Long,
         widgets: List<MathWidget>,
+        beforeWrite: (widgetsChanged: Boolean) -> Unit = {},
     ) {
-        sharedContentStore.writeWorkspacePageWidgets(noteId, workspaceId, workspacePageId, widgets)
+        sharedContentStore.writeWorkspacePageWidgets(noteId, workspaceId, workspacePageId, widgets, beforeWrite)
     }
 
     suspend fun deleteMathWorkspace(

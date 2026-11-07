@@ -521,7 +521,11 @@ class CanvasPersistenceControllerTest {
     fun derivedPreviewStopsWithItsCallerWithoutReportingFailureOrPublishing() = runBlocking {
         val started = CompletableDeferred<Unit>()
         val repository = object : DocumentSource by RecordingDocumentSource() {
-            override suspend fun refreshPreview(noteId: Long, branchId: String): NotePreviewGenerationResult {
+            override suspend fun refreshPreview(
+                noteId: Long,
+                branchId: String,
+                onCommitted: (NotePreviewGenerationResult) -> Unit,
+            ): NotePreviewGenerationResult {
                 started.complete(Unit)
                 awaitCancellation()
             }
@@ -538,6 +542,35 @@ class CanvasPersistenceControllerTest {
         assertTrue(caller.isCancelled)
         assertEquals(0, failures)
         assertTrue(published.isEmpty())
+    }
+
+    @Test
+    fun derivedPreviewCancelledAfterTheWriteIsStillPublished() = runBlocking {
+        val generated = NotePreviewGenerationResult.Generated("/preview.png")
+        val committed = CompletableDeferred<Unit>()
+        val repository = object : DocumentSource by RecordingDocumentSource() {
+            override suspend fun refreshPreview(
+                noteId: Long,
+                branchId: String,
+                onCommitted: (NotePreviewGenerationResult) -> Unit,
+            ): NotePreviewGenerationResult {
+                onCommitted(generated)
+                committed.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        var failures = 0
+        val published = mutableListOf<NotePreviewGenerationResult>()
+        val controller = controller(repository, FakePersistenceCallbackDispatcher(),
+            onPreviewPathUpdated = published::add, onPersistenceFailure = { failures++ })
+        val caller = launch(Dispatchers.Unconfined) { controller.refreshDerivedPreview("main", "close") }
+        committed.await()
+
+        caller.cancelAndJoin()
+
+        assertTrue(caller.isCancelled)
+        assertEquals(0, failures)
+        assertEquals(listOf<NotePreviewGenerationResult>(generated), published)
     }
 
     @Test

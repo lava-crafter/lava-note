@@ -239,37 +239,49 @@ internal class CanvasPersistenceController(
 
     /**
      * Runs in the caller, so closing the note cancels it: a backfill must not outlive the note and
-     * rebuild a page after close. Cancelled work leaves the preview to be repaired on the next load.
+     * rebuild a page after close. Work cancelled before the write leaves the preview to be repaired on
+     * the next load; work cancelled after it is still published.
      */
     suspend fun refreshDerivedPreview(branchId: String, reason: String) = refreshPreviewWork(branchId, reason)
 
     private suspend fun refreshPreviewWork(branchId: String, reason: String) {
+        // Captured once the preview is on disk and published in finally on this caller's thread: a close
+        // that cancels the caller after the write must still update the library, because the stale
+        // marker is already cleared and the next load would not regenerate it.
+        var committed: NotePreviewGenerationResult? = null
         try {
-            when (val result = contentRepository.refreshPreview(noteId, branchId)) {
-                is NotePreviewGenerationResult.Generated,
-                NotePreviewGenerationResult.Empty,
-                -> onPreviewPathUpdated(result)
-
-                is NotePreviewGenerationResult.Failed -> {
-                    onPersistenceFailure()
-                    android.util.Log.e(
-                        "CanvasScreen",
-                        "preview refresh failed noteId=$noteId branchId=$branchId reason=$reason",
-                        result.cause,
-                    )
-                }
+            val result = contentRepository.refreshPreview(noteId, branchId) { committed = it }
+            if (result is NotePreviewGenerationResult.Failed) {
+                onPersistenceFailure()
+                android.util.Log.e(
+                    "CanvasScreen",
+                    "preview refresh failed noteId=$noteId branchId=$branchId reason=$reason",
+                    result.cause,
+                )
             }
         } catch (throwable: Throwable) {
             if (throwable is java.util.concurrent.CancellationException) {
                 throw throwable
             }
-            onPersistenceFailure()
-            android.util.Log.e(
-                "CanvasScreen",
-                "preview refresh failed noteId=$noteId branchId=$branchId reason=$reason",
-                throwable,
-            )
+            reportPreviewFailure(branchId, reason, throwable)
+        } finally {
+            committed?.let { result ->
+                try {
+                    onPreviewPathUpdated(result)
+                } catch (throwable: Throwable) {
+                    reportPreviewFailure(branchId, reason, throwable)
+                }
+            }
         }
+    }
+
+    private fun reportPreviewFailure(branchId: String, reason: String, throwable: Throwable) {
+        onPersistenceFailure()
+        android.util.Log.e(
+            "CanvasScreen",
+            "preview refresh failed noteId=$noteId branchId=$branchId reason=$reason",
+            throwable,
+        )
     }
 
     fun compactNow(): Job? {

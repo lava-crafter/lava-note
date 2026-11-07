@@ -414,8 +414,10 @@ class NoteContentRepository(
     ) = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             // The preview follows separately and can be retired with the note; say so before the write.
-            markPreviewStaleLocked(noteId)
-            mathWorkspaceService.saveMathWorkspaceContent(noteId, workspaceId, workspacePageId, widgets)
+            // Viewport-only saves keep the widgets and get no preview refresh, so they must not mark it.
+            mathWorkspaceService.saveMathWorkspaceContent(noteId, workspaceId, workspacePageId, widgets) { widgetsChanged ->
+                if (widgetsChanged) markPreviewStaleLocked(noteId)
+            }
         }
     }
 
@@ -854,7 +856,14 @@ class NoteContentRepository(
         }
     }
 
-    override suspend fun refreshPreview(noteId: Long, branchId: String): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
+    override suspend fun refreshPreview(noteId: Long, branchId: String): NotePreviewGenerationResult =
+        refreshPreview(noteId, branchId) {}
+
+    override suspend fun refreshPreview(
+        noteId: Long,
+        branchId: String,
+        onCommitted: (NotePreviewGenerationResult) -> Unit,
+    ): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
         val previewContext = currentCoroutineContext()
         mutexFor(noteId).withLock {
             previewContext.ensureActive()
@@ -887,6 +896,10 @@ class NoteContentRepository(
                     mathWidgets = branchMathEmbedStore.readWidgets(noteId, branchId),
                 ),
             )
+        }.also { result ->
+            // No suspension since the write: withContext may still discard the result on return if the
+            // caller was cancelled, so hand it over here.
+            if (result !is NotePreviewGenerationResult.Failed) onCommitted(result)
         }
     }
 

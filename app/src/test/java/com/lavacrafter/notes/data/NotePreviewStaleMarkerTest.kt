@@ -92,9 +92,22 @@ class NotePreviewStaleMarkerTest {
         saveMathContent()
         repository.refreshPreview(noteId, DEFAULT_NOTE_BRANCH_ID)
 
-        saveMathContent()
+        saveMathContent(widgetId = 82L)
 
         assertTrue(repository.isPreviewStale(noteId))
+    }
+
+    @Test
+    fun aViewportOnlySaveDoesNotMarkThePreviewStale() = runBlocking {
+        repository.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
+        saveMathContent()
+        repository.refreshPreview(noteId, DEFAULT_NOTE_BRANCH_ID)
+        val page = repository.ensureDefaultMathWorkspacePage(noteId)
+        val stored = repository.loadMathWorkspaceWidgets(noteId, page.workspaceId, page.workspacePageId)
+
+        repository.saveMathWorkspaceContent(noteId, page.workspaceId, page.workspacePageId, stored)
+
+        assertFalse(repository.isPreviewStale(noteId))
     }
 
     @Test
@@ -107,10 +120,10 @@ class NotePreviewStaleMarkerTest {
         assertFalse(repository.isPreviewStale(noteId))
     }
 
-    private suspend fun saveMathContent() {
+    private suspend fun saveMathContent(widgetId: Long = 81L) {
         val page = repository.ensureDefaultMathWorkspacePage(noteId)
         repository.saveMathWorkspaceContent(noteId, page.workspaceId, page.workspacePageId,
-            listOf(MathWidget(id = 81L, pageIndex = 0, storageRole = MathWidgetStorageRole.WORKSPACE)))
+            listOf(MathWidget(id = widgetId, pageIndex = 0, storageRole = MathWidgetStorageRole.WORKSPACE)))
     }
 
     private fun newRepository() = NoteContentRepository(context, StrokeManager())
