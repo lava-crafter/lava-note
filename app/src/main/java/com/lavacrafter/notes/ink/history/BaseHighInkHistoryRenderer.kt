@@ -224,19 +224,6 @@ internal class BaseHighInkHistoryRenderer(
             return null
         }
         scene = captured
-        if (CanvasPerformanceMetrics.measurement != null && measuredBoundsIdentity != captured.identity) {
-            val measurementStarted = android.os.SystemClock.elapsedRealtimeNanos()
-            measuredBoundsIdentity = captured.identity
-            measuredBoundsByPage = captured.pages.associate { page ->
-                val rects = page.strokeSequence().map { stroke ->
-                    (stroke.documentBounds ?: page.identity.documentRect).toRectF().toQualityRect()
-                }.toList()
-                page.identity.pageId to com.lavacrafter.notes.performance.pageClippedQualityRects(
-                    rects, page.identity.documentRect.toRectF().toQualityRect())
-            }
-            CanvasPerformanceMetrics.measurement?.cost(android.os.SystemClock.elapsedRealtimeNanos() - measurementStarted,
-                kind = "scene-content-bounds")
-        }
         var stepMutationKind = mutationKind(currentScene, captured, state.historyInvalidationScope)
         val reusablePages = if (currentScene != null && currentScene.identity != captured.identity &&
             state.historyInvalidationScope == HistoryInvalidationScope.PageMaterialization &&
@@ -521,11 +508,7 @@ internal class BaseHighInkHistoryRenderer(
             return
         }
         val visiblePages = HistoryTilePlanner.visiblePages(currentScene, viewport)
-        activeQualityCollector?.let { collector ->
-            val bounds = visiblePages.map { measuredBoundsByPage[it.identity.pageId] }
-            collector.required(if (measuredBoundsIdentity != currentScene.identity || bounds.any { it == null }) null
-                else bounds.filterNotNull().flatten())
-        }
+        activeQualityCollector?.requiredLazy { measuredRequired(currentScene, visiblePages) }
         val presentation = coordinator.highPresentation()
         val committedKeys = presentation.currentKeys
         val fallbackKeys = presentation.fallbackKeys
@@ -997,6 +980,29 @@ internal class BaseHighInkHistoryRenderer(
         }
     }
 
+    /**
+     * Content bounds of the visible pages for the quality denominator. Called when the frame's quality is
+     * finished, after the draw stamp: computing them while preparing put several milliseconds of
+     * measurement-only work into every edit's response (Phase 8B §9.2).
+     */
+    private fun measuredRequired(scene: HistoryInkSceneSnapshot, visiblePages: List<HistoryPageSnapshot>): List<QualityRect>? {
+        if (measuredBoundsIdentity != scene.identity) {
+            val started = android.os.SystemClock.elapsedRealtimeNanos()
+            measuredBoundsIdentity = scene.identity
+            measuredBoundsByPage = scene.pages.associate { page ->
+                val rects = page.strokeSequence().map { stroke ->
+                    (stroke.documentBounds ?: page.identity.documentRect).toRectF().toQualityRect()
+                }.toList()
+                page.identity.pageId to com.lavacrafter.notes.performance.pageClippedQualityRects(
+                    rects, page.identity.documentRect.toRectF().toQualityRect())
+            }
+            CanvasPerformanceMetrics.measurement?.cost(android.os.SystemClock.elapsedRealtimeNanos() - started,
+                kind = "scene-content-bounds")
+        }
+        val bounds = visiblePages.map { measuredBoundsByPage[it.identity.pageId] }
+        return if (bounds.any { it == null }) null else bounds.filterNotNull().flatten()
+    }
+
     private fun measuredContentValid(identity: HistoryPageIdentity): Boolean {
         val current = scene ?: return false
         if (identity.content == current.identity) return true
@@ -1294,10 +1300,7 @@ internal class BaseHighInkHistoryRenderer(
     ) {
         val renderedStrokeIds = linkedSetOf<Int>()
         val visiblePages = HistoryTilePlanner.visiblePages(currentScene, viewport)
-        activeQualityCollector?.let { collector ->
-            val bounds = visiblePages.map { measuredBoundsByPage[it.identity.pageId] }
-            collector.required(if (bounds.any { it == null }) null else bounds.filterNotNull().flatten())
-        }
+        activeQualityCollector?.requiredLazy { measuredRequired(currentScene, visiblePages) }
         val save = canvas.save()
         try {
             canvas.concat(state.viewportTransform.documentToScreenMatrix())

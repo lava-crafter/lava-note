@@ -430,6 +430,7 @@ internal class HistoryRenderCoordinator(
                 demand.visibleHighKeys.isNotEmpty() && demand.visibleHighKeys.all {
                     it in displayedCurrentHighKeys || (highCache.contains(it) && highCache.get(it)?.bitmap == null) }
             if (canFinish) {
+                probe.transitionFinished(demand.revision, mutationTransitionKind.name)
                 mutationTransitionKind = HistoryMutationKind.NONE
                 mutationDirtyTargetKeys = emptySet()
                 retireAllContinuityBasesLocked()

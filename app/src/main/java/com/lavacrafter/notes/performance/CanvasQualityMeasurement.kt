@@ -180,12 +180,19 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
     var measurementNanos = 0L
         private set
     fun addMeasurementCost(nanos: Long) { measurementNanos += nanos.coerceAtLeast(0L) }
+    private var requiredProvider: (() -> List<QualityRect>?)? = null
     fun required(rects: List<QualityRect>?) {
+        requiredProvider = null
         val started = android.os.SystemClock.elapsedRealtimeNanos()
         required = rects?.takeIf { viewport.valid && it.all(QualityRect::valid) }
             ?.mapNotNull { it.intersect(viewport) }
         addMeasurementCost(android.os.SystemClock.elapsedRealtimeNanos() - started)
     }
+    /**
+     * The required area, computed in [finish] instead of during the draw. Measurement-only content
+     * bounds then cost nothing before the frame's draw stamp (Phase 8B §9.2); a later [required] replaces it.
+     */
+    fun requiredLazy(provider: () -> List<QualityRect>?) { requiredProvider = provider }
     fun draw(rect: QualityRect, rasterScale: Double, vector: Boolean = false, contentValid: Boolean = true,
              included: List<QualityRect>? = null, excluded: List<QualityRect> = emptyList(), resource: android.graphics.Bitmap? = null) {
         val started = android.os.SystemClock.elapsedRealtimeNanos()
@@ -216,6 +223,7 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
     }
     fun finish(): LayerQuality {
         val started = android.os.SystemClock.elapsedRealtimeNanos()
+        requiredProvider?.let { provider -> required(provider()) }
         val result = measureLayerQuality(layer, if (overflow) null else required, draws, liveScale,
             denominator, allHighTilesComplete, capacity, normalizedRequired = true)
         val finished = result.copy(allHighTilesComplete = allHighTilesComplete && result.complete && !invalidOutput,
@@ -930,6 +938,44 @@ internal class CanvasMeasurementRecorder(
     @Synchronized fun jointHighComplete(): Boolean = frames.values.lastOrNull { it.committedAtNanos != null }?.let { frame ->
         identities.isNotEmpty() && identities.all { (owner, identity) -> frame.panes.any { it.identity.ownerId == owner && it.identity == identity && it.complete } }
     } == true
+    /**
+     * What the newest committed frame shows against what is registered now: "exact" (same identity),
+     * "demand-revision-only" (same view and content; only a demand revision moved on after the frame,
+     * which republishes a demand and draws nothing when no pixel changes), or "unsettled".
+     */
+    @Synchronized fun jointHighSettleBasis(): String {
+        val frame = frames.values.lastOrNull { it.committedAtNanos != null } ?: return "unsettled"
+        if (identities.isEmpty()) return "unsettled"
+        var exact = true
+        for ((owner, identity) in identities) {
+            val pane = frame.panes.firstOrNull { it.identity.ownerId == owner && it.identity.sameViewAndContent(identity) && it.complete }
+                ?: return "unsettled"
+            if (pane.identity != identity) exact = false
+        }
+        return if (exact) "exact" else "demand-revision-only"
+    }
+    /** Visual settle for workloads that wait for an open or a repair: [jointHighComplete] without the demand-revision-only gap. */
+    @Synchronized fun jointHighSettled(): Boolean = jointHighSettleBasis() != "unsettled"
+
+    /** First "transition-finished" task of [ownerId] stamped at or after [atNanos] (the bounded-mutation repair ended), or null. */
+    @Synchronized fun transitionFinishedSince(ownerId: String, atNanos: Long): Long? {
+        for (i in tasks.indices.reversed()) {
+            val t = tasks[i]
+            val at = t["timestampNanos"] as? Long ?: continue
+            if (at < atNanos) break
+            if (t["stage"] == "transition-finished" && t["ownerId"] == ownerId) {
+                // Scanning newest first; keep the earliest match at or after atNanos.
+                var earliest = at
+                for (j in i - 1 downTo 0) {
+                    val u = tasks[j]; val uat = u["timestampNanos"] as? Long ?: continue
+                    if (uat < atNanos) break
+                    if (u["stage"] == "transition-finished" && u["ownerId"] == ownerId) earliest = uat
+                }
+                return earliest
+            }
+        }
+        return null
+    }
 
     @Synchronized fun snapshot(): Map<String, Any?> {
         expire()

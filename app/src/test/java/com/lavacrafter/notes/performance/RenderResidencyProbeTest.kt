@@ -72,6 +72,27 @@ class RenderResidencyProbeTest {
     }
 
     @Test
+    fun lazyRequiredAreaIsComputedWhenQualityIsFinishedNotWhenItIsDeclared() {
+        val full = QualityRect(0.0, 0.0, 10.0, 10.0)
+        val collector = LayerQualityCollector("ink", full, 1.0)
+        var evaluated = 0
+        collector.requiredLazy { evaluated++; listOf(full) }
+        collector.draw(full, 1.0)
+        assertEquals(0, evaluated)
+        val quality = collector.finish()
+        assertEquals(1, evaluated)
+        assertEquals(100.0, quality.requiredArea, 0.0)
+        assertTrue(quality.complete)
+        // A later direct declaration replaces a pending lazy one.
+        val replaced = LayerQualityCollector("ink", full, 1.0)
+        replaced.requiredLazy { evaluated++; listOf(full) }
+        replaced.required(null)
+        replaced.draw(full, 1.0)
+        assertEquals("unknown", replaced.finish().applicability)
+        assertEquals(1, evaluated)
+    }
+
+    @Test
     fun aFrameCollectorKeepsABoundedListButCountsEveryMissingTarget() {
         val collector = LayerQualityCollector("pdf", QualityRect(0.0, 0.0, 10.0, 10.0), 1.0)
         collector.required(listOf(QualityRect(0.0, 0.0, 10.0, 10.0)))

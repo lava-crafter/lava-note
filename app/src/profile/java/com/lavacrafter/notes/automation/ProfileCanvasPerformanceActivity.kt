@@ -1210,9 +1210,15 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         repeat(sessions) { sessionIndex ->
             val open = beginMeasurementWorkload(fixture.noteId, "first-open-v1", "first-open")
             val session = switchToSingleNote(fixture.noteId, requireLoadedStrokes = true)
+            // Visual settle: the last frame shows the registered view and content, all HIGH. A demand revision
+            // that moved on after that frame draws nothing, so exact identity equality never comes (Phase 8B §8.3);
+            // the basis is recorded so the data says how often that happened.
+            val openWaitStarted = SystemClock.elapsedRealtime()
             val opened = awaitCondition(PDF_CONVERGENCE_TIMEOUT_MS) {
-                CanvasPerformanceMetrics.measurement?.jointHighComplete() == true
+                CanvasPerformanceMetrics.measurement?.jointHighSettled() == true
             }
+            open["openSettleBasis"] = CanvasPerformanceMetrics.measurement?.jointHighSettleBasis()
+            open["openSettleWaitMs"] = SystemClock.elapsedRealtime() - openWaitStarted
             if (!opened) open["failureReason"] = "open-high-not-settled"
             finishMeasurementWorkload(open, session)
             // Fixed, recorded gap: open-time background work (preview backfill, guards) is part of the
@@ -1225,11 +1231,17 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 workload["sessionIndex"] = sessionIndex
                 workload["editIndex"] = editIndex
                 workload["delayAfterOpenMs"] = FIRST_EDIT_DELAY_AFTER_OPEN_MS
+                val editBeganAt = SystemClock.elapsedRealtimeNanos()
                 workload["input"] = eraseOnce(session, 500 + sessionIndex * 8 + editIndex)
-                // Settle before the next edit: a warm edit starts from a completed repair.
-                val settled = awaitCondition(PDF_CONVERGENCE_TIMEOUT_MS) {
-                    CanvasPerformanceMetrics.measurement?.jointHighComplete() == true
+                // A warm edit starts from a completed repair: wait for the coordinator's transition-finished event
+                // (fallbacks retired, every visible HIGH tile displayed), then for the visual settle. The event is
+                // bounded so a mutation that never reports it cannot stall the session; that is recorded.
+                val measurement = CanvasPerformanceMetrics.measurement
+                val transitionSeen = (workload["input"] as Map<*, *>)["targetRemoved"] != true || awaitCondition(REPAIR_TRANSITION_TIMEOUT_MS) {
+                    measurement?.transitionFinishedSince(session.sessionId, editBeganAt) != null
                 }
+                workload["repairTransitionObserved"] = transitionSeen
+                val settled = awaitCondition(PDF_CONVERGENCE_TIMEOUT_MS) { measurement?.jointHighSettled() == true }
                 workload["repairSettledBeforeNext"] = settled
                 workload["repairSettledObservedAtNanos"] = if (settled) SystemClock.elapsedRealtimeNanos() else null
                 withContext(Dispatchers.Main) { CanvasPerformanceMetrics.editFrames?.targetStrokeId = null }
@@ -3533,6 +3545,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         const val IDLE_HOLD_MS = 11_500L
         // Phase 8B first-edit: fixed gap after the open's HIGH settles (registered in the 8B record).
         const val FIRST_EDIT_DELAY_AFTER_OPEN_MS = 500L
+        const val REPAIR_TRANSITION_TIMEOUT_MS = 3_000L
         val MOTION_KINDS = setOf("motion", "motion-v2")
         // Phase 7 §17.3 A4: §4 registration. Edits run last; they change the content later samples see.
         val MOTION_V2_TRAJECTORIES = listOf("ordinary-pan", "slow-long-pan", "near-back-forth", "manual-fast-pan",

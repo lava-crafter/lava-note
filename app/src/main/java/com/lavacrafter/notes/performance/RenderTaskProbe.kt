@@ -22,6 +22,12 @@ internal class RenderTaskProbe(private val layer: String, initialOwner: String,
         recorder.task(layer, ownerId, revision, 0, "demand", timestampNanos = publishedAt)
         demandPublishedAtNanos = publishedAt
     }
+    /** A bounded mutation's repair ended: the fallbacks are retired and every visible HIGH tile of the new content is displayed. */
+    @Synchronized fun transitionFinished(revision: Long, mutationKind: String) {
+        val recorder = recorderProvider() ?: return
+        recorder.task(layer, ownerId, revision, 0, "transition-finished", timestampNanos = clock(),
+            evidence = mapOf("mutationKind" to mutationKind))
+    }
     @Synchronized fun queued(key: Any, revision: Long, bytes: Long, workClass: String? = null) {
         val recorder = recorderProvider() ?: return
         if (key in attempts) return
