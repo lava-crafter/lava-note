@@ -413,6 +413,8 @@ class NoteContentRepository(
         widgets: List<MathWidget>,
     ) = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
+            // The preview follows separately and can be retired with the note; say so before the write.
+            markPreviewStaleLocked(noteId)
             mathWorkspaceService.saveMathWorkspaceContent(noteId, workspaceId, workspacePageId, widgets)
         }
     }
@@ -708,7 +710,7 @@ class NoteContentRepository(
         previewGenerator.generate(noteId, previewContent).also { result ->
             when (result) {
                 is NotePreviewGenerationResult.Generated,
-                NotePreviewGenerationResult.Empty -> Unit
+                NotePreviewGenerationResult.Empty -> clearPreviewStaleLocked(noteId)
                 is NotePreviewGenerationResult.Failed -> {
                     android.util.Log.w(TAG, "generatePreview for $operation failed noteId=$noteId branchId=$branchId", result.cause)
                 }
@@ -718,6 +720,29 @@ class NoteContentRepository(
         if (error is java.util.concurrent.CancellationException) throw error
         android.util.Log.w(TAG, "generatePreview for $operation failed noteId=$noteId branchId=$branchId", error)
         NotePreviewGenerationResult.Failed(error)
+    }
+
+    override suspend fun isPreviewStale(noteId: Long): Boolean = withContext(Dispatchers.IO) {
+        fileStore.previewStaleMarkerFile(noteId).exists()
+    }
+
+    /** A preview is derived data: failing to record that it is stale must not fail the content write. */
+    private fun markPreviewStaleLocked(noteId: Long) {
+        val marker = fileStore.previewStaleMarkerFile(noteId)
+        if (marker.exists()) return
+        try {
+            writeDurableMarker(marker)
+        } catch (error: IOException) {
+            android.util.Log.w(TAG, "Cannot mark preview stale noteId=$noteId", error)
+        }
+    }
+
+    private fun clearPreviewStaleLocked(noteId: Long) {
+        try {
+            clearDurableMarker(fileStore.previewStaleMarkerFile(noteId))
+        } catch (error: IOException) {
+            android.util.Log.w(TAG, "Cannot clear stale preview marker noteId=$noteId", error)
+        }
     }
 
     override suspend fun appendAdd(noteId: Long, stroke: Stroke) {

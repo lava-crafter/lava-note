@@ -237,6 +237,12 @@ internal class CanvasPersistenceController(
         job.join()
     }
 
+    /**
+     * Runs in the caller, so closing the note cancels it: a backfill must not outlive the note and
+     * rebuild a page after close. Cancelled work leaves the preview to be repaired on the next load.
+     */
+    suspend fun refreshDerivedPreview(branchId: String, reason: String) = refreshPreviewWork(branchId, reason)
+
     private suspend fun refreshPreviewWork(branchId: String, reason: String) {
         try {
             when (val result = contentRepository.refreshPreview(noteId, branchId)) {

@@ -90,6 +90,9 @@ interface NotePreviewOperations {
 
     suspend fun refreshPreview(noteId: Long, branchId: String): NotePreviewGenerationResult =
         NotePreviewGenerationResult.Failed(UnsupportedOperationException("Preview refresh is not supported"))
+
+    /** True when saved content may be newer than the published preview. */
+    suspend fun isPreviewStale(noteId: Long): Boolean = false
 }
 
 /** Named Operations to avoid colliding with the concrete [NotePageService]. */

@@ -23,6 +23,7 @@ import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.math.MathEmbedInsertPayload
 import com.lavacrafter.notes.ui.system.WindowExperienceController
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun CanvasHistoryRuntimeEffect(
@@ -147,7 +148,7 @@ internal fun CanvasDocumentLoadEffect(
                         try {
                             val loadResult = loadController.loadNote()
                             resetAfterLoad(loadResult)
-                            refreshMissingPreview(loadResult)
+                            launch { refreshMissingPreview(loadResult) }
                             retainedLoadCoordinator.complete(lease, loadResult)
                             android.util.Log.d("CanvasLoad", "note=$noteId token=$refreshToken owner-load-complete")
                             loadComplete = true
@@ -160,7 +161,7 @@ internal fun CanvasDocumentLoadEffect(
                     null -> {
                         val loadResult = loadController.loadNote()
                         resetAfterLoad(loadResult)
-                        refreshMissingPreview(loadResult)
+                        launch { refreshMissingPreview(loadResult) }
                         loadComplete = true
                     }
                 }
@@ -171,13 +172,13 @@ internal fun CanvasDocumentLoadEffect(
     }
 }
 
-/** Limits missing-preview repair to one real load per branch in the current Canvas session. */
+/** Limits missing or stale preview repair to one real load per branch in the current Canvas session. */
 internal class MissingPreviewBackfillSession {
     private val attemptedBranches = mutableSetOf<String>()
 
     fun shouldRefresh(branchId: String, loadResult: CanvasLoadResult): Boolean =
         loadResult.contentLoaded &&
-            loadResult.previewMissing &&
+            (loadResult.previewMissing || loadResult.previewStale) &&
             attemptedBranches.add(branchId)
 }
 

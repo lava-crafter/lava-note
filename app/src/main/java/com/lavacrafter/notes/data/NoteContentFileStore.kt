@@ -96,6 +96,9 @@ class NoteContentFileStore(
 
     fun previewFile(noteId: Long): File = File(noteDir(noteId), "preview.png")
 
+    /** Exists while saved content may be newer than [previewFile]; survives process restart. */
+    fun previewStaleMarkerFile(noteId: Long): File = File(noteDir(noteId), "preview.stale")
+
     fun pdfAssetsDir(noteId: Long): File = File(noteDir(noteId), "pdf")
 
     fun imageAssetsDir(noteId: Long): File = File(noteDir(noteId), "images")
