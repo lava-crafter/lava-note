@@ -119,7 +119,17 @@ class SharedNoteContentStore(
         return page
     }
 
-    fun writeWorkspacePageWidgets(noteId: Long, workspaceId: Long, workspacePageId: Long, widgets: List<MathWidget>) {
+    /**
+     * [beforeWrite] runs before the file is replaced and is told whether the stored widgets of this page
+     * change; a viewport-only save rewrites the same widgets.
+     */
+    fun writeWorkspacePageWidgets(
+        noteId: Long,
+        workspaceId: Long,
+        workspacePageId: Long,
+        widgets: List<MathWidget>,
+        beforeWrite: (widgetsChanged: Boolean) -> Unit = {},
+    ) {
         val snapshot = normalizedSnapshot(noteId)
         require(snapshot.workspacePages.any { it.workspaceId == workspaceId && it.workspacePageId == workspacePageId }) {
             "Unknown math workspace page $workspaceId/$workspacePageId"
@@ -127,12 +137,14 @@ class SharedNoteContentStore(
         val normalized = normalizeWorkspaceWidgets(widgets).map {
             it.copy(workspaceId = workspaceId, workspacePageId = workspacePageId)
         }
-        val retained = snapshot.widgets.map { it.toMathWidget() }.filterNot {
+        val (replaced, retained) = snapshot.widgets.map { it.toMathWidget() }.partition {
             it.isWorkspaceWidgetForMathPage() && it.workspaceId == workspaceId && it.workspacePageId == workspacePageId
         }
+        val written = normalized.map { it.toSnapshot() }
+        beforeWrite(replaced.map { it.toSnapshot() } != written)
         val now = System.currentTimeMillis()
         writeMathSnapshotAtomically(fileStore.mathSnapshotFile(noteId), snapshot.copy(
-            widgets = (retained + normalized).map { it.toSnapshot() },
+            widgets = retained.map { it.toSnapshot() } + written,
             workspaces = snapshot.workspaces.map { workspace ->
                 if (workspace.workspaceId == workspaceId) workspace.copy(updatedAt = now, lastOpenedWorkspacePageId = workspacePageId) else workspace
             },

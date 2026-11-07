@@ -22,7 +22,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
@@ -513,6 +515,62 @@ class CanvasPersistenceControllerTest {
         controller.refreshPreviewForCurrentBranch("thrown")
         assertEquals(2, failures)
         assertTrue(published.isEmpty())
+    }
+
+    @Test
+    fun derivedPreviewStopsWithItsCallerWithoutReportingFailureOrPublishing() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val repository = object : DocumentSource by RecordingDocumentSource() {
+            override suspend fun refreshPreview(
+                noteId: Long,
+                branchId: String,
+                onCommitted: (NotePreviewGenerationResult) -> Unit,
+            ): NotePreviewGenerationResult {
+                started.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        var failures = 0
+        val published = mutableListOf<NotePreviewGenerationResult>()
+        val controller = controller(repository, FakePersistenceCallbackDispatcher(),
+            onPreviewPathUpdated = published::add, onPersistenceFailure = { failures++ })
+        val caller = launch(Dispatchers.Unconfined) { controller.refreshDerivedPreview("main", "close") }
+        started.await()
+
+        caller.cancelAndJoin()
+
+        assertTrue(caller.isCancelled)
+        assertEquals(0, failures)
+        assertTrue(published.isEmpty())
+    }
+
+    @Test
+    fun derivedPreviewCancelledAfterTheWriteIsStillPublished() = runBlocking {
+        val generated = NotePreviewGenerationResult.Generated("/preview.png")
+        val committed = CompletableDeferred<Unit>()
+        val repository = object : DocumentSource by RecordingDocumentSource() {
+            override suspend fun refreshPreview(
+                noteId: Long,
+                branchId: String,
+                onCommitted: (NotePreviewGenerationResult) -> Unit,
+            ): NotePreviewGenerationResult {
+                onCommitted(generated)
+                committed.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        var failures = 0
+        val published = mutableListOf<NotePreviewGenerationResult>()
+        val controller = controller(repository, FakePersistenceCallbackDispatcher(),
+            onPreviewPathUpdated = published::add, onPersistenceFailure = { failures++ })
+        val caller = launch(Dispatchers.Unconfined) { controller.refreshDerivedPreview("main", "close") }
+        committed.await()
+
+        caller.cancelAndJoin()
+
+        assertTrue(caller.isCancelled)
+        assertEquals(0, failures)
+        assertEquals(listOf<NotePreviewGenerationResult>(generated), published)
     }
 
     @Test

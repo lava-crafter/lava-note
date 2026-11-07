@@ -90,6 +90,22 @@ interface NotePreviewOperations {
 
     suspend fun refreshPreview(noteId: Long, branchId: String): NotePreviewGenerationResult =
         NotePreviewGenerationResult.Failed(UnsupportedOperationException("Preview refresh is not supported"))
+
+    /**
+     * [onCommitted] receives a Generated or Empty result as soon as it is on disk, before the call returns.
+     * A caller cancelled between the write and the return still learns of it and can publish it; the
+     * stale marker is already cleared by then, so nothing else would repair the library thumbnail.
+     */
+    suspend fun refreshPreview(
+        noteId: Long,
+        branchId: String,
+        onCommitted: (NotePreviewGenerationResult) -> Unit,
+    ): NotePreviewGenerationResult = refreshPreview(noteId, branchId).also { result ->
+        if (result !is NotePreviewGenerationResult.Failed) onCommitted(result)
+    }
+
+    /** True when saved content may be newer than the published preview. */
+    suspend fun isPreviewStale(noteId: Long): Boolean = false
 }
 
 /** Named Operations to avoid colliding with the concrete [NotePageService]. */

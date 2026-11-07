@@ -24,6 +24,17 @@ class MissingPreviewBackfillSessionTest {
         assertTrue(session.shouldRefresh("main", loadResult(previewMissing = true, contentLoaded = true)))
     }
 
+    @Test
+    fun refreshesStalePreviewOncePerBranchButNotACurrentOne() {
+        val session = MissingPreviewBackfillSession()
+        val current = loadResult(previewMissing = false, contentLoaded = true)
+
+        assertFalse(session.shouldRefresh("main", current))
+        assertTrue(session.shouldRefresh("main", current.copy(previewStale = true)))
+        assertFalse(session.shouldRefresh("main", current.copy(previewStale = true)))
+        assertFalse(session.shouldRefresh("other", current.copy(previewStale = true, contentLoaded = false)))
+    }
+
     private fun loadResult(previewMissing: Boolean, contentLoaded: Boolean) = CanvasLoadResult(
         savedCanvasWidth = null,
         savedCanvasHeight = null,
