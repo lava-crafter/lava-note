@@ -706,20 +706,32 @@ class NoteContentRepository(
         branchId: String,
         operation: String,
         previewContent: NotePreviewContent,
-    ): NotePreviewGenerationResult = try {
-        previewGenerator.generate(noteId, previewContent).also { result ->
-            when (result) {
-                is NotePreviewGenerationResult.Generated,
-                NotePreviewGenerationResult.Empty -> clearPreviewStaleLocked(noteId)
-                is NotePreviewGenerationResult.Failed -> {
-                    android.util.Log.w(TAG, "generatePreview for $operation failed noteId=$noteId branchId=$branchId", result.cause)
+    ): NotePreviewGenerationResult {
+        val diagnostic = com.lavacrafter.notes.performance.PreviewGenerationDiagnostics.observer
+        diagnostic?.invoke(noteId, "started")
+        var outcome = "cancelled"
+        return try {
+            previewGenerator.generate(noteId, previewContent).also { result ->
+                when (result) {
+                    is NotePreviewGenerationResult.Generated,
+                    NotePreviewGenerationResult.Empty -> {
+                        clearPreviewStaleLocked(noteId)
+                        outcome = "completed"
+                    }
+                    is NotePreviewGenerationResult.Failed -> {
+                        outcome = "failed"
+                        android.util.Log.w(TAG, "generatePreview for $operation failed noteId=$noteId branchId=$branchId", result.cause)
+                    }
                 }
             }
+        } catch (error: Throwable) {
+            if (error is java.util.concurrent.CancellationException) throw error
+            outcome = "failed"
+            android.util.Log.w(TAG, "generatePreview for $operation failed noteId=$noteId branchId=$branchId", error)
+            NotePreviewGenerationResult.Failed(error)
+        } finally {
+            diagnostic?.invoke(noteId, outcome)
         }
-    } catch (error: Throwable) {
-        if (error is java.util.concurrent.CancellationException) throw error
-        android.util.Log.w(TAG, "generatePreview for $operation failed noteId=$noteId branchId=$branchId", error)
-        NotePreviewGenerationResult.Failed(error)
     }
 
     override suspend fun isPreviewStale(noteId: Long): Boolean = withContext(Dispatchers.IO) {

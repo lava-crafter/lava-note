@@ -12,3 +12,8 @@ internal interface NativeConstructionDiagnosticSink {
 internal object NativeConstructionDiagnostics {
     @Volatile var observer: NativeConstructionDiagnosticSink? = null
 }
+
+/** Profile-only view of preview generation, to prove a close raced one. Null in normal workloads. */
+internal object PreviewGenerationDiagnostics {
+    @Volatile var observer: ((noteId: Long, stage: String) -> Unit)? = null
+}
