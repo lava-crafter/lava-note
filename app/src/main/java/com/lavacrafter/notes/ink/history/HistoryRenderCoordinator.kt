@@ -28,7 +28,7 @@ internal class HistoryRenderCoordinator(
     residencyRecorder: () -> com.lavacrafter.notes.performance.CanvasMeasurementRecorder? =
         { com.lavacrafter.notes.performance.CanvasPerformanceMetrics.measurement },
 ) : AutoCloseable {
-    private val probe = RenderTaskProbe("ink", memoryOwnerId)
+    private val probe = RenderTaskProbe("ink", memoryOwnerId, residencyRecorder)
     private val residency = com.lavacrafter.notes.performance.RenderResidencyProbe("ink", { probe.ownerId }, residencyRecorder)
     private var renderingStartedAtNanos: Long? = null
 
@@ -429,6 +429,62 @@ internal class HistoryRenderCoordinator(
             val canFinish = mutationTransitionKind.isBoundedTransition && fallbackHighKeys.isEmpty() &&
                 demand.visibleHighKeys.isNotEmpty() && demand.visibleHighKeys.all {
                     it in displayedCurrentHighKeys || (highCache.contains(it) && highCache.get(it)?.bitmap == null) }
+            if (!canFinish && mutationTransitionKind.isBoundedTransition && probe.isRecording) {
+                // Phase 8B §15 diagnostic only (Profile builds): why this acknowledgement did not end the transition.
+                val label: (Any) -> String = { com.lavacrafter.notes.performance.rasterKeyLabel(it) }
+                fun tileState(key: HistoryHighKey): String {
+                    val snapshot = highCache.get(key)
+                    return "${label(key)}:" + when {
+                        snapshot == null -> "absent"
+                        snapshot.bitmap == null -> "empty"
+                        key in displayedCurrentHighKeys -> "displayed"
+                        else -> "undisplayed(selected=${key in token.selectedKeys},drawn=${key in successful}," +
+                            "scale=${snapshot.renderScale})"
+                    }
+                }
+                fun fallbackState(key: HistoryRasterKey): String {
+                    val snapshot = when (key) {
+                        is HistoryHighKey -> highCache.get(key)
+                        is HistoryBaseKey -> baseCache.get(key)
+                    } ?: return "${label(key)}:absent"
+                    if (!key.pageIdentity.sameStablePage(token.page)) return "${label(key)}:other-page"
+                    val visible = snapshot.coreDocumentRect.intersection(token.viewport)
+                        ?: return "${label(key)}:not-visible"
+                    val safe = remainingHistoryRects(listOf(visible),
+                        if (key.pageIdentity != token.page) dirty else emptyList())
+                    val replacements = validDraws.filter { it.key.pageIdentity == token.page }.flatMap { draw ->
+                        val replacement = when (val k = draw.key) {
+                            is HistoryHighKey -> highCache.get(k)
+                            is HistoryBaseKey -> baseCache.get(k)
+                        }
+                        if (replacement == null || replacement.renderScale + 1e-6f <
+                            minOf(snapshot.renderScale, target ?: snapshot.renderScale)) emptyList() else draw.regions
+                    }
+                    val remaining = remainingHistoryRects(safe.rects, replacements)
+                    return "${label(key)}:scale=${snapshot.renderScale},drawnNow=${key in successful}," +
+                        "safeExact=${safe.exact},remainingExact=${remaining.exact},remainingRects=${remaining.rects.size}," +
+                        "replacementRects=${replacements.size}"
+                }
+                val visibleHigh = demand.visibleHighKeys
+                val undisplayed = visibleHigh.filter { highCache.get(it).let { s -> s == null || s.bitmap != null } &&
+                    it !in displayedCurrentHighKeys }
+                probe.transitionPending(demand.revision, mutationTransitionKind.name, linkedMapOf(
+                    "visibleHigh" to visibleHigh.size,
+                    "visibleEmpty" to visibleHigh.count { highCache.get(it)?.bitmap == null && highCache.contains(it) },
+                    "displayed" to visibleHigh.count { it in displayedCurrentHighKeys },
+                    "undisplayed" to undisplayed.take(6).map(::tileState),
+                    "fallbackHigh" to fallbackHighKeys.size,
+                    "fallbackStates" to (fallbackHighKeys.take(4).map(::fallbackState)),
+                    "continuityBase" to continuityBaseKeys.size,
+                    "continuityStates" to (continuityBaseKeys.take(2).map(::fallbackState)),
+                    "retiredNow" to retired.size,
+                    "successfulDraws" to successful.size,
+                    "selected" to token.selectedKeys.size,
+                    "dirtyRects" to dirty.size,
+                    "minimumRepairScale" to demand.minimumRepairScale,
+                    "budgetBlocked" to demand.budgetBlockedVisibleHighCount,
+                ))
+            }
             if (canFinish) {
                 probe.transitionFinished(demand.revision, mutationTransitionKind.name)
                 mutationTransitionKind = HistoryMutationKind.NONE

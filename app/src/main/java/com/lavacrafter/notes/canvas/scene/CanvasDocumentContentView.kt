@@ -133,6 +133,10 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
     }
 
     override fun onDraw(canvas: Canvas) {
+        com.lavacrafter.notes.performance.MeasurementTrace.section("p8b:content-onDraw") { drawContentLayer(canvas) }
+    }
+
+    private fun drawContentLayer(canvas: Canvas) {
         super.onDraw(canvas)
         val scene = snapshot ?: return
         val viewportRect = visibleDocumentRect ?: scene.viewport.documentRect

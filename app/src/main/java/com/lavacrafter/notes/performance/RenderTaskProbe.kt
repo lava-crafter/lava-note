@@ -22,9 +22,27 @@ internal class RenderTaskProbe(private val layer: String, initialOwner: String,
         recorder.task(layer, ownerId, revision, 0, "demand", timestampNanos = publishedAt)
         demandPublishedAtNanos = publishedAt
     }
+    /** True while a measurement recorder is installed (Profile builds only); diagnostics are computed only then. */
+    val isRecording: Boolean get() = recorderProvider() != null
+
+    private var lastPendingEvidence: Map<String, Any?>? = null
+
+    /**
+     * Phase 8B §15 diagnostic: a bounded mutation is still waiting after a presentation was acknowledged. Recorded only
+     * when the evidence changes, so a stuck transition costs a handful of records, not one per frame.
+     */
+    @Synchronized fun transitionPending(revision: Long, mutationKind: String, evidence: Map<String, Any?>) {
+        val recorder = recorderProvider() ?: return
+        if (evidence == lastPendingEvidence) return
+        lastPendingEvidence = evidence
+        recorder.task(layer, ownerId, revision, 0, "transition-pending", timestampNanos = clock(),
+            evidence = evidence + mapOf("mutationKind" to mutationKind))
+    }
+
     /** A bounded mutation's repair ended: the fallbacks are retired and every visible HIGH tile of the new content is displayed. */
     @Synchronized fun transitionFinished(revision: Long, mutationKind: String) {
         val recorder = recorderProvider() ?: return
+        lastPendingEvidence = null
         recorder.task(layer, ownerId, revision, 0, "transition-finished", timestampNanos = clock(),
             evidence = mapOf("mutationKind" to mutationKind))
     }

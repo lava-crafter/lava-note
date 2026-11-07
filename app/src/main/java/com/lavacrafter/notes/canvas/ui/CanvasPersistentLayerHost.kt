@@ -350,6 +350,8 @@ internal class CanvasPersistentLayerHost(
         addFullSize(backgroundView)
         addFullSize(contentView)
         addFullSize(historyView)
+        backgroundView.traceRole = "pdf"
+        historyView.traceRole = "ink"
         backgroundView.requireCanvasRenderMotion()
         historyView.requireCanvasRenderMotion()
         backgroundView.onCoordinatedPdfViewportTrigger = ::requestCoordinatedPdfViewportPlan

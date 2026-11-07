@@ -53,6 +53,9 @@ internal class BaseHighInkHistoryRenderer(
      * intermediate tiles it replaces were usually still resident. Disabled as useless, not broken.
      */
     private val reuseResidentHighWhileZooming: Boolean = false,
+    /** Test seam for the measurement recorder the coordinator's task and residency probes write to. */
+    measurementRecorder: () -> com.lavacrafter.notes.performance.CanvasMeasurementRecorder? =
+        { com.lavacrafter.notes.performance.CanvasPerformanceMetrics.measurement },
 ) : InkHistoryRenderer {
     private data class MutationAnalysis(
         val dirtyBoundsByPageId: Map<Long, List<HistoryRect>>,
@@ -107,6 +110,7 @@ internal class BaseHighInkHistoryRenderer(
         onResourceReady = ::onResourceReady,
         memoryAllocator = memoryAllocator,
         memoryOwnerId = memoryOwnerId,
+        residencyRecorder = measurementRecorder,
     )
 
     private var scene: HistoryInkSceneSnapshot? = null

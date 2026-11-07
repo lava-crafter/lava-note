@@ -1337,7 +1337,14 @@ class HistoryCanvasView : View {
         }
     }
 
+    /** Systrace role of this layer view ("pdf" or "ink"), set by the host; only used for Profile trace slices. */
+    internal var traceRole: String = "view"
+
     override fun onDraw(canvas: android.graphics.Canvas) {
+        com.lavacrafter.notes.performance.MeasurementTrace.section("p8b:$traceRole-onDraw") { drawLayer(canvas) }
+    }
+
+    private fun drawLayer(canvas: android.graphics.Canvas) {
         super.onDraw(canvas)
         if (!renderingActive) return
         historyFrameId += 1L
