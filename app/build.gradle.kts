@@ -53,7 +53,7 @@ extensions.configure<ApplicationExtension> {
 
     defaultConfig {
         applicationId = "com.lavacrafter.notes"
-        minSdk = 24
+        minSdk = 30
         targetSdk = 37
         versionCode = 1
         versionName = "1.0"

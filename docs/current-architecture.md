@@ -6,6 +6,8 @@ code are the source of truth for current ownership.
 
 ## Application shell
 
+The app requires Android 11 (API 30) or newer, with compileSdk and targetSdk 37.
+
 The project currently ships as one Android `:app` module. `MainActivity` hosts the
 Compose application; canvas sessions create the AndroidX Ink backend when needed. Root navigation has three
 destinations:
