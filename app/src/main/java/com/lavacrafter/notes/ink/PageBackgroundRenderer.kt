@@ -565,15 +565,26 @@ class PageBackgroundRenderer internal constructor(
                 }
         }
 
+        // Raster keys name a PDF source page, not a document page. Duplicated pages (and any other
+        // pages sharing a source page) therefore ask for identical rasters when they are on screen
+        // together. The demand needs each raster once, in its highest-priority category; every page
+        // still has its own draw plan below and draws from the shared raster (issue #129).
+        val claimedKeys = HashSet<Any>()
+        fun List<PdfRasterRequest>.firstClaim(): List<PdfRasterRequest> = filter { claimedKeys.add(it.key) }
+        val demandVisibleBase = visibleBase.firstClaim()
+        val demandVisibleHigh = visibleHigh.firstClaim()
+        val demandGuardHigh = guardHigh.firstClaim()
+        val demandNearPageBase = nearPageBase.firstClaim()
+
         val signature = PdfDemandSignature(
             viewportId = state.pdfViewportId,
             viewportGeneration = state.viewportGeneration,
             motionState = state.pdfMotion.state,
             selectedBucket = selectedBucket,
-            visibleBase = visibleBase,
-            visibleHigh = visibleHigh,
-            guardHigh = guardHigh,
-            nearPageBase = nearPageBase,
+            visibleBase = demandVisibleBase,
+            visibleHigh = demandVisibleHigh,
+            guardHigh = demandGuardHigh,
+            nearPageBase = demandNearPageBase,
         )
         val demandChanged = lastPdfDemandSignature?.sameRasterWorkAs(signature) != true
         lastPdfDemandSignature = signature
@@ -613,10 +624,10 @@ class PageBackgroundRenderer internal constructor(
             coordinator.publishDemand(
                 PdfTileDemand(
                     revision = demandRevision,
-                    visibleBase = visibleBase,
-                    visibleHigh = visibleHigh,
-                    guardHigh = guardHigh,
-                    nearPageBase = nearPageBase,
+                    visibleBase = demandVisibleBase,
+                    visibleHigh = demandVisibleHigh,
+                    guardHigh = demandGuardHigh,
+                    nearPageBase = demandNearPageBase,
                 ),
             )
         }

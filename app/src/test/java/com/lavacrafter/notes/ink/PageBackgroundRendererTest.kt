@@ -531,6 +531,58 @@ class PageBackgroundRendererTest {
         } finally { renderer.close(); root.deleteRecursively() }
     }
 
+    /**
+     * Issue #129: "duplicate page" gives two document pages the same PDF source page. Both are
+     * visible together, so the scheduler sees the same raster key twice. That must be one
+     * request (the pages share the raster), not a crash on the main thread.
+     */
+    @Test
+    fun duplicatedPdfPagesShareOneRasterRequestInsteadOfCrashing() {
+        val context = RuntimeEnvironment.getApplication()
+        val root = File(context.cacheDir, "pdf-duplicate-page").apply { deleteRecursively(); mkdirs() }
+        val store = NoteContentFileStore(context, root)
+        File(store.noteDir(7L), "pdf/source.pdf").apply { parentFile?.mkdirs(); writeText("source") }
+        val coordinator = PdfRenderCoordinator(rasterizer = object : PdfRasterizer {
+            override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult =
+                PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
+        }, baseCacheBytes = 16L * 1024 * 1024, highCacheBytes = 16L * 1024 * 1024,
+            scope = CoroutineScope(Dispatchers.Unconfined))
+        val renderer = PageBackgroundRenderer(context) { _, _ -> coordinator }
+        val original = PageContentData(pageIndex = 0, type = PageContentType.PDF,
+            sourcePath = "pdf/source.pdf", sourcePageIndex = 0, sourcePageWidth = 640f, sourcePageHeight = 100f).let {
+            it.copy(background = it.background.copy(pdfSourceMetricsVersion = 1))
+        }
+        val duplicate = original.copy(pageId = original.pageId + 1, pageIndex = 1)
+        val layout = com.lavacrafter.notes.model.PageLayout.build(listOf(original, duplicate), 640f, 100f, 0f)
+        val state = InkHistoryRenderState(drawingData = null, hiddenStrokeIds = emptySet(),
+            canvasConfig = com.lavacrafter.notes.model.CanvasConfig(), canvasDimensions = Size(640, 200),
+            pageLayout = layout, pageGapPx = 0f,
+            viewportTransform = com.lavacrafter.notes.model.CanvasViewportTransform(1f, 0f, 0f),
+            renderScaleBucket = 1f, viewportRect = RectF(0f, 0f, 640f, 200f), stableRenderScale = 1f,
+            rasterTargetScale = 1f, contentRevision = 1L, noteId = 7L, activeBranchId = "main",
+            noteContentFileStore = store, pageBackgroundRenderer = renderer)
+        try {
+            renderer.scheduleViewport(state)
+
+            val identity = PdfPageIdentity(7L, "pdf/source.pdf", 0)
+            assertTrue("the shared source page still gets its raster demand",
+                coordinator.visibleHighKeys(identity).isNotEmpty())
+            // Both document pages must have a draw plan: each draws from the shared raster.
+            val drawn = (0..1).map { index ->
+                val collector = com.lavacrafter.notes.performance.LayerQualityCollector("pdf",
+                    com.lavacrafter.notes.performance.QualityRect(0.0, 0.0, 640.0, 200.0), 1.0).apply { required(listOf(viewport)) }
+                val frame = Bitmap.createBitmap(640, 200, Bitmap.Config.ARGB_8888)
+                try {
+                    renderer.renderPage(android.graphics.Canvas(frame), index, layout.pageRect(layout.pageSpec(index)!!),
+                        state.viewportRect, state.copy().also { it.qualityCollector = collector })
+                } finally { frame.recycle() }
+                @Suppress("UNCHECKED_CAST")
+                (collector.finish().capacity["pageOutcomes"] as List<Map<*, *>>).single()["outcome"]
+            }
+            assertEquals(listOf<Any?>("drawn", "drawn"), drawn)
+        } finally { renderer.close(); root.deleteRecursively() }
+    }
+
     private fun lowerBucket(bucket: PdfScaleBucketId): PdfScaleBucketId {
         return PdfScaleBucketPolicy.DEFAULT_BUCKETS
             .last { it < bucket }
