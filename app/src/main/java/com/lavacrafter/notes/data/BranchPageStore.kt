@@ -193,7 +193,7 @@ internal class BranchPageStore(
         verifyGeneration(noteId, branchId, manifest, normalizedStrokes, images, mathWidgets)
         writeManifest(noteId, branchId, manifest)
         afterGenerationPublished?.invoke()
-        fileStore.branchPageTransactionsDir(noteId, branchId).deleteRecursively()
+        deleteTree(fileStore.branchPageTransactionsDir(noteId, branchId))
         cleanupOldGenerations(noteId, branchId, generation)
         Log.d(TAG, "published noteId=$noteId branchId=$branchId generation=$generation pages=${pages.size}")
         return manifest
@@ -424,14 +424,14 @@ internal class BranchPageStore(
                 pendingOperationCount = 0,
             ),
         )
-        fileStore.branchPageTransactionsDir(noteId, branchId).deleteRecursively()
+        deleteTree(fileStore.branchPageTransactionsDir(noteId, branchId))
     }
 
     fun delete(noteId: Long, branchId: String) {
         fileStore.branchPageManifestFile(noteId, branchId).delete()
-        fileStore.branchPageShardsDir(noteId, branchId).deleteRecursively()
-        fileStore.branchGlobalShardDir(noteId, branchId).deleteRecursively()
-        fileStore.branchPageTransactionsDir(noteId, branchId).deleteRecursively()
+        deleteTree(fileStore.branchPageShardsDir(noteId, branchId))
+        deleteTree(fileStore.branchGlobalShardDir(noteId, branchId))
+        deleteTree(fileStore.branchPageTransactionsDir(noteId, branchId))
     }
 
     private fun verifyGeneration(
@@ -604,7 +604,10 @@ internal class BranchPageStore(
             PageStrokeSnapshot.serializer(),
             PageStrokeSnapshot(clearEpoch = clearEpoch, strokes = strokes),
         )
-        FileOutputStream(File(directory, "strokes.ops"), false).use { }
+        val operationFile = File(directory, "strokes.ops")
+        StorageWriteProbe.bracket(StorageWriteKind.TRUNCATE, operationFile) {
+            FileOutputStream(operationFile, false).use { }
+        }
     }
 
     private fun readStrokeSnapshot(directory: File): PageStrokeSnapshot {
@@ -657,11 +660,14 @@ internal class BranchPageStore(
     private fun appendRecords(file: File, records: List<PageStrokeOperationRecord>) {
         if (records.isEmpty()) return
         file.parentFile?.mkdirs()
-        DataOutputStream(BufferedOutputStream(FileOutputStream(file, true))).use { output ->
-            records.forEach { record ->
-                val bytes = proto.encodeToByteArray(PageStrokeOperationRecord.serializer(), record)
-                output.writeInt(bytes.size)
-                output.write(bytes)
+        val encoded = records.map { proto.encodeToByteArray(PageStrokeOperationRecord.serializer(), it) }
+        val totalBytes = encoded.sumOf { Int.SIZE_BYTES.toLong() + it.size }
+        StorageWriteProbe.bracket(StorageWriteKind.APPEND, file, totalBytes) {
+            DataOutputStream(BufferedOutputStream(FileOutputStream(file, true))).use { output ->
+                encoded.forEach { bytes ->
+                    output.writeInt(bytes.size)
+                    output.write(bytes)
+                }
             }
         }
     }
@@ -700,9 +706,13 @@ internal class BranchPageStore(
 
     private fun cleanupOldGenerations(noteId: Long, branchId: String, retainedGeneration: Long) {
         fileStore.branchPageShardsDir(noteId, branchId).listFiles().orEmpty().forEach { pageDir ->
-            pageDir.listFiles().orEmpty().filter { it.name != "g$retainedGeneration" }.forEach(File::deleteRecursively)
+            pageDir.listFiles().orEmpty().filter { it.name != "g$retainedGeneration" }.forEach(::deleteTree)
         }
         fileStore.branchGlobalShardDir(noteId, branchId).listFiles().orEmpty()
-            .filter { it.name != "g$retainedGeneration" }.forEach(File::deleteRecursively)
+            .filter { it.name != "g$retainedGeneration" }.forEach(::deleteTree)
+    }
+
+    private fun deleteTree(directory: File) {
+        StorageWriteProbe.bracket(StorageWriteKind.DELETE_TREE, directory) { directory.deleteRecursively() }
     }
 }

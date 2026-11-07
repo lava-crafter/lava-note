@@ -1,0 +1,60 @@
+package com.lavacrafter.notes.data.storagelab
+
+/** Hand-written op lists that cover each structural write the app performs. */
+internal object StorageScripts {
+    private fun seeded(vararg ops: Op) = ops.toList()
+
+    /** Ink on a two-page note: new strokes, erase, lasso-move, undo-style removal. */
+    val strokeEditing = Script(
+        name = "stroke-editing",
+        setup = seeded(AddPage(null), AddStrokes(0, listOf(1, 2)), AddStrokes(1, listOf(3))),
+        ops = listOf(
+            AddStrokes(0, listOf(4, 5, 6)),
+            RemoveStrokes(listOf(2, 3)),
+            ReplaceStrokes(listOf(4, 5), listOf(7, 8)),
+            AddStrokes(1, listOf(9)),
+            ClearStrokes,
+            AddStrokes(0, listOf(10)),
+        ),
+    )
+
+    /** Page list changes on a note with ink on every page. */
+    val pageStructure = Script(
+        name = "page-structure",
+        setup = seeded(AddPage(null), AddPage(null), AddStrokes(0, listOf(1, 2)), AddStrokes(1, listOf(3)), AddStrokes(2, listOf(4, 5))),
+        ops = listOf(
+            AddPage(1),
+            MovePage(0, 3),
+            CopyPage(2),
+            DeletePage(1),
+            AddStrokes(0, listOf(20)),
+        ),
+    )
+
+    /** The sequence from issue #129 as far as the host can run it. */
+    val duplicateThenDelete = Script(
+        name = "issue-129-duplicate-then-delete",
+        setup = seeded(AddStrokes(0, listOf(1, 2, 3, 4, 5, 6))),
+        ops = listOf(
+            CopyPage(0),
+            RemoveStrokes(listOf(7, 8, 9)),
+            Compact,
+            AddStrokes(1, listOf(30)),
+        ),
+    )
+
+    /** Log compaction between edits. */
+    val compaction = Script(
+        name = "compaction",
+        setup = seeded(AddStrokes(0, listOf(1, 2, 3)), AddPage(null), AddStrokes(1, listOf(4))),
+        ops = listOf(
+            Compact,
+            AddStrokes(0, listOf(5)),
+            RemoveStrokes(listOf(1)),
+            Compact,
+            AddStrokes(1, listOf(6)),
+        ),
+    )
+
+    val all = listOf(strokeEditing, pageStructure, duplicateThenDelete, compaction)
+}

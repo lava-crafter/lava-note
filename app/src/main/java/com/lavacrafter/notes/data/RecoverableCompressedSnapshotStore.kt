@@ -77,11 +77,13 @@ internal class RecoverableCompressedSnapshotStore(private val proto: ProtoBuf) {
 
     private fun <T> writeUnlocked(target: File, serializer: KSerializer<T>, value: T) {
         target.parentFile?.mkdirs() ?: throw IOException("Snapshot file missing parent: $target")
+        StorageWriteProbe.emit { StorageWriteEvent(StorageWriteKind.SNAPSHOT, StorageWritePhase.BEFORE, target) }
         val atomicFile = AtomicFile(target)
         var output: FileOutputStream? = null
         try {
             output = atomicFile.startWrite()
-            val gzip = GZIPOutputStream(output)
+            val counter = CountingOutputStream(output)
+            val gzip = GZIPOutputStream(counter)
             gzip.write(proto.encodeToByteArray(serializer, value))
             gzip.finish()
             gzip.flush()
@@ -91,12 +93,31 @@ internal class RecoverableCompressedSnapshotStore(private val proto: ProtoBuf) {
                 output.fd.sync()
             } catch (_: SyncFailedException) {
             }
+            StorageWriteProbe.emit {
+                StorageWriteEvent(
+                    StorageWriteKind.SNAPSHOT, StorageWritePhase.STAGED, target,
+                    bytes = counter.count, staging = File("${target.path}.new"),
+                )
+            }
             atomicFile.finishWrite(output)
             output = null
+            StorageWriteProbe.emit {
+                StorageWriteEvent(StorageWriteKind.SNAPSHOT, StorageWritePhase.AFTER, target, counter.count, fsyncs = 1)
+            }
         } catch (t: Throwable) {
             output?.let(atomicFile::failWrite)
             throw t
         }
+    }
+
+    private class CountingOutputStream(private val delegate: java.io.OutputStream) : java.io.OutputStream() {
+        var count = 0L
+            private set
+
+        override fun write(b: Int) { delegate.write(b); count += 1 }
+        override fun write(b: ByteArray, off: Int, len: Int) { delegate.write(b, off, len); count += len }
+        override fun flush() = delegate.flush()
+        override fun close() = delegate.close()
     }
 
     private fun lockFor(target: File): Any = pathLocks.computeIfAbsent(target.absolutePath) { Any() }

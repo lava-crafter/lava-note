@@ -131,13 +131,17 @@ class StrokeBranchStore(
         }
         ensureBranchParent(noteId, branchId)
         val operationFile = branchFiles(noteId, branchId).operationFile
-        var payloadBytes = 0
-        DataOutputStream(BufferedOutputStream(FileOutputStream(operationFile, true))).use { output ->
-            operations.forEach { operation ->
-                val payload = proto.encodeToByteArray(NoteOperation.serializer(), operation)
-                payloadBytes += payload.size
-                output.writeInt(payload.size)
-                output.write(payload)
+        val payloads = operations.map { proto.encodeToByteArray(NoteOperation.serializer(), it) }
+        val payloadBytes = payloads.sumOf { it.size }
+        StorageWriteProbe.bracket(
+            StorageWriteKind.APPEND, operationFile,
+            bytes = payloadBytes + payloads.size.toLong() * Int.SIZE_BYTES,
+        ) {
+            DataOutputStream(BufferedOutputStream(FileOutputStream(operationFile, true))).use { output ->
+                payloads.forEach { payload ->
+                    output.writeInt(payload.size)
+                    output.write(payload)
+                }
             }
         }
         Log.d(
@@ -290,8 +294,10 @@ class StrokeBranchStore(
         snapshots.write(snapshotFile, NoteSnapshot.serializer(), snapshot)
         // Snapshot install precedes log truncation. A CLEAR in the old log is not idempotent
         // over the new snapshot; the caller's recovery marker must outlive a durable truncation.
-        FileOutputStream(operationFile, false).use { output ->
-            try { output.fd.sync() } catch (_: SyncFailedException) { /* Robolectric FD */ }
+        StorageWriteProbe.bracket(StorageWriteKind.TRUNCATE, operationFile, fsyncs = 1) {
+            FileOutputStream(operationFile, false).use { output ->
+                try { output.fd.sync() } catch (_: SyncFailedException) { /* Robolectric FD */ }
+            }
         }
     }
 
