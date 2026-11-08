@@ -223,6 +223,41 @@ class PdfCacheAndQueueTest {
         cache.clear()
     }
 
+    @Test
+    fun demandFactoryKeepsEachSharedKeyOnceInItsHighestPriorityCategory() {
+        val source = File(identity.sourcePath)
+        val base = PdfBaseKey(identity, revision)
+        val demand = PdfTileDemand.of(
+            revision = 3L,
+            visibleBase = listOf(request(base, source), request(base, source)),
+            visibleHigh = listOf(request(highKey(0), source), request(highKey(0), source)),
+            guardHigh = listOf(request(highKey(0), source), request(highKey(1), source)),
+            nearPageBase = listOf(request(base, source)),
+        )
+
+        assertEquals(listOf<PdfRasterKey>(base), demand.visibleBase.map { it.key })
+        assertEquals(listOf<PdfRasterKey>(highKey(0)), demand.visibleHigh.map { it.key })
+        assertEquals(listOf<PdfRasterKey>(highKey(1)), demand.guardHigh.map { it.key })
+        assertTrue(demand.nearPageBase.isEmpty())
+    }
+
+    @Test
+    fun demandFactoryReportsSharedKeyWithConflictingGeometryAndKeepsTheFirstClaim() {
+        val source = File(identity.sourcePath)
+        val first = request(highKey(0), source)
+        val taller = first.copy(heightPx = 8)
+        val conflicts = mutableListOf<Pair<PdfRasterRequest, PdfRasterRequest>>()
+
+        val demand = PdfTileDemand.of(
+            revision = 1L,
+            visibleHigh = listOf(first, taller, first),
+            onGeometryConflict = { claimed, rejected -> conflicts += claimed to rejected },
+        )
+
+        assertEquals(listOf(first), demand.visibleHigh)
+        assertEquals("identical repeats are not conflicts", listOf(first to taller), conflicts)
+    }
+
     private fun highKey(x: Int) = PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), x, 0)
 
     private fun request(key: PdfRasterKey, source: File) = PdfRasterRequest(

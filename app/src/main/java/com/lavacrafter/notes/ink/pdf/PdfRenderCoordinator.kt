@@ -140,7 +140,22 @@ internal class PdfRenderCoordinator(
         val revision: Long, val generation: Long, val identity: PdfPageIdentity,
         val source: PdfSourceRevision, val pageRect: PdfPageTileRect, val region: PdfPageTileRect,
         val high: List<PdfBitmapSnapshot<PdfHighTileKey>>, val base: PdfBitmapSnapshot<PdfBaseKey>?,
+        /** Which page draw holds this selection; see [presentationHolds]. Null = no sibling tracking. */
+        val owner: Any? = null,
     )
+    /** Keys one presenting page still shows, for one demand revision of one source. */
+    private data class PresentationHold(val revision: Long, val source: PdfSourceRevision, val keys: Set<PdfRasterKey>)
+    /**
+     * Display protection is keyed by raster, but rasters are keyed by source page. Pages that share a
+     * source page (duplicates) present the same identity with different visible regions, so one page's
+     * acknowledgement must not retire what a sibling page is still showing. Each owner records what
+     * it holds; retirement skips keys a sibling of the same revision and source still holds.
+     */
+    private val presentationHolds = HashMap<Any, PresentationHold>()
+    private fun resetDisplayProtectionLocked() {
+        displayProtectedKeys = emptySet()
+        presentationHolds.clear()
+    }
     internal data class PresentationDraw(val key: PdfRasterKey, val regions: List<QualityRect>)
     private var ownReleaseGeneration = Long.MIN_VALUE
     private val baseCache = PdfBaseCache(baseCacheBytes, recycleGuard, ::onBaseCacheEntryRemoved)
@@ -281,7 +296,7 @@ internal class PdfRenderCoordinator(
     /** Select and pin contributing coverage while serialized with local admission/reclaim. */
     fun selectPresentation(revision: Long, identity: PdfPageIdentity, source: PdfSourceRevision,
                            pageRect: PdfPageTileRect, region: PdfPageTileRect,
-                           baseKey: PdfBaseKey, highEnabled: Boolean): PresentationToken? = synchronized(lock) {
+                           baseKey: PdfBaseKey, highEnabled: Boolean, owner: Any? = null): PresentationToken? = synchronized(lock) {
         if (closed || revision != currentDemand.revision || latestRevisionByPath[source.canonicalPath] != source) return@synchronized null
         val base = baseCache.get(baseKey)?.takeIf { it.pageRect == pageRect }
         val high = if (highEnabled) selectHighLocked(identity, source, pageRect, region, base?.renderScale ?: 0f) else emptyList()
@@ -291,7 +306,11 @@ internal class PdfRenderCoordinator(
         displayProtectedKeys = displayProtectedKeys + newlySelected
         if (newlySelected.isNotEmpty()) retagResidentLeasesLocked(newlySelected)
         presentationGeneration += 1L
-        PresentationToken(revision, presentationGeneration, identity, source, pageRect, region, high, visibleBase)
+        if (owner != null) {
+            presentationHolds.values.removeAll { it.revision != revision }
+            presentationHolds[owner] = PresentationHold(revision, source, (high.map { it.key } + listOfNotNull(visibleBase?.key)).toSet())
+        }
+        PresentationToken(revision, presentationGeneration, identity, source, pageRect, region, high, visibleBase, owner)
     }
 
     fun acknowledgePresentation(token: PresentationToken?, successfulKeys: Set<PdfRasterKey>) {
@@ -313,8 +332,12 @@ internal class PdfRenderCoordinator(
             val selectedKeys = token.high.map { it.key } + listOfNotNull(token.base?.key)
             val validDraws = draws.filter { it.key in selectedKeys && it.regions.isNotEmpty() }
             val successfulKeys = validDraws.mapTo(hashSetOf()) { it.key }
+            val heldBySiblings = presentationHolds.filter { (owner, hold) ->
+                owner != token.owner && hold.revision == token.revision && hold.source == token.source
+            }.values.flatMapTo(hashSetOf()) { it.keys }
             val retired = displayProtectedKeys.filterTo(linkedSetOf()) { key ->
-                if (key.identity != token.identity || key.sourceRevision != token.source || key in successfulKeys) return@filterTo false
+                if (key.identity != token.identity || key.sourceRevision != token.source || key in successfulKeys ||
+                    key in heldBySiblings) return@filterTo false
                 val snapshot = when (key) { is PdfBaseKey -> baseCache.get(key); is PdfHighTileKey -> highCache.get(key) }
                     ?: return@filterTo true
                 if (snapshot.pageRect != token.pageRect) return@filterTo false
@@ -327,6 +350,9 @@ internal class PdfRenderCoordinator(
                 rasterRegionsCover(visible, replacement)
             }
             displayProtectedKeys = displayProtectedKeys - retired
+            token.owner?.let { owner ->
+                presentationHolds[owner]?.let { presentationHolds[owner] = it.copy(keys = it.keys - retired) }
+            }
             if (retired.isEmpty()) return
             val disposable = retired.filterTo(hashSetOf()) { it !in currentDemand.requiredKeys }
             // Retirement ends display protection, not content reuse. Retain redundant buckets in
@@ -472,7 +498,7 @@ internal class PdfRenderCoordinator(
                     shownBeforeClearKeys = kept
                     val sources = latestRevisionByPath.values.toList()
                     currentDemand = PdfTileDemand.empty(currentDemand.revision + 1L)
-                    displayProtectedKeys = emptySet()
+                    resetDisplayProtectionLocked()
                     locallyBlockedKeys.clear()
                     queue.clear()
                     failures.clear()
@@ -500,7 +526,7 @@ internal class PdfRenderCoordinator(
                     if (closed) return
                     val sources = latestRevisionByPath.values.toList()
                     currentDemand = PdfTileDemand.empty(currentDemand.revision + 1L)
-                    displayProtectedKeys = emptySet()
+                    resetDisplayProtectionLocked()
                     shownBeforeClearKeys = emptySet()
                     locallyBlockedKeys.clear()
                     queue.clear()
@@ -558,7 +584,7 @@ internal class PdfRenderCoordinator(
         if (closed) return@synchronized currentDemand.revision
         shownBeforeClearKeys = shownBeforeClearKeys + currentVisibleHighLocked() + currentVisibleBaseLocked()
         currentDemand = PdfTileDemand.empty(currentDemand.revision + 1L)
-        displayProtectedKeys = emptySet()
+        resetDisplayProtectionLocked()
         locallyBlockedKeys.clear()
         retagResidentLeasesLocked()
         queue.clear()
@@ -576,7 +602,7 @@ internal class PdfRenderCoordinator(
         residency.cause("clear")
         synchronized(lock) {
             currentDemand = PdfTileDemand.empty(currentDemand.revision + 1L)
-            displayProtectedKeys = emptySet()
+            resetDisplayProtectionLocked()
             shownBeforeClearKeys = emptySet()
             locallyBlockedKeys.clear()
             queue.clear()
@@ -601,7 +627,7 @@ internal class PdfRenderCoordinator(
             if (closed) return
             closed = true
             currentDemand = PdfTileDemand.empty(currentDemand.revision + 1L)
-            displayProtectedKeys = emptySet()
+            resetDisplayProtectionLocked()
             locallyBlockedKeys.clear()
             queue.clear()
             failures.clear()

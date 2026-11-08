@@ -26,8 +26,9 @@ import org.junit.Test
 /**
  * Issue #129 at the UI level: import a multi-page PDF, duplicate one of its pages (data layer, as
  * the page menu does), then open the note in the real canvas. A crash on open kills the
- * instrumentation process, which fails the run. Duplicating the page shown at the top of
- * the note used to crash (PdfTileDemand rejected the shared raster key twice).
+ * instrumentation process, which fails the run. The crash needs the duplicated pages in the
+ * viewport together (PdfTileDemand rejected the shared raster key twice), so every case keeps
+ * the pair at the top of the note: a duplicate placed further down never reproduces it.
  */
 @LargeTest
 class MainActivityPdfDuplicateE2eTest {
@@ -53,7 +54,13 @@ class MainActivityPdfDuplicateE2eTest {
         return file
     }
 
-    private fun openAfterDuplicating(duplicatePageIndex: Int, withInk: Boolean, testId: String) {
+    private fun openAfterDuplicating(
+        sourcePages: Int,
+        duplicatePageIndex: Int,
+        copies: Int,
+        withInk: Boolean,
+        testId: String,
+    ) {
         val fixture = DeviceTestFixture()
         fixture.reset(TestRun.runId, testId)
         val noteId = fixture.seedNote(TestRun.runId, testId, "PDF duplicate $duplicatePageIndex")
@@ -62,7 +69,7 @@ class MainActivityPdfDuplicateE2eTest {
             val repository = NoteContentRepository(fixture.context, strokeManager)
             val branch = DEFAULT_NOTE_BRANCH_ID
             repository.loadNote(noteId, branch)
-            repository.importPdf(noteId, branch, Uri.fromFile(pdf(5)), insertAtPageIndex = 0)
+            repository.importPdf(noteId, branch, Uri.fromFile(pdf(sourcePages)), insertAtPageIndex = 0)
             val pages = repository.loadPageContents(noteId, branch)
             val target = pages[duplicatePageIndex]
             if (withInk) {
@@ -79,7 +86,7 @@ class MainActivityPdfDuplicateE2eTest {
                     )
                 })
             }
-            repository.copyPage(noteId, branch, target.pageId, null)
+            repeat(copies) { repository.copyPage(noteId, branch, target.pageId, null) }
         }
 
         composeRule.waitUntil(timeoutMillis = 15_000L) {
@@ -89,14 +96,19 @@ class MainActivityPdfDuplicateE2eTest {
         composeRule.waitUntil(timeoutMillis = 30_000L) {
             composeRule.onAllNodesWithContentDescription("More options").fetchSemanticsNodes().isNotEmpty()
         }
-        // Let the demanded pages (including the duplicate) load and render.
-        Thread.sleep(4_000L)
+        // The crash happened while the demand for the shared raster was built, and a draw proves the
+        // raster was requested and produced. Wait for that evidence, not for a fixed time.
+        composeRule.waitUntil(timeoutMillis = 30_000L) {
+            DebugTestDiagnostics.pdfVisibleHighCompletionHistory(noteId).isNotEmpty() &&
+                DebugTestDiagnostics.pdfRenderSnapshots(noteId).isNotEmpty()
+        }
         assertTrue(composeRule.onAllNodesWithContentDescription("More options").fetchSemanticsNodes().isNotEmpty())
         DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "pdf-duplicate", "opened", mapOf("noteId" to noteId))
     }
 
-    @Test fun duplicateFirstPdfPageWithoutInk() = openAfterDuplicating(0, false, "PDF-DUP-E2E-04")
-    @Test fun duplicateFirstPdfPageWithInk() = openAfterDuplicating(0, true, "PDF-DUP-E2E-01")
-    @Test fun duplicateMiddlePdfPageWithInk() = openAfterDuplicating(2, true, "PDF-DUP-E2E-02")
-    @Test fun duplicateLastPdfPageWithoutInk() = openAfterDuplicating(4, false, "PDF-DUP-E2E-03")
+    // Pairs sit at the top of the note, inside the viewport together.
+    @Test fun duplicateFirstPdfPageWithoutInk() = openAfterDuplicating(5, 0, 1, false, "PDF-DUP-E2E-04")
+    @Test fun duplicateFirstPdfPageWithInk() = openAfterDuplicating(5, 0, 1, true, "PDF-DUP-E2E-01")
+    @Test fun duplicateOnlyPdfPageWithInk() = openAfterDuplicating(1, 0, 1, true, "PDF-DUP-E2E-02")
+    @Test fun duplicateOnlyPdfPageTwiceWithoutInk() = openAfterDuplicating(1, 0, 2, false, "PDF-DUP-E2E-03")
 }
