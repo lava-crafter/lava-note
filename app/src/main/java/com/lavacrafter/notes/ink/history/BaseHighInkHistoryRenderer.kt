@@ -53,6 +53,9 @@ internal class BaseHighInkHistoryRenderer(
      * intermediate tiles it replaces were usually still resident. Disabled as useless, not broken.
      */
     private val reuseResidentHighWhileZooming: Boolean = false,
+    /** Test seam for the measurement recorder the coordinator's task and residency probes write to. */
+    measurementRecorder: () -> com.lavacrafter.notes.performance.CanvasMeasurementRecorder? =
+        { com.lavacrafter.notes.performance.CanvasPerformanceMetrics.measurement },
 ) : InkHistoryRenderer {
     private data class MutationAnalysis(
         val dirtyBoundsByPageId: Map<Long, List<HistoryRect>>,
@@ -107,6 +110,7 @@ internal class BaseHighInkHistoryRenderer(
         onResourceReady = ::onResourceReady,
         memoryAllocator = memoryAllocator,
         memoryOwnerId = memoryOwnerId,
+        residencyRecorder = measurementRecorder,
     )
 
     private var scene: HistoryInkSceneSnapshot? = null
@@ -138,6 +142,7 @@ internal class BaseHighInkHistoryRenderer(
     override fun measurementDemandRevision(): Long = demand?.revision ?: 0L
     override fun measurementDemandPublishedAtNanos(): Long? = coordinator.measurementDemandPublishedAtNanos()
     override fun setMeasurementOwner(ownerId: String) { coordinator.setMeasurementOwner(ownerId) }
+    override fun flushMeasurementDiagnostics() { coordinator.flushTransitionDiagnostics() }
 
     override fun usesEventDrivenDemand(): Boolean = true
 
@@ -224,19 +229,6 @@ internal class BaseHighInkHistoryRenderer(
             return null
         }
         scene = captured
-        if (CanvasPerformanceMetrics.measurement != null && measuredBoundsIdentity != captured.identity) {
-            val measurementStarted = android.os.SystemClock.elapsedRealtimeNanos()
-            measuredBoundsIdentity = captured.identity
-            measuredBoundsByPage = captured.pages.associate { page ->
-                val rects = page.strokeSequence().map { stroke ->
-                    (stroke.documentBounds ?: page.identity.documentRect).toRectF().toQualityRect()
-                }.toList()
-                page.identity.pageId to com.lavacrafter.notes.performance.pageClippedQualityRects(
-                    rects, page.identity.documentRect.toRectF().toQualityRect())
-            }
-            CanvasPerformanceMetrics.measurement?.cost(android.os.SystemClock.elapsedRealtimeNanos() - measurementStarted,
-                kind = "scene-content-bounds")
-        }
         var stepMutationKind = mutationKind(currentScene, captured, state.historyInvalidationScope)
         val reusablePages = if (currentScene != null && currentScene.identity != captured.identity &&
             state.historyInvalidationScope == HistoryInvalidationScope.PageMaterialization &&
@@ -368,7 +360,7 @@ internal class BaseHighInkHistoryRenderer(
             updateVectorPlans(captured, viewport, selected, mutationKind, mutationAnalysis)
             coordinator.measurementPublicationStage("history-vectors-built")
             preparedInkTileCount = demand?.visibleHigh?.count { request ->
-                request.page.chunkedStrokes().queryRegions(listOf(request.renderDocumentRect)).isNotEmpty()
+                request.page.chunkedStrokes().intersectsAny(request.renderDocumentRect)
             } ?: 0
             preparedViewport = viewport
             preparedStableScale = state.stableRenderScale
@@ -385,11 +377,13 @@ internal class BaseHighInkHistoryRenderer(
         val previous = preparedVectors
         val displayedKeys = coordinator.displayedHighKeys()
         preparedVectors = buildMap {
-            val sourcePages = if (mutationKind == HistoryMutationKind.APPEND) mutationSourceScene?.pages.orEmpty()
-                else emptyList()
-            (captured.pages + sourcePages).forEach { page ->
-                // Initialize the immutable ID lookup here too, never on the draw path.
-                page.strokesById
+            // Draws only ever look up plans for pages visible in this viewport (Phase 8B handoff
+            // from #137/#138): planning every page made each edit and each transition-time viewport
+            // change scale with document length instead of the screen.
+            val sourcePages = if (mutationKind == HistoryMutationKind.APPEND) {
+                mutationSourceScene?.let { HistoryTilePlanner.visiblePages(it, viewport) }.orEmpty()
+            } else emptyList()
+            (HistoryTilePlanner.visiblePages(captured, viewport) + sourcePages).forEach { page ->
                 val dirty = if (mutationKind.isRemovalRepair) mutationAnalysis?.dirtyBoundsByPageId?.get(page.identity.pageId)
                     .orEmpty() else emptyList()
                 val appendIds = if (page.identity.content == captured.identity) mutationAnalysis?.appendStrokeIds.orEmpty()
@@ -433,6 +427,14 @@ internal class BaseHighInkHistoryRenderer(
                 .mapNotNull(coordinator::getHigh).filter { it.isDrawable &&
                     (dirty.none(it.coreDocumentRect::intersects) ||
                         it.renderScale + HistoryTileQualityContract.DENSITY_EPSILON >= (demand?.minimumRepairScale ?: 0f)) }
+            // Empty current tiles own their pixels in the draw selection (see highDraws) but never draw, so they stay
+            // out of currentRects / allRects: the BASE exclusions follow the actual draws only.
+            val emptyCurrent = presentation.currentKeysFor(page.identity.pageId)
+                .filter { it.pageIdentity.sameStablePage(page.identity) &&
+                    it.coreDocumentRectOrNull()?.intersects(viewport) == true }
+                .mapNotNull(coordinator::getHigh).filter { it.isCurrentEmpty(page.identity) &&
+                    (dirty.none(it.coreDocumentRect::intersects) ||
+                        it.renderScale + HistoryTileQualityContract.DENSITY_EPSILON >= (demand?.minimumRepairScale ?: 0f)) }
             val fallback = presentation.fallbackKeysFor(page.identity.pageId)
                 .filter { it.pageIdentity.sameStablePage(page.identity) &&
                     it.coreDocumentRectOrNull()?.intersects(viewport) == true }
@@ -449,7 +451,7 @@ internal class BaseHighInkHistoryRenderer(
                 base.renderScale + HistoryTileQualityContract.DENSITY_EPSILON >= (demand?.minimumRepairScale ?: 0f)) {
                 confirmationPlan(base, page, viewport, currentRects, dirty)
             }
-            highDraws(current, fallback, dirty, page.identity, targetScale = demand?.takeIf {
+            highDraws(current + emptyCurrent, fallback, dirty, page.identity, targetScale = demand?.takeIf {
                 presentation.mutationKind == HistoryMutationKind.NONE && it.mutationKind == HistoryMutationKind.NONE
             }?.targetHighBucket?.rasterScale).forEach { draw ->
                 confirmationPlan(draw.snapshot, page, viewport, draw.excluded, null)
@@ -519,11 +521,7 @@ internal class BaseHighInkHistoryRenderer(
             return
         }
         val visiblePages = HistoryTilePlanner.visiblePages(currentScene, viewport)
-        activeQualityCollector?.let { collector ->
-            val bounds = visiblePages.map { measuredBoundsByPage[it.identity.pageId] }
-            collector.required(if (measuredBoundsIdentity != currentScene.identity || bounds.any { it == null }) null
-                else bounds.filterNotNull().flatten())
-        }
+        activeQualityCollector?.requiredLazy { measuredRequired(currentScene, visiblePages) }
         val presentation = coordinator.highPresentation()
         val committedKeys = presentation.currentKeys
         val fallbackKeys = presentation.fallbackKeys
@@ -995,6 +993,29 @@ internal class BaseHighInkHistoryRenderer(
         }
     }
 
+    /**
+     * Content bounds of the visible pages for the quality denominator. Called when the frame's quality is
+     * finished, after the draw stamp: computing them while preparing put several milliseconds of
+     * measurement-only work into every edit's response (Phase 8B §9.2).
+     */
+    private fun measuredRequired(scene: HistoryInkSceneSnapshot, visiblePages: List<HistoryPageSnapshot>): List<QualityRect>? {
+        if (measuredBoundsIdentity != scene.identity) {
+            val started = android.os.SystemClock.elapsedRealtimeNanos()
+            measuredBoundsIdentity = scene.identity
+            measuredBoundsByPage = scene.pages.associate { page ->
+                val rects = page.strokeSequence().map { stroke ->
+                    (stroke.documentBounds ?: page.identity.documentRect).toRectF().toQualityRect()
+                }.toList()
+                page.identity.pageId to com.lavacrafter.notes.performance.pageClippedQualityRects(
+                    rects, page.identity.documentRect.toRectF().toQualityRect())
+            }
+            CanvasPerformanceMetrics.measurement?.cost(android.os.SystemClock.elapsedRealtimeNanos() - started,
+                kind = "scene-content-bounds")
+        }
+        val bounds = visiblePages.map { measuredBoundsByPage[it.identity.pageId] }
+        return if (bounds.any { it == null }) null else bounds.filterNotNull().flatten()
+    }
+
     private fun measuredContentValid(identity: HistoryPageIdentity): Boolean {
         val current = scene ?: return false
         if (identity.content == current.identity) return true
@@ -1028,6 +1049,10 @@ internal class BaseHighInkHistoryRenderer(
     /**
      * Highest content-valid density owns each pixel, not the requested/current bucket, unless a
      * target is given: then the closest tile at or above it does ([historyCoverageOrder]).
+     *
+     * A current-content tile cached as empty (no bitmap: no ink reaches it) owns its pixels too, but draws
+     * nothing and is never returned. Without that, a coarser source whose footprint overlaps an empty tile
+     * keeps a "contribution" there, is drawn every frame and can never be proven replaced (Phase 8B C4).
      */
     private fun highDraws(current: List<HistoryBitmapSnapshot<HistoryHighKey>>,
                           fallback: List<HistoryBitmapSnapshot<HistoryHighKey>>,
@@ -1035,7 +1060,8 @@ internal class BaseHighInkHistoryRenderer(
                            viewport: HistoryRect = preparedViewport ?: page.documentRect,
                            targetScale: Float? = null): List<HighDraw> {
         val claimed = mutableListOf<HistoryRect>()
-        return (current + fallback).distinctBy { it.key }.filter { it.isDrawable }
+        return (current + fallback).distinctBy { it.key }
+            .filter { it.isDrawable || it.isCurrentEmpty(page) }
             .sortedWith(historyCoverageOrder(targetScale)
                 .thenByDescending { it.key.pageIdentity == page })
              .mapNotNull { snapshot ->
@@ -1048,9 +1074,13 @@ internal class BaseHighInkHistoryRenderer(
                 var safe = listOf(snapshot.coreDocumentRect)
                 invalid.forEach { cut -> safe = safe.flatMap { rect -> subtract(rect, cut) } }
                 claimed += safe
-                draw
+                draw.takeIf { snapshot.isDrawable }
             }
     }
+
+    /** Cached, current-content raster that produced no pixels: the tile is exact and blank. */
+    private fun HistoryBitmapSnapshot<HistoryHighKey>.isCurrentEmpty(page: HistoryPageIdentity): Boolean =
+        bitmap == null && key.pageIdentity == page
 
     private fun subtract(rect: HistoryRect, cut: HistoryRect): List<HistoryRect> {
         val overlap = rect.intersection(cut) ?: return listOf(rect)
@@ -1292,10 +1322,7 @@ internal class BaseHighInkHistoryRenderer(
     ) {
         val renderedStrokeIds = linkedSetOf<Int>()
         val visiblePages = HistoryTilePlanner.visiblePages(currentScene, viewport)
-        activeQualityCollector?.let { collector ->
-            val bounds = visiblePages.map { measuredBoundsByPage[it.identity.pageId] }
-            collector.required(if (bounds.any { it == null }) null else bounds.filterNotNull().flatten())
-        }
+        activeQualityCollector?.requiredLazy { measuredRequired(currentScene, visiblePages) }
         val save = canvas.save()
         try {
             canvas.concat(state.viewportTransform.documentToScreenMatrix())

@@ -407,6 +407,47 @@ class BaseHighInkHistoryRendererTest {
     }
 
     @Test
+    fun vectorCandidatePlansCoverOnlyVisiblePagesAcrossEditAndTransitionMoves() {
+        // Phase 8B (#137/#138 handoff): a plan rebuild per page in the document made each edit and
+        // each transition-time viewport change scale with document length.
+        val probe = HistoryEditCostProbe()
+        val renderer = BaseHighInkHistoryRenderer(1_000_000, 1_000_000, rasterizer = ColorRasterizer(blockCall = null),
+            costProbe = probe)
+        val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val pageInk = (0 until 3).map { index -> testStroke(50 + index).copy(pageId = index + 1L, pageIndex = index) }
+        val data = DrawingData().apply { strokes.addAll(pageInk) }
+        val pages = (1L..3L).mapIndexed { index, pageId ->
+            PageSpec(index, pageId, index * 110f, index * 110f + 100f, 100f, 100f,
+                PageContentData(pageId = pageId, pageIndex = index))
+        }
+        val first = state(data, background).copy(pageLayout = PageLayout(pages, 10f))
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        try {
+            renderer.prepare(first)
+            renderer.render(Canvas(bitmap), first) { }
+            assertEquals("open plans the visible page only", 1, probe.latest()!!.planRebuildCount)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+
+            val erased = pageInk.first()
+            data.strokes.remove(erased)
+            val edited = first.copy(contentRevision = data.contentRevision, sceneGeneration = 2L,
+                historyInvalidationScope = HistoryInvalidationScope.strokesRemoved(listOf(erased)))
+            assertTrue(renderer.needsSynchronousContentPreparation(edited))
+            renderer.prepare(edited)
+            renderer.render(Canvas(bitmap), edited) { }
+            assertEquals("an edit plans the visible page only", 1, probe.latest()!!.planRebuildCount)
+
+            val moved = edited.copy(viewportRect = RectF(0f, 220f, 100f, 320f),
+                viewportTransform = CanvasViewportTransform(1f, 0f, -220f))
+            renderer.prepare(moved)
+            renderer.render(Canvas(bitmap), moved) { }
+            assertEquals("a move plans the newly visible page only", 1, probe.latest()!!.planRebuildCount)
+        } finally {
+            bitmap.recycle(); renderer.close(); background.close()
+        }
+    }
+
+    @Test
     fun crossPageMaterializationRetainsOnlyVerifiedHighAndNeverPresentsChangedPageInk() {
         val allocator = RenderMemoryAllocator(capBytes = 1_048_576L)
         val rasterizer = MaterializationRasterizer()

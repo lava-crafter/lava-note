@@ -103,8 +103,7 @@ internal class CanvasHistoryController(
         if (toRemove.isEmpty()) {
             return
         }
-        val ids = toRemove.map { it.id }.toHashSet()
-        drawingData.strokes.removeAll { it.id in ids }
+        drawingData.strokes.removeAllById(toRemove.mapTo(HashSet(toRemove.size * 2)) { it.id })
     }
 
     fun performUndo(): HistoryMutationResult? {

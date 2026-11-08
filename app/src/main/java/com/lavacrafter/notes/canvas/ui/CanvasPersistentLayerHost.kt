@@ -177,14 +177,28 @@ internal class CanvasPersistentLayerHost(
         recordDrawnPane(com.lavacrafter.notes.performance.CanvasMeasurementTraversal.current(rootView))
     }
 
-    private fun recordDrawnPane(token: Long) {
+    private var lastChildDrawToken = 0L
+    private var lastChildDrawEndedAtNanos = 0L
+
+    /**
+     * [childDrawEndedAtNanos] is set when a child view reports its own draw: the traversal's draw stamp is then the
+     * last child's end of recording, taken before that child's Profile-only quality bookkeeping. Without it (this
+     * host's own dispatchDraw) the stamp is the last child's, or now when no child drew this traversal.
+     */
+    private fun recordDrawnPane(token: Long, childDrawEndedAtNanos: Long? = null) {
         val recorder = CanvasPerformanceMetrics.measurement ?: return
         if (token == 0L) return
         val started = SystemClock.elapsedRealtimeNanos()
+        if (childDrawEndedAtNanos != null) {
+            lastChildDrawEndedAtNanos = if (lastChildDrawToken == token) maxOf(lastChildDrawEndedAtNanos, childDrawEndedAtNanos)
+                else childDrawEndedAtNanos
+            lastChildDrawToken = token
+        }
+        val drawnAt = if (lastChildDrawToken == token) lastChildDrawEndedAtNanos else started
         // This frame's vsync on the recorder clock (Phase 7 §17.13 first-input split): drawingTime is the
         // Choreographer frame time in uptime milliseconds while the tree draws, so it is up to 1ms early.
         val vsyncAt = started - (System.nanoTime() - drawingTime * 1_000_000L) // uptime is CLOCK_MONOTONIC too
-        measurePane(token)?.let { recorder.recordPane(token, it, started, vsyncAt) }
+        measurePane(token)?.let { recorder.recordPane(token, it, drawnAt, vsyncAt) }
         recorder.cost(SystemClock.elapsedRealtimeNanos() - started, token, "traversal-measurement")
     }
 
@@ -336,6 +350,8 @@ internal class CanvasPersistentLayerHost(
         addFullSize(backgroundView)
         addFullSize(contentView)
         addFullSize(historyView)
+        backgroundView.traceRole = "pdf"
+        historyView.traceRole = "ink"
         backgroundView.requireCanvasRenderMotion()
         historyView.requireCanvasRenderMotion()
         backgroundView.onCoordinatedPdfViewportTrigger = ::requestCoordinatedPdfViewportPlan
@@ -349,8 +365,8 @@ internal class CanvasPersistentLayerHost(
         historyView.onMeasurementHistoryUiRejected = { reason -> measuredInkUiDrop("ui-rejected", reason) }
         // Android may refresh a dirty child's RenderNode without re-recording this FrameLayout's
         // dispatchDraw. The last child draw replaces the pre-traversal reused-node sample too.
-        backgroundView.onMeasurementDrawn = ::recordDrawnPane
-        historyView.onMeasurementDrawn = ::recordDrawnPane
+        backgroundView.onMeasurementDrawn = { token, endedAt -> recordDrawnPane(token, endedAt) }
+        historyView.onMeasurementDrawn = { token, endedAt -> recordDrawnPane(token, endedAt) }
         renderCoordinator.register(historyParticipant)
         renderCoordinator.register(pdfParticipant)
         renderCoordinator.register(imageParticipant)

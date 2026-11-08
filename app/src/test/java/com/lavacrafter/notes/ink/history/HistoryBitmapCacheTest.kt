@@ -186,6 +186,27 @@ class HistoryBitmapCacheTest {
         assertTrue(cache.intersecting(page, HistoryRect(0f, 0f, 10f, 10f)).isEmpty())
     }
 
+    /** Profile diagnostics read through inspect(); it must leave eviction order and hit counts as release has them. */
+    @Test
+    fun inspectDoesNotTouchLruOrderOrCounts() {
+        val cache = HistoryBitmapCache<HistoryHighKey>(128, guard, true)
+        val older = snapshot(key(0), bitmap())
+        val newer = snapshot(key(1), bitmap())
+        cache.put(older, emptySet())
+        cache.put(newer, emptySet())
+        val hits = cache.hitCount(); val misses = cache.missCount()
+
+        assertTrue(cache.inspect(older.key) === older)
+        assertNull(cache.inspect(key(9)))
+        assertEquals(hits, cache.hitCount())
+        assertEquals(misses, cache.missCount())
+
+        cache.put(snapshot(key(2), bitmap()), emptySet())
+        assertFalse("inspect must not refresh the least recently used entry", cache.peek(older.key))
+        assertTrue(cache.peek(newer.key))
+        cache.clear()
+    }
+
     @Test
     fun partialEvictionBeforeProtectedRejectionReleasesRemovedReference() {
         val cache = HistoryBitmapCache<HistoryHighKey>(128, guard, true)

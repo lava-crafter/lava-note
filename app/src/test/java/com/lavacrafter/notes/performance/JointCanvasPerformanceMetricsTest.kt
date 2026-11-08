@@ -633,6 +633,46 @@ class JointCanvasPerformanceMetricsTest {
         assertEquals("invalid-current-identity", r.stop(stop)!!.failureReason)
     }
 
+    @Test fun visualSettleAcceptsADemandRevisionThatMovedOnAfterTheLastFrame() {
+        val id = identity(); val r = recorder(id)
+        assertFalse(r.jointHighSettled())  // nothing committed yet
+        r.recordPane(1, pane(id)); r.frameCommitted(1, 110)
+        assertTrue(r.jointHighComplete()); assertEquals("exact", r.jointHighSettleBasis())
+        // A demand republished after the last frame draws nothing when no pixel changes (Phase 8B §8.3).
+        r.updateIdentity(id.copy(inkDemandRevision = id.inkDemandRevision + 1), "demand-published")
+        assertFalse(r.jointHighComplete())
+        assertTrue(r.jointHighSettled()); assertEquals("demand-revision-only", r.jointHighSettleBasis())
+        // A different view or content is never settled by the old frame, and neither is an unfinished layer.
+        r.updateIdentity(id.copy(inkDemandRevision = id.inkDemandRevision + 1, contentRevision = id.contentRevision + 1))
+        assertFalse(r.jointHighSettled()); assertEquals("unsettled", r.jointHighSettleBasis())
+        val moving = recorder(id); moving.recordPane(1, pane(id, ink = layer("ink", complete = false))); moving.frameCommitted(1, 110)
+        assertFalse(moving.jointHighSettled())
+    }
+
+    @Test fun visualSettleNeedsEveryRegisteredPane() {
+        val a = identity("a"); val b = identity("b"); val r = recorder(a, b)
+        r.recordPane(1, pane(a)); r.frameCommitted(1, 110)
+        assertFalse(r.jointHighSettled())
+        r.recordPane(2, pane(a)); r.recordPane(2, pane(b.copy(pdfDemandRevision = 9))); r.frameCommitted(2, 120)
+        assertEquals("demand-revision-only", r.jointHighSettleBasis())
+    }
+
+    @Test fun transitionFinishedIsFoundOnlyForItsOwnerAtOrAfterTheEdit() {
+        val r = recorder(identity("a"))
+        now = 100; r.task("ink", "a", 3, 0, "transition-finished", timestampNanos = 100)
+        now = 300; r.task("ink", "b", 4, 0, "transition-finished", timestampNanos = 300)
+        r.task("ink", "a", 5, 0, "queued", timestampNanos = 310)
+        r.task("ink", "a", 6, 0, "transition-finished", timestampNanos = 400)
+        r.task("ink", "a", 7, 0, "transition-finished", timestampNanos = 500)
+        assertEquals(400L, r.transitionFinishedSince("a", 150))
+        assertEquals(100L, r.transitionFinishedSince("a", 0))
+        assertNull(r.transitionFinishedSince("a", 501))
+        assertNull(r.transitionFinishedSince("c", 0))
+        // A task stamped before the edit can be appended after a later finish (stamp taken before the recorder lock).
+        r.task("pdf", "a", 8, 0, "raster-end", timestampNanos = 140)
+        assertEquals(400L, r.transitionFinishedSince("a", 150))
+    }
+
     @Test fun everyPaneMustPublishItsCurrentFinalDemands() {
         val a = identity("a"); val b = identity("b"); val r = recorder(a, b)
         val stop = r.beginStop(a, "gesture", "test")

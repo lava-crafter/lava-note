@@ -224,7 +224,8 @@ class HistoryCanvasView : View {
     private var measuredLayerFrameToken = 0L
     internal var onMeasurementDemandPublished: ((String, Long, Long) -> Unit)? = null
     private var lastMeasuredInkPublicationAtNanos: Long? = null
-    internal var onMeasurementDrawn: ((Long) -> Unit)? = null
+    /** (traversal token, elapsed-realtime nanos at which this view finished recording its draw, before measurement bookkeeping). */
+    internal var onMeasurementDrawn: ((Long, Long) -> Unit)? = null
     internal val measurementDemandRevision: Long
         get() = if (renderPageBackgrounds) pageBackgroundRenderer.measurementDemandRevision else historyRenderer.measurementDemandRevision()
     internal val measurementPdfRevision: Long get() = pageBackgroundRenderer.measurementSourceRevision
@@ -1336,7 +1337,21 @@ class HistoryCanvasView : View {
         }
     }
 
+    /** Systrace role of this layer view ("pdf" or "ink"), set by the host; only used for Profile trace slices. */
+    internal var traceRole: String = "view"
+        set(value) {
+            field = value
+            onDrawTraceSection = "p8b:$value-onDraw"
+        }
+
+    /** Built when the role is set, so release onDraw does not build the name every frame (the string is an argument). */
+    private var onDrawTraceSection: String = "p8b:view-onDraw"
+
     override fun onDraw(canvas: android.graphics.Canvas) {
+        com.lavacrafter.notes.performance.MeasurementTrace.section(onDrawTraceSection) { drawLayer(canvas) }
+    }
+
+    private fun drawLayer(canvas: android.graphics.Canvas) {
         super.onDraw(canvas)
         if (!renderingActive) return
         historyFrameId += 1L
@@ -1478,6 +1493,9 @@ class HistoryCanvasView : View {
         }
         val editRenderStarted = if (editFrames != null) System.nanoTime() else 0L
         historyRenderer.render(canvas, historyRenderState)
+        // The frame's draw stamp is the end of recording; the quality bookkeeping below is Profile-only and
+        // must not be part of what a response measures (Phase 8B §12).
+        val renderEndedAtNanos = if (collector != null) android.os.SystemClock.elapsedRealtimeNanos() else 0L
         if (editFrames != null) {
             val ended = System.nanoTime()
             val capturesAfter = CanvasPerformanceMetrics.historyCaptureCounts()
@@ -1501,8 +1519,10 @@ class HistoryCanvasView : View {
             measuredLayerStamp = measurementViewStamp()
             measuredLayerFrameToken = com.lavacrafter.notes.performance.CanvasMeasurementTraversal.current(rootView)
             CanvasPerformanceMetrics.measurement?.cost(measurementSetupNanos + collector.measurementNanos, measuredLayerFrameToken, "draw-measurement")
-            onMeasurementDrawn?.invoke(measuredLayerFrameToken)
+            onMeasurementDrawn?.invoke(measuredLayerFrameToken, renderEndedAtNanos)
         }
+        // After the draw stamp and the edit-frame end: Profile-only transition diagnostics deferred from render().
+        historyRenderer.flushMeasurementDiagnostics()
         val diagnostics = latestHistoryTileDiagnostics
         val movingCoverageIncomplete =
             viewportInteraction != HistoryViewportInteraction.Settled &&

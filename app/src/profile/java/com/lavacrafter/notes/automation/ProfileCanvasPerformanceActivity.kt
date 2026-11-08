@@ -82,6 +82,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -531,6 +532,25 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 }
                 writeMeasurementCheckpoint()
                 event("measurement-focused-complete", mapOf("baselineEligible" to false, "focusedKind" to "edit-cost"))
+                return
+            }
+            if (intent.getStringExtra("focusedKind") == "first-edit") {
+                // Phase 8B first-edit response (Phase 8 record §5.1): every session is a fresh open.
+                val requested = intent.getStringExtra("jointFixture") ?: "fine:dense"
+                val fixture = when (requested) {
+                    "fine:dense" -> fixtures.jointNotes.first()
+                    "fine:dense-pages" -> requireNotNull(fixtures.densePagesNote) { "dense-pages fixture was not prepared" }
+                    else -> error("Unknown jointFixture $requested")
+                }
+                val sessions = intent.getIntExtra("firstEditSessions", 15)
+                val warmEdits = intent.getIntExtra("warmEditsPerSession", 1)
+                check(sessions in 1..40) { "firstEditSessions must be 1..40" }
+                check(warmEdits in 0..4) { "warmEditsPerSession must be 0..4" }
+                runFirstEditScenario(fixture, sessions, warmEdits)
+                awaitTerminalMeasurements()
+                writeMeasurementCheckpoint()
+                event("measurement-focused-complete", mapOf("baselineEligible" to false, "focusedKind" to "first-edit",
+                    "jointFixture" to requested, "firstEditSessions" to sessions, "warmEditsPerSession" to warmEdits))
                 return
             }
             if (intent.getStringExtra("focusedKind") == "motion-v2") {
@@ -1145,6 +1165,126 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             if (removed) null else "erase-target-not-removed") + mapOf("erasedStrokeCount" to beforeCount - afterCount)
     }
 
+    /**
+     * Phase 8B (Phase 8 record §5.1): each session reopens the note, waits for current PDF+ink HIGH,
+     * then erases once ("first-edit") and, after the repair settles, [warmEdits] more times
+     * ("warm-edit"). No navigation: the response is the eraser event's dispatch -> the first frame
+     * drawing the new content, judged on the host from the measurement frames.
+     */
+    private suspend fun runFirstEditScenario(fixture: JointFixture, sessions: Int, warmEdits: Int) {
+        withContext(Dispatchers.Main) { CanvasPerformanceMetrics.enableEditFrames(true) }
+        try {
+            runFirstEditSessions(fixture, sessions, warmEdits)
+        } finally {
+            withContext(NonCancellable + Dispatchers.Main) {
+                val recorder = CanvasPerformanceMetrics.editFrames
+                CanvasPerformanceMetrics.enableEditFrames(false)
+                val (draws, edits) = recorder?.snapshot() ?: (emptyList<
+                    com.lavacrafter.notes.performance.HistoryEditFrameRecorder.Draw>() to emptyList())
+                val evidence = JSONObject().put("schemaVersion", 1).put("measurementVersion", "profile-first-edit-draws-v1")
+                    .put("runId", runId).put("iteration", iteration)
+                    .put("historyDrawOverflowCount", recorder?.overflowCount ?: -1)
+                    .put("historyDraws", JSONArray(draws.map { d -> JSONObject().apply {
+                        put("noteId", d.noteId); put("revision", d.revision)
+                        put("frameToken", d.frameToken ?: JSONObject.NULL)
+                        put("startedNanos", d.startedNanos); put("endedNanos", d.endedNanos)
+                        put("prepareNanos", d.prepareNanos); put("renderNanos", d.renderNanos); put("hardware", d.hardware)
+                        put("targetStrokeId", d.targetStrokeId ?: JSONObject.NULL)
+                        put("targetPresent", d.targetPresent ?: JSONObject.NULL)
+                        put("fullCaptureCount", d.fullCaptureCount); put("deltaCaptureCount", d.deltaCaptureCount)
+                    } }))
+                    .put("edits", JSONArray(edits.map { e -> JSONObject().apply {
+                        put("noteId", e.noteId); put("beforeRevision", e.beforeRevision); put("afterRevision", e.afterRevision)
+                        put("startedNanos", e.startedNanos); put("endedNanos", e.endedNanos)
+                        put("targetRemoved", e.targetRemoved); put("targetStrokeId", e.targetStrokeId ?: JSONObject.NULL)
+                    } }))
+                withContext(Dispatchers.IO) {
+                    File(requireNotNull(getExternalFilesDir(null)), "first-edit-draws-$runId-$iteration.json")
+                        .writeText(evidence.toString())
+                }
+            }
+        }
+    }
+
+    private suspend fun runFirstEditSessions(fixture: JointFixture, sessions: Int, warmEdits: Int) {
+        repeat(sessions) { sessionIndex ->
+            val open = beginMeasurementWorkload(fixture.noteId, "first-open-v1", "first-open")
+            val session = switchToSingleNote(fixture.noteId, requireLoadedStrokes = true)
+            // Visual settle: the last frame shows the registered view and content, all HIGH. A demand revision
+            // that moved on after that frame draws nothing, so exact identity equality never comes (Phase 8B §8.3);
+            // the basis is recorded so the data says how often that happened.
+            val openWaitStarted = SystemClock.elapsedRealtime()
+            val opened = awaitCondition(PDF_CONVERGENCE_TIMEOUT_MS) {
+                CanvasPerformanceMetrics.measurement?.jointHighSettled() == true
+            }
+            open["openSettleBasis"] = CanvasPerformanceMetrics.measurement?.jointHighSettleBasis()
+            open["openSettleWaitMs"] = SystemClock.elapsedRealtime() - openWaitStarted
+            if (!opened) open["failureReason"] = "open-high-not-settled"
+            finishMeasurementWorkload(open, session)
+            // Fixed, recorded gap: open-time background work (preview backfill, guards) is part of the
+            // real first-edit condition, identical in every arm; never wait for it to finish.
+            delay(FIRST_EDIT_DELAY_AFTER_OPEN_MS)
+            for (editIndex in 0..warmEdits) {
+                val first = editIndex == 0
+                val workload = beginMeasurementWorkload(fixture.noteId, "input-v1:first-edit-erase",
+                    if (first) "first-edit" else "warm-edit")
+                workload["sessionIndex"] = sessionIndex
+                workload["editIndex"] = editIndex
+                workload["delayAfterOpenMs"] = FIRST_EDIT_DELAY_AFTER_OPEN_MS
+                val editBeganAt = SystemClock.elapsedRealtimeNanos()
+                workload["input"] = eraseOnce(session, 500 + sessionIndex * 8 + editIndex)
+                // A warm edit starts from a completed repair: wait for the coordinator's transition-finished event
+                // (fallbacks retired, every visible HIGH tile displayed), then for the visual settle. The event is
+                // bounded so a mutation that never reports it cannot stall the session; that is recorded.
+                val measurement = CanvasPerformanceMetrics.measurement
+                val transitionSeen = (workload["input"] as Map<*, *>)["targetRemoved"] != true || awaitCondition(REPAIR_TRANSITION_TIMEOUT_MS) {
+                    measurement?.transitionFinishedSince(session.sessionId, editBeganAt) != null
+                }
+                workload["repairTransitionObserved"] = transitionSeen
+                val settled = awaitCondition(PDF_CONVERGENCE_TIMEOUT_MS) { measurement?.jointHighSettled() == true }
+                workload["repairSettledBeforeNext"] = settled
+                workload["repairSettledObservedAtNanos"] = if (settled) SystemClock.elapsedRealtimeNanos() else null
+                withContext(Dispatchers.Main) { CanvasPerformanceMetrics.editFrames?.targetStrokeId = null }
+                finishMeasurementWorkload(workload, session)
+                event("first-edit-result", mapOf("sessionIndex" to sessionIndex, "editIndex" to editIndex,
+                    "inputAccepted" to (workload["input"] as Map<*, *>)["inputAccepted"],
+                    "failureReason" to (workload["failureReason"] ?: (workload["input"] as Map<*, *>)["failureReason"])))
+            }
+            writeMeasurementCheckpoint()
+        }
+    }
+
+    private suspend fun eraseOnce(session: ProfileCanvasAutomationSession, index: Int): Map<String, Any?> {
+        val beforeCount = session.strokeCountOnMain()
+        withContext(Dispatchers.Main) { session.selectTool(ToolType.ERASER) }
+        val toolReady = awaitCondition(1_000L) {
+            withContext(Dispatchers.Main) { session.inputStateSnapshot()["selectedToolType"] == ToolType.ERASER.name }
+        }
+        val target = withContext(Dispatchers.Main) { session.eraseTargetInWindow() }
+        val beforeRevision = withContext(Dispatchers.Main) { session.contentRevision() }
+        // History draws are recorded (prepare/render split, traversal token) only while a target is set.
+        withContext(Dispatchers.Main) { CanvasPerformanceMetrics.editFrames?.let {
+            it.targetNoteId = session.noteId; it.targetStrokeId = target?.strokeId
+        } }
+        val editStarted = System.nanoTime()
+        val edit = when {
+            !toolReady -> mapOf("inputAccepted" to false, "failureReason" to "eraser-tool-not-ready")
+            target == null -> mapOf("inputAccepted" to false, "failureReason" to "no-visible-erase-target")
+            else -> dispatchStylusStroke(session, index, true, pointOverride = target.pointInWindow)
+        }
+        val removed = target != null && withContext(Dispatchers.Main) { !session.hasStroke(target.strokeId) }
+        val afterRevision = withContext(Dispatchers.Main) { session.contentRevision() }
+        withContext(Dispatchers.Main) { CanvasPerformanceMetrics.editFrames?.edit(
+            com.lavacrafter.notes.performance.HistoryEditFrameRecorder.Edit(session.noteId, session.branchId(),
+                beforeRevision, afterRevision, editStarted, System.nanoTime(), removed, target?.strokeId)) }
+        withContext(Dispatchers.Main) { session.selectTool(ToolType.PEN) }
+        val afterCount = session.strokeCountOnMain()
+        return edit + mapOf("targetStrokeId" to target?.strokeId, "targetPageId" to target?.pageId,
+            "targetRemoved" to removed, "beforeRevision" to beforeRevision, "afterRevision" to afterRevision,
+            "erasedStrokeCount" to beforeCount - afterCount,
+            "failureReason" to (edit["failureReason"] ?: if (removed) null else "erase-target-not-removed"))
+    }
+
     private suspend fun runPhase1Navigation(noteId: Long, label: String, page: Int) {
         val opening = beginMeasurementWorkload(noteId, "first-open-v1", "first-open")
         val session = switchToSingleNote(noteId, requireLoadedStrokes = label == "long-document")
@@ -1689,7 +1829,11 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                     eraser = erase,
                 )
                 try {
+                    // Phase 8B first-edit response starts at the dispatch of the event that removed ink
+                    // (recorder clock, like first input's deliveredAtElapsedNanos).
+                    val dispatchedAt = SystemClock.elapsedRealtimeNanos()
                     val handled = dispatchHarnessTouchEvent(event)
+                    val revisionAfter = if (erase) session.contentRevision() else null
                     accepted = handled && accepted
                     val state = session.inputStateSnapshot()
                     inkOwned = inkOwned || state["inputOwner"] == "Ink"
@@ -1697,6 +1841,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                         admissionObserved = admissionObserved || profileStylusAdmissionObserved(erase, event.getPointerId(0), state)
                     }
                     observations += mapOf("action" to action, "eventTimeUptimeMs" to event.eventTime,
+                        "dispatchedAtElapsedNanos" to dispatchedAt, "contentRevisionAfter" to revisionAfter,
                         "observedAtNanos" to SystemClock.elapsedRealtimeNanos(), "handled" to handled,
                         "inputOwner" to state["inputOwner"], "selectedToolType" to state["selectedToolType"],
                         "eraserActive" to state["eraserActive"], "activeInputPointerId" to state["activeInputPointerId"],
@@ -3398,6 +3543,9 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         // Phase 7 §17.2 R2: dense ink on every page of the 24-page joint PDF.
         const val DENSE_PAGES_STROKES_PER_PAGE = 2_500
         const val IDLE_HOLD_MS = 11_500L
+        // Phase 8B first-edit: fixed gap after the open's HIGH settles (registered in the 8B record).
+        const val FIRST_EDIT_DELAY_AFTER_OPEN_MS = 500L
+        const val REPAIR_TRANSITION_TIMEOUT_MS = 3_000L
         val MOTION_KINDS = setOf("motion", "motion-v2")
         // Phase 7 §17.3 A4: §4 registration. Edits run last; they change the content later samples see.
         val MOTION_V2_TRAJECTORIES = listOf("ordinary-pan", "slow-long-pan", "near-back-forth", "manual-fast-pan",
