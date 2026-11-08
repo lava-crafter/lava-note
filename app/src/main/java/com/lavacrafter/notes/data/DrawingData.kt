@@ -119,6 +119,76 @@ class PageIndexedStrokeList(
         return removed
     }
 
+    /**
+     * Removes every stroke whose id is in [ids] with one pass over each index instead of one pass per stroke
+     * (Phase 8B C3b: [removeAt] is linear in the page, so erasing 21 strokes of a 10 000-stroke page was the bulk of
+     * the first-edit input cost). The resulting list, page buckets, spatial index and order map are exactly what
+     * calling [removeAt] for each of them in list order leaves; only the bookkeeping is coarser: one journal entry
+     * carrying all tokens, one version step and one [onChanged]. Returns the removed strokes in list order.
+     */
+    fun removeAllById(ids: Set<Int>): List<Stroke> {
+        if (ids.isEmpty()) return emptyList()
+        val removed = ArrayList<Stroke>(ids.size)
+        backing.removeAll { stroke -> (stroke.id in ids).also { if (it) removed += stroke } }
+        if (removed.isEmpty()) return removed
+        val removedIds = removed.mapTo(HashSet(removed.size * 2)) { it.id }
+        val tokens = removed.map { it.historyMutationToken() }
+
+        removed.mapNotNullTo(HashSet()) { stroke -> stroke.pageId.takeIf { it > 0L } }.forEach { pageId ->
+            strokesByPageId[pageId]?.removeAll { it.id in removedIds }
+            if (strokesByPageId[pageId].isNullOrEmpty()) strokesByPageId.remove(pageId)
+        }
+        removed.mapTo(HashSet()) { it.pageIndex }.forEach pageLoop@{ pageIndex ->
+            val bucket = strokesByPage[pageIndex] ?: return@pageLoop
+            bucket.removeAll { it.id in removedIds }
+            if (bucket.isEmpty()) strokesByPage.remove(pageIndex)
+            val countsBySpace = strokeCountByPageAndSpace[pageIndex] ?: return@pageLoop
+            removed.filter { it.pageIndex == pageIndex }.groupingBy { it.coordinateSpace }.eachCount()
+                .forEach { (space, count) ->
+                    val remaining = (countsBySpace[space] ?: 0) - count
+                    if (remaining > 0) countsBySpace[space] = remaining else countsBySpace.remove(space)
+                }
+            if (countsBySpace.isEmpty()) strokeCountByPageAndSpace.remove(pageIndex)
+        }
+
+        val cellsBySpace = HashMap<Pair<Int, StrokeCoordinateSpace>, MutableSet<Long>>()
+        val unindexed = HashSet<Pair<Int, StrokeCoordinateSpace>>()
+        removed.forEach { stroke ->
+            val entry = strokeSpatialIndexEntryById.remove(stroke.id)
+            if (entry == null || entry.cellKeys.isEmpty()) {
+                unindexed += stroke.pageIndex to stroke.coordinateSpace
+            } else {
+                cellsBySpace.getOrPut(entry.pageIndex to entry.coordinateSpace) { HashSet() }.addAll(entry.cellKeys)
+            }
+        }
+        cellsBySpace.forEach { (pageAndSpace, cellKeys) ->
+            val (pageIndex, space) = pageAndSpace
+            val pageSpatialIndex = spatialIndexByPage[pageIndex]?.get(space) ?: return@forEach
+            cellKeys.forEach { cellKey ->
+                val bucket = pageSpatialIndex[cellKey] ?: return@forEach
+                bucket.removeAll { it.id in removedIds }
+                if (bucket.isEmpty()) pageSpatialIndex.remove(cellKey)
+            }
+            if (pageSpatialIndex.isEmpty()) {
+                spatialIndexByPage[pageIndex]?.remove(space)
+                if (spatialIndexByPage[pageIndex].isNullOrEmpty()) spatialIndexByPage.remove(pageIndex)
+            }
+        }
+        unindexed.forEach { (pageIndex, space) ->
+            val bucket = strokesWithoutSpatialIndexByPage[pageIndex]?.get(space) ?: return@forEach
+            bucket.removeAll { it.id in removedIds }
+            if (bucket.isEmpty()) {
+                strokesWithoutSpatialIndexByPage[pageIndex]?.remove(space)
+                if (strokesWithoutSpatialIndexByPage[pageIndex].isNullOrEmpty()) strokesWithoutSpatialIndexByPage.remove(pageIndex)
+            }
+        }
+
+        removedIds.forEach { strokeOrderById.remove(it) }
+        recordHistoryMutation(PageIndexedStrokeMutation.Removed(nextHistoryMutationVersion(), tokens))
+        onChanged()
+        return removed
+    }
+
     override fun set(index: Int, element: Stroke): Stroke {
         val previous = backing[index]
         if (previous == element) {
@@ -224,7 +294,7 @@ class PageIndexedStrokeList(
             pageIndex = pageIndex,
             coordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
             queryRect = queryRect,
-            candidates = candidateStrokes,
+            collect = candidateStrokes::add,
         )
 
         if (hasStrokesInSpace(pageIndex, StrokeCoordinateSpace.PageLocal)) {
@@ -235,7 +305,7 @@ class PageIndexedStrokeList(
                     pageIndex = pageIndex,
                     coordinateSpace = StrokeCoordinateSpace.PageLocal,
                     queryRect = documentRectToPageLocal(pageLocalQueryRect, resolvedPageRect),
-                    candidates = candidateStrokes,
+                    collect = candidateStrokes::add,
                 )
             }
         }
@@ -245,6 +315,30 @@ class PageIndexedStrokeList(
         } else {
             candidateStrokes.sortedBy { strokeOrderById[it.id] ?: Long.MAX_VALUE }
         }
+    }
+
+    /**
+     * Strokes of [pageIndex] that may reach [queryRect] (document space), in page order. A superset of the strokes
+     * whose document bounds intersect [queryRect]; the caller still applies its exact test.
+     *
+     * Differs from the viewport form of [strokesInPage] in three ways, all to stay a superset: the page-local query
+     * is not clipped to [pageRect] (a stroke may overhang the page), strokes are de-duplicated by id instead of by
+     * data-class equality (no content hashing of ink and points), and a page with page-local strokes but no
+     * [pageRect] returns the whole page. Strokes without usable bounds are always returned.
+     */
+    fun strokesNear(pageIndex: Int, queryRect: RectF, pageRect: RectF?): List<Stroke> {
+        val pageStrokes = strokesByPage[pageIndex] ?: return emptyList()
+        val hasPageLocal = hasStrokesInSpace(pageIndex, StrokeCoordinateSpace.PageLocal)
+        if (hasPageLocal && pageRect == null) return pageStrokes
+        val candidatesById = HashMap<Int, Stroke>()
+        val collect: (Stroke) -> Unit = { candidatesById[it.id] = it }
+        collectSpatialCandidates(pageIndex, StrokeCoordinateSpace.DocumentGlobal, queryRect, collect)
+        if (hasPageLocal && pageRect != null) {
+            collectSpatialCandidates(
+                pageIndex, StrokeCoordinateSpace.PageLocal, documentRectToPageLocal(queryRect, pageRect), collect)
+        }
+        if (candidatesById.isEmpty()) return emptyList()
+        return candidatesById.values.sortedBy { strokeOrderById[it.id] ?: Long.MAX_VALUE }
     }
 
     fun strokesInPage(pageId: Long, pageIndexFallback: Int, viewportRect: RectF? = null, pageRect: RectF? = null): List<Stroke> {
@@ -435,13 +529,13 @@ class PageIndexedStrokeList(
         pageIndex: Int,
         coordinateSpace: StrokeCoordinateSpace,
         queryRect: RectF,
-        candidates: LinkedHashSet<Stroke>,
+        collect: (Stroke) -> Unit,
     ) {
         val pageSpatialIndex = spatialIndexByPage[pageIndex]?.get(coordinateSpace)
         cellKeysForBounds(queryRect).forEach { cellKey ->
-            pageSpatialIndex?.get(cellKey)?.let { candidates.addAll(it) }
+            pageSpatialIndex?.get(cellKey)?.forEach(collect)
         }
-        strokesWithoutSpatialIndexByPage[pageIndex]?.get(coordinateSpace)?.let { candidates.addAll(it) }
+        strokesWithoutSpatialIndexByPage[pageIndex]?.get(coordinateSpace)?.forEach(collect)
     }
 
     private fun strokeBounds(stroke: Stroke): RectF? {
@@ -531,6 +625,11 @@ class DrawingData(
 
     fun strokesInPage(pageId: Long, pageIndexFallback: Int, viewportRect: RectF? = null, pageRect: RectF? = null): List<Stroke> {
         return strokes.strokesInPage(pageId, pageIndexFallback, viewportRect, pageRect)
+    }
+
+    /** See [PageIndexedStrokeList.strokesNear]. */
+    fun strokesNear(pageIndex: Int, queryRect: RectF, pageRect: RectF?): List<Stroke> {
+        return strokes.strokesNear(pageIndex, queryRect, pageRect)
     }
 
     fun maxPageIndex(): Int {
