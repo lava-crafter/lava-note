@@ -60,6 +60,9 @@ class MathSourceMigrationTest {
         assertEquals(first.sourceId, second.sourceId)
         assertEquals(metadata, second.widgets.single().metadata())
         assertEquals(1L, second.sourceRevision)
+        val point = second.widgets.single().toMathWidget().geoObjects[0] as GeoObject.Point
+        assertEquals(1.0 / 3.0, point.x, 0.0)
+        assertEquals(9007199254740992.0, point.y, 0.0)
         assertArrayEquals(original, File(file.path + ".v7-original").readBytes())
         store.write(file, second)
         assertArrayEquals(original, File(file.path + ".v7-original").readBytes())
