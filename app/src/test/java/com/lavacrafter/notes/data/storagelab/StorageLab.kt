@@ -212,12 +212,36 @@ internal class CrashInjector(
     }
 
     companion object {
-        /** True when this crash kind can produce a state distinct from process death at [event]. */
-        fun appliesTo(kind: CrashKind, event: StorageWriteEvent): Boolean = when (kind) {
-            CrashKind.PROCESS_DEATH, CrashKind.POWER_LOSS -> true
+        /**
+         * True when this crash kind can produce a state distinct from process death at [event].
+         * [unsynced] is [powerLossDiffers] for that event.
+         */
+        fun appliesTo(kind: CrashKind, event: StorageWriteEvent, unsynced: Boolean): Boolean = when (kind) {
+            CrashKind.PROCESS_DEATH -> true
+            CrashKind.POWER_LOSS -> unsynced
             CrashKind.TORN_WRITE ->
                 (event.kind == StorageWriteKind.APPEND && event.phase == StorageWritePhase.AFTER && event.bytes > 1) ||
                     (event.phase == StorageWritePhase.STAGED && event.staging != null)
+        }
+
+        /**
+         * For each event of a replay, whether some log then has an append or truncation that was
+         * not fsynced, so a power cut there leaves a different disk than process death. Mirrors
+         * [trackDurability], counting a change once it has happened (its AFTER event).
+         */
+        fun powerLossDiffers(events: List<StorageWriteEvent>): BooleanArray {
+            val unsynced = mutableSetOf<File>()
+            return BooleanArray(events.size) { index ->
+                val event = events[index]
+                if (event.phase == StorageWritePhase.AFTER) {
+                    when {
+                        event.kind == StorageWriteKind.APPEND || event.kind == StorageWriteKind.TRUNCATE ->
+                            if (event.fsyncs > 0) unsynced.remove(event.file) else unsynced.add(event.file)
+                        event.kind.isDeletion -> unsynced.removeAll { it == event.file || it.startsWith(event.file) }
+                    }
+                }
+                unsynced.isNotEmpty()
+            }
         }
     }
 }

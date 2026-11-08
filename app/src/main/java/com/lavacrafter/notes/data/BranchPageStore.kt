@@ -8,14 +8,7 @@ import com.lavacrafter.notes.math.ensureNextMathDependencyGroupIdAtLeast
 import com.lavacrafter.notes.math.ensureNextMathWidgetIdAtLeast
 import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
-import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.io.EOFException
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.IOException
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
@@ -104,11 +97,15 @@ internal class BranchPageStore(
 ) {
     private companion object {
         const val TAG = "BranchPageStore"
-        const val MAX_RECORD_BYTES = 2 * 1024 * 1024
         const val GLOBAL_PAGE_ID = 0L
     }
 
     private val snapshots = RecoverableCompressedSnapshotStore(proto)
+    private val operationLog = OperationLog(
+        name = "page op",
+        encode = { record: PageStrokeOperationRecord -> proto.encodeToByteArray(PageStrokeOperationRecord.serializer(), record) },
+        decode = { bytes -> proto.decodeFromByteArray(PageStrokeOperationRecord.serializer(), bytes) },
+    )
 
     fun isActive(noteId: Long, branchId: String): Boolean =
         fileStore.branchPageManifestFile(noteId, branchId).isFile
@@ -311,7 +308,10 @@ internal class BranchPageStore(
     fun appendMutations(noteId: Long, branchId: String, mutations: List<BranchNoteMutation>) {
         if (mutations.isEmpty()) return
         val manifest = readManifest(noteId, branchId)
-        val sequence = manifest.nextTransactionSequence
+        // A transaction that died after staging (and possibly after appending its records) leaves
+        // its file but never reaches the manifest. Reusing its sequence would let a later commit
+        // of that sequence publish the dead records too (A2).
+        val sequence = maxOf(manifest.nextTransactionSequence, highestTransactionFileSequence(noteId, branchId) + 1L)
         var epoch = manifest.clearEpoch
         val simulatedIndex = manifest.strokePageIndex.toMutableMap()
         val records = mutableListOf<RoutedPageOperation>()
@@ -555,6 +555,12 @@ internal class BranchPageStore(
         }
     }
 
+    /** Highest sequence with any file (committed, staged or an interrupted .new) in the transaction directory. */
+    private fun highestTransactionFileSequence(noteId: Long, branchId: String): Long =
+        fileStore.branchPageTransactionsDir(noteId, branchId).list().orEmpty()
+            .mapNotNull { name -> name.substringBefore('.').toLongOrNull() }
+            .maxOrNull() ?: 0L
+
     private fun transactionCommitted(noteId: Long, branchId: String, sequence: Long): Boolean =
         readTransaction(transactionFile(noteId, branchId, sequence))?.committed == true
 
@@ -607,10 +613,9 @@ internal class BranchPageStore(
             PageStrokeSnapshot.serializer(),
             PageStrokeSnapshot(clearEpoch = clearEpoch, strokes = strokes),
         )
-        val operationFile = File(directory, "strokes.ops")
-        StorageWriteProbe.bracket(StorageWriteKind.TRUNCATE, operationFile) {
-            FileOutputStream(operationFile, false).use { }
-        }
+        // Not fsynced on its own: replaying the old committed records over the snapshot that
+        // already contains them gives the same strokes, and the next append's fsync covers it.
+        operationLog.reset(File(directory, "strokes.ops"), sync = false)
     }
 
     private fun readStrokeSnapshot(directory: File): PageStrokeSnapshot {
@@ -660,35 +665,15 @@ internal class BranchPageStore(
         }
     }
 
+    /** Durable before the transaction that refers to them is marked committed (A6). */
     private fun appendRecords(file: File, records: List<PageStrokeOperationRecord>) {
-        if (records.isEmpty()) return
-        file.parentFile?.mkdirs()
-        val encoded = records.map { proto.encodeToByteArray(PageStrokeOperationRecord.serializer(), it) }
-        val totalBytes = encoded.sumOf { Int.SIZE_BYTES.toLong() + it.size }
-        StorageWriteProbe.bracket(StorageWriteKind.APPEND, file, totalBytes) {
-            DataOutputStream(BufferedOutputStream(FileOutputStream(file, true))).use { output ->
-                encoded.forEach { bytes ->
-                    output.writeInt(bytes.size)
-                    output.write(bytes)
-                }
-            }
-        }
+        operationLog.append(file, records)
     }
 
     private fun readRecords(file: File): List<PageStrokeOperationRecord> {
         onFileRead?.invoke(file)
         if (!file.isFile) return emptyList()
-        val records = mutableListOf<PageStrokeOperationRecord>()
-        DataInputStream(BufferedInputStream(FileInputStream(file))).use { input ->
-            while (true) {
-                val size = try { input.readInt() } catch (_: EOFException) { break }
-                if (size <= 0 || size > MAX_RECORD_BYTES) throw IOException("Invalid page op record size=$size")
-                val bytes = ByteArray(size)
-                try { input.readFully(bytes) } catch (_: EOFException) { break }
-                records += proto.decodeFromByteArray(PageStrokeOperationRecord.serializer(), bytes)
-            }
-        }
-        return records
+        return operationLog.read(file).records
     }
 
     private fun pageGenerationDir(noteId: Long, branchId: String, pageId: Long, generation: Long): File =
@@ -716,6 +701,7 @@ internal class BranchPageStore(
     }
 
     private fun deleteTree(directory: File) {
+        if (!directory.exists()) return
         StorageWriteProbe.bracket(StorageWriteKind.DELETE_TREE, directory) { directory.deleteRecursively() }
     }
 }

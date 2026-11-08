@@ -59,15 +59,15 @@ class WriteProbeBaselineTest {
     }
 
     @Test
-    fun strokeBatchWritesOnlyItsPageAndFourFsyncs() {
+    fun strokeBatchWritesOnlyItsPageAndSixFsyncs() {
         val (lab, repository, state) = noteWithPages(8)
         val op = AddStrokes(3, listOf(777))
         val (_, stats) = lab.recording { runBlocking { op.run(repository, lab, state) } }
         println("BASELINE stroke-batch pages=8: $stats")
         val others = state.pages.filterIndexed { i, _ -> i != 3 }.sumOf { stats.shardWrites(it) }
         assertEquals("a stroke batch must not touch other pages' shards", 0, others)
-        // Plan section 6: sync marker, staged tx, committed tx, manifest. Appended logs are not fsynced (A6).
-        assertEquals(4, stats.fsyncs)
+        // Plan section 6 after PR2: sync marker, legacy log, staged tx, page log, committed tx, manifest.
+        assertEquals(6, stats.fsyncs)
     }
 
     @Test fun insertPageInMiddle() = measure("insert-page", 8, emptySet()) { AddPage(4) }

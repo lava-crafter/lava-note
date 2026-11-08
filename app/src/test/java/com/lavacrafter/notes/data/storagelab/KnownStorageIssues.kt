@@ -15,9 +15,6 @@ import org.junit.Assert.fail
 internal object KnownStorageIssues {
     /** Plan IDs (A1, P1, ...) whose defect is still present. Fix PRs delete entries. */
     val OPEN: Set<String> = linkedSetOf(
-        "A1", // torn log tail is not truncated; later appends are unreadable
-        "A2", // aborted transaction sequence is reused and its records come back
-        "A6", // operation records are appended without fsync, commit marker is fsynced
         "A3", // one bad shard makes the whole note fail to open
         "P1", // page list changes rewrite every page's shards
     )

@@ -959,8 +959,9 @@ class NoteContentRepository(
     }
 
     private fun clearDurableMarker(marker: File) {
+        if (!marker.exists()) return
         StorageWriteProbe.bracket(StorageWriteKind.MARKER_CLEAR, marker) {
-            if (marker.exists() && !marker.delete()) throw IOException("Unable to clear pending marker $marker")
+            if (!marker.delete()) throw IOException("Unable to clear pending marker $marker")
         }
     }
 

@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.data
 
+import android.os.Build
 import android.util.AtomicFile
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
@@ -96,7 +97,7 @@ internal class RecoverableCompressedSnapshotStore(private val proto: ProtoBuf) {
             StorageWriteProbe.emit {
                 StorageWriteEvent(
                     StorageWriteKind.SNAPSHOT, StorageWritePhase.STAGED, target,
-                    bytes = counter.count, staging = File("${target.path}.new"),
+                    bytes = counter.count, staging = stagingFile(target),
                 )
             }
             atomicFile.finishWrite(output)
@@ -109,6 +110,13 @@ internal class RecoverableCompressedSnapshotStore(private val proto: ProtoBuf) {
             throw t
         }
     }
+
+    /**
+     * Where AtomicFile holds the new bytes before [AtomicFile.finishWrite]: `<target>.new` from
+     * API 30; before that it moves the old file to `<target>.bak` and writes the target itself.
+     */
+    private fun stagingFile(target: File): File =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) File("${target.path}.new") else target
 
     private class CountingOutputStream(private val delegate: java.io.OutputStream) : java.io.OutputStream() {
         var count = 0L
