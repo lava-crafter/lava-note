@@ -19,7 +19,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import com.lavacrafter.plugin.api.PluginProtocol
+import com.lavacrafter.plugin.math.MathProtocol
 import com.lavacrafter.notes.math.MathWidgetRenderer
 import java.util.Locale
 import kotlinx.coroutines.launch
@@ -93,7 +93,7 @@ class MathPluginPocActivity : ComponentActivity() {
         graph = PlotView().apply { contentDescription = "math-graph" }
         root.addView(graph, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
-        model.start(intent.getIntExtra("protocolMajor", PluginProtocol.MAJOR))
+        model.start(intent.getIntExtra("protocolMajor", MathProtocol.MAJOR))
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 model.state.collect {

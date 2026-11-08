@@ -130,6 +130,7 @@ extensions.configure<ApplicationExtension> {
 
         create("profile") {
             initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
             applicationIdSuffix = ".profile"
             isDebuggable = false
             buildConfigField("boolean", "ENABLE_CANVAS_MEASUREMENT_DETAILS", "true")
@@ -154,7 +155,8 @@ kotlin {
 }
 
 dependencies {
-    debugImplementation("com.lavacrafter.plugins:api:0.2.0-poc.1")
+    implementation("com.lavacrafter.plugins:api:0.3.0-poc.1")
+    debugImplementation("com.lavacrafter.plugins:math:0.3.0-poc.1")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     val composeBom = platform("androidx.compose:compose-bom:2026.08.00")
     val material3Version = "1.5.0-alpha26"

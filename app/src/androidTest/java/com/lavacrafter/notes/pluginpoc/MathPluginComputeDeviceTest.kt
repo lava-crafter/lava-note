@@ -5,8 +5,12 @@ import android.os.*
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lavacrafter.plugin.api.*
-import com.lavacrafter.plugin.api.math.CurveBatch
-import com.lavacrafter.plugin.api.poc.PocMathDocument
+import com.lavacrafter.plugin.math.*
+import com.lavacrafter.plugin.api.document.IDocumentHost
+import com.lavacrafter.plugin.math.CurveBatch
+import com.lavacrafter.plugin.math.MathEditorDraft
+import com.lavacrafter.notes.data.plugins.PluginDocumentStore
+import androidx.test.uiautomator.UiDevice
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -49,7 +53,7 @@ class MathPluginComputeDeviceTest {
     @Test fun blockedWorkerCoalescesBurstAndClosesHostFds() {
         Client(blockSave = true).use { client ->
             val fdBefore = File("/proc/self/fd").list()!!.size
-            client.source("x") { client.remote.requestSave(client.id, 1, it) }
+            client.source("x") { client.remote.requestSave(client.id, UUID.randomUUID().toString(), it) }
             assertTrue(client.writeEntered.await(10, TimeUnit.SECONDS))
             try {
                 repeat(500) { client.evaluate(it + 1L, "x+${it + 1}", revision = 1) }
@@ -67,54 +71,92 @@ class MathPluginComputeDeviceTest {
         }
     }
 
+    @Test fun killingPluginWithStagedSourceCannotPublishAndKeepsDraft() {
+        Client(durable = true).use { client ->
+            val store = requireNotNull(client.store)
+            val lease = requireNotNull(client.lease)
+            store.saveDraft(lease, 0, 1, "recover me".toByteArray())
+            client.source("x+4") { client.remote.requestSave(client.id, UUID.randomUUID().toString(), it) }
+            assertTrue(client.writeEntered.await(10, TimeUnit.SECONDS))
+            UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).executeShellCommand(
+                "am force-stop --user 0 ${MathPluginConfig.PLUGIN_PACKAGE}")
+            store.cancelWrites(lease)
+            client.releaseWrite.countDown()
+            assertEquals(0L, store.snapshot(client.documentId).revision)
+            assertNull(store.snapshot(client.documentId).source)
+            assertEquals("recover me", store.draft(client.documentId)!!.bytes.toString(Charsets.UTF_8))
+        }
+    }
+
     private data class Result(val generation: Long, val batch: CurveBatch?, val error: String)
-    private inner class Client(private val blockSave: Boolean = false) : AutoCloseable {
+    private inner class Client(private val blockSave: Boolean = false, private val durable: Boolean = false) : AutoCloseable {
         val id = UUID.randomUUID().toString()
-        lateinit var remote: ILavaPlugin
+        val documentId = UUID.randomUUID().toString()
+        private val root = File(context.filesDir, "plugin-p4-killed-writer/$id")
+        val store = if (durable) PluginDocumentStore(root) else null
+        val lease = store?.acquire(documentId, MathProtocol.DOCUMENT_SCHEMA, id)
+        lateinit var remote: IMathPlugin
+        private lateinit var serviceBinder: IBinder
         private val connected = CountDownLatch(1)
         private val opened = CountDownLatch(1)
         private val results = LinkedBlockingQueue<Result>()
         val writeEntered = CountDownLatch(1)
-        val releaseWrite = CountDownLatch(if (blockSave) 1 else 0)
+        val releaseWrite = CountDownLatch(if (blockSave || durable) 1 else 0)
         val callbacks = AtomicInteger()
         private val sink = File.createTempFile("math-write-", ".json", context.cacheDir)
         private val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-                remote = ILavaPlugin.Stub.asInterface(binder); connected.countDown()
+                serviceBinder = binder; connected.countDown()
             }
             override fun onServiceDisconnected(name: ComponentName) {}
         }
-        private val bridge = object : IHostBridge.Stub() {
-            override fun beginWrite(id: String, base: Long, request: Long): ParcelFileDescriptor {
+        private val bridge = object : IDocumentHost.Stub() {
+            override fun beginWrite(id: String, base: Long, request: String): ParcelFileDescriptor {
+                if (durable) return store!!.begin(lease!!, base, request)
                 writeEntered.countDown()
                 check(releaseWrite.await(20, TimeUnit.SECONDS)) { "Test barrier timeout" }
                 return ParcelFileDescriptor.open(sink, ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE)
             }
-            override fun finishWrite(id: String, base: Long, request: Long, length: Int, hash: String) = base + 1
+            override fun finishWrite(id: String, base: Long, request: String, length: Int, hash: String): Long {
+                if (!durable) return base + 1
+                writeEntered.countDown()
+                check(releaseWrite.await(20, TimeUnit.SECONDS))
+                return store!!.finish(lease!!, base, request, length, hash).revision
+            }
         }
-        private val events = object : IPluginEvents.Stub() {
-            override fun onOpened(id: String, revision: Long, pid: Int, engine: String) { opened.countDown() }
+        private val events = object : IMathEvents.Stub() {
+            override fun onOpened(id: String, revision: Long, pid: Int, engine: String, draft: ParcelFileDescriptor) {
+                draft.close(); opened.countDown()
+            }
             override fun onEvaluated(id: String, generation: Long, samples: ParcelFileDescriptor?, error: String) {
                 callbacks.incrementAndGet()
                 val result = runCatching { samples?.let { ParcelFileDescriptor.AutoCloseInputStream(it).use(CurveBatch::read) } }
                 samples?.close()
                 results.add(Result(generation, result.getOrNull(), error.ifEmpty { result.exceptionOrNull()?.toString().orEmpty() }))
             }
-            override fun onSaveResult(id: String, request: Long, revision: Long, error: String) {}
+            override fun onSaveResult(id: String, request: String, revision: Long, error: String) {}
             override fun onError(id: String, code: String, error: String) { results.add(Result(-1, null, "$code: $error")) }
         }
         init {
-            assertTrue(context.bindService(Intent().setComponent(ComponentName(PluginProtocol.PLUGIN_PACKAGE, PluginProtocol.SERVICE))
+            assertTrue(context.bindService(Intent().setComponent(ComponentName(MathPluginConfig.PLUGIN_PACKAGE, MathPluginConfig.SERVICE))
                 .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES), connection, Context.BIND_AUTO_CREATE))
             assertTrue(connected.await(10, TimeUnit.SECONDS))
-            assertEquals(PluginProtocol.MINOR, remote.negotiate(PluginProtocol.MAJOR, PluginProtocol.MINOR))
-            source("sin(x)") { remote.openSession(id, it, 0, bridge, events) }
+            val base = ILavaPlugin.Stub.asInterface(serviceBinder)
+            assertEquals(-1, base.negotiate(1, 0))
+            assertEquals(-1, base.negotiate(2, 0))
+            assertEquals(0, base.negotiate(PluginProtocol.MAJOR, 0))
+            assertNull(base.getCapability("example.unknown", 1, 0))
+            assertNull(base.getCapability(MathProtocol.CAPABILITY, MathProtocol.MAJOR, MathProtocol.MINOR + 1))
+            assertNotNull(base.getCapability(MathProtocol.CAPABILITY, MathProtocol.MAJOR, MathProtocol.MINOR))
+            assertEquals(-1, base.negotiate(99, 0))
+            remote = MathPluginConfig.connect(serviceBinder)
+            remote.openSession(id, documentId, null, 0, bridge, events)
             assertTrue(opened.await(10, TimeUnit.SECONDS))
         }
         fun source(expression: String, block: (ParcelFileDescriptor) -> Unit) {
             val file = File.createTempFile("math-draft-", ".json", context.cacheDir)
             try {
-                file.writeBytes(PocMathDocument(expression, 1.0, 1.0).encode())
+                file.writeBytes(MathEditorDraft(expression, 1.0, 1.0).encode())
                 ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use(block)
             } finally { file.delete() }
         }
@@ -134,6 +176,8 @@ class MathPluginComputeDeviceTest {
             if (::remote.isInitialized) runCatching { remote.closeSession(id) }
             context.unbindService(connection)
             sink.delete()
+            store?.close()
+            root.deleteRecursively()
         }
     }
 }

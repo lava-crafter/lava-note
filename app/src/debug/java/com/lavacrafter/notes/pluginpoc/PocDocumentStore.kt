@@ -1,76 +1,37 @@
 package com.lavacrafter.notes.pluginpoc
 
 import android.content.Context
-import android.os.ParcelFileDescriptor
-import android.util.AtomicFile
-import com.lavacrafter.plugin.api.PluginProtocol
-import com.lavacrafter.plugin.api.poc.PocMathDocument
+import com.lavacrafter.notes.data.plugins.PluginDocumentStore
+import com.lavacrafter.plugin.math.MathEditorDraft
+import com.lavacrafter.plugin.math.MathProtocol
 import java.io.File
-import java.security.MessageDigest
-import org.json.JSONObject
 
-class PocDocumentStore(context: Context) {
-    private val root = File(context.filesDir, "plugin-poc").apply { mkdirs() }
-    private val file = AtomicFile(File(root, "document.json"))
-    private var pending: Pair<Long, File>? = null
-    data class Snapshot(val document: PocMathDocument, val revision: Long)
+internal class PocDocumentStore(context: Context) : AutoCloseable {
+    private val store = PluginDocumentStore(File(context.filesDir, "plugin-poc/documents"))
+    private val leases = mutableMapOf<String, PluginDocumentStore.Lease>()
+    data class Snapshot(val document: MathEditorDraft, val revision: Long, val source: ByteArray?,
+        val dirty: Boolean, val sequence: Long, val hasProjection: Boolean)
+    init { store.ensureDocument(DOCUMENT_ID, MathProtocol.DOCUMENT_SCHEMA) }
 
-    @Synchronized
-    fun snapshot(): Snapshot {
-        if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) {
-            return Snapshot(PocMathDocument("sin(x)", 1.0, 1.0), 0)
-        }
-        val json = JSONObject(file.openRead().use { it.readBytes().toString(Charsets.UTF_8) })
-        val revision = json.getLong("revision")
-        require(revision >= 0)
-        return Snapshot(PocMathDocument.decode(json.getJSONObject("document").toString().toByteArray()), revision)
+    @Synchronized fun snapshot(): Snapshot {
+        val source = store.snapshot(DOCUMENT_ID)
+        val draft = store.draft(DOCUMENT_ID)
+        val receipt = draft?.transactionId?.let { store.receipt(DOCUMENT_ID, it) }
+        val dirty = draft != null && receipt == null
+        val usable = draft != null && (dirty || receipt?.revision == source.revision)
+        return Snapshot(if (usable) MathEditorDraft.decode(draft!!.bytes) else MathEditorDraft("sin(x)", 1.0, 1.0),
+            source.revision, source.source, dirty, draft?.sequence ?: 0, usable || source.source == null)
     }
-
-    @Synchronized
-    fun begin(base: Long, request: Long): ParcelFileDescriptor {
-        check(snapshot().revision == base) { "CONFLICT" }
-        check(pending == null) { "BUSY" }
-        require(request > 0)
-        val stage = File(root, "pending-$request.json")
-        val fd = ParcelFileDescriptor.open(stage, ParcelFileDescriptor.MODE_CREATE or
-            ParcelFileDescriptor.MODE_TRUNCATE or ParcelFileDescriptor.MODE_WRITE_ONLY)
-        pending = request to stage
-        return fd
+    @Synchronized fun open(session: String) { leases[session] = store.acquire(DOCUMENT_ID, MathProtocol.DOCUMENT_SCHEMA, session) }
+    @Synchronized fun begin(session: String, base: Long, transaction: String) = store.begin(requireNotNull(leases[session]), base, transaction)
+    @Synchronized fun commit(session: String, base: Long, transaction: String, length: Int, hash: String): Long =
+        store.finish(requireNotNull(leases[session]), base, transaction, length, hash).revision
+    @Synchronized fun draft(session: String, base: Long, sequence: Long, document: MathEditorDraft, transaction: String? = null) {
+        store.saveDraft(requireNotNull(leases[session]), base, sequence, document.encode(), transaction)
     }
-
-    @Synchronized
-    fun commit(base: Long, request: Long, length: Int, hash: String): Long {
-        val stage = requireNotNull(pending?.takeIf { it.first == request }?.second) { "Unknown transaction" }
-        try {
-            check(snapshot().revision == base) { "CONFLICT" }
-            require(length in 1..PluginProtocol.MAX_DOCUMENT_BYTES)
-            val bytes = stage.inputStream().use { PocMathDocument.readBytes(it) }
-            require(bytes.size == length)
-            val actual = MessageDigest.getInstance("SHA-256").digest(bytes)
-                .joinToString("") { "%02x".format(it.toInt() and 255) }
-            require(actual == hash) { "Hash mismatch" }
-            val document = PocMathDocument.decode(bytes)
-            val revision = base + 1
-            val json = JSONObject().put("revision", revision)
-                .put("document", JSONObject(document.encode().toString(Charsets.UTF_8)))
-            val stream = file.startWrite()
-            try {
-                stream.write(json.toString().toByteArray())
-                file.finishWrite(stream)
-            } catch (error: Throwable) {
-                file.failWrite(stream)
-                throw error
-            }
-            return revision
-        } finally {
-            stage.delete()
-            pending = null
-        }
-    }
-
-    @Synchronized
-    fun cancelPending() {
-        pending?.second?.delete()
-        pending = null
-    }
+    @Synchronized fun release(session: String) { leases.remove(session)?.let(store::release) }
+    @Synchronized fun cancel(session: String) { leases[session]?.let(store::cancelWrites) }
+    @Synchronized fun committedRevision(transaction: String) = store.receipt(DOCUMENT_ID, transaction)?.revision
+    @Synchronized override fun close() { leases.keys.toList().forEach(::release); store.close() }
+    companion object { const val DOCUMENT_ID = "00000000-0000-0000-0000-000000000001" }
 }

@@ -1,6 +1,6 @@
 package com.lavacrafter.notes.pluginpoc
 
-import com.lavacrafter.plugin.api.math.CurveBatch
+import com.lavacrafter.plugin.math.CurveBatch
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import org.junit.Assert.*

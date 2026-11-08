@@ -1,6 +1,6 @@
 package com.lavacrafter.notes.pluginpoc
 
-import com.lavacrafter.plugin.api.math.CurveBatch
+import com.lavacrafter.plugin.math.CurveBatch
 import com.lavacrafter.notes.math.MathComputedGeometry
 import com.lavacrafter.notes.math.MathCurvePoint
 import kotlin.math.ceil

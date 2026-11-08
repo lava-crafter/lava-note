@@ -22,6 +22,7 @@ import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.plugin.api.PluginProtocol
 import java.io.File
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
@@ -36,12 +37,14 @@ class MathPluginRenderingDeviceTest {
     private val context get() = instrumentation.targetContext
     private val device = UiDevice.getInstance(instrumentation)
     private var scenario: ActivityScenario<MathPluginPocActivity>? = null
+    private var model: MathPluginPocViewModel? = null
     private lateinit var initialCurve: PocHostState
     private val artifacts get() = File(context.getExternalFilesDir(null), "plugin-p3").apply { mkdirs() }
 
     @Before fun prepare() {
         File(context.filesDir, "plugin-poc").deleteRecursively()
         scenario = ActivityScenario.launch(Intent(context, MathPluginPocActivity::class.java))
+        scenario!!.onActivity { model = it.model }
         waitFor { state().ready && !state().computing && !state().stale }
         initialCurve = state()
         var ime = false
@@ -49,7 +52,7 @@ class MathPluginRenderingDeviceTest {
         if (ime) device.pressBack()
         waitFor { !state().computing && !state().stale }
     }
-    @After fun close() { scenario?.close() }
+    @After fun close() { scenario?.close(); model?.storageClosed?.get(10, TimeUnit.SECONDS) }
 
     @Test fun sharedGeometryReusesCacheRendersAllOutputsAndSurvivesPluginDeath() = runBlocking {
         expression("x*x-2")
@@ -144,7 +147,7 @@ class MathPluginRenderingDeviceTest {
             .put("cacheEstimatedBytes", snapshot.cacheBytes)
         File(artifacts, "metrics.json").writeText(metrics.toString(2))
         val pid = state().pluginPid
-        device.executeShellCommand("am force-stop --user 0 ${PluginProtocol.PLUGIN_PACKAGE}")
+        device.executeShellCommand("am force-stop --user 0 ${MathPluginConfig.PLUGIN_PACKAGE}")
         waitFor { !state().ready && state().stale }
         assertSame(geometry, state().curve!!.geometry)
         assertThrows(IllegalStateException::class.java) { PocRenderScene.requireExportable(state()) }

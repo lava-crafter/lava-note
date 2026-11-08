@@ -17,8 +17,9 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import com.lavacrafter.plugin.api.PeerIdentity
-import com.lavacrafter.plugin.api.PluginProtocol
+import com.lavacrafter.plugin.math.MathProtocol
 import java.io.File
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -31,12 +32,13 @@ class MathPluginPocDeviceTest {
     private val context get() = instrumentation.targetContext
     private val device = UiDevice.getInstance(instrumentation)
     private var scenario: ActivityScenario<MathPluginPocActivity>? = null
+    private var model: MathPluginPocViewModel? = null
 
     @Before fun prepare() {
         device.wakeUp()
         File(context.filesDir, "plugin-poc").deleteRecursively()
     }
-    @After fun close() { scenario?.close() }
+    @After fun close() { scenario?.close(); model?.storageClosed?.get(10, TimeUnit.SECONDS) }
 
     @Test fun hostEditorUsesPluginSamplesAndSurvivesSaveResizeRecreateAndCrash() {
         launch()
@@ -84,7 +86,7 @@ class MathPluginPocDeviceTest {
         assertEquals(evaluationCount, state().evaluationCount)
         button("保存到宿主").click()
         waitUntil { state().revision == 1L && !state().saving }
-        val saved = PocDocumentStore(context).snapshot()
+        val saved = snapshot()
         assertEquals("x*x-2", saved.document.expression)
         assertTrue(saved.document.pointX > fingerX + .1)
 
@@ -106,19 +108,19 @@ class MathPluginPocDeviceTest {
         context.startActivity(Intent(context, MathPluginPocActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         waitUntil { state().ready && device.hasObject(By.desc("formula-input")) }
         val oldPid = state().pluginPid
-        device.executeShellCommand("am force-stop --user 0 ${PluginProtocol.PLUGIN_PACKAGE}")
+        device.executeShellCommand("am force-stop --user 0 ${MathPluginConfig.PLUGIN_PACKAGE}")
         waitUntil { !state().ready && state().status.contains("断开") }
         button("宽度").click()
         button("重连").click()
         waitUntil { state().ready && state().pluginPid != oldPid }
         assertTrue(formula().text.orEmpty().contains("x*x-2"))
         assertEquals(1L, state().revision)
-        assertTrue(state().sourceFdCount >= 2)
+        assertTrue(state().sourceFdCount >= 1)
         formula().text = "x+1"
         button("关闭").click()
         waitUntil { scenario!!.state == androidx.lifecycle.Lifecycle.State.DESTROYED }
         scenario = null
-        assertEquals("x+1", PocDocumentStore(context).snapshot().document.expression)
+        assertEquals("x+1", snapshot().document.expression)
         launch()
         waitUntil { state().ready }
         assertTrue(formula().text.orEmpty().contains("x+1"))
@@ -129,13 +131,39 @@ class MathPluginPocDeviceTest {
         launch(99)
         waitUntil { state().status.contains("协议不兼容") }
         assertEquals(0, state().sourceFdCount)
-        assertFalse(File(context.filesDir, "plugin-poc/document.json").exists())
+        assertNull(snapshot().source)
+        assertEquals(0L, snapshot().revision)
+    }
+
+    @Test fun disconnectedCloseRestoresDurableDraftWithoutPublishingSource() {
+        launch()
+        waitUntil { state().ready }
+        formula().text = "x+2"
+        button("保存到宿主").click()
+        waitUntil { state().revision == 1L && !state().saving }
+        val formal = snapshot().source
+        device.executeShellCommand("am force-stop --user 0 ${MathPluginConfig.PLUGIN_PACKAGE}")
+        waitUntil { !state().ready }
+        formula().text = "x+9"
+        button("关闭").click()
+        waitUntil { scenario!!.state == androidx.lifecycle.Lifecycle.State.DESTROYED }
+        scenario = null
+        assertArrayEquals(formal, snapshot().source)
+        assertEquals(1L, snapshot().revision)
+        assertTrue(snapshot().dirty)
+        launch()
+        waitUntil { state().ready }
+        assertEquals("x+9", state().document.expression)
+        assertTrue(state().dirty)
+        button("保存到宿主").click()
+        waitUntil { state().revision == 2L && !state().saving }
+        assertFalse(snapshot().dirty)
     }
 
     @Test fun wrongSignatureAndWrongCallingUidAreRejected() {
         val signature = assertThrows(SecurityException::class.java) { PeerIdentity.requireTrustedPackage(context, "android") }
         assertTrue(signature.message.orEmpty().contains("signature"))
-        val uid = assertThrows(SecurityException::class.java) { PeerIdentity.requireCaller(context, PluginProtocol.PLUGIN_PACKAGE) }
+        val uid = assertThrows(SecurityException::class.java) { PeerIdentity.requireCaller(context, MathPluginConfig.PLUGIN_PACKAGE) }
         assertTrue(uid.message.orEmpty().contains("caller UID"))
     }
 
@@ -153,14 +181,22 @@ class MathPluginPocDeviceTest {
             assertEquals("x+7", state().document.expression)
         }
         waitUntil { !state().saving && state().revision == 1L }
-        assertEquals("x*x-2", PocDocumentStore(context).snapshot().document.expression)
+        val source = requireNotNull(snapshot().source)
+        val envelope = com.lavacrafter.plugin.api.document.DocumentEnvelope.decode(source)
+        val objects = org.json.JSONObject(envelope.payload.toString(Charsets.UTF_8)).getJSONArray("objects")
+        assertEquals("x*x-2", objects.getJSONObject(0).getString("input"))
+        assertEquals("x+7", snapshot().document.expression)
         assertEquals("x+7", state().document.expression)
         assertTrue(state().dirty)
         assertFalse(state().closed)
     }
 
-    private fun launch(major: Int = PluginProtocol.MAJOR) {
+    private fun snapshot() = PocDocumentStore(context).use { it.snapshot() }
+
+    private fun launch(major: Int = MathProtocol.MAJOR) {
+        model?.storageClosed?.get(10, TimeUnit.SECONDS)
         scenario = ActivityScenario.launch(Intent(context, MathPluginPocActivity::class.java).putExtra("protocolMajor", major))
+        scenario!!.onActivity { model = it.model }
     }
     private fun state(): PocHostState {
         var value: PocHostState? = null

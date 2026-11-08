@@ -27,7 +27,7 @@ internal object PocRenderScene {
     fun requireExportable(state: PocHostState) {
         val curve = requireNotNull(state.curve) { "缺少计算结果，请先计算" }
         check(state.ready && !state.stale && !state.computing && curve.key.revision == state.revision &&
-            curve.key.inputHash == com.lavacrafter.plugin.api.math.CurveBatch.hashExpression(state.document.expression) &&
+            curve.key.inputHash == com.lavacrafter.plugin.math.CurveBatch.hashExpression(state.document.expression) &&
             curve.key.engine == state.engine) { "计算结果已过期，请重连并等待计算完成" }
     }
 
