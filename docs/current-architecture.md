@@ -6,7 +6,13 @@ code are the source of truth for current ownership.
 
 ## Application shell
 
-The app requires Android 11 (API 30) or newer, with compileSdk and targetSdk 37.
+The app requires Android 7.0 (API 24) or newer, with compileSdk and targetSdk 37.
+
+The Debug-only `pluginpoc` entry verifies an independent math compute APK using the sibling
+`lava_plugin_api` composite build. Native editing, IME, gestures and graph drawing remain in
+the host; the plugin returns bounded sample batches through FD. It uses a separate test
+document and does not replace the production math workspace. Release/Profile do not include
+the PoC entry or its API dependency.
 
 The project currently ships as one Android `:app` module. `MainActivity` hosts the
 Compose application; canvas sessions create the AndroidX Ink backend when needed. Root navigation has three

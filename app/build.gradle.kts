@@ -53,7 +53,7 @@ extensions.configure<ApplicationExtension> {
 
     defaultConfig {
         applicationId = "com.lavacrafter.notes"
-        minSdk = 30
+        minSdk = 24
         targetSdk = 37
         versionCode = 1
         versionName = "1.0"
@@ -154,6 +154,7 @@ kotlin {
 }
 
 dependencies {
+    debugImplementation("com.lavacrafter.plugins:api:0.1.0-poc.1")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     val composeBom = platform("androidx.compose:compose-bom:2026.08.00")
     val material3Version = "1.5.0-alpha26"

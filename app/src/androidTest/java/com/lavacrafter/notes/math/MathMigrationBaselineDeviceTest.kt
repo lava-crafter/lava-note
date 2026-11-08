@@ -116,7 +116,7 @@ class MathMigrationBaselineDeviceTest {
                 var entry = zip.nextEntry
                 while (entry != null) {
                     val target = File(restoredDir, entry.name).canonicalFile
-                    require(target.toPath().startsWith(restoredDir.canonicalFile.toPath()))
+                    require(target.path.startsWith(restoredDir.canonicalPath + File.separator))
                     target.parentFile!!.mkdirs()
                     target.outputStream().use { zip.copyTo(it) }
                     zip.closeEntry()

@@ -31,3 +31,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "lava_note"
 include(":app")
+includeBuild("../lava_plugin_api")

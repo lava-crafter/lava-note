@@ -2,10 +2,23 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <queries><package android:name="com.lavacrafter.math.plugin.debug" /></queries>
+    <permission android:name="com.lavacrafter.notes.debug.permission.BIND_MATH_PLUGIN_POC"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.lavacrafter.notes.debug.permission.BIND_MATH_PLUGIN_POC" />
+
     <application
         android:allowBackup="false"
         tools:replace="android:allowBackup">
         <activity android:name="com.lavacrafter.notes.automation.HistoryEditCostActivity"
             android:exported="false" android:hardwareAccelerated="true" />
+        <activity android:name="com.lavacrafter.notes.pluginpoc.MathPluginPocActivity"
+            android:exported="true" android:launchMode="singleTask"
+            android:label="Math Plugin PoC" android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
     </application>
 </manifest>

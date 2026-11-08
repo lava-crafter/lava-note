@@ -32,8 +32,13 @@ class MathPageNavigationDeviceTest {
     @Before
     fun keepTestWindowVisible() {
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            compose.activity.setShowWhenLocked(true)
-            compose.activity.setTurnScreenOn(true)
+            if (android.os.Build.VERSION.SDK_INT >= 27) {
+                compose.activity.setShowWhenLocked(true)
+                compose.activity.setTurnScreenOn(true)
+            } else {
+                compose.activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+            }
             compose.activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
