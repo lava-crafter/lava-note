@@ -2,8 +2,6 @@ package com.lavacrafter.notes.data.plugins
 
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
-import android.os.ParcelFileDescriptor
-import com.lavacrafter.plugin.api.document.DocumentEnvelope
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
@@ -21,34 +19,30 @@ internal class PluginDocumentStore(
     data class Draft(val base: Long, val sequence: Long, val bytes: ByteArray, val transactionId: String?)
     data class Receipt(val base: Long, val revision: Long, val length: Int, val hash: String)
     private val lock = locks.computeIfAbsent(root.canonicalPath) { Any() }
-    private val staging = File(root, "staging")
     private val owned = mutableSetOf<Lease>()
     private val db: SQLiteDatabase
 
     init {
         synchronized(lock) {
             check(root.mkdirs() || root.isDirectory)
-            check(staging.mkdirs() || staging.isDirectory)
             db = SQLiteDatabase.openOrCreateDatabase(File(root, "documents.db"), null)
             db.rawQuery("PRAGMA journal_mode=PERSIST", null).use { check(it.moveToFirst() && it.getString(0).equals("persist", true)) }
             db.execSQL("PRAGMA synchronous=FULL")
             check(synchronousMode() >= 2) { "Durable SQLite sync required" }
             db.setForeignKeyConstraintsEnabled(true)
-            check(db.version in 0..1) { "Unsupported plugin store version" }
+            check(db.version in 0..2) { "Unsupported plugin store version" }
             transaction {
                 db.execSQL("CREATE TABLE IF NOT EXISTS documents(id TEXT PRIMARY KEY, schema TEXT NOT NULL, revision INTEGER NOT NULL, source BLOB, hash TEXT)")
                 db.execSQL("CREATE TABLE IF NOT EXISTS leases(doc TEXT PRIMARY KEY REFERENCES documents(id), token TEXT UNIQUE NOT NULL, owner TEXT NOT NULL, writer TEXT NOT NULL)")
-                db.execSQL("CREATE TABLE IF NOT EXISTS pending(doc TEXT PRIMARY KEY REFERENCES documents(id), txn TEXT NOT NULL, lease TEXT NOT NULL, base INTEGER NOT NULL, file TEXT NOT NULL)")
                 db.execSQL("CREATE TABLE IF NOT EXISTS commits(doc TEXT NOT NULL REFERENCES documents(id), txn TEXT NOT NULL, base INTEGER NOT NULL, revision INTEGER NOT NULL, length INTEGER NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(doc,txn))")
                 db.execSQL("CREATE TABLE IF NOT EXISTS drafts(doc TEXT PRIMARY KEY REFERENCES documents(id), base INTEGER NOT NULL, sequence INTEGER NOT NULL, bytes BLOB NOT NULL, txn TEXT)")
-                db.version = 1
-                db.execSQL("DELETE FROM pending WHERE lease IN (SELECT token FROM leases WHERE owner<>?)", arrayOf(processEpoch))
+                db.execSQL("DROP TABLE IF EXISTS pending")
+                db.version = 2
                 db.delete("leases", "owner<>?", arrayOf(processEpoch))
             }
-            val referenced = mutableSetOf<String>()
-            db.rawQuery("SELECT file FROM pending", null).use { while (it.moveToNext()) referenced += it.getString(0) }
-            staging.listFiles().orEmpty().filter { it.isFile && it.extension == "stage" && it.name !in referenced }
-                .forEach { check(it.delete()) { "Unable to remove abandoned staging" } }
+            File(root, "staging").listFiles().orEmpty()
+                .filter { it.isFile && it.extension == "stage" }
+                .forEach { check(it.delete()) { "Unable to remove old host staging" } }
             db.setMaximumSize(maxDatabaseBytes)
         }
     }
@@ -102,52 +96,31 @@ internal class PluginDocumentStore(
             arrayOf(lease.documentId, lease.token, processEpoch)).use { check(it.moveToFirst()) { "LEASE_EXPIRED" } }
     }
 
-    fun begin(lease: Lease, base: Long, transactionId: String): ParcelFileDescriptor = synchronized(lock) {
+    fun commit(lease: Lease, base: Long, transactionId: String, source: ByteArray): Receipt = synchronized(lock) {
         requireLease(lease); DocumentEnvelope.requireUuid(transactionId)
-        check(base >= 0)
-        check(snapshot(lease.documentId).revision == base || receipt(lease.documentId, transactionId)?.base == base) { "CONFLICT" }
-        db.rawQuery("SELECT 1 FROM pending WHERE doc=?", arrayOf(lease.documentId)).use { check(!it.moveToFirst()) { "WRITE_BUSY" } }
-        val file = File(staging, "${UUID.randomUUID()}.stage")
-        val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE or ParcelFileDescriptor.MODE_WRITE_ONLY)
-        try {
-            db.execSQL("INSERT INTO pending VALUES(?,?,?,?,?)", arrayOf<Any>(lease.documentId, transactionId, lease.token, base, file.name))
-            fd
-        } catch (error: Throwable) { fd.close(); file.delete(); throw error }
-    }
-
-    fun finish(lease: Lease, base: Long, transactionId: String, length: Int, sha256: String): Receipt = synchronized(lock) {
-        requireLease(lease); DocumentEnvelope.requireUuid(transactionId)
+        val bytes = source.clone()
+        require(base >= 0 && bytes.size in 1..DocumentEnvelope.MAX_BYTES)
+        val digest = hash(bytes)
         receipt(lease.documentId, transactionId)?.let { previous ->
-            check(previous.base == base && previous.length == length && previous.hash == sha256) { "IDEMPOTENCY_MISMATCH" }
-            cancelPending(lease, transactionId)
+            check(previous.base == base && previous.length == bytes.size && previous.hash == digest) { "IDEMPOTENCY_MISMATCH" }
             return@synchronized previous
         }
-        val file = db.rawQuery("SELECT file,base,lease FROM pending WHERE doc=? AND txn=?", arrayOf(lease.documentId, transactionId)).use {
-            check(it.moveToFirst() && it.getLong(1) == base && it.getString(2) == lease.token) { "TRANSACTION_MISSING" }
-            stageFile(it.getString(0))
+        val envelope = DocumentEnvelope.decode(bytes)
+        val current = snapshot(lease.documentId)
+        require(envelope.documentId == lease.documentId && envelope.schema == current.schema) { "SOURCE_SCHEMA" }
+        checkpoint(CommitPoint.Validated)
+        val committed = transaction {
+            requireLease(lease)
+            check(snapshot(lease.documentId).revision == base && base < Long.MAX_VALUE) { "CONFLICT" }
+            val revision = base + 1
+            val values = ContentValues().apply { put("source", bytes); put("hash", digest); put("revision", revision) }
+            check(db.update("documents", values, "id=? AND revision=?", arrayOf(lease.documentId, base.toString())) == 1) { "CONFLICT" }
+            db.execSQL("INSERT INTO commits VALUES(?,?,?,?,?,?)", arrayOf<Any>(lease.documentId, transactionId, base, revision, bytes.size, digest))
+            checkpoint(CommitPoint.BeforeCommit)
+            Receipt(base, revision, bytes.size, digest)
         }
-        try {
-            require(length in 1..DocumentEnvelope.MAX_BYTES)
-            val bytes = file.inputStream().use(DocumentEnvelope::readBytes)
-            require(bytes.size == length && hash(bytes) == sha256) { "SOURCE_HASH" }
-            val envelope = DocumentEnvelope.decode(bytes)
-            val current = snapshot(lease.documentId)
-            require(envelope.documentId == lease.documentId && envelope.schema == current.schema) { "SOURCE_SCHEMA" }
-            checkpoint(CommitPoint.Validated)
-            val committed = transaction {
-                requireLease(lease)
-                check(snapshot(lease.documentId).revision == base && base < Long.MAX_VALUE) { "CONFLICT" }
-                val revision = base + 1
-                val values = ContentValues().apply { put("source", bytes); put("hash", sha256); put("revision", revision) }
-                check(db.update("documents", values, "id=? AND revision=?", arrayOf(lease.documentId, base.toString())) == 1) { "CONFLICT" }
-                db.execSQL("INSERT INTO commits VALUES(?,?,?,?,?,?)", arrayOf<Any>(lease.documentId, transactionId, base, revision, length, sha256))
-                db.delete("pending", "doc=? AND txn=?", arrayOf(lease.documentId, transactionId))
-                checkpoint(CommitPoint.BeforeCommit)
-                Receipt(base, revision, length, sha256)
-            }
-            checkpoint(CommitPoint.AfterCommit)
-            committed
-        } finally { runCatching { cancelPending(lease, transactionId) }; file.delete() }
+        checkpoint(CommitPoint.AfterCommit)
+        committed
     }
 
     fun receipt(id: String, transactionId: String): Receipt? = synchronized(lock) {
@@ -189,26 +162,8 @@ internal class PluginDocumentStore(
     }
 
     fun release(lease: Lease) = synchronized(lock) {
-        cancelPending(lease)
         db.delete("leases", "doc=? AND token=? AND owner=?", arrayOf(lease.documentId, lease.token, processEpoch))
         owned -= lease
-    }
-
-    fun cancelWrites(lease: Lease) = synchronized(lock) { requireLease(lease); cancelPending(lease) }
-
-    private fun cancelPending(lease: Lease, transactionId: String? = null) {
-        val selection = "doc=? AND lease=?" + if (transactionId == null) "" else " AND txn=?"
-        val args = if (transactionId == null) arrayOf(lease.documentId, lease.token) else arrayOf(lease.documentId, lease.token, transactionId)
-        val files = mutableListOf<File>()
-        db.query("pending", arrayOf("file"), selection, args, null, null, null).use { while (it.moveToNext()) files += stageFile(it.getString(0)) }
-        db.delete("pending", selection, args)
-        files.forEach { it.delete() }
-    }
-
-    private fun stageFile(name: String): File {
-        require(name.endsWith(".stage"))
-        DocumentEnvelope.requireUuid(name.removeSuffix(".stage"))
-        return File(staging, name)
     }
 
     private fun <T> transaction(block: () -> T): T {
@@ -218,8 +173,8 @@ internal class PluginDocumentStore(
     }
 
     override fun close() = synchronized(lock) {
-        owned.toList().forEach(::release)
-        db.close()
+        try { owned.toList().forEach(::release) }
+        finally { db.close() }
     }
 
     companion object {

@@ -6,8 +6,7 @@ import android.os.*
 import androidx.lifecycle.AndroidViewModel
 import com.lavacrafter.plugin.api.*
 import com.lavacrafter.plugin.math.*
-import com.lavacrafter.plugin.api.document.IDocumentHost
-import com.lavacrafter.plugin.math.MathEditorDraft
+import com.lavacrafter.notes.data.math.MathDocument
 import com.lavacrafter.plugin.math.CurveBatch
 import java.io.File
 import java.util.UUID
@@ -25,8 +24,8 @@ data class PocHostState(
     val status: String = "准备连接", val revision: Long = 0, val pluginPid: Int = 0,
     val ready: Boolean = false, val saving: Boolean = false, val closed: Boolean = false,
     val hasDocument: Boolean = false, val dirty: Boolean = false, val computing: Boolean = false,
-    val sourceFdCount: Int = 0, val evaluationCount: Int = 0,
-    val document: MathEditorDraft = MathEditorDraft("sin(x)", 1.0, 1.0),
+    val evaluationCount: Int = 0,
+    val document: MathDocument = MathDocument.create(PocDocumentStore.DOCUMENT_ID),
     val samples: List<PlotPoint> = emptyList(), val lastInput: String = "尚未拖动",
     val curve: PocCurveResult? = null, val stale: Boolean = true, val engine: String = "",
     val cacheHits: Int = 0, val cacheEntries: Int = 0, val cacheBytes: Int = 0,
@@ -35,6 +34,7 @@ data class PocHostState(
 
 class MathPluginPocViewModel(application: Application) : AndroidViewModel(application) {
     private val context = application
+    private val writer = UUID.randomUUID().toString()
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
     private val storeDelegate = lazy { PocDocumentStore(application) }
@@ -61,100 +61,68 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
     private var requestStarted = 0L
     private var closeRequest: String? = null
     private var saveRequest: String? = null
-    private var savingDocument: MathEditorDraft? = null
+    private var savingDocument: MathDocument? = null
     private var editSequence = 0L
-    private data class DraftWrite(val session: String, val base: Long, val sequence: Long, val document: MathEditorDraft)
+    private data class DraftWrite(val base: Long, val sequence: Long, val document: MathDocument)
     private val pendingDraft = AtomicReference<DraftWrite?>()
     private val draftScheduled = AtomicBoolean(false)
     private var death: IBinder.DeathRecipient? = null
     private val compute = Runnable { evaluate() }
 
-    private val bridge = object : IDocumentHost.Stub() {
-        override fun beginWrite(id: String, base: Long, request: String): ParcelFileDescriptor {
-            PeerIdentity.requireCaller(context, MathPluginConfig.PLUGIN_PACKAGE)
-            check(id == sessionId) { "Session closed" }
-            return store.begin(id, base, request)
-        }
-        override fun finishWrite(id: String, base: Long, request: String, length: Int, sha256: String): Long {
-            PeerIdentity.requireCaller(context, MathPluginConfig.PLUGIN_PACKAGE)
-            check(id == sessionId) { "Session closed" }
-            return store.commit(id, base, request, length, sha256)
-        }
+    private data class Output(val ticket: PocCurveTicket, val file: File)
+    private val output = AtomicReference<Output?>()
+    private val timeout = Runnable {
+        output.getAndSet(null)?.file?.delete()
+        generation++
+        publication.select(null)
+        runCatching { sessionId?.let { plugin?.cancel(it, generation) } }
+        mutableState.update { it.copy(computing = false, stale = true, status = "计算超时；输入已保留") }
     }
 
     private val events = object : IMathEvents.Stub() {
-        override fun onOpened(id: String, revision: Long, pluginPid: Int, engineVersion: String, editorDraft: ParcelFileDescriptor) {
+        override fun onOpened(id: String, pluginPid: Int, engineVersion: String) {
             PeerIdentity.requireCaller(context, MathPluginConfig.PLUGIN_PACKAGE)
-            if (id != sessionId || cleared) { editorDraft.close(); return }
-            try { io.execute {
-                val result = runCatching {
-                    ParcelFileDescriptor.AutoCloseInputStream(editorDraft).use { MathEditorDraft.decode(MathEditorDraft.readBytes(it)) }
-                }
-                main.post {
-                    if (id != sessionId || cleared) return@post
-                    result.onSuccess { draft ->
-                        mutableState.update { it.copy(ready = true, revision = revision, pluginPid = pluginPid,
-                            document = if (it.dirty) it.document else draft, hasDocument = true,
-                            engine = engineVersion, status = if (it.dirty) "已连接 · 已恢复草稿" else "已连接") }
-                        evaluate()
-                    }.onFailure { error -> mutableState.update { it.copy(status = "编辑数据读取失败：${error.message}") } }
-                }
-            } } catch (_: RejectedExecutionException) { editorDraft.close() }
+            main.post {
+                if (id != sessionId || cleared) return@post
+                mutableState.update { it.copy(ready = true, pluginPid = pluginPid,
+                    engine = engineVersion, status = "计算插件已连接") }
+                evaluate()
+            }
         }
-
-        override fun onEvaluated(id: String, requestGeneration: Long, samples: ParcelFileDescriptor?, error: String) {
+        override fun onEvaluated(id: String, requestGeneration: Long, error: String) {
             PeerIdentity.requireCaller(context, MathPluginConfig.PLUGIN_PACKAGE)
-            val ticket = publication.ticket?.takeIf { it.sessionId == id && it.generation == requestGeneration }
-            if (ticket == null || id != sessionId || requestGeneration != generation || cleared) { samples?.close(); return }
+            val pending = output.get()?.takeIf { it.ticket.sessionId == id && it.ticket.generation == requestGeneration } ?: return
+            if (id != sessionId || requestGeneration != generation || cleared) return
             try { io.execute {
                 val started = System.nanoTime()
                 val result = runCatching {
                     check(error.isEmpty()) { error }
-                    ParcelFileDescriptor.AutoCloseInputStream(requireNotNull(samples)).use { input ->
+                    pending.file.inputStream().use { input ->
                         val batch = CurveBatch.read(input)
-                        require(ticket.key.matches(batch)) { "Curve identity mismatch" }
-                        PocCurveResult(ticket.key, batch)
+                        require(pending.ticket.key.matches(batch)) { "Curve identity mismatch" }
+                        PocCurveResult(pending.ticket.key, batch)
                     }
                 }
-                samples?.close()
+                output.compareAndSet(pending, null)
+                pending.file.delete()
                 val decodeNanos = System.nanoTime() - started
                 main.post {
                     if (id != sessionId || requestGeneration != generation || cleared) return@post
+                    main.removeCallbacks(timeout)
                     result.onSuccess { curve ->
-                        if (publication.accepts(ticket, curve.batch, state.value.revision)) {
+                        if (publication.accepts(pending.ticket, curve.batch, state.value.revision)) {
                             cache.put(curve)
                             publish(curve, false, System.nanoTime() - requestStarted, decodeNanos)
                         }
-                    }.onFailure { error -> mutableState.update { it.copy(samples = emptyList(), curve = null,
-                        stale = true, computing = false, status = "计算失败：${error.message}") } }
+                    }.onFailure { failure -> mutableState.update { it.copy(samples = emptyList(), curve = null,
+                        stale = true, computing = false, status = "计算失败：${failure.message}") } }
                 }
-            } } catch (_: RejectedExecutionException) { samples?.close() }
-        }
-        override fun onSaveResult(id: String, request: String, revision: Long, error: String) {
-            PeerIdentity.requireCaller(context, MathPluginConfig.PLUGIN_PACKAGE)
-            if (id != sessionId || cleared) return
-            try { io.execute {
-                val committed = runCatching { store.committedRevision(request) }.getOrNull()
-                val failure = if (committed != null) "" else error.ifEmpty { "提交回执缺失" }
-                main.post {
-                    if (id != sessionId || cleared || request != saveRequest) return@post
-                    val unchanged = mutableState.value.document === savingDocument
-                    val close = closeRequest == request && failure.isEmpty() && unchanged
-                    closeRequest = null
-                    saveRequest = null
-                    savingDocument = null
-                    mutableState.update { it.copy(saving = false, revision = committed ?: it.revision, closed = close,
-                        dirty = if (failure.isEmpty()) !unchanged else it.dirty,
-                        status = if (failure.isNotEmpty()) "保存失败：$failure"
-                        else if (unchanged) "保存成功 · 版本 $committed" else "已保存版本 $committed；还有新修改") }
-                    if (failure.isEmpty() && !close) scheduleEvaluation()
-                }
-            } } catch (_: RejectedExecutionException) { }
+            } } catch (_: RejectedExecutionException) { pending.file.delete() }
         }
         override fun onError(id: String, code: String, message: String) {
             PeerIdentity.requireCaller(context, MathPluginConfig.PLUGIN_PACKAGE)
             main.post {
-                if (id == sessionId) mutableState.update { it.copy(status = "$code：$message", ready = false, saving = false) }
+                if (id == sessionId) mutableState.update { it.copy(status = "$code：$message", ready = false) }
             }
         }
     }
@@ -173,16 +141,13 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
                 runCatching {
                     PeerIdentity.requireTrustedPackage(context, MathPluginConfig.PLUGIN_PACKAGE)
                     val remote = MathPluginConfig.connect(binder, major)
+                    if (id != sessionId || cleared) return@execute
                     plugin = remote
-                    val snapshot = store.snapshot()
-                    withSource(snapshot.source) {
-                        if (it != null) mutableState.update { value -> value.copy(sourceFdCount = value.sourceFdCount + 1) }
-                        remote.openSession(id, PocDocumentStore.DOCUMENT_ID, it, snapshot.revision, bridge, events)
-                    }
+                    remote.openSession(id, events)
                 }.onFailure { error ->
                     main.post {
                         if (id == sessionId) mutableState.update { it.copy(ready = false,
-                            status = if (error.message == "PROTOCOL_UNSUPPORTED") "协议不兼容；源文件未授予" else "连接失败：${error.message}") }
+                            status = if (error.message == "PROTOCOL_UNSUPPORTED") "计算协议不兼容；仍可编辑保存" else "连接失败：${error.message}") }
                     }
                 }
             }
@@ -197,13 +162,13 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
         started = true
         major = protocolMajor
         io.execute {
-            runCatching { store.snapshot() }.onSuccess { snapshot ->
+            runCatching { store.open(writer) }.onSuccess { snapshot ->
                 main.post {
                     if (cleared) return@post
                     loaded = true
                     editSequence = snapshot.sequence
                     mutableState.update { it.copy(document = snapshot.document, revision = snapshot.revision,
-                        dirty = snapshot.dirty, hasDocument = snapshot.hasProjection) }
+                        dirty = snapshot.dirty, hasDocument = true) }
                     reconnect()
                 }
             }.onFailure { error -> main.post { mutableState.update { it.copy(status = "源读取失败：${error.message}") } } }
@@ -215,32 +180,20 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
         disconnect()
         sessionId = UUID.randomUUID().toString()
         val id = sessionId!!
-        mutableState.update { it.copy(status = "正在连接", ready = false, closed = false, saving = false, hasDocument = false) }
-        io.execute {
-            runCatching {
-                store.open(id)
-                val projection = store.snapshot()
-                main.post {
-                    if (id != sessionId || cleared) return@post
-                    mutableState.update { it.copy(hasDocument = projection.hasProjection) }
-                    runCatching {
-                        PeerIdentity.requireTrustedPackage(context, MathPluginConfig.PLUGIN_PACKAGE)
-                        val intent = Intent().setComponent(ComponentName(MathPluginConfig.PLUGIN_PACKAGE, MathPluginConfig.SERVICE))
-                            .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
-                        bound = context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
-                        check(bound) { "Service unavailable" }
-                    }.onFailure { error -> mutableState.update { it.copy(status = "插件未安装或不受信任：${error.message}") } }
-                }
-            }.onFailure { error -> main.post {
-                if (id == sessionId) mutableState.update { it.copy(hasDocument = false, status = "无法取得编辑租约：${error.message}") }
-            } }
-        }
+        mutableState.update { it.copy(status = "正在连接计算插件", ready = false) }
+        runCatching {
+            PeerIdentity.requireTrustedPackage(context, MathPluginConfig.PLUGIN_PACKAGE)
+            val intent = Intent().setComponent(ComponentName(MathPluginConfig.PLUGIN_PACKAGE, MathPluginConfig.SERVICE))
+                .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+            bound = context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+            check(bound) { "Service unavailable" }
+        }.onFailure { error -> mutableState.update { it.copy(status = "插件不可用；仍可编辑保存：${error.message}") } }
     }
 
     fun changeExpression(expression: String) {
-        if (expression.length > 128 || expression == state.value.document.expression) return
+        if (!state.value.hasDocument || expression.length > 128 || expression == state.value.document.expression) return
         val old = state.value.document
-        mutableState.update { it.copy(document = MathEditorDraft(expression, old.pointX, old.pointY), dirty = true,
+        mutableState.update { it.copy(document = old.copy(expression = expression), dirty = true,
             status = if (it.ready) "正在计算" else "插件未连接；输入已保留") }
         scheduleEvaluation()
         persistDraft()
@@ -248,15 +201,26 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
 
     fun movePoint(x: Double, y: Double, input: String) {
         val old = state.value.document
-        mutableState.update { it.copy(document = MathEditorDraft(old.expression, x.coerceIn(-1e6, 1e6), y.coerceIn(-1e6, 1e6)),
+        mutableState.update { it.copy(document = old.copy(pointX = x.coerceIn(-1e6, 1e6), pointY = y.coerceIn(-1e6, 1e6)),
             dirty = true, status = if (it.ready) "未保存" else "插件未连接；输入已保留", lastInput = input) }
         persistDraft()
     }
 
+    fun toggleWidth() {
+        if (!state.value.hasDocument) return
+        mutableState.update { it.copy(document = it.document.copy(narrow = !it.document.narrow), dirty = true) }
+        persistDraft()
+    }
+    fun toggleGraph() {
+        if (!state.value.hasDocument) return
+        mutableState.update { it.copy(document = it.document.copy(graphVisible = !it.document.graphVisible), dirty = true) }
+        persistDraft()
+    }
+
     private fun persistDraft() {
-        val id = sessionId ?: return
+        if (!state.value.hasDocument) return
         val state = state.value
-        pendingDraft.set(DraftWrite(id, state.revision, ++editSequence, state.document))
+        pendingDraft.set(DraftWrite(state.revision, ++editSequence, state.document))
         scheduleDraft()
     }
 
@@ -265,7 +229,7 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
         io.execute {
             try {
                 val draft = pendingDraft.getAndSet(null) ?: return@execute
-                runCatching { store.draft(draft.session, draft.base, draft.sequence, draft.document) }
+                runCatching { store.draft(draft.base, draft.sequence, draft.document) }
                     .onFailure { error -> main.post { if (!cleared) mutableState.update { it.copy(status = "草稿写入失败：${error.message}") } } }
             } finally {
                 draftScheduled.set(false)
@@ -284,6 +248,9 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
     private fun scheduleEvaluation() {
         generation++
         publication.select(null)
+        output.getAndSet(null)?.file?.delete()
+        main.removeCallbacks(timeout)
+        runCatching { sessionId?.let { plugin?.cancel(it, generation) } }
         mutableState.update { it.copy(computing = it.ready, stale = true) }
         main.removeCallbacks(compute)
         main.postDelayed(compute, 150)
@@ -315,8 +282,16 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
                         io.execute {
                             runCatching {
                                 if (publication.ticket != ticket || cleared) return@execute
-                                withDocument(document) { remote.evaluate(id, request, key.revision, it,
-                                    key.minX, key.maxX, key.minY, key.maxY, key.count) }
+                                val pending = Output(ticket, File.createTempFile("math-output-", ".bin", context.cacheDir))
+                                output.getAndSet(pending)?.file?.delete()
+                                ParcelFileDescriptor.open(pending.file, ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE).use {
+                                    remote.evaluate(id, request, key.revision, document.expression,
+                                        key.minX, key.maxX, key.minY, key.maxY, key.count, it)
+                                }
+                                main.post {
+                                    if (output.get() === pending && id == sessionId && request == generation)
+                                        main.postDelayed(timeout, 15_000)
+                                }
                                 mutableState.update { it.copy(evaluationCount = it.evaluationCount + 1) }
                             }.onFailure { main.post { if (id == sessionId) disconnected() } }
                         }
@@ -334,34 +309,27 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun save(close: Boolean = false) {
-        if (!state.value.ready) {
-            if (close) {
-                val id = sessionId ?: return
-                val snapshot = state.value; val sequence = editSequence
-                io.execute { runCatching { store.draft(id, snapshot.revision, sequence, snapshot.document) }
-                    .onSuccess { main.post { if (id == sessionId) mutableState.update { it.copy(
-                        closed = it.document === snapshot.document, status = "草稿已保存，正式源未提交") } } }
-                    .onFailure { error -> main.post { mutableState.update { it.copy(status = "草稿保存失败：${error.message}") } } } }
-            }
-            return
-        }
-        if (state.value.saving) return
-        val id = sessionId ?: return
-        val remote = plugin ?: return
+        val snapshot = state.value
+        if (!snapshot.hasDocument || snapshot.saving) return
         val request = UUID.randomUUID().toString()
-        val document = state.value.document
-        val baseRevision = state.value.revision
         val sequence = editSequence
-        savingDocument = document
+        savingDocument = snapshot.document
         saveRequest = request
-        if (close) closeRequest = request
-        mutableState.update { it.copy(saving = true, status = "正在请求保存") }
+        closeRequest = if (close) request else null
+        mutableState.update { it.copy(saving = true, status = "正在保存") }
         io.execute {
-            runCatching {
-                store.draft(id, baseRevision, sequence, document, request)
-                withDocument(document) { remote.requestSave(id, request, it) }
+            val result = runCatching { store.save(snapshot.revision, request, sequence, snapshot.document) }
+            main.post {
+                if (cleared || saveRequest != request) return@post
+                val unchanged = state.value.document === savingDocument
+                val shouldClose = closeRequest == request && result.isSuccess && unchanged
+                closeRequest = null; saveRequest = null; savingDocument = null
+                result.onSuccess { revision ->
+                    mutableState.update { it.copy(saving = false, revision = revision, dirty = !unchanged, closed = shouldClose,
+                        status = if (unchanged) "保存成功 · 版本 $revision" else "已保存版本 $revision；还有新修改") }
+                    if (!shouldClose) scheduleEvaluation()
+                }.onFailure { error -> mutableState.update { it.copy(saving = false, status = "保存失败：${error.message}") } }
             }
-                .onFailure { main.post { if (id == sessionId) disconnected() } }
         }
     }
 
@@ -377,43 +345,21 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    private fun withDocument(document: MathEditorDraft, action: (ParcelFileDescriptor) -> Unit) {
-        val source = File.createTempFile("math-poc-", ".json", context.cacheDir)
-        try {
-            source.writeBytes(document.encode())
-            ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY).use(action)
-        } finally { source.delete() }
-    }
-
-    private fun withSource(source: ByteArray?, action: (ParcelFileDescriptor?) -> Unit) {
-        if (source == null) { action(null); return }
-        val file = File.createTempFile("math-source-", ".bin", context.cacheDir)
-        try {
-            file.writeBytes(source)
-            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use(action)
-        } finally { file.delete() }
-    }
-
     private fun disconnected() {
         if (cleared) return
         plugin = null
-        closeRequest = null
-        saveRequest = null
-        savingDocument = null
         generation++
         publication.select(null)
-        sessionId?.let { id -> io.execute { store.cancel(id) } }
-        mutableState.update { it.copy(ready = false, saving = false, computing = false, stale = true,
+        output.getAndSet(null)?.file?.delete()
+        main.removeCallbacks(timeout)
+        mutableState.update { it.copy(ready = false, computing = false, stale = true,
             status = "插件已断开；保留旧结果，可重新连接") }
     }
 
     private fun disconnect() {
         val id = sessionId
-        val draft = pendingDraft.getAndSet(null)
         sessionId = null
         publication.select(null)
-        closeRequest = null
-        saveRequest = null
         main.removeCallbacks(compute)
         runCatching {
             if (id != null) plugin?.closeSession(id)
@@ -424,17 +370,21 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
         serviceBinder = null
         if (bound) context.unbindService(connection)
         bound = false
-        if (id != null) io.execute {
-            try { if (draft?.session == id) store.draft(id, draft.base, draft.sequence, draft.document) }
-            finally { store.release(id) }
-        }
+        output.getAndSet(null)?.file?.delete()
+        main.removeCallbacks(timeout)
     }
 
     override fun onCleared() {
         cleared = true
         disconnect()
+        val draft = pendingDraft.getAndSet(null)
         io.execute {
-            runCatching { if (storeDelegate.isInitialized()) store.close() }
+            runCatching {
+                if (storeDelegate.isInitialized()) {
+                    try { draft?.let { store.draft(it.base, it.sequence, it.document) } }
+                    finally { store.close() }
+                }
+            }
                 .onSuccess { storageClosed.complete(Unit) }
                 .onFailure { storageClosed.completeExceptionally(it) }
         }

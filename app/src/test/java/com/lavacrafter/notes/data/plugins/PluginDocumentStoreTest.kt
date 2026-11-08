@@ -1,8 +1,7 @@
 package com.lavacrafter.notes.data.plugins
 
 import android.database.sqlite.SQLiteException
-import android.os.ParcelFileDescriptor
-import com.lavacrafter.plugin.api.document.DocumentEnvelope
+import com.lavacrafter.notes.data.plugins.DocumentEnvelope
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -25,8 +24,7 @@ class PluginDocumentStoreTest {
     private fun root() = java.nio.file.Files.createTempDirectory("plugin-store-").toFile()
     private fun write(store: PluginDocumentStore, lease: PluginDocumentStore.Lease, base: Long, bytes: ByteArray,
         txn: String = UUID.randomUUID().toString()): PluginDocumentStore.Receipt {
-        ParcelFileDescriptor.AutoCloseOutputStream(store.begin(lease, base, txn)).use { it.write(bytes) }
-        return store.finish(lease, base, txn, bytes.size, PluginDocumentStore.hash(bytes))
+        return store.commit(lease, base, txn, bytes)
     }
 
     @Test fun sourceAndIdempotentReceiptSurviveReopen() {
@@ -40,10 +38,10 @@ class PluginDocumentStoreTest {
             PluginDocumentStore(root).use { store ->
                 val lease = store.acquire(id, schema, "reopened")
                 assertArrayEquals(bytes, store.snapshot(id).source)
-                assertEquals(1L, store.finish(lease, 0, txn, bytes.size, PluginDocumentStore.hash(bytes)).revision)
+                assertEquals(1L, store.commit(lease, 0, txn, bytes).revision)
                 assertEquals(1L, store.snapshot(id).revision)
-                assertThrows(IllegalStateException::class.java) { store.begin(lease, 0, UUID.randomUUID().toString()) }
-                assertThrows(IllegalStateException::class.java) { store.finish(lease, 0, txn, bytes.size, "different") }
+                assertThrows(IllegalStateException::class.java) { store.commit(lease, 0, UUID.randomUUID().toString(), bytes) }
+                assertThrows(IllegalStateException::class.java) { store.commit(lease, 0, txn, source("different")) }
             }
         } finally { root.deleteRecursively() }
     }
@@ -57,8 +55,8 @@ class PluginDocumentStoreTest {
                 assertEquals(0L, store.snapshot(id).revision)
             }
             val bytes = source("hello"); val txn = UUID.randomUUID().toString()
-            ParcelFileDescriptor.AutoCloseOutputStream(store.begin(lease, 0, txn)).use { it.write(bytes) }
-            assertThrows(IllegalArgumentException::class.java) { store.finish(lease, 0, txn, bytes.size, "bad") }
+            val corrupt = bytes.clone().also { it[it.lastIndex] = (it.last().toInt() xor 1).toByte() }
+            assertThrows(java.io.IOException::class.java) { store.commit(lease, 0, txn, corrupt) }
             assertNull(store.snapshot(id).source)
             assertEquals(1L, write(store, lease, 0, bytes).revision)
         } } finally { root.deleteRecursively() }
@@ -70,11 +68,9 @@ class PluginDocumentStoreTest {
             val old = a.acquire(id, schema, "first")
             assertThrows(IllegalStateException::class.java) { b.acquire(id, schema, "second") }
             val txn = UUID.randomUUID().toString(); val bytes = source("abandoned")
-            val stream = ParcelFileDescriptor.AutoCloseOutputStream(a.begin(old, 0, txn))
             a.release(old)
-            stream.use { it.write(bytes) }
             val next = b.acquire(id, schema, "second")
-            assertThrows(IllegalStateException::class.java) { a.finish(old, 0, txn, bytes.size, PluginDocumentStore.hash(bytes)) }
+            assertThrows(IllegalStateException::class.java) { a.commit(old, 0, txn, bytes) }
             assertEquals(1L, write(b, next, 0, source("current")).revision)
         } } } finally { root.deleteRecursively() }
     }
@@ -112,7 +108,7 @@ class PluginDocumentStoreTest {
             assertThrows(IOException::class.java) { write(store, lease, 1, second, txn) }
             assertEquals(2L, store.snapshot(id).revision)
             assertArrayEquals(second, store.snapshot(id).source)
-            assertEquals(2L, store.finish(lease, 1, txn, second.size, PluginDocumentStore.hash(second)).revision)
+            assertEquals(2L, store.commit(lease, 1, txn, second).revision)
         } } finally { root.deleteRecursively() }
     }
 

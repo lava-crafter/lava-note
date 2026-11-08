@@ -1,4 +1,4 @@
-"""Verify built sibling AAR/APK boundaries; intentionally permits generic API in production."""
+"""Verify compute-only contracts and host-owned persistence in built sibling artifacts."""
 import argparse
 import hashlib
 import io
@@ -15,7 +15,7 @@ plugin = host.parent / "lava_math_plugin"
 report = {}
 
 for module, exported in {
-    "api": ["com/lavacrafter/plugin/api/ILavaPlugin.aidl", "com/lavacrafter/plugin/api/document/IDocumentHost.aidl"],
+    "api": ["com/lavacrafter/plugin/api/ILavaPlugin.aidl"],
     "math": ["com/lavacrafter/plugin/math/IMathPlugin.aidl", "com/lavacrafter/plugin/math/IMathEvents.aidl"],
 }.items():
     artifact = api / module / "build/outputs/aar" / f"{module}-release.aar"
@@ -26,9 +26,10 @@ for module, exported in {
             names = classes.namelist()
             assert not any(name.startswith(("com/lavacrafter/notes/", "org/matheclipse/")) for name in names)
             if module == "api":
-                assert not any("/math/" in name or "/poc/" in name for name in names)
+                assert not any("/math/" in name or "/poc/" in name or "/document/" in name for name in names)
             else:
                 assert not any(name.startswith("com/lavacrafter/plugin/api/") for name in names)
+                assert not any("MathEditorDraft" in name or "Document" in name for name in names)
     report[module] = {"publicAidl": exported, "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest()}
 
 for label, artifact in {
@@ -39,7 +40,15 @@ for label, artifact in {
 }.items():
     with zipfile.ZipFile(artifact) as archive:
         dex = b"".join(archive.read(name) for name in archive.namelist() if name.startswith("classes") and name.endswith(".dex"))
-    assert b"Lcom/lavacrafter/plugin/api/document/DocumentEnvelope;" in dex, label
+    for obsolete in (b"Lcom/lavacrafter/plugin/api/document/DocumentEnvelope;", b"IDocumentHost;", b"MathEditorDraft;", b"PluginMathDocument;"):
+        if obsolete == b"MathEditorDraft;":
+            assert b"Lcom/lavacrafter/plugin/math/MathEditorDraft;" not in dex, label
+        else:
+            assert obsolete not in dex, (label, obsolete)
+    has_base = b"Lcom/lavacrafter/plugin/api/ILavaPlugin;" in dex
+    assert has_base == (label in ("pluginDebug", "hostDebug")), label
+    host_storage = b"Lcom/lavacrafter/notes/data/plugins/DocumentEnvelope;" in dex
+    assert host_storage == label.startswith("host"), label
     has_math = b"Lcom/lavacrafter/plugin/math/IMathPlugin;" in dex
     has_core = b"Lorg/matheclipse/core/eval/EvalEngine;" in dex
     assert has_core == (label == "pluginDebug"), label
@@ -50,7 +59,15 @@ for label, artifact in {
     if label == "pluginDebug":
         assert b"net/objecthunter/exp4j" not in dex
     report[label] = {"bytes": artifact.stat().st_size, "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(),
-                     "genericApi": True, "mathCapability": has_math, "core": has_core}
+                     "genericApi": has_base, "mathCapability": has_math, "core": has_core}
+
+for source in (plugin / "app/src/main/java").rglob("*.kt"):
+    text = source.read_text(encoding="utf-8")
+    assert not any(token in text for token in ("java.io.File", "cacheDir", "filesDir", "createTempFile", "requestSave", "IDocumentHost", "PluginMathDocument")), source
+for name in ("IMathPlugin", "IMathEvents"):
+    text = (api / "math/src/main/aidl/com/lavacrafter/plugin/math" / (name + ".aidl")).read_text(encoding="utf-8")
+    assert not any(token in text for token in ("requestSave", "onSaveResult", "IDocumentHost", "editorDraft", "documentId")), name
+report["sourceOwnership"] = {"pluginFileCreation": False, "pluginSaveProtocol": False, "apiPersistenceTypes": False}
 
 args.output.parent.mkdir(parents=True, exist_ok=True)
 args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

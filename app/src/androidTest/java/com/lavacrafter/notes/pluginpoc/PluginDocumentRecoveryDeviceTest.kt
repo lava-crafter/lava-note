@@ -1,12 +1,11 @@
 package com.lavacrafter.notes.pluginpoc
 
 import android.database.sqlite.SQLiteException
-import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lavacrafter.notes.data.plugins.PluginDocumentStore
-import com.lavacrafter.plugin.api.document.DocumentEnvelope
+import com.lavacrafter.notes.data.plugins.DocumentEnvelope
 import java.io.File
 import java.util.UUID
 import org.json.JSONObject
@@ -24,8 +23,7 @@ class PluginDocumentRecoveryDeviceTest {
     private fun root(name: String) = File(context.filesDir, "plugin-p4-recovery/$name")
     private fun write(store: PluginDocumentStore, lease: PluginDocumentStore.Lease, base: Long, bytes: ByteArray,
         transaction: String = UUID.randomUUID().toString()): Long {
-        ParcelFileDescriptor.AutoCloseOutputStream(store.begin(lease, base, transaction)).use { it.write(bytes) }
-        return store.finish(lease, base, transaction, bytes.size, PluginDocumentStore.hash(bytes)).revision
+        return store.commit(lease, base, transaction, bytes).revision
     }
 
     @Test fun killBeforeCommit() = killAt(PluginDocumentStore.CommitPoint.BeforeCommit)
@@ -64,7 +62,7 @@ class PluginDocumentRecoveryDeviceTest {
             assertTrue(File(root, "staging").listFiles().orEmpty().isEmpty())
             if (revision == 2L) {
                 val bytes = source("new committed source")
-                assertEquals(2L, store.finish(lease, 1, txn, bytes.size, PluginDocumentStore.hash(bytes)).revision)
+                assertEquals(2L, store.commit(lease, 1, txn, bytes).revision)
             } else assertNull(store.receipt(id, txn))
             val evidence = File(context.getExternalFilesDir(null), "plugin-p4/recovery-${point.name}.json")
             evidence.parentFile!!.mkdirs()
@@ -74,7 +72,7 @@ class PluginDocumentRecoveryDeviceTest {
         root.deleteRecursively()
     }
 
-    @Test fun realQuotaAndCorruptStagingPreserveSource() {
+    @Test fun realQuotaAndCorruptInputPreserveSource() {
         val root = root("quota").apply { deleteRecursively() }
         try { PluginDocumentStore(root, maxDatabaseBytes = 64 * 1024).use { store ->
             val lease = store.acquire(id, schema, "quota")
@@ -83,24 +81,21 @@ class PluginDocumentRecoveryDeviceTest {
             assertThrows(SQLiteException::class.java) { write(store, lease, 1, source("x".repeat(200_000))) }
             assertArrayEquals(good, store.snapshot(id).source)
             val corrupt = UUID.randomUUID().toString()
-            ParcelFileDescriptor.AutoCloseOutputStream(store.begin(lease, 1, corrupt)).use { it.write(source("truncated").take(10).toByteArray()) }
-            assertThrows(IllegalArgumentException::class.java) { store.finish(lease, 1, corrupt, good.size, PluginDocumentStore.hash(good)) }
+            assertThrows(java.io.IOException::class.java) { store.commit(lease, 1, corrupt, source("truncated").take(10).toByteArray()) }
             assertEquals(1L, store.snapshot(id).revision)
             assertArrayEquals(good, store.snapshot(id).source)
         } } finally { root.deleteRecursively() }
     }
 
-    @Test fun competingWriterAndRevokedFdCannotPublish() {
+    @Test fun competingWriterAndRevokedLeaseCannotPublish() {
         val root = root("lease").apply { deleteRecursively() }
         try { PluginDocumentStore(root).use { first -> PluginDocumentStore(root).use { second ->
             val lease = first.acquire(id, schema, "pane-1")
             assertThrows(IllegalStateException::class.java) { second.acquire(id, schema, "pane-2") }
             first.saveDraft(lease, 0, 1, "preserved".toByteArray())
             val bytes = source("revoked")
-            val fd = first.begin(lease, 0, txn)
             first.release(lease)
-            ParcelFileDescriptor.AutoCloseOutputStream(fd).use { it.write(bytes) }
-            assertThrows(IllegalStateException::class.java) { first.finish(lease, 0, txn, bytes.size, PluginDocumentStore.hash(bytes)) }
+            assertThrows(IllegalStateException::class.java) { first.commit(lease, 0, txn, bytes) }
             val current = second.acquire(id, schema, "pane-2")
             assertEquals("preserved", second.draft(id)!!.bytes.toString(Charsets.UTF_8))
             assertEquals(1L, write(second, current, 0, source("current")))

@@ -2,36 +2,48 @@ package com.lavacrafter.notes.pluginpoc
 
 import android.content.Context
 import com.lavacrafter.notes.data.plugins.PluginDocumentStore
-import com.lavacrafter.plugin.math.MathEditorDraft
-import com.lavacrafter.plugin.math.MathProtocol
+import com.lavacrafter.notes.data.math.MathDocument
 import java.io.File
 
-internal class PocDocumentStore(context: Context) : AutoCloseable {
-    private val store = PluginDocumentStore(File(context.filesDir, "plugin-poc/documents"))
-    private val leases = mutableMapOf<String, PluginDocumentStore.Lease>()
-    data class Snapshot(val document: MathEditorDraft, val revision: Long, val source: ByteArray?,
-        val dirty: Boolean, val sequence: Long, val hasProjection: Boolean)
-    init { store.ensureDocument(DOCUMENT_ID, MathProtocol.DOCUMENT_SCHEMA) }
+internal class PocDocumentStore(context: Context, directory: File = File(context.filesDir, "plugin-poc/documents")) : AutoCloseable {
+    private val store = PluginDocumentStore(directory)
+    private var lease: PluginDocumentStore.Lease? = null
+    data class Snapshot(val document: MathDocument, val revision: Long, val source: ByteArray?,
+        val dirty: Boolean, val sequence: Long)
+    init { store.ensureDocument(DOCUMENT_ID, MathDocument.SCHEMA) }
 
     @Synchronized fun snapshot(): Snapshot {
         val source = store.snapshot(DOCUMENT_ID)
+        val formal = source.source?.let(MathDocument::decode) ?: MathDocument.create(DOCUMENT_ID)
         val draft = store.draft(DOCUMENT_ID)
         val receipt = draft?.transactionId?.let { store.receipt(DOCUMENT_ID, it) }
         val dirty = draft != null && receipt == null
         val usable = draft != null && (dirty || receipt?.revision == source.revision)
-        return Snapshot(if (usable) MathEditorDraft.decode(draft!!.bytes) else MathEditorDraft("sin(x)", 1.0, 1.0),
-            source.revision, source.source, dirty, draft?.sequence ?: 0, usable || source.source == null)
+        val document = if (!usable) formal else if (draft!!.bytes.firstOrNull() == '{'.code.toByte())
+            MathDocument.recoverOldDraft(draft.bytes, formal) else MathDocument.decode(draft.bytes)
+        return Snapshot(document, source.revision, source.source, dirty, draft?.sequence ?: 0)
     }
-    @Synchronized fun open(session: String) { leases[session] = store.acquire(DOCUMENT_ID, MathProtocol.DOCUMENT_SCHEMA, session) }
-    @Synchronized fun begin(session: String, base: Long, transaction: String) = store.begin(requireNotNull(leases[session]), base, transaction)
-    @Synchronized fun commit(session: String, base: Long, transaction: String, length: Int, hash: String): Long =
-        store.finish(requireNotNull(leases[session]), base, transaction, length, hash).revision
-    @Synchronized fun draft(session: String, base: Long, sequence: Long, document: MathEditorDraft, transaction: String? = null) {
-        store.saveDraft(requireNotNull(leases[session]), base, sequence, document.encode(), transaction)
+    @Synchronized fun open(writer: String): Snapshot {
+        check(lease == null)
+        lease = store.acquire(DOCUMENT_ID, MathDocument.SCHEMA, writer)
+        val snapshot = snapshot()
+        val draft = store.draft(DOCUMENT_ID)
+        val bytes = snapshot.document.encode()
+        if (snapshot.source == null && draft == null)
+            store.saveDraft(requireNotNull(lease), 0, 0, bytes)
+        else if (draft != null && !draft.bytes.contentEquals(bytes))
+            store.saveDraft(requireNotNull(lease), draft.base, draft.sequence + 1, bytes, draft.transactionId)
+        return snapshot()
     }
-    @Synchronized fun release(session: String) { leases.remove(session)?.let(store::release) }
-    @Synchronized fun cancel(session: String) { leases[session]?.let(store::cancelWrites) }
-    @Synchronized fun committedRevision(transaction: String) = store.receipt(DOCUMENT_ID, transaction)?.revision
-    @Synchronized override fun close() { leases.keys.toList().forEach(::release); store.close() }
+    @Synchronized fun save(base: Long, transaction: String, sequence: Long, document: MathDocument): Long {
+        val lease = requireNotNull(lease)
+        val bytes = document.encode()
+        store.saveDraft(lease, base, sequence, bytes, transaction)
+        return store.commit(lease, base, transaction, bytes).revision
+    }
+    @Synchronized fun draft(base: Long, sequence: Long, document: MathDocument) {
+        store.saveDraft(requireNotNull(lease), base, sequence, document.encode())
+    }
+    @Synchronized override fun close() { store.close(); lease = null }
     companion object { const val DOCUMENT_ID = "00000000-0000-0000-0000-000000000001" }
 }

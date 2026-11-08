@@ -31,7 +31,6 @@ class MathPluginPocActivity : ComponentActivity() {
     private lateinit var formula: EditText
     private lateinit var graph: PlotView
     private var rendering = false
-    private var narrow = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -71,11 +70,8 @@ class MathPluginPocActivity : ComponentActivity() {
         }
         val save = button("保存到宿主") { model.save() }
         button("重连") { model.reconnect() }
-        button("显示/隐藏") { graph.visibility = if (graph.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
-        button("宽度") {
-            narrow = !narrow
-            graph.layoutParams = graph.layoutParams.apply { width = if (narrow) dp(250) else LinearLayout.LayoutParams.MATCH_PARENT }
-        }
+        button("显示/隐藏") { model.toggleGraph() }
+        button("宽度") { model.toggleWidth() }
         button("关闭") { model.save(close = true) }
         button("导出 PDF/预览") { model.export() }
         val tools = LinearLayout(this).apply { visibility = View.GONE }
@@ -97,15 +93,19 @@ class MathPluginPocActivity : ComponentActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 model.state.collect {
-                    status.text = "${it.status} · revision ${it.revision} · ${if (it.dirty) "未保存" else "源未修改"}\n宿主 PID ${Process.myPid()} · 插件 PID ${it.pluginPid} · 源 FD ${it.sourceFdCount} · 计算 ${it.evaluationCount}\n缓存 ${it.cacheHits}/${it.cacheEntries} · ${if (it.stale) "旧结果" else "当前结果"}"
+                    status.text = "${it.status} · revision ${it.revision} · ${if (it.dirty) "未保存" else "源未修改"}\n宿主 PID ${Process.myPid()} · 插件 PID ${it.pluginPid} · 计算 ${it.evaluationCount}\n缓存 ${it.cacheHits}/${it.cacheEntries} · ${if (it.stale) "旧结果" else "当前结果"}"
                     formula.isEnabled = it.hasDocument
                     rendering = true
                     if (formula.text.toString() != it.document.expression) {
                         formula.setText(it.document.expression); formula.setSelection(formula.length())
                     }
                     rendering = false
-                    save.isEnabled = it.ready && !it.saving
+                    save.isEnabled = it.hasDocument && !it.saving
                     point.text = String.format(Locale.US, "点 (%.2f, %.2f) · %s", it.document.pointX, it.document.pointY, it.lastInput)
+                    graph.visibility = if (it.document.graphVisible) View.VISIBLE else View.GONE
+                    val graphWidth = if (it.document.narrow) dp(250) else LinearLayout.LayoutParams.MATCH_PARENT
+                    if (graph.layoutParams.width != graphWidth)
+                        graph.layoutParams = graph.layoutParams.apply { width = graphWidth }
                     graph.state = it
                     graph.invalidate()
                     if (it.closed) finish()

@@ -115,7 +115,6 @@ class MathPluginPocDeviceTest {
         waitUntil { state().ready && state().pluginPid != oldPid }
         assertTrue(formula().text.orEmpty().contains("x*x-2"))
         assertEquals(1L, state().revision)
-        assertTrue(state().sourceFdCount >= 1)
         formula().text = "x+1"
         button("关闭").click()
         waitUntil { scenario!!.state == androidx.lifecycle.Lifecycle.State.DESTROYED }
@@ -127,15 +126,19 @@ class MathPluginPocDeviceTest {
         assertEquals(2L, state().revision)
     }
 
-    @Test fun incompatibleProtocolDoesNotGrantASourceFd() {
+    @Test fun incompatibleProtocolStillAllowsIndependentHostSave() {
         launch(99)
         waitUntil { state().status.contains("协议不兼容") }
-        assertEquals(0, state().sourceFdCount)
-        assertNull(snapshot().source)
-        assertEquals(0L, snapshot().revision)
+        assertFalse(state().ready)
+        assertTrue(state().hasDocument)
+        formula().text = "x+33"
+        button("保存到宿主").click()
+        waitUntil { state().revision == 1L && !state().saving }
+        assertEquals("x+33", snapshot().document.expression)
+        assertNotNull(snapshot().source)
     }
 
-    @Test fun disconnectedCloseRestoresDurableDraftWithoutPublishingSource() {
+    @Test fun disconnectedClosePublishesHostSourceAndRestoresIt() {
         launch()
         waitUntil { state().ready }
         formula().text = "x+2"
@@ -148,15 +151,15 @@ class MathPluginPocDeviceTest {
         button("关闭").click()
         waitUntil { scenario!!.state == androidx.lifecycle.Lifecycle.State.DESTROYED }
         scenario = null
-        assertArrayEquals(formal, snapshot().source)
-        assertEquals(1L, snapshot().revision)
-        assertTrue(snapshot().dirty)
+        assertFalse(formal!!.contentEquals(snapshot().source!!))
+        assertEquals(2L, snapshot().revision)
+        assertFalse(snapshot().dirty)
         launch()
         waitUntil { state().ready }
         assertEquals("x+9", state().document.expression)
-        assertTrue(state().dirty)
+        assertFalse(state().dirty)
         button("保存到宿主").click()
-        waitUntil { state().revision == 2L && !state().saving }
+        waitUntil { state().revision == 3L && !state().saving }
         assertFalse(snapshot().dirty)
     }
 
@@ -177,12 +180,15 @@ class MathPluginPocDeviceTest {
         synchronized(store) {
             button("关闭").click()
             waitUntil { state().saving }
+            device.executeShellCommand("am force-stop --user 0 ${MathPluginConfig.PLUGIN_PACKAGE}")
+            waitUntil { !state().ready }
+            assertTrue(state().saving)
             formula().text = "x+7"
             assertEquals("x+7", state().document.expression)
         }
         waitUntil { !state().saving && state().revision == 1L }
         val source = requireNotNull(snapshot().source)
-        val envelope = com.lavacrafter.plugin.api.document.DocumentEnvelope.decode(source)
+        val envelope = com.lavacrafter.notes.data.plugins.DocumentEnvelope.decode(source)
         val objects = org.json.JSONObject(envelope.payload.toString(Charsets.UTF_8)).getJSONArray("objects")
         assertEquals("x*x-2", objects.getJSONObject(0).getString("input"))
         assertEquals("x+7", snapshot().document.expression)
