@@ -47,6 +47,7 @@ import com.lavacrafter.notes.ink.pdf.PdfMotionPolicy
 import com.lavacrafter.notes.ink.pdf.PdfBitmapSnapshot
 import com.lavacrafter.notes.ink.pdf.PdfCoordinatorSnapshot
 import com.lavacrafter.notes.ink.pdf.PdfPressureReplan
+import com.lavacrafter.notes.ink.pdf.PdfRasterKey
 import com.lavacrafter.notes.ink.pdf.PdfRasterRequest
 import com.lavacrafter.notes.ink.pdf.PdfResourceReady
 import com.lavacrafter.notes.ink.pdf.PdfStableScaleBucket
@@ -170,6 +171,8 @@ class PageBackgroundRenderer internal constructor(
     private var lastPdfStateSignature: String? = null
     private var lastPdfDemandDrawMismatchSignature: String? = null
     private var lastPdfDemandSignature: PdfDemandSignature? = null
+    /** Shared-raster keys already reported, so a persistent conflict logs once, not per viewport event. */
+    private val reportedRasterGeometryConflicts = HashSet<PdfRasterKey>()
     @Volatile
     private var pdfPlannedTileEdgePx = PdfTilePlanner.DEFAULT_HIGH_TILE_EDGE_PX
     @Volatile
@@ -565,15 +568,26 @@ class PageBackgroundRenderer internal constructor(
                 }
         }
 
+        // Pages sharing a PDF source page (duplicates) share raster keys; the demand holds each
+        // once while every page keeps its own draw plan below (issue #129).
+        val dedupedDemand = PdfTileDemand.of(
+            revision = 0L,
+            visibleBase = visibleBase,
+            visibleHigh = visibleHigh,
+            guardHigh = guardHigh,
+            nearPageBase = nearPageBase,
+            onGeometryConflict = ::reportSharedRasterGeometryConflict,
+        )
+
         val signature = PdfDemandSignature(
             viewportId = state.pdfViewportId,
             viewportGeneration = state.viewportGeneration,
             motionState = state.pdfMotion.state,
             selectedBucket = selectedBucket,
-            visibleBase = visibleBase,
-            visibleHigh = visibleHigh,
-            guardHigh = guardHigh,
-            nearPageBase = nearPageBase,
+            visibleBase = dedupedDemand.visibleBase,
+            visibleHigh = dedupedDemand.visibleHigh,
+            guardHigh = dedupedDemand.guardHigh,
+            nearPageBase = dedupedDemand.nearPageBase,
         )
         val demandChanged = lastPdfDemandSignature?.sameRasterWorkAs(signature) != true
         lastPdfDemandSignature = signature
@@ -610,15 +624,7 @@ class PageBackgroundRenderer internal constructor(
         measuredSourceRevision = drawPlans.values.map { it.sourceRevision }.distinct().sortedBy { it.canonicalPath }
             .fold(0L) { hash, revision -> 31L * hash + revision.hashCode() }
         if (demandChanged) {
-            coordinator.publishDemand(
-                PdfTileDemand(
-                    revision = demandRevision,
-                    visibleBase = visibleBase,
-                    visibleHigh = visibleHigh,
-                    guardHigh = guardHigh,
-                    nearPageBase = nearPageBase,
-                ),
-            )
+            coordinator.publishDemand(dedupedDemand.copy(revision = demandRevision))
         }
         // A fully warm demand has no ResourceReady callback. Keep diagnostics at the latest
         // viewport generation even when its raster work set was unchanged.
@@ -644,6 +650,17 @@ class PageBackgroundRenderer internal constructor(
         // Draw-plan publication still invalidates even if raster work is unchanged: a content or
         // layout event can change what is drawn without moving the viewport.
         onPdfDemandPublished?.invoke()
+    }
+
+    /**
+     * Two document pages share a raster key but disagree on geometry, so the cache cannot hold a
+     * raster for both. The first claim is kept; the other page will not find its raster. Say so.
+     */
+    private fun reportSharedRasterGeometryConflict(claimed: PdfRasterRequest, rejected: PdfRasterRequest) {
+        if (!reportedRasterGeometryConflicts.add(rejected.key)) return
+        Log.w(TAG, "sharedRasterGeometryConflict key=${rejected.key} " +
+            "claimed=${claimed.widthPx}x${claimed.heightPx}@${claimed.pageRect} " +
+            "rejected=${rejected.widthPx}x${rejected.heightPx}@${rejected.pageRect}")
     }
 
     private fun pdfGuardDirection(scrollDirection: ScrollDirection): PdfTileGuardDirection = when (scrollDirection) {
@@ -840,7 +857,8 @@ class PageBackgroundRenderer internal constructor(
             val canPresentHigh = publishedPlans.highEnabled && publishedPdfDrawPlans === publishedPlans &&
                 plan.canPresentHighIn(state.pdfViewportId)
             val token = coordinator.selectPresentation(plan.demandRevision, plan.identity, plan.sourceRevision,
-                plan.pageRectLocal, visibleLocal, plan.baseKey, canPresentHigh)
+                plan.pageRectLocal, visibleLocal, plan.baseKey, canPresentHigh,
+                owner = plan.viewportId to plan.documentPageIndex)
             val base = token?.base
             val coverage = token?.high.orEmpty()
             val successfulDraws = mutableListOf<PdfRenderCoordinator.PresentationDraw>()

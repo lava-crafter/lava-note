@@ -60,6 +60,41 @@ class PdfRenderCoordinatorTest {
         } finally { coordinator.close(); output.recycle() }
     }
 
+    /**
+     * Duplicated pages present one source page, so they share an identity but show different
+     * regions. One page's acknowledgement must not retire what its sibling still displays.
+     */
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test
+    fun acknowledgingOnePageDoesNotRetireTilesASiblingPageStillShows() {
+        val page = PdfPageTileRect(0f, 0f, 64f, 128f)
+        val tiles = (0..1).map { y -> PdfRasterRequest.highTile(
+            PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), 0, y, 64), source, page) }
+        val top = PdfPageTileRect(0f, 0f, 64f, 64f)
+        val bottom = PdfPageTileRect(0f, 64f, 64f, 128f)
+        val coordinator = PdfRenderCoordinator(object : PdfRasterizer {
+            override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult =
+                PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
+        }, 64L * 64 * 4 * 4, 64L * 64 * 4 * 4)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1, visibleHigh = tiles))
+            assertTrue(eventually { tiles.all { coordinator.state(it.key) == PdfRasterState.CACHED } })
+            val base = PdfBaseKey(identity, revision)
+            val pageA = coordinator.selectPresentation(1, identity, revision, page, top, base, true, owner = "A")!!
+            val pageB = coordinator.selectPresentation(1, identity, revision, page, bottom, base, true, owner = "B")!!
+            val bothShown = coordinator.displayProtectedBytes()
+            assertEquals(2 * 64L * 64 * 4, bothShown)
+
+            coordinator.acknowledgePresentationRegions(pageA, listOf(PdfRenderCoordinator.PresentationDraw(
+                tiles[0].key, listOf(com.lavacrafter.notes.performance.QualityRect(0.0, 0.0, 64.0, 64.0)))))
+            assertEquals("A's ack keeps B's tile protected", bothShown, coordinator.displayProtectedBytes())
+
+            coordinator.acknowledgePresentationRegions(pageB, listOf(PdfRenderCoordinator.PresentationDraw(
+                tiles[1].key, listOf(com.lavacrafter.notes.performance.QualityRect(0.0, 64.0, 64.0, 128.0)))))
+            assertEquals("B's ack keeps A's tile protected", bothShown, coordinator.displayProtectedBytes())
+        } finally { coordinator.close() }
+    }
+
     @Test
     fun oneSourceTileKeepsEveryContributionUntilBothReplacementRegionsActuallyDraw() {
         val secondStarted = CountDownLatch(1)

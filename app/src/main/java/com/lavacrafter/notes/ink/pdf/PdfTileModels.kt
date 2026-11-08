@@ -172,6 +172,41 @@ internal data class PdfTileDemand(
 
     companion object {
         fun empty(revision: Long): PdfTileDemand = PdfTileDemand(revision)
+
+        /**
+         * The one way producers build a demand from per-page requests.
+         *
+         * Raster keys name a PDF source page, not a document page, so pages that share a source page
+         * (duplicated pages) ask for identical rasters. The constructor rejects that on purpose;
+         * this factory keeps each key once, in the highest-priority category it appears in
+         * (visible BASE, visible HIGH, guard HIGH, near-page BASE). Pages still draw individually.
+         *
+         * One cache entry cannot hold two geometries under one key. If a later request for a claimed
+         * key differs from the claim (different page size, tile grid or file), the claim stays and
+         * [onGeometryConflict] is told, so the page that cannot share the raster is not silent.
+         */
+        fun of(
+            revision: Long,
+            visibleBase: List<PdfRasterRequest> = emptyList(),
+            visibleHigh: List<PdfRasterRequest> = emptyList(),
+            guardHigh: List<PdfRasterRequest> = emptyList(),
+            nearPageBase: List<PdfRasterRequest> = emptyList(),
+            onGeometryConflict: (claimed: PdfRasterRequest, rejected: PdfRasterRequest) -> Unit = { _, _ -> },
+        ): PdfTileDemand {
+            val claims = HashMap<PdfRasterKey, PdfRasterRequest>()
+            fun List<PdfRasterRequest>.claim(): List<PdfRasterRequest> = filter { request ->
+                val claimed = claims.putIfAbsent(request.key, request)
+                if (claimed != null && claimed != request) onGeometryConflict(claimed, request)
+                claimed == null
+            }
+            return PdfTileDemand(
+                revision = revision,
+                visibleBase = visibleBase.claim(),
+                visibleHigh = visibleHigh.claim(),
+                guardHigh = guardHigh.claim(),
+                nearPageBase = nearPageBase.claim(),
+            )
+        }
     }
 }
 
