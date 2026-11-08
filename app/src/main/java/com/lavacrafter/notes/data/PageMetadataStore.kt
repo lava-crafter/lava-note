@@ -46,7 +46,10 @@ class PageMetadataStore(
             serializer = NoteSnapshot.serializer(),
             value = NoteSnapshot(strokes = emptyList()),
         )
-        FileOutputStream(fileStore.branchOperationFile(noteId, DEFAULT_NOTE_BRANCH_ID), false).use { }
+        val operationFile = fileStore.branchOperationFile(noteId, DEFAULT_NOTE_BRANCH_ID)
+        StorageWriteProbe.bracket(StorageWriteKind.TRUNCATE, operationFile) {
+            FileOutputStream(operationFile, false).use { }
+        }
         writeCompressedAtomically(
             target = fileStore.branchImageObjectFile(noteId, DEFAULT_NOTE_BRANCH_ID),
             serializer = ImageObjectSnapshot.serializer(),

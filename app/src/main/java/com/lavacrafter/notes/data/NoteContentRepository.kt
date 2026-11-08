@@ -950,14 +950,18 @@ class NoteContentRepository(
 
     private fun writeDurableMarker(marker: File) {
         marker.parentFile?.mkdirs()
-        FileOutputStream(marker).use { output ->
-            output.write(1)
-            try { output.fd.sync() } catch (_: SyncFailedException) { /* Robolectric FD */ }
+        StorageWriteProbe.bracket(StorageWriteKind.MARKER_WRITE, marker, bytes = 1L, fsyncs = 1) {
+            FileOutputStream(marker).use { output ->
+                output.write(1)
+                try { output.fd.sync() } catch (_: SyncFailedException) { /* Robolectric FD */ }
+            }
         }
     }
 
     private fun clearDurableMarker(marker: File) {
-        if (marker.exists() && !marker.delete()) throw IOException("Unable to clear pending marker $marker")
+        StorageWriteProbe.bracket(StorageWriteKind.MARKER_CLEAR, marker) {
+            if (marker.exists() && !marker.delete()) throw IOException("Unable to clear pending marker $marker")
+        }
     }
 
     private fun pageStoreReadyLocked(noteId: Long, branchId: String): Boolean {

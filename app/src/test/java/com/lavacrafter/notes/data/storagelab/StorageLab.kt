@@ -1,0 +1,363 @@
+package com.lavacrafter.notes.data.storagelab
+
+import android.content.Context
+import androidx.ink.strokes.Stroke as InkStroke
+import com.lavacrafter.notes.data.BranchPageStore
+import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
+import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.data.NoteContentRepository
+import com.lavacrafter.notes.data.NotePageDefaults
+import com.lavacrafter.notes.data.PageMetadataStore
+import com.lavacrafter.notes.data.StorageWriteEvent
+import com.lavacrafter.notes.data.StorageWriteKind
+import com.lavacrafter.notes.data.StorageWriteObserver
+import com.lavacrafter.notes.data.StorageWritePhase
+import com.lavacrafter.notes.data.StorageWriteProbe
+import com.lavacrafter.notes.data.StrokeBranchStore
+import com.lavacrafter.notes.data.isDeletion
+import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.manager.StrokePoint
+import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import com.lavacrafter.notes.model.ToolType
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.file.Files
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.protobuf.ProtoBuf
+
+/** Raised by [CrashInjector] to abort the operation that was running when the "process died". */
+internal class SimulatedCrash(message: String) : Error(message)
+
+/** A byte-exact copy of a note directory; restoring it is the "reboot after the crash". */
+internal class DiskImage internal constructor(val root: File) {
+    fun dispose() {
+        root.deleteRecursively()
+    }
+}
+
+internal enum class CrashKind {
+    /** Process killed: every byte handed to the OS survives. */
+    PROCESS_DEATH,
+
+    /** Process killed in the middle of the write: the last append / staged snapshot is cut short. */
+    TORN_WRITE,
+
+    /**
+     * Power cut: appended bytes that were never fsynced are lost, and a log truncation that was
+     * never fsynced is undone (the old records come back next to whatever replaced them).
+     */
+    POWER_LOSS,
+}
+
+internal data class CrashPlan(val atEvent: Int, val kind: CrashKind, val tornFraction: Double = 0.5)
+
+/** Everything one operation wrote, aggregated from the AFTER events of the write probe. */
+internal data class WriteStats(
+    val events: List<StorageWriteEvent>,
+    private val noteDir: File,
+) {
+    private val completed = events.filter { it.phase == StorageWritePhase.AFTER }
+    val writes: Int get() = completed.count { !it.kind.isDeletion }
+    val bytes: Long get() = completed.sumOf { it.bytes }
+    val fsyncs: Int get() = completed.sumOf { it.fsyncs }
+    val deletes: Int get() = completed.count { it.kind.isDeletion }
+    fun count(kind: StorageWriteKind): Int = completed.count { it.kind == kind }
+
+    /** Distinct files written, relative to the note directory. */
+    val files: Set<String> get() = completed.filter { !it.kind.isDeletion }
+        .mapTo(sortedSetOf()) { relative(it.file) }
+
+    /** Writes that landed in [pageId]'s stroke/object/math shard (any generation). */
+    fun shardWrites(pageId: Long): Int = completed.count {
+        !it.kind.isDeletion && "/pages/$pageId/" in relative(it.file)
+    }
+
+    fun writesTo(filter: (String) -> Boolean): Int = completed.count {
+        !it.kind.isDeletion && filter(relative(it.file))
+    }
+
+    private fun relative(file: File): String = "/" + file.relativeToOrSelf(noteDir).path.removeSuffix(".new")
+
+    override fun toString(): String =
+        "writes=$writes files=${files.size} bytes=$bytes fsyncs=$fsyncs deletes=$deletes"
+}
+
+internal class WriteRecorder : StorageWriteObserver {
+    val events = mutableListOf<StorageWriteEvent>()
+    override fun onEvent(event: StorageWriteEvent) {
+        events += event
+    }
+}
+
+/**
+ * Counts every probe event and, at the planned one, captures the disk exactly as that crash
+ * would leave it and aborts. Later events (a dying process's clean-up code) are ignored.
+ */
+internal class CrashInjector(
+    private val noteDir: File,
+    private val plan: CrashPlan?,
+    private val tmpParent: File,
+) : StorageWriteObserver {
+    var eventCount = 0
+        private set
+    var crashImage: DiskImage? = null
+        private set
+    var crashedAt: StorageWriteEvent? = null
+        private set
+    val fired: Boolean get() = crashImage != null
+
+    /**
+     * For [CrashKind.POWER_LOSS] when the crash also undid a truncation that was never fsynced:
+     * the same power cut with every truncation kept (only unsynced appends lost). Comparing the
+     * two separates divergences caused by the truncation from those caused by lost appends.
+     */
+    var appendsOnlyImage: DiskImage? = null
+        private set
+    val rolledBackTruncation: Boolean get() = appendsOnlyImage != null
+
+    /** What a power cut leaves of a log file that has unsynced changes. */
+    private sealed interface Durable {
+        /** Only the first [length] bytes of the current file are on stable storage. */
+        data class Prefix(val length: Long) : Durable
+
+        /** The file was truncated without fsync; stable storage still holds [bytes]. */
+        class Content(val bytes: ByteArray) : Durable
+    }
+
+    /** Log files with changes that are not yet on stable storage, for the power-loss model. */
+    private val durable = mutableMapOf<File, Durable>()
+
+    override fun onEvent(event: StorageWriteEvent) {
+        if (fired) return
+        val index = eventCount++
+        trackDurability(event)
+        if (plan == null || index != plan.atEvent) return
+        crashImage = capture(event)
+        crashedAt = event
+        throw SimulatedCrash("simulated crash #$index ${event.kind} ${event.phase} ${event.file.name}")
+    }
+
+    /**
+     * Snapshot installs, marker writes, deletes and renames are treated as durable once their
+     * AFTER event fires. Log appends and truncations are durable only when the event reports an
+     * fsync; until then the last durable contents are remembered here.
+     */
+    private fun trackDurability(event: StorageWriteEvent) {
+        val file = event.file
+        when {
+            event.kind == StorageWriteKind.APPEND && event.phase == StorageWritePhase.BEFORE ->
+                durable.getOrPut(file) { Durable.Prefix(file.length()) }
+            event.kind == StorageWriteKind.TRUNCATE && event.phase == StorageWritePhase.BEFORE ->
+                // Whatever was durable before the truncation is what a power cut brings back.
+                durable[file] = Durable.Content(durableBytes(file))
+            (event.kind == StorageWriteKind.APPEND || event.kind == StorageWriteKind.TRUNCATE) &&
+                event.phase == StorageWritePhase.AFTER && event.fsyncs > 0 ->
+                durable.remove(file)
+            event.kind.isDeletion && event.phase == StorageWritePhase.AFTER ->
+                durable.keys.removeAll { it == file || it.startsWith(file) }
+        }
+    }
+
+    private fun durableBytes(file: File): ByteArray = when (val state = durable[file]) {
+        is Durable.Content -> state.bytes
+        is Durable.Prefix -> file.readBytes().copyOf(state.length.toInt())
+        null -> if (file.isFile) file.readBytes() else ByteArray(0)
+    }
+
+    private fun capture(event: StorageWriteEvent): DiskImage {
+        val target = Files.createTempDirectory(tmpParent.toPath(), "crash").toFile()
+        noteDir.copyRecursively(target, overwrite = true)
+        fun inImage(file: File) = File(target, file.relativeTo(noteDir).path)
+        when (plan!!.kind) {
+            CrashKind.PROCESS_DEATH -> Unit
+            CrashKind.TORN_WRITE -> when {
+                event.kind == StorageWriteKind.APPEND && event.phase == StorageWritePhase.AFTER -> {
+                    val file = inImage(event.file)
+                    val keep = file.length() - event.bytes + (event.bytes * plan.tornFraction).toLong()
+                    RandomAccessFile(file, "rw").use { it.setLength(keep.coerceAtLeast(0L)) }
+                }
+                event.phase == StorageWritePhase.STAGED && event.staging != null -> {
+                    val staged = inImage(event.staging)
+                    RandomAccessFile(staged, "rw").use { it.setLength((event.bytes * plan.tornFraction).toLong()) }
+                }
+            }
+            CrashKind.POWER_LOSS -> {
+                // Unsynced appends are lost; a truncated log keeps only what was fsynced after it (nothing).
+                durable.forEach { (file, state) ->
+                    val copy = inImage(file)
+                    val keep = if (state is Durable.Prefix) state.length else 0L
+                    if (copy.isFile && copy.length() > keep) RandomAccessFile(copy, "rw").use { it.setLength(keep) }
+                }
+                // Then undo the unsynced truncations themselves: the old records come back.
+                val undone = durable.filter { (file, state) ->
+                    val copy = inImage(file)
+                    state is Durable.Content && !(copy.isFile && copy.readBytes().contentEquals(state.bytes))
+                }
+                if (undone.isNotEmpty()) {
+                    val appendsOnly = Files.createTempDirectory(tmpParent.toPath(), "crash-appends").toFile()
+                    target.copyRecursively(appendsOnly, overwrite = true)
+                    appendsOnlyImage = DiskImage(appendsOnly)
+                    undone.forEach { (file, state) ->
+                        val copy = inImage(file)
+                        copy.parentFile?.mkdirs()
+                        copy.writeBytes((state as Durable.Content).bytes)
+                    }
+                }
+            }
+        }
+        return DiskImage(target)
+    }
+
+    companion object {
+        /** True when this crash kind can produce a state distinct from process death at [event]. */
+        fun appliesTo(kind: CrashKind, event: StorageWriteEvent): Boolean = when (kind) {
+            CrashKind.PROCESS_DEATH, CrashKind.POWER_LOSS -> true
+            CrashKind.TORN_WRITE ->
+                (event.kind == StorageWriteKind.APPEND && event.phase == StorageWritePhase.AFTER && event.bytes > 1) ||
+                    (event.phase == StorageWritePhase.STAGED && event.staging != null)
+        }
+    }
+}
+
+/** What an app launching on the current disk contents would end up with. */
+internal data class Observation(
+    /** Failure of the first open (session manifest load, which also runs crash recovery). */
+    val openError: String?,
+    val pages: List<Long>,
+    /** stroke id -> page, as the page store reports it. */
+    val strokes: Map<Int, Long>,
+    /** stroke id -> page, as the legacy log+snapshot report it; null when unreadable. */
+    val legacyStrokes: Map<Int, Long>?,
+) {
+    val openable: Boolean get() = openError == null
+    override fun toString(): String =
+        "Observation(open=${openError ?: "ok"} pages=$pages strokes=${strokes.entries.sortedBy { it.key }.map { "${it.key}@${it.value}" }}" +
+            " legacy=${legacyStrokes?.entries?.sortedBy { it.key }?.map { "${it.key}@${it.value}" }})"
+}
+
+/** One note in a throwaway app files directory plus the tools to crash, reboot and look at it. */
+@OptIn(ExperimentalSerializationApi::class)
+internal class StorageLab(private val context: Context, val noteId: Long) {
+    val branchId = DEFAULT_NOTE_BRANCH_ID
+    val fileStore = NoteContentFileStore(context)
+    val noteDir: File get() = fileStore.noteDir(noteId)
+    private val scratch: File = Files.createTempDirectory("storage-lab").toFile()
+
+    fun initializeNote() {
+        PageMetadataStore(fileStore).initializeNote(noteId, NotePageDefaults())
+    }
+
+    /** A new process: fresh repository, fresh stroke-id counter, no in-memory caches. */
+    fun newRepository(): NoteContentRepository = NoteContentRepository(context, StrokeManager())
+
+    fun capture(): DiskImage {
+        val target = Files.createTempDirectory(scratch.toPath(), "image").toFile()
+        noteDir.copyRecursively(target, overwrite = true)
+        return DiskImage(target)
+    }
+
+    fun restore(image: DiskImage) {
+        noteDir.deleteRecursively()
+        image.root.copyRecursively(noteDir, overwrite = true)
+    }
+
+    /** Opens the note the way the app does (this runs migration and crash recovery). */
+    fun activatePageStore() {
+        val session = newRepository().openDocumentSession(noteId, branchId)
+        try {
+            runBlocking { session.manifest(refresh = true) }
+        } finally {
+            session.close()
+        }
+    }
+
+    fun <T> recording(block: () -> T): Pair<T, WriteStats> {
+        val recorder = WriteRecorder()
+        val previous = StorageWriteProbe.observer
+        StorageWriteProbe.observer = recorder
+        try {
+            val result = block()
+            return result to WriteStats(recorder.events.toList(), noteDir)
+        } finally {
+            StorageWriteProbe.observer = previous
+        }
+    }
+
+    /**
+     * Runs [block] with a crash planned. Returns the injector; its [CrashInjector.crashImage] is
+     * the disk the crash leaves behind, or null when the block finished before the planned event.
+     */
+    fun runWithCrash(plan: CrashPlan?, block: () -> Unit): CrashInjector {
+        val injector = CrashInjector(noteDir, plan, scratch)
+        val previous = StorageWriteProbe.observer
+        StorageWriteProbe.observer = injector
+        try {
+            block()
+        } catch (failure: Throwable) {
+            if (!injector.fired) throw failure
+        } finally {
+            StorageWriteProbe.observer = previous
+        }
+        return injector
+    }
+
+    fun observe(): Observation {
+        var openError: String? = null
+        val session = newRepository().openDocumentSession(noteId, branchId)
+        try {
+            runBlocking { session.manifest(refresh = true) }
+        } catch (failure: Throwable) {
+            openError = "${failure::class.simpleName}: ${failure.message}"
+        } finally {
+            session.close()
+        }
+        val store = BranchPageStore(fileStore, StrokeManager(), ProtoBuf)
+        var pages = emptyList<Long>()
+        val strokes = mutableMapOf<Int, Long>()
+        if (openError == null) {
+            try {
+                val manifest = store.readManifest(noteId, branchId)
+                pages = manifest.pages.sortedBy { it.pageIndex }.map { it.pageId }
+                pages.forEach { pageId ->
+                    store.readPageStrokeData(noteId, branchId, pageId).forEach { strokes[it.id] = pageId }
+                }
+            } catch (failure: Throwable) {
+                openError = "${failure::class.simpleName}: ${failure.message}"
+            }
+        }
+        val legacy = runCatching {
+            StrokeBranchStore(fileStore, StrokeManager(), ProtoBuf).readMergedStrokeData(noteId, branchId)
+                .values.associate { it.id to it.pageId }
+        }.getOrNull()
+        return Observation(openError, pages, strokes, legacy)
+    }
+
+    fun close() {
+        scratch.deleteRecursively()
+        fileStore.deleteNoteFiles(noteId)
+    }
+
+    companion object {
+        fun stroke(id: Int, pageId: Long, pageIndex: Int, space: StrokeCoordinateSpace = StrokeCoordinateSpace.PageLocal): Stroke =
+            Stroke(
+                id = id,
+                brush = Brush(type = ToolType.PEN, color = 0xff000000.toInt(), size = 4f),
+                inkStroke = allocateWithoutConstructor(InkStroke::class.java),
+                points = listOf(StrokePoint(id.toFloat(), 2f, 1f, 1L), StrokePoint(id.toFloat() + 2f, 4f, 1f, 2L)),
+                pageIndex = pageIndex,
+                pageId = pageId,
+                coordinateSpace = space,
+            )
+
+        // The Ink JNI is device-only; strokes are only ever serialized in host tests.
+        @Suppress("UNCHECKED_CAST")
+        private fun <T> allocateWithoutConstructor(clazz: Class<T>): T {
+            val field = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
+            field.isAccessible = true
+            return (field.get(null) as sun.misc.Unsafe).allocateInstance(clazz) as T
+        }
+    }
+}

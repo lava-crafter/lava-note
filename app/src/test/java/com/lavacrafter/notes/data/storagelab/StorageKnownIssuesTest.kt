@@ -1,0 +1,220 @@
+package com.lavacrafter.notes.data.storagelab
+
+import android.content.Context
+import com.lavacrafter.notes.data.BranchNoteMutation
+import com.lavacrafter.notes.data.BranchPageStore
+import com.lavacrafter.notes.data.DocumentPageDemand
+import com.lavacrafter.notes.data.DocumentPageState
+import com.lavacrafter.notes.data.DocumentViewportMotion
+import com.lavacrafter.notes.data.NoteOperation
+import com.lavacrafter.notes.data.OpType
+import com.lavacrafter.notes.data.PageContentData
+import com.lavacrafter.notes.data.PointData
+import com.lavacrafter.notes.data.StorageWriteKind
+import com.lavacrafter.notes.data.StorageWritePhase
+import com.lavacrafter.notes.data.StrokeBranchStore
+import com.lavacrafter.notes.data.StrokeData
+import com.lavacrafter.notes.data.storagelab.KnownStorageIssues.expectInvariant
+import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import java.io.File
+import java.io.RandomAccessFile
+import java.util.UUID
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.protobuf.ProtoBuf
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+/**
+ * One test per #141 defect that the crash matrix cannot reach on its own, plus the byte-level
+ * log truncation sweep. Each states the invariant that should hold; see [KnownStorageIssues].
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+@OptIn(ExperimentalSerializationApi::class)
+class StorageKnownIssuesTest {
+    private lateinit var lab: StorageLab
+    private val noteId get() = lab.noteId
+    private val branchId get() = lab.branchId
+
+    @Before
+    fun setUp() {
+        val context: Context = RuntimeEnvironment.getApplication()
+        lab = StorageLab(context, UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE)
+        lab.initializeNote()
+        lab.activatePageStore()
+    }
+
+    @After
+    fun tearDown() {
+        lab.close()
+    }
+
+    private fun pageStore() = BranchPageStore(lab.fileStore, StrokeManager(), ProtoBuf)
+
+    private fun strokeData(id: Int, page: PageContentData) = StrokeData(
+        id = id,
+        points = listOf(PointData(id.toFloat(), 1f, 1f, 1L), PointData(id.toFloat() + 2f, 3f, 1f, 2L)),
+        color = 0xFF000000.toInt(), width = 4f, toolType = 0,
+        pageIndex = page.pageIndex, pageId = page.pageId,
+        coordinateSpace = StrokeCoordinateSpace.PageLocal,
+    )
+
+    private fun add(id: Int, page: PageContentData) =
+        BranchNoteMutation(branchId, OpType.ADD, StorageLab.stroke(id, page.pageId, page.pageIndex))
+
+    /** Offsets at which each length-prefixed record in [file] ends. */
+    private fun recordEnds(file: File): List<Long> {
+        val ends = mutableListOf<Long>()
+        RandomAccessFile(file, "r").use { raf ->
+            var offset = 0L
+            while (offset + 4 <= raf.length()) {
+                raf.seek(offset)
+                offset += 4 + raf.readInt()
+                ends += offset
+            }
+        }
+        return ends
+    }
+
+    private fun truncate(file: File, length: Long) = RandomAccessFile(file, "rw").use { it.setLength(length) }
+
+    // --- A1 ------------------------------------------------------------------------------------
+
+    @Test
+    fun a1_pageLogTornTailDoesNotSwallowLaterRecords() {
+        val page = PageContentData(pageId = 101L, pageIndex = 0)
+        val store = pageStore()
+        store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        (1..3).forEach { store.appendMutations(noteId, branchId, listOf(add(it, page))) }
+        val manifest = store.readManifest(noteId, branchId)
+        val log = File(File(lab.fileStore.branchPageShardsDir(noteId, branchId), "101"), "g${manifest.storageGeneration}/strokes.ops")
+        val ends = recordEnds(log)
+        assertEquals(3, ends.size)
+        val pristine = lab.capture()
+
+        val failures = mutableListOf<String>()
+        var prefixViolations = 0
+        for (cut in 0..ends.last()) {
+            lab.restore(pristine)
+            truncate(log, cut)
+            val survivors = ends.count { it <= cut }
+            val read = runCatching { pageStore().readPageStrokeData(noteId, branchId, 101L).map { it.id } }
+            // Reading a torn log must expose exactly the complete records before the tear.
+            if (read.getOrNull() != (1..survivors).toList()) prefixViolations++
+            val afterWrite = runCatching {
+                pageStore().appendMutations(noteId, branchId, listOf(add(99, page)))
+                pageStore().readPageStrokeData(noteId, branchId, 101L).map { it.id }
+            }
+            if (afterWrite.getOrNull() != (1..survivors).toList() + 99) failures += "cut=$cut -> ${afterWrite.getOrNull() ?: afterWrite.exceptionOrNull()}"
+        }
+        pristine.dispose()
+        assertEquals("a torn tail must read as exactly the complete records before it", 0, prefixViolations)
+        println("A1 page log: ${failures.size} of ${ends.last() + 1} cut points lose or break later writes, e.g. ${failures.take(3)}")
+        expectInvariant("A1", failures.isEmpty()) { "page log: ${failures.take(3)}" }
+    }
+
+    @Test
+    fun a1_legacyLogTornTailDoesNotSwallowLaterRecords() {
+        val legacy = StrokeBranchStore(lab.fileStore, StrokeManager(), ProtoBuf)
+        val page = PageContentData(pageId = 1L, pageIndex = 0)
+        fun op(id: Int) = NoteOperation(OpType.ADD, stroke = strokeData(id, page))
+        (1..3).forEach { legacy.appendOperations(noteId, branchId, listOf(op(it))) }
+        val log = lab.fileStore.branchOperationFile(noteId, branchId)
+        val ends = recordEnds(log)
+        assertEquals(3, ends.size)
+        val pristine = lab.capture()
+
+        val failures = mutableListOf<String>()
+        for (cut in 0..ends.last()) {
+            lab.restore(pristine)
+            truncate(log, cut)
+            val survivors = ends.count { it <= cut }
+            val result = runCatching {
+                legacy.appendOperations(noteId, branchId, listOf(op(99)))
+                legacy.readMergedStrokeData(noteId, branchId).keys.toList()
+            }
+            if (result.getOrNull() != (1..survivors).toList() + 99) failures += "cut=$cut -> ${result.getOrNull() ?: result.exceptionOrNull()}"
+        }
+        pristine.dispose()
+        println("A1 legacy log: ${failures.size} of ${ends.last() + 1} cut points lose or break later writes, e.g. ${failures.take(3)}")
+        expectInvariant("A1", failures.isEmpty()) { "legacy log: ${failures.take(3)}" }
+    }
+
+    // --- A2 ------------------------------------------------------------------------------------
+
+    @Test
+    fun a2_abortedTransactionSequenceIsNotReused() {
+        val page = PageContentData(pageId = 101L, pageIndex = 0)
+        pageStore().replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        val start = lab.capture()
+        // Learn where the commit write of the first transaction sits.
+        val (_, stats) = lab.recording { pageStore().appendMutations(noteId, branchId, listOf(add(1, page))) }
+        val commitEvent = stats.events.withIndex().last { (_, e) ->
+            e.kind == StorageWriteKind.SNAPSHOT && e.phase == StorageWritePhase.BEFORE && e.file.parentFile.name == "page_transactions"
+        }.index
+        lab.restore(start)
+        // Die after the records were appended but before the transaction was marked committed.
+        val injector = lab.runWithCrash(CrashPlan(commitEvent, CrashKind.PROCESS_DEATH)) {
+            pageStore().appendMutations(noteId, branchId, listOf(add(1, page)))
+        }
+        lab.restore(injector.crashImage!!)
+        assertTrue("the aborted stroke is not visible yet", pageStore().readPageStrokeData(noteId, branchId, 101L).isEmpty())
+
+        pageStore().appendMutations(noteId, branchId, listOf(add(2, page)))
+
+        val visible = pageStore().readPageStrokeData(noteId, branchId, 101L).map { it.id }
+        expectInvariant("A2", visible == listOf(2)) { "visible after a later commit: $visible (stroke 1 was never committed)" }
+        start.dispose()
+    }
+
+    // --- A6 ------------------------------------------------------------------------------------
+
+    /**
+     * The crash matrix shows what A6 costs (power-loss divergences); this pins the cause, so the
+     * fsync fix flips a test even if the matrix scripts stop hitting the window.
+     */
+    @Test
+    fun a6_appendedRecordsAreFsyncedBeforeTheBatchIsAcknowledged() {
+        val page = PageContentData(pageId = lab.observe().pages.first(), pageIndex = 0)
+        val (_, stats) = lab.recording { runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, page))) } }
+        val appends = stats.events.filter { it.kind == StorageWriteKind.APPEND && it.phase == StorageWritePhase.AFTER }
+        assertTrue("a stroke batch appends to the operation logs: ${stats.events}", appends.isNotEmpty())
+        val unsynced = appends.filter { it.fsyncs == 0 }.map { it.file.name }
+        expectInvariant("A6", unsynced.isEmpty()) { "log appends without fsync: $unsynced" }
+    }
+
+    // --- A3 ------------------------------------------------------------------------------------
+
+    @Test
+    fun a3_oneUnreadableShardDoesNotFailTheWholeDocument() = runBlocking {
+        val repository = lab.newRepository()
+        val second = repository.addStandardPage(lab.noteId, branchId, null).affectedPageId!!
+        val first = lab.observe().pages.first()
+        lab.activatePageStore()
+        val manifest = pageStore().readManifest(noteId, branchId)
+        File(File(lab.fileStore.branchPageShardsDir(noteId, branchId), second.toString()), "g${manifest.storageGeneration}/strokes.snapshot")
+            .writeText("not a snapshot")
+
+        val session = lab.newRepository().openDocumentSession(noteId, branchId)
+        val outcome = try {
+            session.updateDemand(DocumentPageDemand("pane", setOf(first, second), motion = DocumentViewportMotion.PowerSaver))
+            session.pageStates()
+        } catch (failure: Throwable) {
+            failure
+        } finally {
+            session.close()
+        }
+        val isolated = outcome is Map<*, *> && outcome[first] is DocumentPageState.Ready && outcome[second] is DocumentPageState.Failed
+        println("A3 outcome: $outcome")
+        expectInvariant("A3", isolated) { "expected page 1 Ready and page 2 Failed, got $outcome" }
+    }
+}
