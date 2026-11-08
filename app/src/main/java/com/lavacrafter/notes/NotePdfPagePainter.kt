@@ -63,11 +63,12 @@ internal class NotePdfPagePainter(
     context: Context,
     private val retainInkCacheBetweenPages: Boolean = true,
     private val inkRendererFactory: () -> com.lavacrafter.notes.ink.InkHistoryRenderer = { AndroidxInkHistoryRenderer() },
+    computedMathContent: Map<Long, com.lavacrafter.notes.math.MathComputedContent> = emptyMap(),
 ) : NotePreviewPagePainter {
     private val applicationContext = context.applicationContext
     private val inkRenderer by lazy(inkRendererFactory)
     private val imageObjectRenderer = FileImageObjectRenderer()
-    private val mathWidgetRenderer = MathWidgetRenderer()
+    private val mathWidgetRenderer = MathWidgetRenderer(computedContent = computedMathContent)
     private val pdfiumBackend = PdfiumBackend(applicationContext)
     private val paperPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)

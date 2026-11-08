@@ -6,10 +6,11 @@ import android.os.*
 import androidx.lifecycle.AndroidViewModel
 import com.lavacrafter.plugin.api.*
 import com.lavacrafter.plugin.api.poc.PocMathDocument
-import java.io.DataInputStream
+import com.lavacrafter.plugin.api.math.CurveBatch
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -22,6 +23,9 @@ data class PocHostState(
     val sourceFdCount: Int = 0, val evaluationCount: Int = 0,
     val document: PocMathDocument = PocMathDocument("sin(x)", 1.0, 1.0),
     val samples: List<PlotPoint> = emptyList(), val lastInput: String = "尚未拖动",
+    val curve: PocCurveResult? = null, val stale: Boolean = true, val engine: String = "",
+    val cacheHits: Int = 0, val cacheEntries: Int = 0, val cacheBytes: Int = 0,
+    val roundTripNanos: Long = 0, val decodeNanos: Long = 0,
 )
 
 class MathPluginPocViewModel(application: Application) : AndroidViewModel(application) {
@@ -41,6 +45,12 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
     private var major = PluginProtocol.MAJOR
     private var minX = -5.0
     private var maxX = 5.0
+    private var minY = -3.0
+    private var maxY = 3.0
+    private var pixelWidth = 800
+    private val cache = PocCurveCache()
+    private val publication = PocCurvePublication()
+    private var requestStarted = 0L
     private var closeRequest: Long? = null
     private var saveRequest: Long? = null
     private var savingDocument: PocMathDocument? = null
@@ -61,37 +71,42 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
     }
 
     private val events = object : IPluginEvents.Stub() {
-        override fun onOpened(id: String, revision: Long, pluginPid: Int) {
+        override fun onOpened(id: String, revision: Long, pluginPid: Int, engineVersion: String) {
             PeerIdentity.requireCaller(context, PluginProtocol.PLUGIN_PACKAGE)
             main.post {
                 if (id != sessionId || cleared) return@post
-                mutableState.update { it.copy(ready = true, revision = revision, pluginPid = pluginPid, status = "已连接") }
+                mutableState.update { it.copy(ready = true, revision = revision, pluginPid = pluginPid,
+                    engine = engineVersion, status = "已连接") }
                 evaluate()
             }
         }
         override fun onEvaluated(id: String, requestGeneration: Long, samples: ParcelFileDescriptor?, error: String) {
             PeerIdentity.requireCaller(context, PluginProtocol.PLUGIN_PACKAGE)
-            if (id != sessionId || requestGeneration != generation || cleared) { samples?.close(); return }
-            io.execute {
+            val ticket = publication.ticket?.takeIf { it.sessionId == id && it.generation == requestGeneration }
+            if (ticket == null || id != sessionId || requestGeneration != generation || cleared) { samples?.close(); return }
+            try { io.execute {
+                val started = System.nanoTime()
                 val result = runCatching {
                     check(error.isEmpty()) { error }
-                    DataInputStream(ParcelFileDescriptor.AutoCloseInputStream(requireNotNull(samples))).use { input ->
-                        require(input.readInt() == 1)
-                        val count = input.readInt()
-                        require(count in 2..PluginProtocol.MAX_SAMPLES)
-                        val points = List(count) { PlotPoint(input.readDouble(), input.readDouble()) }
-                        require(points.all { it.x.isFinite() })
-                        require(input.read() == -1)
-                        points
+                    ParcelFileDescriptor.AutoCloseInputStream(requireNotNull(samples)).use { input ->
+                        val batch = CurveBatch.read(input)
+                        require(ticket.key.matches(batch)) { "Curve identity mismatch" }
+                        PocCurveResult(ticket.key, batch)
                     }
                 }
                 samples?.close()
+                val decodeNanos = System.nanoTime() - started
                 main.post {
                     if (id != sessionId || requestGeneration != generation || cleared) return@post
-                    result.onSuccess { points -> mutableState.update { it.copy(samples = points, computing = false, status = "曲线已更新") } }
-                        .onFailure { error -> mutableState.update { it.copy(samples = emptyList(), computing = false, status = "计算失败：${error.message}") } }
+                    result.onSuccess { curve ->
+                        if (publication.accepts(ticket, curve.batch, state.value.revision)) {
+                            cache.put(curve)
+                            publish(curve, false, System.nanoTime() - requestStarted, decodeNanos)
+                        }
+                    }.onFailure { error -> mutableState.update { it.copy(samples = emptyList(), curve = null,
+                        stale = true, computing = false, status = "计算失败：${error.message}") } }
                 }
-            }
+            } } catch (_: RejectedExecutionException) { samples?.close() }
         }
         override fun onSaveResult(id: String, request: Long, revision: Long, error: String) {
             PeerIdentity.requireCaller(context, PluginProtocol.PLUGIN_PACKAGE)
@@ -106,6 +121,7 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
                     dirty = if (error.isEmpty()) !unchanged else it.dirty,
                     status = if (error.isNotEmpty()) "保存失败：$error"
                     else if (unchanged) "保存成功 · 版本 $revision" else "已保存版本 $revision；还有新修改") }
+                if (error.isEmpty() && !close) scheduleEvaluation()
             }
         }
         override fun onError(id: String, code: String, message: String) {
@@ -193,15 +209,17 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
             dirty = true, status = if (it.ready) "未保存" else "插件未连接；输入已保留", lastInput = input) }
     }
 
-    fun viewport(left: Double, right: Double) {
-        if (kotlin.math.abs(left - minX) < .001 && kotlin.math.abs(right - maxX) < .001) return
-        minX = left; maxX = right
+    fun viewport(left: Double, right: Double, bottom: Double = -3.0, top: Double = 3.0, width: Int = 800) {
+        if (kotlin.math.abs(left - minX) < .001 && kotlin.math.abs(right - maxX) < .001 &&
+            kotlin.math.abs(bottom - minY) < .001 && kotlin.math.abs(top - maxY) < .001 && width == pixelWidth) return
+        minX = left; maxX = right; minY = bottom; maxY = top; pixelWidth = width
         scheduleEvaluation()
     }
 
     private fun scheduleEvaluation() {
         generation++
-        mutableState.update { it.copy(computing = it.ready) }
+        publication.select(null)
+        mutableState.update { it.copy(computing = it.ready, stale = true) }
         main.removeCallbacks(compute)
         main.postDelayed(compute, 150)
     }
@@ -212,15 +230,42 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
         if (!state.value.ready) return
         val request = ++generation
         val document = state.value.document
-        val left = minX; val right = maxX
+        val snapshot = state.value
+        val left = minX; val right = maxX; val bottom = minY; val top = maxY; val width = pixelWidth
         mutableState.update { it.copy(computing = true) }
         io.execute {
             runCatching {
                 if (id != sessionId || request != generation) return@execute
-                withDocument(document) { remote.evaluate(id, request, it, left, right, 401) }
-                mutableState.update { it.copy(evaluationCount = it.evaluationCount + 1) }
+                val key = PocCurveKey.create(snapshot.revision, document.expression, snapshot.engine,
+                    left, right, bottom, top, width)
+                val cached = cache[key]
+                main.post {
+                    if (id != sessionId || request != generation || cleared || snapshot.revision != state.value.revision) return@post
+                    val ticket = PocCurveTicket(id, request, key)
+                    publication.select(ticket)
+                    if (cached != null) {
+                        publish(cached, true, 0, 0)
+                    } else {
+                        requestStarted = System.nanoTime()
+                        io.execute {
+                            runCatching {
+                                if (publication.ticket != ticket || cleared) return@execute
+                                withDocument(document) { remote.evaluate(id, request, key.revision, it,
+                                    key.minX, key.maxX, key.minY, key.maxY, key.count) }
+                                mutableState.update { it.copy(evaluationCount = it.evaluationCount + 1) }
+                            }.onFailure { main.post { if (id == sessionId) disconnected() } }
+                        }
+                    }
+                }
             }.onFailure { main.post { if (id == sessionId) disconnected() } }
         }
+    }
+
+    private fun publish(curve: PocCurveResult, cached: Boolean, roundTrip: Long, decode: Long) {
+        mutableState.update { it.copy(curve = curve, samples = curve.batch.points.map { point -> PlotPoint(point.x, point.y) },
+            computing = false, stale = false, cacheHits = it.cacheHits + if (cached) 1 else 0,
+            cacheEntries = cache.size, cacheBytes = cache.bytes, roundTripNanos = roundTrip, decodeNanos = decode,
+            status = if (cached) "曲线已更新 · 缓存" else "曲线已更新") }
     }
 
     fun save(close: Boolean = false) {
@@ -244,6 +289,18 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    fun export() {
+        val snapshot = state.value
+        io.execute {
+            runCatching {
+                kotlinx.coroutines.runBlocking {
+                    PocRenderScene.export(context, snapshot, File(context.cacheDir, "plugin-poc-export"))
+                }
+            }.onSuccess { main.post { mutableState.update { it.copy(status = "PDF 与预览已导出到开发测试目录") } } }
+                .onFailure { error -> main.post { mutableState.update { it.copy(status = "导出失败：${error.message}") } } }
+        }
+    }
+
     private fun withDocument(document: PocMathDocument, action: (ParcelFileDescriptor) -> Unit) {
         val source = File.createTempFile("math-poc-", ".json", context.cacheDir)
         try {
@@ -259,13 +316,16 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
         saveRequest = null
         savingDocument = null
         generation++
+        publication.select(null)
         io.execute { store.cancelPending() }
-        mutableState.update { it.copy(ready = false, saving = false, computing = false, status = "插件已断开；可重新连接") }
+        mutableState.update { it.copy(ready = false, saving = false, computing = false, stale = true,
+            status = "插件已断开；保留旧结果，可重新连接") }
     }
 
     private fun disconnect() {
         val id = sessionId
         sessionId = null
+        publication.select(null)
         closeRequest = null
         saveRequest = null
         main.removeCallbacks(compute)

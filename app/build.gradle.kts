@@ -154,7 +154,7 @@ kotlin {
 }
 
 dependencies {
-    debugImplementation("com.lavacrafter.plugins:api:0.1.0-poc.1")
+    debugImplementation("com.lavacrafter.plugins:api:0.2.0-poc.1")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     val composeBom = platform("androidx.compose:compose-bom:2026.08.00")
     val material3Version = "1.5.0-alpha26"

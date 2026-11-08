@@ -130,6 +130,12 @@ class MathOverlayView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
     private val transformMatrix = Matrix()
     private val renderer = MathWidgetRenderer()
+    var computedMathContent: Map<Long, MathComputedContent> = emptyMap()
+        set(value) {
+            field = value.toMap()
+            renderer.computedContent = field
+            postInvalidate()
+        }
     var renderConfig: MathRenderConfig = MathRenderConfig.Default
         set(value) {
             if (field == value) return

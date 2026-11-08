@@ -34,6 +34,12 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
     private val compositor = CanvasDocumentCompositor()
     private val mathRenderer = MathWidgetRenderer()
 
+    fun setComputedMathContent(content: Map<Long, com.lavacrafter.notes.math.MathComputedContent>) {
+        if (mathRenderer.computedContent == content) return
+        mathRenderer.computedContent = content.toMap()
+        postInvalidateOnAnimation()
+    }
+
     fun setMathRenderConfig(renderConfig: MathRenderConfig) {
         if (mathRenderer.renderConfig == renderConfig) return
         mathRenderer.renderConfig = renderConfig

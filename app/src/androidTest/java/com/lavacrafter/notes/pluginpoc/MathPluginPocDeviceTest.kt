@@ -57,7 +57,7 @@ class MathPluginPocDeviceTest {
         waitUntil { formula().text.orEmpty().contains("x*x-2") }
         device.pressBack()
         device.waitForIdle(2_000)
-        waitUntil { !state().computing && state().samples.size == 401 }
+        waitUntil { !state().computing && !state().stale && state().samples.size >= 201 }
         assertEquals(-2.0, state().samples.minBy { kotlin.math.abs(it.x) }.y, .05)
         formula().text = "unknown(x)"
         waitUntil { !state().computing && state().status.contains("计算失败") && state().samples.isEmpty() }
@@ -65,8 +65,8 @@ class MathPluginPocDeviceTest {
         scenario!!.onActivity {
             repeat(20) { index -> it.model.changeExpression(if (index % 2 == 0) "cos(x)" else "x*x-2") }
         }
-        waitUntil { !state().computing && state().samples.size == 401 }
-        assertEquals(computations + 1, state().evaluationCount)
+        waitUntil { !state().computing && !state().stale && state().samples.size >= 201 }
+        assertEquals(computations, state().evaluationCount)
         assertEquals(-2.0, state().samples.minBy { kotlin.math.abs(it.x) }.y, .05)
         button("工具").click()
         assertNotNull(device.wait(Until.findObject(By.text("cos(x)")), 5_000))

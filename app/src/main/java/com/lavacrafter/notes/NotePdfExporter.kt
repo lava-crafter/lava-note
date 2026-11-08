@@ -39,13 +39,15 @@ import com.lavacrafter.notes.data.DocumentPageSnapshot
 
 class NotePdfExporter(
     private val context: Context,
+    computedMathContent: Map<Long, com.lavacrafter.notes.math.MathComputedContent> = emptyMap(),
 ) {
     private companion object {
         const val BASE_CANVAS_DPI = 96f
     }
 
     private val applicationContext: Context = context.applicationContext
-    private val pagePainter = NotePdfPagePainter(applicationContext)
+    private val computedMathContent = computedMathContent.toMap()
+    private val pagePainter = NotePdfPagePainter(applicationContext, computedMathContent = this.computedMathContent)
 
     suspend fun exportToUri(
         targetUri: Uri,
@@ -61,6 +63,9 @@ class NotePdfExporter(
         mathRenderConfig: MathRenderConfig = MathRenderConfig.Default,
         pageSnapshotLoader: (suspend (PageSpec) -> DocumentPageSnapshot?)? = null,
     ) {
+        require(computedMathContent.values.all { it.geometry != null && !it.stale }) {
+            "Current computed math geometry is required for PDF export"
+        }
         val document = PdfDocument()
         val handlesByPath = LinkedHashMap<String, PdfiumDocumentHandle>()
         val outputScale = options.dpi.coerceAtLeast(1) / BASE_CANVAS_DPI

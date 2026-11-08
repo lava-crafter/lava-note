@@ -33,6 +33,7 @@ import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 
 class MathWidgetRenderer(
     var renderConfig: MathRenderConfig = MathRenderConfig.Default,
+    var computedContent: Map<Long, MathComputedContent> = emptyMap(),
 ) {
     private companion object {
         const val RENDER_OVERSCAN_SCREEN_PX = 48f
@@ -135,7 +136,20 @@ class MathWidgetRenderer(
                 return
             }
             val pointCenter = FloatArray(2)
+            val computed = computedContent[widget.id]
+            if (computed != null) {
+                configurePaint(graphPaint, computed.color, if (computed.stale) 0.45f else 1f,
+                    Paint.Style.STROKE, computed.strokeWidthPx / renderZoom)
+                computed.geometry?.draw(canvas, graphPaint)
+                if (computed.stale || computed.geometry == null) {
+                    embedPlaceholderPaint.color = android.graphics.Color.DKGRAY
+                    embedPlaceholderPaint.textSize = 12f / renderZoom
+                    canvas.drawText(if (computed.geometry == null) "计算待就绪" else "结果已过期",
+                        renderViewport.centerX(), renderViewport.top + 18f / renderZoom, embedPlaceholderPaint)
+                }
+            }
             widget.geoObjects.forEach { geoObject ->
+                if (computed != null && geoObject is GeoObject.FunctionGraph) return@forEach
                 when (geoObject) {
                     is GeoObject.Point -> drawPoint(
                         canvas, geoObject, zoom, renderZoom, contentToDocument, documentToContent, pointCenter,
