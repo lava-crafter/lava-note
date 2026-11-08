@@ -1091,7 +1091,7 @@ data class MathFunctionSettingsDraft(
     companion object {
         fun fromWidget(widget: MathWidget, graph: GeoObject.FunctionGraph): MathFunctionSettingsDraft =
             MathFunctionSettingsDraft(
-                widget.dependency?.expression ?: graph.expression,
+                graph.rawInput ?: widget.dependency?.expression ?: graph.expression,
                 (widget.dependency?.variableName ?: graph.variableName).ifBlank { "x" },
                 widget.measurementDisplayMode,
                 graph.color,
@@ -1144,6 +1144,7 @@ fun MathFunctionSettingsDialog(
     val normalizedExpression = normalizeMathExpression(parsedGraph.expression, parsedGraph.variableName)
     val hasValidFunction = buildExpression(normalizedExpression, parsedGraph.variableName) != null
     val updatedGraph = graph.copy(
+        rawInput = expressionText,
         expression = parsedGraph.expression,
         variableName = parsedGraph.variableName,
         orientation = parsedGraph.orientation,

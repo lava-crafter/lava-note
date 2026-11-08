@@ -773,7 +773,7 @@ fun MathWidget.toMathEditorRequest(
         MathEditorOperation.FUNCTION -> {
             val graph = geoObjects.firstOrNull { it is GeoObject.FunctionGraph } as? GeoObject.FunctionGraph
             baseRequest.copy(
-                expression = graph?.expression ?: baseRequest.expression,
+                expression = graph?.rawInput ?: graph?.expression ?: baseRequest.expression,
                 variableName = graph?.variableName ?: baseRequest.variableName,
                 label = graph?.label ?: label,
                 measurementDisplayMode = measurementDisplayMode,

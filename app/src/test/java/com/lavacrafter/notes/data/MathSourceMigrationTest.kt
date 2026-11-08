@@ -1,0 +1,200 @@
+package com.lavacrafter.notes.data
+
+import android.graphics.RectF
+import com.lavacrafter.notes.data.math.*
+import com.lavacrafter.notes.math.*
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPOutputStream
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.protobuf.ProtoBuf
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+@OptIn(ExperimentalSerializationApi::class)
+class MathSourceMigrationTest {
+    private val proto = ProtoBuf
+    private fun MathWidgetData.metadata() = toMathWidget().geoObjects.map { requireNotNull(it.metadata) }
+    private fun widget(id: Long = 42) = MathWidget(id = id, bounds = RectF(0f, 0f, 200f, 200f),
+        storageRole = MathWidgetStorageRole.WORKSPACE, workspaceId = 1, workspacePageId = 1,
+        geoObjects = listOf(GeoObject.Point(1.0 / 3, 9007199254740992.0), GeoObject.FunctionGraph("1/3+1/6", rawInput = "1/3 + 1/6")))
+    private fun bytes(snapshot: MathSnapshot, unknown: Boolean = false): ByteArray {
+        val protobuf = proto.encodeToByteArray(MathSnapshot.serializer(), snapshot) +
+            if (unknown) byteArrayOf(0xf8.toByte(), 0x07, 0x2a) else byteArrayOf()
+        return ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(protobuf) } }.toByteArray()
+    }
+    private fun <T> fixture(action: (File, MathSourceSnapshotStore) -> T): T {
+        val root = Files.createTempDirectory("math-source-migration-").toFile()
+        try { return action(File(root, "math_snapshot.bin"), MathSourceSnapshotStore(proto)) }
+        finally { root.deleteRecursively() }
+    }
+
+    @Test fun v7ReadIsNonDestructiveAndFirstSaveRetainsAllOriginalBytesIncludingUnknownFields() = fixture { file, store ->
+        val original = bytes(MathSnapshot(version = 7, widgets = listOf(widget().toSnapshot())), unknown = true)
+        file.writeBytes(original)
+        val first = store.read(file)!!
+        assertEquals(8, first.version)
+        assertEquals(0L, first.sourceRevision)
+        assertArrayEquals(original, file.readBytes())
+        assertFalse(File(file.path + ".v7-original").exists())
+        val metadata = first.widgets.single().metadata()
+        assertEquals(2, metadata.map { it.id }.distinct().size)
+        assertTrue(metadata.all { it.approximateCoordinates })
+        assertEquals("1/3 + 1/6", metadata[1].rawInputs["expression"])
+        assertNull(metadata[0].calculationJson)
+        assertEquals(first, MathSourceSnapshotStore(proto).read(file))
+        store.write(file, first)
+        val second = store.read(file)!!
+        assertEquals(first.sourceId, second.sourceId)
+        assertEquals(metadata, second.widgets.single().metadata())
+        assertEquals(1L, second.sourceRevision)
+        assertArrayEquals(original, File(file.path + ".v7-original").readBytes())
+        store.write(file, second)
+        assertArrayEquals(original, File(file.path + ".v7-original").readBytes())
+    }
+
+    @Test fun exactCacheAndRawInputSurviveRevisionAndReopenButChangedInputDropsOldCache() = fixture { file, store ->
+        val raw = "1/3 + 1/6"
+        val calculation = MathCalculation(0, MathCalculation.hash(raw), "test-core", MathCalculationStatus.EXACT,
+            MathValueNode(MathValueKind.RATIONAL, "1", "2"), "0.5", 53)
+        val metadata = listOf(MathObjectMetadata(UUID.randomUUID().toString()),
+            MathObjectMetadata(UUID.randomUUID().toString(), rawInputs = mapOf("expression" to raw), calculationJson = calculation.json().toString()))
+        store.write(file, MathSnapshot(widgets = listOf(widget().let { original -> original.copy(geoObjects = listOf(
+            (original.geoObjects[0] as GeoObject.Point).copy(metadata = metadata[0]),
+            (original.geoObjects[1] as GeoObject.FunctionGraph).copy(metadata = metadata[1]))) }.toSnapshot())))
+        var saved = store.read(file)!!
+        assertEquals(1L, saved.widgets.single().metadata()[1].calculationFor(raw)!!.revision)
+        assertEquals("1/2", saved.widgets.single().metadata()[1].calculationFor(raw)!!.value!!.plainText())
+        val runtime = saved.widgets.single().toMathWidget()
+        assertEquals(raw, (runtime.geoObjects[1] as GeoObject.FunctionGraph).rawInput)
+        val changed = runtime.copy(geoObjects = listOf(runtime.geoObjects[0], (runtime.geoObjects[1] as GeoObject.FunctionGraph).copy(expression = "sqrt(8)", rawInput = "sqrt(8)")))
+        store.write(file, saved.copy(widgets = listOf(changed.toSnapshot())))
+        saved = store.read(file)!!
+        assertEquals(metadata.map { it.id }, saved.widgets.single().metadata().map { it.id })
+        assertNull(saved.widgets.single().metadata()[1].calculationJson)
+        assertEquals("sqrt(8)", saved.widgets.single().metadata()[1].rawInputs["expression"])
+    }
+
+    @Test fun malformedCacheCannotEraseOtherwiseValidSource() = fixture { file, store ->
+        val original = widget()
+        val changed = original.copy(geoObjects = listOf(original.geoObjects[0],
+            (original.geoObjects[1] as GeoObject.FunctionGraph).copy(metadata = MathObjectMetadata(UUID.randomUUID().toString(), calculationJson = "not-json"))))
+        store.write(file, MathSnapshot(widgets = listOf(changed.toSnapshot())))
+        val restored = store.read(file)!!.widgets.single().toMathWidget().geoObjects
+        assertEquals((changed.geoObjects[0] as GeoObject.Point).x, (restored[0] as GeoObject.Point).x, 0.0)
+        assertEquals((changed.geoObjects[1] as GeoObject.FunctionGraph).expression, (restored[1] as GeoObject.FunctionGraph).expression)
+        assertNull(store.read(file)!!.widgets.single().metadata()[1].calculationJson)
+    }
+
+    @Test fun invalidAndUnsupportedSourceCannotPublishMigration() = fixture { file, store ->
+        for (original in listOf(byteArrayOf(1, 2, 3), bytes(MathSnapshot(version = 99)))) {
+            file.writeBytes(original)
+            assertThrows(IOException::class.java) { store.read(file) }
+            assertThrows(IOException::class.java) { store.write(file, MathSnapshot()) }
+            assertArrayEquals(original, file.readBytes())
+            assertFalse(File(file.path + ".v7-original").exists())
+        }
+    }
+
+    @Test fun conflictingArchivePreventsPublicationAndNeverOverwritesTheOriginal() = fixture { file, store ->
+        val original = bytes(MathSnapshot(version = 7, widgets = listOf(widget().toSnapshot())))
+        file.writeBytes(original)
+        File(file.path + ".v7-original").writeText("another original")
+        assertThrows(IOException::class.java) { store.write(file, store.read(file)!!) }
+        assertArrayEquals(original, file.readBytes())
+        assertEquals("another original", File(file.path + ".v7-original").readText())
+    }
+
+    @Test fun widgetRepairsAndObjectMappingsAreDeterministicAcrossIndependentReads() = fixture { file, store ->
+        file.writeBytes(bytes(MathSnapshot(version = 7, widgets = listOf(widget(0).toSnapshot(), widget(0).toSnapshot()))))
+        val first = store.read(file)!!
+        val second = MathSourceSnapshotStore(proto).read(file)!!
+        assertEquals(first, second)
+        assertEquals(2, first.widgets.map { it.id }.distinct().size)
+        assertEquals(4, first.widgets.flatMap { it.metadata() }.map { it.id }.distinct().size)
+    }
+
+    @Test fun objectIdentityAndCacheFollowObjectsWhenTheyAreReorderedOrRemoved() = fixture { file, store ->
+        store.write(file, MathSnapshot(widgets = listOf(widget().toSnapshot())))
+        val snapshot = store.read(file)!!
+        val original = snapshot.widgets.single().toMathWidget()
+        val graphId = original.geoObjects[1].metadata!!.id
+        val reordered = original.copy(geoObjects = original.geoObjects.reversed())
+        store.write(file, snapshot.copy(widgets = listOf(reordered.toSnapshot())))
+        val reorderedSnapshot = store.read(file)!!
+        assertEquals(graphId, reorderedSnapshot.widgets.single().toMathWidget().geoObjects[0].metadata!!.id)
+        val graphOnly = reordered.copy(geoObjects = reordered.geoObjects.take(1))
+        store.write(file, reorderedSnapshot.copy(widgets = listOf(graphOnly.toSnapshot())))
+        assertEquals(graphId, store.read(file)!!.widgets.single().toMathWidget().geoObjects.single().metadata!!.id)
+    }
+
+    @Test fun independentWidgetCopiesGetNewObjectIdsEvenIfInsertedBeforeTheOriginal() = fixture { file, store ->
+        store.write(file, MathSnapshot(widgets = listOf(widget().toSnapshot())))
+        val saved = store.read(file)!!
+        val original = saved.widgets.single().toMathWidget()
+        val originalIds = original.geoObjects.map { it.metadata!!.id }
+        val copied = original.copy(id = 99)
+        store.write(file, saved.copy(widgets = listOf(copied.toSnapshot(), original.toSnapshot())))
+        val restored = store.read(file)!!.widgets.map { it.toMathWidget() }
+        assertEquals(originalIds, restored.single { it.id == 42L }.geoObjects.map { it.metadata!!.id })
+        assertTrue(restored.single { it.id == 99L }.geoObjects.none { it.metadata!!.id in originalIds })
+    }
+
+    @Test fun unchangedUserGeometryDoesNotBecomeAnEditWhenSourceMetadataIsInitialized() {
+        val root = Files.createTempDirectory("math-source-changes-").toFile()
+        try {
+            val context = RuntimeEnvironment.getApplication()
+            val store = SharedNoteContentStore(context, NoteContentFileStore(context, root), proto)
+            val page = store.ensureDefaultMathWorkspace(1)
+            val original = widget()
+            val changed = mutableListOf<Boolean>()
+            repeat(2) { store.writeWorkspacePageWidgets(1, page.workspaceId, page.workspacePageId, listOf(original)) { changed += it } }
+            assertEquals(listOf(true, false), changed)
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun openingFunctionEditorsPreservesOriginalInputInsteadOfReplacingItWithNormalizedText() {
+        val raw = "\\frac{1}{3} + \\frac{1}{6}"
+        val widget = createMathFunctionWidget(input = raw)
+        val graph = widget.geoObjects.single() as GeoObject.FunctionGraph
+        assertNotEquals(raw, graph.expression)
+        assertEquals(raw, graph.rawInput)
+        assertEquals(raw, widget.toMathEditorRequest(null, listOf(widget)).expression)
+        assertEquals(raw, MathFunctionSettingsDraft.fromWidget(widget, graph).expressionText)
+    }
+
+    @Test fun concurrentPageSavesThroughDifferentStoresCannotLoseAnotherPage() {
+        val root = Files.createTempDirectory("math-page-race-").toFile()
+        val context = RuntimeEnvironment.getApplication()
+        val files = NoteContentFileStore(context, root)
+        val first = SharedNoteContentStore(context, files, proto)
+        val second = SharedNoteContentStore(context, files, proto)
+        val executor = Executors.newFixedThreadPool(2)
+        val entered = CountDownLatch(1); val release = CountDownLatch(1)
+        try {
+            val page = first.ensureDefaultMathWorkspace(1)
+            val another = first.createMathWorkspacePage(1, page.workspaceId)
+            val a = executor.submit {
+                first.writeWorkspacePageWidgets(1, page.workspaceId, page.workspacePageId, listOf(widget())) {
+                    entered.countDown(); check(release.await(5, TimeUnit.SECONDS))
+                }
+            }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            val b = executor.submit { second.writeWorkspacePageWidgets(1, page.workspaceId, another.workspacePageId, listOf(widget(43))) }
+            release.countDown(); a.get(5, TimeUnit.SECONDS); b.get(5, TimeUnit.SECONDS)
+            assertEquals(setOf(42L, 43L), first.readMathWorkspaceWidgets(1).map { it.id }.toSet())
+        } finally { release.countDown(); executor.shutdownNow(); root.deleteRecursively() }
+    }
+}

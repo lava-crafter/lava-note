@@ -284,6 +284,7 @@ fun createMathFunctionWidget(
         expression = parsed.expression,
         variableName = parsed.variableName,
         orientation = parsed.orientation,
+        rawInput = input,
         label = label
     )
     return widget.appendObject(graph, expandViewport = false)

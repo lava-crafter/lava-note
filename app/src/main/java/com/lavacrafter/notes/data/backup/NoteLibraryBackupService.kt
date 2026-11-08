@@ -5,6 +5,8 @@ import android.net.Uri
 import androidx.room.withTransaction
 import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.data.MathSourceSnapshotStore
+import com.lavacrafter.notes.data.RecoverableCompressedSnapshotStore
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.NoteLastSessionEntity
@@ -120,11 +122,13 @@ class NoteLibraryBackupService(
             manifest.notes.forEach { note ->
                 val sourceDir = fileStore.noteDir(note.id)
                 if (sourceDir.exists()) {
-                    addFileTreeToZip(
-                        zipOutputStream = zipOutputStream,
-                        source = sourceDir,
-                        relativePath = "$NOTE_LIBRARY_BACKUP_NOTES_ROOT/${note.id}",
-                    )
+                    MathSourceSnapshotStore(ProtoBuf).transaction(fileStore.mathSnapshotFile(note.id)) {
+                        addFileTreeToZip(
+                            zipOutputStream = zipOutputStream,
+                            source = sourceDir,
+                            relativePath = "$NOTE_LIBRARY_BACKUP_NOTES_ROOT/${note.id}",
+                        )
+                    }
                 }
             }
         }
@@ -393,11 +397,15 @@ class NoteLibraryBackupService(
             return
         }
 
-        zipOutputStream.putNextEntry(ZipEntry(relativePath))
-        FileInputStream(source).use { fileInputStream ->
-            fileInputStream.copyTo(zipOutputStream)
+        val mathNames = setOf("math_snapshot.bin", "note_math_embeds.bin")
+        if (mathNames.any { source.name in setOf("$it.new", "$it.tmp", "$it.bak") }) return
+        fun copyFile() {
+            zipOutputStream.putNextEntry(ZipEntry(relativePath))
+            FileInputStream(source).use { it.copyTo(zipOutputStream) }
+            zipOutputStream.closeEntry()
         }
-        zipOutputStream.closeEntry()
+        if (source.name in mathNames) RecoverableCompressedSnapshotStore(ProtoBuf).transaction(source, ::copyFile)
+        else copyFile()
     }
 
     private fun copyDirectoryContents(sourceDir: File, targetDir: File) {

@@ -40,6 +40,9 @@ data class MathSnapshot(
     val widgets: List<MathWidgetData> = emptyList(),
     val workspaces: List<MathWorkspaceData> = emptyList(),
     val workspacePages: List<MathWorkspacePageData> = emptyList(),
+    val sourceId: String = "",
+    val sourceRevision: Long = 0,
+    val legacySourceSha256: String = "",
 )
 
 @Serializable
@@ -214,6 +217,7 @@ sealed class PreciseMathGeoObjectData {
         val label: String? = null, val constraintLineWidgetId: Long? = null, val constraintLineIndex: Int? = null,
         val constraintLineStartX: Double? = null, val constraintLineStartY: Double? = null,
         val constraintLineEndX: Double? = null, val constraintLineEndY: Double? = null,
+        val metadata: com.lavacrafter.notes.math.MathObjectMetadata? = null,
     ) : PreciseMathGeoObjectData()
 
     @Serializable
@@ -221,6 +225,7 @@ sealed class PreciseMathGeoObjectData {
         val startX: Double, val startY: Double, val endX: Double, val endY: Double,
         val strokeWidth: Float, val color: Int, val alpha: Float,
         val representation: LineRepresentation = LineRepresentation.SEGMENT, val label: String? = null,
+        val metadata: com.lavacrafter.notes.math.MathObjectMetadata? = null,
     ) : PreciseMathGeoObjectData()
 
     @Serializable
@@ -228,6 +233,7 @@ sealed class PreciseMathGeoObjectData {
         val centerX: Double, val centerY: Double, val radius: Double,
         val strokeWidth: Float, val color: Int, val alpha: Float,
         val fillColor: Int? = null, val fillAlpha: Float = 0f, val label: String? = null,
+        val metadata: com.lavacrafter.notes.math.MathObjectMetadata? = null,
     ) : PreciseMathGeoObjectData()
 
     @Serializable
@@ -236,6 +242,8 @@ sealed class PreciseMathGeoObjectData {
         val alpha: Float, val sampleSpacingPx: Float,
         val orientation: GraphOrientation = GraphOrientation.Y_OF_X,
         val domainStart: Double? = null, val domainEnd: Double? = null, val label: String? = null,
+        val rawInput: String? = null,
+        val metadata: com.lavacrafter.notes.math.MathObjectMetadata? = null,
     ) : PreciseMathGeoObjectData()
 }
 
@@ -416,20 +424,20 @@ private fun MathGeoObjectData.toGeoObject(): GeoObject {
     }
 }
 
-private fun GeoObject.toPreciseSnapshot(): PreciseMathGeoObjectData = when (this) {
+internal fun GeoObject.toPreciseSnapshot(): PreciseMathGeoObjectData = when (this) {
     is GeoObject.Point -> PreciseMathGeoObjectData.Point(
         x, y, radius, color, alpha, label, constraintLineWidgetId, constraintLineIndex,
-        constraintLineStartX, constraintLineStartY, constraintLineEndX, constraintLineEndY,
+        constraintLineStartX, constraintLineStartY, constraintLineEndX, constraintLineEndY, metadata,
     )
     is GeoObject.LineSegment -> PreciseMathGeoObjectData.LineSegment(
-        startX, startY, endX, endY, strokeWidth, color, alpha, representation, label,
+        startX, startY, endX, endY, strokeWidth, color, alpha, representation, label, metadata,
     )
     is GeoObject.Circle -> PreciseMathGeoObjectData.Circle(
-        centerX, centerY, radius, strokeWidth, color, alpha, fillColor, fillAlpha, label,
+        centerX, centerY, radius, strokeWidth, color, alpha, fillColor, fillAlpha, label, metadata,
     )
     is GeoObject.FunctionGraph -> PreciseMathGeoObjectData.FunctionGraph(
         expression, variableName, strokeWidth, color, alpha, sampleSpacingPx,
-        orientation, domainStart, domainEnd, label,
+        orientation, domainStart, domainEnd, label, rawInput, metadata,
     )
 }
 
@@ -439,19 +447,23 @@ private fun PreciseMathGeoObjectData.toGeoObject(): GeoObject = when (this) {
         constraintLineWidgetId = constraintLineWidgetId, constraintLineIndex = constraintLineIndex,
         constraintLineStartX = constraintLineStartX, constraintLineStartY = constraintLineStartY,
         constraintLineEndX = constraintLineEndX, constraintLineEndY = constraintLineEndY,
+        metadata = metadata,
     )
     is PreciseMathGeoObjectData.LineSegment -> GeoObject.LineSegment(
         startX = startX, startY = startY, endX = endX, endY = endY,
         strokeWidth = strokeWidth, color = color, alpha = alpha, representation = representation, label = label,
+        metadata = metadata,
     )
     is PreciseMathGeoObjectData.Circle -> GeoObject.Circle(
         centerX = centerX, centerY = centerY, radius = radius,
         strokeWidth = strokeWidth, color = color, alpha = alpha, fillColor = fillColor, fillAlpha = fillAlpha, label = label,
+        metadata = metadata,
     )
     is PreciseMathGeoObjectData.FunctionGraph -> GeoObject.FunctionGraph(
         expression = expression, variableName = variableName, strokeWidth = strokeWidth, color = color,
         alpha = alpha, sampleSpacingPx = sampleSpacingPx, orientation = orientation,
-        domainStart = domainStart, domainEnd = domainEnd, label = label,
+        domainStart = domainStart, domainEnd = domainEnd, label = label, rawInput = rawInput,
+        metadata = metadata,
     )
 }
 

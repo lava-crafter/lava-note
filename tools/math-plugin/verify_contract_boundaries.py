@@ -52,6 +52,8 @@ for label, artifact in {
     assert has_base == (label in ("pluginDebug", "hostDebug")), label
     host_storage = b"Lcom/lavacrafter/notes/data/plugins/DocumentEnvelope;" in dex
     assert host_storage == label.startswith("host"), label
+    owned_math_state = b"Lcom/lavacrafter/notes/math/MathObjectMetadata;" in dex
+    assert owned_math_state == label.startswith("host"), label
     has_math = b"Lcom/lavacrafter/plugin/math/IMathPlugin;" in dex
     has_core = b"Lorg/matheclipse/core/eval/EvalEngine;" in dex
     assert has_core == (label == "pluginDebug"), label
@@ -76,10 +78,14 @@ for name, expected in {
 }.items():
     aidl = (api / "math/src/main/aidl/com/lavacrafter/plugin/math" / (name + ".aidl")).read_text(encoding="utf-8")
     assert re.findall(r"void\s+(\w+)\(", aidl) == expected, "Do not renumber existing math transactions"
-for source in (host / "app/src/main/java/com/lavacrafter/notes/data/math").glob("*.kt"):
+host_models = list((host / "app/src/main/java/com/lavacrafter/notes/data/math").glob("*.kt")) + [
+    host / "app/src/main/java/com/lavacrafter/notes/data/MathSourceSnapshotStore.kt",
+    host / "app/src/main/java/com/lavacrafter/notes/math/MathObjectMetadata.kt",
+]
+for source in host_models:
     assert "com.lavacrafter.plugin" not in source.read_text(encoding="utf-8"), "Host persistence must not depend on transport codecs"
 report["mathExtension"] = {"baseWire": "3/0", "mathCapability": "2/1", "exactFormat": 1,
-                           "existingTransactionOrderPreserved": True, "hostStorageIndependent": True}
+                           "existingTransactionOrderPreserved": True, "hostStorageIndependent": True, "hostWorkspaceSourceFormat": 8}
 report["sourceOwnership"] = {"pluginFileCreation": False, "pluginSaveProtocol": False, "apiPersistenceTypes": False}
 
 args.output.parent.mkdir(parents=True, exist_ok=True)

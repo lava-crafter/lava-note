@@ -99,7 +99,9 @@ internal class RecoverableCompressedSnapshotStore(private val proto: ProtoBuf) {
         }
     }
 
-    private fun lockFor(target: File): Any = pathLocks.computeIfAbsent(target.absolutePath) { Any() }
+    internal fun <T> transaction(target: File, action: () -> T): T = synchronized(lockFor(target), action)
+
+    private fun lockFor(target: File): Any = pathLocks.computeIfAbsent(target.canonicalPath) { Any() }
 
     private companion object {
         // AtomicFile's .new is an active writer while the file is being replaced. All

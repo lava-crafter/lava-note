@@ -142,6 +142,7 @@ data class MathMeasurement(
 }
 
 sealed class GeoObject {
+    open val metadata: MathObjectMetadata? get() = null
     open fun anchors(): List<GeoObjectAnchor> = emptyList()
 
     open fun boundsOrNull(): RectF? = null
@@ -165,6 +166,7 @@ sealed class GeoObject {
         val constraintLineStartY: Double? = null,
         val constraintLineEndX: Double? = null,
         val constraintLineEndY: Double? = null,
+        override val metadata: MathObjectMetadata? = null,
     ) : GeoObject() {
         override fun anchors(): List<GeoObjectAnchor> {
             return listOf(GeoObjectAnchor(x = x, y = y, kind = GeoObjectAnchorKind.CENTER))
@@ -234,6 +236,7 @@ sealed class GeoObject {
         val alpha: Float = 1f,
         val representation: LineRepresentation = LineRepresentation.SEGMENT,
         val label: String? = null,
+        override val metadata: MathObjectMetadata? = null,
     ) : GeoObject() {
         override fun anchors(): List<GeoObjectAnchor> {
             return listOf(
@@ -305,6 +308,7 @@ sealed class GeoObject {
         val fillColor: Int? = null,
         val fillAlpha: Float = 0f,
         val label: String? = null,
+        override val metadata: MathObjectMetadata? = null,
     ) : GeoObject() {
         override fun anchors(): List<GeoObjectAnchor> {
             return listOf(
@@ -365,6 +369,8 @@ sealed class GeoObject {
         val domainStart: Double? = null,
         val domainEnd: Double? = null,
         val label: String? = null,
+        val rawInput: String? = null,
+        override val metadata: MathObjectMetadata? = null,
     ) : GeoObject() {
         override fun measurements(): List<MathMeasurement> {
             if (domainStart == null || domainEnd == null) {

@@ -25,7 +25,7 @@ class BranchMathEmbedStore(
 
     fun readWidgets(noteId: Long, branchId: String): List<MathWidget> {
         val file = fileStore.branchMathEmbedFile(noteId, branchId)
-        val snapshot = when (val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7))) {
+        val snapshot = when (val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7, 8))) {
             is SnapshotReadResult.Present -> result.value
             SnapshotReadResult.Missing -> throw IOException("Missing math embeds noteId=$noteId branchId=$branchId")
             is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported math embed version=${result.version} noteId=$noteId branchId=$branchId")
@@ -37,7 +37,7 @@ class BranchMathEmbedStore(
         return widgets
     }
 
-    fun writeWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>) {
+    fun writeWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>) = snapshots.transaction(fileStore.mathSnapshotFile(noteId)) {
         fileStore.ensureBranchDir(noteId, branchId)
         writeSnapshotAtomically(
             fileStore.branchMathEmbedFile(noteId, branchId),

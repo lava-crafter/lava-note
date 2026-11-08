@@ -1,8 +1,19 @@
 package com.lavacrafter.notes.data.backup
 
+import com.lavacrafter.notes.data.MathSnapshot
+import com.lavacrafter.notes.data.MathSourceSnapshotStore
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathWidgetStorageRole
+import com.lavacrafter.notes.math.GeoObject
+import com.lavacrafter.notes.data.math.MathCalculation
+import com.lavacrafter.notes.data.math.MathCalculationStatus
+import com.lavacrafter.notes.data.math.MathValueNode
+import com.lavacrafter.notes.data.math.MathValueKind
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import com.lavacrafter.notes.data.tasks.TaskSchema
+import com.lavacrafter.notes.data.toMathWidget
+import com.lavacrafter.notes.data.toSnapshot
 import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.FolderEntity
@@ -82,6 +93,45 @@ class NoteLibraryBackupServiceTest {
         targetDatabase.close()
         sourceNotesRoot.deleteRecursively()
         targetNotesRoot.deleteRecursively()
+    }
+
+    @Test
+    fun exactMathSourceAndUntouchedV7OriginalSurviveLibraryBackupAndRestore() = runBlocking {
+        val sourceFiles = NoteContentFileStore(context, sourceNotesRoot)
+        val targetFiles = NoteContentFileStore(context, targetNotesRoot)
+        val note = sourceDatabase.noteDao().insertNote(NoteEntity(title = "Exact math", folderId = null))
+        val file = sourceFiles.mathSnapshotFile(note).apply { parentFile!!.mkdirs() }
+        val widget = MathWidget(id = 70,
+            storageRole = MathWidgetStorageRole.WORKSPACE,
+            workspaceId = 1, workspacePageId = 1,
+            geoObjects = listOf(GeoObject.FunctionGraph("1/3+1/6", rawInput = "1/3+1/6")))
+        val legacy = MathSnapshot(version = 7,
+            widgets = listOf(widget.toSnapshot()))
+        val original = ByteArrayOutputStream().also { out -> java.util.zip.GZIPOutputStream(out).use {
+            it.write(ProtoBuf.encodeToByteArray(MathSnapshot.serializer(), legacy))
+        } }.toByteArray()
+        file.writeBytes(original)
+        val store = MathSourceSnapshotStore(ProtoBuf)
+        val migrated = store.read(file)!!
+        val calculation = MathCalculation(0,
+            MathCalculation.hash("1/3+1/6"), "test-core",
+            MathCalculationStatus.EXACT,
+            MathValueNode(MathValueKind.RATIONAL, "1", "2"))
+        val data = migrated.widgets.single()
+        val runtime = data.toMathWidget()
+        val graph = runtime.geoObjects.single() as GeoObject.FunctionGraph
+        val withCache = runtime.copy(geoObjects = listOf(graph.copy(metadata = graph.metadata!!.copy(calculationJson = calculation.json().toString()))))
+        store.write(file, migrated.copy(widgets = listOf(withCache.toSnapshot())))
+        val saved = store.read(file)!!
+        val archive = ByteArrayOutputStream()
+        NoteLibraryBackupService(context, sourceDatabase, sourceFiles).exportTo(archive)
+        NoteLibraryBackupService(context, targetDatabase, targetFiles).importFrom(ByteArrayInputStream(archive.toByteArray()))
+        val restoredId = targetDatabase.noteDao().getAllNotesSnapshot().single().id
+        val restoredFile = targetFiles.mathSnapshotFile(restoredId)
+        assertEquals(saved, store.read(restoredFile))
+        assertArrayEquals(original, File(restoredFile.path + ".v7-original").readBytes())
+        assertEquals("1/2", store.read(restoredFile)!!.widgets.single().toMathWidget().geoObjects.single().metadata!!
+            .calculationFor("1/3+1/6")!!.value!!.plainText())
     }
 
     @Test

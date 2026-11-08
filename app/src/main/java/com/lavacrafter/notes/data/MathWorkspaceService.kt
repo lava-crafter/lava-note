@@ -16,12 +16,12 @@ internal class MathWorkspaceService(
     private val branchMathEmbedStore: BranchMathEmbedStore,
     private val documentLoader: NoteDocumentLoader,
 ) {
-    fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): NotePreviewContent {
+    fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): NotePreviewContent = sharedContentStore.mathTransaction(noteId) {
         val pages = branchPageContentStore.loadPageContents(noteId, branchId)
         val resolvedWidgets = resolveMathEmbedWidgets(widgets.map { it.withResolvedNotePageIdentity(pages) })
         sharedContentStore.writeMathWorkspaceWidgets(noteId, resolvedWidgets)
         branchMathEmbedStore.writeWidgets(noteId, branchId, resolvedWidgets)
-        return NotePreviewContent(
+        return@mathTransaction NotePreviewContent(
             strokes = strokeBranchStore.readMergedStrokes(noteId, branchId),
             pageContents = pages,
             mathWidgets = resolvedWidgets,
@@ -33,7 +33,7 @@ internal class MathWorkspaceService(
         branchId: String,
         pageIds: Set<Long>,
         widgets: List<MathWidget>,
-    ): NotePreviewContent {
+    ): NotePreviewContent = sharedContentStore.mathTransaction(noteId) {
         val pages = branchPageContentStore.loadPageContents(noteId, branchId)
         val validPageIds = pageIds.intersect(pages.mapTo(hashSetOf(), PageContentData::pageId))
         val existing = branchMathEmbedStore.readWidgets(noteId, branchId)
@@ -42,7 +42,7 @@ internal class MathWorkspaceService(
                 .filter { it.isRenderableOnMainNote() && it.notePageId in validPageIds }
         // The Canvas has only a subset of the note in memory. Resolve embeds against the
         // note-owned workspace, but never replace another page (or workspace) with that subset.
-        return saveMathWidgets(noteId, branchId, sharedContentStore.readMathWorkspaceWidgets(noteId) + merged)
+        return@mathTransaction saveMathWidgets(noteId, branchId, sharedContentStore.readMathWorkspaceWidgets(noteId) + merged)
     }
 
     fun loadMathWidgets(noteId: Long, branchId: String): List<MathWidget> =
@@ -132,7 +132,7 @@ internal class MathWorkspaceService(
         branchId: String,
         pageIndex: Int,
         widgets: List<MathWidget>,
-    ): NotePreviewContent {
+    ): NotePreviewContent = sharedContentStore.mathTransaction(noteId) {
         val pages = branchPageContentStore.loadPageContents(noteId, branchId)
         val pageId = pages.getOrNull(pageIndex)?.pageId
         val existingBranchWidgets = branchMathEmbedStore.readWidgets(noteId, branchId)
@@ -140,7 +140,7 @@ internal class MathWorkspaceService(
             if (pageId != null) widget.notePageId == pageId else widget.notePageIndexForCanvas() == pageIndex
         } + widgets.map { it.withResolvedNotePageIdentity(pages) }
         branchMathEmbedStore.writeWidgets(noteId, branchId, mergedBranchWidgets)
-        return NotePreviewContent(
+        return@mathTransaction NotePreviewContent(
             strokes = strokeBranchStore.readMergedStrokes(noteId, branchId),
             pageContents = pages,
             mathWidgets = resolveMathEmbedWidgets(mergedBranchWidgets),

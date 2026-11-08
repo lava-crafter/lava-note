@@ -171,32 +171,41 @@ class MathWorkspaceRepositoryTest {
             val materialized = session.updateDemand(demand)
             val loaded = materialized.readyPages.single().mathWidgets
             assertEquals(2, loaded.size)
-            assertTrue(loaded.all { it.geoObjects == listOf(point) && !it.embedSourceMissing })
+            assertTrue(loaded.all { it.geoObjects.geometryOnly() == listOf(point) && !it.embedSourceMissing })
             assertTrue(loaded[0].id != loaded[1].id)
             assertTrue(loaded.all { it.isRenderableOnMainNote() })
             assertFalse(RectF.intersects(loaded[0].bounds, loaded[1].bounds))
             assertTrue(loaded[0].contentViewport != loaded[1].contentViewport)
             val canvasState = CanvasDocumentState()
             canvasState.applyMaterialization(materialized)
-            assertEquals(listOf(point), canvasState.currentMainNoteMathWidgets()[0].geoObjects)
-            assertEquals(listOf(point), canvasState.currentMainNoteMathWidgets()[1].geoObjects)
+            assertEquals(listOf(point), canvasState.currentMainNoteMathWidgets()[0].geoObjects.geometryOnly())
+            assertEquals(listOf(point), canvasState.currentMainNoteMathWidgets()[1].geoObjects.geometryOnly())
             val addedPoint = GeoObject.Point(4.0, 5.0)
             repository.saveMathWorkspaceWidgets(
                 noteId, workspacePage.workspaceId, workspacePage.workspacePageId,
                 listOf(MathWidget(id = 101L, geoObjects = listOf(point, addedPoint), storageRole = MathWidgetStorageRole.WORKSPACE)),
             )
             assertTrue(session.loadPagesForAggregate(setOf(page.pageId)).single().mathWidgets.all {
-                it.geoObjects == listOf(point)
+                it.geoObjects.geometryOnly() == listOf(point)
             })
             val afterSourceEdit = session.refreshMathWidgets(setOf(page.pageId)).single().mathWidgets
             assertEquals(2, afterSourceEdit.size)
-            assertTrue(afterSourceEdit.all { it.geoObjects == listOf(point, addedPoint) && !it.embedSourceMissing })
+            assertTrue(afterSourceEdit.all { it.geoObjects.geometryOnly() == listOf(point, addedPoint) && !it.embedSourceMissing })
             assertTrue(session.updateDemand(demand).readyPages.single().mathWidgets.all {
-                it.geoObjects == listOf(point, addedPoint)
+                it.geoObjects.geometryOnly() == listOf(point, addedPoint)
             })
             assertEquals(1, repository.loadMathWorkspaceWidgets(noteId, workspacePage.workspaceId, workspacePage.workspacePageId).size)
         } finally {
             session.close()
         }
     }
+    private fun List<GeoObject>.geometryOnly() = map { shape ->
+        when (shape) {
+            is GeoObject.Point -> shape.copy(metadata = null)
+            is GeoObject.LineSegment -> shape.copy(metadata = null)
+            is GeoObject.Circle -> shape.copy(metadata = null)
+            is GeoObject.FunctionGraph -> shape.copy(metadata = null)
+        }
+    }
+
 }

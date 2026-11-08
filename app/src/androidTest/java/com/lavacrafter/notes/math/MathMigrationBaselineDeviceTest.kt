@@ -42,7 +42,50 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class MathMigrationBaselineDeviceTest {
     @Test
-    fun archivedV7SourceAndBranchPlacementsRestoreAndExportWithoutEditor() = runBlocking {
+    fun actualArchivedV7FixtureRetainsOriginalBytesAndStableIdsOnFirstSave() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val base = instrumentation.targetContext
+        val scratch = File(base.cacheDir, "math-p5c-v7-${UUID.randomUUID()}").apply { mkdirs() }
+        val isolated = isolatedContext(base, scratch)
+        val files = NoteContentFileStore(isolated)
+        val noteId = 7001L
+        val directory = files.noteDir(noteId).apply { mkdirs() }
+        try {
+            ZipInputStream(instrumentation.context.assets.open("math-migration/legacy-v7-fixture.zip")).use { zip ->
+                var entry = zip.nextEntry
+                while (entry != null) {
+                    val target = File(directory, entry.name).canonicalFile
+                    require(target.path.startsWith(directory.canonicalPath + File.separator))
+                    target.parentFile!!.mkdirs()
+                    target.outputStream().use { zip.copyTo(it) }
+                    zip.closeEntry(); entry = zip.nextEntry
+                }
+            }
+            val source = files.mathSnapshotFile(noteId)
+            val original = source.readBytes()
+            assertEquals(7, readSnapshot(source).version)
+            val repository = NoteContentRepository(isolated, StrokeManager())
+            val workspace = repository.loadMathWorkspaces(noteId).first()
+            val pages = repository.loadMathWorkspacePages(noteId, workspace.workspaceId)
+            val widgets = repository.loadMathWorkspaceWidgets(noteId, workspace.workspaceId, pages.first().workspacePageId)
+            val ids = widgets.flatMap { it.geoObjects }.map { requireNotNull(it.metadata).id }
+            assertEquals(ids.size, ids.distinct().size)
+            assertTrue(widgets.flatMap { it.geoObjects }.all { it.metadata!!.approximateCoordinates })
+            org.junit.Assert.assertArrayEquals(original, source.readBytes())
+            repository.saveMathWorkspaceWidgets(noteId, workspace.workspaceId, pages.first().workspacePageId, widgets)
+            assertEquals(8, readSnapshot(source).version)
+            org.junit.Assert.assertArrayEquals(original, File(source.path + ".v7-original").readBytes())
+            assertEquals(ids, repository.loadMathWorkspaceWidgets(noteId, workspace.workspaceId, pages.first().workspacePageId)
+                .flatMap { it.geoObjects }.map { it.metadata!!.id })
+            val artifacts = File(base.getExternalFilesDir(null), "plugin-p5c").apply { mkdirs() }
+            File(artifacts, "v7-migration.json").writeText(JSONObject().put("api", 24).put("from", 7).put("to", 8)
+                .put("retainedSha256", sha256(File(source.path + ".v7-original"))).put("originalBytes", original.size)
+                .put("objectIds", JSONArray(ids)).put("stableAfterSave", true).toString(2))
+        } finally { scratch.deleteRecursively() }
+    }
+
+    @Test
+    fun sourceAndBranchPlacementsRestoreAndExportWithoutEditor() = runBlocking {
         val base = InstrumentationRegistry.getInstrumentation().targetContext
         val scratch = File(base.cacheDir, "math-plugin-p0-${UUID.randomUUID()}").apply { mkdirs() }
         val artifacts = File(base.getExternalFilesDir(null), "test-artifacts/math-plugin-p0-${System.currentTimeMillis()}")
@@ -94,13 +137,13 @@ class MathMigrationBaselineDeviceTest {
                 listOf(embed.copy(notePageId = copiedPage.pageId, bounds = RectF(80f, 80f, 480f, 480f))))
 
             val sourceSnapshot = readSnapshot(store.mathSnapshotFile(noteId))
-            assertEquals(7, sourceSnapshot.version)
+            assertEquals(8, sourceSnapshot.version)
             assertEquals(2, sourceSnapshot.workspacePages.size)
             val noteDir = store.noteDir(noteId)
             val hashes = noteDir.walkTopDown().filter(File::isFile).associate {
                 it.relativeTo(noteDir).invariantSeparatorsPath to sha256(it)
             }
-            val archive = File(artifacts, "legacy-v7-fixture.zip")
+            val archive = File(artifacts, "workspace-fixture.zip")
             ZipOutputStream(archive.outputStream()).use { zip ->
                 hashes.keys.sorted().forEach { relative ->
                     zip.putNextEntry(ZipEntry(relative))
