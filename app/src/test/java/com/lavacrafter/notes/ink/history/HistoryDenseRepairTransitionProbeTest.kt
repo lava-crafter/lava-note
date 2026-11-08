@@ -19,7 +19,6 @@ import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
 import org.junit.Assert.assertEquals
-import org.junit.Ignore
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -46,6 +45,8 @@ class HistoryDenseRepairTransitionProbeTest {
     @Volatile private var rasterDelayMs = 0L
     private var useAllocator = false
     private var rasterTarget: Float? = null
+    /** Non-empty HIGH tiles for which this returns true fail to raster, so they stay missing. */
+    @Volatile private var failInkTile: ((HistoryHighKey) -> Boolean)? = null
     private val tileDoc get() = 512f / scale
 
     private val recorder = com.lavacrafter.notes.performance.CanvasMeasurementRecorder(
@@ -81,7 +82,8 @@ class HistoryDenseRepairTransitionProbeTest {
                 b != null && b.intersects(request.renderDocumentRect)
             }
             val ids = request.page.strokesById.keys
-            if (!any) HistoryRasterResult.Success(null, ids) else {
+            if (any && (request.key as? HistoryHighKey)?.let { failInkTile?.invoke(it) } == true) HistoryRasterResult.Failure
+            else if (!any) HistoryRasterResult.Success(null, ids) else {
                 val bitmap = Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888)
                 bitmap.eraseColor(Color.argb(128, 0, 0, 255))
                 HistoryRasterResult.Success(bitmap, ids)
@@ -159,6 +161,11 @@ class HistoryDenseRepairTransitionProbeTest {
         try { renderer.render(Canvas(bitmap), current) {} } finally { bitmap.recycle() }
     }
 
+    private fun Harness.frameBitmap(): Bitmap {
+        val px = viewPx ?: Size((pageWidth * scale).toInt(), (pageHeight * scale).toInt())
+        return Bitmap.createBitmap(px.width, px.height, Bitmap.Config.ARGB_8888).also { renderer.render(Canvas(it), current) {} }
+    }
+
     private fun Harness.edit(toRemove: List<Stroke>) {
         data.strokes.removeAll(toRemove.toSet())
         current = current.copy(contentRevision = data.contentRevision, sceneGeneration = current.sceneGeneration + 1,
@@ -226,14 +233,12 @@ class HistoryDenseRepairTransitionProbeTest {
     }
 
     /** Device-like geometry: page 595x842 at scale 1.952, so tile edges fall on fractional document units. */
-    @Ignore("Phase 8B open defect (investigation 2026-11-07): when a removal leaves the dirty HIGH tile empty at a fractional scale, its fallback sources are never retired; remove @Ignore when fixed")
     @Test
     fun fractionalScaleSweepWithFramesBetweenEdits() {
         scale = 1.952f; viewScale = 1.952f; pageWidth = 595; pageHeight = 842
         sweepWithFramesBetweenEditsThenSettles()
     }
 
-    @Ignore("Phase 8B open defect (investigation 2026-11-07): when a removal leaves the dirty HIGH tile empty at a fractional scale, its fallback sources are never retired; remove @Ignore when fixed")
     @Test
     fun fractionalScaleSweepWithoutWaitingForRaster() {
         scale = 1.952f; viewScale = 1.952f; pageWidth = 595; pageHeight = 842
@@ -306,6 +311,85 @@ class HistoryDenseRepairTransitionProbeTest {
         } finally { rasterDelayMs = 0; h.renderer.close(); h.background.close() }
     }
 
+    /**
+     * Phase 8B §16: the device opens the dense fixture at raster scale 1.0 (2x2 HIGH grid, device `requestedScale` 1)
+     * and only then settles on the 1.952 grid, so the pre-edit state holds coarse HIGH tiles next to the 12 target
+     * tiles, three of which are empty (the fixture has ink in a small part of the page). Window data: after the
+     * erase the two coarse tiles (0,1) and (1,1) stay fallback sources, `remainingRects=1` each.
+     */
+    private fun coarseOpenThenZoomThenErase(): Harness {
+        deviceFixture = true
+        scale = 1f; viewScale = 1f; pageWidth = 595; pageHeight = 842
+        viewport = null; viewPx = null
+        val h = harness()
+        h.renderer.prepare(h.current)
+        assertEquals(true, eventually(15_000) { !h.renderer.hasPendingPrefetchWork() })
+        h.renderer.prepare(h.current)
+        h.frame()
+        h.describe("coarse-open")
+        deviceConfig()
+        h.current = state(h.data, h.background).copy(sceneGeneration = h.current.sceneGeneration + 1)
+        h.renderer.prepare(h.current)
+        assertEquals(true, eventually(15_000) { !h.renderer.hasPendingPrefetchWork() })
+        h.frames(300, "zoomed")
+        // No edit yet: the coarse sources under the empty bottom row must already be retired.
+        assertEquals(emptySet<HistoryHighKey>(), h.coordinator.highPresentation().fallbackKeys)
+        rasterDelayMs = 20
+        val victims = h.strokesAtSpots(0..2, 1)
+        val first = victims.take(victims.size * 2 / 3)
+        val second = victims.drop(first.size)
+        h.edit(first); h.frames(80, "editA+80ms")
+        h.edit(second); h.frames(150, "editB+150ms")
+        h.frames(400, "editB+550ms")
+        h.frames(800, "editB+1350ms")
+        return h
+    }
+
+    @Test
+    fun deviceLikeCoarseOpenThenZoomedDenseRepairFinishes() {
+        val h = coarseOpenThenZoomThenErase()
+        try {
+            assertEquals(HistoryMutationKind.NONE, h.coordinator.mutationTransitionKind())
+        } finally { rasterDelayMs = 0; h.renderer.close(); h.background.close() }
+    }
+
+    /**
+     * Phase 8B C4 safety: an empty current tile owns only its own pixels. The coarse 1.0 source (0,1) overlaps the
+     * empty bottom row AND the 1.952 tile (0,2), which never rasters here. The source must stay a fallback and keep
+     * painting under the missing tile, while it must not paint under the empty tiles (they are exact and blank).
+     * Document point -> screen: x = (x - viewport.left) * viewScale, y = (y - viewport.top) * viewScale.
+     */
+    @Test
+    fun emptyCurrentTilesOwnOnlyTheirPixelsAndKeepCoarseSourcesAliveUnderMissingTiles() {
+        deviceFixture = true
+        scale = 1f; viewScale = 1f; pageWidth = 595; pageHeight = 842
+        viewport = null; viewPx = null
+        val h = harness()
+        try {
+            h.renderer.prepare(h.current)
+            assertEquals(true, eventually(15_000) { !h.renderer.hasPendingPrefetchWork() })
+            h.renderer.prepare(h.current)
+            h.frame()
+            deviceConfig()
+            failInkTile = { it.scaleBucket.rasterScale > 1.5f && it.tileX == 0 && it.tileY == 2 }
+            h.current = state(h.data, h.background).copy(sceneGeneration = h.current.sceneGeneration + 1)
+            h.renderer.prepare(h.current)
+            h.frames(1_500)
+            val coarse = h.coordinator.highPresentation().fallbackKeys.filter {
+                it.scaleBucket.rasterScale < 1.5f && it.tileX == 0 && it.tileY == 1 }
+            assertEquals("the coarse source under the missing tile must stay a fallback", 1, coarse.size)
+            val emptyKeys = h.coordinator.highPresentation().currentKeys.filter { h.coordinator.getHigh(it)?.bitmap == null }
+            assertEquals("the bottom row is cached as empty", 3, emptyKeys.size)
+            val bitmap = h.frameBitmap()
+            try {
+                fun alphaAt(x: Float, y: Float) = bitmap.getPixel(
+                    ((x + 387.0094f) * 1.8699524f).toInt(), ((y + 13.63671f) * 1.8699524f).toInt()) ushr 24
+                assertEquals("under the missing tile the coarse source keeps painting", true, alphaAt(100f, 600f) > 0)
+                assertEquals("under an empty current tile nothing is painted", 0, alphaAt(100f, 820f))
+            } finally { bitmap.recycle() }
+        } finally { failInkTile = null; h.renderer.close(); h.background.close() }
+    }
+
     @Test
     fun deviceLikeWithSharedRasterTargetAndAllocator() {
         deviceConfig(); useAllocator = true; rasterTarget = 1.952f
@@ -315,18 +399,20 @@ class HistoryDenseRepairTransitionProbeTest {
     private fun pendingRecords() = (recorder.snapshot()["tasks"] as List<*>).filterIsInstance<Map<*, *>>()
         .filter { it["stage"] == "transition-pending" }
 
-    /** The §15 diagnostic must name why a stuck transition is stuck (stuck case = the ignored fractional repro). */
+    /**
+     * The §15 diagnostic must name why a transition is still pending. The stuck case is a repair raster that has not
+     * landed yet (the former stuck repro, fractional scale with an emptied dirty tile, finishes since C4).
+     */
     @Test
-    fun transitionPendingDiagnosticDescribesTheStuckFallbackSources() {
-        scale = 1.952f; viewScale = 1.952f; pageWidth = 595; pageHeight = 842
+    fun transitionPendingDiagnosticDescribesThePendingFallbackSources() {
         val h = harness()
         try {
             h.renderer.prepare(h.current)
             assertEquals(true, eventually { !h.renderer.hasPendingPrefetchWork() })
             h.renderer.prepare(h.current)
             h.frame()
-            h.data.strokes.filter { it.id in 1..6 }.forEach { h.edit(listOf(it)) }
-            assertEquals(true, eventually { !h.renderer.hasPendingPrefetchWork() })
+            rasterDelayMs = 400
+            h.edit(listOf(h.data.strokes.first { it.id == 1 }))
             repeat(3) { h.renderer.prepare(h.current); h.frame() }
             val records = pendingRecords()
             records.forEach { println("PENDING " + it.filterKeys { k -> k !in setOf("layer", "ownerId", "taskId", "bytes", "workClass") }) }
@@ -336,7 +422,8 @@ class HistoryDenseRepairTransitionProbeTest {
             assertEquals(true, (last["fallbackHigh"] as Int) >= 1)
             assertEquals(1, last["continuityBase"])
             assertEquals(true, (last["fallbackStates"] as List<*>).isNotEmpty())
-        } finally { h.renderer.close(); h.background.close() }
+            assertEquals(true, (last["undisplayed"] as List<*>).isNotEmpty())
+        } finally { rasterDelayMs = 0; h.renderer.close(); h.background.close() }
     }
 
     @Test

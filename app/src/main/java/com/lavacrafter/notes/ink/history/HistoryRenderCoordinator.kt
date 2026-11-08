@@ -389,6 +389,15 @@ internal class HistoryRenderCoordinator(
             val dirty = if (mutationTransitionKind.isRemovalRepair)
                 demand.mutationDirtyBoundsByPageId[token.page.pageId].orEmpty() else emptyList()
             val target = coverageTargetScaleLocked(demand)
+            // A committed current HIGH tile cached as empty (no ink reaches it) draws nothing, so it never yields a proven
+            // draw, yet it covers its region as exactly as a drawn tile: the tile is current-content and exact, the draw
+            // selection already lets it own its pixels (the renderer reads the same committed set), and canFinish below
+            // already accepts it as done. Without this a coarser source whose footprint overlaps an empty tile is never
+            // replaced and the repair transition never ends (Phase 8B C4).
+            fun emptyCurrentRegions(sourceScale: Float): List<HistoryRect> = committedHighKeys.mapNotNull { key ->
+                if (key.pageIdentity != token.page) return@mapNotNull null
+                highCache.get(key)?.takeIf { it.bitmap == null && it.renderScale + 1e-6f >= sourceScale }?.coreDocumentRect
+            }
             fun replaced(key: HistoryRasterKey): Boolean {
                 if (key in successful || !key.pageIdentity.sameStablePage(token.page)) return false
                 val snapshot = when (key) {
@@ -407,7 +416,7 @@ internal class HistoryRenderCoordinator(
                     }
                     if (replacementSnapshot == null || replacementSnapshot.renderScale + 1e-6f < sourceScale)
                         emptyList() else draw.regions
-                }
+                } + emptyCurrentRegions(sourceScale)
                 val remaining = remainingHistoryRects(safe.rects, replacements)
                 return remaining.exact && remaining.rects.isEmpty()
             }
@@ -459,7 +468,7 @@ internal class HistoryRenderCoordinator(
                         }
                         if (replacement == null || replacement.renderScale + 1e-6f <
                             minOf(snapshot.renderScale, target ?: snapshot.renderScale)) emptyList() else draw.regions
-                    }
+                    } + emptyCurrentRegions(minOf(snapshot.renderScale, target ?: snapshot.renderScale))
                     val remaining = remainingHistoryRects(safe.rects, replacements)
                     return "${label(key)}:scale=${snapshot.renderScale},drawnNow=${key in successful}," +
                         "safeExact=${safe.exact},remainingExact=${remaining.exact},remainingRects=${remaining.rects.size}," +

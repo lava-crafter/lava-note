@@ -426,6 +426,14 @@ internal class BaseHighInkHistoryRenderer(
                 .mapNotNull(coordinator::getHigh).filter { it.isDrawable &&
                     (dirty.none(it.coreDocumentRect::intersects) ||
                         it.renderScale + HistoryTileQualityContract.DENSITY_EPSILON >= (demand?.minimumRepairScale ?: 0f)) }
+            // Empty current tiles own their pixels in the draw selection (see highDraws) but never draw, so they stay
+            // out of currentRects / allRects: the BASE exclusions follow the actual draws only.
+            val emptyCurrent = presentation.currentKeysFor(page.identity.pageId)
+                .filter { it.pageIdentity.sameStablePage(page.identity) &&
+                    it.coreDocumentRectOrNull()?.intersects(viewport) == true }
+                .mapNotNull(coordinator::getHigh).filter { it.isCurrentEmpty(page.identity) &&
+                    (dirty.none(it.coreDocumentRect::intersects) ||
+                        it.renderScale + HistoryTileQualityContract.DENSITY_EPSILON >= (demand?.minimumRepairScale ?: 0f)) }
             val fallback = presentation.fallbackKeysFor(page.identity.pageId)
                 .filter { it.pageIdentity.sameStablePage(page.identity) &&
                     it.coreDocumentRectOrNull()?.intersects(viewport) == true }
@@ -442,7 +450,7 @@ internal class BaseHighInkHistoryRenderer(
                 base.renderScale + HistoryTileQualityContract.DENSITY_EPSILON >= (demand?.minimumRepairScale ?: 0f)) {
                 confirmationPlan(base, page, viewport, currentRects, dirty)
             }
-            highDraws(current, fallback, dirty, page.identity, targetScale = demand?.takeIf {
+            highDraws(current + emptyCurrent, fallback, dirty, page.identity, targetScale = demand?.takeIf {
                 presentation.mutationKind == HistoryMutationKind.NONE && it.mutationKind == HistoryMutationKind.NONE
             }?.targetHighBucket?.rasterScale).forEach { draw ->
                 confirmationPlan(draw.snapshot, page, viewport, draw.excluded, null)
@@ -1040,6 +1048,10 @@ internal class BaseHighInkHistoryRenderer(
     /**
      * Highest content-valid density owns each pixel, not the requested/current bucket, unless a
      * target is given: then the closest tile at or above it does ([historyCoverageOrder]).
+     *
+     * A current-content tile cached as empty (no bitmap: no ink reaches it) owns its pixels too, but draws
+     * nothing and is never returned. Without that, a coarser source whose footprint overlaps an empty tile
+     * keeps a "contribution" there, is drawn every frame and can never be proven replaced (Phase 8B C4).
      */
     private fun highDraws(current: List<HistoryBitmapSnapshot<HistoryHighKey>>,
                           fallback: List<HistoryBitmapSnapshot<HistoryHighKey>>,
@@ -1047,7 +1059,8 @@ internal class BaseHighInkHistoryRenderer(
                            viewport: HistoryRect = preparedViewport ?: page.documentRect,
                            targetScale: Float? = null): List<HighDraw> {
         val claimed = mutableListOf<HistoryRect>()
-        return (current + fallback).distinctBy { it.key }.filter { it.isDrawable }
+        return (current + fallback).distinctBy { it.key }
+            .filter { it.isDrawable || it.isCurrentEmpty(page) }
             .sortedWith(historyCoverageOrder(targetScale)
                 .thenByDescending { it.key.pageIdentity == page })
              .mapNotNull { snapshot ->
@@ -1060,9 +1073,13 @@ internal class BaseHighInkHistoryRenderer(
                 var safe = listOf(snapshot.coreDocumentRect)
                 invalid.forEach { cut -> safe = safe.flatMap { rect -> subtract(rect, cut) } }
                 claimed += safe
-                draw
+                draw.takeIf { snapshot.isDrawable }
             }
     }
+
+    /** Cached, current-content raster that produced no pixels: the tile is exact and blank. */
+    private fun HistoryBitmapSnapshot<HistoryHighKey>.isCurrentEmpty(page: HistoryPageIdentity): Boolean =
+        bitmap == null && key.pageIdentity == page
 
     private fun subtract(rect: HistoryRect, cut: HistoryRect): List<HistoryRect> {
         val overlap = rect.intersection(cut) ?: return listOf(rect)
