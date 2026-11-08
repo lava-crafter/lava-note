@@ -12,10 +12,13 @@ import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import java.io.File
+import java.util.Collections
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -39,6 +42,13 @@ class StorageBaselineDeviceTest {
     private val noteIds = mutableListOf<Long>()
     private val branch = DEFAULT_NOTE_BRANCH_ID
 
+    /** Set while the concurrent probe stroke writes, so its writes are kept out of the op's counts. */
+    private val probeWriting = ThreadLocal<Boolean>()
+
+    /** Fresh id per probe stroke, so every probe adds a stroke instead of replacing an earlier one. */
+    private var nextProbeStrokeId = 900_000
+    private var nextChunkedLine = 0
+
     @Before
     fun setUp() {
         strokeManager = StrokeManager()
@@ -50,10 +60,20 @@ class StorageBaselineDeviceTest {
         noteIds.forEach(fileStore::deleteNoteFiles)
     }
 
+    /**
+     * One JSON object per logical line. logcat cuts a message at about 4 KB, so longer lines go out
+     * as `~<id>:<part>/<parts>:<text>` pieces that run_storage_baseline.sh joins back together.
+     */
     private fun emit(kind: String, vararg fields: Pair<String, Any?>) {
         val body = (listOf("kind" to kind, "device" to Build.MODEL, "sdk" to Build.VERSION.SDK_INT) + fields)
-            .joinToString(",", "{", "}") { (k, v) -> "\"$k\":" + if (v is Number || v is Boolean) v.toString() else "\"${v.toString().replace("\"", "'").replace("\n", " | ")}\"" }
-        Log.i("STORAGE_BASELINE", body)
+            .joinToString(",", "{", "}") { (k, v) -> "\"$k\":" + if (v is Number || v is Boolean) v.toString() else "\"${v.toString().replace("\\", "/").replace("\"", "'").replace("\n", " | ")}\"" }
+        if (body.length <= LOG_CHUNK) {
+            Log.i(TAG, body)
+            return
+        }
+        val id = nextChunkedLine++
+        val parts = body.chunked(LOG_CHUNK)
+        parts.forEachIndexed { index, part -> Log.i(TAG, "~$id:$index/${parts.size}:$part") }
     }
 
     private suspend fun newNote(): Long {
@@ -198,9 +218,13 @@ class StorageBaselineDeviceTest {
     private fun fileTree(dir: File): String =
         dir.walkTopDown().filter { it.isFile }.joinToString(";") { it.relativeTo(dir).path + ":" + it.length() }
 
-    private class Recorder : StorageWriteObserver {
-        val events = mutableListOf<StorageWriteEvent>()
-        override fun onEvent(event: StorageWriteEvent) { events += event }
+    /** Events arrive from the operation's and the probe stroke's I/O threads at the same time. */
+    private class Recorder(private val probeWriting: ThreadLocal<Boolean>) : StorageWriteObserver {
+        val events: MutableList<StorageWriteEvent> = Collections.synchronizedList(mutableListOf())
+        val probeEvents: MutableList<StorageWriteEvent> = Collections.synchronizedList(mutableListOf())
+        override fun onEvent(event: StorageWriteEvent) {
+            if (probeWriting.get() == true) probeEvents += event else events += event
+        }
     }
 
     private suspend fun measure(
@@ -214,7 +238,7 @@ class StorageBaselineDeviceTest {
         operation: suspend (Int) -> Unit,
     ) {
         repeat(repeats) { round ->
-            val recorder = Recorder()
+            val recorder = Recorder(probeWriting)
             StorageWriteProbe.observer = recorder
             var opMs = 0.0
             var stallMs = -1.0
@@ -229,7 +253,11 @@ class StorageBaselineDeviceTest {
                     delay(8)
                     if (job.isActive) {
                         val t0 = System.nanoTime()
-                        repository.appendMutations(noteId, listOf(BranchNoteMutation(branch, OpType.ADD, strokeAt(900_000 + round + pages * 10, probePage, 30f))))
+                        val probe = strokeAt(nextProbeStrokeId++, probePage, 30f)
+                        // The context element follows the call onto whichever IO thread does the write.
+                        withContext(probeWriting.asContextElement(true)) {
+                            repository.appendMutations(noteId, listOf(BranchNoteMutation(branch, OpType.ADD, probe)))
+                        }
                         stallMs = (System.nanoTime() - t0) / 1e6
                     }
                     job.await()
@@ -237,14 +265,15 @@ class StorageBaselineDeviceTest {
             } finally {
                 StorageWriteProbe.observer = null
             }
-            val done = recorder.events.filter { it.phase == StorageWritePhase.AFTER && it.kind != StorageWriteKind.DELETE_TREE }
+            val done = recorder.events.toList().filter { it.phase == StorageWritePhase.AFTER && !it.kind.isDeletion }
+            val probeWrites = recorder.probeEvents.toList().count { it.phase == StorageWritePhase.AFTER && !it.kind.isDeletion }
             val untouched = done.count { e ->
                 allPageIds.filter { it !in touchedPageIds }.any { "/pages/$it/" in e.file.path }
             }
             emit(
                 "op", "op" to label, "pages" to pages, "round" to round, "ms" to opMs, "concurrentStrokeStallMs" to stallMs,
                 "writes" to done.size, "bytes" to done.sumOf { it.bytes }, "fsyncs" to done.sumOf { it.fsyncs },
-                "untouchedPageShardWrites" to untouched,
+                "untouchedPageShardWrites" to untouched, "probeStrokeWritesExcluded" to probeWrites,
             )
         }
     }
@@ -306,5 +335,10 @@ class StorageBaselineDeviceTest {
                 )
             }
         }
+    }
+
+    private companion object {
+        const val TAG = "STORAGE_BASELINE"
+        const val LOG_CHUNK = 3000
     }
 }

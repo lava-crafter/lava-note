@@ -36,7 +36,10 @@ internal object KnownStorageIssues {
         }
     }
 
-    /** Same, for a set of divergences found by a crash/model run, each tagged with its issue. */
+    /**
+     * Same, for a set of divergences found by a crash/model run, each tagged with its issue. Pair it
+     * with [expectAllReproduced] so an open issue the run stops hitting is noticed too.
+     */
     fun expectOnly(observed: Map<String, List<String>>, context: String) {
         val unexpected = observed.filterKeys { it !in OPEN }
         if (unexpected.isNotEmpty()) {

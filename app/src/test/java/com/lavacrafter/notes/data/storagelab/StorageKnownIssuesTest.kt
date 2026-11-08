@@ -176,6 +176,22 @@ class StorageKnownIssuesTest {
         start.dispose()
     }
 
+    // --- A6 ------------------------------------------------------------------------------------
+
+    /**
+     * The crash matrix shows what A6 costs (power-loss divergences); this pins the cause, so the
+     * fsync fix flips a test even if the matrix scripts stop hitting the window.
+     */
+    @Test
+    fun a6_appendedRecordsAreFsyncedBeforeTheBatchIsAcknowledged() {
+        val page = PageContentData(pageId = lab.observe().pages.first(), pageIndex = 0)
+        val (_, stats) = lab.recording { runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, page))) } }
+        val appends = stats.events.filter { it.kind == StorageWriteKind.APPEND && it.phase == StorageWritePhase.AFTER }
+        assertTrue("a stroke batch appends to the operation logs: ${stats.events}", appends.isNotEmpty())
+        val unsynced = appends.filter { it.fsyncs == 0 }.map { it.file.name }
+        expectInvariant("A6", unsynced.isEmpty()) { "log appends without fsync: $unsynced" }
+    }
+
     // --- A3 ------------------------------------------------------------------------------------
 
     @Test

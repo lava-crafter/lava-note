@@ -30,6 +30,8 @@ internal class MatrixResult(
     val script: Script,
     val eventCount: Int,
     val crashPoints: Int,
+    /** POWER_LOSS crash points whose image also undid a log truncation that was never fsynced. */
+    val truncationRollbacks: Int,
     val divergences: List<Divergence>,
     val baselineProblems: List<String>,
     val perOpStats: List<Pair<String, WriteStats>>,
@@ -52,6 +54,9 @@ internal class MatrixResult(
 internal class CrashMatrix(private val lab: StorageLab) {
     companion object {
         const val PROBE_STROKE_ID = 90_000
+
+        /** Divergences caused by a power cut undoing a log truncation that was never fsynced. */
+        const val TRUNCATE_ROLLBACK = "A6t"
     }
 
     fun run(
@@ -90,6 +95,7 @@ internal class CrashMatrix(private val lab: StorageLab) {
 
         val divergences = mutableListOf<Divergence>()
         var crashPoints = 0
+        var truncationRollbacks = 0
         val firstEventOfOp = eventsPerOp.runningFold(0) { acc, events -> acc + events.size }
         val allEvents = eventsPerOp.flatten()
         if (baselineProblems.isEmpty()) {
@@ -109,14 +115,29 @@ internal class CrashMatrix(private val lab: StorageLab) {
                     }
                     val image = injector.crashImage
                         ?: error("${script.name}: crash plan #$k never fired (non-deterministic replay?)")
-                    lab.restore(image)
+                    val found = mutableListOf<Divergence>()
+                    if (injector.rolledBackTruncation) truncationRollbacks++
+                    // A power cut that also undid a truncation: judge the lost appends alone first,
+                    // so only what the undone truncation adds on top is attributed to it.
+                    injector.appendsOnlyImage?.let { appendsOnly ->
+                        lab.restore(appendsOnly)
+                        appendsOnly.dispose()
+                        judge(script, opIndex, k, allEvents[k], kind, false, before[opIndex], after[opIndex], script.ops[opIndex], found)
+                    }
+                    if (found.isEmpty()) {
+                        lab.restore(image)
+                        judge(
+                            script, opIndex, k, allEvents[k], kind, injector.rolledBackTruncation,
+                            before[opIndex], after[opIndex], script.ops[opIndex], found,
+                        )
+                    }
                     image.dispose()
-                    judge(script, opIndex, k, allEvents[k], kind, before[opIndex], after[opIndex], script.ops[opIndex], divergences)
+                    divergences += found
                 }
             }
         }
         start.dispose()
-        return MatrixResult(script, allEvents.size, crashPoints, divergences, baselineProblems, perOpStats)
+        return MatrixResult(script, allEvents.size, crashPoints, truncationRollbacks, divergences, baselineProblems, perOpStats)
     }
 
     private suspend fun applyOp(repository: com.lavacrafter.notes.data.NoteContentRepository, op: Op, state: ModelState): ModelState =
@@ -134,13 +155,19 @@ internal class CrashMatrix(private val lab: StorageLab) {
         eventIndex: Int,
         event: StorageWriteEvent,
         kind: CrashKind,
+        /** True when the only difference from an already clean judgement is an undone truncation. */
+        rolledBackTruncation: Boolean,
         before: ModelState,
         after: ModelState,
         op: Op,
         out: MutableList<Divergence>,
     ) {
         fun report(issue: String, detail: String) {
-            out += Divergence(issue, script.name, opIndex, op.label, eventIndex, "${event.kind}/${event.phase}/${event.file.name}", kind, detail)
+            // A power cut that undid an unsynced log truncation is its own failure mode: the old
+            // records come back on top of the snapshot that already contains them.
+            val attributed = if (rolledBackTruncation) TRUNCATE_ROLLBACK else issue
+            val where = "${event.kind}/${event.phase}/${event.file.name}" + if (rolledBackTruncation) " +truncation-undone" else ""
+            out += Divergence(attributed, script.name, opIndex, op.label, eventIndex, where, kind, detail)
         }
         val recovered = lab.observe()
         if (!recovered.openable) {

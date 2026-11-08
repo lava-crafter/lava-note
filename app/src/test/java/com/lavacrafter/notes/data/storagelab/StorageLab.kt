@@ -14,6 +14,7 @@ import com.lavacrafter.notes.data.StorageWriteObserver
 import com.lavacrafter.notes.data.StorageWritePhase
 import com.lavacrafter.notes.data.StorageWriteProbe
 import com.lavacrafter.notes.data.StrokeBranchStore
+import com.lavacrafter.notes.data.isDeletion
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.manager.StrokePoint
@@ -44,7 +45,10 @@ internal enum class CrashKind {
     /** Process killed in the middle of the write: the last append / staged snapshot is cut short. */
     TORN_WRITE,
 
-    /** Power cut: appended bytes that were never fsynced are lost. */
+    /**
+     * Power cut: appended bytes that were never fsynced are lost, and a log truncation that was
+     * never fsynced is undone (the old records come back next to whatever replaced them).
+     */
     POWER_LOSS,
 }
 
@@ -56,23 +60,23 @@ internal data class WriteStats(
     private val noteDir: File,
 ) {
     private val completed = events.filter { it.phase == StorageWritePhase.AFTER }
-    val writes: Int get() = completed.count { it.kind != StorageWriteKind.DELETE_TREE }
+    val writes: Int get() = completed.count { !it.kind.isDeletion }
     val bytes: Long get() = completed.sumOf { it.bytes }
     val fsyncs: Int get() = completed.sumOf { it.fsyncs }
-    val deletes: Int get() = completed.count { it.kind == StorageWriteKind.DELETE_TREE }
+    val deletes: Int get() = completed.count { it.kind.isDeletion }
     fun count(kind: StorageWriteKind): Int = completed.count { it.kind == kind }
 
     /** Distinct files written, relative to the note directory. */
-    val files: Set<String> get() = completed.filter { it.kind != StorageWriteKind.DELETE_TREE }
+    val files: Set<String> get() = completed.filter { !it.kind.isDeletion }
         .mapTo(sortedSetOf()) { relative(it.file) }
 
     /** Writes that landed in [pageId]'s stroke/object/math shard (any generation). */
     fun shardWrites(pageId: Long): Int = completed.count {
-        it.kind != StorageWriteKind.DELETE_TREE && "/pages/$pageId/" in relative(it.file)
+        !it.kind.isDeletion && "/pages/$pageId/" in relative(it.file)
     }
 
     fun writesTo(filter: (String) -> Boolean): Int = completed.count {
-        it.kind != StorageWriteKind.DELETE_TREE && filter(relative(it.file))
+        !it.kind.isDeletion && filter(relative(it.file))
     }
 
     private fun relative(file: File): String = "/" + file.relativeToOrSelf(noteDir).path.removeSuffix(".new")
@@ -105,8 +109,26 @@ internal class CrashInjector(
         private set
     val fired: Boolean get() = crashImage != null
 
-    /** File -> bytes known to be on stable storage, for the power-loss model. */
-    private val durableLength = mutableMapOf<File, Long>()
+    /**
+     * For [CrashKind.POWER_LOSS] when the crash also undid a truncation that was never fsynced:
+     * the same power cut with every truncation kept (only unsynced appends lost). Comparing the
+     * two separates divergences caused by the truncation from those caused by lost appends.
+     */
+    var appendsOnlyImage: DiskImage? = null
+        private set
+    val rolledBackTruncation: Boolean get() = appendsOnlyImage != null
+
+    /** What a power cut leaves of a log file that has unsynced changes. */
+    private sealed interface Durable {
+        /** Only the first [length] bytes of the current file are on stable storage. */
+        data class Prefix(val length: Long) : Durable
+
+        /** The file was truncated without fsync; stable storage still holds [bytes]. */
+        class Content(val bytes: ByteArray) : Durable
+    }
+
+    /** Log files with changes that are not yet on stable storage, for the power-loss model. */
+    private val durable = mutableMapOf<File, Durable>()
 
     override fun onEvent(event: StorageWriteEvent) {
         if (fired) return
@@ -118,16 +140,31 @@ internal class CrashInjector(
         throw SimulatedCrash("simulated crash #$index ${event.kind} ${event.phase} ${event.file.name}")
     }
 
+    /**
+     * Snapshot installs, marker writes, deletes and renames are treated as durable once their
+     * AFTER event fires. Log appends and truncations are durable only when the event reports an
+     * fsync; until then the last durable contents are remembered here.
+     */
     private fun trackDurability(event: StorageWriteEvent) {
         val file = event.file
         when {
             event.kind == StorageWriteKind.APPEND && event.phase == StorageWritePhase.BEFORE ->
-                durableLength.getOrPut(file) { file.length() }
-            event.kind == StorageWriteKind.APPEND && event.phase == StorageWritePhase.AFTER && event.fsyncs > 0 ->
-                durableLength[file] = file.length()
-            event.kind == StorageWriteKind.TRUNCATE && event.phase == StorageWritePhase.AFTER ->
-                durableLength[file] = 0L
+                durable.getOrPut(file) { Durable.Prefix(file.length()) }
+            event.kind == StorageWriteKind.TRUNCATE && event.phase == StorageWritePhase.BEFORE ->
+                // Whatever was durable before the truncation is what a power cut brings back.
+                durable[file] = Durable.Content(durableBytes(file))
+            (event.kind == StorageWriteKind.APPEND || event.kind == StorageWriteKind.TRUNCATE) &&
+                event.phase == StorageWritePhase.AFTER && event.fsyncs > 0 ->
+                durable.remove(file)
+            event.kind.isDeletion && event.phase == StorageWritePhase.AFTER ->
+                durable.keys.removeAll { it == file || it.startsWith(file) }
         }
+    }
+
+    private fun durableBytes(file: File): ByteArray = when (val state = durable[file]) {
+        is Durable.Content -> state.bytes
+        is Durable.Prefix -> file.readBytes().copyOf(state.length.toInt())
+        null -> if (file.isFile) file.readBytes() else ByteArray(0)
     }
 
     private fun capture(event: StorageWriteEvent): DiskImage {
@@ -147,16 +184,35 @@ internal class CrashInjector(
                     RandomAccessFile(staged, "rw").use { it.setLength((event.bytes * plan.tornFraction).toLong()) }
                 }
             }
-            CrashKind.POWER_LOSS -> durableLength.forEach { (file, durable) ->
-                val copy = inImage(file)
-                if (copy.isFile && copy.length() > durable) RandomAccessFile(copy, "rw").use { it.setLength(durable) }
+            CrashKind.POWER_LOSS -> {
+                // Unsynced appends are lost; a truncated log keeps only what was fsynced after it (nothing).
+                durable.forEach { (file, state) ->
+                    val copy = inImage(file)
+                    val keep = if (state is Durable.Prefix) state.length else 0L
+                    if (copy.isFile && copy.length() > keep) RandomAccessFile(copy, "rw").use { it.setLength(keep) }
+                }
+                // Then undo the unsynced truncations themselves: the old records come back.
+                val undone = durable.filter { (file, state) ->
+                    val copy = inImage(file)
+                    state is Durable.Content && !(copy.isFile && copy.readBytes().contentEquals(state.bytes))
+                }
+                if (undone.isNotEmpty()) {
+                    val appendsOnly = Files.createTempDirectory(tmpParent.toPath(), "crash-appends").toFile()
+                    target.copyRecursively(appendsOnly, overwrite = true)
+                    appendsOnlyImage = DiskImage(appendsOnly)
+                    undone.forEach { (file, state) ->
+                        val copy = inImage(file)
+                        copy.parentFile?.mkdirs()
+                        copy.writeBytes((state as Durable.Content).bytes)
+                    }
+                }
             }
         }
         return DiskImage(target)
     }
 
-    /** True when this crash kind produces a state distinct from process death at [event]. */
     companion object {
+        /** True when this crash kind can produce a state distinct from process death at [event]. */
         fun appliesTo(kind: CrashKind, event: StorageWriteEvent): Boolean = when (kind) {
             CrashKind.PROCESS_DEATH, CrashKind.POWER_LOSS -> true
             CrashKind.TORN_WRITE ->

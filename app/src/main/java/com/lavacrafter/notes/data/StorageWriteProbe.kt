@@ -6,9 +6,11 @@ import java.io.File
  * Seam for measuring and fault-injecting the note storage write path (issue #141, PR1).
  *
  * Every durable write the storage layer performs — snapshot installs, log appends, log
- * truncations, marker files and tree deletions — reports a BEFORE and an AFTER event here.
- * Snapshot installs also report STAGED, the instant the new bytes are complete and fsynced
- * but not yet renamed over the target. Each event is a place where a process could die.
+ * truncations, marker files, file and tree deletions, and read-time snapshot recovery —
+ * reports a BEFORE and an AFTER event here. Snapshot installs also report STAGED, the instant
+ * the new bytes are complete and fsynced but not yet renamed over the target; a recovery
+ * reports STAGED after the unreadable target is removed and before the recovered file is
+ * renamed into place. Each event is a place where a process could die.
  *
  * Production never installs an observer, so the cost is one volatile read per write. The
  * probe changes no behavior: it neither retries nor swallows anything, and an exception
@@ -38,7 +40,17 @@ internal enum class StorageWriteKind {
 
     /** A directory tree deleted (transaction pruning, superseded generations, branch delete). */
     DELETE_TREE,
+
+    /** A single file deleted (page-store manifest on branch delete, leftover .bak/.tmp/.new files). */
+    DELETE_FILE,
+
+    /** Read-time recovery: a .new/.bak/.tmp snapshot renamed over its missing or unreadable target. */
+    RESTORE,
 }
+
+/** Kinds that remove data instead of writing it; they put no bytes on disk. */
+internal val StorageWriteKind.isDeletion: Boolean
+    get() = this == StorageWriteKind.DELETE_TREE || this == StorageWriteKind.DELETE_FILE
 
 internal enum class StorageWritePhase { BEFORE, STAGED, AFTER }
 

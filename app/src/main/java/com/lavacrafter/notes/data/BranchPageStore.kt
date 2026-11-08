@@ -428,7 +428,10 @@ internal class BranchPageStore(
     }
 
     fun delete(noteId: Long, branchId: String) {
-        fileStore.branchPageManifestFile(noteId, branchId).delete()
+        val manifestFile = fileStore.branchPageManifestFile(noteId, branchId)
+        if (manifestFile.exists()) {
+            StorageWriteProbe.bracket(StorageWriteKind.DELETE_FILE, manifestFile) { manifestFile.delete() }
+        }
         deleteTree(fileStore.branchPageShardsDir(noteId, branchId))
         deleteTree(fileStore.branchGlobalShardDir(noteId, branchId))
         deleteTree(fileStore.branchPageTransactionsDir(noteId, branchId))

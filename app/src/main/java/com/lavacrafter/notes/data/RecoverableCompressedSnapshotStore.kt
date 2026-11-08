@@ -152,13 +152,17 @@ internal class RecoverableCompressedSnapshotStore(private val proto: ProtoBuf) {
     }
 
     private fun restore(target: File, recovered: File) {
+        StorageWriteProbe.emit { StorageWriteEvent(StorageWriteKind.RESTORE, StorageWritePhase.BEFORE, target) }
         if (target.exists() && !target.delete()) throw IOException("Unable to replace unreadable snapshot ${target.name}")
+        // Target gone, recovered bytes not yet in place: the window a crash here would expose.
+        StorageWriteProbe.emit { StorageWriteEvent(StorageWriteKind.RESTORE, StorageWritePhase.STAGED, target) }
         if (!recovered.renameTo(target)) throw IOException("Unable to restore snapshot ${target.name}")
+        StorageWriteProbe.emit { StorageWriteEvent(StorageWriteKind.RESTORE, StorageWritePhase.AFTER, target) }
     }
 
     private fun cleanupLegacyRecoveryFiles(target: File) {
         listOf(File("${target.path}.bak"), File("${target.path}.tmp"), File("${target.path}.new"))
             .filter { it.exists() }
-            .forEach { it.delete() }
+            .forEach { file -> StorageWriteProbe.bracket(StorageWriteKind.DELETE_FILE, file) { file.delete() } }
     }
 }
