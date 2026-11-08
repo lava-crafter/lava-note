@@ -142,6 +142,7 @@ internal class BaseHighInkHistoryRenderer(
     override fun measurementDemandRevision(): Long = demand?.revision ?: 0L
     override fun measurementDemandPublishedAtNanos(): Long? = coordinator.measurementDemandPublishedAtNanos()
     override fun setMeasurementOwner(ownerId: String) { coordinator.setMeasurementOwner(ownerId) }
+    override fun flushMeasurementDiagnostics() { coordinator.flushTransitionDiagnostics() }
 
     override fun usesEventDrivenDemand(): Boolean = true
 

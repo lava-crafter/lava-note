@@ -62,6 +62,15 @@ internal class HistoryBitmapCache<K : HistoryRasterKey>(
     /** Measurement only: residency without touching LRU order or hit/miss counts. */
     fun peek(key: K): Boolean = synchronized(lock) { entries.containsKey(key) }
 
+    /**
+     * Measurement only: the cached snapshot without touching LRU order, hit/miss counts or evicting a recycled entry
+     * (which reads as absent). Diagnostics must use this so a Profile build keeps release eviction order.
+     */
+    fun inspect(key: K): HistoryBitmapSnapshot<K>? = synchronized(lock) {
+        // `entries` is access-ordered, so even entries[key] would reorder it; the per-page map is insertion-ordered.
+        entriesByPage[key.pageIdentity]?.get(key)?.takeUnless { it.bitmap?.isRecycled == true }
+    }
+
     /** Returns cached rasters for this exact page whose core document bounds overlap [region]. */
     fun intersecting(pageIdentity: HistoryPageIdentity, region: HistoryRect): List<HistoryBitmapSnapshot<K>> =
         synchronized(lock) {

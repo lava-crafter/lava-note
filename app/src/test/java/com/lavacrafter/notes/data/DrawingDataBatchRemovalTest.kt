@@ -98,6 +98,25 @@ class DrawingDataBatchRemovalTest {
         }
     }
 
+    /** A stroke with non-finite bounds has no usable cell; it is unindexed, so every query (the eraser's) still returns it. */
+    @Test
+    fun strokesWithNonFiniteBoundsAreReturnedByEveryQuery() {
+        val data = DrawingData()
+        fun add(id: Int, bounds: RectF) = data.strokes.add(Stroke(
+            id = id, brush = Brush(type = ToolType.PEN, color = Color.BLACK, size = 4f), inkStroke = ink, bounds = bounds,
+            points = listOf(StrokePoint(bounds.left, bounds.top, 1f, 0L)), pageIndex = 0,
+            coordinateSpace = StrokeCoordinateSpace.DocumentGlobal, pageId = 1L))
+        add(1, RectF(Float.NaN, Float.NaN, Float.NaN, Float.NaN))
+        add(2, RectF(300f, 400f, Float.POSITIVE_INFINITY, 410f))
+        add(3, RectF(300f, 400f, 310f, 410f))
+        val farFromOrigin = RectF(295f, 395f, 315f, 415f)
+        assertEquals(listOf(1, 2, 3), data.strokesNear(0, farFromOrigin, pageRects.getValue(0)).map { it.id })
+        assertEquals(listOf(1, 2, 3), data.strokesInPage(0, farFromOrigin, pageRects.getValue(0)).map { it.id })
+        assertEquals(listOf(1, 2), data.strokesNear(0, RectF(500f, 700f, 510f, 710f), pageRects.getValue(0)).map { it.id })
+        data.strokes.removeAllById(setOf(1, 2))
+        assertEquals(listOf(3), data.strokesNear(0, farFromOrigin, pageRects.getValue(0)).map { it.id })
+    }
+
     @Test
     fun batchRemovalOfEverythingEmptiesAllIndexes() {
         val random = Random(8_004L)

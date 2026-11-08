@@ -668,6 +668,9 @@ class JointCanvasPerformanceMetricsTest {
         assertEquals(100L, r.transitionFinishedSince("a", 0))
         assertNull(r.transitionFinishedSince("a", 501))
         assertNull(r.transitionFinishedSince("c", 0))
+        // A task stamped before the edit can be appended after a later finish (stamp taken before the recorder lock).
+        r.task("pdf", "a", 8, 0, "raster-end", timestampNanos = 140)
+        assertEquals(400L, r.transitionFinishedSince("a", 150))
     }
 
     @Test fun everyPaneMustPublishItsCurrentFinalDemands() {

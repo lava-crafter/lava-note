@@ -538,7 +538,15 @@ class PageIndexedStrokeList(
         strokesWithoutSpatialIndexByPage[pageIndex]?.get(coordinateSpace)?.forEach(collect)
     }
 
-    private fun strokeBounds(stroke: Stroke): RectF? {
+    /**
+     * Null when the stroke has no usable bounds, including non-finite ones (NaN/infinite points): such a stroke goes
+     * to the unindexed bucket and is returned by every query. A NaN bound would otherwise floor to cell 0 and be
+     * reachable only near the origin, so [strokesNear] would stop being a superset.
+     */
+    private fun strokeBounds(stroke: Stroke): RectF? =
+        rawStrokeBounds(stroke)?.takeIf { it.left.isFinite() && it.top.isFinite() && it.right.isFinite() && it.bottom.isFinite() }
+
+    private fun rawStrokeBounds(stroke: Stroke): RectF? {
         stroke.bounds?.let { return RectF(it) }
         val points = stroke.points
         if (points.isEmpty()) {

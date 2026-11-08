@@ -25,16 +25,18 @@ internal class RenderTaskProbe(private val layer: String, initialOwner: String,
     /** True while a measurement recorder is installed (Profile builds only); diagnostics are computed only then. */
     val isRecording: Boolean get() = recorderProvider() != null
 
-    private var lastPendingEvidence: Map<String, Any?>? = null
+    private val lastPendingEvidence = HashMap<Any, Map<String, Any?>>()
 
     /**
-     * Phase 8B §15 diagnostic: a bounded mutation is still waiting after a presentation was acknowledged. Recorded only
-     * when the evidence changes, so a stuck transition costs a handful of records, not one per frame.
+     * Phase 8B §15 diagnostic: a bounded mutation is still waiting after a presentation of [pageKey] was acknowledged.
+     * Recorded only when that page's evidence changes, so a stuck transition costs a handful of records per page,
+     * not one per frame. The comparison is per page: with two visible pages a single "last evidence" alternates
+     * between them, never matches and records every frame.
      */
-    @Synchronized fun transitionPending(revision: Long, mutationKind: String, evidence: Map<String, Any?>) {
+    @Synchronized fun transitionPending(pageKey: Any, revision: Long, mutationKind: String, evidence: Map<String, Any?>) {
         val recorder = recorderProvider() ?: return
-        if (evidence == lastPendingEvidence) return
-        lastPendingEvidence = evidence
+        if (lastPendingEvidence[pageKey] == evidence) return
+        lastPendingEvidence[pageKey] = evidence
         recorder.task(layer, ownerId, revision, 0, "transition-pending", timestampNanos = clock(),
             evidence = evidence + mapOf("mutationKind" to mutationKind))
     }
@@ -42,7 +44,7 @@ internal class RenderTaskProbe(private val layer: String, initialOwner: String,
     /** A bounded mutation's repair ended: the fallbacks are retired and every visible HIGH tile of the new content is displayed. */
     @Synchronized fun transitionFinished(revision: Long, mutationKind: String) {
         val recorder = recorderProvider() ?: return
-        lastPendingEvidence = null
+        lastPendingEvidence.clear()
         recorder.task(layer, ownerId, revision, 0, "transition-finished", timestampNanos = clock(),
             evidence = mapOf("mutationKind" to mutationKind))
     }

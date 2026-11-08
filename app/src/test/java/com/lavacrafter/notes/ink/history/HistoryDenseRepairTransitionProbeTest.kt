@@ -159,6 +159,8 @@ class HistoryDenseRepairTransitionProbeTest {
         val px = viewPx ?: Size((pageWidth * scale).toInt(), (pageHeight * scale).toInt())
         val bitmap = Bitmap.createBitmap(px.width, px.height, Bitmap.Config.ARGB_8888)
         try { renderer.render(Canvas(bitmap), current) {} } finally { bitmap.recycle() }
+        // The host builds Profile transition diagnostics after the draw stamp (HistoryCanvasView).
+        renderer.flushMeasurementDiagnostics()
     }
 
     private fun Harness.frameBitmap(): Bitmap {
@@ -423,6 +425,27 @@ class HistoryDenseRepairTransitionProbeTest {
             assertEquals(1, last["continuityBase"])
             assertEquals(true, (last["fallbackStates"] as List<*>).isNotEmpty())
             assertEquals(true, (last["undisplayed"] as List<*>).isNotEmpty())
+        } finally { rasterDelayMs = 0; h.renderer.close(); h.background.close() }
+    }
+
+    /** Phase 8B §12: the diagnostic is built after the draw stamp, never inside render(). */
+    @Test
+    fun transitionPendingDiagnosticIsNotBuiltInsideRender() {
+        val h = harness()
+        try {
+            h.renderer.prepare(h.current)
+            assertEquals(true, eventually { !h.renderer.hasPendingPrefetchWork() })
+            h.renderer.prepare(h.current)
+            h.frame()
+            rasterDelayMs = 400
+            h.edit(listOf(h.data.strokes.first { it.id == 1 }))
+            h.renderer.prepare(h.current)
+            val px = viewPx ?: Size((pageWidth * scale).toInt(), (pageHeight * scale).toInt())
+            val bitmap = Bitmap.createBitmap(px.width, px.height, Bitmap.Config.ARGB_8888)
+            try { h.renderer.render(Canvas(bitmap), h.current) {} } finally { bitmap.recycle() }
+            assertEquals(true, pendingRecords().isEmpty())
+            h.renderer.flushMeasurementDiagnostics()
+            assertEquals(true, pendingRecords().isNotEmpty())
         } finally { rasterDelayMs = 0; h.renderer.close(); h.background.close() }
     }
 

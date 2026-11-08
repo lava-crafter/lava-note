@@ -1339,9 +1339,16 @@ class HistoryCanvasView : View {
 
     /** Systrace role of this layer view ("pdf" or "ink"), set by the host; only used for Profile trace slices. */
     internal var traceRole: String = "view"
+        set(value) {
+            field = value
+            onDrawTraceSection = "p8b:$value-onDraw"
+        }
+
+    /** Built when the role is set, so release onDraw does not build the name every frame (the string is an argument). */
+    private var onDrawTraceSection: String = "p8b:view-onDraw"
 
     override fun onDraw(canvas: android.graphics.Canvas) {
-        com.lavacrafter.notes.performance.MeasurementTrace.section("p8b:$traceRole-onDraw") { drawLayer(canvas) }
+        com.lavacrafter.notes.performance.MeasurementTrace.section(onDrawTraceSection) { drawLayer(canvas) }
     }
 
     private fun drawLayer(canvas: android.graphics.Canvas) {
@@ -1514,6 +1521,8 @@ class HistoryCanvasView : View {
             CanvasPerformanceMetrics.measurement?.cost(measurementSetupNanos + collector.measurementNanos, measuredLayerFrameToken, "draw-measurement")
             onMeasurementDrawn?.invoke(measuredLayerFrameToken, renderEndedAtNanos)
         }
+        // After the draw stamp and the edit-frame end: Profile-only transition diagnostics deferred from render().
+        historyRenderer.flushMeasurementDiagnostics()
         val diagnostics = latestHistoryTileDiagnostics
         val movingCoverageIncomplete =
             viewportInteraction != HistoryViewportInteraction.Settled &&

@@ -25,6 +25,24 @@ class RenderNotificationProbeTest {
         assertNull(probe.notificationToken("tile", 2))
     }
 
+    /** Two visible pages acknowledge alternately: unchanged evidence per page must not record again. */
+    @Test fun transitionPendingDeduplicatesPerPage() {
+        val recorder = CanvasMeasurementRecorder({ 100L })
+        val probe = RenderTaskProbe("ink", "owner", { recorder }, { 100L })
+        val first = mapOf("successfulDraws" to 3)
+        val second = mapOf("successfulDraws" to 5)
+        repeat(50) {
+            probe.transitionPending(1L, 7, "REMOVE", first)
+            probe.transitionPending(2L, 7, "REMOVE", second)
+        }
+        probe.transitionPending(1L, 7, "REMOVE", second)
+        fun pending() = (recorder.snapshot()["tasks"] as List<*>).count { (it as Map<*, *>)["stage"] == "transition-pending" }
+        assertEquals(3, pending())
+        probe.transitionFinished(7, "REMOVE")
+        probe.transitionPending(2L, 8, "REMOVE", second)
+        assertEquals(4, pending())
+    }
+
     @Test fun scopedTokensSurviveNestedCallbacksAndAreClearedOnFailure() {
         val outer = RenderNotificationToken("pdf", "old-owner", 7, 1)
         val inner = RenderNotificationToken("ink", "other-owner", 9, 2)

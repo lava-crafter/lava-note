@@ -267,6 +267,8 @@ interface InkHistoryRenderer {
     fun measurementDemandRevision(): Long = 0L
     fun measurementDemandPublishedAtNanos(): Long? = null
     fun setMeasurementOwner(ownerId: String) = Unit
+    /** Profile only: builds diagnostics deferred from [render]; the host calls it after the frame's draw stamp. */
+    fun flushMeasurementDiagnostics() = Unit
     fun usesEventDrivenDemand(): Boolean {
         return false
     }

@@ -479,6 +479,8 @@ internal class CanvasMeasurementRecorder(
     private val frames = linkedMapOf<Long, CanvasQualityFrame>()
     private val tasks = ArrayDeque<Map<String, Any?>>()
     private val workloads = ArrayDeque<Map<String, Any?>>()
+    /** How far an older-stamped task may land after a newer one (cross-thread lock waits are far shorter). */
+    private val TASK_ORDER_SLACK_NANOS = 1_000_000_000L
     private val coldViews = linkedMapOf<Long, MutableMap<String, Any?>>()
     private val activeColdViews = linkedMapOf<String, Long>()
     private var nextColdViewId = 0L
@@ -958,23 +960,21 @@ internal class CanvasMeasurementRecorder(
     @Synchronized fun jointHighSettled(): Boolean = jointHighSettleBasis() != "unsettled"
 
     /** First "transition-finished" task of [ownerId] stamped at or after [atNanos] (the bounded-mutation repair ended), or null. */
+    /**
+     * Earliest `transition-finished` of [ownerId] stamped at or after [atNanos]. Stamps are taken before the recorder
+     * lock on several threads, so append order is only roughly time order: the newest-first scan stops only once it
+     * is [TASK_ORDER_SLACK_NANOS] older than [atNanos], not at the first older stamp.
+     */
     @Synchronized fun transitionFinishedSince(ownerId: String, atNanos: Long): Long? {
+        var earliest: Long? = null
         for (i in tasks.indices.reversed()) {
             val t = tasks[i]
             val at = t["timestampNanos"] as? Long ?: continue
-            if (at < atNanos) break
-            if (t["stage"] == "transition-finished" && t["ownerId"] == ownerId) {
-                // Scanning newest first; keep the earliest match at or after atNanos.
-                var earliest = at
-                for (j in i - 1 downTo 0) {
-                    val u = tasks[j]; val uat = u["timestampNanos"] as? Long ?: continue
-                    if (uat < atNanos) break
-                    if (u["stage"] == "transition-finished" && u["ownerId"] == ownerId) earliest = uat
-                }
-                return earliest
-            }
+            if (at < atNanos - TASK_ORDER_SLACK_NANOS) break
+            if (at >= atNanos && t["stage"] == "transition-finished" && t["ownerId"] == ownerId &&
+                (earliest == null || at < earliest)) earliest = at
         }
-        return null
+        return earliest
     }
 
     @Synchronized fun snapshot(): Map<String, Any?> {
