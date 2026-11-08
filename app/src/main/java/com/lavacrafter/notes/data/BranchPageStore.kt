@@ -13,6 +13,9 @@ import java.io.IOException
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.protobuf.ProtoBuf
+import kotlinx.serialization.protobuf.ProtoIntegerType
+import kotlinx.serialization.protobuf.ProtoType
+import kotlin.random.Random
 
 @Serializable
 internal data class PageStoreManifestSnapshot(
@@ -43,12 +46,16 @@ private data class PageStrokeSnapshot(
     val strokes: List<StrokeData> = emptyList(),
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 private data class PageStrokeOperationRecord(
     val version: Int = 1,
     val transactionSequence: Long,
     val clearEpoch: Long,
     val operation: NoteOperation,
+    /** [PageStoreTransaction.nonce] of the attempt that wrote it; zero before PR2. */
+    @ProtoType(ProtoIntegerType.FIXED)
+    val transactionNonce: Long = 0L,
 )
 
 @Serializable
@@ -64,6 +71,7 @@ private data class StrokeIndexUpdate(
     val pageId: Long? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 private data class PageStoreTransaction(
     val version: Int = 1,
@@ -73,6 +81,13 @@ private data class PageStoreTransaction(
     val records: List<RoutedPageOperation>,
     val indexUpdates: List<StrokeIndexUpdate>,
     val pendingOperationDelta: Int,
+    /**
+     * Random per attempt, never zero for new writes; zero before PR2. A sequence can be used again
+     * after an attempt died before its commit was durable (A2); replay accepts a log record only
+     * when its nonce matches the committed transaction's, so the dead attempt's records stay dead.
+     */
+    @ProtoType(ProtoIntegerType.FIXED)
+    val nonce: Long = 0L,
 )
 
 internal data class PageStoreAggregate(
@@ -308,10 +323,11 @@ internal class BranchPageStore(
     fun appendMutations(noteId: Long, branchId: String, mutations: List<BranchNoteMutation>) {
         if (mutations.isEmpty()) return
         val manifest = readManifest(noteId, branchId)
-        // A transaction that died after staging (and possibly after appending its records) leaves
-        // its file but never reaches the manifest. Reusing its sequence would let a later commit
-        // of that sequence publish the dead records too (A2).
-        val sequence = maxOf(manifest.nextTransactionSequence, highestTransactionFileSequence(noteId, branchId) + 1L)
+        // An attempt that died before its commit was durable may have left records under this
+        // sequence; its staged file, which would show that, can be lost with the directory entry.
+        // The nonce keeps those records out of this transaction (A2).
+        val sequence = manifest.nextTransactionSequence
+        val nonce = newTransactionNonce()
         var epoch = manifest.clearEpoch
         val simulatedIndex = manifest.strokePageIndex.toMutableMap()
         val records = mutableListOf<RoutedPageOperation>()
@@ -330,7 +346,7 @@ internal class BranchPageStore(
                     if (data.points.isEmpty()) return@let
                     val targetPageId = routePageId(manifest, data)
                     simulatedIndex[data.id]?.takeIf { it != targetPageId }?.let { oldPageId ->
-                        records += routedRemove(sequence, epoch, oldPageId, listOf(data.id))
+                        records += routedRemove(sequence, nonce, epoch, oldPageId, listOf(data.id))
                     }
                     records += RoutedPageOperation(
                         targetPageId,
@@ -338,6 +354,7 @@ internal class BranchPageStore(
                             transactionSequence = sequence,
                             clearEpoch = epoch,
                             operation = NoteOperation(OpType.ADD, stroke = data),
+                            transactionNonce = nonce,
                         ),
                     )
                     simulatedIndex[data.id] = targetPageId
@@ -345,7 +362,7 @@ internal class BranchPageStore(
                 }
                 OpType.REMOVE_MANY -> {
                     mutation.targetIds.groupBy { simulatedIndex[it] ?: GLOBAL_PAGE_ID }.forEach { (pageId, ids) ->
-                        records += routedRemove(sequence, epoch, pageId, ids)
+                        records += routedRemove(sequence, nonce, epoch, pageId, ids)
                     }
                     mutation.targetIds.forEach { id ->
                         simulatedIndex.remove(id)
@@ -362,6 +379,7 @@ internal class BranchPageStore(
             records = records,
             indexUpdates = updates.map { (id, pageId) -> StrokeIndexUpdate(id, pageId) },
             pendingOperationDelta = mutations.size,
+            nonce = nonce,
         )
         writeTransaction(noteId, branchId, staged)
         records.groupBy(RoutedPageOperation::pageId).forEach { (pageId, routed) ->
@@ -422,13 +440,6 @@ internal class BranchPageStore(
                 revision = manifest.revision + 1L,
                 contentRevision = manifest.effectiveContentRevision,
                 pendingOperationCount = 0,
-                // The log truncations above are not fsynced. If a power cut undoes one after the
-                // transaction directory is gone, records of an aborted transaction come back with
-                // no file left to show their sequence; keep that sequence out of reach (A2).
-                nextTransactionSequence = maxOf(
-                    manifest.nextTransactionSequence,
-                    highestTransactionFileSequence(noteId, branchId) + 1L,
-                ),
             ),
         )
         deleteTree(fileStore.branchPageTransactionsDir(noteId, branchId))
@@ -483,12 +494,14 @@ internal class BranchPageStore(
         // that whole transaction for every record makes replay quadratic while holding
         // the repository's note lock. Reuse only within this shard read: subsequent reads
         // must revalidate publication, missing files and corruption from disk.
-        val committedBySequence = mutableMapOf<Long, Boolean>()
+        // Null (not committed) is cached too, so no getOrPut.
+        val committedNonces = mutableMapOf<Long, Long?>()
+        fun committedNonceOf(sequence: Long): Long? =
+            if (sequence in committedNonces) committedNonces[sequence]
+            else committedNonce(noteId, branchId, sequence).also { committedNonces[sequence] = it }
         readRecords(File(directory, "strokes.ops")).forEach { record ->
             if (record.clearEpoch != manifest.clearEpoch ||
-                !committedBySequence.getOrPut(record.transactionSequence) {
-                    transactionCommitted(noteId, branchId, record.transactionSequence)
-                }) return@forEach
+                committedNonceOf(record.transactionSequence) != record.transactionNonce) return@forEach
             when (record.operation.type) {
                 OpType.ADD -> record.operation.stroke?.let { map[it.id] = it }
                 OpType.REMOVE_MANY -> record.operation.targetIds.forEach(map::remove)
@@ -505,15 +518,20 @@ internal class BranchPageStore(
             ?: GLOBAL_PAGE_ID
     }
 
-    private fun routedRemove(sequence: Long, epoch: Long, pageId: Long, ids: List<Int>) =
+    private fun routedRemove(sequence: Long, nonce: Long, epoch: Long, pageId: Long, ids: List<Int>) =
         RoutedPageOperation(
             pageId,
             PageStrokeOperationRecord(
                 transactionSequence = sequence,
                 clearEpoch = epoch,
                 operation = NoteOperation(OpType.REMOVE_MANY, targetIds = ids),
+                transactionNonce = nonce,
             ),
         )
+
+    private fun newTransactionNonce(): Long {
+        while (true) Random.nextLong().takeIf { it != 0L }?.let { return it }
+    }
 
     private fun applyTransaction(
         manifest: PageStoreManifestSnapshot,
@@ -557,19 +575,17 @@ internal class BranchPageStore(
     ) {
         transaction.records.groupBy(RoutedPageOperation::pageId).forEach { (pageId, routed) ->
             val file = operationFile(noteId, branchId, generation, pageId)
-            val existingSequences = readRecords(file).mapTo(hashSetOf(), PageStrokeOperationRecord::transactionSequence)
-            if (transaction.sequence !in existingSequences) appendRecords(file, routed.map(RoutedPageOperation::record))
+            // Records of a dead attempt can share the sequence; only this attempt's nonce counts.
+            val present = readRecords(file).any {
+                it.transactionSequence == transaction.sequence && it.transactionNonce == transaction.nonce
+            }
+            if (!present) appendRecords(file, routed.map(RoutedPageOperation::record))
         }
     }
 
-    /** Highest sequence with any file (committed, staged or an interrupted .new) in the transaction directory. */
-    private fun highestTransactionFileSequence(noteId: Long, branchId: String): Long =
-        fileStore.branchPageTransactionsDir(noteId, branchId).list().orEmpty()
-            .mapNotNull { name -> name.substringBefore('.').toLongOrNull() }
-            .maxOrNull() ?: 0L
-
-    private fun transactionCommitted(noteId: Long, branchId: String, sequence: Long): Boolean =
-        readTransaction(transactionFile(noteId, branchId, sequence))?.committed == true
+    /** Nonce of the committed transaction [sequence], or null when it is not committed. */
+    private fun committedNonce(noteId: Long, branchId: String, sequence: Long): Long? =
+        readTransaction(transactionFile(noteId, branchId, sequence))?.takeIf { it.committed }?.nonce
 
     private fun writeTransaction(noteId: Long, branchId: String, transaction: PageStoreTransaction) {
         snapshots.write(

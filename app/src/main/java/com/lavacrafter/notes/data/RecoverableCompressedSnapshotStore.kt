@@ -10,7 +10,6 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
-import java.io.SyncFailedException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
@@ -88,12 +87,10 @@ internal class RecoverableCompressedSnapshotStore(private val proto: ProtoBuf) {
             gzip.write(proto.encodeToByteArray(serializer, value))
             gzip.finish()
             gzip.flush()
-            // Robolectric's in-memory file descriptor cannot fsync. Real filesystem failures
-            // remain fatal; only that platform limitation is tolerated in unit tests.
-            try {
-                output.fd.sync()
-            } catch (_: SyncFailedException) {
-            }
+            // A failed fsync fails the write; failWrite below leaves the old snapshot in place.
+            // (This used to swallow SyncFailedException for Robolectric, whose descriptors are
+            // real JVM files and sync fine, so on a device it only hid real I/O errors.)
+            output.fd.sync()
             StorageWriteProbe.emit {
                 StorageWriteEvent(
                     StorageWriteKind.SNAPSHOT, StorageWritePhase.STAGED, target,

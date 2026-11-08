@@ -6,27 +6,31 @@ import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
-import java.io.FileDescriptor
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.channels.Channels
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Append-only log of length-prefixed records: `[int32 big-endian size][size bytes]...`, no checksum.
  * Shared by the legacy `operation.bin` and the page-store `strokes.ops` shards (#141 PR2: A1, A6).
  *
- * **Where the valid prefix ends.** Walking the records from the start:
+ * **Where the valid prefix ends.** Every append is fsynced before it is acknowledged, so a power
+ * cut can only damage the last, unacknowledged append. What that damage looks like: a prefix of
+ * the batch (process death), or a file size that reached the disk while some of the batch's
+ * sectors did not, in any order (writeback is not ordered within a file); those read back as
+ * zeros. Walking
+ * the records from the start, the first record that is not usable ends the valid prefix:
  *  - fewer than 4 bytes left, or a size of 1..[MAX_RECORD_BYTES] whose payload runs past EOF: torn tail;
- *  - a size <= 0: torn tail when every byte from there to EOF is zero (a power cut can leave a
- *    zero-filled extension), corruption otherwise;
  *  - a size > [MAX_RECORD_BYTES]: a complete record is still read, because writers before PR2 had no
  *    limit; one running past EOF is corruption, since the current writer never produces it;
- *  - a complete record that does not decode: torn tail when no later record decodes, corruption
- *    otherwise.
- * Without a checksum a torn tail and damage at the end of the file look alike; PR9 adds a CRC.
+ *  - a size <= 0, or a complete record that does not decode: torn tail when the bytes from there to
+ *    EOF contain an unwritten-looking sector (see [looksUnwritten]), corruption otherwise. A record
+ *    that fails to decode with no zeroed sector after it was written whole and is damaged or from a
+ *    newer format; dropping it would destroy data, so it is reported, as before PR2.
+ * Without a checksum a torn tail and damage that happens to look like one cannot be told apart;
+ * PR9 adds a CRC. Until then the bytes an append drops are first copied aside (see [append]).
  *
  * **Reading** never changes the file and throws [IOException] on corruption.
  *
@@ -36,10 +40,11 @@ import java.util.concurrent.ConcurrentHashMap
  * append truncates back to where it started. A corrupt log is not repaired here: the batch goes to
  * EOF as before PR2, and reads keep failing until PR3's isolation handles the file.
  *
- * Finding the tail costs a pass over the record headers. It runs on the first append to a file in
- * this instance; after that the instance remembers the length and mtime it left the file with and
- * scans again only if either changed (another writer, a restore, a failed write). The instance is
- * per store, so a new repository - a new process in the storage tests - starts with nothing verified.
+ * Finding the tail costs a pass over the log. [read] and [append] remember the length, mtime and
+ * valid end they saw or left; an append whose file still matches skips the pass. Anything else
+ * (another writer, a restore, a failed write, an evicted entry) rescans. The memory is per instance,
+ * and an instance is per store, so a new repository - a new process in the storage tests - starts
+ * with nothing verified.
  */
 internal class OperationLog<T>(
     private val name: String,
@@ -48,7 +53,13 @@ internal class OperationLog<T>(
 ) {
     companion object {
         const val MAX_RECORD_BYTES = 2 * 1024 * 1024
+
+        /** Smallest unit a power cut can leave unwritten. */
+        const val SECTOR_BYTES = 512
         private const val HEADER_BYTES = 4
+
+        /** Logs whose valid end is remembered; older entries only cost a rescan. */
+        private const val VERIFIED_LIMIT = 256
         private const val TAG = "OperationLog"
     }
 
@@ -62,55 +73,42 @@ internal class OperationLog<T>(
         val tornBytes: Long get() = length - validEnd
     }
 
-    private data class Verified(val length: Long, val lastModified: Long)
+    private data class Verified(val length: Long, val lastModified: Long, val validEnd: Long)
 
-    private val verified = ConcurrentHashMap<String, Verified>()
+    private class CorruptLogException(message: String, cause: Throwable?) : IOException(message, cause)
+
+    private val verified = object : LinkedHashMap<String, Verified>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Verified>?) = size > VERIFIED_LIMIT
+    }
 
     /** Every readable record of an existing [file]. */
     fun read(file: File): Contents<T> {
         val length = file.length()
+        val lastModified = file.lastModified()
         val records = ArrayList<T>()
-        var offset = 0L
-        DataInputStream(BufferedInputStream(FileInputStream(file))).use { input ->
-            while (length - offset >= HEADER_BYTES) {
-                val size = input.readInt()
-                when (val step = classifyHeader(file, offset, size, length)) {
-                    Step.Tail -> return Contents(records, offset, length)
-                    is Step.Corrupt -> throw corruption(file, offset, step.reason)
-                    Step.Complete -> Unit
-                }
-                val payload = ByteArray(size)
-                input.readFully(payload)
-                val record = try {
-                    decode(payload)
-                } catch (failure: Exception) {
-                    val recordEnd = offset + HEADER_BYTES + size
-                    if (!onlyTailFollows(file, recordEnd, length)) {
-                        throw corruption(file, offset, "record of $size bytes does not decode", failure)
-                    }
-                    return Contents(records, offset, length)
-                }
-                records += record
-                offset += HEADER_BYTES + size
-            }
-        }
-        return Contents(records, offset, length)
+        val validEnd = walk(file, length) { records += it }
+        remember(file, Verified(length, lastModified, validEnd))
+        return Contents(records, validEnd, length)
     }
 
     /**
      * Appends [records] durably. Returns the bytes written; reported to [StorageWriteProbe] as one
-     * APPEND with one fsync.
+     * APPEND with one fsync, two when a dropped tail had to be copied aside first.
      */
     fun append(file: File, records: List<T>): Long {
         if (records.isEmpty()) return 0L
         file.parentFile?.mkdirs()
         StorageWriteProbe.emit { StorageWriteEvent(StorageWriteKind.APPEND, StorageWritePhase.BEFORE, file) }
-        val key = file.absolutePath
         var written = 0L
+        var fsyncs = 1
         RandomAccessFile(file, "rw").use { raf ->
-            val start = appendOffset(file, raf)
+            val length = raf.length()
+            val start = appendOffset(file, length)
             try {
-                if (raf.length() > start) raf.setLength(start)
+                if (length > start) {
+                    if (preserveDroppedTail(file, raf, start, length)) fsyncs++
+                    raf.setLength(start)
+                }
                 raf.seek(start)
                 val output = DataOutputStream(BufferedOutputStream(Channels.newOutputStream(raf.channel)))
                 records.forEach { record ->
@@ -123,9 +121,11 @@ internal class OperationLog<T>(
                     written += HEADER_BYTES + bytes.size
                 }
                 output.flush()
-                sync(raf.fd)
+                // Unlike a snapshot install, nothing else makes these bytes durable: a failed
+                // fsync means the batch was not acknowledged.
+                raf.fd.sync()
             } catch (failure: Throwable) {
-                verified.remove(key)
+                forget(file)
                 try {
                     raf.setLength(start)
                 } catch (rollback: IOException) {
@@ -134,9 +134,10 @@ internal class OperationLog<T>(
                 throw failure
             }
         }
-        verified[key] = Verified(file.length(), file.lastModified())
+        val end = file.length()
+        remember(file, Verified(end, file.lastModified(), end))
         StorageWriteProbe.emit {
-            StorageWriteEvent(StorageWriteKind.APPEND, StorageWritePhase.AFTER, file, bytes = written, fsyncs = 1)
+            StorageWriteEvent(StorageWriteKind.APPEND, StorageWritePhase.AFTER, file, bytes = written, fsyncs = fsyncs)
         }
         return written
     }
@@ -148,120 +149,108 @@ internal class OperationLog<T>(
     fun reset(file: File, sync: Boolean) {
         file.parentFile?.mkdirs()
         StorageWriteProbe.bracket(StorageWriteKind.TRUNCATE, file, fsyncs = if (sync) 1 else 0) {
-            FileOutputStream(file, false).use { output -> if (sync) sync(output.fd) }
+            FileOutputStream(file, false).use { output -> if (sync) output.fd.sync() }
         }
-        verified[file.absolutePath] = Verified(0L, file.lastModified())
+        remember(file, Verified(0L, file.lastModified(), 0L))
     }
 
-    /** Where the next record goes: the file's end when this instance left it so, else after a scan. */
-    private fun appendOffset(file: File, raf: RandomAccessFile): Long {
-        val length = raf.length()
-        val known = verified[file.absolutePath]
-        if (known != null && known.length == length && known.lastModified == file.lastModified()) return length
-        val end = scanForAppend(file, raf, length)
-        if (end < length) {
-            Log.w(TAG, "$name: dropping torn tail of ${length - end} bytes at offset=$end ${file.path}")
+    /** Where the next record goes: the remembered valid end when the file is unchanged, else after a pass. */
+    private fun appendOffset(file: File, length: Long): Long {
+        val known = synchronized(verified) { verified[file.absolutePath] }
+        if (known != null && known.length == length && known.lastModified == file.lastModified()) return known.validEnd
+        val end = try {
+            walk(file, length) { }
+        } catch (corrupt: CorruptLogException) {
+            Log.w(TAG, "$name: corrupt log, appending at EOF: ${corrupt.message}")
+            return length
         }
+        if (end < length) Log.w(TAG, "$name: dropping torn tail of ${length - end} bytes at offset=$end ${file.path}")
         return end
     }
 
-    /** Valid end of the log, reading only headers plus the last record(s) that must decode. */
-    private fun scanForAppend(file: File, raf: RandomAccessFile, length: Long): Long {
-        val starts = ArrayList<Long>()
+    /**
+     * Valid end of the first [length] bytes of [file], passing each readable record to [onRecord].
+     * Throws [CorruptLogException] where the rules in the class comment say corruption.
+     */
+    private fun walk(file: File, length: Long, onRecord: (T) -> Unit): Long {
         var offset = 0L
-        while (length - offset >= HEADER_BYTES) {
-            val size = readHeader(raf, offset)
-            when (val step = classifyHeader(file, offset, size, length)) {
-                Step.Tail -> break
-                is Step.Corrupt -> {
-                    Log.w(TAG, "$name: corrupt log, appending at EOF: ${step.reason} offset=$offset ${file.path}")
-                    return length
-                }
-                Step.Complete -> {
-                    starts += offset
-                    offset += HEADER_BYTES + size
-                }
-            }
-        }
-        for (index in starts.indices.reversed()) {
-            val start = starts[index]
-            val size = readHeader(raf, start)
-            if (decodes(raf, start, size)) return start + HEADER_BYTES + size
-        }
-        return 0L
-    }
-
-    private sealed interface Step {
-        data object Complete : Step
-        data object Tail : Step
-        data class Corrupt(val reason: String) : Step
-    }
-
-    private fun classifyHeader(file: File, offset: Long, size: Int, length: Long): Step {
-        val payloadEnd = offset + HEADER_BYTES + size.toLong()
-        return when {
-            size in 1..MAX_RECORD_BYTES -> if (payloadEnd <= length) Step.Complete else Step.Tail
-            size > MAX_RECORD_BYTES ->
-                if (payloadEnd <= length) Step.Complete
-                else Step.Corrupt("size=$size exceeds $MAX_RECORD_BYTES and runs past EOF")
-            zeroFrom(file, offset, length) -> Step.Tail
-            else -> Step.Corrupt("size=$size followed by non-zero bytes")
-        }
-    }
-
-    /** True when nothing from [from] on decodes or is corrupt, i.e. it is all part of a torn tail. */
-    private fun onlyTailFollows(file: File, from: Long, length: Long): Boolean =
-        RandomAccessFile(file, "r").use { raf ->
-            var offset = from
+        DataInputStream(BufferedInputStream(FileInputStream(file), 64 * 1024)).use { input ->
             while (length - offset >= HEADER_BYTES) {
-                val size = readHeader(raf, offset)
-                when (classifyHeader(file, offset, size, length)) {
-                    Step.Tail -> return true
-                    is Step.Corrupt -> return false
-                    Step.Complete -> if (decodes(raf, offset, size)) return false
+                val size = input.readInt()
+                if (size <= 0) return tornOrCorrupt(file, offset, length, "size=$size")
+                val end = offset + HEADER_BYTES + size.toLong()
+                if (end > length) {
+                    if (size <= MAX_RECORD_BYTES) return offset
+                    throw corruption(file, offset, "size=$size exceeds $MAX_RECORD_BYTES and runs past EOF")
                 }
-                offset += HEADER_BYTES + size
+                val payload = ByteArray(size)
+                input.readFully(payload)
+                val record = try {
+                    decode(payload)
+                } catch (failure: Exception) {
+                    return tornOrCorrupt(file, offset, length, "record of $size bytes does not decode", failure)
+                }
+                onRecord(record)
+                offset = end
             }
-            true
         }
+        return offset
+    }
 
-    private fun decodes(raf: RandomAccessFile, start: Long, size: Int): Boolean {
-        val payload = ByteArray(size)
-        raf.seek(start + HEADER_BYTES)
-        raf.readFully(payload)
-        return try {
-            decode(payload)
-            true
-        } catch (_: Exception) {
+    private fun tornOrCorrupt(file: File, offset: Long, length: Long, reason: String, cause: Throwable? = null): Long =
+        if (looksUnwritten(file, offset, length)) offset else throw corruption(file, offset, reason, cause)
+
+    /**
+     * True when [from, length) of [file], cut at sector boundaries, has a piece that is all zeros:
+     * a sector that never reached the disk. The first piece starts at [from] (a zero size there is
+     * an unwritten header), the last ends at EOF. Encoded records never contain an aligned sector of
+     * zeros, and a size of zero is never written, so this does not match a record that is whole.
+     */
+    private fun looksUnwritten(file: File, from: Long, length: Long): Boolean =
+        RandomAccessFile(file, "r").use { raf ->
+            raf.seek(from)
+            val buffer = ByteArray(SECTOR_BYTES)
+            var start = from
+            while (start < length) {
+                val end = minOf((start / SECTOR_BYTES + 1) * SECTOR_BYTES, length)
+                val count = (end - start).toInt()
+                raf.readFully(buffer, 0, count)
+                if ((0 until count).all { buffer[it] == 0.toByte() }) return true
+                start = end
+            }
             false
         }
-    }
 
-    private fun readHeader(raf: RandomAccessFile, offset: Long): Int {
-        val header = ByteArray(HEADER_BYTES)
-        raf.seek(offset)
-        raf.readFully(header)
-        return ((header[0].toInt() and 0xff) shl 24) or ((header[1].toInt() and 0xff) shl 16) or
-            ((header[2].toInt() and 0xff) shl 8) or (header[3].toInt() and 0xff)
-    }
-
-    private fun zeroFrom(file: File, offset: Long, length: Long): Boolean =
-        RandomAccessFile(file, "r").use { raf ->
-            raf.seek(offset)
-            val buffer = ByteArray(8192)
-            var remaining = length - offset
-            while (remaining > 0) {
-                val read = raf.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
-                if (read <= 0) break
-                for (index in 0 until read) if (buffer[index] != 0.toByte()) return false
-                remaining -= read
-            }
-            true
+    /**
+     * Copies [start, length) to `<log>.dropped-<start>` and fsyncs it before the append truncates it,
+     * unless it is all zeros. A torn tail is never acknowledged data, but without a checksum damage
+     * can look like one (PR9); the copy keeps that case recoverable. Returns whether it wrote one.
+     */
+    private fun preserveDroppedTail(file: File, raf: RandomAccessFile, start: Long, length: Long): Boolean {
+        val bytes = ByteArray((length - start).toInt())
+        raf.seek(start)
+        raf.readFully(bytes)
+        if (bytes.all { it == 0.toByte() }) return false
+        val parent = file.absoluteFile.parentFile
+        val target = generateSequence(0) { it + 1 }
+            .map { index -> File(parent, "${file.name}.dropped-$start" + if (index == 0) "" else "-$index") }
+            .first { !it.exists() }
+        FileOutputStream(target).use { output ->
+            output.write(bytes)
+            output.fd.sync()
         }
+        Log.w(TAG, "$name: kept ${bytes.size} dropped bytes in ${target.name}")
+        return true
+    }
 
-    private fun corruption(file: File, offset: Long, reason: String, cause: Throwable? = null) =
-        IOException("Corrupt $name log at offset=$offset ($reason): ${file.path}", cause)
+    private fun remember(file: File, state: Verified) {
+        synchronized(verified) { verified[file.absolutePath] = state }
+    }
 
-    /** Unlike the snapshot store, a failed fsync is not swallowed: the batch was not acknowledged. */
-    private fun sync(fd: FileDescriptor) = fd.sync()
+    private fun forget(file: File) {
+        synchronized(verified) { verified.remove(file.absolutePath) }
+    }
+
+    private fun corruption(file: File, offset: Long, reason: String, cause: Throwable? = null): IOException =
+        CorruptLogException("Corrupt $name log at offset=$offset ($reason): ${file.path}", cause)
 }
