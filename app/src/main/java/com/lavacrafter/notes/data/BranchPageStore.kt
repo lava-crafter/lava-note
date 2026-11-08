@@ -422,6 +422,13 @@ internal class BranchPageStore(
                 revision = manifest.revision + 1L,
                 contentRevision = manifest.effectiveContentRevision,
                 pendingOperationCount = 0,
+                // The log truncations above are not fsynced. If a power cut undoes one after the
+                // transaction directory is gone, records of an aborted transaction come back with
+                // no file left to show their sequence; keep that sequence out of reach (A2).
+                nextTransactionSequence = maxOf(
+                    manifest.nextTransactionSequence,
+                    highestTransactionFileSequence(noteId, branchId) + 1L,
+                ),
             ),
         )
         deleteTree(fileStore.branchPageTransactionsDir(noteId, branchId))
