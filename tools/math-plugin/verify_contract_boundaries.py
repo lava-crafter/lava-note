@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import io
 import json
+import re
 from pathlib import Path
 import zipfile
 
@@ -30,6 +31,8 @@ for module, exported in {
             else:
                 assert not any(name.startswith("com/lavacrafter/plugin/api/") for name in names)
                 assert not any("MathEditorDraft" in name or "Document" in name for name in names)
+                assert "com/lavacrafter/plugin/math/MathResult.class" in names
+                assert "com/lavacrafter/plugin/math/MathValue.class" in names
     report[module] = {"publicAidl": exported, "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest()}
 
 for label, artifact in {
@@ -67,6 +70,16 @@ for source in (plugin / "app/src/main/java").rglob("*.kt"):
 for name in ("IMathPlugin", "IMathEvents"):
     text = (api / "math/src/main/aidl/com/lavacrafter/plugin/math" / (name + ".aidl")).read_text(encoding="utf-8")
     assert not any(token in text for token in ("requestSave", "onSaveResult", "IDocumentHost", "editorDraft", "documentId")), name
+for name, expected in {
+    "IMathPlugin": ["openSession", "evaluate", "cancel", "closeSession", "evaluateExact", "cancelExact"],
+    "IMathEvents": ["onOpened", "onEvaluated", "onError", "onExactEvaluated"],
+}.items():
+    aidl = (api / "math/src/main/aidl/com/lavacrafter/plugin/math" / (name + ".aidl")).read_text(encoding="utf-8")
+    assert re.findall(r"void\s+(\w+)\(", aidl) == expected, "Do not renumber existing math transactions"
+for source in (host / "app/src/main/java/com/lavacrafter/notes/data/math").glob("*.kt"):
+    assert "com.lavacrafter.plugin" not in source.read_text(encoding="utf-8"), "Host persistence must not depend on transport codecs"
+report["mathExtension"] = {"baseWire": "3/0", "mathCapability": "2/1", "exactFormat": 1,
+                           "existingTransactionOrderPreserved": True, "hostStorageIndependent": True}
 report["sourceOwnership"] = {"pluginFileCreation": False, "pluginSaveProtocol": False, "apiPersistenceTypes": False}
 
 args.output.parent.mkdir(parents=True, exist_ok=True)

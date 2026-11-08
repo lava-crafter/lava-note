@@ -45,12 +45,12 @@ class MathPluginRenderingDeviceTest {
         File(context.filesDir, "plugin-poc").deleteRecursively()
         scenario = ActivityScenario.launch(Intent(context, MathPluginPocActivity::class.java))
         scenario!!.onActivity { model = it.model }
-        waitFor { state().ready && !state().computing && !state().stale }
+        waitFor { state().ready && !state().computing && !state().stale && !state().exactComputing && !state().exactStale }
         initialCurve = state()
         var ime = false
         scenario!!.onActivity { ime = ViewCompat.getRootWindowInsets(it.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == true }
         if (ime) device.pressBack()
-        waitFor { !state().computing && !state().stale }
+        waitFor { !state().computing && !state().stale && !state().exactComputing && !state().exactStale }
     }
     @After fun close() { scenario?.close(); model?.storageClosed?.get(10, TimeUnit.SECONDS) }
 
@@ -68,7 +68,7 @@ class MathPluginRenderingDeviceTest {
         val key = state().curve!!.key
         val width = device.findObject(By.desc("math-graph")).visibleBounds.width()
         scenario!!.onActivity { it.model.viewport(key.minX + .01, key.maxX - .01, key.minY + .01, key.maxY - .01, width) }
-        waitFor { !state().computing && !state().stale }
+        waitFor { !state().computing && !state().stale && !state().exactComputing && !state().exactStale }
         assertEquals(calls, state().evaluationCount)
         assertTrue(state().cacheEntries <= 8 && state().cacheBytes <= 1024 * 1024)
 
@@ -172,7 +172,7 @@ class MathPluginRenderingDeviceTest {
 
     private fun expression(value: String) {
         device.wait(Until.findObject(By.desc("formula-input")), 5_000)!!.text = value
-        waitFor { state().document.expression == value && !state().computing && !state().stale }
+        waitFor { state().document.expression == value && !state().computing && !state().stale && !state().exactComputing && !state().exactStale }
     }
     private fun state(): PocHostState {
         var result: PocHostState? = null

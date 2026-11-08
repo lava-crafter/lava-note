@@ -14,6 +14,7 @@ data class MathDocument(
     val pointY: Double = 1.0,
     val narrow: Boolean = false,
     val graphVisible: Boolean = true,
+    val calculation: MathCalculation? = null,
 ) {
     init {
         listOf(id, expressionId, pointId).forEach(DocumentEnvelope::requireUuid)
@@ -25,8 +26,9 @@ data class MathDocument(
         val objects = JSONArray()
             .put(JSONObject().put("id", expressionId).put("type", "expression").put("input", expression).put("domain", "real"))
             .put(JSONObject().put("id", pointId).put("type", "point").put("x", pointX).put("y", pointY).put("approximate", true))
-        val payload = JSONObject().put("format", "LMATH").put("version", 2).put("objects", objects)
+        val payload = JSONObject().put("format", "LMATH").put("version", 3).put("objects", objects)
             .put("editor", JSONObject().put("narrow", narrow).put("graphVisible", graphVisible))
+            .put("calculation", calculation?.takeIf { it.inputHash == MathCalculation.hash(expression) }?.json() ?: JSONObject.NULL)
         return DocumentEnvelope(SCHEMA, id, payload.toString().toByteArray(Charsets.UTF_8)).encode()
     }
     companion object {
@@ -37,10 +39,11 @@ data class MathDocument(
             require(envelope.schema == SCHEMA)
             val root = JSONObject(envelope.payload.toString(Charsets.UTF_8))
             val version = root.get("version")
-            require(root.get("format") == "LMATH" && (version == 1 || version == 2))
+            require(root.get("format") == "LMATH" && (version == 1 || version == 2 || version == 3))
             require(root.keys().asSequence().toSet() == if (version == 1) setOf("format", "version", "objects")
-                else setOf("format", "version", "objects", "editor"))
-            val editor = if (version == 2) root.getJSONObject("editor") else null
+                else if (version == 2) setOf("format", "version", "objects", "editor")
+                else setOf("format", "version", "objects", "editor", "calculation"))
+            val editor = if (version != 1) root.getJSONObject("editor") else null
             if (editor != null) {
                 require(editor.keys().asSequence().toSet() == setOf("narrow", "graphVisible"))
                 require(editor.get("narrow") is Boolean && editor.get("graphVisible") is Boolean)
@@ -56,7 +59,8 @@ data class MathDocument(
             require(expression.get("input") is String && point.get("x") is Number && point.get("y") is Number)
             return MathDocument(envelope.documentId, expression.getString("id"), point.getString("id"),
                 expression.getString("input"), point.getDouble("x"), point.getDouble("y"),
-                editor?.getBoolean("narrow") ?: false, editor?.getBoolean("graphVisible") ?: true)
+                editor?.getBoolean("narrow") ?: false, editor?.getBoolean("graphVisible") ?: true,
+                if (version == 3 && !root.isNull("calculation")) MathCalculation.read(root.getJSONObject("calculation")) else null)
         }
         fun recoverOldDraft(bytes: ByteArray, base: MathDocument): MathDocument {
             val draft = JSONObject(bytes.toString(Charsets.UTF_8))

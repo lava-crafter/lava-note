@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import com.lavacrafter.plugin.api.*
 import com.lavacrafter.plugin.math.*
 import com.lavacrafter.notes.data.math.MathDocument
+import com.lavacrafter.notes.data.math.MathCalculation
 import com.lavacrafter.plugin.math.CurveBatch
 import java.io.File
 import java.util.UUID
@@ -24,7 +25,7 @@ data class PocHostState(
     val status: String = "准备连接", val revision: Long = 0, val pluginPid: Int = 0,
     val ready: Boolean = false, val saving: Boolean = false, val closed: Boolean = false,
     val hasDocument: Boolean = false, val dirty: Boolean = false, val computing: Boolean = false,
-    val evaluationCount: Int = 0,
+    val evaluationCount: Int = 0, val exactComputing: Boolean = false, val exactStale: Boolean = true,
     val document: MathDocument = MathDocument.create(PocDocumentStore.DOCUMENT_ID),
     val samples: List<PlotPoint> = emptyList(), val lastInput: String = "尚未拖动",
     val curve: PocCurveResult? = null, val stale: Boolean = true, val engine: String = "",
@@ -61,13 +62,22 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
     private var requestStarted = 0L
     private var closeRequest: String? = null
     private var saveRequest: String? = null
-    private var savingDocument: MathDocument? = null
+    private var savingSequence = -1L
     private var editSequence = 0L
     private data class DraftWrite(val base: Long, val sequence: Long, val document: MathDocument)
     private val pendingDraft = AtomicReference<DraftWrite?>()
     private val draftScheduled = AtomicBoolean(false)
     private var death: IBinder.DeathRecipient? = null
     private val compute = Runnable { evaluate() }
+    @Volatile private var exactGeneration = 0L
+    private val computeExact = Runnable { evaluateExact() }
+    private data class ExactOutput(val session: String, val generation: Long, val revision: Long,
+        val hash: String, val engine: String, val file: File)
+    private val exactOutput = AtomicReference<ExactOutput?>()
+    private val exactTimeout = Runnable {
+        invalidateExact()
+        mutableState.update { it.copy(status = "精确计算超时；输入已保留") }
+    }
 
     private data class Output(val ticket: PocCurveTicket, val file: File)
     private val output = AtomicReference<Output?>()
@@ -87,6 +97,7 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
                 mutableState.update { it.copy(ready = true, pluginPid = pluginPid,
                     engine = engineVersion, status = "计算插件已连接") }
                 evaluate()
+                evaluateExact()
             }
         }
         override fun onEvaluated(id: String, requestGeneration: Long, error: String) {
@@ -116,6 +127,32 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
                         }
                     }.onFailure { failure -> mutableState.update { it.copy(samples = emptyList(), curve = null,
                         stale = true, computing = false, status = "计算失败：${failure.message}") } }
+                }
+            } } catch (_: RejectedExecutionException) { pending.file.delete() }
+        }
+        override fun onExactEvaluated(id: String, requestGeneration: Long, error: String) {
+            PeerIdentity.requireCaller(context, MathPluginConfig.PLUGIN_PACKAGE)
+            val pending = exactOutput.get()?.takeIf { it.session == id && it.generation == requestGeneration } ?: return
+            if (id != sessionId || requestGeneration != exactGeneration || cleared) return
+            try { io.execute {
+                val decoded = runCatching {
+                    check(error.isEmpty()) { error }
+                    pending.file.inputStream().use { MathResult.read(it) }.also {
+                        require(it.revision == pending.revision && it.inputHash == pending.hash && it.engine == pending.engine) { "Exact identity mismatch" }
+                    }.toHost()
+                }
+                exactOutput.compareAndSet(pending, null)
+                pending.file.delete()
+                main.post {
+                    if (id != sessionId || requestGeneration != exactGeneration || cleared ||
+                        pending.hash != MathCalculation.hash(state.value.document.expression) || pending.engine != state.value.engine) return@post
+                    main.removeCallbacks(exactTimeout)
+                    decoded.onSuccess { calculation -> mutableState.update {
+                        it.copy(document = it.document.copy(calculation = calculation.copy(revision = it.revision)),
+                            exactComputing = false, exactStale = false)
+                    } }.onFailure { failure -> mutableState.update {
+                        it.copy(exactComputing = false, exactStale = true, status = "精确结果读取失败：${failure.message}")
+                    } }
                 }
             } } catch (_: RejectedExecutionException) { pending.file.delete() }
         }
@@ -196,6 +233,7 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
         mutableState.update { it.copy(document = old.copy(expression = expression), dirty = true,
             status = if (it.ready) "正在计算" else "插件未连接；输入已保留") }
         scheduleEvaluation()
+        scheduleExact()
         persistDraft()
     }
 
@@ -301,6 +339,52 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    private fun invalidateExact() {
+        exactGeneration++
+        exactOutput.getAndSet(null)?.file?.delete()
+        main.removeCallbacks(exactTimeout)
+        main.removeCallbacks(computeExact)
+        runCatching { sessionId?.let { plugin?.cancelExact(it, exactGeneration) } }
+        mutableState.update { it.copy(exactComputing = false, exactStale = true) }
+    }
+
+    private fun scheduleExact() {
+        invalidateExact()
+        mutableState.update { it.copy(exactComputing = it.ready) }
+        main.postDelayed(computeExact, 150)
+    }
+
+    private fun evaluateExact() {
+        val id = sessionId ?: return
+        val remote = plugin ?: return
+        val snapshot = state.value
+        if (!snapshot.ready) return
+        val request = ++exactGeneration
+        mutableState.update { it.copy(exactComputing = true, exactStale = true) }
+        io.execute {
+            var pending: ExactOutput? = null
+            runCatching {
+                if (id != sessionId || request != exactGeneration || cleared) return@execute
+                val ticket = ExactOutput(id, request, snapshot.revision, MathCalculation.hash(snapshot.document.expression),
+                    snapshot.engine, File.createTempFile("math-exact-", ".bin", context.cacheDir))
+                pending = ticket
+                exactOutput.getAndSet(ticket)?.file?.delete()
+                ParcelFileDescriptor.open(ticket.file, ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE).use {
+                    remote.evaluateExact(id, request, snapshot.revision, snapshot.document.expression, 2000, it)
+                }
+                main.post {
+                    if (exactOutput.get() === ticket && id == sessionId && request == exactGeneration)
+                        main.postDelayed(exactTimeout, 15_000)
+                }
+            }.onFailure { failure ->
+                pending?.let { exactOutput.compareAndSet(it, null); it.file.delete() }
+                main.post { if (id == sessionId && request == exactGeneration) mutableState.update {
+                    it.copy(exactComputing = false, exactStale = true, status = "精确计算不可用：${failure.message}")
+                } }
+            }
+        }
+    }
+
     private fun publish(curve: PocCurveResult, cached: Boolean, roundTrip: Long, decode: Long) {
         mutableState.update { it.copy(curve = curve, samples = curve.batch.points.map { point -> PlotPoint(point.x, point.y) },
             computing = false, stale = false, cacheHits = it.cacheHits + if (cached) 1 else 0,
@@ -313,7 +397,7 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
         if (!snapshot.hasDocument || snapshot.saving) return
         val request = UUID.randomUUID().toString()
         val sequence = editSequence
-        savingDocument = snapshot.document
+        savingSequence = sequence
         saveRequest = request
         closeRequest = if (close) request else null
         mutableState.update { it.copy(saving = true, status = "正在保存") }
@@ -321,11 +405,12 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
             val result = runCatching { store.save(snapshot.revision, request, sequence, snapshot.document) }
             main.post {
                 if (cleared || saveRequest != request) return@post
-                val unchanged = state.value.document === savingDocument
+                val unchanged = editSequence == savingSequence
                 val shouldClose = closeRequest == request && result.isSuccess && unchanged
-                closeRequest = null; saveRequest = null; savingDocument = null
+                closeRequest = null; saveRequest = null; savingSequence = -1L
                 result.onSuccess { revision ->
                     mutableState.update { it.copy(saving = false, revision = revision, dirty = !unchanged, closed = shouldClose,
+                        document = it.document.copy(calculation = it.document.calculation?.copy(revision = revision)),
                         status = if (unchanged) "保存成功 · 版本 $revision" else "已保存版本 $revision；还有新修改") }
                     if (!shouldClose) scheduleEvaluation()
                 }.onFailure { error -> mutableState.update { it.copy(saving = false, status = "保存失败：${error.message}") } }
@@ -347,6 +432,7 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
 
     private fun disconnected() {
         if (cleared) return
+        invalidateExact()
         plugin = null
         generation++
         publication.select(null)
@@ -357,6 +443,7 @@ class MathPluginPocViewModel(application: Application) : AndroidViewModel(applic
     }
 
     private fun disconnect() {
+        invalidateExact()
         val id = sessionId
         sessionId = null
         publication.select(null)

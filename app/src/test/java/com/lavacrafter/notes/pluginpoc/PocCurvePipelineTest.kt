@@ -92,7 +92,11 @@ class PocCurvePipelineTest {
     @Test fun exportRejectsMissingStaleAndWrongInputResults() {
         assertThrows(IllegalArgumentException::class.java) { PocRenderScene.requireExportable(PocHostState()) }
         val k = key("sin(x)")
-        val state = PocHostState(ready = true, stale = false, engine = "test", curve = PocCurveResult(k, batch(k)))
+        val result = com.lavacrafter.notes.data.math.MathCalculation(0, k.inputHash, "test",
+            com.lavacrafter.notes.data.math.MathCalculationStatus.UNEVALUATED,
+            com.lavacrafter.notes.data.math.MathValueNode(com.lavacrafter.notes.data.math.MathValueKind.SYMBOL, "x"))
+        val state = PocHostState(ready = true, stale = false, exactStale = false, engine = "test", curve = PocCurveResult(k, batch(k)),
+            document = com.lavacrafter.notes.data.math.MathDocument.create(PocDocumentStore.DOCUMENT_ID).copy(calculation = result))
         PocRenderScene.requireExportable(state)
         assertThrows(IllegalStateException::class.java) { PocRenderScene.requireExportable(state.copy(stale = true)) }
         assertThrows(IllegalStateException::class.java) { PocRenderScene.requireExportable(state.copy(revision = 1)) }

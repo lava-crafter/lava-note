@@ -39,6 +39,7 @@ class MathWidgetRenderer(
         const val RENDER_OVERSCAN_SCREEN_PX = 48f
     }
 
+    private val exactRenderer = MathExactRenderer()
     private val graphPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val pointPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -164,6 +165,10 @@ class MathWidgetRenderer(
                         ignoreDomain = renderOutsideBounds
                     )
                 }
+            }
+            if (computed?.calculation != null && documentToContent != null) {
+                canvas.concat(documentToContent)
+                exactRenderer.draw(canvas, computed.calculation, computed.calculationStale, widget.bounds, zoom, widget.rotationDegrees)
             }
         } finally {
             canvas.restoreToCount(bodySaveCount)

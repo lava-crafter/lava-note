@@ -46,7 +46,7 @@ class PocDocumentProtocolTest {
         val original = MathDocument.create(java.util.UUID.randomUUID().toString())
         val envelope = DocumentEnvelope.decode(original.encode())
         val payload = org.json.JSONObject(envelope.payload.toString(Charsets.UTF_8))
-        payload.remove("editor"); payload.put("version", 1)
+        payload.remove("calculation"); payload.remove("editor"); payload.put("version", 1)
         val old = DocumentEnvelope(envelope.schema, envelope.documentId, payload.toString().toByteArray()).encode()
         assertEquals(original, MathDocument.decode(old))
         val draft = """{"schema":"math-editor/1","expression":"sqrt(2)","pointX":2,"pointY":3}""".toByteArray()
@@ -59,7 +59,7 @@ class PocDocumentProtocolTest {
         val doc = MathDocument.create(java.util.UUID.randomUUID().toString())
         val envelope = DocumentEnvelope.decode(doc.encode())
         for (change in listOf<(org.json.JSONObject) -> Unit>(
-            { it.put("version", 3) }, { it.put("version", 2.5) }, { it.put("future", true) },
+            { it.put("version", 4) }, { it.put("version", 2.5) }, { it.put("future", true) },
             { it.getJSONArray("objects").getJSONObject(0).put("domain", "complex") },
             { it.getJSONArray("objects").getJSONObject(1).put("approximate", "true") },
             { it.getJSONObject("editor").put("narrow", "true") },

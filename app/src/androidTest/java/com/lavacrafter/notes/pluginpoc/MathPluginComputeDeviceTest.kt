@@ -29,13 +29,18 @@ class MathPluginComputeDeviceTest {
             var generation = 0L
             for ((expression, expected) in listOf("1/3" to 1.0 / 3, "Pi" to Math.PI,
                 "E" to Math.E, "sin(Pi/2)" to 1.0, "log(E)" to 1.0,
-                "log(2,8)" to 3.0, "sqrt(4)" to 2.0, "exp(0)" to 1.0, "abs(x)" to 0.0)) {
+                "(x^2-1)/(x-1)" to 1.0, "log(2,8)" to 3.0, "sqrt(4)" to 2.0, "exp(0)" to 1.0, "abs(x)" to 0.0)) {
                 client.evaluate(++generation, expression)
                 val result = client.await(generation)
                 assertEquals("$expression: ${result.error}", "", result.error)
                 val batch = requireNotNull(result.batch)
                 assertTrue(batch.engine.startsWith("symja-core-3.2.0/"))
                 assertEquals(expression, expected, batch.points.minBy { kotlin.math.abs(it.x) }.y, 1e-10)
+                if (expression == "(x^2-1)/(x-1)") {
+                    val hole = batch.points.single { it.x == 1.0 }
+                    assertTrue("Original excluded point must remain undefined", hole.y.isNaN())
+                    assertFalse(hole.connected)
+                }
             }
             for (expression in listOf("unknown(x)", "x=4", "{1,2}", "")) {
                 client.evaluate(++generation, expression)
@@ -123,6 +128,7 @@ class MathPluginComputeDeviceTest {
                 pending.file.delete()
                 results.add(Result(generation, result.getOrNull(), error.ifEmpty { result.exceptionOrNull()?.toString().orEmpty() }))
             }
+            override fun onExactEvaluated(id: String, generation: Long, error: String) {}
             override fun onError(id: String, code: String, error: String) { results.add(Result(-1, null, "$code: $error")) }
         }
         init {

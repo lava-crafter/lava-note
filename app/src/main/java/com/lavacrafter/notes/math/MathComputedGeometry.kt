@@ -56,4 +56,6 @@ data class MathComputedContent(
     val stale: Boolean = false,
     val color: Int = 0xFF2665C6.toInt(),
     val strokeWidthPx: Float = 3f,
+    val calculation: com.lavacrafter.notes.data.math.MathCalculation? = null,
+    val calculationStale: Boolean = false,
 )

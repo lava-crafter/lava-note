@@ -48,7 +48,7 @@ class PocHostStorageTest {
         try {
             val old = MathDocument(id, UUID.randomUUID().toString(), UUID.randomUUID().toString())
             val envelope = DocumentEnvelope.decode(old.encode())
-            val payload = JSONObject(envelope.payload.toString(Charsets.UTF_8)).apply { remove("editor"); put("version", 1) }
+            val payload = JSONObject(envelope.payload.toString(Charsets.UTF_8)).apply { remove("calculation"); remove("editor"); put("version", 1) }
             val source = DocumentEnvelope(MathDocument.SCHEMA, id, payload.toString().toByteArray()).encode()
             PluginDocumentStore(root).use { store ->
                 val lease = store.acquire(id, MathDocument.SCHEMA, "old")

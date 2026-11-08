@@ -22,9 +22,14 @@ internal object PocRenderScene {
         geoObjects = listOf(GeoObject.Point(state.document.pointX, state.document.pointY, color = Color.rgb(217, 75, 54))),
     )
 
-    fun content(state: PocHostState): MathComputedContent = MathComputedContent(state.curve?.geometry, state.stale)
+    fun content(state: PocHostState): MathComputedContent = MathComputedContent(state.curve?.geometry, state.stale,
+        calculation = state.document.calculation, calculationStale = state.exactStale)
 
     fun requireExportable(state: PocHostState) {
+        val exact = requireNotNull(state.document.calculation) { "缺少精确计算结果，请先计算" }
+        check(!state.exactStale && !state.exactComputing && exact.revision == state.revision &&
+            exact.inputHash == com.lavacrafter.notes.data.math.MathCalculation.hash(state.document.expression) &&
+            exact.engine == state.engine) { "精确计算结果已过期，请等待重新计算" }
         val curve = requireNotNull(state.curve) { "缺少计算结果，请先计算" }
         check(state.ready && !state.stale && !state.computing && curve.key.revision == state.revision &&
             curve.key.inputHash == com.lavacrafter.plugin.math.CurveBatch.hashExpression(state.document.expression) &&
