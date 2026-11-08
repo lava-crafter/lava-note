@@ -36,12 +36,14 @@ class MathPluginRenderingDeviceTest {
     private val context get() = instrumentation.targetContext
     private val device = UiDevice.getInstance(instrumentation)
     private var scenario: ActivityScenario<MathPluginPocActivity>? = null
+    private lateinit var initialCurve: PocHostState
     private val artifacts get() = File(context.getExternalFilesDir(null), "plugin-p3").apply { mkdirs() }
 
     @Before fun prepare() {
         File(context.filesDir, "plugin-poc").deleteRecursively()
         scenario = ActivityScenario.launch(Intent(context, MathPluginPocActivity::class.java))
         waitFor { state().ready && !state().computing && !state().stale }
+        initialCurve = state()
         var ime = false
         scenario!!.onActivity { ime = ViewCompat.getRootWindowInsets(it.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == true }
         if (ime) device.pressBack()
@@ -132,6 +134,10 @@ class MathPluginRenderingDeviceTest {
             }
         }
         metrics.put("freshRoundTripNanos", fresh.roundTripNanos).put("decodeNanos", fresh.decodeNanos)
+            .put("initialRoundTripNanos", initialCurve.roundTripNanos)
+            .put("initialComputeNanos", initialCurve.curve!!.batch.computeNanos)
+            .put("gcCount", Debug.getRuntimeStat("art.gc.gc-count"))
+            .put("gcTimeMs", Debug.getRuntimeStat("art.gc.gc-time"))
             .put("computeNanos", fresh.curve!!.batch.computeNanos).put("pssBeforeKb", pssBefore)
             .put("pssAfterKb", Debug.getPss()).put("exportNanos", exported.elapsedNanos)
             .put("pdfBytes", exported.pdf.length()).put("cacheEntries", snapshot.cacheEntries)

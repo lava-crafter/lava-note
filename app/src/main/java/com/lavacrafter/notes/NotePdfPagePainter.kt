@@ -199,6 +199,13 @@ internal class NotePdfPagePainter(
             handlesByPath = handlesByPath,
             outputScale = safeScale,
         )
+        drawMathWidgets(
+            canvas = canvas,
+            pageLayout = pageLayout,
+            pageSpec = pageSpec,
+            mathWidgets = mathWidgets,
+            embedOnly = true,
+        )
         drawInkPage(
             canvas = canvas,
             noteId = noteId,

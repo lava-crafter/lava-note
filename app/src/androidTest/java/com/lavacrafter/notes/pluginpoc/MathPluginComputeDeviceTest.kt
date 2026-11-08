@@ -1,0 +1,139 @@
+package com.lavacrafter.notes.pluginpoc
+
+import android.content.*
+import android.os.*
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.lavacrafter.plugin.api.*
+import com.lavacrafter.plugin.api.math.CurveBatch
+import com.lavacrafter.plugin.api.poc.PocMathDocument
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class MathPluginComputeDeviceTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun independentReferencesAndUnsupportedSyntaxUseCore() {
+        Client().use { client ->
+            var generation = 0L
+            for ((expression, expected) in listOf("1/3" to 1.0 / 3, "Pi" to Math.PI,
+                "E" to Math.E, "sin(Pi/2)" to 1.0, "log(E)" to 1.0,
+                "log(2,8)" to 3.0, "sqrt(4)" to 2.0, "exp(0)" to 1.0, "abs(x)" to 0.0)) {
+                client.evaluate(++generation, expression)
+                val result = client.await(generation)
+                assertEquals("$expression: ${result.error}", "", result.error)
+                val batch = requireNotNull(result.batch)
+                assertTrue(batch.engine.startsWith("symja-core-3.2.0/"))
+                assertEquals(expression, expected, batch.points.minBy { kotlin.math.abs(it.x) }.y, 1e-10)
+            }
+            for (expression in listOf("unknown(x)", "x=4", "{1,2}", "")) {
+                client.evaluate(++generation, expression)
+                val result = client.await(generation)
+                assertNull(result.batch)
+                assertTrue("Unsupported input must fail explicitly: $expression", result.error.isNotEmpty())
+            }
+            client.evaluate(++generation, "x+1")
+            assertEquals(1.0, client.await(generation).batch!!.points.minBy { kotlin.math.abs(it.x) }.y, 1e-10)
+        }
+    }
+
+    @Test fun blockedWorkerCoalescesBurstAndClosesHostFds() {
+        Client(blockSave = true).use { client ->
+            val fdBefore = File("/proc/self/fd").list()!!.size
+            client.source("x") { client.remote.requestSave(client.id, 1, it) }
+            assertTrue(client.writeEntered.await(10, TimeUnit.SECONDS))
+            try {
+                repeat(500) { client.evaluate(it + 1L, "x+${it + 1}", revision = 1) }
+                SystemClock.sleep(500)
+            } finally { client.releaseWrite.countDown() }
+            val final = client.await(500)
+            assertEquals("", final.error)
+            assertEquals(500.0, final.batch!!.points.minBy { kotlin.math.abs(it.x) }.y, 1e-10)
+            val fdAfter = File("/proc/self/fd").list()!!.size
+            assertTrue("FD growth $fdBefore -> $fdAfter", fdAfter <= fdBefore + 8)
+            val directory = File(context.getExternalFilesDir(null), "plugin-p4").apply { mkdirs() }
+            File(directory, "compute-burst.json").writeText(JSONObject().put("requests", 500)
+                .put("callbacks", client.callbacks.get()).put("hostFdBefore", fdBefore).put("hostFdAfter", fdAfter)
+                .put("finalGeneration", final.generation).toString(2))
+        }
+    }
+
+    private data class Result(val generation: Long, val batch: CurveBatch?, val error: String)
+    private inner class Client(private val blockSave: Boolean = false) : AutoCloseable {
+        val id = UUID.randomUUID().toString()
+        lateinit var remote: ILavaPlugin
+        private val connected = CountDownLatch(1)
+        private val opened = CountDownLatch(1)
+        private val results = LinkedBlockingQueue<Result>()
+        val writeEntered = CountDownLatch(1)
+        val releaseWrite = CountDownLatch(if (blockSave) 1 else 0)
+        val callbacks = AtomicInteger()
+        private val sink = File.createTempFile("math-write-", ".json", context.cacheDir)
+        private val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                remote = ILavaPlugin.Stub.asInterface(binder); connected.countDown()
+            }
+            override fun onServiceDisconnected(name: ComponentName) {}
+        }
+        private val bridge = object : IHostBridge.Stub() {
+            override fun beginWrite(id: String, base: Long, request: Long): ParcelFileDescriptor {
+                writeEntered.countDown()
+                check(releaseWrite.await(20, TimeUnit.SECONDS)) { "Test barrier timeout" }
+                return ParcelFileDescriptor.open(sink, ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE)
+            }
+            override fun finishWrite(id: String, base: Long, request: Long, length: Int, hash: String) = base + 1
+        }
+        private val events = object : IPluginEvents.Stub() {
+            override fun onOpened(id: String, revision: Long, pid: Int, engine: String) { opened.countDown() }
+            override fun onEvaluated(id: String, generation: Long, samples: ParcelFileDescriptor?, error: String) {
+                callbacks.incrementAndGet()
+                val result = runCatching { samples?.let { ParcelFileDescriptor.AutoCloseInputStream(it).use(CurveBatch::read) } }
+                samples?.close()
+                results.add(Result(generation, result.getOrNull(), error.ifEmpty { result.exceptionOrNull()?.toString().orEmpty() }))
+            }
+            override fun onSaveResult(id: String, request: Long, revision: Long, error: String) {}
+            override fun onError(id: String, code: String, error: String) { results.add(Result(-1, null, "$code: $error")) }
+        }
+        init {
+            assertTrue(context.bindService(Intent().setComponent(ComponentName(PluginProtocol.PLUGIN_PACKAGE, PluginProtocol.SERVICE))
+                .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES), connection, Context.BIND_AUTO_CREATE))
+            assertTrue(connected.await(10, TimeUnit.SECONDS))
+            assertEquals(PluginProtocol.MINOR, remote.negotiate(PluginProtocol.MAJOR, PluginProtocol.MINOR))
+            source("sin(x)") { remote.openSession(id, it, 0, bridge, events) }
+            assertTrue(opened.await(10, TimeUnit.SECONDS))
+        }
+        fun source(expression: String, block: (ParcelFileDescriptor) -> Unit) {
+            val file = File.createTempFile("math-draft-", ".json", context.cacheDir)
+            try {
+                file.writeBytes(PocMathDocument(expression, 1.0, 1.0).encode())
+                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use(block)
+            } finally { file.delete() }
+        }
+        fun evaluate(generation: Long, expression: String, revision: Long = 0) = source(expression) {
+            remote.evaluate(id, generation, revision, it, -5.0, 5.0, -4.0, 4.0, 201)
+        }
+        fun await(generation: Long): Result {
+            val end = SystemClock.uptimeMillis() + 20_000
+            while (SystemClock.uptimeMillis() < end) {
+                val result = results.poll(500, TimeUnit.MILLISECONDS) ?: continue
+                if (result.generation == generation || result.generation == -1L) return result
+            }
+            throw AssertionError("No curve generation $generation")
+        }
+        override fun close() {
+            releaseWrite.countDown()
+            if (::remote.isInitialized) runCatching { remote.closeSession(id) }
+            context.unbindService(connection)
+            sink.delete()
+        }
+    }
+}
