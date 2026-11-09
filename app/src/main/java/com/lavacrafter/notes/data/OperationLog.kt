@@ -1,5 +1,9 @@
 package com.lavacrafter.notes.data
 
+import android.os.Build
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -11,6 +15,8 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.channels.Channels
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption
 
 /**
  * Append-only log of length-prefixed records: `[int32 big-endian size][size bytes]...`, no checksum.
@@ -26,19 +32,22 @@ import java.nio.channels.Channels
  *  - a size > [MAX_RECORD_BYTES]: a complete record is still read, because writers before PR2 had no
  *    limit; one running past EOF is corruption, since the current writer never produces it;
  *  - a size <= 0, or a complete record that does not decode: torn tail when the bytes from there to
- *    EOF contain an unwritten-looking sector (see [looksUnwritten]), corruption otherwise. A record
+ *    EOF contain an unwritten-looking sector piece (see [looksUnwritten]), corruption otherwise. A record
  *    that fails to decode with no zeroed sector after it was written whole and is damaged or from a
  *    newer format; dropping it would destroy data, so it is reported, as before PR2.
  * Without a checksum a torn tail and damage that happens to look like one cannot be told apart;
- * PR9 adds a CRC. Until then the bytes an append drops are first copied aside (see [append]).
+ * PR9 adds a CRC. Until then the bytes an append drops are first copied aside, durably, and the log
+ * is not touched unless that copy succeeded (see [append]).
  *
  * **Reading** never changes the file and throws [IOException] on corruption.
  *
  * **Appending** truncates the torn tail, writes the batch and fsyncs once, so the truncation and the
  * batch become durable together, before the caller publishes anything that refers to them. Every
- * record is checked against [MAX_RECORD_BYTES] (the reader's limit) before it is written; a failed
- * append truncates back to where it started. A corrupt log is not repaired here: the batch goes to
- * EOF as before PR2, and reads keep failing until PR3's isolation handles the file.
+ * record is checked against [MAX_RECORD_BYTES] (the reader's limit) and must not be empty (a zero
+ * size marks an unwritten header) before it is written. A failure before the torn tail is cut leaves
+ * the file as it was; a failure after it truncates back to where the batch started. A corrupt log
+ * is not repaired here: the batch goes to EOF as before PR2, and reads keep failing until PR3's
+ * isolation handles the file.
  *
  * Finding the tail costs a pass over the log. [read] and [append] remember the length, mtime and
  * valid end they saw or left; an append whose file still matches skips the pass. Anything else
@@ -50,13 +59,24 @@ internal class OperationLog<T>(
     private val name: String,
     private val encode: (T) -> ByteArray,
     private val decode: (ByteArray) -> T,
+    /** Makes a new directory entry durable; replaceable so tests can fail it. */
+    private val syncDirectory: (File) -> Unit = ::fsyncDirectory,
 ) {
     companion object {
         const val MAX_RECORD_BYTES = 2 * 1024 * 1024
 
         /** Smallest unit a power cut can leave unwritten. */
         const val SECTOR_BYTES = 512
+
+        /**
+         * Shortest run of zeros, short of a whole sector, taken as an unwritten sector. A valid log
+         * has no longer run at a record start (a header has at most 3 leading zeros) or at EOF (a
+         * record ends in a nonzero varint byte, the sign/exponent byte of a nonzero float, or a
+         * fixed64 nonce), and encodeDefaults is off, so zero-valued fields are not written.
+         */
+        const val MIN_ZERO_PIECE_BYTES = 8
         private const val HEADER_BYTES = 4
+        private const val COPY_BUFFER_BYTES = 64 * 1024
 
         /** Logs whose valid end is remembered; older entries only cost a rescan. */
         private const val VERIFIED_LIMIT = 256
@@ -93,7 +113,8 @@ internal class OperationLog<T>(
 
     /**
      * Appends [records] durably. Returns the bytes written; reported to [StorageWriteProbe] as one
-     * APPEND with one fsync, two when a dropped tail had to be copied aside first.
+     * APPEND with one fsync, three when a dropped tail had to be copied aside first (the copy and
+     * its directory).
      */
     fun append(file: File, records: List<T>): Long {
         if (records.isEmpty()) return 0L
@@ -104,11 +125,13 @@ internal class OperationLog<T>(
         RandomAccessFile(file, "rw").use { raf ->
             val length = raf.length()
             val start = appendOffset(file, length)
+            // Until the tail is cut, a failure must leave the file as it was: the tail may be the
+            // only copy of damaged data when its copy failed (see [preserveDroppedTail]).
+            var changed = false
             try {
-                if (length > start) {
-                    if (preserveDroppedTail(file, raf, start, length)) fsyncs++
-                    raf.setLength(start)
-                }
+                if (length > start) fsyncs += preserveDroppedTail(file, raf, start, length)
+                changed = true
+                if (length > start) raf.setLength(start)
                 raf.seek(start)
                 val output = DataOutputStream(BufferedOutputStream(Channels.newOutputStream(raf.channel)))
                 records.forEach { record ->
@@ -116,6 +139,7 @@ internal class OperationLog<T>(
                     if (bytes.size > MAX_RECORD_BYTES) {
                         throw IOException("$name record of ${bytes.size} bytes exceeds $MAX_RECORD_BYTES: ${file.path}")
                     }
+                    if (bytes.isEmpty()) throw IOException("$name record encodes to zero bytes: ${file.path}")
                     output.writeInt(bytes.size)
                     output.write(bytes)
                     written += HEADER_BYTES + bytes.size
@@ -126,10 +150,12 @@ internal class OperationLog<T>(
                 raf.fd.sync()
             } catch (failure: Throwable) {
                 forget(file)
-                try {
-                    raf.setLength(start)
-                } catch (rollback: IOException) {
-                    failure.addSuppressed(rollback)
+                if (changed) {
+                    try {
+                        raf.setLength(start)
+                    } catch (rollback: IOException) {
+                        failure.addSuppressed(rollback)
+                    }
                 }
                 throw failure
             }
@@ -203,8 +229,11 @@ internal class OperationLog<T>(
     /**
      * True when [from, length) of [file], cut at sector boundaries, has a piece that is all zeros:
      * a sector that never reached the disk. The first piece starts at [from] (a zero size there is
-     * an unwritten header), the last ends at EOF. Encoded records never contain an aligned sector of
-     * zeros, and a size of zero is never written, so this does not match a record that is whole.
+     * an unwritten header), the last ends at EOF; these two count only with at least
+     * [MIN_ZERO_PIECE_BYTES] bytes, so the leading zeros of a header that straddles a boundary, or
+     * the last bytes of a record, are not taken for a lost sector. Encoded records never contain an
+     * aligned sector of zeros, and a size of zero is never written, so this does not match a record
+     * that is whole.
      */
     private fun looksUnwritten(file: File, from: Long, length: Long): Boolean =
         RandomAccessFile(file, "r").use { raf ->
@@ -215,31 +244,59 @@ internal class OperationLog<T>(
                 val end = minOf((start / SECTOR_BYTES + 1) * SECTOR_BYTES, length)
                 val count = (end - start).toInt()
                 raf.readFully(buffer, 0, count)
-                if ((0 until count).all { buffer[it] == 0.toByte() }) return true
+                if (count >= MIN_ZERO_PIECE_BYTES && (0 until count).all { buffer[it] == 0.toByte() }) return true
                 start = end
             }
             false
         }
 
     /**
-     * Copies [start, length) to `<log>.dropped-<start>` and fsyncs it before the append truncates it,
-     * unless it is all zeros. A torn tail is never acknowledged data, but without a checksum damage
-     * can look like one (PR9); the copy keeps that case recoverable. Returns whether it wrote one.
+     * Copies [start, length) to `<log>.dropped-<start>` before the append truncates it, unless it is
+     * all zeros. A torn tail is never acknowledged data, but without a checksum damage can look like
+     * one (PR9); the copy keeps that case recoverable. The copy is streamed, fsynced, and its
+     * directory entry fsynced before this returns, so a power cut after the truncation cannot leave
+     * the cut bytes nowhere. On failure the partial copy is deleted and the exception propagates;
+     * [append] then leaves the log untouched. Returns the fsyncs it made.
      */
-    private fun preserveDroppedTail(file: File, raf: RandomAccessFile, start: Long, length: Long): Boolean {
-        val bytes = ByteArray((length - start).toInt())
-        raf.seek(start)
-        raf.readFully(bytes)
-        if (bytes.all { it == 0.toByte() }) return false
+    private fun preserveDroppedTail(file: File, raf: RandomAccessFile, start: Long, length: Long): Int {
+        val buffer = ByteArray(minOf(length - start, COPY_BUFFER_BYTES.toLong()).toInt())
+        if (rangeIsZero(raf, start, length, buffer)) return 0
         val parent = file.absoluteFile.parentFile
         val target = generateSequence(0) { it + 1 }
             .map { index -> File(parent, "${file.name}.dropped-$start" + if (index == 0) "" else "-$index") }
             .first { !it.exists() }
-        FileOutputStream(target).use { output ->
-            output.write(bytes)
-            output.fd.sync()
+        try {
+            FileOutputStream(target).use { output ->
+                raf.seek(start)
+                var remaining = length - start
+                while (remaining > 0) {
+                    val count = minOf(remaining, buffer.size.toLong()).toInt()
+                    raf.readFully(buffer, 0, count)
+                    output.write(buffer, 0, count)
+                    remaining -= count
+                }
+                output.fd.sync()
+            }
+            syncDirectory(parent)
+        } catch (failure: Throwable) {
+            if (target.exists() && !target.delete()) {
+                failure.addSuppressed(IOException("could not delete partial ${target.path}"))
+            }
+            throw failure
         }
-        Log.w(TAG, "$name: kept ${bytes.size} dropped bytes in ${target.name}")
+        Log.w(TAG, "$name: kept ${length - start} dropped bytes in ${target.name}")
+        return 2
+    }
+
+    private fun rangeIsZero(raf: RandomAccessFile, start: Long, length: Long, buffer: ByteArray): Boolean {
+        raf.seek(start)
+        var remaining = length - start
+        while (remaining > 0) {
+            val count = minOf(remaining, buffer.size.toLong()).toInt()
+            raf.readFully(buffer, 0, count)
+            for (index in 0 until count) if (buffer[index] != 0.toByte()) return false
+            remaining -= count
+        }
         return true
     }
 
@@ -253,4 +310,30 @@ internal class OperationLog<T>(
 
     private fun corruption(file: File, offset: Long, reason: String, cause: Throwable? = null): IOException =
         CorruptLogException("Corrupt $name log at offset=$offset ($reason): ${file.path}", cause)
+}
+
+/**
+ * fsyncs [directory] so an entry created in it survives a power cut. fsync on a newly created file
+ * does not promise that by POSIX (ext4 and f2fs happen to persist it in practice).
+ */
+internal fun fsyncDirectory(directory: File) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        FileChannel.open(directory.toPath(), StandardOpenOption.READ).use { it.force(true) }
+    } else {
+        val fd = try {
+            Os.open(directory.path, OsConstants.O_RDONLY, 0)
+        } catch (e: ErrnoException) {
+            throw IOException("open ${directory.path}", e)
+        }
+        try {
+            Os.fsync(fd)
+        } catch (e: ErrnoException) {
+            throw IOException("fsync ${directory.path}", e)
+        } finally {
+            try {
+                Os.close(fd)
+            } catch (_: ErrnoException) {
+            }
+        }
+    }
 }

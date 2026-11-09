@@ -16,6 +16,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -34,10 +35,11 @@ class OperationLogTest {
         dir.deleteRecursively()
     }
 
-    private fun newLog() = OperationLog(
+    private fun newLog(syncDirectory: (File) -> Unit = ::fsyncDirectory) = OperationLog(
         name = "test",
         encode = { op: NoteOperation -> ProtoBuf.encodeToByteArray(NoteOperation.serializer(), op) },
         decode = { bytes -> ProtoBuf.decodeFromByteArray(NoteOperation.serializer(), bytes) },
+        syncDirectory = syncDirectory,
     )
 
     private fun op(vararg ids: Int) = NoteOperation(OpType.REMOVE_MANY, targetIds = ids.toList())
@@ -168,6 +170,126 @@ class OperationLogTest {
         appendRaw(ByteArray(300))
         newLog().append(file, listOf(op(2)))
         assertEquals(listOf("ops.bin"), dir.list()!!.toList())
+    }
+
+    /** A decodable record of exactly [size] bytes, header included; [lastId] goes last. */
+    private fun paddingRecord(size: Int, lastId: Int = 1): ByteArray =
+        (0..600).asSequence().flatMap { count ->
+            listOf(1, 200, 20_000, 3_000_000, 400_000_000).asSequence().map { filler ->
+                val payload = ProtoBuf.encodeToByteArray(NoteOperation.serializer(), op(*(IntArray(count) { 1 } + filler + lastId)))
+                rawRecord(payload.size, payload)
+            }
+        }.first { it.size == size }
+
+    private fun droppedCopies() = dir.listFiles()!!.filter { it.name.contains(".dropped-") }
+
+    /**
+     * Second pre-merge review, finding 1: a size header that straddles a sector boundary has up to 3
+     * leading zeros before it. They are not a lost sector, so an undecodable record there followed
+     * by good records is corruption, not a torn tail that hides the good records.
+     */
+    @Test
+    fun undecodableRecordWhoseHeaderStraddlesASectorIsCorruptionNotATornTail() {
+        val garbage = byteArrayOf(0xff.toByte(), 0xff.toByte(), 0xff.toByte(), 0xff.toByte(), 0xff.toByte())
+        for (offset in 508..511) {
+            file.delete()
+            droppedCopies().forEach(File::delete)
+            appendRaw(paddingRecord(offset))
+            appendRaw(rawRecord(garbage.size, garbage))
+            appendRaw(encoded(op(7), op(8), op(9)))
+            val before = file.readBytes()
+
+            assertThrows("offset=$offset", IOException::class.java) { newLog().read(file) }
+            newLog().append(file, listOf(op(10)))
+            assertArrayEquals("offset=$offset", before, file.readBytes().copyOf(before.size))
+            assertEquals("offset=$offset", emptyList<File>(), droppedCopies())
+        }
+    }
+
+    /** Same at the other end: a record may end in a zero byte just past a sector boundary. */
+    @Test
+    fun zeroBytesOfAValidLastRecordJustPastASectorAreNotALostSector() {
+        val garbage = byteArrayOf(0x7f, 0x7f, 0x7f, 0x7f, 0x7f)
+        appendRaw(encoded(op(1)))
+        appendRaw(rawRecord(garbage.size, garbage))
+        val sector = OperationLog.SECTOR_BYTES
+        val prefix = file.length().toInt()
+        val last = paddingRecord(sector - prefix % sector + sector + 1, lastId = 0)
+        check(last.last() == 0.toByte())
+        appendRaw(last)
+        check(file.length() % sector == 1L)
+
+        assertThrows(IOException::class.java) { newLog().read(file) }
+    }
+
+    /** Finding 2: when the copy of the dropped tail cannot be written, the log must stay as it was. */
+    @Test
+    fun failedCopyOfTheDroppedTailLeavesTheLogUntouched() {
+        newLog().append(file, listOf(op(1)))
+        appendRaw(encoded(op(2)).let { it.copyOf(it.size - 1) })
+        val before = file.readBytes()
+        dir.setWritable(false)
+        try {
+            assumeFalse("directory is still writable (running as root?)", File(dir, "probe").let { runCatching { it.createNewFile() }.getOrDefault(false) })
+            assertThrows(IOException::class.java) { newLog().append(file, listOf(op(3))) }
+        } finally {
+            dir.setWritable(true)
+        }
+        assertArrayEquals(before, file.readBytes())
+        assertEquals(emptyList<File>(), droppedCopies())
+    }
+
+    /** Finding 3: the copy's directory entry is made durable before the log is cut. */
+    @Test
+    fun directoryOfTheCopyIsSyncedBeforeTheTailIsCut() {
+        newLog().append(file, listOf(op(1)))
+        appendRaw(encoded(op(2)).let { it.copyOf(it.size - 1) })
+        val tornLength = file.length()
+        val synced = mutableListOf<Pair<File, Long>>()
+        newLog(syncDirectory = { synced += it to file.length(); check(droppedCopies().size == 1) }).append(file, listOf(op(3)))
+        assertEquals(listOf(dir.absoluteFile to tornLength), synced)
+        assertEquals(listOf(listOf(1), listOf(3)), ids(newLog()))
+    }
+
+    @Test
+    fun failedDirectorySyncLeavesTheLogUntouchedAndNoCopy() {
+        newLog().append(file, listOf(op(1)))
+        appendRaw(encoded(op(2)).let { it.copyOf(it.size - 1) })
+        val before = file.readBytes()
+
+        assertThrows(IOException::class.java) {
+            newLog(syncDirectory = { throw IOException("injected directory fsync failure") }).append(file, listOf(op(3)))
+        }
+        assertArrayEquals(before, file.readBytes())
+        assertEquals(emptyList<File>(), droppedCopies())
+
+        newLog().append(file, listOf(op(3)))
+        assertEquals(listOf(listOf(1), listOf(3)), ids(newLog()))
+        assertEquals(1, droppedCopies().size)
+    }
+
+    /** Finding 4: a tail larger than the copy buffer is streamed, and a leading run of zeros does not hide data after it. */
+    @Test
+    fun largeDroppedTailIsCopiedInFull() {
+        newLog().append(file, listOf(op(1)))
+        val good = file.length()
+        val payload = ByteArray(300 * 1024).also { java.util.Arrays.fill(it, 200 * 1024, it.size, 0x5a) }
+        val torn = rawRecord(OperationLog.MAX_RECORD_BYTES, payload)
+        appendRaw(torn)
+
+        newLog().append(file, listOf(op(2)))
+        assertEquals(listOf(listOf(1), listOf(2)), ids(newLog()))
+        assertArrayEquals(torn, File(dir, "ops.bin.dropped-$good").readBytes())
+    }
+
+    /** The torn-tail rules read a zero size as an unwritten header, so the writer never produces one. */
+    @Test
+    fun emptyRecordIsRejectedAndLeavesTheLogUnchanged() {
+        newLog().append(file, listOf(op(1)))
+        val before = file.readBytes()
+        val empty = OperationLog(name = "empty", encode = { _: NoteOperation -> ByteArray(0) }, decode = { bytes -> ProtoBuf.decodeFromByteArray(NoteOperation.serializer(), bytes) })
+        assertThrows(IOException::class.java) { empty.append(file, listOf(op(2))) }
+        assertArrayEquals(before, file.readBytes())
     }
 
     /** read() already walked the log; the first append after it must not walk it again (finding 6). */
