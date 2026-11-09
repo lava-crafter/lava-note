@@ -14,7 +14,7 @@ class MathComputedGeometry(points: List<MathCurvePoint>) {
     private val path = Path().apply {
         var previousVisible = false
         for (point in points) {
-            require(point.x.isFinite() && !point.y.isInfinite())
+            require(!point.x.isInfinite() && !point.y.isInfinite())
             val x = point.x.toFloat(); val y = point.y.toFloat()
             val visible = x.isFinite() && y.isFinite()
             if (visible) {

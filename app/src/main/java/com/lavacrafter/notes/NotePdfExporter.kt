@@ -48,6 +48,7 @@ class NotePdfExporter(
     private val applicationContext: Context = context.applicationContext
     private val computedMathContent = computedMathContent.toMap()
     private val pagePainter = NotePdfPagePainter(applicationContext, computedMathContent = this.computedMathContent)
+    private val functionPreparer = com.lavacrafter.notes.math.compute.MathFunctionPreparer(applicationContext)
 
     suspend fun exportToUri(
         targetUri: Uri,
@@ -106,8 +107,11 @@ class NotePdfExporter(
                         synchronized(data.lock) { data.strokes.addAll(snapshot.strokes) }
                     }
                 } ?: drawingData
-                val pageMathWidgets = streamedPage?.mathWidgets ?: mathWidgets
+                val pageMathWidgets = com.lavacrafter.notes.math.snapshotMathRenderWidgets(streamedPage?.mathWidgets ?: mathWidgets)
                 val pageImageObjects = streamedPage?.imageObjects ?: imageObjects
+                val renderWidgets = resolveRenderableMathWidgetsForPage(pageMathWidgets, pageSpec.index, pageLayout.pageRect(pageSpec))
+                val preparedFunctions = functionPreparer.prepare(renderWidgets.filterNot { it.id in computedMathContent })
+                currentCoroutineContext().ensureActive()
                 val pageWidth = (pageSpec.widthPx * outputScale).roundToInt().coerceAtLeast(1)
                 val pageHeight = (pageSpec.heightPx * outputScale).roundToInt().coerceAtLeast(1)
                 val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, exportIndex + 1).create()
@@ -130,6 +134,7 @@ class NotePdfExporter(
                         mathRenderConfig = mathRenderConfig,
                         pdfStripBudgetBytes = stripBudgetBytes,
                         isCanceled = { exportJob?.isActive == false },
+                        preparedFunctions = preparedFunctions,
                     )
                 } finally {
                     document.finishPage(page)

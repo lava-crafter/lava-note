@@ -34,6 +34,7 @@ import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 class MathWidgetRenderer(
     var renderConfig: MathRenderConfig = MathRenderConfig.Default,
     var computedContent: Map<Long, MathComputedContent> = emptyMap(),
+    var preparedFunctions: MathPreparedFunctions? = null,
 ) {
     private companion object {
         const val RENDER_OVERSCAN_SCREEN_PX = 48f
@@ -162,7 +163,8 @@ class MathWidgetRenderer(
                         graph = geoObject,
                         zoom = renderZoom,
                         viewport = renderViewport,
-                        ignoreDomain = renderOutsideBounds
+                        ignoreDomain = renderOutsideBounds,
+                        widget = widget,
                     )
                 }
             }
@@ -469,8 +471,18 @@ class MathWidgetRenderer(
         graph: GeoObject.FunctionGraph,
         zoom: Float,
         viewport: RectF,
-        ignoreDomain: Boolean = false
+        ignoreDomain: Boolean = false,
+        widget: MathWidget,
     ) {
+        preparedFunctions?.let { prepared ->
+            val geometry = requireNotNull(prepared.geometryFor(widget, graph)) { "Current function geometry is required for rendering" }
+            val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
+            configurePaint(graphPaint, graph.color, graph.alpha, Paint.Style.STROKE, graph.strokeWidth * strokeScale)
+            graphPaint.strokeCap = Paint.Cap.ROUND
+            graphPaint.strokeJoin = Paint.Join.ROUND
+            geometry.draw(canvas, graphPaint)
+            return
+        }
         val polyline = sampleFunctionGraphPolyline(graph, viewport, zoom, ignoreDomain)
         if (polyline.points.isEmpty()) return
         val path = graphPathCache[polyline.key] ?: Path().also { created ->
