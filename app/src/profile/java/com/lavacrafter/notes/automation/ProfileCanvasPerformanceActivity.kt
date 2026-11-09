@@ -59,6 +59,7 @@ import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 import com.lavacrafter.notes.performance.CanvasPerformanceSnapshot
 import com.lavacrafter.notes.performance.RenderAllocationProbe
 import com.lavacrafter.notes.ink.RenderMemoryCoordinator
+import com.lavacrafter.notes.ink.pdf.PdfBaseMeasurementSwitch
 import com.lavacrafter.notes.ui.adaptive.calculateLavaWindowClass
 import com.lavacrafter.notes.workspace.PaneId
 import com.lavacrafter.notes.workspace.OpenNoteResult
@@ -445,6 +446,10 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             }
         }
 
+        // Phase 9 isolated tiles-only arm (record §7 stage A): set once, before any note opens.
+        if (intent.getBooleanExtra("pdfBaseDisabled", false)) PdfBaseMeasurementSwitch.disableBaseForMeasurement()
+        event("pdf-base-mode", mapOf("pdfBaseMode" to PdfBaseMeasurementSwitch.mode))
+
         if (memoryMode) {
             runMemoryAcceptance(fixtures)
             return
@@ -551,6 +556,26 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 writeMeasurementCheckpoint()
                 event("measurement-focused-complete", mapOf("baselineEligible" to false, "focusedKind" to "first-edit",
                     "jointFixture" to requested, "firstEditSessions" to sessions, "warmEditsPerSession" to warmEdits))
+                return
+            }
+            if (intent.getStringExtra("focusedKind") == "cold-view") {
+                // Phase 9 record §5–§6: first-open-v2 and cold-jump-v1 cold views.
+                val requested = intent.getStringExtra("jointFixture") ?: "fine:dense-pages"
+                val fixture = when (requested) {
+                    "fine:dense-pages" -> requireNotNull(fixtures.densePagesNote) { "dense-pages fixture was not prepared" }
+                    else -> fixtures.jointNotes.firstOrNull { "${it.pdfKind}:${it.inkKind}" == requested }
+                        ?: error("Unknown jointFixture $requested")
+                }
+                val opens = intent.getIntExtra("coldOpens", 20)
+                val jumps = intent.getIntExtra("coldJumps", 20)
+                check(opens in 1..40) { "coldOpens must be 1..40" }
+                check(jumps in 0..60) { "coldJumps must be 0..60" }
+                runColdViewScenario(fixture, opens, jumps)
+                awaitTerminalMeasurements()
+                writeMeasurementCheckpoint()
+                event("measurement-focused-complete", mapOf("baselineEligible" to false, "focusedKind" to "cold-view",
+                    "jointFixture" to requested, "coldOpens" to opens, "coldJumps" to jumps,
+                    "pdfBaseMode" to PdfBaseMeasurementSwitch.mode, "refreshRateHz" to display?.refreshRate))
                 return
             }
             if (intent.getStringExtra("focusedKind") == "motion-v2") {
@@ -923,6 +948,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 "persistedStrokes" to fixture["strokeCount"], "pdfPages" to fixture["pageCount"]),
             "observedVisibleContent" to mapOf("state" to "not-yet-sampled"),
             "trajectoryId" to trajectory, "startedAtNanos" to SystemClock.elapsedRealtimeNanos(),
+            "pdfBaseMode" to PdfBaseMeasurementSwitch.mode,
         )
         CanvasPerformanceMetrics.measurement?.workload(value)
         return value
@@ -1252,6 +1278,100 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             }
             writeMeasurementCheckpoint()
         }
+    }
+
+    /**
+     * Phase 9 cold views (record §5): [opens] `first-open-v2` opens, then [jumps] `cold-jump-v1` jumps in the last session.
+     *
+     * Each open starts with every tab closed, the old session gone, and the process told UI_HIDDEN through the same
+     * three receivers the Application's onTrimMemory calls, so retained page models and Idle documents are released
+     * as when a user leaves the app and comes back. OS file caches stay warm (not controllable without root).
+     *
+     * Each jump starts settled on page [COLD_JUMP_PAGES].first or .second with raster caches cleared and the current
+     * view re-rendered (route A, Phase 7 §17.57.1), then jumps to the other page, 19 pages away and cold. The jump is
+     * production programmatic navigation: begin interaction, move, settled publication.
+     */
+    private suspend fun runColdViewScenario(fixture: JointFixture, opens: Int, jumps: Int) {
+        var session: ProfileCanvasAutomationSession? = null
+        repeat(opens) { openIndex ->
+            val previous = withContext(Dispatchers.Main) {
+                val state = workspaceViewModel.state.value
+                state.tabs.values.mapNotNull { tab ->
+                    val pane = state.panes.values.firstOrNull { tab.tabId in it.tabIds } ?: return@mapNotNull null
+                    WorkspaceTabRef(state.workspaceId, pane.paneId, tab.tabId, tab.noteId)
+                }.forEach(workspaceViewModel::close)
+                ProfileCanvasAutomationBridge.sessionsForNote(fixture.noteId).mapTo(hashSetOf(), ProfileCanvasAutomationSession::sessionId)
+            }
+            val detached = awaitCondition(CANVAS_READY_TIMEOUT_MS) {
+                withContext(Dispatchers.Main) { ProfileCanvasAutomationBridge.sessionsForNote(fixture.noteId).isEmpty() }
+            }
+            val released = withContext(Dispatchers.Main) {
+                val level = android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+                RenderMemoryCoordinator.trimMemory(level)
+                com.lavacrafter.notes.data.RetainedPageModelPool.dispatchTrimMemory(level)
+                com.lavacrafter.notes.workspace.WorkspaceSessionMemoryPressure.dispatch(level)
+                level
+            }
+            delay(COLD_OPEN_QUIET_MS) // the dispatched evictions run on their own scope; fixed, identical in every arm
+            val processFirst = fixture.noteId !in openedNotes
+            val open = beginMeasurementWorkload(fixture.noteId, "first-open-v2", "first-open")
+            open["openIndex"] = openIndex
+            open["processFirstOpen"] = processFirst
+            open["previousSessionDetached"] = detached
+            open["previousSessionCount"] = previous.size
+            open["trimLevelBeforeOpen"] = released
+            val opened = switchToSingleNote(fixture.noteId, requireLoadedStrokes = true)
+            open["coldViewTerminal"] = awaitColdViewTerminal(open, opened)
+            open["openSettleBasis"] = CanvasPerformanceMetrics.measurement?.jointHighSettleBasis()
+            finishMeasurementWorkload(open, opened)
+            session = opened
+            event("cold-view-result", mapOf("kind" to "first-open-v2", "index" to openIndex,
+                "coldViewStatus" to open["coldViewTerminal"]))
+            writeMeasurementCheckpoint()
+        }
+        val current = requireNotNull(session) { "cold-view needs at least one open" }
+        val (low, high) = COLD_JUMP_PAGES
+        withContext(Dispatchers.Main) {
+            current.beginViewportInteraction(); current.jumpToPage(low); current.endViewportInteraction()
+        }
+        awaitCondition(PDF_CONVERGENCE_TIMEOUT_MS) { CanvasPerformanceMetrics.measurement?.jointHighSettled() == true }
+        var at = low
+        repeat(jumps) { jumpIndex ->
+            val target = if (at == low) high else low
+            val cleared = withContext(Dispatchers.Main) { current.clearRasterCaches() }
+            val prepared = awaitCondition(PDF_CONVERGENCE_TIMEOUT_MS) {
+                CanvasPerformanceMetrics.measurement?.jointHighSettled() == true
+            }
+            val jump = beginMeasurementWorkload(fixture.noteId, "cold-jump-v1", "cold-raster")
+            jump["jumpIndex"] = jumpIndex
+            jump["fromPage"] = at
+            jump["toPage"] = target
+            jump["initialRasterCache"] = cleared
+            jump["currentViewSettledBeforeJump"] = prepared
+            jump["documentState"] = "loaded;target-page-raster-cold"
+            withContext(Dispatchers.Main) {
+                current.beginViewportInteraction(); current.jumpToPage(target); current.endViewportInteraction()
+            }
+            jump["coldViewTerminal"] = awaitColdViewTerminal(jump, current)
+            finishMeasurementWorkload(jump, current)
+            event("cold-view-result", mapOf("kind" to "cold-jump-v1", "index" to jumpIndex,
+                "coldViewStatus" to jump["coldViewTerminal"]))
+            at = target
+            if (jumpIndex % 5 == 4) writeMeasurementCheckpoint()
+        }
+    }
+
+    /** Waits until the cold view this workload requested for [session] has a terminal status; returns it, or "pending". */
+    private suspend fun awaitColdViewTerminal(workload: Map<String, Any?>, session: ProfileCanvasAutomationSession): String {
+        val requested = workload["startedAtNanos"] as Long
+        var status: String? = null
+        awaitCondition(PDF_CONVERGENCE_TIMEOUT_MS + 250L) {
+            val measurement = CanvasPerformanceMetrics.measurement
+            measurement?.expire()
+            status = measurement?.coldViewStatus(requested, session.sessionId)
+            status != null && status != "pending"
+        }
+        return status ?: "missing"
     }
 
     private suspend fun eraseOnce(session: ProfileCanvasAutomationSession, index: Int): Map<String, Any?> {
@@ -3545,6 +3665,10 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         const val IDLE_HOLD_MS = 11_500L
         // Phase 8B first-edit: fixed gap after the open's HIGH settles (registered in the 8B record).
         const val FIRST_EDIT_DELAY_AFTER_OPEN_MS = 500L
+        /** Phase 9 cold-jump-v1: two pages 19 apart in the 24-page joint fixtures; each jump lands on a cold page. */
+        val COLD_JUMP_PAGES = 2 to 21
+        /** Fixed quiet time after the UI_HIDDEN dispatch so its launched evictions run before the next open. */
+        const val COLD_OPEN_QUIET_MS = 300L
         const val REPAIR_TRANSITION_TIMEOUT_MS = 3_000L
         val MOTION_KINDS = setOf("motion", "motion-v2")
         // Phase 7 §17.3 A4: §4 registration. Edits run last; they change the content later samples see.
