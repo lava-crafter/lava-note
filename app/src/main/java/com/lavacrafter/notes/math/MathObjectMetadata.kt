@@ -12,6 +12,7 @@ data class MathObjectMetadata(
     val calculationJson: String? = null,
     val sourceId: String = "",
     val widgetId: Long = 0,
+    val scalarInputs: Map<String, MathScalarInput> = emptyMap(),
 ) {
     fun calculationFor(expression: String): MathCalculation? = calculationJson?.let { json ->
         runCatching { MathCalculation.read(JSONObject(json)) }.getOrNull()

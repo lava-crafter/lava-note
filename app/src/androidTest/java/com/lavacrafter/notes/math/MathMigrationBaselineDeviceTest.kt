@@ -73,7 +73,7 @@ class MathMigrationBaselineDeviceTest {
             assertTrue(widgets.flatMap { it.geoObjects }.all { it.metadata!!.approximateCoordinates })
             org.junit.Assert.assertArrayEquals(original, source.readBytes())
             repository.saveMathWorkspaceWidgets(noteId, workspace.workspaceId, pages.first().workspacePageId, widgets)
-            assertEquals(8, readSnapshot(source).version)
+            assertEquals(9, readSnapshot(source).version)
             org.junit.Assert.assertArrayEquals(original, File(source.path + ".v7-original").readBytes())
             assertEquals(ids, repository.loadMathWorkspaceWidgets(noteId, workspace.workspaceId, pages.first().workspacePageId)
                 .flatMap { it.geoObjects }.map { it.metadata!!.id })
@@ -137,7 +137,7 @@ class MathMigrationBaselineDeviceTest {
                 listOf(embed.copy(notePageId = copiedPage.pageId, bounds = RectF(80f, 80f, 480f, 480f))))
 
             val sourceSnapshot = readSnapshot(store.mathSnapshotFile(noteId))
-            assertEquals(8, sourceSnapshot.version)
+            assertEquals(9, sourceSnapshot.version)
             assertEquals(2, sourceSnapshot.workspacePages.size)
             val noteDir = store.noteDir(noteId)
             val hashes = noteDir.walkTopDown().filter(File::isFile).associate {

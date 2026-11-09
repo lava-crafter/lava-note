@@ -45,7 +45,7 @@ class MathSourceMigrationTest {
         val original = bytes(MathSnapshot(version = 7, widgets = listOf(widget().toSnapshot())), unknown = true)
         file.writeBytes(original)
         val first = store.read(file)!!
-        assertEquals(8, first.version)
+        assertEquals(9, first.version)
         assertEquals(0L, first.sourceRevision)
         assertArrayEquals(original, file.readBytes())
         assertFalse(File(file.path + ".v7-original").exists())
@@ -88,6 +88,50 @@ class MathSourceMigrationTest {
         assertEquals(metadata.map { it.id }, saved.widgets.single().metadata().map { it.id })
         assertNull(saved.widgets.single().metadata()[1].calculationJson)
         assertEquals("sqrt(8)", saved.widgets.single().metadata()[1].rawInputs["expression"])
+    }
+
+    @Test fun v8ReadPreservesOriginalBytesAndSourceIdentityUntilV9Save() = fixture { file, store ->
+        val id = UUID.randomUUID().toString()
+        val original = bytes(MathSnapshot(version = 8, sourceId = id, sourceRevision = 7,
+            widgets = listOf(widget().toSnapshot())), unknown = true)
+        file.writeBytes(original)
+        val upgraded = store.read(file)!!
+        assertEquals(9, upgraded.version); assertEquals(id, upgraded.sourceId)
+        assertArrayEquals(original, file.readBytes())
+        store.write(file, upgraded)
+        val saved = store.read(file)!!
+        assertEquals(8L, saved.sourceRevision); assertEquals(id, saved.sourceId)
+        assertArrayEquals(original, File(file.path + ".v8-original").readBytes())
+        assertEquals(upgraded.widgets.single().metadata(), saved.widgets.single().metadata())
+        assertFalse(File(file.path + ".v7-original").exists())
+    }
+
+    @Test fun scalarInputsKeepRawExactCacheAndInvalidateProjectionsWithoutLosingObjectIdentity() = fixture { file, store ->
+        val raw = "1/3+1/6"
+        val calculation = MathCalculation(0, MathCalculation.hash(raw), "fixture-core", MathCalculationStatus.EXACT,
+            MathValueNode(MathValueKind.RATIONAL, "1", "2"), "0.5", 53)
+        val input = MathScalarInput(raw, .5, calculation.json().toString())
+        val metadata = MathObjectMetadata(UUID.randomUUID().toString(), scalarInputs = mapOf("x" to input))
+        val request = MathEditorRequest(MathEditorOperation.POINT, MathPoint(0.0, 0.0), point = MathPoint(.5, 2.0), scalarInputs = mapOf("pointX" to input))
+        val runtime = MathWidget(id = 45, geoObjects = listOf(GeoObject.Point(.5, 2.0, metadata = metadata)),
+            dependency = request.toDependencySpec(41, emptyList()))
+        store.write(file, MathSnapshot(widgets = listOf(runtime.toSnapshot())))
+        val saved = store.read(file)!!
+        val reopened = saved.widgets.single().toMathWidget()
+        val point = reopened.geoObjects.single() as GeoObject.Point
+        assertEquals(raw, MathPointSettingsDraft.fromWidget(reopened, point).xText)
+        assertEquals(1L, point.metadata!!.scalarInputs.getValue("x").calculation()!!.revision)
+        assertEquals(raw, MathEditorDraft.fromRequest(reopened.dependency!!.toRequest(null)).pointX)
+        val cachedOnly = reopened.copy(dependency = reopened.dependency!!.copy(scalarInputs = mapOf("pointX" to input.copy(calculationJson = "bad"))))
+        assertEquals(store.userContent(saved), store.userContent(saved.copy(widgets = listOf(cachedOnly.toSnapshot()))))
+        store.write(file, saved.copy(widgets = listOf(reopened.copy(
+            geoObjects = listOf(point.copy(x = 3.0)), dependency = reopened.dependency!!.copy(pointX = 3.0)).toSnapshot())))
+        val moved = store.read(file)!!.widgets.single().toMathWidget()
+        val movedPoint = moved.geoObjects.single() as GeoObject.Point
+        assertEquals(metadata.id, movedPoint.metadata!!.id)
+        assertEquals("3", movedPoint.metadata!!.scalarInputs.getValue("x").raw)
+        assertNull(movedPoint.metadata!!.scalarInputs.getValue("x").calculation())
+        assertEquals("3", moved.dependency!!.scalarInputs.getValue("pointX").raw)
     }
 
     @Test fun malformedCacheCannotEraseOtherwiseValidSource() = fixture { file, store ->

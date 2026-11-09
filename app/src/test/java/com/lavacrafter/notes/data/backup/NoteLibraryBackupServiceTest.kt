@@ -122,6 +122,13 @@ class NoteLibraryBackupServiceTest {
         val graph = runtime.geoObjects.single() as GeoObject.FunctionGraph
         val withCache = runtime.copy(geoObjects = listOf(graph.copy(metadata = graph.metadata!!.copy(calculationJson = calculation.json().toString()))))
         store.write(file, migrated.copy(widgets = listOf(withCache.toSnapshot())))
+        val v8Bytes = ByteArrayOutputStream().also { out -> java.util.zip.GZIPOutputStream(out).use {
+            it.write(ProtoBuf.encodeToByteArray(MathSnapshot.serializer(), store.read(file)!!.copy(version = 8)))
+        } }.toByteArray()
+        file.writeBytes(v8Bytes)
+        store.write(file, store.read(file)!!)
+        File(file.path + ".v8-original.new").writeBytes(byteArrayOf(1, 2))
+        File(file.path + ".v7-original.bak").writeBytes(byteArrayOf(3, 4))
         val saved = store.read(file)!!
         val archive = ByteArrayOutputStream()
         NoteLibraryBackupService(context, sourceDatabase, sourceFiles).exportTo(archive)
@@ -130,6 +137,9 @@ class NoteLibraryBackupServiceTest {
         val restoredFile = targetFiles.mathSnapshotFile(restoredId)
         assertEquals(saved, store.read(restoredFile))
         assertArrayEquals(original, File(restoredFile.path + ".v7-original").readBytes())
+        assertArrayEquals(v8Bytes, File(restoredFile.path + ".v8-original").readBytes())
+        assertFalse(File(restoredFile.path + ".v8-original.new").exists())
+        assertFalse(File(restoredFile.path + ".v7-original.bak").exists())
         assertEquals("1/2", store.read(restoredFile)!!.widgets.single().toMathWidget().geoObjects.single().metadata!!
             .calculationFor("1/3+1/6")!!.value!!.plainText())
     }

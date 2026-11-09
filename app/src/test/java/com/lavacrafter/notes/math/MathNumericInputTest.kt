@@ -303,7 +303,7 @@ class MathNumericInputTest {
             pointWidget.geoObjects.single() as GeoObject.Point,
         ).copy(colorArgb = 0xFF123456.toInt())
         assertSameBits(pointX, parseMathCoordinate(pointDraft.xText)!!.doubleValue)
-        val updatedPointWidget = pointWidget.applyPointSettingsDraft(pointDraft)!!
+        val updatedPointWidget = pointWidget.applyPointSettingsDraft(pointDraft, com.lavacrafter.notes.math.compute.MathNumericInputs(emptySet()))!!
         val updatedPoint = updatedPointWidget.geoObjects.single() as GeoObject.Point
         assertSameBits(pointX, updatedPoint.x)
         assertSameBits(pointY, updatedPoint.y)
@@ -331,7 +331,7 @@ class MathNumericInputTest {
             circleWidget,
             circleWidget.geoObjects.single() as GeoObject.Circle,
         ).copy(colorArgb = 0xFF654321.toInt())
-        val updatedCircleWidget = circleWidget.applyCircleSettingsDraft(circleDraft)!!
+        val updatedCircleWidget = circleWidget.applyCircleSettingsDraft(circleDraft, com.lavacrafter.notes.math.compute.MathNumericInputs(emptySet()))!!
         val updatedCircle = updatedCircleWidget.geoObjects.single() as GeoObject.Circle
         assertSameBits(radius, updatedCircle.radius)
         assertSameBits(radius, updatedCircleWidget.dependency!!.circleRadius!!)
@@ -339,28 +339,35 @@ class MathNumericInputTest {
 
     @Test
     fun editorValidationIgnoresHiddenFieldsAndRequiresNewPageDimensions() {
+        val numbers = com.lavacrafter.notes.math.compute.MathNumericInputs(emptySet(),
+            listOf("640", "420", "12", "4", "-10", "10").associateWith { raw ->
+                com.lavacrafter.notes.data.math.MathCalculation(0,
+                    com.lavacrafter.notes.data.math.MathCalculation.hash(raw), "fixture",
+                    com.lavacrafter.notes.data.math.MathCalculationStatus.APPROXIMATE,
+                    com.lavacrafter.notes.data.math.MathValueNode(com.lavacrafter.notes.data.math.MathValueKind.DECIMAL, raw), raw, 53)
+            }, ready = true)
         val base = MathEditorDraft.fromRequest(
             MathEditorRequest(MathEditorOperation.POINT, center = MathPoint(0.0, 0.0)),
         )
-        assertTrue(base.copy(operation = MathEditorOperation.LINE, pointX = "not a number").hasValidNumericInputs())
-        assertFalse(base.copy(operation = MathEditorOperation.NEW_PAGE, frameWidth = "").hasValidNumericInputs())
-        assertFalse(base.copy(operation = MathEditorOperation.NEW_PAGE, frameHeight = "").hasValidNumericInputs())
-        assertTrue(base.copy(operation = MathEditorOperation.NEW_PAGE, frameWidth = "640", frameHeight = "420").hasValidNumericInputs())
-        assertFalse(base.copy(operation = MathEditorOperation.POINT, pointX = "12", pointY = "").hasValidNumericInputs())
-        assertTrue(base.copy(operation = MathEditorOperation.POINT, pointX = "12", pointY = "4").hasValidNumericInputs())
+        assertTrue(base.copy(operation = MathEditorOperation.LINE, pointX = "not a number").hasValidNumericInputs(numbers))
+        assertFalse(base.copy(operation = MathEditorOperation.NEW_PAGE, frameWidth = "").hasValidNumericInputs(numbers))
+        assertFalse(base.copy(operation = MathEditorOperation.NEW_PAGE, frameHeight = "").hasValidNumericInputs(numbers))
+        assertTrue(base.copy(operation = MathEditorOperation.NEW_PAGE, frameWidth = "640", frameHeight = "420").hasValidNumericInputs(numbers))
+        assertFalse(base.copy(operation = MathEditorOperation.POINT, pointX = "12", pointY = "").hasValidNumericInputs(numbers))
+        assertTrue(base.copy(operation = MathEditorOperation.POINT, pointX = "12", pointY = "4").hasValidNumericInputs(numbers))
         assertFalse(
             base.copy(
                 operation = MathEditorOperation.ZERO,
                 searchStartValue = "-10",
                 searchEndValue = "",
-            ).hasValidNumericInputs(),
+            ).hasValidNumericInputs(numbers),
         )
         assertTrue(
             base.copy(
                 operation = MathEditorOperation.ZERO,
                 searchStartValue = "-10",
                 searchEndValue = "10",
-            ).hasValidNumericInputs(),
+            ).hasValidNumericInputs(numbers),
         )
     }
 

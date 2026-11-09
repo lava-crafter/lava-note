@@ -122,6 +122,8 @@ data class MathEditorRequest(
     val gridVisible: Boolean = true,
     val axisVisible: Boolean = true,
     val colorArgb: Int = Color.BLACK,
+    val scalarInputs: Map<String, MathScalarInput> = emptyMap(),
+    val numericInputsReady: Boolean = true,
 )
 
 fun MathEditorRequest.toDependencySpec(
@@ -178,6 +180,7 @@ fun MathEditorRequest.toDependencySpec(
         selectedWidgetIds = selectedWidgetIds,
         sourceWidgetIds = if (selectedWidgetIds.isNotEmpty()) selectedWidgetIds else sourceWidgetIds,
         colorArgb = colorArgb,
+        scalarInputs = scalarInputs,
     )
 }
 
@@ -222,6 +225,7 @@ fun MathWidgetDependencySpec.toRequest(selectedWidgetIndex: Int?): MathEditorReq
         gridVisible = true,
         axisVisible = true,
         colorArgb = colorArgb,
+        scalarInputs = scalarInputs,
     )
 }
 
@@ -230,6 +234,7 @@ fun buildMathWidgetsFromRequest(
     widgets: List<MathWidget>,
     pageIndex: Int = widgets.firstOrNull()?.pageIndex ?: 0
 ): List<MathWidget> {
+    if (!request.numericInputsReady) return emptyList()
     val guess = request.guess ?: request.center
     val selectedWidget = request.selectedWidgetIndex?.let { widgets.getOrNull(it) }
     val selectedWidgets = when {

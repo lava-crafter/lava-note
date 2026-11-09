@@ -398,7 +398,8 @@ class NoteLibraryBackupService(
         }
 
         val mathNames = setOf("math_snapshot.bin", "note_math_embeds.bin")
-        if (mathNames.any { source.name in setOf("$it.new", "$it.tmp", "$it.bak") }) return
+        val atomicMathNames = mathNames + setOf("math_snapshot.bin.v7-original", "math_snapshot.bin.v8-original")
+        if (atomicMathNames.any { source.name in setOf("$it.new", "$it.tmp", "$it.bak") }) return
         fun copyFile() {
             zipOutputStream.putNextEntry(ZipEntry(relativePath))
             FileInputStream(source).use { it.copyTo(zipOutputStream) }

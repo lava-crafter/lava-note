@@ -56,7 +56,7 @@ class SharedNoteContentStore(
         writeMathSnapshotAtomically(
             fileStore.mathSnapshotFile(noteId),
             snapshot.copy(
-                version = 8,
+                version = 9,
                 workspaces = normalizedWorkspaceMetadata(snapshot.workspaces, snapshot.workspacePages).first,
                 workspacePages = normalizedWorkspaceMetadata(snapshot.workspaces, snapshot.workspacePages).second,
                 widgets = (retained + normalized).filter { it.isWorkspaceWidgetForMathPage() }.map { it.toSnapshot() },
@@ -215,7 +215,7 @@ class SharedNoteContentStore(
         val loaded = readMathSnapshot(noteId) ?: defaultMathSnapshot()
         val metadata = normalizedWorkspaceMetadata(loaded.workspaces, loaded.workspacePages)
         return loaded.copy(
-            version = 8,
+            version = 9,
             workspaces = metadata.first,
             workspacePages = metadata.second,
             widgets = normalizeWorkspaceWidgets(loaded.widgets.map { it.toMathWidget() }).map { it.toSnapshot() },

@@ -194,4 +194,13 @@
     <string name="math_custom_color_hex">自定义颜色（#RRGGBB）</string>
     <string name="math_value_result">计算值：%1$s</string>
     <string name="math_invalid_numeric_expression">请输入有效的常量或 LaTeX 表达式</string>
+    <string name="math_calculating">正在计算…</string>
+    <string name="math_compute_unavailable">计算插件不可用；输入已保留</string>
+    <string name="math_native_projection">近似：%1$s</string>
+    <string name="math_result_exact">精确</string>
+    <string name="math_result_approximate">近似</string>
+    <string name="math_result_undefined">未定义</string>
+    <string name="math_result_unsupported">暂不支持此计算</string>
+    <string name="math_result_timeout">计算超时</string>
+    <string name="math_result_unevaluated">未求值</string>
 </resources>

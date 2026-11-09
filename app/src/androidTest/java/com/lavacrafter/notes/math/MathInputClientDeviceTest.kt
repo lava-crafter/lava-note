@@ -68,7 +68,7 @@ class MathInputClientDeviceTest {
     @Test fun scalarGroupingRealRootsAndDecimalProvenanceWorkOnApi24() = runBlocking {
         val results = client.evaluate(listOf("\\frac{2}{3}^2", "2\\sum_{i=1}^{2}{i}", "\\sqrt[3]{-8}",
             "\\sum_{i=1.0}^{3}{i}", "\\sqrt[3.0]{-8}", "2^0.5", "\\log_{2}{8}", "asin(1)", "ceil(3/2)", "min(2,3)",
-            "(".repeat(33) + "1" + ")".repeat(33)), 44)
+            "(".repeat(33) + "1" + ")".repeat(33), "2^(1+1)", "2^sqrt(2)", "2^(2^500)"), 44)
         assertEquals(results[0].json().toString(), MathValueNode(MathValueKind.RATIONAL, "4", "9"), results[0].value)
         assertEquals(results[1].json().toString(), MathValueNode(MathValueKind.INTEGER, "6"), results[1].value)
         assertEquals(results[2].json().toString(), MathValueNode(MathValueKind.INTEGER, "-2"), results[2].value)
@@ -80,6 +80,10 @@ class MathInputClientDeviceTest {
         assertEquals(MathValueNode(MathValueKind.INTEGER, "2"), results[8].value)
         assertEquals(MathValueNode(MathValueKind.INTEGER, "2"), results[9].value)
         assertEquals(MathCalculationStatus.UNSUPPORTED, results[10].status)
+        assertEquals(MathValueNode(MathValueKind.INTEGER, "4"), results[11].value)
+        assertEquals(MathCalculationStatus.EXACT, results[12].status)
+        assertEquals(Math.pow(2.0, kotlin.math.sqrt(2.0)), results[12].approximation!!.toDouble(), 1e-14)
+        assertEquals(MathCalculationStatus.UNSUPPORTED, results[13].status)
         assertNoOutputs()
     }
 

@@ -54,19 +54,37 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
+import com.lavacrafter.notes.math.compute.MathNumericInputs
+import com.lavacrafter.notes.math.compute.rememberMathNumericInputs
+import com.lavacrafter.notes.data.math.MathCalculationStatus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
-internal fun MathNumericSupportingText(text: String, positive: Boolean = false, coordinate: Boolean = false) {
+internal fun MathNumericSupportingText(text: String, numbers: MathNumericInputs, positive: Boolean = false, coordinate: Boolean = false) {
     if (text.isBlank()) return
+    if (!numbers.ready) { Text(stringResource(R.string.math_calculating)); return }
+    if (numbers.unavailable) { Text(stringResource(R.string.math_compute_unavailable)); return }
+    val result = numbers.calculations[text]
+    val statusLabel = when (result?.status) {
+        MathCalculationStatus.EXACT -> R.string.math_result_exact
+        MathCalculationStatus.APPROXIMATE -> R.string.math_result_approximate
+        MathCalculationStatus.UNDEFINED -> R.string.math_result_undefined
+        MathCalculationStatus.UNSUPPORTED -> R.string.math_result_unsupported
+        MathCalculationStatus.TIMEOUT -> R.string.math_result_timeout
+        MathCalculationStatus.UNEVALUATED -> R.string.math_result_unevaluated
+        null -> R.string.math_invalid_numeric_expression
+    }
     val value = when {
-        coordinate -> parseMathCoordinate(text)
-        positive -> parseMathNumericValue(text, 0.0..MAX_MATH_DOCUMENT_COORDINATE)
-        else -> parseMathNumericValue(text)
+        coordinate -> numbers.coordinate(text)
+        positive -> numbers.scalar(text, 0.0..MAX_MATH_DOCUMENT_COORDINATE)
+        else -> numbers.scalar(text)
     }
     if (value == null || (positive && value.doubleValue <= 0.0)) {
-        Text(stringResource(R.string.math_invalid_numeric_expression))
+        Text(stringResource(if (result != null && result.value == null) statusLabel else R.string.math_invalid_numeric_expression))
     } else {
-        Text(stringResource(R.string.math_value_result, MathNumberFormatter.format(value.doubleValue, MAX_MATH_DECIMAL_PLACES)))
+        Text(if (result != null) "${stringResource(statusLabel)} ${result.value!!.plainText()}" else
+            stringResource(R.string.math_native_projection, MathNumberFormatter.format(value.doubleValue, MAX_MATH_DECIMAL_PLACES)))
     }
 }
 
@@ -126,7 +144,7 @@ data class MathEditorDraft(
         fun fromRequest(source: MathEditorRequest): MathEditorDraft {
             val dependencyGroupId = source.dependencyGroupId ?: nextMathDependencyGroupId()
             val request = source.copy(dependencyGroupId = dependencyGroupId)
-            return MathEditorDraft(
+            val draft = MathEditorDraft(
                 request = request,
                 operation = request.operation,
                 dependencyGroupId = dependencyGroupId,
@@ -177,27 +195,63 @@ data class MathEditorDraft(
                 axisVisible = request.axisVisible,
                 colorArgb = request.colorArgb,
             )
+            val projections = request.scalarProjections()
+            fun raw(key: String, fallback: String) = projections[key]?.let { request.scalarInputs[key]?.rawFor(it) } ?: fallback
+            return draft.copy(
+                pointX = raw("pointX", draft.pointX),
+                pointY = raw("pointY", draft.pointY),
+                lineStartX = raw("lineStartX", draft.lineStartX),
+                lineStartY = raw("lineStartY", draft.lineStartY),
+                lineEndX = raw("lineEndX", draft.lineEndX),
+                lineEndY = raw("lineEndY", draft.lineEndY),
+                lineAngleDegrees = raw("lineAngleDegrees", draft.lineAngleDegrees),
+                lineLengthInput = raw("lineLengthInput", draft.lineLengthInput),
+                circleCenterX = raw("circleCenterX", draft.circleCenterX),
+                circleCenterY = raw("circleCenterY", draft.circleCenterY),
+                circleRadius = raw("circleRadius", draft.circleRadius),
+                circleRadiusPointX = raw("circleRadiusPointX", draft.circleRadiusPointX),
+                circleRadiusPointY = raw("circleRadiusPointY", draft.circleRadiusPointY),
+                circlePoint1X = raw("circlePoint1X", draft.circlePoint1X),
+                circlePoint1Y = raw("circlePoint1Y", draft.circlePoint1Y),
+                circlePoint2X = raw("circlePoint2X", draft.circlePoint2X),
+                circlePoint2Y = raw("circlePoint2Y", draft.circlePoint2Y),
+                circlePoint3X = raw("circlePoint3X", draft.circlePoint3X),
+                circlePoint3Y = raw("circlePoint3Y", draft.circlePoint3Y),
+                guessX = raw("guessX", draft.guessX),
+                guessY = raw("guessY", draft.guessY),
+                searchStartValue = raw("searchStartValue", draft.searchStartValue),
+                searchEndValue = raw("searchEndValue", draft.searchEndValue),
+                searchRadius = raw("searchRadius", draft.searchRadius),
+                frameWidth = raw("frameWidth", draft.frameWidth),
+                frameHeight = raw("frameHeight", draft.frameHeight),
+                nDivision = raw("nDivision", draft.nDivision),
+                angleValue = raw("angleValue", draft.angleValue),
+                axisStartX = raw("axisStartX", draft.axisStartX),
+                axisStartY = raw("axisStartY", draft.axisStartY),
+                axisEndX = raw("axisEndX", draft.axisEndX),
+                axisEndY = raw("axisEndY", draft.axisEndY),
+            )
         }
     }
 }
 
-internal fun MathEditorDraft.hasValidNumericInputs(): Boolean {
-    fun optionalCoordinate(value: String) = value.isBlank() || parseMathCoordinate(value) != null
-    fun optionalScalar(value: String) = value.isBlank() || parseMathNumericValue(value) != null
+internal fun MathEditorDraft.hasValidNumericInputs(numbers: com.lavacrafter.notes.math.compute.MathNumericInputs): Boolean {
+    fun optionalCoordinate(value: String) = value.isBlank() || numbers.coordinate(value) != null
+    fun optionalScalar(value: String) = value.isBlank() || numbers.scalar(value) != null
     fun optionalPositive(value: String) = value.isBlank() ||
-        (parseMathNumericValue(value, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) > 0.0
+        (numbers.scalar(value, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) > 0.0
     fun requiredPositive(value: String) = value.isNotBlank() && optionalPositive(value)
     fun optionalPoint(x: String, y: String) = if (x.isBlank() && y.isBlank()) {
         true
     } else {
-        x.isNotBlank() && y.isNotBlank() && parseMathCoordinate(x) != null && parseMathCoordinate(y) != null
+        x.isNotBlank() && y.isNotBlank() && numbers.coordinate(x) != null && numbers.coordinate(y) != null
     }
     fun requiredPoint(x: String, y: String) =
-        x.isNotBlank() && y.isNotBlank() && parseMathCoordinate(x) != null && parseMathCoordinate(y) != null
+        x.isNotBlank() && y.isNotBlank() && numbers.coordinate(x) != null && numbers.coordinate(y) != null
     fun optionalRange(start: String, end: String) = if (start.isBlank() && end.isBlank()) {
         true
     } else {
-        start.isNotBlank() && end.isNotBlank() && parseMathCoordinate(start) != null && parseMathCoordinate(end) != null
+        start.isNotBlank() && end.isNotBlank() && numbers.coordinate(start) != null && numbers.coordinate(end) != null
     }
     fun searchInputs() = optionalPoint(guessX, guessY) && optionalRange(searchStartValue, searchEndValue)
 
@@ -231,7 +285,7 @@ internal fun MathEditorDraft.hasValidNumericInputs(): Boolean {
         MathEditorOperation.TANGENT,
         MathEditorOperation.ANGLE_BISECTOR,
         MathEditorOperation.MIRROR_CENTER -> searchInputs()
-        MathEditorOperation.N_DIVISION -> evaluateMathInteger(nDivision, minimum = 2) != null
+        MathEditorOperation.N_DIVISION -> numbers.integer(nDivision, minimum = 2) != null
         MathEditorOperation.ROTATE -> searchInputs() && optionalScalar(angleValue)
         MathEditorOperation.MIRROR_AXIS -> searchInputs() && optionalPoint(axisStartX, axisStartY) &&
             optionalPoint(axisEndX, axisEndY)
@@ -313,6 +367,42 @@ fun MathEditorDialog(
     var axisVisible by remember { mutableStateOf(initialDraft.axisVisible) }
     var colorArgb by remember { mutableStateOf(initialDraft.colorArgb) }
 
+    fun activeTexts(): Map<String, String> = mapOf(
+        "pointX" to pointX,
+        "pointY" to pointY,
+        "lineStartX" to lineStartX,
+        "lineStartY" to lineStartY,
+        "lineEndX" to lineEndX,
+        "lineEndY" to lineEndY,
+        "lineAngleDegrees" to lineAngleDegrees,
+        "lineLengthInput" to lineLengthInput,
+        "circleCenterX" to circleCenterX,
+        "circleCenterY" to circleCenterY,
+        "circleRadius" to circleRadius,
+        "circleRadiusPointX" to circleRadiusPointX,
+        "circleRadiusPointY" to circleRadiusPointY,
+        "circlePoint1X" to circlePoint1X,
+        "circlePoint1Y" to circlePoint1Y,
+        "circlePoint2X" to circlePoint2X,
+        "circlePoint2Y" to circlePoint2Y,
+        "circlePoint3X" to circlePoint3X,
+        "circlePoint3Y" to circlePoint3Y,
+        "guessX" to guessX,
+        "guessY" to guessY,
+        "searchStartValue" to searchStartValue,
+        "searchEndValue" to searchEndValue,
+        "searchRadius" to searchRadius,
+        "frameWidth" to frameWidth,
+        "frameHeight" to frameHeight,
+        "nDivision" to nDivision,
+        "angleValue" to angleValue,
+        "axisStartX" to axisStartX,
+        "axisStartY" to axisStartY,
+        "axisEndX" to axisEndX,
+        "axisEndY" to axisEndY,
+    ).filterKeys { it in numericFieldNames(operation, pointMode, lineMode, circleMode) }
+    val numbers = rememberMathNumericInputs(activeTexts().values, nativeNumericProjections(activeTexts(), request.scalarProjections()))
+
     fun buildRequest(): MathEditorRequest {
         val effectivePointMode = if (
             operation == MathEditorOperation.POINT &&
@@ -333,40 +423,42 @@ fun MathEditorDialog(
             pointMode = effectivePointMode,
             lineMode = lineMode,
             circleMode = circleMode,
-            point = parseMathPoint(pointX, pointY),
+            point = numbers.point(pointX, pointY),
             pointConstraintWidgetId = pointConstraintWidgetId,
             pointConstraintLineIndex = pointConstraintLineIndex,
-            lineStart = parseMathPoint(lineStartX, lineStartY),
-            lineEnd = parseMathPoint(lineEndX, lineEndY),
-            lineAngleDegrees = parseMathNumericValue(lineAngleDegrees)?.doubleValue,
-            lineLength = parseMathNumericValue(lineLengthInput, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue?.takeIf { it > 0.0 },
-            circleCenter = parseMathPoint(circleCenterX, circleCenterY),
-            circleRadius = parseMathNumericValue(circleRadius, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue?.takeIf { it > 0.0 },
-            circleRadiusPoint = parseMathPoint(circleRadiusPointX, circleRadiusPointY),
-            circlePoint1 = parseMathPoint(circlePoint1X, circlePoint1Y),
-            circlePoint2 = parseMathPoint(circlePoint2X, circlePoint2Y),
-            circlePoint3 = parseMathPoint(circlePoint3X, circlePoint3Y),
+            lineStart = numbers.point(lineStartX, lineStartY),
+            lineEnd = numbers.point(lineEndX, lineEndY),
+            lineAngleDegrees = numbers.scalar(lineAngleDegrees)?.doubleValue,
+            lineLength = numbers.scalar(lineLengthInput, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue?.takeIf { it > 0.0 },
+            circleCenter = numbers.point(circleCenterX, circleCenterY),
+            circleRadius = numbers.scalar(circleRadius, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue?.takeIf { it > 0.0 },
+            circleRadiusPoint = numbers.point(circleRadiusPointX, circleRadiusPointY),
+            circlePoint1 = numbers.point(circlePoint1X, circlePoint1Y),
+            circlePoint2 = numbers.point(circlePoint2X, circlePoint2Y),
+            circlePoint3 = numbers.point(circlePoint3X, circlePoint3Y),
             expression = expression,
             variableName = variableName.ifBlank { "x" },
             label = creationLabel.trim().ifBlank { null },
-            frameWidthPx = parseMathNumericValue(frameWidth, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue?.takeIf { it > 0.0 } ?: 640.0,
-            frameHeightPx = parseMathNumericValue(frameHeight, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue?.takeIf { it > 0.0 } ?: 420.0,
-            guess = parseMathPoint(guessX, guessY),
-            searchStartValue = parseMathCoordinate(searchStartValue)?.doubleValue,
-            searchEndValue = parseMathCoordinate(searchEndValue)?.doubleValue,
+            frameWidthPx = numbers.scalar(frameWidth, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue?.takeIf { it > 0.0 } ?: 640.0,
+            frameHeightPx = numbers.scalar(frameHeight, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue?.takeIf { it > 0.0 } ?: 420.0,
+            guess = numbers.point(guessX, guessY),
+            searchStartValue = numbers.coordinate(searchStartValue)?.doubleValue,
+            searchEndValue = numbers.coordinate(searchEndValue)?.doubleValue,
             searchSelectionMode = searchSelectionMode,
-            searchRadius = parseMathNumericValue(searchRadius, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue?.takeIf { it > 0.0 } ?: 250.0,
-            n = evaluateMathInteger(nDivision, minimum = 2) ?: 2,
-            angle = parseMathNumericValue(angleValue)?.doubleValue ?: 0.0,
+            searchRadius = numbers.scalar(searchRadius, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue?.takeIf { it > 0.0 } ?: 250.0,
+            n = numbers.integer(nDivision, minimum = 2) ?: 2,
+            angle = numbers.scalar(angleValue)?.doubleValue ?: 0.0,
             useRadians = useRadians,
-            axisStart = parseMathPoint(axisStartX, axisStartY),
-            axisEnd = parseMathPoint(axisEndX, axisEndY),
+            axisStart = numbers.point(axisStartX, axisStartY),
+            axisEnd = numbers.point(axisEndX, axisEndY),
             selectedWidgetIndex = request.selectedWidgetIndex,
             selectedWidgetIds = request.selectedWidgetIds,
             measurementDisplayMode = measurementDisplayMode,
             gridVisible = gridVisible,
             axisVisible = axisVisible,
             colorArgb = colorArgb,
+            scalarInputs = activeTexts().mapNotNull { (key, raw) -> numbers.source(raw)?.let { key to it } }.toMap(),
+            numericInputsReady = numbers.ready && !numbers.unavailable && numbers.inputs == activeTexts().values.filter(String::isNotBlank).toSet(),
         )
     }
 
@@ -476,21 +568,27 @@ fun MathEditorDialog(
     }
 
     fun emitRequest() {
-        val nextRequest = buildRequest()
-        onRequestChange(nextRequest)
-        onDraftChange(buildDraft(nextRequest))
+        val draft = buildDraft()
+        val next = draft.request.copy(numericInputsReady = draft.request.numericInputsReady && draft.hasValidNumericInputs(numbers))
+        onRequestChange(next)
+        onDraftChange(draft.copy(request = next))
     }
 
-    val currentRequest = buildRequest()
-    val allNumericExpressionsValid = buildDraft(currentRequest).hasValidNumericInputs()
+    val currentDraft = buildDraft()
+    val currentRequest = currentDraft.request.copy(numericInputsReady = currentDraft.request.numericInputsReady && currentDraft.hasValidNumericInputs(numbers))
     val selectionHint = selectionHintFor(currentRequest, widgets)
-    val previewWidgets = remember(currentRequest, widgets, pageIndex) { buildMathWidgetsFromRequest(currentRequest, widgets, pageIndex = pageIndex) }
-    val canPreview = previewWidgets.isNotEmpty()
-    val canCreate = canPreview && allNumericExpressionsValid && !(
+    var previewWidgets by remember(currentRequest, widgets, pageIndex) { mutableStateOf(emptyList<MathWidget>()) }
+    LaunchedEffect(currentRequest, widgets, pageIndex) {
+        if (currentRequest.numericInputsReady) previewWidgets = withContext(Dispatchers.Default) {
+            buildMathWidgetsFromRequest(currentRequest, widgets, pageIndex = pageIndex)
+        }
+    }
+    LaunchedEffect(currentRequest) {
+        if (currentRequest != request) emitRequest()
+    }
+    val canCreate = previewWidgets.isNotEmpty() && currentRequest.numericInputsReady && !(
         currentRequest.operation == MathEditorOperation.POINT &&
-            currentRequest.pointMode == MathPointDefinitionMode.INTERSECTION &&
-            currentRequest.point == null
-    )
+            currentRequest.pointMode == MathPointDefinitionMode.INTERSECTION && currentRequest.point == null)
 
     LaunchedEffect(request, retainedDraft) {
         if (retainedDraft != null) {
@@ -675,8 +773,8 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_x)) },
-                    supportingText = { MathNumericSupportingText(pointX, coordinate = true) },
-                    isError = pointX.isNotBlank() && parseMathCoordinate(pointX) == null,
+                    supportingText = { MathNumericSupportingText(pointX, numbers, coordinate = true) },
+                    isError = numbers.ready && !numbers.unavailable && (pointX.isNotBlank() && numbers.coordinate(pointX) == null),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -687,8 +785,8 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_y)) },
-                    supportingText = { MathNumericSupportingText(pointY, coordinate = true) },
-                    isError = pointY.isNotBlank() && parseMathCoordinate(pointY) == null,
+                    supportingText = { MathNumericSupportingText(pointY, numbers, coordinate = true) },
+                    isError = numbers.ready && !numbers.unavailable && (pointY.isNotBlank() && numbers.coordinate(pointY) == null),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -751,8 +849,8 @@ fun MathEditorDialog(
                             emitRequest()
                         },
                         label = { Text(stringResource(R.string.math_angle)) },
-                        supportingText = { MathNumericSupportingText(lineAngleDegrees) },
-                        isError = lineAngleDegrees.isNotBlank() && parseMathNumericValue(lineAngleDegrees) == null,
+                        supportingText = { MathNumericSupportingText(lineAngleDegrees, numbers) },
+                        isError = numbers.ready && !numbers.unavailable && (lineAngleDegrees.isNotBlank() && numbers.scalar(lineAngleDegrees) == null),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -763,9 +861,9 @@ fun MathEditorDialog(
                             emitRequest()
                         },
                         label = { Text(stringResource(R.string.math_length)) },
-                        supportingText = { MathNumericSupportingText(lineLengthInput, positive = true) },
-                        isError = lineLengthInput.isNotBlank() &&
-                            (parseMathNumericValue(lineLengthInput, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) <= 0.0,
+                        supportingText = { MathNumericSupportingText(lineLengthInput, numbers, positive = true) },
+                        isError = numbers.ready && !numbers.unavailable && (lineLengthInput.isNotBlank() &&
+                            (numbers.scalar(lineLengthInput, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) <= 0.0),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -810,9 +908,9 @@ fun MathEditorDialog(
                             emitRequest()
                         },
                         label = { Text(stringResource(R.string.math_radius_value)) },
-                        supportingText = { MathNumericSupportingText(circleRadius, positive = true) },
-                        isError = circleRadius.isNotBlank() &&
-                            (parseMathNumericValue(circleRadius, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) <= 0.0,
+                        supportingText = { MathNumericSupportingText(circleRadius, numbers, positive = true) },
+                        isError = numbers.ready && !numbers.unavailable && (circleRadius.isNotBlank() &&
+                            (numbers.scalar(circleRadius, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) <= 0.0),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -827,8 +925,8 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_width)) },
-                    supportingText = { MathNumericSupportingText(frameWidth, positive = true) },
-                    isError = (parseMathNumericValue(frameWidth, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) <= 0.0,
+                    supportingText = { MathNumericSupportingText(frameWidth, numbers, positive = true) },
+                    isError = numbers.ready && !numbers.unavailable && ((numbers.scalar(frameWidth, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) <= 0.0),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -839,8 +937,8 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_height)) },
-                    supportingText = { MathNumericSupportingText(frameHeight, positive = true) },
-                    isError = (parseMathNumericValue(frameHeight, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) <= 0.0,
+                    supportingText = { MathNumericSupportingText(frameHeight, numbers, positive = true) },
+                    isError = numbers.ready && !numbers.unavailable && ((numbers.scalar(frameHeight, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) <= 0.0),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -939,8 +1037,8 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_search_start_value)) },
-                    supportingText = { MathNumericSupportingText(searchStartValue, coordinate = true) },
-                    isError = searchStartValue.isNotBlank() && parseMathCoordinate(searchStartValue) == null,
+                    supportingText = { MathNumericSupportingText(searchStartValue, numbers, coordinate = true) },
+                    isError = numbers.ready && !numbers.unavailable && (searchStartValue.isNotBlank() && numbers.coordinate(searchStartValue) == null),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -951,8 +1049,8 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_search_end_value)) },
-                    supportingText = { MathNumericSupportingText(searchEndValue, coordinate = true) },
-                    isError = searchEndValue.isNotBlank() && parseMathCoordinate(searchEndValue) == null,
+                    supportingText = { MathNumericSupportingText(searchEndValue, numbers, coordinate = true) },
+                    isError = numbers.ready && !numbers.unavailable && (searchEndValue.isNotBlank() && numbers.coordinate(searchEndValue) == null),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -963,8 +1061,8 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_guess_x)) },
-                    supportingText = { MathNumericSupportingText(guessX, coordinate = true) },
-                    isError = guessX.isNotBlank() && parseMathCoordinate(guessX) == null,
+                    supportingText = { MathNumericSupportingText(guessX, numbers, coordinate = true) },
+                    isError = numbers.ready && !numbers.unavailable && (guessX.isNotBlank() && numbers.coordinate(guessX) == null),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -975,8 +1073,8 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_guess_y)) },
-                    supportingText = { MathNumericSupportingText(guessY, coordinate = true) },
-                    isError = guessY.isNotBlank() && parseMathCoordinate(guessY) == null,
+                    supportingText = { MathNumericSupportingText(guessY, numbers, coordinate = true) },
+                    isError = numbers.ready && !numbers.unavailable && (guessY.isNotBlank() && numbers.coordinate(guessY) == null),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -990,8 +1088,8 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_angle)) },
-                    supportingText = { MathNumericSupportingText(angleValue) },
-                    isError = angleValue.isNotBlank() && parseMathNumericValue(angleValue) == null,
+                    supportingText = { MathNumericSupportingText(angleValue, numbers) },
+                    isError = numbers.ready && !numbers.unavailable && (angleValue.isNotBlank() && numbers.scalar(angleValue) == null),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1049,7 +1147,7 @@ fun MathEditorDialog(
 
             if (!canCreate) {
                 Text(
-                    text = stringResource(R.string.math_cannot_create),
+                    text = stringResource(if (!numbers.ready) R.string.math_calculating else if (numbers.unavailable) R.string.math_compute_unavailable else R.string.math_cannot_create),
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.labelSmall
                 )
@@ -1067,11 +1165,12 @@ fun MathEditorDialog(
                 }
                 Button(
                     onClick = {
-                        if (canCreate) {
+                        val latest = buildDraft()
+                        if (canCreate && latest.request == currentDraft.request) {
                             onCreateWidgets(previewWidgets)
+                            onDraftChange(null)
+                            onDismiss()
                         }
-                        onDraftChange(null)
-                        onDismiss()
                     },
                     enabled = canCreate
                 ) {

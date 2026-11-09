@@ -85,11 +85,13 @@ for name, expected in {
 host_models = list((host / "app/src/main/java/com/lavacrafter/notes/data/math").glob("*.kt")) + [
     host / "app/src/main/java/com/lavacrafter/notes/data/MathSourceSnapshotStore.kt",
     host / "app/src/main/java/com/lavacrafter/notes/math/MathObjectMetadata.kt",
+    host / "app/src/main/java/com/lavacrafter/notes/math/MathScalarInput.kt",
+    host / "app/src/main/java/com/lavacrafter/notes/math/MathSerializationModels.kt",
 ]
 for source in host_models:
     assert "com.lavacrafter.plugin" not in source.read_text(encoding="utf-8"), "Host persistence must not depend on transport codecs"
 report["mathExtension"] = {"baseWire": "3/0", "mathCapability": "2/2", "scalarBatchFormat": 1, "exactFormat": 1,
-                           "existingTransactionOrderPreserved": True, "hostStorageIndependent": True, "hostWorkspaceSourceFormat": 8}
+                           "existingTransactionOrderPreserved": True, "hostStorageIndependent": True, "hostWorkspaceSourceFormat": 9}
 report["sourceOwnership"] = {"pluginFileCreation": False, "pluginSaveProtocol": False, "apiPersistenceTypes": False}
 
 args.output.parent.mkdir(parents=True, exist_ok=True)

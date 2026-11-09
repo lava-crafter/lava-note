@@ -3,6 +3,8 @@ package com.lavacrafter.notes.data
 import android.util.AtomicFile
 import com.lavacrafter.notes.math.GeoObject
 import com.lavacrafter.notes.math.MathObjectMetadata
+import com.lavacrafter.notes.math.toRequest
+import com.lavacrafter.notes.math.scalarProjections
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -16,20 +18,23 @@ internal class MathSourceSnapshotStore(proto: ProtoBuf) {
 
     fun <T> transaction(file: File, action: () -> T): T = snapshots.transaction(file, action)
 
-    fun read(file: File): MathSnapshot? = transaction(file) {
-        when (val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7, 8))) {
-            SnapshotReadResult.Missing -> null
-            is SnapshotReadResult.Unreadable -> throw IOException("Unreadable math source", result.cause)
-            is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported math source ${result.version}")
-            is SnapshotReadResult.Present -> {
-                val originalHash = if (result.value.version == 7) hash(file.readBytes()) else result.value.legacySourceSha256
-                canonical(result.value, originalHash)
-            }
-        }
+    private fun readRaw(file: File): MathSnapshot? = when (
+        val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7, 8, 9))
+    ) {
+        SnapshotReadResult.Missing -> null
+        is SnapshotReadResult.Unreadable -> throw IOException("Unreadable math source", result.cause)
+        is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported math source ${result.version}")
+        is SnapshotReadResult.Present -> result.value
     }
 
+    private fun prepare(file: File, snapshot: MathSnapshot): MathSnapshot = canonical(snapshot,
+        if (snapshot.version == 7) hash(file.readBytes()) else snapshot.legacySourceSha256)
+
+    fun read(file: File): MathSnapshot? = transaction(file) { readRaw(file)?.let { prepare(file, it) } }
+
     fun write(file: File, proposed: MathSnapshot) = transaction(file) {
-        val previous = read(file)
+        val original = readRaw(file)
+        val previous = original?.let { prepare(file, it) }
         val sourceId = previous?.sourceId ?: proposed.sourceId.ifEmpty { UUID.randomUUID().toString() }
         val originalHash = previous?.legacySourceSha256 ?: proposed.legacySourceSha256
         val next = canonical(proposed.copy(sourceId = sourceId,
@@ -44,23 +49,32 @@ internal class MathSourceSnapshotStore(proto: ProtoBuf) {
                 retainOriginal(file, bytes)
             }
         }
+        if (original?.version == 8) {
+            val bytes = file.readBytes()
+            val retained = File(file.path + ".v8-original")
+            if (retained.isFile) {
+                if (!retained.readBytes().contentEquals(bytes)) throw IOException("Source v8 archive mismatch")
+            } else retainOriginal(file, bytes, 8)
+        }
         snapshots.write(file, MathSnapshot.serializer(), next)
     }
 
     fun userContent(snapshot: MathSnapshot): List<MathWidgetData> = canonical(snapshot, snapshot.legacySourceSha256).widgets.map { widget ->
         widget.copy(preciseGeoObjects = widget.toMathWidget().geoObjects.map { shape ->
-            val metadata = shape.metadata?.copy(calculationJson = null)
+            val metadata = shape.metadata?.let { original -> original.copy(calculationJson = null,
+                scalarInputs = original.scalarInputs.mapValues { it.value.copy(calculationJson = null) }) }
             when (shape) {
                 is GeoObject.Point -> shape.copy(metadata = metadata)
                 is GeoObject.LineSegment -> shape.copy(metadata = metadata)
                 is GeoObject.Circle -> shape.copy(metadata = metadata)
                 is GeoObject.FunctionGraph -> shape.copy(metadata = metadata)
             }.toPreciseSnapshot()
-        })
+        }, preciseDependency = widget.preciseDependency?.let { dependency -> dependency.copy(
+            scalarInputs = dependency.scalarInputs.mapValues { it.value.copy(calculationJson = null) }) })
     }
 
     private fun canonical(snapshot: MathSnapshot, legacyHash: String): MathSnapshot {
-        require(snapshot.version == 7 || snapshot.version == 8)
+        require(snapshot.version in setOf(7, 8, 9))
         require(snapshot.sourceRevision >= 0)
         val sourceId = snapshot.sourceId.ifEmpty {
             require(legacyHash.isNotEmpty()) { "Math source identity is missing" }
@@ -86,9 +100,17 @@ internal class MathSourceSnapshotStore(proto: ProtoBuf) {
                         ?: widget.dependency?.takeIf { it.operation == com.lavacrafter.notes.math.MathEditorOperation.FUNCTION }?.expression ?: shape.expression))
                     else prior?.rawInputs.orEmpty()
                 val calculation = if (shape is GeoObject.FunctionGraph) prior?.calculationFor(rawInputs.getValue("expression")) else null
+                val projections = when (shape) {
+                    is GeoObject.Point -> mapOf("x" to shape.x, "y" to shape.y)
+                    is GeoObject.Circle -> mapOf("radius" to shape.radius)
+                    else -> emptyMap()
+                }
+                val scalarInputs = prior?.scalarInputs.orEmpty().mapValues { (key, input) ->
+                    input.normalized(projections[key] ?: input.projection, snapshot.sourceRevision)
+                }
                 val metadata = MathObjectMetadata(id, approximateCoordinates = prior?.approximateCoordinates ?: true,
                     rawInputs = rawInputs, calculationJson = calculation?.copy(revision = snapshot.sourceRevision)?.json()?.toString(),
-                    sourceId = sourceId, widgetId = widgetId)
+                    sourceId = sourceId, widgetId = widgetId, scalarInputs = scalarInputs)
                 when (shape) {
                     is GeoObject.Point -> shape.copy(metadata = metadata)
                     is GeoObject.LineSegment -> shape.copy(metadata = metadata)
@@ -96,13 +118,19 @@ internal class MathSourceSnapshotStore(proto: ProtoBuf) {
                     is GeoObject.FunctionGraph -> shape.copy(metadata = metadata)
                 }
             }
-            widget.copy(id = widgetId, preciseGeoObjects = updated.map { it.toPreciseSnapshot() })
+            val dependency = widget.preciseDependency?.let { definition ->
+                val projections = definition.toRequest(null).scalarProjections()
+                definition.copy(scalarInputs = definition.scalarInputs.mapValues { (key, input) ->
+                    input.normalized(projections[key] ?: input.projection, snapshot.sourceRevision)
+                })
+            }
+            widget.copy(id = widgetId, preciseGeoObjects = updated.map { it.toPreciseSnapshot() }, preciseDependency = dependency)
         }
-        return snapshot.copy(version = 8, sourceId = sourceId, widgets = widgets, legacySourceSha256 = legacyHash)
+        return snapshot.copy(version = 9, sourceId = sourceId, widgets = widgets, legacySourceSha256 = legacyHash)
     }
 
-    private fun retainOriginal(file: File, bytes: ByteArray) {
-        val target = File(file.path + ".v7-original")
+    private fun retainOriginal(file: File, bytes: ByteArray, version: Int = 7) {
+        val target = File(file.path + ".v$version-original")
         val atomic = AtomicFile(target)
         val output = atomic.startWrite()
         try {

@@ -938,7 +938,7 @@ internal fun MathPaperEditor(
 
     val previewSourceWidgets = mathWidgets.toList()
     LaunchedEffect(showMathEditor, mathEditorRequest, previewSourceWidgets) {
-        editorPreviewWidgets = if (!showMathEditor) {
+        editorPreviewWidgets = if (!showMathEditor || !mathEditorRequest.numericInputsReady) {
             emptyList()
         } else {
             withContext(Dispatchers.Default) {

@@ -28,6 +28,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
+import com.lavacrafter.notes.math.compute.MathNumericInputs
+import com.lavacrafter.notes.math.compute.rememberMathNumericInputs
 
 data class MathCircleSettingsDraft(
     val radiusText: String,
@@ -37,7 +39,7 @@ data class MathCircleSettingsDraft(
     companion object {
         fun fromWidget(widget: MathWidget, circle: GeoObject.Circle): MathCircleSettingsDraft =
             MathCircleSettingsDraft(
-                editableMathDouble(circle.radius),
+                circle.metadata?.scalarInputs?.get("radius")?.rawFor(circle.radius) ?: widget.dependency?.scalarInputs?.get("circleRadius")?.rawFor(circle.radius) ?: editableMathDouble(circle.radius),
                 widget.measurementDisplayMode,
                 circle.color,
             )
@@ -89,16 +91,16 @@ fun MathCircleSettingsDialog(
         }
     }
 
-    val radiusValue = parseMathNumericValue(radiusText, 0.0..MAX_MATH_DOCUMENT_COORDINATE)
-    val hasValidRadius = radiusValue != null && radiusValue.doubleValue > 0.0
-    val updatedWidget = widget.applyCircleSettingsDraft(currentDraft()) ?: widget
-    val isDirty = updatedWidget != widget
-    val canConfirm = if (isRadiusCircle) hasValidRadius && isDirty else isDirty
+    val numbers = rememberMathNumericInputs(if (isRadiusCircle) listOf(radiusText) else emptyList(),
+        nativeNumericProjections(mapOf("radius" to radiusText), mapOf("radius" to circle.radius)))
+    val updatedWidget = widget.applyCircleSettingsDraft(currentDraft(), numbers)
+    val isDirty = updatedWidget != null && updatedWidget != widget
+    val canConfirm = isDirty
 
-    LaunchedEffect(updatedWidget, canConfirm, isDirty) {
+    LaunchedEffect(radiusText, displayMode, colorArgb, updatedWidget) {
         onDraftChange(updatedWidget)
         onDraftStateChange(currentDraft())
-        onPreviewChange(if (canConfirm && isDirty) updatedWidget.asPreview() else null)
+        onPreviewChange(if (isDirty) updatedWidget?.asPreview() else null)
     }
 
     Surface(
@@ -151,10 +153,10 @@ fun MathCircleSettingsDialog(
                     onDraftStateChange(currentDraft())
                 },
                 label = { Text(stringResource(R.string.math_radius_value)) },
-                supportingText = { MathNumericSupportingText(radiusText, positive = true) },
+                supportingText = { MathNumericSupportingText(radiusText, numbers, positive = true) },
                 singleLine = true,
                 enabled = isRadiusCircle,
-                isError = isRadiusCircle && !hasValidRadius,
+                isError = isRadiusCircle && numbers.ready && !numbers.unavailable && (numbers.scalar(radiusText)?.doubleValue ?: -1.0) <= 0.0,
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -182,10 +184,13 @@ fun MathCircleSettingsDialog(
                     Button(
                         enabled = canConfirm,
                         onClick = {
-                            onDraftStateChange(null)
-                            onDraftChange(null)
-                            onPreviewChange(null)
-                            onConfirm(updatedWidget)
+                            val latest = widget.applyCircleSettingsDraft(currentDraft(), numbers)
+                            if (latest != null && latest == updatedWidget) {
+                                onDraftStateChange(null)
+                                onDraftChange(null)
+                                onPreviewChange(null)
+                                onConfirm(latest)
+                            }
                         }
                     ) {
                         Text(stringResource(R.string.math_confirm_changes))
@@ -226,7 +231,9 @@ private fun MathWidget.withCircle(circle: GeoObject.Circle): MathWidget {
         return this
     }
     val updatedObjects = geoObjects.toMutableList()
+    val previous = updatedObjects[circleIndex] as GeoObject.Circle
     updatedObjects[circleIndex] = circle
+    if (previous.radius.toBits() == circle.radius.toBits()) return copy(geoObjects = updatedObjects)
     val updatedBounds = calculateMathWidgetBounds(updatedObjects)?.expanded(48f)
     return copy(
         geoObjects = updatedObjects,
@@ -239,28 +246,21 @@ private fun MathWidget.firstCircleOrNull(): GeoObject.Circle? {
     return geoObjects.firstOrNull { it is GeoObject.Circle } as? GeoObject.Circle
 }
 
-internal fun MathWidget.applyCircleSettingsDraft(draft: MathCircleSettingsDraft): MathWidget? {
+internal fun MathWidget.applyCircleSettingsDraft(draft: MathCircleSettingsDraft, numbers: MathNumericInputs): MathWidget? {
     val circle = firstCircleOrNull() ?: return null
-    val circleMode = dependency
-        ?.takeIf { it.operation == MathEditorOperation.CIRCLE }
-        ?.circleMode
-        ?: MathCircleDefinitionMode.RADIUS
-    val radius = parseMathNumericValue(draft.radiusText, 0.0..MAX_MATH_DOCUMENT_COORDINATE)
-        ?.doubleValue
-        ?.takeIf { it > 0.0 }
-    if (circleMode == MathCircleDefinitionMode.RADIUS && radius == null) return null
-    val updatedCircle = circle.copy(
-        radius = if (circleMode == MathCircleDefinitionMode.RADIUS) radius!! else circle.radius,
-        color = draft.colorArgb,
-    )
-    return withCircle(updatedCircle).copy(
+    val isRadius = dependency?.takeIf { it.operation == MathEditorOperation.CIRCLE }?.circleMode != MathCircleDefinitionMode.THREE_POINT
+    val changed = isRadius && draft.radiusText != MathCircleSettingsDraft.fromWidget(this, circle).radiusText
+    val radius = if (!changed) circle.radius else numbers.scalar(draft.radiusText, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue?.takeIf { it > 0.0 } ?: return null
+    val input = if (changed) numbers.source(draft.radiusText) ?: return null else null
+    val metadata = if (!changed) circle.metadata else
+        (circle.metadata ?: MathObjectMetadata(java.util.UUID.nameUUIDFromBytes("$id/circle".toByteArray()).toString())).copy(
+            scalarInputs = circle.metadata?.scalarInputs.orEmpty() + ("radius" to input!!))
+    return withCircle(circle.copy(radius = radius, color = draft.colorArgb, metadata = metadata)).copy(
         measurementDisplayMode = draft.displayMode,
-        dependency = dependency?.copy(
-            circleRadius = if (circleMode == MathCircleDefinitionMode.RADIUS) radius else dependency.circleRadius,
-            colorArgb = draft.colorArgb,
-            circleRadiusPointX = if (circleMode == MathCircleDefinitionMode.RADIUS) null else dependency.circleRadiusPointX,
-            circleRadiusPointY = if (circleMode == MathCircleDefinitionMode.RADIUS) null else dependency.circleRadiusPointY,
-            measurementDisplayMode = draft.displayMode,
-        ),
+        dependency = dependency?.copy(circleRadius = if (changed) radius else dependency.circleRadius,
+            colorArgb = draft.colorArgb, measurementDisplayMode = draft.displayMode,
+            circleRadiusPointX = if (changed) null else dependency.circleRadiusPointX,
+            circleRadiusPointY = if (changed) null else dependency.circleRadiusPointY,
+            scalarInputs = dependency.scalarInputs + if (input == null) emptyMap() else mapOf("circleRadius" to input)),
     )
 }

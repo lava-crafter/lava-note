@@ -36,4 +36,5 @@ data class MathWidgetDependencySpec(
     val selectedWidgetId: Long? = null, val selectedWidgetIds: List<Long> = emptyList(), val measurementDisplayMode: MathMeasurementDisplayMode = MathMeasurementDisplayMode.HOVER_TAP_ONLY,
     val sourceWidgetIds: List<Long> = emptyList(),
     val colorArgb: Int = android.graphics.Color.BLACK,
+    val scalarInputs: Map<String, MathScalarInput> = emptyMap(),
 )

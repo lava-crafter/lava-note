@@ -194,4 +194,13 @@
     <string name="math_custom_color_hex">Custom color (#RRGGBB)</string>
     <string name="math_value_result">Value: %1$s</string>
     <string name="math_invalid_numeric_expression">Enter a valid constant or LaTeX expression</string>
+    <string name="math_calculating">Calculating…</string>
+    <string name="math_compute_unavailable">Compute plugin unavailable; input retained</string>
+    <string name="math_native_projection">Approximate: %1$s</string>
+    <string name="math_result_exact">Exact</string>
+    <string name="math_result_approximate">Approximate</string>
+    <string name="math_result_undefined">Undefined</string>
+    <string name="math_result_unsupported">Unsupported calculation</string>
+    <string name="math_result_timeout">Calculation timed out</string>
+    <string name="math_result_unevaluated">Unevaluated</string>
 </resources>
