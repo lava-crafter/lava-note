@@ -45,8 +45,9 @@ class StorageCrashMatrixTest {
         return result
     }
 
-    @Test fun strokeEditing() { runScript(StorageScripts.strokeEditing, reproduces = setOf("A1", "A6")) }
-    @Test fun pageStructure() { runScript(StorageScripts.pageStructure, reproduces = setOf("A1")) }
-    @Test fun duplicateThenDelete() { runScript(StorageScripts.duplicateThenDelete, reproduces = setOf("A1", "A6")) }
-    @Test fun compaction() { runScript(StorageScripts.compaction, reproduces = setOf("A1", "A6")) }
+    // A1 and A6 were reproduced by these scripts until PR2 fixed them; no open issue is reachable now.
+    @Test fun strokeEditing() { runScript(StorageScripts.strokeEditing, reproduces = emptySet()) }
+    @Test fun pageStructure() { runScript(StorageScripts.pageStructure, reproduces = emptySet()) }
+    @Test fun duplicateThenDelete() { runScript(StorageScripts.duplicateThenDelete, reproduces = emptySet()) }
+    @Test fun compaction() { runScript(StorageScripts.compaction, reproduces = emptySet()) }
 }

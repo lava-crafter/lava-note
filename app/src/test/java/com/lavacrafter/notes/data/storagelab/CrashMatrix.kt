@@ -71,7 +71,6 @@ internal class CrashMatrix(private val lab: StorageLab) {
         script.setup.forEach { op -> state = runBlocking { applyOp(repository, op, state) } }
         lab.activatePageStore()
         val start = lab.capture()
-        val startState = state
 
         // Baseline: no crash. Learn per-op model states and write events.
         val before = mutableListOf<ModelState>()
@@ -98,20 +97,18 @@ internal class CrashMatrix(private val lab: StorageLab) {
         var truncationRollbacks = 0
         val firstEventOfOp = eventsPerOp.runningFold(0) { acc, events -> acc + events.size }
         val allEvents = eventsPerOp.flatten()
+        val powerLossDiffers = CrashInjector.powerLossDiffers(allEvents)
         if (baselineProblems.isEmpty()) {
             for (k in allEvents.indices) {
                 val opIndex = firstEventOfOp.indexOfLast { it <= k }
                 for (kind in kinds) {
-                    if (!CrashInjector.appliesTo(kind, allEvents[k]) || !select(k, kind)) continue
+                    if (!CrashInjector.appliesTo(kind, allEvents[k], powerLossDiffers[k]) || !select(k, kind)) continue
                     crashPoints++
                     lab.restore(start)
                     val injector = lab.runWithCrash(CrashPlan(k, kind)) {
+                        // Replay relies on before[] and deterministic page-ID allocation.
                         val repo = lab.newRepository()
-                        var running = startState
-                        script.ops.forEachIndexed { index, op ->
-                            val result = runBlocking { op.run(repo, lab, before[index]) }
-                            running = op.expected(before[index], result)
-                        }
+                        script.ops.forEachIndexed { index, op -> runBlocking { op.run(repo, lab, before[index]) } }
                     }
                     val image = injector.crashImage
                         ?: error("${script.name}: crash plan #$k never fired (non-deterministic replay?)")

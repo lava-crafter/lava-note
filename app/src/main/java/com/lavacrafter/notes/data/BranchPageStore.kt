@@ -8,18 +8,14 @@ import com.lavacrafter.notes.math.ensureNextMathDependencyGroupIdAtLeast
 import com.lavacrafter.notes.math.ensureNextMathWidgetIdAtLeast
 import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
-import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.io.EOFException
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.IOException
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.protobuf.ProtoBuf
+import kotlinx.serialization.protobuf.ProtoIntegerType
+import kotlinx.serialization.protobuf.ProtoType
+import kotlin.random.Random
 
 @Serializable
 internal data class PageStoreManifestSnapshot(
@@ -50,12 +46,16 @@ private data class PageStrokeSnapshot(
     val strokes: List<StrokeData> = emptyList(),
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 private data class PageStrokeOperationRecord(
     val version: Int = 1,
     val transactionSequence: Long,
     val clearEpoch: Long,
     val operation: NoteOperation,
+    /** [PageStoreTransaction.nonce] of the attempt that wrote it; zero before PR2. */
+    @ProtoType(ProtoIntegerType.FIXED)
+    val transactionNonce: Long = 0L,
 )
 
 @Serializable
@@ -71,6 +71,7 @@ private data class StrokeIndexUpdate(
     val pageId: Long? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 private data class PageStoreTransaction(
     val version: Int = 1,
@@ -80,6 +81,13 @@ private data class PageStoreTransaction(
     val records: List<RoutedPageOperation>,
     val indexUpdates: List<StrokeIndexUpdate>,
     val pendingOperationDelta: Int,
+    /**
+     * Random per attempt, never zero for new writes; zero before PR2. A sequence can be used again
+     * after an attempt died before its commit was durable (A2); replay accepts a log record only
+     * when its nonce matches the committed transaction's, so the dead attempt's records stay dead.
+     */
+    @ProtoType(ProtoIntegerType.FIXED)
+    val nonce: Long = 0L,
 )
 
 internal data class PageStoreAggregate(
@@ -104,11 +112,15 @@ internal class BranchPageStore(
 ) {
     private companion object {
         const val TAG = "BranchPageStore"
-        const val MAX_RECORD_BYTES = 2 * 1024 * 1024
         const val GLOBAL_PAGE_ID = 0L
     }
 
     private val snapshots = RecoverableCompressedSnapshotStore(proto)
+    private val operationLog = OperationLog(
+        name = "page op",
+        encode = { record: PageStrokeOperationRecord -> proto.encodeToByteArray(PageStrokeOperationRecord.serializer(), record) },
+        decode = { bytes -> proto.decodeFromByteArray(PageStrokeOperationRecord.serializer(), bytes) },
+    )
 
     fun isActive(noteId: Long, branchId: String): Boolean =
         fileStore.branchPageManifestFile(noteId, branchId).isFile
@@ -311,7 +323,11 @@ internal class BranchPageStore(
     fun appendMutations(noteId: Long, branchId: String, mutations: List<BranchNoteMutation>) {
         if (mutations.isEmpty()) return
         val manifest = readManifest(noteId, branchId)
+        // An attempt that died before its commit was durable may have left records under this
+        // sequence; its staged file, which would show that, can be lost with the directory entry.
+        // The nonce keeps those records out of this transaction (A2).
         val sequence = manifest.nextTransactionSequence
+        val nonce = newTransactionNonce()
         var epoch = manifest.clearEpoch
         val simulatedIndex = manifest.strokePageIndex.toMutableMap()
         val records = mutableListOf<RoutedPageOperation>()
@@ -330,7 +346,7 @@ internal class BranchPageStore(
                     if (data.points.isEmpty()) return@let
                     val targetPageId = routePageId(manifest, data)
                     simulatedIndex[data.id]?.takeIf { it != targetPageId }?.let { oldPageId ->
-                        records += routedRemove(sequence, epoch, oldPageId, listOf(data.id))
+                        records += routedRemove(sequence, nonce, epoch, oldPageId, listOf(data.id))
                     }
                     records += RoutedPageOperation(
                         targetPageId,
@@ -338,6 +354,7 @@ internal class BranchPageStore(
                             transactionSequence = sequence,
                             clearEpoch = epoch,
                             operation = NoteOperation(OpType.ADD, stroke = data),
+                            transactionNonce = nonce,
                         ),
                     )
                     simulatedIndex[data.id] = targetPageId
@@ -345,7 +362,7 @@ internal class BranchPageStore(
                 }
                 OpType.REMOVE_MANY -> {
                     mutation.targetIds.groupBy { simulatedIndex[it] ?: GLOBAL_PAGE_ID }.forEach { (pageId, ids) ->
-                        records += routedRemove(sequence, epoch, pageId, ids)
+                        records += routedRemove(sequence, nonce, epoch, pageId, ids)
                     }
                     mutation.targetIds.forEach { id ->
                         simulatedIndex.remove(id)
@@ -362,6 +379,7 @@ internal class BranchPageStore(
             records = records,
             indexUpdates = updates.map { (id, pageId) -> StrokeIndexUpdate(id, pageId) },
             pendingOperationDelta = mutations.size,
+            nonce = nonce,
         )
         writeTransaction(noteId, branchId, staged)
         records.groupBy(RoutedPageOperation::pageId).forEach { (pageId, routed) ->
@@ -476,12 +494,14 @@ internal class BranchPageStore(
         // that whole transaction for every record makes replay quadratic while holding
         // the repository's note lock. Reuse only within this shard read: subsequent reads
         // must revalidate publication, missing files and corruption from disk.
-        val committedBySequence = mutableMapOf<Long, Boolean>()
+        // Null (not committed) is cached too, so no getOrPut.
+        val committedNonces = mutableMapOf<Long, Long?>()
+        fun committedNonceOf(sequence: Long): Long? =
+            if (sequence in committedNonces) committedNonces[sequence]
+            else committedNonce(noteId, branchId, sequence).also { committedNonces[sequence] = it }
         readRecords(File(directory, "strokes.ops")).forEach { record ->
             if (record.clearEpoch != manifest.clearEpoch ||
-                !committedBySequence.getOrPut(record.transactionSequence) {
-                    transactionCommitted(noteId, branchId, record.transactionSequence)
-                }) return@forEach
+                committedNonceOf(record.transactionSequence) != record.transactionNonce) return@forEach
             when (record.operation.type) {
                 OpType.ADD -> record.operation.stroke?.let { map[it.id] = it }
                 OpType.REMOVE_MANY -> record.operation.targetIds.forEach(map::remove)
@@ -498,15 +518,20 @@ internal class BranchPageStore(
             ?: GLOBAL_PAGE_ID
     }
 
-    private fun routedRemove(sequence: Long, epoch: Long, pageId: Long, ids: List<Int>) =
+    private fun routedRemove(sequence: Long, nonce: Long, epoch: Long, pageId: Long, ids: List<Int>) =
         RoutedPageOperation(
             pageId,
             PageStrokeOperationRecord(
                 transactionSequence = sequence,
                 clearEpoch = epoch,
                 operation = NoteOperation(OpType.REMOVE_MANY, targetIds = ids),
+                transactionNonce = nonce,
             ),
         )
+
+    private fun newTransactionNonce(): Long {
+        while (true) Random.nextLong().takeIf { it != 0L }?.let { return it }
+    }
 
     private fun applyTransaction(
         manifest: PageStoreManifestSnapshot,
@@ -550,13 +575,17 @@ internal class BranchPageStore(
     ) {
         transaction.records.groupBy(RoutedPageOperation::pageId).forEach { (pageId, routed) ->
             val file = operationFile(noteId, branchId, generation, pageId)
-            val existingSequences = readRecords(file).mapTo(hashSetOf(), PageStrokeOperationRecord::transactionSequence)
-            if (transaction.sequence !in existingSequences) appendRecords(file, routed.map(RoutedPageOperation::record))
+            // Records of a dead attempt can share the sequence; only this attempt's nonce counts.
+            val present = readRecords(file).any {
+                it.transactionSequence == transaction.sequence && it.transactionNonce == transaction.nonce
+            }
+            if (!present) appendRecords(file, routed.map(RoutedPageOperation::record))
         }
     }
 
-    private fun transactionCommitted(noteId: Long, branchId: String, sequence: Long): Boolean =
-        readTransaction(transactionFile(noteId, branchId, sequence))?.committed == true
+    /** Nonce of the committed transaction [sequence], or null when it is not committed. */
+    private fun committedNonce(noteId: Long, branchId: String, sequence: Long): Long? =
+        readTransaction(transactionFile(noteId, branchId, sequence))?.takeIf { it.committed }?.nonce
 
     private fun writeTransaction(noteId: Long, branchId: String, transaction: PageStoreTransaction) {
         snapshots.write(
@@ -607,10 +636,9 @@ internal class BranchPageStore(
             PageStrokeSnapshot.serializer(),
             PageStrokeSnapshot(clearEpoch = clearEpoch, strokes = strokes),
         )
-        val operationFile = File(directory, "strokes.ops")
-        StorageWriteProbe.bracket(StorageWriteKind.TRUNCATE, operationFile) {
-            FileOutputStream(operationFile, false).use { }
-        }
+        // Not fsynced on its own: replaying the old committed records over the snapshot that
+        // already contains them gives the same strokes, and the next append's fsync covers it.
+        operationLog.reset(File(directory, "strokes.ops"), sync = false)
     }
 
     private fun readStrokeSnapshot(directory: File): PageStrokeSnapshot {
@@ -660,35 +688,15 @@ internal class BranchPageStore(
         }
     }
 
+    /** Durable before the transaction that refers to them is marked committed (A6). */
     private fun appendRecords(file: File, records: List<PageStrokeOperationRecord>) {
-        if (records.isEmpty()) return
-        file.parentFile?.mkdirs()
-        val encoded = records.map { proto.encodeToByteArray(PageStrokeOperationRecord.serializer(), it) }
-        val totalBytes = encoded.sumOf { Int.SIZE_BYTES.toLong() + it.size }
-        StorageWriteProbe.bracket(StorageWriteKind.APPEND, file, totalBytes) {
-            DataOutputStream(BufferedOutputStream(FileOutputStream(file, true))).use { output ->
-                encoded.forEach { bytes ->
-                    output.writeInt(bytes.size)
-                    output.write(bytes)
-                }
-            }
-        }
+        operationLog.append(file, records)
     }
 
     private fun readRecords(file: File): List<PageStrokeOperationRecord> {
         onFileRead?.invoke(file)
         if (!file.isFile) return emptyList()
-        val records = mutableListOf<PageStrokeOperationRecord>()
-        DataInputStream(BufferedInputStream(FileInputStream(file))).use { input ->
-            while (true) {
-                val size = try { input.readInt() } catch (_: EOFException) { break }
-                if (size <= 0 || size > MAX_RECORD_BYTES) throw IOException("Invalid page op record size=$size")
-                val bytes = ByteArray(size)
-                try { input.readFully(bytes) } catch (_: EOFException) { break }
-                records += proto.decodeFromByteArray(PageStrokeOperationRecord.serializer(), bytes)
-            }
-        }
-        return records
+        return operationLog.read(file).records
     }
 
     private fun pageGenerationDir(noteId: Long, branchId: String, pageId: Long, generation: Long): File =
@@ -716,6 +724,7 @@ internal class BranchPageStore(
     }
 
     private fun deleteTree(directory: File) {
+        if (!directory.exists()) return
         StorageWriteProbe.bracket(StorageWriteKind.DELETE_TREE, directory) { directory.deleteRecursively() }
     }
 }

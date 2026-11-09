@@ -30,10 +30,10 @@ class RandomSequenceCrashTest {
         val ops = mutableListOf<Op>()
         repeat(length) {
             val op: Op = when (random.nextInt(10)) {
-                0, 1, 2, 3 -> AddStrokes(random.nextInt(state.pages.size), (0 until random.nextInt(1, 5)).map { nextStroke++ }).also { nextStroke = maxOf(nextStroke, state.maxStrokeId() + 1) }
+                0, 1, 2, 3 -> AddStrokes(random.nextInt(state.pages.size), (0 until random.nextInt(1, 5)).map { nextStroke++ })
                 4 -> if (state.strokes.isEmpty()) AddStrokes(0, listOf(nextStroke++)) else RemoveStrokes(state.strokes.keys.shuffled(random).take(random.nextInt(1, 4)))
                 5 -> if (state.strokes.isEmpty()) AddStrokes(0, listOf(nextStroke++)) else {
-                    val old = state.strokes.entries.first { true }.let { first -> state.strokes.filterValues { it == first.value }.keys.sorted().take(2) }
+                    val old = state.strokes.entries.first().let { first -> state.strokes.filterValues { it == first.value }.keys.sorted().take(2) }
                     ReplaceStrokes(old, old.map { nextStroke++ })
                 }
                 6 -> AddPage(if (random.nextBoolean()) null else random.nextInt(state.pages.size + 1))

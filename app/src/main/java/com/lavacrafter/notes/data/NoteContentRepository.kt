@@ -30,7 +30,6 @@ import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.io.SyncFailedException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
@@ -953,14 +952,17 @@ class NoteContentRepository(
         StorageWriteProbe.bracket(StorageWriteKind.MARKER_WRITE, marker, bytes = 1L, fsyncs = 1) {
             FileOutputStream(marker).use { output ->
                 output.write(1)
-                try { output.fd.sync() } catch (_: SyncFailedException) { /* Robolectric FD */ }
+                // The marker arms recovery for the writes that follow; if it may not be durable,
+                // those writes must not go ahead.
+                output.fd.sync()
             }
         }
     }
 
     private fun clearDurableMarker(marker: File) {
+        if (!marker.exists()) return
         StorageWriteProbe.bracket(StorageWriteKind.MARKER_CLEAR, marker) {
-            if (marker.exists() && !marker.delete()) throw IOException("Unable to clear pending marker $marker")
+            if (!marker.delete()) throw IOException("Unable to clear pending marker $marker")
         }
     }
 

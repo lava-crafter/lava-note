@@ -152,7 +152,7 @@ class StorageKnownIssuesTest {
     // --- A2 ------------------------------------------------------------------------------------
 
     @Test
-    fun a2_abortedTransactionSequenceIsNotReused() {
+    fun a2_abortedTransactionRecordsAreNotPublishedByALaterCommit() {
         val page = PageContentData(pageId = 101L, pageIndex = 0)
         pageStore().replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
         val start = lab.capture()
@@ -173,6 +173,72 @@ class StorageKnownIssuesTest {
 
         val visible = pageStore().readPageStrokeData(noteId, branchId, 101L).map { it.id }
         expectInvariant("A2", visible == listOf(2)) { "visible after a later commit: $visible (stroke 1 was never committed)" }
+        start.dispose()
+    }
+
+    /**
+     * The staged transaction file is fsynced but its directory entry is not, while the records it
+     * covers are fsynced: on f2fs a power cut can keep the records and lose the file. The next batch
+     * then takes the same sequence, and its commit must still not publish the dead records (review
+     * finding 3; the storage lab treats renames as durable, so this removes the file by hand).
+     */
+    @Test
+    fun a2_abortedRecordsStayDeadWhenTheStagedFileIsLost() {
+        val page = PageContentData(pageId = 101L, pageIndex = 0)
+        pageStore().replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        val start = lab.capture()
+        val (_, stats) = lab.recording { pageStore().appendMutations(noteId, branchId, listOf(add(1, page))) }
+        val commitEvent = stats.events.withIndex().last { (_, e) ->
+            e.kind == StorageWriteKind.SNAPSHOT && e.phase == StorageWritePhase.BEFORE && e.file.parentFile.name == "page_transactions"
+        }.index
+        lab.restore(start)
+        val injector = lab.runWithCrash(CrashPlan(commitEvent, CrashKind.PROCESS_DEATH)) {
+            pageStore().appendMutations(noteId, branchId, listOf(add(1, page)))
+        }
+        lab.restore(injector.crashImage!!)
+        val sequence = pageStore().readManifest(noteId, branchId).nextTransactionSequence
+        val staged = lab.fileStore.branchPageTransactionsDir(noteId, branchId).listFiles().orEmpty()
+            .filter { it.name.startsWith("$sequence.") }
+        assertTrue("the aborted attempt staged its transaction", staged.isNotEmpty())
+        staged.forEach { it.delete() } // the directory entry did not survive the power cut
+
+        pageStore().appendMutations(noteId, branchId, listOf(add(2, page)))
+
+        val visible = pageStore().readPageStrokeData(noteId, branchId, 101L).map { it.id }
+        assertEquals("stroke 1 was never committed", listOf(2), visible)
+        start.dispose()
+    }
+
+    /**
+     * Compaction prunes the transaction directory but does not fsync the log truncation. A power
+     * cut that undoes the truncation brings an aborted transaction's records back; a later commit
+     * of the same sequence must still not publish them.
+     */
+    @Test
+    fun a2_abortedSequenceStaysRetiredAfterCompactionAndUndoneTruncation() {
+        val page = PageContentData(pageId = 101L, pageIndex = 0)
+        pageStore().replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        val start = lab.capture()
+        val (_, stats) = lab.recording { pageStore().appendMutations(noteId, branchId, listOf(add(1, page))) }
+        val commitEvent = stats.events.withIndex().last { (_, e) ->
+            e.kind == StorageWriteKind.SNAPSHOT && e.phase == StorageWritePhase.BEFORE && e.file.parentFile.name == "page_transactions"
+        }.index
+        lab.restore(start)
+        val injector = lab.runWithCrash(CrashPlan(commitEvent, CrashKind.PROCESS_DEATH)) {
+            pageStore().appendMutations(noteId, branchId, listOf(add(1, page)))
+        }
+        lab.restore(injector.crashImage!!)
+        val manifest = pageStore().readManifest(noteId, branchId)
+        val log = File(File(lab.fileStore.branchPageShardsDir(noteId, branchId), "101"), "g${manifest.storageGeneration}/strokes.ops")
+        val abortedRecords = log.readBytes()
+        assertTrue("the aborted transaction left records in the log", abortedRecords.isNotEmpty())
+
+        pageStore().compact(noteId, branchId)
+        log.writeBytes(abortedRecords) // the unsynced truncation is undone by a power cut
+        pageStore().appendMutations(noteId, branchId, listOf(add(2, page)))
+
+        val visible = pageStore().readPageStrokeData(noteId, branchId, 101L).map { it.id }
+        assertEquals("stroke 1 was never committed", listOf(2), visible)
         start.dispose()
     }
 

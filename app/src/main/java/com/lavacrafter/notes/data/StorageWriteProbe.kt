@@ -19,8 +19,9 @@ import java.io.File
  *  - capture the disk image at an event and abort, to emulate a crash at that exact point.
  *
  * fsyncs are counted the way the plan counts them: explicit `fd.sync()` calls issued by our
- * code, one per snapshot install, truncation of a legacy log and marker write. The
- * framework's own `AtomicFile.finishWrite` sync is not included.
+ * code, one per snapshot install, log append (from PR2), truncation of a legacy log and marker
+ * write. The framework's own `AtomicFile.finishWrite` sync is not included. Removing a marker or
+ * a tree that does not exist reports nothing.
  */
 internal enum class StorageWriteKind {
     /** Atomic gzip/protobuf snapshot install (manifest, transactions, shards, legacy files). */
