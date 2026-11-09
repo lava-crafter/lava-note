@@ -956,8 +956,10 @@ internal class CanvasMeasurementRecorder(
      * "demand-revision-only" (same view and content; only a demand revision moved on after the frame,
      * which republishes a demand and draws nothing when no pixel changes), or "unsettled".
      */
-    @Synchronized fun jointHighSettleBasis(): String {
+    @Synchronized fun jointHighSettleBasis(sinceNanos: Long? = null): String {
         val frame = frames.values.lastOrNull { it.committedAtNanos != null } ?: return "unsettled"
+        // With [sinceNanos], a frame drawn before it (e.g. before a measurement cache clear) proves nothing.
+        if (sinceNanos != null && frame.drawnAtNanos < sinceNanos) return "unsettled"
         if (identities.isEmpty()) return "unsettled"
         var exact = true
         for ((owner, identity) in identities) {
@@ -968,7 +970,7 @@ internal class CanvasMeasurementRecorder(
         return if (exact) "exact" else "demand-revision-only"
     }
     /** Visual settle for workloads that wait for an open or a repair: [jointHighComplete] without the demand-revision-only gap. */
-    @Synchronized fun jointHighSettled(): Boolean = jointHighSettleBasis() != "unsettled"
+    @Synchronized fun jointHighSettled(sinceNanos: Long? = null): Boolean = jointHighSettleBasis(sinceNanos) != "unsettled"
 
     /** First "transition-finished" task of [ownerId] stamped at or after [atNanos] (the bounded-mutation repair ended), or null. */
     /**

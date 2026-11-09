@@ -683,6 +683,19 @@ class JointCanvasPerformanceMetricsTest {
         assertFalse(moving.jointHighSettled())
     }
 
+    @Test fun visualSettleSinceACacheClearIgnoresFramesDrawnBeforeIt() {
+        // Phase 9 §10.5 option A: after a measurement cache clear, the complete frame from before the clear
+        // must not count as the refilled current view.
+        val id = identity(); val r = recorder(id)
+        r.recordPane(1, pane(id), 110); r.frameCommitted(1, 120)
+        assertTrue(r.jointHighSettled())
+        assertFalse(r.jointHighSettled(sinceNanos = 130))
+        r.recordPane(2, pane(id, pdf = layer("pdf", complete = false)), 140); r.frameCommitted(2, 150)
+        assertFalse(r.jointHighSettled(sinceNanos = 130))
+        r.recordPane(3, pane(id), 160); r.frameCommitted(3, 170)
+        assertTrue(r.jointHighSettled(sinceNanos = 130))
+    }
+
     @Test fun visualSettleNeedsEveryRegisteredPane() {
         val a = identity("a"); val b = identity("b"); val r = recorder(a, b)
         r.recordPane(1, pane(a)); r.frameCommitted(1, 110)

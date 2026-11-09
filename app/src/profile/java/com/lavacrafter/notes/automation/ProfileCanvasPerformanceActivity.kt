@@ -1087,7 +1087,21 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 requestedScale = if (trajectory == "pinch-6.75-to10") 10.0 else 1.0)
             workload["sampleIndex"] = sampleIndex
             if (coldRaster) {
-                workload["initialRasterCache"] = withContext(Dispatchers.Main) { session.clearRasterCaches() }
+                // Phase 9 record §10.5 option A (user decision 2026-11-09): press only after the cleared current
+                // view has been redrawn complete, as a touch after returning to the foreground does. The refill
+                // itself is not navigation; what stays cold is everything outside the current view.
+                val (cleared, clearedAt) = withContext(Dispatchers.Main) {
+                    session.clearRasterCaches() to SystemClock.elapsedRealtimeNanos()
+                }
+                workload["initialRasterCache"] = cleared
+                val refillStarted = SystemClock.elapsedRealtimeNanos()
+                val refilled = awaitCondition(COLD_INPUT_REFILL_TIMEOUT_MS) {
+                    CanvasPerformanceMetrics.measurement?.jointHighSettled(clearedAt) == true
+                }
+                workload["coldInputStart"] = "after-current-view-refill-v1"
+                workload["currentViewRefilledBeforeInput"] = refilled
+                workload["currentViewRefillWaitMs"] = (SystemClock.elapsedRealtimeNanos() - refillStarted) / 1_000_000.0
+                workload["currentViewRefillBasis"] = CanvasPerformanceMetrics.measurement?.jointHighSettleBasis(clearedAt)
                 workload["nativeHandleState"] = "retained-canvas-native-handles;only-raster-caches-cleared"
                 workload["documentState"] = "materialized-current-pages-retained"
             } else workload["initialRasterCache"] = mapOf("state" to if (editCostCalibration)
@@ -1338,9 +1352,11 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         var at = low
         repeat(jumps) { jumpIndex ->
             val target = if (at == low) high else low
-            val cleared = withContext(Dispatchers.Main) { current.clearRasterCaches() }
+            val (cleared, clearedAt) = withContext(Dispatchers.Main) {
+                current.clearRasterCaches() to SystemClock.elapsedRealtimeNanos()
+            }
             val prepared = awaitCondition(PDF_CONVERGENCE_TIMEOUT_MS) {
-                CanvasPerformanceMetrics.measurement?.jointHighSettled() == true
+                CanvasPerformanceMetrics.measurement?.jointHighSettled(clearedAt) == true
             }
             val jump = beginMeasurementWorkload(fixture.noteId, "cold-jump-v1", "cold-raster")
             jump["jumpIndex"] = jumpIndex
@@ -3669,6 +3685,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val COLD_JUMP_PAGES = 2 to 21
         /** Fixed quiet time after the UI_HIDDEN dispatch so its launched evictions run before the next open. */
         const val COLD_OPEN_QUIET_MS = 300L
+        /** Phase 9 §10.5 option A: bound on waiting for the cleared current view before a cold input; recorded, not forced. */
+        const val COLD_INPUT_REFILL_TIMEOUT_MS = 5_000L
         const val REPAIR_TRANSITION_TIMEOUT_MS = 3_000L
         val MOTION_KINDS = setOf("motion", "motion-v2")
         // Phase 7 §17.3 A4: §4 registration. Edits run last; they change the content later samples see.
