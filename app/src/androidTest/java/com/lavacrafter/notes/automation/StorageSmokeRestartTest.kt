@@ -1,0 +1,334 @@
+package com.lavacrafter.notes.automation
+
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.pdf.PdfDocument
+import android.net.Uri
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTouchInput
+import androidx.test.filters.LargeTest
+import androidx.test.platform.app.InstrumentationRegistry
+import com.lavacrafter.notes.MainActivity
+import com.lavacrafter.notes.R
+import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
+import com.lavacrafter.notes.data.DocumentPageDemand
+import com.lavacrafter.notes.data.DocumentPageState
+import com.lavacrafter.notes.data.DocumentViewportMotion
+import com.lavacrafter.notes.data.NoteContentRepository
+import com.lavacrafter.notes.data.backup.NoteLibraryBackupService
+import com.lavacrafter.notes.manager.StrokeManager
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+
+/**
+ * #141 storage smoke (plan §3) through the real app. Run without the orchestrator, because its
+ * clearPackageData would wipe the note between the two halves:
+ *
+ *   adb shell am instrument -w -e class ...StorageSmokeRestartTest#prepare <test runner>
+ *   adb shell am force-stop com.lavacrafter.notes.debug        # kill the process
+ *   adb shell am instrument -w -e class ...StorageSmokeRestartTest#assertAfterRestart <test runner>
+ *
+ * [prepare]: import a PDF and an image (data layer: the system pickers cannot be driven), open
+ * the note in the canvas, write with the stylus, insert / duplicate / delete / move pages from the
+ * page sidebar, then export a library backup and import it as a second note. It records what each
+ * note should contain. [assertAfterRestart], in a new process: both notes' pages, ink and images
+ * match the record in the page store (real Ink) and the legacy files, and the edited note opens in
+ * the canvas without the unreadable-page placeholder.
+ */
+@LargeTest
+class StorageSmokeRestartTest {
+    @get:Rule
+    val composeRule = createAndroidComposeRule<MainActivity>()
+
+    private val fixture = DeviceTestFixture()
+    private val branch = DEFAULT_NOTE_BRANCH_ID
+    private val record get() = File(fixture.context.filesDir, "test-artifacts/storage-smoke.json")
+
+    @Test
+    fun prepare() {
+        val testId = "STORAGE-SMOKE-PREPARE"
+        fixture.reset(TestRun.runId, testId)
+        // reset() clears every table, including the task configuration a real install always has;
+        // the library backup refuses to export without it.
+        fixture.database.openHelper.writableDatabase.run {
+            beginTransaction()
+            try {
+                com.lavacrafter.notes.data.tasks.TaskSchema.initialize(this)
+                setTransactionSuccessful()
+            } finally {
+                endTransaction()
+            }
+        }
+        val noteId = fixture.seedNote(TestRun.runId, testId, "Storage smoke")
+        runBlocking {
+            val repository = NoteContentRepository(fixture.context, StrokeManager())
+            repository.loadNote(noteId, branch)
+            repository.importPdf(noteId, branch, Uri.fromFile(pdf(3)), insertAtPageIndex = 0)
+            val blank = repository.loadPageContents(noteId, branch).maxBy { it.pageIndex }
+            requireNotNull(repository.importImage(
+                noteId, branch, Uri.fromFile(png()), blank.pageIndex, blank.pageSize.width, blank.pageSize.height,
+                pageId = blank.pageId,
+            ))
+        }
+        assertEquals(4, pageIds(noteId).size)
+
+        openNote(noteId)
+        // The pen is the default tool; tapping it again would open its settings panel.
+        val surface = canvasScreenBounds()
+        repeat(3) { index ->
+            val y = surface.top + surface.height * (0.25f + index * 0.08f)
+            // The first page is centred in landscape; stay well inside it.
+            injectStylus(listOf(Offset(surface.left + surface.width * 0.42f, y), Offset(surface.left + surface.width * 0.58f, y)))
+        }
+        screenshot("after-draw")
+        composeRule.waitUntil(20_000L) { fixture.strokeCount(noteId) == 3 }
+
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_toggle_sidebar)).performClick()
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithText(text(R.string.canvas_sidebar_pages)).fetchSemanticsNodes().let { nodes ->
+            if (nodes.isNotEmpty()) composeRule.onAllNodesWithText(text(R.string.canvas_sidebar_pages))[0].performClick()
+        }
+        composeRule.waitForIdle()
+        SystemClock.sleep(500L)
+        screenshot("sidebar")
+        val first = pageIds(noteId).first()
+        pageAction(first, "insert-after")
+        waitPages(noteId, "insert") { it.size == 5 }
+        val inserted = pageIds(noteId)[1]
+        pageAction(first, "duplicate")
+        waitPages(noteId, "duplicate") { it.size == 6 }
+        pageAction(inserted, "delete")
+        composeRule.waitUntil(5_000L) {
+            composeRule.onAllNodesWithText(text(R.string.canvas_delete_page_title)).fetchSemanticsNodes().isNotEmpty()
+        }
+        // The dialog's confirm button; the menu item with the same label is gone by now.
+        composeRule.onAllNodesWithText(text(R.string.canvas_delete)).fetchSemanticsNodes().also { check(it.size == 1) { "delete buttons: ${it.size}" } }
+        composeRule.onAllNodesWithText(text(R.string.canvas_delete))[0].performClick()
+        waitPages(noteId, "delete $inserted") { it.size == 5 && inserted !in it }
+
+        // Drag the first page's thumbnail below the second.
+        val beforeMove = pageIds(noteId)
+        thumbnail(beforeMove[0]).performTouchInput {
+            down(center)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 200)
+            repeat(12) { moveBy(Offset(0f, height * 0.12f)); advanceEventTime(16) }
+            up()
+        }
+        waitPages(noteId, "move ${beforeMove[0]} below ${beforeMove[1]}") { it[0] == beforeMove[1] && it[1] == beforeMove[0] }
+        composeRule.waitForIdle()
+
+        val bytes = runBlocking {
+            ByteArrayOutputStream().also { NoteLibraryBackupService(fixture.context).exportTo(it) }.toByteArray()
+        }
+        val imported = runBlocking {
+            NoteLibraryBackupService(fixture.context).importFrom(ByteArrayInputStream(bytes))
+        }
+        assertEquals(1, imported.noteCount)
+        val restoredId = runBlocking { fixture.database.noteDao().getAllNotesSnapshot() }
+            .single { it.id != noteId && it.title == "Storage smoke" }.id
+
+        val expected = content(noteId)
+        assertEquals("3 PDF + 1 blank, +insert +duplicate -insert = 5 pages", 5, expected.getJSONArray("pages").length())
+        assertEquals("the restored copy has the same pages, ink and images", shape(expected), shape(content(restoredId)))
+        record.parentFile!!.mkdirs()
+        record.writeText(JSONObject()
+            .put("noteId", noteId).put("restoredId", restoredId)
+            .put("original", expected).put("restored", content(restoredId))
+            .put("pid", android.os.Process.myPid()).toString())
+        DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "storage-smoke", "prepared",
+            mapOf("noteId" to noteId, "restoredId" to restoredId))
+        println("STORAGE_SMOKE_PREPARED pid=${android.os.Process.myPid()} ${record.readText()}")
+    }
+
+    @Test
+    fun assertAfterRestart() {
+        val saved = JSONObject(record.readText())
+        assertTrue("must run in a new process", saved.getInt("pid") != android.os.Process.myPid())
+        // Both notes, read by a new process through document sessions (real Ink) and the legacy files.
+        for ((idKey, contentKey) in listOf("noteId" to "original", "restoredId" to "restored")) {
+            assertEquals(idKey, saved.getJSONObject(contentKey).toString(), content(saved.getLong(idKey)).toString())
+        }
+        // And the edited note in the real canvas.
+        openNote(saved.getLong("noteId"))
+        SystemClock.sleep(1_500L)
+        assertTrue(
+            "no page shows the unreadable placeholder",
+            composeRule.onAllNodesWithText(text(R.string.canvas_page_unreadable)).fetchSemanticsNodes().isEmpty(),
+        )
+        println("STORAGE_SMOKE_ASSERTED pid=${android.os.Process.myPid()}")
+    }
+
+    /**
+     * Pages in order with their kind, the ink ids on each page in both the page store (as loaded by a
+     * document session, real Ink) and the legacy files, and image counts per page.
+     */
+    private fun content(noteId: Long): JSONObject = runBlocking {
+        val repository = NoteContentRepository(fixture.context, StrokeManager())
+        val pages = repository.loadPageContents(noteId, branch).sortedBy { it.pageIndex }
+        val legacy = fixture.strokeData(noteId).groupBy({ it.pageId }, { it.id })
+        val session = repository.openDocumentSession(noteId, branch)
+        val states = try {
+            session.updateDemand(DocumentPageDemand("smoke", pages.map { it.pageId }.toSet(),
+                motion = DocumentViewportMotion.PowerSaver, adjacentPageCount = 0)).states
+        } finally {
+            session.close()
+        }
+        val array = JSONArray()
+        pages.forEach { page ->
+            val ready = states[page.pageId] as? DocumentPageState.Ready
+                ?: error("page ${page.pageId} of note $noteId is ${states[page.pageId]}")
+            array.put(JSONObject()
+                .put("kind", page.pageKind.name)
+                .put("pdfSource", page.background.pdfSourcePageIndex ?: -1)
+                .put("ink", JSONArray(ready.snapshot.strokes.map { it.id }.sorted()))
+                .put("legacyInk", JSONArray(legacy[page.pageId].orEmpty().sorted()))
+                .put("images", ready.snapshot.imageObjects.size))
+        }
+        JSONObject().put("pages", array)
+    }
+
+    /** Content without stroke ids, which a copied page renumbers. */
+    private fun shape(content: JSONObject): String {
+        val pages = content.getJSONArray("pages")
+        return (0 until pages.length()).joinToString { index ->
+            val page = pages.getJSONObject(index)
+            "${page.getString("kind")}/${page.getInt("pdfSource")}/ink=${page.getJSONArray("ink").length()}" +
+                "/legacy=${page.getJSONArray("legacyInk").length()}/images=${page.getInt("images")}"
+        }
+    }
+
+    private fun waitPages(noteId: Long, step: String, condition: (List<Long>) -> Boolean) {
+        try {
+            composeRule.waitUntil(15_000L) { condition(pageIds(noteId)) }
+        } catch (timeout: Throwable) {
+            screenshot("failed")
+            throw AssertionError("$step: pages now ${pageIds(noteId)}", timeout)
+        }
+    }
+
+    private fun pageIds(noteId: Long): List<Long> = runBlocking {
+        NoteContentRepository(fixture.context, StrokeManager()).loadPageContents(noteId, branch)
+            .sortedBy { it.pageIndex }.map { it.pageId }
+    }
+
+    private fun thumbnail(pageId: Long) = composeRule.onNodeWithTag("page-thumbnail:$pageId").also {
+        composeRule.onNodeWithTag("pages-list").performScrollToNode(hasTestTag("page-thumbnail:$pageId"))
+    }
+
+    private fun pageAction(pageId: Long, action: String) {
+        composeRule.waitUntil(10_000L) {
+            composeRule.onAllNodesWithTag("page-thumbnail:$pageId").fetchSemanticsNodes().isNotEmpty()
+        }
+        thumbnail(pageId)
+        composeRule.onNode(
+            hasContentDescription(text(R.string.canvas_page_actions)) and hasAnyAncestor(hasTestTag("page-thumbnail:$pageId")),
+        ).performClick()
+        composeRule.waitUntil(5_000L) { composeRule.onAllNodesWithTag("lava-menu-item:$action").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("lava-menu-item:$action").performClick()
+    }
+
+    private fun openNote(noteId: Long) {
+        composeRule.waitUntil(15_000L) {
+            composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
+        composeRule.waitUntil(30_000L) {
+            composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
+        }
+    }
+
+    private data class ScreenRect(val left: Float, val top: Float, val width: Float, val height: Float)
+
+    private fun canvasScreenBounds(): ScreenRect {
+        val bounds = composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().first().boundsInWindow
+        val origin = IntArray(2)
+        composeRule.runOnUiThread { composeRule.activity.window.decorView.getLocationOnScreen(origin) }
+        return ScreenRect(bounds.left + origin[0], bounds.top + origin[1], bounds.width, bounds.height)
+    }
+
+    private fun injectStylus(points: List<Offset>) {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val downTime = SystemClock.uptimeMillis()
+        val sampled = buildList {
+            add(points.first())
+            points.zipWithNext().forEach { (a, b) ->
+                for (step in 1..12) add(Offset(a.x + (b.x - a.x) * step / 12f, a.y + (b.y - a.y) * step / 12f))
+            }
+        }
+        sampled.forEachIndexed { index, point ->
+            val action = when (index) {
+                0 -> MotionEvent.ACTION_DOWN
+                sampled.lastIndex -> MotionEvent.ACTION_UP
+                else -> MotionEvent.ACTION_MOVE
+            }
+            val properties = MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_STYLUS }
+            val coordinates = MotionEvent.PointerCoords().apply {
+                x = point.x; y = point.y
+                pressure = if (action == MotionEvent.ACTION_UP) 0f else 0.7f
+                size = 0.1f
+            }
+            val event = MotionEvent.obtain(downTime, downTime + index * 12L, action, 1, arrayOf(properties), arrayOf(coordinates),
+                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_STYLUS, 0)
+            assertTrue(automation.injectInputEvent(event, true))
+            event.recycle()
+        }
+        SystemClock.sleep(200L)
+    }
+
+    private fun pdf(pages: Int): File {
+        val file = File(fixture.context.cacheDir, "smoke-$pages.pdf")
+        val document = PdfDocument()
+        try {
+            repeat(pages) { index ->
+                val page = document.startPage(PdfDocument.PageInfo.Builder(612, 792, index + 1).create())
+                page.canvas.drawColor(Color.WHITE)
+                page.canvas.drawText("Smoke ${index + 1}", 80f, 120f, android.graphics.Paint().apply { textSize = 48f })
+                document.finishPage(page)
+            }
+            file.outputStream().use(document::writeTo)
+        } finally {
+            document.close()
+        }
+        return file
+    }
+
+    private fun png(): File {
+        val file = File(fixture.context.cacheDir, "smoke.png")
+        val bitmap = Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.BLUE)
+        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
+        return file
+    }
+
+    private fun screenshot(name: String) {
+        val bitmap = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot() ?: return
+        File(fixture.context.filesDir, "test-artifacts/storage-smoke-$name.png").apply { parentFile!!.mkdirs() }
+            .outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
+    }
+
+    private fun text(resourceId: Int): String = composeRule.activity.getString(resourceId)
+}
