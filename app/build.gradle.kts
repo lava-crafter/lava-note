@@ -57,6 +57,8 @@ extensions.configure<ApplicationExtension> {
         targetSdk = 37
         versionCode = 1
         versionName = "1.0"
+        manifestPlaceholders["mathPluginPackage"] = "com.lavacrafter.math.plugin"
+        buildConfigField("String", "MATH_PLUGIN_PACKAGE", "\"com.lavacrafter.math.plugin\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         testInstrumentationRunnerArguments["clearPackageData"] = "true"
 
@@ -104,6 +106,8 @@ extensions.configure<ApplicationExtension> {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
+            manifestPlaceholders["mathPluginPackage"] = "com.lavacrafter.math.plugin.debug"
+            buildConfigField("String", "MATH_PLUGIN_PACKAGE", "\"com.lavacrafter.math.plugin.debug\"")
             buildConfigField("boolean", "ENABLE_PDF_BACKEND", "true")
             buildConfigField("boolean", "ENABLE_HISTORY_TILE_APPEND_CACHE", "true")
             buildConfigField("boolean", "ENABLE_SHAPE_DEBUG_RECORDING", enableShapeDebugRecording.toString())
@@ -132,6 +136,8 @@ extensions.configure<ApplicationExtension> {
             initWith(getByName("release"))
             matchingFallbacks += listOf("release")
             applicationIdSuffix = ".profile"
+            manifestPlaceholders["mathPluginPackage"] = "com.lavacrafter.math.plugin.profile"
+            buildConfigField("String", "MATH_PLUGIN_PACKAGE", "\"com.lavacrafter.math.plugin.profile\"")
             isDebuggable = false
             buildConfigField("boolean", "ENABLE_CANVAS_MEASUREMENT_DETAILS", "true")
             // Profileable builds must be locally installable even when release signing is absent.
@@ -155,7 +161,7 @@ kotlin {
 }
 
 dependencies {
-    debugImplementation("com.lavacrafter.plugins:math:0.5.0-poc.1")
+    implementation("com.lavacrafter.plugins:math:0.6.0-poc.1")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     val composeBom = platform("androidx.compose:compose-bom:2026.08.00")
     val material3Version = "1.5.0-alpha26"

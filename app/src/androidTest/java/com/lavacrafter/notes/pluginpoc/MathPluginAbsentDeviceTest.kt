@@ -14,6 +14,8 @@ import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlinx.coroutines.runBlocking
+import com.lavacrafter.notes.math.compute.MathInputClient
 
 @RunWith(AndroidJUnit4::class)
 class MathPluginAbsentDeviceTest {
@@ -24,6 +26,13 @@ class MathPluginAbsentDeviceTest {
         assertThrows(PackageManager.NameNotFoundException::class.java) {
             context.packageManager.getPackageInfo(MathPluginConfig.PLUGIN_PACKAGE, 0)
         }
+        runBlocking {
+            try {
+                MathInputClient(context).evaluate(listOf("1/2"), 7)
+                fail("Main compute client must report the missing peer")
+            } catch (_: SecurityException) { }
+        }
+        assertTrue(File(context.cacheDir, "math-compute").listFiles().orEmpty().none { it.name.endsWith(".pending") })
         File(context.filesDir, "plugin-poc").deleteRecursively()
         var doc: com.lavacrafter.notes.data.math.MathDocument? = null
         repeat(2) { index ->

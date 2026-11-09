@@ -70,6 +70,7 @@ class AppContainer(context: Context) {
     val strokeManager = StrokeManager()
     val noteContentRepository = NoteContentRepository(applicationContext, strokeManager)
     val mathPageStateStore = com.lavacrafter.notes.data.MathPageStateStore(noteContentRepository, workspaceRepository)
+    internal val mathInputClient by lazy { com.lavacrafter.notes.math.compute.MathInputClient(applicationContext) }
     val libraryPdfImportCoordinator = LibraryPdfImportCoordinator(
         store = libraryRepository,
         gateway = DocumentLibraryPdfImportGateway(

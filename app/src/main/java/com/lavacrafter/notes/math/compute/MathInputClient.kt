@@ -1,0 +1,117 @@
+package com.lavacrafter.notes.math.compute
+
+import android.content.*
+import android.os.*
+import com.lavacrafter.notes.data.math.MathCalculation
+import com.lavacrafter.plugin.api.PeerIdentity
+import com.lavacrafter.plugin.math.*
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** One bounded batch at a time; bindings and output files live only for that call. */
+internal class MathInputClient(context: Context) {
+    private val context = context.applicationContext
+    private val requests = Mutex()
+    private companion object {
+        val initializedDirectories = mutableSetOf<String>()
+    }
+
+    suspend fun evaluate(inputs: List<String>, revision: Long, budgetMillis: Int = 2000): List<MathCalculation> {
+        val snapshot = inputs.toTypedArray()
+        MathProtocol.validateInputs(snapshot)
+        require(revision >= 0 && budgetMillis in 0..2000)
+        return requests.withLock {
+            withContext(Dispatchers.IO) {
+                withTimeout(15_000) { evaluateBatch(snapshot, revision, budgetMillis) }
+            }
+        }
+    }
+
+    private suspend fun evaluateBatch(inputs: Array<String>, revision: Long, budgetMillis: Int): List<MathCalculation> = coroutineScope {
+        PeerIdentity.requireTrustedPackage(context, MathComputeConfig.PLUGIN_PACKAGE)
+        val directory = File(context.cacheDir, "math-compute").apply { check(isDirectory || mkdirs()) }
+        synchronized(initializedDirectories) {
+            if (initializedDirectories.add(directory.canonicalPath)) {
+                directory.listFiles()?.filter { it.name.endsWith(".pending") }?.forEach { it.delete() }
+            }
+        }
+        val output = File.createTempFile("scalar-", ".pending", directory)
+        val id = UUID.randomUUID().toString()
+        val opened = CompletableDeferred<String>()
+        val finished = CompletableDeferred<Unit>()
+        val lifecycle = Any()
+        var closed = false
+        var remote: IMathPlugin? = null
+        var serviceBinder: IBinder? = null
+        fun fail(error: Throwable) { opened.completeExceptionally(error); finished.completeExceptionally(error) }
+        val death = IBinder.DeathRecipient { fail(DeadObjectException()) }
+        val events = object : IMathEvents.Stub() {
+            private fun accepts(session: String): Boolean {
+                PeerIdentity.requireCaller(context, MathComputeConfig.PLUGIN_PACKAGE)
+                return session == id
+            }
+            override fun onOpened(session: String, pluginPid: Int, engineVersion: String) {
+                if (accepts(session)) opened.complete(engineVersion)
+            }
+            override fun onExactEvaluated(session: String, generation: Long, error: String) {
+                if (!accepts(session) || generation != 1L) return
+                if (error.isEmpty()) finished.complete(Unit) else fail(IllegalStateException(error))
+            }
+            override fun onError(session: String, code: String, message: String) {
+                if (accepts(session)) fail(IllegalStateException("$code: $message"))
+            }
+            override fun onEvaluated(session: String, generation: Long, error: String) {
+                accepts(session)
+            }
+        }
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                launch {
+                    try {
+                        val capability = MathComputeConfig.connect(binder)
+                        synchronized(lifecycle) {
+                            if (!closed) {
+                                serviceBinder = binder
+                                binder.linkToDeath(death, 0)
+                                remote = capability
+                                capability.openSession(id, events)
+                            }
+                        }
+                    } catch (error: Exception) { fail(error) }
+                }
+            }
+            override fun onServiceDisconnected(name: ComponentName) { fail(DeadObjectException()) }
+            override fun onBindingDied(name: ComponentName) { fail(DeadObjectException()) }
+            override fun onNullBinding(name: ComponentName) { fail(IllegalStateException("Math service returned no Binder")) }
+        }
+        var bound = false
+        try {
+            bound = context.bindService(Intent().setComponent(ComponentName(MathComputeConfig.PLUGIN_PACKAGE, MathComputeConfig.SERVICE))
+                .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES), connection, Context.BIND_AUTO_CREATE)
+            check(bound) { "Math service unavailable" }
+            val engine = opened.await()
+            ensureActive()
+            ParcelFileDescriptor.open(output, ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE).use { fd ->
+                synchronized(lifecycle) { checkNotNull(remote).evaluateInputs(id, 1, revision, inputs, budgetMillis, fd) }
+            }
+            finished.await()
+            ensureActive()
+            val decoded = output.inputStream().use { ScalarBatch.read(it) }
+                .toHostCalculations(inputs.toList(), revision, engine)
+            ensureActive()
+            decoded
+        } finally {
+            synchronized(lifecycle) {
+                closed = true
+                runCatching { remote?.cancelExact(id, Long.MAX_VALUE) }
+                runCatching { remote?.closeSession(id) }
+                runCatching { serviceBinder?.unlinkToDeath(death, 0) }
+            }
+            try { if (bound) context.unbindService(connection) }
+            finally { output.delete() }
+        }
+    }
+}

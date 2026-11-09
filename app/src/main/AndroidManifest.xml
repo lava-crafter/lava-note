@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     >
 
+    <queries><package android:name="${mathPluginPackage}" /></queries>
+    <permission android:name="${applicationId}.permission.BIND_LAVA_PLUGIN" android:protectionLevel="signature" />
+    <uses-permission android:name="${applicationId}.permission.BIND_LAVA_PLUGIN" />
+
     <application
         android:name="com.lavacrafter.notes.LavaNoteApplication"
         android:allowBackup="true"

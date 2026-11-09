@@ -33,6 +33,7 @@ for module, exported in {
                 assert not any("MathEditorDraft" in name or "Document" in name for name in names)
                 assert "com/lavacrafter/plugin/math/MathResult.class" in names
                 assert "com/lavacrafter/plugin/math/MathValue.class" in names
+                assert "com/lavacrafter/plugin/math/ScalarBatch.class" in names
     report[module] = {"publicAidl": exported, "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest()}
 
 for label, artifact in {
@@ -40,6 +41,8 @@ for label, artifact in {
     "hostProfile": host / "app/build/outputs/apk/profile/app-profile.apk",
     "hostRelease": host / "app/build/outputs/apk/release/app-release.apk",
     "pluginDebug": plugin / "app/build/outputs/apk/debug/app-debug.apk",
+    "pluginProfile": plugin / "app/build/outputs/apk/profile/app-profile.apk",
+    "pluginRelease": plugin / "app/build/outputs/apk/release/app-release-unsigned.apk",
 }.items():
     with zipfile.ZipFile(artifact) as archive:
         dex = b"".join(archive.read(name) for name in archive.namelist() if name.startswith("classes") and name.endswith(".dex"))
@@ -49,22 +52,23 @@ for label, artifact in {
         else:
             assert obsolete not in dex, (label, obsolete)
     has_base = b"Lcom/lavacrafter/plugin/api/ILavaPlugin;" in dex
-    assert has_base == (label in ("pluginDebug", "hostDebug")), label
+    assert has_base, label
     host_storage = b"Lcom/lavacrafter/notes/data/plugins/DocumentEnvelope;" in dex
     assert host_storage == label.startswith("host"), label
     owned_math_state = b"Lcom/lavacrafter/notes/math/MathObjectMetadata;" in dex
     assert owned_math_state == label.startswith("host"), label
     has_math = b"Lcom/lavacrafter/plugin/math/IMathPlugin;" in dex
     has_core = b"Lorg/matheclipse/core/eval/EvalEngine;" in dex
-    assert has_core == (label == "pluginDebug"), label
-    assert has_math == (label in ("pluginDebug", "hostDebug")), label
+    assert has_core == label.startswith("plugin"), label
+    assert has_math, label
     if label.startswith("host") and label != "hostDebug":
         assert b"MathPluginPocActivity" not in dex, label
         assert b"Lcom/lavacrafter/notes/data/plugins/PluginDocumentStore;" in dex, label
-    if label == "pluginDebug":
+    if label.startswith("plugin"):
         assert b"net/objecthunter/exp4j" not in dex
     report[label] = {"bytes": artifact.stat().st_size, "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(),
-                     "genericApi": has_base, "mathCapability": has_math, "core": has_core}
+                     "genericApi": has_base, "mathCapability": has_math, "core": has_core,
+                     "legacyExp4jStillPresent": b"net/objecthunter/exp4j" in dex}
 
 for source in (plugin / "app/src/main/java").rglob("*.kt"):
     text = source.read_text(encoding="utf-8")
@@ -73,7 +77,7 @@ for name in ("IMathPlugin", "IMathEvents"):
     text = (api / "math/src/main/aidl/com/lavacrafter/plugin/math" / (name + ".aidl")).read_text(encoding="utf-8")
     assert not any(token in text for token in ("requestSave", "onSaveResult", "IDocumentHost", "editorDraft", "documentId")), name
 for name, expected in {
-    "IMathPlugin": ["openSession", "evaluate", "cancel", "closeSession", "evaluateExact", "cancelExact"],
+    "IMathPlugin": ["openSession", "evaluate", "cancel", "closeSession", "evaluateExact", "cancelExact", "evaluateInputs"],
     "IMathEvents": ["onOpened", "onEvaluated", "onError", "onExactEvaluated"],
 }.items():
     aidl = (api / "math/src/main/aidl/com/lavacrafter/plugin/math" / (name + ".aidl")).read_text(encoding="utf-8")
@@ -84,7 +88,7 @@ host_models = list((host / "app/src/main/java/com/lavacrafter/notes/data/math").
 ]
 for source in host_models:
     assert "com.lavacrafter.plugin" not in source.read_text(encoding="utf-8"), "Host persistence must not depend on transport codecs"
-report["mathExtension"] = {"baseWire": "3/0", "mathCapability": "2/1", "exactFormat": 1,
+report["mathExtension"] = {"baseWire": "3/0", "mathCapability": "2/2", "scalarBatchFormat": 1, "exactFormat": 1,
                            "existingTransactionOrderPreserved": True, "hostStorageIndependent": True, "hostWorkspaceSourceFormat": 8}
 report["sourceOwnership"] = {"pluginFileCreation": False, "pluginSaveProtocol": False, "apiPersistenceTypes": False}
 

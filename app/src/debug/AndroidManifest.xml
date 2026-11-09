@@ -2,11 +2,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <queries><package android:name="com.lavacrafter.math.plugin.debug" /></queries>
-    <permission android:name="com.lavacrafter.notes.debug.permission.BIND_LAVA_PLUGIN"
-        android:protectionLevel="signature" />
-    <uses-permission android:name="com.lavacrafter.notes.debug.permission.BIND_LAVA_PLUGIN" />
-
     <application
         android:allowBackup="false"
         tools:replace="android:allowBackup">
