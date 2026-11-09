@@ -35,7 +35,8 @@ class MathTouchRouter(
     private val onWidgetsChanged: (Set<Long>) -> Unit = {},
     private val onDragFinished: (MathWidget) -> Unit = {},
     private val onFocusedWidgetChanged: (Long?) -> Unit = {},
-    private val onWidgetTapped: (Long, Int) -> Unit = { _, _ -> }
+    private val onWidgetTapped: (Long, Int) -> Unit = { _, _ -> },
+    private val functionGeometryProvider: () -> MathPreparedFunctions? = { null },
 ) {
     var bubblePreviewEnabled: Boolean = false
     var allowStylusDirectInteraction: Boolean = false
@@ -129,7 +130,7 @@ class MathTouchRouter(
                 return MathWidgetPickTarget.Anchor(anchorHit)
             }
 
-            val geometryTarget = widget.hitTestGeometry(point, effectiveHitRadius)
+            val geometryTarget = widget.hitTestGeometry(point, effectiveHitRadius, functionGeometryProvider())
             if (geometryTarget != null) {
                 return geometryTarget
             }
@@ -146,7 +147,7 @@ class MathTouchRouter(
             if (!widget.hasSearchTargetObject()) {
                 continue
             }
-            val geometryTarget = widget.hitTestGeometry(point, effectiveHitRadius)
+            val geometryTarget = widget.hitTestGeometry(point, effectiveHitRadius, functionGeometryProvider())
             if (geometryTarget != null) {
                 return geometryTarget
             }
@@ -283,7 +284,7 @@ class MathTouchRouter(
                 }
             }
 
-            val geometryTarget = widget.hitTestGeometry(documentPoint, effectiveHitRadius)
+            val geometryTarget = widget.hitTestGeometry(documentPoint, effectiveHitRadius, functionGeometryProvider())
             if (geometryTarget != null) {
                 return widgetIndex to when (geometryTarget) {
                     is MathWidgetPickTarget.PointOnLine -> MathWidgetFrameHandle.NONE to null

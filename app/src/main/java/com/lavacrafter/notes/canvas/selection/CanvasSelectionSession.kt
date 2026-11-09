@@ -213,6 +213,7 @@ internal fun rememberCanvasSelectionSession(
             selectionBoundsFromStrokesProvider = selectionBoundsFromStrokesProvider,
             selectionSessionController = selectionSessionController,
             gestureState = gestureState,
+            functionGeometryProvider = { documentContentViewProvider()?.preparedFunctions },
         )
     }
 

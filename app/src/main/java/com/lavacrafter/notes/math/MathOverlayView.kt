@@ -130,6 +130,12 @@ class MathOverlayView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
     private val transformMatrix = Matrix()
     private val renderer = MathWidgetRenderer()
+    var preparedFunctions: MathPreparedFunctions? = null
+        set(value) { field = value; renderer.preparedFunctions = value; postInvalidate() }
+    var functionsStale: Boolean = false
+        set(value) { field = value; renderer.functionsStale = value; postInvalidate() }
+    var functionStatusText: String = "计算待就绪"
+        set(value) { field = value; renderer.functionStatusText = value; postInvalidate() }
     var computedMathContent: Map<Long, MathComputedContent> = emptyMap()
         set(value) {
             field = value.toMap()
@@ -610,72 +616,8 @@ class MathOverlayView @JvmOverloads constructor(
         if (visibleContentRect.width() <= 0f || visibleContentRect.height() <= 0f) {
             return null
         }
-        val normalized = normalizeMathExpression(graph.expression, graph.variableName)
-        val expression = buildExpression(normalized, graph.variableName) ?: return null
-        val ignoreDomain = rendersFunctionOutsideBounds()
-        val contentPoint = when (graph.orientation) {
-            GraphOrientation.Y_OF_X -> resolveVisibleGraphAxisRange(
-                graph = graph,
-                visibleStart = visibleContentRect.left,
-                visibleEnd = visibleContentRect.right,
-                ignoreDomain = ignoreDomain,
-            )?.let { axisRange ->
-                findVisibleFunctionPoint(
-                    start = axisRange.start,
-                    end = axisRange.end,
-                    dependentMin = visibleContentRect.top,
-                    dependentMax = visibleContentRect.bottom,
-                ) { axisValue ->
-                    evaluateExpression(expression, graph.variableName, axisValue.toDouble())?.toFloat()
-                }
-            }?.let { (x, y) -> Offset(x, y) }
-            GraphOrientation.X_OF_Y -> resolveVisibleGraphAxisRange(
-                graph = graph,
-                visibleStart = visibleContentRect.top,
-                visibleEnd = visibleContentRect.bottom,
-                ignoreDomain = ignoreDomain,
-            )?.let { axisRange ->
-                findVisibleFunctionPoint(
-                    start = axisRange.start,
-                    end = axisRange.end,
-                    dependentMin = visibleContentRect.left,
-                    dependentMax = visibleContentRect.right,
-                ) { axisValue ->
-                    evaluateExpression(expression, graph.variableName, axisValue.toDouble())?.toFloat()
-                }
-            }?.let { (y, x) -> Offset(x, y) }
-        } ?: return null
-        return contentToDocument(contentPoint)
-    }
-
-    private fun findVisibleFunctionPoint(
-        start: Float,
-        end: Float,
-        dependentMin: Float,
-        dependentMax: Float,
-        evaluate: (Float) -> Float?
-    ): Pair<Float, Float>? {
-        if (!start.isFinite() || !end.isFinite() || end <= start) {
-            return null
-        }
-        val sampleCount = 81
-        val midpoint = (start + end) * 0.5f
-        var bestPoint: Pair<Float, Float>? = null
-        var bestScore = Float.POSITIVE_INFINITY
-        for (index in 0 until sampleCount) {
-            val ratio = index.toFloat() / (sampleCount - 1).toFloat()
-            val axisValue = start + (end - start) * ratio
-            val dependentValue = evaluate(axisValue) ?: continue
-            if (!dependentValue.isFinite() || dependentValue !in dependentMin..dependentMax) {
-                continue
-            }
-            val score = abs(axisValue - midpoint)
-            if (score < bestScore) {
-                bestScore = score
-                bestPoint = axisValue to dependentValue
-            }
-        }
-        return bestPoint
+        val point = preparedFunctions?.labelPoint(this, graph, visibleContentRect) ?: return null
+        return contentToDocument(point)
     }
 
 }

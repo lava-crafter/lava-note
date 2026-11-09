@@ -91,6 +91,7 @@ internal class CanvasSelectionOverlayController(
     private val selectionBoundsFromStrokesProvider: (List<Stroke>) -> SelectionBounds?,
     selectionSessionController: SelectionSessionController,
     private val gestureState: CanvasSelectionGestureState = CanvasSelectionGestureState(),
+    private val functionGeometryProvider: () -> com.lavacrafter.notes.math.MathPreparedFunctions? = { null },
 ) {
     private var activePointerId by gestureState::activePointerId
     private var longPressDetector by gestureState::longPressDetector
@@ -164,6 +165,7 @@ internal class CanvasSelectionOverlayController(
                         }
                     }
                     selectedOverlayMath.forEach { widget ->
+                        mathWidgetRenderer.preparedFunctions = functionGeometryProvider()
                         mathWidgetRenderer.drawBody(canvas, widget, displayScale)
                     }
                 }

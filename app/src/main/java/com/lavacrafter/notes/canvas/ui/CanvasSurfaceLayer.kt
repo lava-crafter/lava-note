@@ -230,6 +230,9 @@ internal fun BoxScope.CanvasSurfaceLayer(
         surfaceWidthPx = backgroundSurfaceSize.value.width,
         surfaceHeightPx = backgroundSurfaceSize.value.height,
     )
+    val functions = com.lavacrafter.notes.math.compute.rememberMathPreparedFunctions(
+        mathState.currentMathPageWidgets, liveViewport.documentRect, liveViewport.transform.safeScale, renderState.runtimeActive)
+    val functionMessage = functions.message(androidx.compose.ui.platform.LocalContext.current)
 
     AndroidView(
         modifier = modifier.onSizeChanged { surfaceSize ->
@@ -298,6 +301,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
 
             contentView.applyScene(renderState.sceneSnapshot)
             contentView.setMathRenderConfig(mathState.renderConfig)
+            contentView.setPreparedFunctions(functions.functions, functions.pending || functions.failed, functionMessage)
             contentView.setVisibleDocumentRect(liveViewport.documentRect)
             contentView.setImageDisplayScale(liveViewport.transform.safeScale)
             callbacks.onDocumentContentViewCreated(contentView)
@@ -389,6 +393,9 @@ internal fun BoxScope.CanvasSurfaceLayer(
         },
         update = { view ->
             view.sceneGeneration = renderState.sceneSnapshot.generation.value
+            view.preparedFunctions = functions.functions
+            view.functionsStale = functions.pending || functions.failed
+            view.functionStatusText = functionMessage
             view.viewportRect = renderState.viewportRect
             view.mathWidgets = mathState.currentMathPageWidgets
             view.renderConfig = mathState.renderConfig

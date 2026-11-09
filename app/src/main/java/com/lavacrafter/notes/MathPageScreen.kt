@@ -893,6 +893,7 @@ internal fun MathPaperEditor(
                 hitRadiusPx = mathHitRadiusPx,
                 displayScaleProvider = { viewportTransformState.value.safeScale },
                 interactionReadyProvider = { mathWidgetsLoaded },
+                functionGeometryProvider = { mathOverlayViewRef.value?.preparedFunctions },
                 onWidgetsChanged = { changedWidgetIds ->
                     rebuildMathWorkspaceDependentWidgets(mathWidgets, changedWidgetIds)
                     changedWidgetIds.firstOrNull()?.let { changedWidgetId ->
@@ -1617,6 +1618,19 @@ internal fun MathPaperEditor(
                     )
                 }
 
+                val pointSettingsPreview = settingsPreviewOrNull(pointSettingsVisible, pointSettingsPreviewWidget)
+                val lineSettingsPreview = settingsPreviewOrNull(lineSettingsVisible, lineSettingsPreviewWidget)
+                val circleSettingsPreview = settingsPreviewOrNull(circleSettingsVisible, circleSettingsPreviewWidget)
+                val functionSettingsPreview = settingsPreviewOrNull(functionSettingsVisible, functionSettingsPreviewWidget)
+                val functionPreviewWidgets = buildList {
+                    if (showMathEditor) { mathIntersectionGuessPreviewWidget()?.let { add(it) }; addAll(editorPreviewWidgets) }
+                    pointSettingsPreview?.let { add(it) }; lineSettingsPreview?.let { add(it) }
+                    circleSettingsPreview?.let { add(it) }; functionSettingsPreview?.let { add(it) }
+                }
+                val liveFunctions = com.lavacrafter.notes.math.compute.rememberMathPreparedFunctions(
+                    mathWidgets.toList() + functionPreviewWidgets, viewportRect, viewportTransformState.value.safeScale)
+                val functionMessage = liveFunctions.message(androidx.compose.ui.platform.LocalContext.current)
+
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
@@ -1627,10 +1641,9 @@ internal fun MathPaperEditor(
                         }
                     },
                     update = { view ->
-                        val pointSettingsPreview = settingsPreviewOrNull(pointSettingsVisible, pointSettingsPreviewWidget)
-                        val lineSettingsPreview = settingsPreviewOrNull(lineSettingsVisible, lineSettingsPreviewWidget)
-                        val circleSettingsPreview = settingsPreviewOrNull(circleSettingsVisible, circleSettingsPreviewWidget)
-                        val functionSettingsPreview = settingsPreviewOrNull(functionSettingsVisible, functionSettingsPreviewWidget)
+                        view.preparedFunctions = liveFunctions.functions
+                        view.functionsStale = liveFunctions.pending || liveFunctions.failed
+                        view.functionStatusText = functionMessage
                         view.scaleX = 1f
                         view.scaleY = 1f
                         view.translationX = 0f
@@ -1641,16 +1654,7 @@ internal fun MathPaperEditor(
                         view.renderConfig = mathRenderConfig
                         view.viewportRect = viewportRect
                         view.mathWidgets = mathWidgets.toList()
-                        view.previewWidgets = buildList {
-                            if (showMathEditor) {
-                                mathIntersectionGuessPreviewWidget()?.let { add(it) }
-                                addAll(editorPreviewWidgets)
-                            }
-                            pointSettingsPreview?.let { add(it) }
-                            lineSettingsPreview?.let { add(it) }
-                            circleSettingsPreview?.let { add(it) }
-                            functionSettingsPreview?.let { add(it) }
-                        }
+                        view.previewWidgets = functionPreviewWidgets
                         val hiddenIds = mutableSetOf<Long>()
                         if (pointSettingsPreview != null) {
                             pointSettingsWidgetIndex?.let { index -> mathWidgets.getOrNull(index)?.id }?.let { hiddenIds.add(it) }

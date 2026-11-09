@@ -441,7 +441,7 @@ internal class NotePdfPagePainter(
             return
         }
         val visibleRect = RectF(pageRect)
-        val mathWidgetRenderer = MathWidgetRenderer(mathRenderConfig, computedMathContent, preparedFunctions)
+        val mathWidgetRenderer = MathWidgetRenderer(mathRenderConfig, computedMathContent, preparedFunctions, strictFunctions = preparedFunctions != null)
         val saveCount = canvas.save()
         try {
             canvas.translate(-pageRect.left, -pageRect.top)

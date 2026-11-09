@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
@@ -279,10 +280,24 @@ private fun MathPaperPreview(
             failed = true
         }
     }
+    var previewSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    val liveScale = viewport?.let { it.scale * previewSize.width.coerceAtLeast(1) / it.width }
+        ?: initialMathWorkspaceScale(previewSize.width.coerceAtLeast(1).toFloat(), previewSize.height.coerceAtLeast(1).toFloat())
+    val liveTransform = CanvasViewportTransform(liveScale,
+        (previewSize.width * .5 - (viewport?.centerX ?: 0.0) * liveScale).toFloat(),
+        (previewSize.height * .5 + (viewport?.centerY ?: 0.0) * liveScale).toFloat(), invertYAxis = true)
+    val corner1 = liveTransform.screenToDocument(Offset.Zero)
+    val corner2 = liveTransform.screenToDocument(Offset(previewSize.width.toFloat(), previewSize.height.toFloat()))
+    val liveRect = RectF(corner1.x, corner2.y, corner2.x, corner1.y)
+    val functions = com.lavacrafter.notes.math.compute.rememberMathPreparedFunctions(widgets, liveRect, liveScale, previewSize.width > 0)
+    val message = functions.message(androidx.compose.ui.platform.LocalContext.current)
     val renderer = remember(config) { MathWidgetRenderer(config) }
     if (failed) Text(stringResource(R.string.math_load_failed))
     Canvas(Modifier.fillMaxWidth().aspectRatio(viewport?.let { it.width / it.height } ?: 1.4f)
-        .background(Color(0xFFF5F2EA)).testTag("math_page_preview_image_${page.workspacePageId}")) {
+        .onSizeChanged { previewSize = it }.background(Color(0xFFF5F2EA)).testTag("math_page_preview_image_${page.workspacePageId}")) {
+        renderer.preparedFunctions = functions.functions
+        renderer.functionsStale = functions.pending || functions.failed
+        renderer.functionStatusText = message
         val previewScale = viewport?.let { it.scale * size.width / it.width }
             ?: initialMathWorkspaceScale(size.width, size.height)
         val transform = CanvasViewportTransform(

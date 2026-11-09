@@ -2,7 +2,6 @@ package com.lavacrafter.notes.math
 
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.Path
 import kotlin.math.hypot
 
 data class MathCurvePoint(val x: Double, val y: Double, val connected: Boolean)
@@ -10,29 +9,52 @@ data class MathCurvePoint(val x: Double, val y: Double, val connected: Boolean)
 class MathComputedGeometry(points: List<MathCurvePoint>) {
     private val points = points.toList()
     val pointCount: Int get() = points.size
-    val estimatedBytes: Int get() = points.size * 24 + 256
-    private val path = Path().apply {
-        var previousVisible = false
-        for (point in points) {
+    val estimatedBytes: Int get() = points.size * 24 + segments.size * 4 + 256
+    private val segments = run {
+        val lines = FloatArray((points.size - 1).coerceAtLeast(0) * 4)
+        var count = 0
+        var previous: MathCurvePoint? = null
+        for (point in this.points) {
             require(!point.x.isInfinite() && !point.y.isInfinite())
             val x = point.x.toFloat(); val y = point.y.toFloat()
             val visible = x.isFinite() && y.isFinite()
-            if (visible) {
-                if (point.connected && previousVisible) lineTo(x, y) else moveTo(x, y)
+            val before = previous
+            if (visible && point.connected && before != null) {
+                lines[count++] = before.x.toFloat(); lines[count++] = before.y.toFloat()
+                lines[count++] = x; lines[count++] = y
             }
-            previousVisible = visible
+            previous = point.takeIf { visible }
+        }
+        lines.copyOf(count)
+    }
+
+    internal fun draw(canvas: Canvas, paint: Paint) {
+        // API24 hardware Canvas rasterizes small mathematical Paths before magnifying them.
+        val alpha = paint.alpha
+        if (alpha == 255) { canvas.drawLines(segments, paint); return }
+        val saved = canvas.saveLayerAlpha(null, alpha)
+        try {
+            paint.alpha = 255
+            canvas.drawLines(segments, paint)
+        } finally {
+            paint.alpha = alpha
+            canvas.restoreToCount(saved)
         }
     }
 
-    internal fun draw(canvas: Canvas, paint: Paint) = canvas.drawPath(path, paint)
+    internal fun visiblePoint(viewport: android.graphics.RectF): androidx.compose.ui.geometry.Offset? = points.asSequence()
+        .filter { it.x.isFinite() && it.y.isFinite() && it.x >= viewport.left && it.x <= viewport.right && it.y >= viewport.top && it.y <= viewport.bottom }
+        .minByOrNull { (it.x - viewport.centerX()) * (it.x - viewport.centerX()) + (it.y - viewport.centerY()) * (it.y - viewport.centerY()) }
+        ?.let { androidx.compose.ui.geometry.Offset(it.x.toFloat(), it.y.toFloat()) }
 
-    fun hitTest(widget: MathWidget, documentX: Float, documentY: Float, tolerance: Float): Boolean {
+    fun hitTest(widget: MathWidget, documentX: Float, documentY: Float, tolerance: Float,
+        contentViewport: android.graphics.RectF = widget.contentViewportOrDefault()): Boolean {
         val matrix = widget.contentToDocumentMatrix()
         val inverse = android.graphics.Matrix()
         if (!matrix.invert(inverse)) return false
         val local = floatArrayOf(documentX, documentY)
         inverse.mapPoints(local)
-        if (!widget.contentViewportOrDefault().contains(local[0], local[1])) return false
+        if (!contentViewport.contains(local[0], local[1])) return false
         val segment = FloatArray(4)
         for (index in 1 until points.size) {
             val point = points[index]; val previous = points[index - 1]

@@ -90,13 +90,20 @@ class MathPageNavigationDeviceTest {
         runBlocking {
             repository.saveMathWorkspaceContent(noteId, 1, second.workspacePageId, listOf(
                 createMathPointWidgetAt(MathPoint(5.0, 7.0)).copy(
-                    geoObjects = listOf(GeoObject.Point(5.0, 7.0, color = android.graphics.Color.RED)),
+                    geoObjects = listOf(
+                        GeoObject.Point(5.0, 7.0, color = android.graphics.Color.RED),
+                        GeoObject.FunctionGraph("7", rawInput = "y=7", color = android.graphics.Color.BLUE),
+                    ),
                     workspaceId = 1, workspacePageId = second.workspacePageId,
                     storageRole = MathWidgetStorageRole.WORKSPACE,
                 ),
             ))
         }
         val database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        val savedGraph = runBlocking { repository.loadMathWorkspaceWidgets(noteId, 1, second.workspacePageId) }
+            .flatMap { it.geoObjects }.filterIsInstance<GeoObject.FunctionGraph>().single()
+        assertEquals("y=7", savedGraph.rawInput)
+        assertEquals(android.graphics.Color.BLUE, savedGraph.color)
         val sessionRepository = WorkspaceRepository(database.workspaceDao())
         val store = MathPageStateStore(repository, sessionRepository)
         val saved = MathPageViewportSnapshot(second.workspacePageId, 64f, 5.0, 7.0, 800f, 600f)
@@ -120,6 +127,17 @@ class MathPageNavigationDeviceTest {
         compose.waitForIdle()
         val bounds = compose.onNodeWithTag("math_page_preview_image_${second.workspacePageId}", useUnmergedTree = true)
             .fetchSemanticsNode().boundsInWindow
+        compose.waitUntil(25_000) {
+            val image = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot() ?: return@waitUntil false
+            try {
+                (bounds.top.toInt().coerceAtLeast(0) until bounds.bottom.toInt().coerceAtMost(image.height)).any { y ->
+                    (bounds.left.toInt().coerceAtLeast(0) until bounds.right.toInt().coerceAtMost(image.width)).any { x ->
+                        image.getPixel(x, y).let { pixel -> android.graphics.Color.blue(pixel) > 190 &&
+                            android.graphics.Color.red(pixel) < 77 && android.graphics.Color.green(pixel) < 77 }
+                    }
+                }
+            } finally { image.recycle() }
+        }
         val screenshot = checkNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
         var redPixels = 0
         for (y in bounds.top.toInt().coerceAtLeast(0) until bounds.bottom.toInt().coerceAtMost(screenshot.height)) {

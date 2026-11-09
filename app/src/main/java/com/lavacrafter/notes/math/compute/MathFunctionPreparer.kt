@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.math.compute
 
 import android.content.Context
+import android.graphics.RectF
 import com.lavacrafter.notes.LavaNoteApplication
 import com.lavacrafter.notes.math.*
 import kotlinx.coroutines.Dispatchers
@@ -25,36 +26,41 @@ internal class MathFunctionPreparer(private val evaluate: suspend (MathGraphQuer
 
     private val revisions = AtomicLong()
 
-    suspend fun prepare(widgets: List<MathWidget>): MathPreparedFunctions {
-        val snapshot = snapshotMathRenderWidgets(widgets)
+    suspend fun prepare(widgets: List<MathWidget>): MathPreparedFunctions = prepareDemands(functionDemands(widgets))
+
+    suspend fun prepareViewport(widgets: List<MathWidget>, viewport: RectF, zoom: Float): MathPreparedFunctions =
+        prepareDemands(functionDemands(widgets, RectF(viewport), zoom))
+
+    internal suspend fun prepareDemands(demands: List<MathFunctionDemand>): MathPreparedFunctions {
         return withContext(Dispatchers.Default) {
             val revision = revisions.incrementAndGet()
-            val prepared = linkedMapOf<MathFunctionGeometryKey, MathComputedGeometry>()
+            val prepared = linkedMapOf<MathFunctionGeometryKey, MathPreparedFunction>()
             val byQuery = mutableMapOf<MathGraphQuery, MathFunctionResult>()
             val geometryByQuery = mutableMapOf<MathGraphQuery, MathComputedGeometry>()
             var engine: String? = null
-            for (widget in snapshot) for (graph in widget.geoObjects.filterIsInstance<GeoObject.FunctionGraph>()) {
+            for (demand in demands) {
                 currentCoroutineContext().ensureActive()
-                val key = widget.functionGeometryKey(graph)
+                val key = demand.key
                 if (key in prepared) continue
-                val query = widget.functionQuery(graph, revision)
+                val query = demand.query.copy(revision = revision)
                 val result = byQuery[query] ?: evaluate(query).also { byQuery[query] = it }
                 currentCoroutineContext().ensureActive()
                 require(result.query == query && result.status == MathFunctionStatus.READY && result.graph != null) {
                     "Function geometry is not ready: ${result.status}"
                 }
                 require(result.samples.size == query.sampleCount) { "Incomplete function geometry" }
-                require(result.graph.variableName == graph.variableName && result.graph.orientation == graph.orientation) {
+                require(result.graph.variableName == key.variable && result.graph.orientation == key.orientation) {
                     "Function direction does not match the source"
                 }
                 require(engine == null || engine == result.engine) { "Math engine changed during render preparation" }
                 engine = result.engine
-                prepared[key] = geometryByQuery.getOrPut(query) {
+                val geometry = geometryByQuery.getOrPut(query) {
                     MathComputedGeometry(result.samples.map { point ->
-                        if (graph.orientation == GraphOrientation.X_OF_Y) MathCurvePoint(point.value, point.axis, point.connected)
+                        if (key.orientation == GraphOrientation.X_OF_Y) MathCurvePoint(point.value, point.axis, point.connected)
                         else MathCurvePoint(point.axis, point.value, point.connected)
                     })
                 }
+                prepared[key] = MathPreparedFunction(geometry, demand.viewport)
             }
             currentCoroutineContext().ensureActive()
             MathPreparedFunctions(prepared.toMap(), revision, engine)
@@ -62,12 +68,12 @@ internal class MathFunctionPreparer(private val evaluate: suspend (MathGraphQuer
     }
 }
 
-internal fun MathWidget.functionQuery(graph: GeoObject.FunctionGraph, revision: Long): MathGraphQuery {
-    val viewport = contentViewportOrDefault()
+internal fun MathWidget.functionQuery(graph: GeoObject.FunctionGraph, revision: Long,
+    viewport: RectF = contentViewportOrDefault(), zoom: Float = 1f): MathGraphQuery {
     val horizontal = graph.orientation == GraphOrientation.Y_OF_X
     val minAxis = (if (horizontal) viewport.left else viewport.top).toDouble()
     val maxAxis = (if (horizontal) viewport.right else viewport.bottom).toDouble()
-    val spacing = min(graph.sampleSpacingPx, 2f) / contentToDocumentScale().coerceAtLeast(.001f)
+    val spacing = min(graph.sampleSpacingPx, 2f) / (contentToDocumentScale() * zoom).coerceAtLeast(.001f)
     require(spacing.isFinite() && spacing > 0f)
     val intervals = ceil((maxAxis - minAxis) / spacing.coerceIn(.001f, 24f)).toLong().coerceIn(1, 16_383).toInt()
     val domain = if (graph.domainStart != null && graph.domainEnd != null)
@@ -77,5 +83,4 @@ internal fun MathWidget.functionQuery(graph: GeoObject.FunctionGraph, revision: 
     return MathGraphQuery(input, graph.variableName, revision, minAxis, maxAxis,
         (if (horizontal) viewport.top else viewport.left).toDouble(),
         (if (horizontal) viewport.bottom else viewport.right).toDouble(), domain.first, domain.second, intervals + 1)
-        .also { it.validate() }
 }

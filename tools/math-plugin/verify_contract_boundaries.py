@@ -87,6 +87,7 @@ host_models = list((host / "app/src/main/java/com/lavacrafter/notes/data/math").
     host / "app/src/main/java/com/lavacrafter/notes/math/MathObjectMetadata.kt",
     host / "app/src/main/java/com/lavacrafter/notes/math/MathScalarInput.kt",
     host / "app/src/main/java/com/lavacrafter/notes/math/PreparedGraphInput.kt",
+    host / "app/src/main/java/com/lavacrafter/notes/math/MathPreparedFunctions.kt",
     host / "app/src/main/java/com/lavacrafter/notes/math/MathSerializationModels.kt",
 ]
 for source in host_models:
@@ -94,6 +95,11 @@ for source in host_models:
 report["mathExtension"] = {"baseWire": "3/0", "mathCapability": "2/3", "graphResultFormat": 1, "scalarBatchFormat": 1, "exactFormat": 1,
                            "existingTransactionOrderPreserved": True, "hostStorageIndependent": True, "hostWorkspaceSourceFormat": 9}
 report["sourceOwnership"] = {"pluginFileCreation": False, "pluginSaveProtocol": False, "apiPersistenceTypes": False}
+
+for name in ("MathRendering.kt", "MathOverlayView.kt", "MathModels.kt", "MathTouchRouter.kt"):
+    source = (host / "app/src/main/java/com/lavacrafter/notes/math" / name).read_text(encoding="utf-8")
+    assert not any(token in source for token in ("buildExpression(", "evaluateExpression(", "normalizeMathExpression(", "sampleFunctionGraph(", "sampleFunctionGraphPolyline(", "IMathPlugin")), "Draw/hit/labels must consume prepared geometry: " + name
+report["functionConsumers"] = {"drawHitLabelsHaveNoEvaluatorOrIpc": True, "constructionMigrationStillPending": True}
 
 args.output.parent.mkdir(parents=True, exist_ok=True)
 args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

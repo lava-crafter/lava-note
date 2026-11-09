@@ -30,16 +30,14 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
+import com.lavacrafter.notes.math.compute.functionRenderViewport
 
 class MathWidgetRenderer(
     var renderConfig: MathRenderConfig = MathRenderConfig.Default,
     var computedContent: Map<Long, MathComputedContent> = emptyMap(),
     var preparedFunctions: MathPreparedFunctions? = null,
+    var strictFunctions: Boolean = false,
 ) {
-    private companion object {
-        const val RENDER_OVERSCAN_SCREEN_PX = 48f
-    }
-
     private val exactRenderer = MathExactRenderer()
     private val graphPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -56,10 +54,8 @@ class MathWidgetRenderer(
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         textAlign = Paint.Align.CENTER
     }
-    private val graphPathCache = object : LinkedHashMap<FunctionGraphSampleKey, Path>(24, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<FunctionGraphSampleKey, Path>): Boolean =
-            size > 64
-    }
+    var functionsStale: Boolean = false
+    var functionStatusText: String = "计算待就绪"
 
     fun draw(
         canvas: Canvas,
@@ -78,7 +74,7 @@ class MathWidgetRenderer(
 
         val saveCount = canvas.save()
         try {
-            drawBody(canvas, widget, zoom)
+            drawBody(canvas, widget, zoom, visibleDocumentRect = viewport)
             drawChrome(
                 canvas = canvas,
                 widget = widget,
@@ -119,12 +115,7 @@ class MathWidgetRenderer(
             val contentToDocument = widget.contentToDocumentMatrix()
             val documentToContent = Matrix().takeIf { contentToDocument.invert(it) }
             canvas.concat(contentToDocument)
-            val renderViewport = resolveRenderViewport(
-                widget = widget,
-                visibleDocumentRect = visibleDocumentRect,
-                zoom = zoom,
-                allowOutsideContentViewport = renderOutsideBounds
-            )
+            val renderViewport = widget.functionRenderViewport(visibleDocumentRect, zoom)
             canvas.clipRect(renderViewport)
             drawBackground(canvas, widget)
             if (widget.gridVisible) {
@@ -163,7 +154,6 @@ class MathWidgetRenderer(
                         graph = geoObject,
                         zoom = renderZoom,
                         viewport = renderViewport,
-                        ignoreDomain = renderOutsideBounds,
                         widget = widget,
                     )
                 }
@@ -175,55 +165,6 @@ class MathWidgetRenderer(
         } finally {
             canvas.restoreToCount(bodySaveCount)
         }
-    }
-
-    private fun resolveRenderViewport(
-        widget: MathWidget,
-        visibleDocumentRect: RectF?,
-        zoom: Float,
-        allowOutsideContentViewport: Boolean
-    ): RectF {
-        val contentViewport = widget.contentViewportOrDefault()
-        if (visibleDocumentRect == null || visibleDocumentRect.width() <= 0f || visibleDocumentRect.height() <= 0f) {
-            return contentViewport
-        }
-
-        val mappedVisibleRect = mapDocumentRectToContent(widget, visibleDocumentRect) ?: return contentViewport
-        val overscan = (RENDER_OVERSCAN_SCREEN_PX / zoom.coerceAtLeast(0.001f)).coerceIn(0.05f, 48f)
-        mappedVisibleRect.inset(-overscan, -overscan)
-
-        if (allowOutsideContentViewport) {
-            return mappedVisibleRect
-        }
-
-        val left = max(contentViewport.left, mappedVisibleRect.left)
-        val top = max(contentViewport.top, mappedVisibleRect.top)
-        val right = min(contentViewport.right, mappedVisibleRect.right)
-        val bottom = min(contentViewport.bottom, mappedVisibleRect.bottom)
-        if (right <= left || bottom <= top) {
-            return contentViewport
-        }
-        return RectF(left, top, right, bottom)
-    }
-
-    private fun mapDocumentRectToContent(widget: MathWidget, documentRect: RectF): RectF? {
-        val mappedPoints = listOf(
-            Offset(documentRect.left, documentRect.top),
-            Offset(documentRect.right, documentRect.top),
-            Offset(documentRect.left, documentRect.bottom),
-            Offset(documentRect.right, documentRect.bottom)
-        ).mapNotNull { point ->
-            widget.documentToContent(point)
-        }
-        if (mappedPoints.isEmpty()) {
-            return null
-        }
-        return RectF(
-            mappedPoints.minOf { point -> point.x },
-            mappedPoints.minOf { point -> point.y },
-            mappedPoints.maxOf { point -> point.x },
-            mappedPoints.maxOf { point -> point.y }
-        )
     }
 
     internal fun drawChrome(
@@ -466,44 +407,22 @@ class MathWidgetRenderer(
         }
     }
 
-    private fun drawFunctionGraph(
-        canvas: Canvas,
-        graph: GeoObject.FunctionGraph,
-        zoom: Float,
-        viewport: RectF,
-        ignoreDomain: Boolean = false,
-        widget: MathWidget,
-    ) {
-        preparedFunctions?.let { prepared ->
-            val geometry = requireNotNull(prepared.geometryFor(widget, graph)) { "Current function geometry is required for rendering" }
-            val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
-            configurePaint(graphPaint, graph.color, graph.alpha, Paint.Style.STROKE, graph.strokeWidth * strokeScale)
+    private fun drawFunctionGraph(canvas: Canvas, graph: GeoObject.FunctionGraph, zoom: Float, viewport: RectF, widget: MathWidget) {
+        val geometry = preparedFunctions?.geometryFor(widget, graph)
+        if (strictFunctions) requireNotNull(geometry) { "Current function geometry is required for rendering" }
+        if (geometry != null) {
+            val strokeScale = 1f / zoom.coerceAtLeast(.001f)
+            configurePaint(graphPaint, graph.color, graph.alpha * if (functionsStale) .45f else 1f,
+                Paint.Style.STROKE, graph.strokeWidth * strokeScale)
             graphPaint.strokeCap = Paint.Cap.ROUND
             graphPaint.strokeJoin = Paint.Join.ROUND
             geometry.draw(canvas, graphPaint)
-            return
         }
-        val polyline = sampleFunctionGraphPolyline(graph, viewport, zoom, ignoreDomain)
-        if (polyline.points.isEmpty()) return
-        val path = graphPathCache[polyline.key] ?: Path().also { created ->
-            var startsSegment = true
-            polyline.points.forEach { point ->
-                if (!point.x.isFinite() || !point.y.isFinite()) {
-                    startsSegment = true
-                } else if (startsSegment) {
-                    created.moveTo(point.x, point.y)
-                    startsSegment = false
-                } else {
-                    created.lineTo(point.x, point.y)
-                }
-            }
-            graphPathCache[polyline.key] = created
+        if (geometry == null || functionsStale) {
+            embedPlaceholderPaint.color = android.graphics.Color.DKGRAY
+            embedPlaceholderPaint.textSize = 12f / zoom.coerceAtLeast(.001f)
+            canvas.drawText(functionStatusText, viewport.centerX(), viewport.top + 18f / zoom.coerceAtLeast(.001f), embedPlaceholderPaint)
         }
-        val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
-        configurePaint(graphPaint, graph.color, graph.alpha, Paint.Style.STROKE, graph.strokeWidth * strokeScale)
-        graphPaint.strokeCap = Paint.Cap.ROUND
-        graphPaint.strokeJoin = Paint.Join.ROUND
-        canvas.drawPath(path, graphPaint)
     }
 
     private fun drawAnchors(canvas: Canvas, widget: MathWidget, zoom: Float) {

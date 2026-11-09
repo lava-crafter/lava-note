@@ -80,6 +80,8 @@ class MathPluginRenderingDeviceTest {
         val frames = widgets.associate { it.id to PocRenderScene.content(snapshot) }
         assertSame(frames[1L]!!.geometry, frames[2L]!!.geometry)
         val metrics = JSONObject()
+        val reference = widgets[0].copy(geoObjects = listOf(GeoObject.FunctionGraph("x*x-2", color = 0xFF2665C6.toInt())))
+        val referenceFunctions = com.lavacrafter.notes.math.compute.MathFunctionPreparer(context).prepare(listOf(reference))
         scenario!!.onActivity { activity ->
             val overlay = MathOverlayView(activity).apply {
                 layout(0, 0, 512, 512)
@@ -107,12 +109,11 @@ class MathPluginRenderingDeviceTest {
             repeat(300) { assertTrue(geometry.hitTest(widgets[0], point.x.toFloat(), point.y.toFloat(), 4f)) }
             metrics.put("hitTest300Nanos", System.nanoTime() - started)
             val widget = widgets[0].copy(geoObjects = emptyList())
-            val reference = widget.copy(geoObjects = listOf(GeoObject.FunctionGraph("x*x-2", color = 0xFF2665C6.toInt())))
             val bitmap = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
             try {
                 for ((name, renderer, sample) in listOf(
                     Triple("computed", MathWidgetRenderer(computedContent = frames), widget),
-                    Triple("legacyCached", MathWidgetRenderer(), reference))) {
+                    Triple("preparedFunction", MathWidgetRenderer(preparedFunctions = referenceFunctions), reference))) {
                     val canvas = Canvas(bitmap); renderer.drawBody(canvas, sample, 1f)
                     val start = System.nanoTime()
                     repeat(50) { renderer.drawBody(canvas, sample, 1f) }

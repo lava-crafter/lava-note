@@ -99,6 +99,7 @@ class NotePdfExporter(
         }
 
         try {
+            var mathOutputEngine: String? = null
             pagesToExport.forEachIndexed { exportIndex, pageSpec ->
                 currentCoroutineContext().ensureActive()
                 val streamedPage = pageSnapshotLoader?.invoke(pageSpec)
@@ -110,7 +111,8 @@ class NotePdfExporter(
                 val pageMathWidgets = com.lavacrafter.notes.math.snapshotMathRenderWidgets(streamedPage?.mathWidgets ?: mathWidgets)
                 val pageImageObjects = streamedPage?.imageObjects ?: imageObjects
                 val renderWidgets = resolveRenderableMathWidgetsForPage(pageMathWidgets, pageSpec.index, pageLayout.pageRect(pageSpec))
-                val preparedFunctions = functionPreparer.prepare(renderWidgets.filterNot { it.id in computedMathContent })
+                val preparedFunctions = functionPreparer.prepareViewport(renderWidgets.filterNot { it.id in computedMathContent }, pageLayout.pageRect(pageSpec), 1f)
+                mathOutputEngine = com.lavacrafter.notes.math.consistentMathOutputEngine(mathOutputEngine, preparedFunctions)
                 currentCoroutineContext().ensureActive()
                 val pageWidth = (pageSpec.widthPx * outputScale).roundToInt().coerceAtLeast(1)
                 val pageHeight = (pageSpec.heightPx * outputScale).roundToInt().coerceAtLeast(1)

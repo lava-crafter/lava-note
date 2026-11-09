@@ -63,7 +63,7 @@ class NotePreviewGeneratorTest {
         val noteId = 119L
         val previous = fileStore.previewFile(noteId).apply { parentFile!!.mkdirs(); writeText("retained-preview") }
         val generator = NotePreviewGenerator(RuntimeEnvironment.getApplication(), fileStore, painter,
-            prepareFunctions = { throw IllegalStateException("Compute unavailable") })
+            prepareFunctions = { _, _, _ -> throw IllegalStateException("Compute unavailable") })
         val widget = MathWidget(id = 119, bounds = RectF(10f, 10f, 80f, 80f), pageIndex = 1, notePageId = 1,
             storageRole = MathWidgetStorageRole.NOTE_PAGE,
             geoObjects = listOf(com.lavacrafter.notes.math.GeoObject.FunctionGraph("x")))

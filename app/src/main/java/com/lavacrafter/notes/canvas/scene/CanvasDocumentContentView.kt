@@ -33,6 +33,16 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
     private val compositor = CanvasDocumentCompositor()
     private val mathRenderer = MathWidgetRenderer()
+    var preparedFunctions: com.lavacrafter.notes.math.MathPreparedFunctions? = null
+        private set
+
+    fun setPreparedFunctions(functions: com.lavacrafter.notes.math.MathPreparedFunctions, stale: Boolean, message: String) {
+        preparedFunctions = functions
+        mathRenderer.preparedFunctions = functions
+        mathRenderer.functionsStale = stale
+        mathRenderer.functionStatusText = message
+        postInvalidateOnAnimation()
+    }
 
     fun setComputedMathContent(content: Map<Long, com.lavacrafter.notes.math.MathComputedContent>) {
         if (mathRenderer.computedContent == content) return
@@ -245,7 +255,7 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
         mathRenderer.drawBody(
             canvas = canvas,
             widget = widget,
-            zoom = scene.viewport.transform.safeScale,
+            zoom = (presentedViewportTransform ?: scene.viewport.transform).safeScale,
             visibleDocumentRect = viewportRect,
         )
     }

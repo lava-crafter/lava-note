@@ -225,7 +225,7 @@ class MathPaperDeviceIntegrationTest {
     }
 
     @Test
-    fun rotatedMathEmbedRendersItsExistingMathContentOnDevice() {
+    fun rotatedMathEmbedRendersItsExistingMathContentOnDevice() = kotlinx.coroutines.runBlocking {
         val bitmap = Bitmap.createBitmap(500, 500, Bitmap.Config.ARGB_8888)
         bitmap.eraseColor(Color.WHITE)
         val widget = MathWidget(
@@ -242,7 +242,7 @@ class MathPaperDeviceIntegrationTest {
             rotationDegrees = 135f,
         )
 
-        MathWidgetRenderer().draw(
+        MathWidgetRenderer(preparedFunctions = com.lavacrafter.notes.math.compute.MathFunctionPreparer(InstrumentationRegistry.getInstrumentation().targetContext).prepare(listOf(widget))).draw(
             canvas = Canvas(bitmap),
             widget = widget,
             viewport = RectF(75f, 230f, 95f, 270f),
@@ -352,6 +352,10 @@ class MathPaperDeviceIntegrationTest {
         ): Int {
             val bitmap = Bitmap.createBitmap(800, 800, Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(Color.WHITE)
+            val functions = kotlinx.coroutines.runBlocking {
+                com.lavacrafter.notes.math.compute.MathFunctionPreparer(context).prepareDemands(
+                    com.lavacrafter.notes.math.compute.functionDemands(listOf(widget), RectF(0f, 0f, 800f, 800f), 1f))
+            }
             InstrumentationRegistry.getInstrumentation().runOnMainSync {
                 MathOverlayView(context).apply {
                     layout(0, 0, 800, 800)
@@ -359,6 +363,7 @@ class MathPaperDeviceIntegrationTest {
                     renderWidgetBody = false
                     showWidgetChrome = false
                     mathWidgets = listOf(widget)
+                    preparedFunctions = functions
                     selectedWidgetIndex = 0.takeIf { selected }
                     draw(Canvas(bitmap))
                 }

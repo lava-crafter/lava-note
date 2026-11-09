@@ -40,8 +40,8 @@ internal class NotePreviewGenerator(
         context.applicationContext,
         retainInkCacheBetweenPages = false,
     ),
-    private val prepareFunctions: suspend (List<MathWidget>) -> com.lavacrafter.notes.math.MathPreparedFunctions =
-        com.lavacrafter.notes.math.compute.MathFunctionPreparer(context)::prepare,
+    private val prepareFunctions: suspend (List<MathWidget>, android.graphics.RectF, Float) -> com.lavacrafter.notes.math.MathPreparedFunctions =
+        com.lavacrafter.notes.math.compute.MathFunctionPreparer(context)::prepareViewport,
     private val renderConfigProvider: suspend () -> MathRenderConfig = {
         MathRenderConfig.fromDecimalPlaces(AppPreferences(context.applicationContext).mathDecimalPlaces.first())
     },
@@ -62,7 +62,7 @@ internal class NotePreviewGenerator(
         }
 
         val preparedFunctions = try {
-            prepareFunctions(com.lavacrafter.notes.resolveRenderableMathWidgetsForPage(mathWidgets, firstPage.index, pageLayout.pageRect(firstPage)))
+            prepareFunctions(com.lavacrafter.notes.resolveRenderableMathWidgetsForPage(mathWidgets, firstPage.index, pageLayout.pageRect(firstPage)), pageLayout.pageRect(firstPage), 1f)
         } catch (error: Throwable) {
             if (error is java.util.concurrent.CancellationException) throw error
             return NotePreviewGenerationResult.Failed(error)

@@ -677,7 +677,7 @@ data class MathWidget(
         return false
     }
 
-    fun hitTestGeometry(point: Offset, hitRadiusPx: Float): MathWidgetPickTarget? {
+    fun hitTestGeometry(point: Offset, hitRadiusPx: Float, functions: MathPreparedFunctions? = null): MathWidgetPickTarget? {
         val framePoint = documentToFrame(point)
         if (isEmbedWidget() && bounds.contains(framePoint.x, framePoint.y)) {
             return MathWidgetPickTarget.Widget(widgetId = id)
@@ -733,22 +733,8 @@ data class MathWidget(
                 }
 
                 is GeoObject.FunctionGraph -> {
-                    val viewport = contentViewportOrDefault()
-                    val sampledPoints = sampleFunctionGraph(
-                        graph = geoObject,
-                        viewport = viewport,
-                        zoom = contentToDocumentScale(),
-                    )
-                    var previousPoint: Offset? = null
-                    for (samplePoint in sampledPoints) {
-                        val documentPoint = contentToDocument(samplePoint)
-                        val previousDocumentPoint = previousPoint?.let { contentToDocument(it) }
-                        if (previousDocumentPoint != null && previousDocumentPoint.x.isFinite() && previousDocumentPoint.y.isFinite() && documentPoint.x.isFinite() && documentPoint.y.isFinite()) {
-                            if (distanceToSegment(point, previousDocumentPoint, documentPoint) <= hitRadiusPx) {
-                                return MathWidgetPickTarget.Widget(widgetId = id)
-                            }
-                        }
-                        previousPoint = samplePoint
+                    if (functions?.hitTest(this, geoObject, point, hitRadiusPx) == true) {
+                        return MathWidgetPickTarget.Widget(widgetId = id)
                     }
                 }
             }
