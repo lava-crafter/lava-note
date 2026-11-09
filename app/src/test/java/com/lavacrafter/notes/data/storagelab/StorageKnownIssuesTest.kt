@@ -279,8 +279,11 @@ class StorageKnownIssuesTest {
         } finally {
             session.close()
         }
-        val isolated = outcome is Map<*, *> && outcome[first] is DocumentPageState.Ready && outcome[second] is DocumentPageState.Failed
+        // Since PR3 the damaged shard is rebuilt from the legacy files, so page 2 is usually Ready;
+        // when nothing can rebuild it, it is Failed alone (StorageCorruptionIsolationTest).
+        val isolated = outcome is Map<*, *> && outcome[first] is DocumentPageState.Ready &&
+            (outcome[second] is DocumentPageState.Ready || outcome[second] is DocumentPageState.Failed)
         println("A3 outcome: $outcome")
-        expectInvariant("A3", isolated) { "expected page 1 Ready and page 2 Failed, got $outcome" }
+        expectInvariant("A3", isolated) { "expected page 1 Ready and page 2 Ready or Failed, got $outcome" }
     }
 }

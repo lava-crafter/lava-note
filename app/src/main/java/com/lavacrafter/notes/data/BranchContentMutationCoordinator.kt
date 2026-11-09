@@ -5,13 +5,19 @@ import com.lavacrafter.notes.math.nextMathWidgetId
 import com.lavacrafter.notes.math.notePageIndexForCanvas
 import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import java.io.IOException
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.protobuf.ProtoBuf
 
 /** Coordinates branch-owned snapshots; page metadata is the visibility commit point. */
+@OptIn(ExperimentalSerializationApi::class)
 internal class BranchContentMutationCoordinator(
     private val pages: BranchPageContentStore,
     private val strokes: StrokeBranchStore,
     private val images: ImageBranchStore,
     private val math: BranchMathEmbedStore,
+    /** Receives content that reconciliation removes (A5); null only in tests that do not care. */
+    private val quarantine: NoteQuarantine? = null,
+    private val proto: ProtoBuf = ProtoBuf,
 ) {
     internal data class Snapshot(
         val pages: List<PageContentData>,
@@ -53,12 +59,53 @@ internal class BranchContentMutationCoordinator(
             } ?: return@mapNotNull null
             widget.copy(notePageId = pageId, pageIndex = notePageIndexToStoredMathPageIndex(indexById.getValue(pageId)))
         }
-        // No reconciliation write happens before all four snapshots were read successfully.
+        // No reconciliation write happens before all four snapshots were read successfully, and
+        // none before the content it removes is safely in quarantine (A5).
+        quarantineOrphans(
+            noteId, branchId,
+            orphanStrokes = normalizedStrokes.mapTo(hashSetOf(), StrokeData::id).let { kept -> rawStrokes.filterNot { it.id in kept } },
+            orphanImages = normalizedImages.mapTo(hashSetOf(), ImageObjectData::id).let { kept -> rawImages.filterNot { it.id in kept } },
+            orphanMath = normalizedMath.mapTo(hashSetOf(), MathWidget::id).let { kept -> rawMath.filterNot { it.id in kept } },
+        )
         if (normalizedPages != rawPages) pages.savePageContents(noteId, branchId, normalizedPages)
         if (normalizedStrokes != rawStrokes) strokes.writeSnapshot(noteId, branchId, normalizedStrokes)
         if (normalizedImages != rawImages) images.writeImageObjects(noteId, branchId, normalizedImages)
         if (normalizedMath != rawMath) math.writeWidgets(noteId, branchId, normalizedMath)
         return Snapshot(normalizedPages, normalizedStrokes, normalizedImages, normalizedMath)
+    }
+
+    /**
+     * Content whose page is not in the page list: a page list that was cut short or merged wrongly,
+     * or a page delete that stopped after publishing the new list. Either way it is kept, in the
+     * snapshot formats it was read from (uncompressed): `strokes.bin` is a [NoteSnapshot],
+     * `images.bin` an [ImageObjectSnapshot], `math.bin` a [MathSnapshot].
+     */
+    private fun quarantineOrphans(
+        noteId: Long,
+        branchId: String,
+        orphanStrokes: List<StrokeData>,
+        orphanImages: List<ImageObjectData>,
+        orphanMath: List<MathWidget>,
+    ) {
+        if (orphanStrokes.isEmpty() && orphanImages.isEmpty() && orphanMath.isEmpty()) return
+        val quarantine = quarantine ?: return
+        val entry = quarantine.newEntry(
+            noteId,
+            "orphans",
+            "branch=$branchId strokes=${orphanStrokes.size} images=${orphanImages.size} math=${orphanMath.size}",
+        )
+        if (orphanStrokes.isNotEmpty()) {
+            quarantine.writeBytes(entry, "strokes.bin", proto.encodeToByteArray(NoteSnapshot.serializer(), NoteSnapshot(strokes = orphanStrokes)))
+        }
+        if (orphanImages.isNotEmpty()) {
+            quarantine.writeBytes(entry, "images.bin", proto.encodeToByteArray(ImageObjectSnapshot.serializer(), ImageObjectSnapshot(objects = orphanImages)))
+        }
+        if (orphanMath.isNotEmpty()) {
+            quarantine.writeBytes(
+                entry, "math.bin",
+                proto.encodeToByteArray(MathSnapshot.serializer(), MathSnapshot(widgets = orphanMath.map(MathWidget::toSnapshot))),
+            )
+        }
     }
 
     fun copyPage(

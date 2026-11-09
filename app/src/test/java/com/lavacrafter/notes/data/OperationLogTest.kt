@@ -125,7 +125,8 @@ class OperationLogTest {
     /**
      * A whole record that does not decode and has no zeroed sector after it was not torn: it is
      * damage or a newer format. It must be reported, and an append must not truncate it away
-     * (review finding 2).
+     * (review finding 2). Since PR3 the append is refused outright: a record after it could never
+     * be read back, so the log is left exactly as it was.
      */
     @Test
     fun undecodableLastRecordWithoutAZeroedSectorIsCorruptionAndSurvivesAppends() {
@@ -135,8 +136,9 @@ class OperationLogTest {
         val before = file.readBytes()
 
         assertThrows(IOException::class.java) { newLog().read(file) }
-        newLog().append(file, listOf(op(2)))
-        assertArrayEquals(before, file.readBytes().copyOf(before.size))
+        val refused = assertThrows(CorruptOperationLogException::class.java) { newLog().append(file, listOf(op(2))) }
+        assertEquals(file, refused.file)
+        assertArrayEquals(before, file.readBytes())
         assertEquals(0, dir.listFiles()!!.count { it.name.contains(".dropped-") })
     }
 
@@ -146,8 +148,36 @@ class OperationLogTest {
         appendRaw(rawRecord(garbage.size, garbage))
         val before = file.readBytes()
 
-        newLog().append(file, listOf(op(2)))
-        assertArrayEquals(before, file.readBytes().copyOf(before.size))
+        assertThrows(CorruptOperationLogException::class.java) { newLog().append(file, listOf(op(2))) }
+        assertArrayEquals(before, file.readBytes())
+    }
+
+    /** A remembered valid end must not let an append skip the check after the file was damaged. */
+    @Test
+    fun appendIsRefusedAfterTheLogWasDamagedBehindTheCache() {
+        val log = newLog()
+        log.append(file, listOf(op(1)))
+        val garbage = byteArrayOf(0x7f, 0x7f, 0x7f, 0x7f, 0x7f)
+        appendRaw(rawRecord(garbage.size, garbage))
+        appendRaw(encoded(op(2)))
+        val before = file.readBytes()
+
+        assertThrows(CorruptOperationLogException::class.java) { log.append(file, listOf(op(3))) }
+        assertArrayEquals(before, file.readBytes())
+    }
+
+    @Test
+    fun droppedTailGoesToTheDirectoryTheCallerNames() {
+        newLog().append(file, listOf(op(1)))
+        val good = file.length()
+        val torn = encoded(op(2)).let { it.copyOf(it.size - 1) }
+        appendRaw(torn)
+        val elsewhere = File(dir, "quarantine-entry").apply { mkdirs() }
+
+        newLog().append(file, listOf(op(3))) { elsewhere }
+        assertEquals(listOf(listOf(1), listOf(3)), ids(newLog()))
+        assertArrayEquals(torn, File(elsewhere, "ops.bin.dropped-$good").readBytes())
+        assertEquals(emptyList<File>(), droppedCopies())
     }
 
     /** Without a checksum a torn tail could be damage; what an append drops is kept aside. */
@@ -200,8 +230,8 @@ class OperationLogTest {
             val before = file.readBytes()
 
             assertThrows("offset=$offset", IOException::class.java) { newLog().read(file) }
-            newLog().append(file, listOf(op(10)))
-            assertArrayEquals("offset=$offset", before, file.readBytes().copyOf(before.size))
+            assertThrows("offset=$offset", CorruptOperationLogException::class.java) { newLog().append(file, listOf(op(10))) }
+            assertArrayEquals("offset=$offset", before, file.readBytes())
             assertEquals("offset=$offset", emptyList<File>(), droppedCopies())
         }
     }

@@ -34,6 +34,10 @@ sealed interface DocumentPageState {
         val estimatedBytes: Long,
         val lastAccessSequence: Long,
     ) : DocumentPageState
+    /**
+     * The page could not be loaded. Other pages are unaffected (A3). It is not retried until the
+     * manifest's content revision changes, e.g. after the repository rebuilt the damaged shard.
+     */
     data class Failed(val cause: Throwable, val demandRevision: Long) : DocumentPageState
 }
 
@@ -74,6 +78,11 @@ data class DocumentMaterialization(
 
 interface DocumentSession : Closeable {
     suspend fun manifest(refresh: Boolean = false): NoteManifest
+    /**
+     * Loads what [demand] needs. A page that cannot be loaded is reported as
+     * [DocumentPageState.Failed] in the result rather than thrown; only a manifest that cannot be
+     * read, or a closed session, throws.
+     */
     suspend fun updateDemand(demand: DocumentPageDemand): DocumentMaterialization
     suspend fun removeDemand(ownerId: String): DocumentMaterialization
     suspend fun loadPagesForAggregate(pageIds: Set<Long>): List<DocumentPageSnapshot>
@@ -335,6 +344,8 @@ internal class PageBackedDocumentSession(
                 } != null
             }
             if (alreadyReady) return@forEach
+            // Reading it again would fail the same way, on every demand, until something is written.
+            if (states[pageId] is DocumentPageState.Failed) return@forEach
             val loadStartedAt = probe?.now()
             val warm = publishIfOpen {
                 warmPages.remove(pageId)?.also { warm ->
@@ -382,8 +393,10 @@ internal class PageBackedDocumentSession(
                     }
                     throw failure
                 }
+                // One unreadable page must not take the document down with it (A3): record it and
+                // go on with the others. Panes show a placeholder and refuse input for it. The
+                // repository logs the damage and any rebuild attempt; the state keeps the cause.
                 publishIfOpen { states[pageId] = DocumentPageState.Failed(failure, revision) }
-                throw failure
             }
         }
 
