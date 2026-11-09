@@ -56,6 +56,9 @@ import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
 import com.lavacrafter.notes.math.compute.MathNumericInputs
 import com.lavacrafter.notes.math.compute.rememberMathNumericInputs
+import com.lavacrafter.notes.math.compute.MathFunctionInput
+import com.lavacrafter.notes.math.compute.MathFunctionStatus
+import com.lavacrafter.notes.math.compute.rememberMathFunctionInput
 import com.lavacrafter.notes.data.math.MathCalculationStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -86,6 +89,18 @@ internal fun MathNumericSupportingText(text: String, numbers: MathNumericInputs,
         Text(if (result != null) "${stringResource(statusLabel)} ${result.value!!.plainText()}" else
             stringResource(R.string.math_native_projection, MathNumberFormatter.format(value.doubleValue, MAX_MATH_DECIMAL_PLACES)))
     }
+}
+
+@Composable
+internal fun MathFunctionSupportingText(input: MathFunctionInput) {
+    val text = when (input.status) {
+        MathFunctionStatus.PENDING -> R.string.math_calculating
+        MathFunctionStatus.READY -> if (input.fromSource) R.string.math_function_existing else R.string.math_function_validated
+        MathFunctionStatus.UNSUPPORTED -> R.string.math_result_unsupported
+        MathFunctionStatus.TIMEOUT -> R.string.math_result_timeout
+        MathFunctionStatus.UNAVAILABLE -> R.string.math_compute_unavailable
+    }
+    Text(stringResource(text))
 }
 
 /** Raw math-editor fields retained separately from the parsed request. */
@@ -402,6 +417,7 @@ fun MathEditorDialog(
         "axisEndY" to axisEndY,
     ).filterKeys { it in numericFieldNames(operation, pointMode, lineMode, circleMode) }
     val numbers = rememberMathNumericInputs(activeTexts().values, nativeNumericProjections(activeTexts(), request.scalarProjections()))
+    val functionInput = rememberMathFunctionInput(expression.takeIf { operation == MathEditorOperation.FUNCTION }, variableName.ifBlank { "x" })
 
     fun buildRequest(): MathEditorRequest {
         val effectivePointMode = if (
@@ -458,7 +474,9 @@ fun MathEditorDialog(
             axisVisible = axisVisible,
             colorArgb = colorArgb,
             scalarInputs = activeTexts().mapNotNull { (key, raw) -> numbers.source(raw)?.let { key to it } }.toMap(),
-            numericInputsReady = numbers.ready && !numbers.unavailable && numbers.inputs == activeTexts().values.filter(String::isNotBlank).toSet(),
+            numericInputsReady = numbers.ready && !numbers.unavailable && numbers.inputs == activeTexts().values.filter(String::isNotBlank).toSet() &&
+                (operation != MathEditorOperation.FUNCTION || functionInput.graphFor(expression, variableName.ifBlank { "x" }) != null),
+            preparedGraph = functionInput.graphFor(expression, variableName.ifBlank { "x" })?.let { PreparedGraphInput(expression, variableName.ifBlank { "x" }, it) },
         )
     }
 
@@ -972,6 +990,8 @@ fun MathEditorDialog(
                     },
                     label = { Text(stringResource(R.string.math_latex_equation)) },
                     singleLine = false,
+                    supportingText = { MathFunctionSupportingText(functionInput) },
+                    isError = functionInput.status in setOf(MathFunctionStatus.UNSUPPORTED, MathFunctionStatus.TIMEOUT, MathFunctionStatus.UNAVAILABLE),
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
@@ -1239,33 +1259,19 @@ fun MathFunctionSettingsDialog(
         }
     }
 
-    val parsedGraph = parseGraphInput(expressionText, variableText.ifBlank { "x" })
-    val normalizedExpression = normalizeMathExpression(parsedGraph.expression, parsedGraph.variableName)
-    val hasValidFunction = buildExpression(normalizedExpression, parsedGraph.variableName) != null
-    val updatedGraph = graph.copy(
-        rawInput = expressionText,
-        expression = parsedGraph.expression,
-        variableName = parsedGraph.variableName,
-        orientation = parsedGraph.orientation,
-        color = colorArgb,
-    )
-    val updatedWidget = widget
-        .withFunctionGraph(updatedGraph)
-        .copy(
-            measurementDisplayMode = displayMode,
-            dependency = widget.dependency?.copy(
-                expression = expressionText,
-                variableName = variableText.ifBlank { "x" },
-                measurementDisplayMode = displayMode,
-                colorArgb = colorArgb,
-            )
-        )
+    val sourceDraft = MathFunctionSettingsDraft.fromWidget(widget, graph)
+    val knownGraph = if (expressionText == sourceDraft.expressionText && variableText == sourceDraft.variableText)
+        ParsedGraphInput(graph.expression, graph.variableName, graph.orientation) else null
+    val functionInput = rememberMathFunctionInput(expressionText, variableText.ifBlank { "x" }, knownGraph)
+    val renderedDraft = currentDraft()
+    val updatedWidget = updateMathFunctionSettings(widget, renderedDraft, functionInput.graphFor(expressionText, variableText.ifBlank { "x" }))
+    val hasValidFunction = updatedWidget != null
     val isDirty = hasValidFunction && updatedWidget != widget
 
     LaunchedEffect(updatedWidget, isDirty) {
         onDraftChange(updatedWidget)
         onDraftStateChange(currentDraft())
-        onPreviewChange(if (isDirty) updatedWidget.asPreview() else null)
+        onPreviewChange(if (isDirty) updatedWidget?.asPreview() else null)
     }
 
     Surface(
@@ -1310,6 +1316,7 @@ fun MathFunctionSettingsDialog(
                 label = { Text(stringResource(R.string.math_latex_equation)) },
                 singleLine = false,
                 isError = !hasValidFunction,
+                supportingText = { MathFunctionSupportingText(functionInput) },
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
@@ -1347,6 +1354,7 @@ fun MathFunctionSettingsDialog(
                     Button(
                         enabled = isDirty,
                         onClick = {
+                            if (currentDraft() != renderedDraft || updatedWidget == null) return@Button
                             onDraftStateChange(null)
                             onDraftChange(null)
                             onPreviewChange(null)
@@ -1666,16 +1674,6 @@ private fun pointSelectionSummary(widget: MathWidget?): String {
 
 private fun MathWidget.firstFunctionGraphOrNull(): GeoObject.FunctionGraph? {
     return geoObjects.firstOrNull { it is GeoObject.FunctionGraph } as? GeoObject.FunctionGraph
-}
-
-private fun MathWidget.withFunctionGraph(graph: GeoObject.FunctionGraph): MathWidget {
-    val graphIndex = geoObjects.indexOfFirst { it is GeoObject.FunctionGraph }
-    if (graphIndex < 0) {
-        return this
-    }
-    val updatedObjects = geoObjects.toMutableList()
-    updatedObjects[graphIndex] = graph
-    return copy(geoObjects = updatedObjects)
 }
 
 private fun formatLength(value: Float): String {

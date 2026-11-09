@@ -268,9 +268,10 @@ fun createMathFunctionWidget(
     frameHeightPx: Float = FUNCTION_PLANE_SIZE_PX,
     pageIndex: Int = 0,
     interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.FUNCTION,
-    dependency: MathWidgetDependencySpec? = null
+    dependency: MathWidgetDependencySpec? = null,
+    preparedInput: ParsedGraphInput? = null,
 ): MathWidget {
-    val parsed = parseGraphInput(input, variableName)
+    val parsed = preparedInput ?: parseGraphInput(input, variableName)
     val widget = createMathPageWidget(
         center = center,
         frameWidthPx = frameWidthPx,

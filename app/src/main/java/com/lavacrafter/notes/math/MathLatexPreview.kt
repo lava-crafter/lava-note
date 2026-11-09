@@ -53,7 +53,7 @@ internal fun stripPreviewDelimiters(input: String): String {
     return result.trim()
 }
 
-private sealed class PreviewLatexPart {
+internal sealed class PreviewLatexPart {
     data class Row(val parts: List<PreviewLatexPart>) : PreviewLatexPart()
     data class TextValue(val value: String) : PreviewLatexPart()
     data class Fraction(val numerator: PreviewLatexPart, val denominator: PreviewLatexPart) : PreviewLatexPart()
@@ -61,7 +61,7 @@ private sealed class PreviewLatexPart {
     data class Script(val base: PreviewLatexPart, val superscript: PreviewLatexPart?, val subscript: PreviewLatexPart?) : PreviewLatexPart()
 }
 
-private class LatexPreviewParser(private val input: String) {
+internal class LatexPreviewParser(private val input: String) {
     private var index = 0
     fun parse(): PreviewLatexPart = row(false)
     private fun row(stop: Boolean): PreviewLatexPart {
@@ -81,7 +81,34 @@ private class LatexPreviewParser(private val input: String) {
         input[index] == '\\' -> command()
         else -> text(input[index])
     }
-    private fun script(): PreviewLatexPart = if (index < input.length && input[index] == '{') { index++; row(true) } else atom()
+    private fun script(): PreviewLatexPart {
+        while (index < input.length && input[index].isWhitespace()) index++
+        if (index >= input.length) return PreviewLatexPart.TextValue("")
+        if (input[index] == '{') { index++; return row(true) }
+        if (input[index] == '\\') return command()
+        if (input[index] == '(') {
+            val start = index
+            var depth = 0
+            do {
+                if (input[index] == '(') depth++
+                if (input[index] == ')') depth--
+                index++
+            } while (index < input.length && depth > 0)
+            return LatexPreviewParser(input.substring(start, index)).parse()
+        }
+        val token = Regex("[+-]?(?:(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[A-Za-z][A-Za-z0-9]*)")
+            .find(input, index)?.takeIf { it.range.first == index }
+        if (token != null) {
+            index = token.range.last + 1
+            if (index < input.length && input[index] == '(' && token.value.trimStart('+', '-') in setOf(
+                "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "sec", "csc", "cot",
+                "abs", "sqrt", "log", "ln", "exp", "floor", "ceil", "round", "min", "max")) {
+                return PreviewLatexPart.Row(listOf(PreviewLatexPart.TextValue(token.value), script()))
+            }
+            return PreviewLatexPart.TextValue(previewPlainText(token.value))
+        }
+        return PreviewLatexPart.TextValue(input[index++].toString())
+    }
     private fun command(): PreviewLatexPart {
         index++; val start = index; while (index < input.length && input[index].isLetter()) index++
         return when (val command = input.substring(start, index)) {

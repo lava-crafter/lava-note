@@ -11,10 +11,11 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** One bounded batch at a time; bindings and output files live only for that call. */
+/** One bounded call per computation lane; bindings and output files live only for that call. */
 internal class MathInputClient(context: Context) {
     private val context = context.applicationContext
-    private val requests = Mutex()
+    private val scalarRequests = Mutex()
+    private val graphRequests = Mutex()
     private companion object {
         val initializedDirectories = mutableSetOf<String>()
     }
@@ -23,14 +24,27 @@ internal class MathInputClient(context: Context) {
         val snapshot = inputs.toTypedArray()
         MathProtocol.validateInputs(snapshot)
         require(revision >= 0 && budgetMillis in 0..2000)
-        return requests.withLock {
-            withContext(Dispatchers.IO) {
-                withTimeout(15_000) { evaluateBatch(snapshot, revision, budgetMillis) }
-            }
-        }
+        return compute(requiredMinor = 2, exact = true,
+            send = { remote, id, fd -> remote.evaluateInputs(id, 1, revision, snapshot, budgetMillis, fd) },
+            decode = { output, engine -> output.inputStream().use { ScalarBatch.read(it) }.toHostCalculations(snapshot.toList(), revision, engine) })
     }
 
-    private suspend fun evaluateBatch(inputs: Array<String>, revision: Long, budgetMillis: Int): List<MathCalculation> = coroutineScope {
+    suspend fun evaluateGraph(query: MathGraphQuery): MathFunctionResult {
+        query.validate()
+        return compute(requiredMinor = 3, exact = false,
+            send = { remote, id, fd -> remote.evaluateGraph(id, 1, query.revision, query.input, query.defaultVariable,
+                query.minAxis, query.maxAxis, query.minValue, query.maxValue, query.domainMin, query.domainMax,
+                query.sampleCount, query.budgetMillis, fd) },
+            decode = { output, engine -> output.inputStream().use { GraphResult.read(it) }.toHostFunction(query, engine) })
+    }
+
+    private suspend fun <T> compute(requiredMinor: Int, exact: Boolean,
+        send: (IMathPlugin, String, ParcelFileDescriptor) -> Unit, decode: (File, String) -> T): T = (if (exact) scalarRequests else graphRequests).withLock {
+        withContext(Dispatchers.IO) { withTimeout(15_000) { boundComputation(requiredMinor, exact, send, decode) } }
+    }
+
+    private suspend fun <T> boundComputation(requiredMinor: Int, exact: Boolean,
+        send: (IMathPlugin, String, ParcelFileDescriptor) -> Unit, decode: (File, String) -> T): T = coroutineScope {
         PeerIdentity.requireTrustedPackage(context, MathComputeConfig.PLUGIN_PACKAGE)
         val directory = File(context.cacheDir, "math-compute").apply { check(isDirectory || mkdirs()) }
         synchronized(initializedDirectories) {
@@ -38,7 +52,7 @@ internal class MathInputClient(context: Context) {
                 directory.listFiles()?.filter { it.name.endsWith(".pending") }?.forEach { it.delete() }
             }
         }
-        val output = File.createTempFile("scalar-", ".pending", directory)
+        val output = File.createTempFile("result-", ".pending", directory)
         val id = UUID.randomUUID().toString()
         val opened = CompletableDeferred<String>()
         val finished = CompletableDeferred<Unit>()
@@ -57,21 +71,22 @@ internal class MathInputClient(context: Context) {
                 if (accepts(session)) opened.complete(engineVersion)
             }
             override fun onExactEvaluated(session: String, generation: Long, error: String) {
-                if (!accepts(session) || generation != 1L) return
+                if (!accepts(session) || generation != 1L || !exact) return
                 if (error.isEmpty()) finished.complete(Unit) else fail(IllegalStateException(error))
             }
             override fun onError(session: String, code: String, message: String) {
                 if (accepts(session)) fail(IllegalStateException("$code: $message"))
             }
             override fun onEvaluated(session: String, generation: Long, error: String) {
-                accepts(session)
+                if (!accepts(session) || generation != 1L || exact) return
+                if (error.isEmpty()) finished.complete(Unit) else fail(IllegalStateException(error))
             }
         }
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
                 launch {
                     try {
-                        val capability = MathComputeConfig.connect(binder)
+                        val capability = MathComputeConfig.connect(binder, requiredMinor)
                         synchronized(lifecycle) {
                             if (!closed) {
                                 serviceBinder = binder
@@ -95,18 +110,17 @@ internal class MathInputClient(context: Context) {
             val engine = opened.await()
             ensureActive()
             ParcelFileDescriptor.open(output, ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE).use { fd ->
-                synchronized(lifecycle) { checkNotNull(remote).evaluateInputs(id, 1, revision, inputs, budgetMillis, fd) }
+                synchronized(lifecycle) { send(checkNotNull(remote), id, fd) }
             }
             finished.await()
             ensureActive()
-            val decoded = output.inputStream().use { ScalarBatch.read(it) }
-                .toHostCalculations(inputs.toList(), revision, engine)
+            val decoded = decode(output, engine)
             ensureActive()
             decoded
         } finally {
             synchronized(lifecycle) {
                 closed = true
-                runCatching { remote?.cancelExact(id, Long.MAX_VALUE) }
+                runCatching { if (exact) remote?.cancelExact(id, Long.MAX_VALUE) else remote?.cancel(id, Long.MAX_VALUE) }
                 runCatching { remote?.closeSession(id) }
                 runCatching { serviceBinder?.unlinkToDeath(death, 0) }
             }

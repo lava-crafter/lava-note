@@ -77,7 +77,7 @@ for name in ("IMathPlugin", "IMathEvents"):
     text = (api / "math/src/main/aidl/com/lavacrafter/plugin/math" / (name + ".aidl")).read_text(encoding="utf-8")
     assert not any(token in text for token in ("requestSave", "onSaveResult", "IDocumentHost", "editorDraft", "documentId")), name
 for name, expected in {
-    "IMathPlugin": ["openSession", "evaluate", "cancel", "closeSession", "evaluateExact", "cancelExact", "evaluateInputs"],
+    "IMathPlugin": ["openSession", "evaluate", "cancel", "closeSession", "evaluateExact", "cancelExact", "evaluateInputs", "evaluateGraph"],
     "IMathEvents": ["onOpened", "onEvaluated", "onError", "onExactEvaluated"],
 }.items():
     aidl = (api / "math/src/main/aidl/com/lavacrafter/plugin/math" / (name + ".aidl")).read_text(encoding="utf-8")
@@ -86,11 +86,12 @@ host_models = list((host / "app/src/main/java/com/lavacrafter/notes/data/math").
     host / "app/src/main/java/com/lavacrafter/notes/data/MathSourceSnapshotStore.kt",
     host / "app/src/main/java/com/lavacrafter/notes/math/MathObjectMetadata.kt",
     host / "app/src/main/java/com/lavacrafter/notes/math/MathScalarInput.kt",
+    host / "app/src/main/java/com/lavacrafter/notes/math/PreparedGraphInput.kt",
     host / "app/src/main/java/com/lavacrafter/notes/math/MathSerializationModels.kt",
 ]
 for source in host_models:
     assert "com.lavacrafter.plugin" not in source.read_text(encoding="utf-8"), "Host persistence must not depend on transport codecs"
-report["mathExtension"] = {"baseWire": "3/0", "mathCapability": "2/2", "scalarBatchFormat": 1, "exactFormat": 1,
+report["mathExtension"] = {"baseWire": "3/0", "mathCapability": "2/3", "graphResultFormat": 1, "scalarBatchFormat": 1, "exactFormat": 1,
                            "existingTransactionOrderPreserved": True, "hostStorageIndependent": True, "hostWorkspaceSourceFormat": 9}
 report["sourceOwnership"] = {"pluginFileCreation": False, "pluginSaveProtocol": False, "apiPersistenceTypes": False}
 

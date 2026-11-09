@@ -124,6 +124,7 @@ data class MathEditorRequest(
     val colorArgb: Int = Color.BLACK,
     val scalarInputs: Map<String, MathScalarInput> = emptyMap(),
     val numericInputsReady: Boolean = true,
+    val preparedGraph: PreparedGraphInput? = null,
 )
 
 fun MathEditorRequest.toDependencySpec(
@@ -458,10 +459,11 @@ fun buildMathWidgetsFromRequest(
         }
 
         MathEditorOperation.FUNCTION -> {
-            val parsed = parseGraphInput(request.expression, request.variableName)
-            val normalizedExpression = normalizeMathExpression(parsed.expression, parsed.variableName)
-            if (buildExpression(normalizedExpression, parsed.variableName) == null) {
-                return emptyList()
+            if (request.preparedGraph != null && !request.preparedGraph.matches(request.expression, request.variableName)) return emptyList()
+            val parsed = request.preparedGraph?.graph ?: run {
+                val legacy = parseGraphInput(request.expression, request.variableName)
+                if (buildExpression(normalizeMathExpression(legacy.expression, legacy.variableName), legacy.variableName) == null) return emptyList()
+                legacy
             }
             listOf(
                 createMathFunctionWidget(
@@ -471,7 +473,8 @@ fun buildMathWidgetsFromRequest(
                     label = request.label,
                     pageIndex = pageIndex,
                     interactionMode = MathWidgetInteractionMode.FUNCTION,
-                    dependency = dependencySpec
+                    dependency = dependencySpec,
+                    preparedInput = parsed,
                 ).copy(
                     gridVisible = request.gridVisible,
                     axisVisible = request.axisVisible,
